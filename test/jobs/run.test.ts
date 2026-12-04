@@ -96,4 +96,34 @@ describe("orchid run", () => {
     expect(joinCommand(["node", "-e", "console.log('x')"])).toBe(`node -e 'console.log('\\''x'\\'')'`);
     expect(joinCommand(["npm test && echo ok"])).toBe("npm test && echo ok");
   });
+
+  it("runs in the stream's worktree with --stream, and in the task's worktree when started from the main checkout", async () => {
+    const t = setup();
+    const wt = path.join(tempDir(), "wt-math");
+    git(t.repo, "worktree", "add", "-q", "-b", "math", wt);
+    writeFileSync(path.join(wt, "only-here.txt"), "x\n");
+    git(wt, "add", ".");
+    git(wt, "commit", "-q", "-m", "work in the stream");
+    const head = git(wt, "rev-parse", "HEAD");
+    await orchid(t.repo, t.jobs, {}, "stream", "open", "math", "--worktree", wt);
+    await orchid(t.repo, t.jobs, {}, "task", "add", "M1", "Sum", "--stream", "math", "--status", "verifying");
+
+    const r = await orchid(t.repo, t.jobs, {}, "run", "test", "--stream", "math", "--task", "M1", "--", "test", "-f", "only-here.txt");
+    expect(r.code).toBe(0);
+    expect(r.err).toContain(`Running in ${wt} (stream math's worktree).`);
+    // Without --stream, from the main checkout, it still runs where the task's work is.
+    const viaTask = await orchid(t.repo, t.jobs, {}, "run", "test", "--task", "M1", "--", "test", "-f", "only-here.txt");
+    expect(viaTask.code).toBe(0);
+
+    const ledger = t.ledger();
+    const runs = ledger.listRuns({ task_id: "M1" });
+    expect(runs.map((x) => [x.branch, x.commit_sha, x.clean, x.stream_id])).toEqual([
+      ["math", head, 1, "math"],
+      ["math", head, 1, "math"],
+    ]);
+    expect(ledger.passingRun("M1", head)).toBeDefined();
+    ledger.close();
+    expect((await orchid(t.repo, t.jobs, {}, "task", "done", "M1")).err).not.toMatch(/Warning/);
+    expect((await orchid(t.repo, t.jobs, {}, "run", "test", "--stream", "nope", "--", "true")).err).toContain("No stream nope");
+  });
 });

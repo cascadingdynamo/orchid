@@ -54,8 +54,9 @@ Done when: \`npm test\` passes and the feature is covered by a test.
   (HANDOFF.md) and your task's plan (.orchid/plans/<task>.md), and check the worktree for
   uncommitted work left by an earlier agent.
 - Commit, then run the tests through the queue, in the background:
-  \`orchid run test --task <task> -- npm test\`. Only a pass on your final commit from a
-  clean tree counts; report the run number.
+  \`orchid run test --task <task> --stream <stream> -- npm test\`. It runs in your stream's
+  worktree wherever you start it, so you never need to cd. Only a pass on your final commit
+  from a clean tree counts; report the run number.
 - Add anything the next agent in this area should know: \`orchid stream note <stream> "..."\`.
 - File work you notice but should not do now as a follow-up, for the owner to decide:
   \`orchid task add <new id> "<title>" --parent <task>\`.
@@ -79,8 +80,9 @@ Done when: \`pytest\` passes and the feature is covered by a test.
   (HANDOFF.md) and your task's plan (.orchid/plans/<task>.md), and check the worktree for
   uncommitted work left by an earlier agent.
 - Commit, then run the tests through the queue, in the background:
-  \`orchid run test --task <task> -- pytest\`. Only a pass on your final commit from a
-  clean tree counts; report the run number.
+  \`orchid run test --task <task> --stream <stream> -- pytest\`. It runs in your stream's
+  worktree wherever you start it, so you never need to cd. Only a pass on your final commit
+  from a clean tree counts; report the run number.
 - Add anything the next agent in this area should know: \`orchid stream note <stream> "..."\`.
 - File work you notice but should not do now as a follow-up, for the owner to decide:
   \`orchid task add <new id> "<title>" --parent <task>\`.

@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Command, CommanderError, Option } from "commander";
 import { normalizePath, type WorktreeSource } from "../git/worktrees.js";
@@ -13,7 +13,7 @@ import { initProject } from "../init.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { TEMPLATES, type TemplateName } from "../templates.js";
 import { defaultJobsDbPath, JobQueue } from "../jobs/queue.js";
-import { approvalTag, checkMove, enforce } from "../ledger/gates.js";
+import { approvalTag, checkMove, enforce, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath } from "../streams/next.js";
 import { joinCommand, runJob } from "../jobs/run.js";
@@ -67,6 +67,38 @@ function describeReconcile(r: ReconcileResult): string[] {
 }
 
 /** Build and run the `orchid` command. Returns the process exit code. */
+/**
+ * Where `orchid run` runs, so that its result is evidence for the right commit. With
+ * --stream it runs in that stream's worktree. Otherwise, with a task and started from the
+ * main checkout, it runs in the task's worktree (the one the done gate
+ * checks). Started from inside some other folder, such as a worktree, it stays there.
+ */
+function runLocation(p: Project, cwd: string, taskId: string | undefined, streamId: string | undefined): { cwd: string; stream?: string; note?: string } {
+  const same = (a: string, b: string) => {
+    try {
+      return realpathSync(a) === realpathSync(b);
+    } catch {
+      return path.resolve(a) === path.resolve(b);
+    }
+  };
+  const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root };
+  if (streamId) {
+    const stream = p.ledger.getStream(streamId);
+    if (!stream) throw new Error(`No stream ${streamId}. See orchid stream list.`);
+    if (stream.worktree) {
+      if (!existsSync(stream.worktree)) throw new Error(`Stream ${streamId}'s worktree ${stream.worktree} does not exist. Set it with orchid stream update ${streamId} --worktree <path>.`);
+      return { cwd: stream.worktree, stream: streamId, note: same(cwd, stream.worktree) ? undefined : `Running in ${stream.worktree} (stream ${streamId}'s worktree).` };
+    }
+    // No worktree recorded for the stream: fall back to the task's, as below.
+  }
+  const task = taskId ? p.ledger.getTask(taskId) : undefined;
+  if (!task) return { cwd, stream: streamId };
+  const stream = streamId ?? task.stream_id ?? undefined;
+  if (!same(cwd, p.paths.root)) return { cwd, stream };
+  const dir = taskWorktree(ctx, task);
+  return { cwd: dir, stream, note: same(dir, cwd) ? undefined : `Running in ${dir} (${task.id}'s worktree).` };
+}
+
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   let project: Project | undefined;
   const open = (actor = "cli") => {
@@ -635,17 +667,20 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (!kind || !command.length) throw new Error("Usage: orchid run <kind> -- <command>. See orchid run --help.");
         const p = open("run");
         const config = loadConfig(p.paths.root);
+        const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || undefined);
+        const where = runLocation(p, deps.cwd, taskId, opts.stream);
+        if (where.note) deps.err(where.note);
         const result = await runJob({
           kind,
           command: joinCommand(command),
-          cwd: deps.cwd,
+          cwd: where.cwd,
           project: p.paths.root,
           logDir: path.join(p.paths.dir, "runs"),
           config,
           ledger: p.ledger,
           queue,
-          task_id: opts.task ?? (deps.env.ORCHID_TASK_ID || undefined),
-          stream_id: opts.stream,
+          task_id: taskId,
+          stream_id: where.stream,
           env: deps.env,
           pollMs: deps.jobPollMs,
           log: deps.err,

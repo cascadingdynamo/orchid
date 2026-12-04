@@ -19,19 +19,28 @@ export interface Budget {
   reason?: string;
 }
 
-/** What the usage budget allows right now, from the latest rate-limit reading the supervisor saved. */
-export function usageBudget(ledger: Ledger, config: OrchidConfig): Budget {
+/**
+ * What the usage budget allows right now, from the latest rate-limit reading the supervisor saved.
+ *
+ * The thresholds come from `usage.softLimit` and `usage.hardLimit`. Claude Code's own
+ * `allowed_warning` status is used only when a reading has no utilization figure: Claude
+ * Code warns well before most people's soft limit, and the owner's setting has to win.
+ * A reading whose window has already reset no longer counts.
+ */
+export function usageBudget(ledger: Ledger, config: OrchidConfig, now = Date.now()): Budget {
   const max = config.maxStreams;
   if (ledger.getSetting("usage.limit")) return { cap: 0, level: "limited", reason: "waiting for the usage limit to reset" };
   const raw = ledger.getSetting("usage.last");
   if (!raw) return { cap: max, level: "ok" };
-  const last = JSON.parse(raw) as { status?: string; utilization?: number; window?: string };
-  const used = last.utilization;
-  if (last.status === "rejected" || (used !== undefined && used >= config.usage.hardLimit)) {
-    return { cap: 0, level: "hard", reason: `usage at the hard limit${used !== undefined ? ` (${Math.round(used * 100)}%)` : ""}: no new streams` };
-  }
-  if (last.status === "allowed_warning" || (used !== undefined && used >= config.usage.softLimit)) {
-    return { cap: Math.max(1, Math.floor(max / 2)), level: "soft", reason: `usage past the soft limit${used !== undefined ? ` (${Math.round(used * 100)}%)` : ""}: half the cap, fix lane only` };
+  const last = JSON.parse(raw) as { status?: string; utilization?: number; window?: string; resetsAt?: number };
+  if (last.resetsAt && last.resetsAt <= now) return { cap: max, level: "ok" };
+  const used = typeof last.utilization === "number" ? last.utilization : undefined;
+  const pct = used !== undefined ? ` (${Math.round(used * 100)}%)` : "";
+  const hard = last.status === "rejected" || (used !== undefined && used >= config.usage.hardLimit);
+  if (hard) return { cap: 0, level: "hard", reason: `usage at the hard limit${pct}: no new streams` };
+  const soft = used !== undefined ? used >= config.usage.softLimit : last.status === "allowed_warning";
+  if (soft) {
+    return { cap: Math.max(1, Math.floor(max / 2)), level: "soft", reason: `usage past the soft limit${pct}: half the cap, fix lane only` };
   }
   return { cap: max, level: "ok" };
 }

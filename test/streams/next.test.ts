@@ -3,7 +3,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { effectivePriorities, ownsPath } from "../../src/streams/next.js";
+import { loadConfig } from "../../src/config.js";
+import { effectivePriorities, ownsPath, usageBudget } from "../../src/streams/next.js";
 import { git, tempRepo } from "../helpers.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin?: unknown) {
@@ -109,6 +110,25 @@ describe("orchid next and the stream cap", () => {
     l.setSetting("usage.last", JSON.stringify({ status: "allowed", utilization: 0.95 }));
     l.close();
     expect((await orchid(repo, ["next"])).out).toContain("usage at the hard limit (95%): no new streams");
+  });
+
+  it("follows softLimit and hardLimit, not Claude Code's own warning, when the reading has a figure", async () => {
+    const repo = repoWith({ maxStreams: 3, usage: { softLimit: 0.9, hardLimit: 0.95 }, lanes: { fix: { min: 0 }, feature: { min: 1 } } });
+    await orchid(repo, ["task", "add", "F1", "Feature"]);
+    const l = ledgerOf(repo);
+    // Claude Code warns at 85%, below this owner's 90% soft limit: full cap, roadmap work opens.
+    l.setSetting("usage.last", JSON.stringify({ status: "allowed_warning", utilization: 0.85, window: "seven_day" }));
+    expect(usageBudget(l, loadConfig(repo))).toEqual({ cap: 3, level: "ok" });
+    expect((await orchid(repo, ["next"])).out).toMatch(/Open a feature stream for F1/);
+    // Past the owner's soft limit it throttles.
+    l.setSetting("usage.last", JSON.stringify({ status: "allowed_warning", utilization: 0.91 }));
+    expect(usageBudget(l, loadConfig(repo)).level).toBe("soft");
+    // A warning with no figure still throttles, and a reading whose window has reset no longer counts.
+    l.setSetting("usage.last", JSON.stringify({ status: "allowed_warning" }));
+    expect(usageBudget(l, loadConfig(repo)).level).toBe("soft");
+    l.setSetting("usage.last", JSON.stringify({ status: "allowed_warning", utilization: 0.97, resetsAt: Date.now() - 1000 }));
+    expect(usageBudget(l, loadConfig(repo)).level).toBe("ok");
+    l.close();
   });
 
   it("refuses a second editor in a stream at spawn, but allows a reviewer", async () => {
