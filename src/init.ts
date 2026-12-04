@@ -21,7 +21,8 @@ export interface InitReport {
 }
 
 const MATCHERS: Partial<Record<HookName, string>> = {
-  "pre-tool-use": "Edit|Write|MultiEdit|NotebookEdit|Agent|Task",
+  // Every tool: each call is a stream agent's heartbeat, and Bash needs the `orchid run` rule.
+  "pre-tool-use": "*",
 };
 
 interface HookHandler {
