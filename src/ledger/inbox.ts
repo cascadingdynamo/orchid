@@ -32,3 +32,17 @@ export function findDuplicate(ledger: Ledger, title: string): Task | undefined {
   }
   return best?.task;
 }
+
+/** An open question from the same asker that says much the same thing (round 3: #3 repeated #2). */
+export function findOpenQuestion(ledger: Ledger, text: string, agentId?: string | null) {
+  const mine = words(text);
+  if (!mine.size) return undefined;
+  return ledger
+    .listQuestions("open")
+    .filter((q) => (q.agent_id ?? null) === (agentId ?? null))
+    .find((q) => {
+      const theirs = words(q.text);
+      const common = [...mine].filter((w) => theirs.has(w)).length;
+      return theirs.size > 0 && common / (mine.size + theirs.size - common) >= 0.6;
+    });
+}

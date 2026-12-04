@@ -39,7 +39,7 @@ describe("daemon", () => {
     });
     try {
       expect(runner.sessions.map((s) => s.options.cwd)).toEqual([a, b]);
-      expect(client.inChannel("app-inbox")[0]!.content).toBe("Orchid is online for app. /status for a summary.");
+      expect(client.inChannel("app-inbox")[0]!.content).toBe("Orchid is online for app. /orchid status for a summary.");
       expect(client.inChannel("site-inbox")[0]!.content).toContain("for site");
 
       // A question in one project goes only to that project's inbox.

@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { roadmapGaps } from "../ledger/plans.js";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { type Budget, usageBudget } from "./usage.js";
@@ -53,10 +54,12 @@ export function effectivePriorities(tasks: Task[]): Map<string, number> {
 }
 
 export type NextResult =
-  | { action: "continue"; stream: Stream; task: Task; resumed: boolean; notes: string }
+  | { action: "continue"; stream: Stream; task: Task; resumed: boolean; notes: string; /** An unstreamed task in the stream's area, to attach to it first. */ adopt?: boolean }
   | { action: "open"; lane: string; task: Task; suggestedName: string; critical: boolean }
   /** A planned task whose dependencies are done needs its plan checked (`orchid next` drafts one if missing). */
   | { action: "plan"; task: Task; plan: string; exists: boolean; waiting?: string }
+  /** Roadmap sections with no task yet: add them before anything else can be planned. */
+  | { action: "roadmap"; sections: string[]; roadmap: string; waiting?: string }
   | { action: "wait"; reason: string };
 
 export function streamNotesPath(orchidDir: string, streamId: string): string {
@@ -97,6 +100,20 @@ export function canOpen(ledger: Ledger, config: OrchidConfig, lane: string, opti
   return { ok: true, budget };
 }
 
+/** The paths under a plan's `## Files` heading, as written (backticks and bullets removed). */
+export function planFiles(task: Task): string[] {
+  if (!task.plan_path) return [];
+  let text: string;
+  try {
+    text = readFileSync(task.plan_path, "utf8");
+  } catch {
+    return [];
+  }
+  const m = /^#{1,3}\s+files\s*$([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/im.exec(text);
+  if (!m) return [];
+  return [...m[1]!.matchAll(/[\w.@-]+(?:\/[\w.@*-]*)+|[\w-]+\.[a-z]{1,5}\b/g)].map((x) => x[0].replace(/^\.\//, ""));
+}
+
 function depsDone(ledger: Ledger, t: Task): boolean {
   return t.depends_on.every((id) => ledger.getTask(id)?.status === "done");
 }
@@ -123,7 +140,7 @@ export function suggestName(ledger: Ledger, title: string): string {
   return name;
 }
 
-export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string): NextResult {
+export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string, root?: string): NextResult {
   const tasks = ledger.listTasks();
   const eff = effectivePriorities(tasks);
   const rank = (t: Task) => [
@@ -156,6 +173,17 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     return { action: "continue", stream, task, resumed: task.status === "paused", notes: streamNotesPath(orchidDir, stream.id) };
   }
 
+  // 1b. An idle open stream takes a ready task in its own area (by the files its plan names)
+  // before a new stream opens for it (round 3: M2 and M3 waited while the math stream sat idle).
+  for (const stream of open) {
+    if (!stream.owned_paths.length || activeEditor(ledger, stream.id)) continue;
+    if (tasks.some((t) => t.stream_id === stream.id && t.status !== "done" && t.status !== "dropped")) continue;
+    const mine = unstreamedReady(ledger)
+      .filter((t) => planFiles(t).some((f) => ownsPath(stream.owned_paths, f)))
+      .sort(byRank);
+    if (mine[0]) return { action: "continue", stream, task: mine[0], resumed: false, notes: streamNotesPath(orchidDir, stream.id), adopt: true };
+  }
+
   // 2. Otherwise open a stream for the best ready task that has a slot in its lane.
   const ready = unstreamedReady(ledger).sort(byRank);
   const refusals: string[] = [];
@@ -180,7 +208,20 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     };
   }
 
-  // 4. Nothing to start. Say why.
+  // 4. Roadmap sections nobody has turned into tasks yet.
+  if (root) {
+    const file = path.resolve(root, config.roadmap);
+    let text: string | undefined;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch {
+      text = undefined;
+    }
+    const gaps = text ? roadmapGaps(text, tasks) : [];
+    if (gaps.length) return { action: "roadmap", sections: gaps, roadmap: file, waiting: refusals.length ? `ready work is waiting for a slot (${[...new Set(refusals)].join("; ")})` : undefined };
+  }
+
+  // 5. Nothing to start. Say why.
   const busy = open.filter((s) => activeEditor(ledger, s.id)).map((s) => s.id);
   const inbox = tasks.filter((t) => t.status === "inbox").length;
   const planned = tasks.filter((t) => t.status === "planned").length;

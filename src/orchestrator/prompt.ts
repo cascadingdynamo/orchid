@@ -70,7 +70,13 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     if (checkpoint.decisions.length) parts.push("", "Decisions:", ...checkpoint.decisions.map((d) => `- ${d}`));
     if (checkpoint.next_steps.length) parts.push("", "Next steps:", ...checkpoint.next_steps.map((d) => `- ${d}`));
   } else {
-    parts.push("", "## Last checkpoint", "", "None yet. Start from the roadmap.");
+    parts.push(
+      "",
+      "## Last checkpoint",
+      "",
+      `None yet. First read the roadmap and add every section that is not done as a task (\`${cmd} task add <id> "<title>" --ref "<section>"\`,`,
+      `with --depends where one needs another), even if the ledger already has other tasks. Then ask \`${cmd} next\`.`,
+    );
   }
 
   // STATE.md's body without its own title line, reused so both views agree.

@@ -42,7 +42,30 @@ describe("ControlBot", () => {
   it("registers the slash commands and says hello in #inbox", async () => {
     const t = await setup();
     expect(t.client.commands.map((c) => c.name)).toEqual(["status", "agents", "pause", "resume", "clear", "answer", "next", "streams", "priority"]);
-    expect(t.client.inChannel("inbox")[0]!.content).toMatch(/online/);
+    expect(t.client.inChannel("inbox")[0]!.content).toBe("Orchid is online. /orchid status for a summary.");
+  });
+
+  it("finishes a sync under way before it stops, so the ledger can close safely", async () => {
+    const t = await setup();
+    t.ledger.askQuestion({ text: "Anything?" });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const send = t.client.sendWithButtons.bind(t.client);
+    t.client.sendWithButtons = async (...args) => {
+      await gate;
+      return send(...args);
+    };
+    const syncing = t.bot.sync();
+    const stopping = t.bot.stop();
+    let stopped = false;
+    void stopping.then(() => (stopped = true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(stopped).toBe(false); // waits for the sync
+    release();
+    await stopping;
+    await syncing;
+    t.project.close();
+    await t.bot.sync(); // a timer firing after stop does nothing
   });
 
   it("posts questions to #inbox with buttons and records the answer from a press", async () => {
