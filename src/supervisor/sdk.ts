@@ -6,6 +6,7 @@ import {
   type SessionEvent,
   type SessionRunner,
   type StartOptions,
+  type UsageLimitInfo,
 } from "./session.js";
 
 /**
@@ -21,6 +22,7 @@ class SdkSession implements OrchestratorSession {
   private readonly output = new AsyncQueue<SessionEvent>();
   private readonly q: Query;
   private closing = false;
+  private rateLimited = false;
 
   constructor(options: StartOptions) {
     // `env` replaces the subprocess environment, so a variable left out (such as an
@@ -77,7 +79,11 @@ class SdkSession implements OrchestratorSession {
           });
         }
         break;
+      case "rate_limit_event":
+        this.output.push({ type: "rate_limit", limit: toUsageLimit(message.rate_limit_info) });
+        break;
       case "assistant": {
+        if (message.error === "rate_limit") this.rateLimited = true;
         if (message.parent_tool_use_id) break; // a subagent's message
         const text = message.message.content
           .filter((b): b is Extract<typeof b, { type: "text" }> => b.type === "text")
@@ -89,10 +95,16 @@ class SdkSession implements OrchestratorSession {
       }
       case "result":
         this.output.push(
-          message.subtype === "success"
+          message.subtype === "success" && !this.rateLimited
             ? { type: "turn_end", ok: true }
-            : { type: "turn_end", ok: false, error: message.subtype },
+            : {
+                type: "turn_end",
+                ok: false,
+                error: this.rateLimited ? "usage limit reached" : message.subtype,
+                ...(this.rateLimited ? { rateLimited: true } : {}),
+              },
         );
+        this.rateLimited = false;
         break;
     }
   }
@@ -129,4 +141,24 @@ export class SdkSessionRunner implements SessionRunner {
   start(options: StartOptions): OrchestratorSession {
     return new SdkSession(options);
   }
+}
+
+/**
+ * Translate the SDK's rate-limit info. `resetsAt` arrives in seconds since the epoch
+ * (the CLI copies the API's reset header); accept milliseconds too, in case that changes.
+ */
+export function toUsageLimit(info: {
+  status: "allowed" | "allowed_warning" | "rejected";
+  resetsAt?: number;
+  rateLimitType?: string;
+  utilization?: number;
+}): UsageLimitInfo {
+  const resetsAt = info.resetsAt === undefined ? undefined : info.resetsAt < 1e12 ? info.resetsAt * 1000 : info.resetsAt;
+  const utilization = info.utilization === undefined ? undefined : info.utilization > 1 ? info.utilization / 100 : info.utilization;
+  return {
+    status: info.status,
+    ...(resetsAt !== undefined ? { resetsAt } : {}),
+    ...(info.rateLimitType ? { window: info.rateLimitType } : {}),
+    ...(utilization !== undefined ? { utilization } : {}),
+  };
 }

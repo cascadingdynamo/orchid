@@ -97,6 +97,50 @@ describe("ControlBot", () => {
     await t.supervisor!.stop();
   });
 
+  it("shows the usage-limit wait in /status and says /resume is only a try", async () => {
+    const repo = tempRepo();
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const client = new FakeChatClient(CHANNELS, ["tasks"]);
+    let resumed = 0;
+    const supervisor = {
+      state: "limited" as const,
+      status: () => ({
+        state: "limited" as const,
+        context: null,
+        compactions: 0,
+        queuedMessages: 0,
+        limit: { resumeAt: "2026-12-04T21:02:00.000Z", window: "five_hour", pausedTasks: ["T1"] },
+      }),
+      on: () => {},
+      sendFromHuman: () => {},
+      requestClear: () => {},
+      pause: async () => {},
+      resume: async () => {
+        resumed++;
+      },
+    };
+    const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0 });
+    await bot.start();
+    const [status] = await client.command("status", OWNER);
+    expect(status).toContain("waiting for the usage limit");
+    expect(status).toContain(`<t:${Date.parse("2026-12-04T21:02:00Z") / 1000}:f>`);
+    expect(status).toContain("Paused tasks: T1");
+    const [reply] = await client.command("resume", OWNER);
+    expect(reply).toContain("Trying now");
+    expect(resumed).toBe(1);
+  });
+
+  it("does not relay answers to the supervisor's own questions to the orchestrator", async () => {
+    const t = await setup({ supervised: true });
+    const q = t.ledger.askQuestion({ text: "Weekly limit: wait?", agent_id: "supervisor", options: ["Wait for the reset"] });
+    await t.bot.sync();
+    const msg = t.client.inChannel("inbox").at(-1)!;
+    await t.client.press(msg.id, `q:${q.id}:o0`, OWNER);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.runner.current!.received.join("\n")).not.toContain("Weekly limit");
+    await t.supervisor!.stop();
+  });
+
   it("relays #orchestrator chat both ways", async () => {
     const t = await setup({ supervised: true });
     await waitFor(() => !t.supervisor!.status().turnActive, "first turn");

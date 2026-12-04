@@ -8,10 +8,10 @@ import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { API_KEY_VARS } from "./auth.js";
 import { decidePermission } from "./permissions.js";
-import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner } from "./session.js";
+import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, UsageLimitInfo } from "./session.js";
 
 export type ClearReason = "task_boundary" | "compaction" | "context" | "manual";
-export type SupervisorState = "stopped" | "running" | "paused" | "clearing" | "halted";
+export type SupervisorState = "stopped" | "running" | "paused" | "clearing" | "halted" | "limited";
 
 export interface SupervisorListener {
   /** The orchestrator said something (for #orchestrator). */
@@ -40,6 +40,10 @@ export interface SupervisorOptions {
   claudeExecutable?: string;
   /** Extra environment for the orchestrator session. */
   env?: Record<string, string | undefined>;
+  /** While limited, how often to check whether it is time to resume. */
+  limitCheckMs?: number;
+  /** Added to the reset time before resuming, so the window has really reset. */
+  limitMarginMs?: number;
   now?: () => number;
 }
 
@@ -56,6 +60,32 @@ export function checkpointInstruction(cmd: string): string {
 }
 
 const FORCED: ReadonlySet<ClearReason> = new Set(["compaction", "manual"]);
+
+/** When Claude Code gives no reset time, wait 15, then 30, then 60 minutes between tries. */
+const LIMIT_BACKOFF_MS = [15 * 60_000, 30 * 60_000, 60 * 60_000];
+export const RESUME_NOW = "Resume now (uses extra usage if your plan has it)";
+export const WAIT_FOR_RESET = "Wait for the reset";
+
+/** Ledger kv keys for the usage-limit pause. The pause survives a restart of Orchid. */
+const LIMIT_KEY = "usage.limit";
+
+interface LimitState {
+  /** When to resume, ms since the epoch. */
+  resumeAt: number;
+  window?: string;
+  resetsAt?: number;
+  /** How many tries in a row had no reset time (for the backoff). */
+  attempts: number;
+  pausedTasks: string[];
+  pausedAgents: string[];
+  questionId?: number;
+}
+
+/** A time for Discord: each reader sees it in their own time zone. Also the UTC time for logs and push. */
+export function formatResetTime(ms: number): string {
+  const sec = Math.round(ms / 1000);
+  return `<t:${sec}:f> (<t:${sec}:R>, ${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC)`;
+}
 
 /**
  * Owns the orchestrator's lifecycle: starts it with a prompt built from the ledger,
@@ -83,6 +113,11 @@ export class Supervisor {
   /** Permission denials already alerted, so a retrying agent does not flood #alerts. */
   private readonly deniedKeys = new Set<string>();
   private readonly now: () => number;
+  /** The latest usage-limit report from Claude Code in this session. */
+  private lastLimit?: UsageLimitInfo;
+  private warnedLimitWindow?: string;
+  private limit?: LimitState;
+  private limitTimer?: ReturnType<typeof setInterval>;
 
   constructor(private readonly options: SupervisorOptions) {
     this.now = options.now ?? Date.now;
@@ -125,6 +160,9 @@ export class Supervisor {
       queuedMessages: this.outbox.length,
       pendingClear: this.pendingClear ?? null,
       turnActive: this.turnActive,
+      limit: this.limit
+        ? { resumeAt: new Date(this.limit.resumeAt).toISOString(), window: this.limit.window ?? null, pausedTasks: this.limit.pausedTasks }
+        : null,
     };
   }
 
@@ -140,10 +178,18 @@ export class Supervisor {
       this.emit("alert", "Orchid is paused from a previous run. Send /resume to start the orchestrator.");
       return;
     }
+    const saved = this.ledger.getSetting(LIMIT_KEY);
+    if (saved) {
+      this.limit = JSON.parse(saved) as LimitState;
+      this.setState("limited");
+      this.emit("alert", `Orchid is waiting for the usage limit to reset. Resuming at ${formatResetTime(this.limit.resumeAt)}. Send /resume to try now.`);
+      this.startLimitTimer();
+      return;
+    }
     this.launch("startup");
   }
 
-  private launch(source: string): void {
+  private launch(source: string, firstMessage?: string): void {
     const { project, config, runner } = this.options;
     const result = project.reconcile();
     if (result.abandoned.length || result.stalled.length || result.orphans.length) this.emit("reconciled", result);
@@ -156,9 +202,10 @@ export class Supervisor {
       sessionId: id,
       systemPromptAppend: prompt,
       firstMessage:
-        source === "startup"
+        firstMessage ??
+        (source === "startup"
           ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
-          : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`,
+          : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
       env: {
         ...process.env,
         ...this.options.env,
@@ -195,6 +242,7 @@ export class Supervisor {
     this.warnedFreshOverThreshold = false;
     this.pendingClear = undefined;
     this.lastUsage = undefined;
+    this.lastLimit = undefined;
     this.ledger.startSession(id, source);
     this.sessionStartEvent = this.ledger.lastEventId();
     this.turnActive = true;
@@ -223,9 +271,26 @@ export class Supervisor {
         // One compaction has happened; clear before a second one does.
         this.pendingClear ??= "compaction";
         break;
+      case "rate_limit":
+        this.lastLimit = event.limit;
+        this.ledger.setSetting("usage.last", JSON.stringify({ ...event.limit, at: new Date(this.now()).toISOString() }));
+        if (event.limit.status === "allowed_warning" && this.warnedLimitWindow !== event.limit.window) {
+          this.warnedLimitWindow = event.limit.window;
+          const used = event.limit.utilization !== undefined ? ` ${Math.round(event.limit.utilization * 100)}% used.` : "";
+          const reset = event.limit.resetsAt ? ` Resets ${formatResetTime(event.limit.resetsAt)}.` : "";
+          this.emit("alert", `Usage is close to the ${windowName(event.limit.window)} limit.${used}${reset}`);
+        }
+        if (event.limit.status === "rejected" && !this.turnActive) void this.enterLimit(event.limit);
+        break;
       case "turn_end": {
         this.turnActive = false;
         this.turnsThisSession++;
+        if (event.rateLimited || this.lastLimit?.status === "rejected") {
+          for (const w of this.turnWaiters.splice(0)) w(false);
+          void this.enterLimit(this.lastLimit ?? { status: "rejected" });
+          break;
+        }
+        if (event.ok) this.lastLimitAttempts = 0;
         if (!event.ok) this.emit("alert", `Orchestrator turn failed: ${event.error ?? "unknown error"}`);
         const waiters = this.turnWaiters.splice(0);
         for (const w of waiters) w(event.ok);
@@ -235,7 +300,9 @@ export class Supervisor {
       case "exit":
         this.turnActive = false;
         for (const w of this.turnWaiters.splice(0)) w(false);
-        if (!this.intentionalClose.has(session)) void this.onCrash(event.error);
+        if (this.intentionalClose.has(session)) break;
+        if (this.lastLimit?.status === "rejected") void this.enterLimit(this.lastLimit);
+        else void this.onCrash(event.error);
         break;
     }
   }
@@ -361,7 +428,7 @@ export class Supervisor {
       );
       await this.waitForTurn(timeout);
       saved = (this.ledger.latestCheckpoint({ source: "agent" })?.id ?? 0) > before;
-      if (this.session !== session) return false; // crashed meanwhile
+      if (this.session !== session || this.limit) return false; // crashed or hit the usage limit meanwhile
     }
 
     let checkpoint: "agent" | "auto" = "agent";
@@ -407,12 +474,17 @@ export class Supervisor {
 
   async pause(): Promise<void> {
     this.ledger.setSetting("paused", "1");
+    this.stopLimitTimer();
     this.setState("paused");
     if (this.turnActive) await this.session?.interrupt();
   }
 
   async resume(): Promise<void> {
     this.ledger.setSetting("paused", undefined);
+    if (this.limit) {
+      this.resumeFromLimit("manual");
+      return;
+    }
     if (this._state === "halted" || !this.session) {
       this.crashTimes = [];
       this.launch("startup");
@@ -422,8 +494,131 @@ export class Supervisor {
     if (!this.turnActive) this.deliver(`Orchid: resumed. Check \`${this.options.config.hookCommand} status\`, then carry on.`);
   }
 
+  /**
+   * The subscription's usage limit stopped the orchestrator. Save where things stand,
+   * mark running work paused, end the session, and wait for the reset. Claude Code would
+   * only fail every turn until then, so there is nothing to gain from keeping it open.
+   */
+  private async enterLimit(info: UsageLimitInfo): Promise<void> {
+    const session = this.session;
+    if (this.limit || !session || !this.sessionId) return;
+    const now = this.now();
+    const attempts = info.resetsAt ? 0 : (this.lastLimitAttempts ?? 0) + 1;
+    const margin = this.options.limitMarginMs ?? 2 * 60_000;
+    const resumeAt =
+      info.resetsAt && info.resetsAt > now
+        ? info.resetsAt + margin
+        : now + LIMIT_BACKOFF_MS[Math.min(Math.max(attempts, 1), LIMIT_BACKOFF_MS.length) - 1]!;
+
+    const pausedTasks = this.ledger.listTasks().filter((t) => t.status === "running").map((t) => t.id);
+    const pausedAgents = this.ledger.listAgents().filter((a) => a.status === "running").map((a) => a.id);
+    this.limit = { resumeAt, window: info.window, resetsAt: info.resetsAt, attempts, pausedTasks, pausedAgents };
+    this.setState("limited");
+
+    const from = this.sessionId;
+    this.session = undefined;
+    this.turnActive = false;
+    this.intentionalClose.add(session);
+    const usage = (await session.contextUsage().catch(() => undefined)) ?? this.lastUsage;
+    session.close();
+
+    this.ledger.transaction(() => {
+      for (const id of pausedTasks) this.ledger.updateTask(id, { status: "paused" });
+      for (const id of pausedAgents) this.ledger.updateAgent(id, { status: "paused" }, "supervisor");
+      this.ledger.addCheckpoint({
+        source: "auto",
+        session_id: from,
+        note:
+          `Usage limit reached${info.window ? ` (${windowName(info.window)})` : ""}. Orchid paused the work and will resume at ${new Date(resumeAt).toISOString()}.` +
+          (pausedTasks.length ? ` Interrupted tasks: ${pausedTasks.join(", ")}.` : "") +
+          (this.lastText ? ` The orchestrator's last message was:\n\n${this.lastText.slice(-2000)}` : ""),
+        next_steps: pausedTasks.length ? [`Pick up the interrupted tasks first: ${pausedTasks.join(", ")}`] : [],
+      });
+      this.ledger.endSession(from, "limit", usage?.totalTokens);
+      this.ledger.logEvent("usage.limited", { window: info.window ?? null, resetsAt: info.resetsAt ?? null, resumeAt, pausedTasks, pausedAgents }, "supervisor");
+    });
+
+    const weekly = info.window?.startsWith("seven_day") ?? false;
+    if (weekly) {
+      const q = this.ledger.askQuestion({
+        agent_id: "supervisor",
+        text: `The weekly usage limit is reached. Orchid will resume at ${formatResetTime(resumeAt)}. Wait, or resume now?`,
+        options: [WAIT_FOR_RESET, RESUME_NOW],
+      });
+      this.limit.questionId = q.id;
+    }
+    this.saveLimit();
+    const tasks = pausedTasks.length ? ` Paused ${pausedTasks.length} task(s): ${pausedTasks.join(", ")}.` : "";
+    const when = info.resetsAt ? `Resuming at ${formatResetTime(resumeAt)}.` : `Claude Code gave no reset time; trying again at ${formatResetTime(resumeAt)}.`;
+    this.emit("alert", `Usage limit reached${info.window ? ` (${windowName(info.window)})` : ""}.${tasks} ${when} Send /resume to try sooner.`);
+    this.startLimitTimer();
+  }
+
+  private lastLimitAttempts?: number;
+
+  private saveLimit(): void {
+    this.ledger.setSetting(LIMIT_KEY, this.limit ? JSON.stringify(this.limit) : undefined);
+  }
+
+  private startLimitTimer(): void {
+    this.stopLimitTimer();
+    this.limitTimer = setInterval(() => this.checkLimit(), this.options.limitCheckMs ?? 60_000);
+    this.limitTimer.unref?.();
+  }
+
+  private stopLimitTimer(): void {
+    if (this.limitTimer) clearInterval(this.limitTimer);
+    this.limitTimer = undefined;
+  }
+
+  /** While limited: resume when the reset time passes, or when the human chose to resume now. */
+  private checkLimit(): void {
+    const limit = this.limit;
+    if (!limit || this._state !== "limited") return;
+    if (limit.questionId !== undefined) {
+      const q = this.ledger.getQuestion(limit.questionId);
+      if (q?.status === "answered" && q.answer === RESUME_NOW) {
+        this.resumeFromLimit("manual");
+        return;
+      }
+    }
+    if (this.now() >= limit.resumeAt) this.resumeFromLimit("reset");
+  }
+
+  /** Leave the limited state and start a fresh orchestrator, interrupted tasks first. */
+  private resumeFromLimit(why: "reset" | "manual"): void {
+    const limit = this.limit;
+    if (!limit) return;
+    this.stopLimitTimer();
+    this.lastLimitAttempts = limit.attempts;
+    this.limit = undefined;
+    this.saveLimit();
+    if (limit.questionId !== undefined && this.ledger.getQuestion(limit.questionId)?.status === "open") {
+      this.ledger.cancelQuestion(limit.questionId);
+    }
+    this.ledger.transaction(() => {
+      for (const id of limit.pausedTasks) {
+        if (this.ledger.getTask(id)?.status === "paused") this.ledger.updateTask(id, { status: "ready" });
+      }
+      // Their processes ended with the session; the orchestrator dispatches the work again.
+      for (const id of limit.pausedAgents) {
+        if (this.ledger.getAgent(id)?.status === "paused") {
+          this.ledger.updateAgent(id, { status: "abandoned", last_summary: "Interrupted by the usage limit." }, "supervisor");
+        }
+      }
+      this.ledger.logEvent("usage.resumed", { why, tasks: limit.pausedTasks }, "supervisor");
+    });
+    this.crashTimes = [];
+    const first = limit.pausedTasks.length
+      ? `Orchid resumed you after a usage limit. These tasks were interrupted and come first: ${limit.pausedTasks.join(", ")}. Their worktrees may hold uncommitted work; check them before you dispatch again. Your state is in the system prompt.`
+      : "Orchid resumed you after a usage limit. Your state is in the system prompt; continue from the last checkpoint's next steps.";
+    this.launch("limit", first);
+    this.emit("alert", `Resumed after the usage limit${why === "manual" ? " (asked to resume now)" : ""}: ${limit.pausedTasks.length} paused task(s) first.`);
+  }
+
   async stop(): Promise<void> {
     const session = this.session;
+    this.stopLimitTimer();
     this.setState("stopped");
     if (session && this.sessionId) {
       this.intentionalClose.add(session);
@@ -452,6 +647,23 @@ export function writeOrchidShim(orchidDir: string, command: string): string | un
 function summarizeInput(input: Record<string, unknown>): string {
   const text = typeof input.command === "string" ? input.command : JSON.stringify(input);
   return text.slice(0, 300);
+}
+
+function windowName(window?: string): string {
+  switch (window) {
+    case "five_hour":
+      return "5-hour";
+    case "seven_day":
+      return "weekly";
+    case "seven_day_opus":
+      return "weekly Opus";
+    case "seven_day_sonnet":
+      return "weekly Sonnet";
+    case undefined:
+      return "usage";
+    default:
+      return window.replace(/_/g, " ");
+  }
 }
 
 function sleep(ms: number): Promise<void> {

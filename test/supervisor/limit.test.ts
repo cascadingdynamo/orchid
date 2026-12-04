@@ -1,0 +1,178 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { FakeSessionRunner, type FakeScript } from "../../src/supervisor/fake.js";
+import { toUsageLimit } from "../../src/supervisor/sdk.js";
+import type { UsageLimitInfo } from "../../src/supervisor/session.js";
+import { RESUME_NOW, Supervisor } from "../../src/supervisor/supervisor.js";
+import { FakeSessionProbe, tempRepo } from "../helpers.js";
+
+async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
+  const start = Date.now();
+  while (!cond()) {
+    if (Date.now() - start > ms) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+const T0 = Date.parse("2026-12-04T19:00:00Z");
+const HOUR = 3_600_000;
+
+function setup(script: FakeScript = () => {}, repo = tempRepo()) {
+  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const runner = new FakeSessionRunner(script);
+  const clock = { now: T0 };
+  const supervisor = new Supervisor({
+    project,
+    config: DEFAULT_CONFIG,
+    runner,
+    checkpointTimeoutMs: 500,
+    restartDelayMs: 5,
+    limitCheckMs: 5,
+    now: () => clock.now,
+  });
+  const alerts: string[] = [];
+  supervisor.on({ alert: (t) => alerts.push(t) });
+  return { repo, project, runner, supervisor, alerts, clock, ledger: project.ledger };
+}
+
+/** An orchestrator that hits the limit on its first turn, mid-way through task T1. */
+function hitsLimit(limit: UsageLimitInfo): FakeScript {
+  let first = true;
+  return (_message, session) => {
+    if (!first) return;
+    first = false;
+    session.emit({ type: "text", text: "Working on T1." });
+    session.emit({ type: "rate_limit", limit });
+    session.endTurn(false, "usage limit reached");
+  };
+}
+
+describe("usage limit", () => {
+  it("pauses running work, ends the session, and resumes with the paused tasks first after the reset", async () => {
+    const resetsAt = T0 + 2 * HOUR;
+    const t = setup(hitsLimit({ status: "rejected", resetsAt, window: "five_hour" }));
+    t.ledger.addTask({ id: "T1", title: "Parser", status: "running" });
+    t.ledger.addTask({ id: "T2", title: "Docs" });
+    await t.supervisor.start();
+    const first = t.runner.current!;
+    const agent = t.ledger.registerAgent({ role: "worker", task_id: "T1", status: "running" });
+
+    await waitFor(() => t.supervisor.state === "limited", "limited");
+    expect(first.closed).toBe(true);
+    expect(t.ledger.getSession(first.options.sessionId)!.end_reason).toBe("limit");
+    expect(t.ledger.getTask("T1")!.status).toBe("paused");
+    expect(t.ledger.getTask("T2")!.status).toBe("ready");
+    expect(t.ledger.getAgent(agent.id)!.status).toBe("paused");
+    const cp = t.ledger.latestCheckpoint()!;
+    expect(cp.source).toBe("auto");
+    expect(cp.note).toContain("Usage limit reached (5-hour)");
+    expect(cp.next_steps.join()).toContain("T1");
+    expect(t.alerts.filter((a) => a.startsWith("Usage limit reached"))).toHaveLength(1);
+    expect(t.alerts.at(-1)).toContain(`<t:${Math.round((resetsAt + 120_000) / 1000)}:f>`);
+    expect(t.supervisor.status().limit).toMatchObject({ window: "five_hour", pausedTasks: ["T1"] });
+    expect(t.ledger.listEvents({ kind: "usage.limited" })).toHaveLength(1);
+
+    // Before the reset (plus the two-minute margin) nothing happens.
+    t.clock.now = resetsAt + 60_000;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(t.runner.sessions).toHaveLength(1);
+
+    t.clock.now = resetsAt + 121_000;
+    await waitFor(() => t.supervisor.state === "running" && t.runner.sessions.length === 2, "resumed");
+    const second = t.runner.current!;
+    expect(second.options.firstMessage).toContain("come first: T1");
+    expect(t.ledger.getSession(second.options.sessionId)!.source).toBe("limit");
+    expect(t.ledger.getTask("T1")!.status).toBe("ready");
+    expect(t.ledger.getAgent(agent.id)!.status).toBe("abandoned");
+    expect(t.ledger.getSetting("usage.limit")).toBeUndefined();
+    expect(t.alerts.at(-1)).toContain("Resumed after the usage limit: 1 paused task(s) first.");
+    await t.supervisor.stop();
+  });
+
+  it("backs off 15 minutes when Claude Code gives no reset time", async () => {
+    const t = setup(hitsLimit({ status: "rejected" }));
+    await t.supervisor.start();
+    await waitFor(() => t.supervisor.state === "limited", "limited");
+    expect(t.supervisor.status().limit!.resumeAt).toBe(new Date(T0 + 15 * 60_000).toISOString());
+    expect(t.alerts.at(-1)).toContain("gave no reset time");
+    await t.supervisor.stop();
+  });
+
+  it("treats a turn the SDK marks rate-limited as a limit even without a rate_limit event", async () => {
+    let first = true;
+    const t = setup((_m, s) => {
+      if (!first) return;
+      first = false;
+      s.emit({ type: "turn_end", ok: false, error: "usage limit reached", rateLimited: true });
+      (s as unknown as { turnEnded: boolean }).turnEnded = true;
+    });
+    await t.supervisor.start();
+    await waitFor(() => t.supervisor.state === "limited", "limited");
+    expect(t.alerts.some((a) => a.startsWith("Orchestrator turn failed"))).toBe(false);
+    await t.supervisor.stop();
+  });
+
+  it("asks before a weekly limit and resumes at once when told to", async () => {
+    const t = setup(hitsLimit({ status: "rejected", resetsAt: T0 + 72 * HOUR, window: "seven_day" }));
+    await t.supervisor.start();
+    await waitFor(() => t.supervisor.state === "limited", "limited");
+    const q = t.ledger.listQuestions("open")[0]!;
+    expect(q.text).toContain("weekly usage limit");
+    expect(q.options).toEqual(["Wait for the reset", RESUME_NOW]);
+    expect(q.options.join(" ")).not.toMatch(/API key/i);
+
+    t.ledger.answerQuestion(q.id, RESUME_NOW);
+    await waitFor(() => t.runner.sessions.length === 2, "resumed now");
+    expect(t.alerts.at(-1)).toContain("asked to resume now");
+    await t.supervisor.stop();
+  });
+
+  it("keeps waiting across an Orchid restart, and /resume tries at once", async () => {
+    const a = setup(hitsLimit({ status: "rejected", resetsAt: T0 + HOUR, window: "five_hour" }));
+    await a.supervisor.start();
+    await waitFor(() => a.supervisor.state === "limited", "limited");
+    await a.supervisor.stop();
+
+    const b = setup(() => {}, a.repo);
+    await b.supervisor.start();
+    expect(b.supervisor.state).toBe("limited");
+    expect(b.runner.sessions).toHaveLength(0);
+    expect(b.alerts[0]).toContain("waiting for the usage limit to reset");
+
+    await b.supervisor.resume();
+    expect(b.supervisor.state).toBe("running");
+    expect(b.runner.sessions).toHaveLength(1);
+    expect(b.ledger.listEvents({ kind: "usage.resumed" })[0]!.payload).toMatchObject({ why: "manual" });
+    await b.supervisor.stop();
+  });
+
+  it("warns once per window when usage is close to the limit", async () => {
+    const t = setup((_m, s) => {
+      s.emit({ type: "rate_limit", limit: { status: "allowed_warning", utilization: 0.8, window: "five_hour" } });
+      s.emit({ type: "rate_limit", limit: { status: "allowed_warning", utilization: 0.9, window: "five_hour" } });
+    });
+    await t.supervisor.start();
+    await waitFor(() => t.alerts.length > 0, "warning");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.alerts).toEqual(["Usage is close to the 5-hour limit. 80% used."]);
+    expect(t.supervisor.state).toBe("running");
+    await t.supervisor.stop();
+  });
+});
+
+describe("toUsageLimit", () => {
+  it("converts the SDK's reset time from seconds and utilization from percent", () => {
+    expect(toUsageLimit({ status: "rejected", resetsAt: 1_796_000_000, rateLimitType: "five_hour", utilization: 100 })).toEqual({
+      status: "rejected",
+      resetsAt: 1_796_000_000_000,
+      window: "five_hour",
+      utilization: 1,
+    });
+    expect(toUsageLimit({ status: "allowed", resetsAt: 1_796_000_000_000, utilization: 0.5 })).toEqual({
+      status: "allowed",
+      resetsAt: 1_796_000_000_000,
+      utilization: 0.5,
+    });
+  });
+});

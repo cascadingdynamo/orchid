@@ -8,12 +8,24 @@ export type SessionEvent =
   | { type: "init"; sessionId: string }
   /** Assistant text from the orchestrator itself (not from its subagents). */
   | { type: "text"; text: string }
-  /** A turn finished, successfully or not. */
-  | { type: "turn_end"; ok: boolean; error?: string }
+  /** A turn finished, successfully or not. `rateLimited` is set when a usage limit stopped it. */
+  | { type: "turn_end"; ok: boolean; error?: string; rateLimited?: boolean }
+  /** Claude Code reported the subscription usage limit state. */
+  | { type: "rate_limit"; limit: UsageLimitInfo }
   /** Claude Code compacted the conversation. */
   | { type: "compacted"; trigger: "manual" | "auto"; preTokens?: number }
   /** The session ended. `error` is set when it ended without being asked to. */
   | { type: "exit"; error?: string };
+
+export interface UsageLimitInfo {
+  status: "allowed" | "allowed_warning" | "rejected";
+  /** When the window resets, in ms since the epoch, if Claude Code said. */
+  resetsAt?: number;
+  /** Which limit: five_hour, seven_day, seven_day_opus, and so on. */
+  window?: string;
+  /** Fraction of the window used, 0 to 1, if known. */
+  utilization?: number;
+}
 
 export interface ContextUsage {
   /** Fraction of the window in use, 0 to 1. */

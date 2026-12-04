@@ -9,7 +9,13 @@ import type { PushNotifier } from "./notify.js";
 /** What the bot needs from the supervisor. Optional: without one the bot only mirrors the ledger. */
 export interface SupervisorControl {
   readonly state: SupervisorState;
-  status(): { state: SupervisorState; context: { fraction: number } | null; compactions: number; queuedMessages: number };
+  status(): {
+    state: SupervisorState;
+    context: { fraction: number } | null;
+    compactions: number;
+    queuedMessages: number;
+    limit?: { resumeAt: string; window: string | null; pausedTasks: string[] } | null;
+  };
   on(listener: SupervisorListener): void;
   sendFromHuman(text: string): void;
   requestClear(): void;
@@ -305,7 +311,8 @@ export class ControlBot {
   private async closeQuestion(id: number): Promise<void> {
     const q = this.ledger.getQuestion(id);
     if (!q) return;
-    if (q.status === "answered" && this.options.supervisor) {
+    // Questions the supervisor asked itself (such as the usage-limit one) are not the orchestrator's.
+    if (q.status === "answered" && this.options.supervisor && q.agent_id !== "supervisor") {
       this.options.supervisor.sendFromHuman(`The human answered question #${q.id} ("${q.text}"): ${q.answer}`);
     }
     if (!q.discord_message_id || q.discord_message_id === "push-fallback") return;
@@ -397,8 +404,11 @@ export class ControlBot {
         return reply("Paused. The orchestrator stops after its current step. /resume to continue.");
       case "resume":
         if (!sup) return needSup();
-        await sup.resume();
-        return reply("Resumed.");
+        {
+          const limited = sup.state === "limited";
+          await sup.resume();
+          return reply(limited ? "Trying now. If the usage limit has not reset, Orchid will pause again and say when." : "Resumed.");
+        }
       case "clear":
         if (!sup) return needSup();
         sup.requestClear();
@@ -426,7 +436,13 @@ export class ControlBot {
     const sup = this.options.supervisor?.status();
     if (sup) {
       const ctx = sup.context ? `${Math.round(sup.context.fraction * 100)}% context` : "context unknown";
-      lines.push(`Orchestrator: **${sup.state}**, ${ctx}, ${sup.compactions} compaction(s) this session${sup.queuedMessages ? `, ${sup.queuedMessages} message(s) queued` : ""}.`);
+      if (sup.limit) {
+        const sec = Math.round(Date.parse(sup.limit.resumeAt) / 1000);
+        const paused = sup.limit.pausedTasks.length ? ` Paused tasks: ${sup.limit.pausedTasks.join(", ")}.` : "";
+        lines.push(`Orchestrator: **waiting for the usage limit**. Resumes <t:${sec}:f> (<t:${sec}:R>); /resume tries now.${paused}`);
+      } else {
+        lines.push(`Orchestrator: **${sup.state}**, ${ctx}, ${sup.compactions} compaction(s) this session${sup.queuedMessages ? `, ${sup.queuedMessages} message(s) queued` : ""}.`);
+      }
     } else {
       lines.push("No supervisor running.");
     }

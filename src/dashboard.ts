@@ -27,9 +27,11 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
     }
     const sections = snapshots
       .map((s) => {
-        const sup = s.supervisor
-          ? `${s.supervisor.state}, context ${s.supervisor.context ? Math.round(s.supervisor.context.fraction * 100) + "%" : "unknown"}`
-          : "not supervised";
+        const sup = !s.supervisor
+          ? "not supervised"
+          : s.supervisor.limit
+            ? `waiting for the usage limit, resumes ${s.supervisor.limit.resumeAt.slice(0, 16).replace("T", " ")} UTC`
+            : `${s.supervisor.state}, context ${s.supervisor.context ? Math.round(s.supervisor.context.fraction * 100) + "%" : "unknown"}`;
         return `<section><h2>${escape(s.name)}</h2><p>Orchestrator: ${escape(sup)}</p><pre>${escape(renderStateMarkdown(s.snapshot))}</pre></section>`;
       })
       .join("\n");
