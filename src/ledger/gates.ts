@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { Enforcement } from "../config.js";
+import { regressionTestCheck } from "../bugs/bugs.js";
+import type { Enforcement, OrchidConfig } from "../config.js";
 import { gitState, type GitState } from "../git/worktrees.js";
 import type { Ledger, Task } from "./ledger.js";
 import type { Risk, TaskStatus } from "./schema.js";
@@ -65,6 +66,8 @@ export interface GateContext {
   /** The main worktree, used when the task has no worktree of its own. */
   root: string;
   git?: (cwd: string) => GitState;
+  /** For rules that read the config, such as the regression-test rule for bug fixes. */
+  config?: OrchidConfig;
 }
 
 export interface GateResult {
@@ -72,6 +75,8 @@ export interface GateResult {
   reason?: string;
   /** Fields the move sets as a side effect (plan path, risk). */
   patch?: Partial<Pick<Task, "plan_path" | "risk">>;
+  /** Which gate refused: promote, plan, approval, order, deps, evidence or regression. Each can have its own enforcement mode. */
+  gate?: string;
 }
 
 const ORDER: Partial<Record<TaskStatus, number>> = { inbox: 0, planned: 1, ready: 2, running: 3, verifying: 4, done: 5 };
@@ -103,7 +108,7 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
   switch (to) {
     case "planned":
       if (from === "inbox" && !options.promoted) {
-        return { ok: false, reason: `${task.id} is in the inbox. Only the owner promotes it: \`orchid task promote ${task.id}\` or the Promote button.` };
+        return { ok: false, reason: `${task.id} is in the inbox. Only the owner promotes it: \`orchid task promote ${task.id}\` or the Promote button.`, gate: "promote" };
       }
       return { ok: true };
     case "ready": {
@@ -111,7 +116,7 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       if (fromRank !== undefined && fromRank > toRank) return { ok: true };
       if (from !== "inbox" && from !== "planned") return { ok: true };
       if (from === "inbox" && !options.promoted) {
-        return { ok: false, reason: `${task.id} is in the inbox. Promote it first: \`orchid task promote ${task.id}\`.` };
+        return { ok: false, reason: `${task.id} is in the inbox. Promote it first: \`orchid task promote ${task.id}\`.`, gate: "promote" };
       }
       const file = planPath(ctx.orchidDir, task.id);
       if (!existsSync(file)) {
@@ -125,36 +130,36 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         } catch {
           // Read-only checkout: the sections are named in the message anyway.
         }
-        return { ok: false, reason: `${task.id} has no plan. Write ${file} with ## Scope, ## Risk, ## Test plan and ## Files (template: ${template}).` };
+        return { ok: false, reason: `${task.id} has no plan. Write ${file} with ## Scope, ## Risk, ## Test plan and ## Files (template: ${template}).`, gate: "plan" };
       }
       const plan = checkPlan(readFileSync(file, "utf8"));
-      if (!plan.ok) return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.` };
+      if (!plan.ok) return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.`, gate: "plan" };
       const patch = { plan_path: file, risk: plan.risk! };
       if (plan.risk === "high") {
         const q = ctx.ledger.listQuestions().filter((x) => x.agent_id === approvalTag(task.id)).at(-1);
         if (!q || q.status !== "answered" || !/^approved?$/i.test(q.answer ?? "")) {
-          return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch };
+          return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
         }
       }
       return { ok: true, patch };
     }
     case "running": {
       if (fromRank !== undefined && fromRank < ORDER.ready!) {
-        return { ok: false, reason: `${task.id} is ${from}. It must be ready (planned, with a plan file) before work starts.` };
+        return { ok: false, reason: `${task.id} is ${from}. It must be ready (planned, with a plan file) before work starts.`, gate: "order" };
       }
       const waiting = task.depends_on.filter((id) => ctx.ledger.getTask(id)?.status !== "done");
-      if (waiting.length) return { ok: false, reason: `${task.id} depends on ${waiting.join(", ")}, not done yet.` };
+      if (waiting.length) return { ok: false, reason: `${task.id} depends on ${waiting.join(", ")}, not done yet.`, gate: "deps" };
       return { ok: true };
     }
     case "verifying":
       if (fromRank !== undefined && fromRank < ORDER.running!) {
-        return { ok: false, reason: `${task.id} is ${from}; it has to be worked on (running) before it is verified.` };
+        return { ok: false, reason: `${task.id} is ${from}; it has to be worked on (running) before it is verified.`, gate: "order" };
       }
       return { ok: true };
     case "done": {
       const cwd = taskWorktree(ctx, task);
       const state = (ctx.git ?? gitState)(cwd);
-      if (!state.commit) return { ok: false, reason: `Could not read the git head in ${cwd}, so ${task.id} has no evidence.` };
+      if (!state.commit) return { ok: false, reason: `Could not read the git head in ${cwd}, so ${task.id} has no evidence.`, gate: "evidence" };
       const run = ctx.ledger.passingRun(task.id, state.commit);
       if (!run) {
         return {
@@ -162,9 +167,14 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
           reason:
             `${task.id} has no passing run on ${state.commit.slice(0, 10)} (${state.branch ?? "detached"} in ${cwd}) from a clean tree. ` +
             `Commit, then run \`orchid run test --task ${task.id} -- <test command>\`.`,
+          gate: "evidence",
         };
       }
-      if (state.clean === false) return { ok: false, reason: `${cwd} has uncommitted changes. Commit them and run the tests again.` };
+      if (state.clean === false) return { ok: false, reason: `${cwd} has uncommitted changes. Commit them and run the tests again.`, gate: "evidence" };
+      if (ctx.config) {
+        const missing = regressionTestCheck(ctx.ledger, ctx.config, task, cwd);
+        if (missing) return { ok: false, reason: missing, gate: "regression" };
+      }
       return { ok: true };
     }
   }

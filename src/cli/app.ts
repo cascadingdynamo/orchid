@@ -1,7 +1,7 @@
-import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Command, CommanderError, Option } from "commander";
-import { normalizePath, type WorktreeSource } from "../git/worktrees.js";
+import { gitState, normalizePath, type WorktreeSource } from "../git/worktrees.js";
 import type { AgentPatch } from "../ledger/ledger.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../ledger/reconcile.js";
@@ -15,6 +15,7 @@ import { TEMPLATES, type TemplateName } from "../templates.js";
 import { defaultJobsDbPath, JobQueue } from "../jobs/queue.js";
 import type { ChatClient } from "../discord/chat.js";
 import { setupChannels } from "../discord/control.js";
+import { addLesson, bugHits, bugReport, formatBugReport, getBug, listBugs, markFixed, recordBug } from "../bugs/bugs.js";
 import { approvalTag, checkMove, enforce, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath } from "../streams/next.js";
@@ -235,7 +236,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const task = p.ledger.getTask(id);
     if (!task) throw new Error(`No task with id ${id}`);
     if (opts.force && deps.env.ORCHID_ROLE) throw new Error("--force is for the owner, not for agents.");
-    const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root };
+    const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root, config };
     let result = checkMove(ctx, task, to, { promoted: opts.promoted });
     // A high-risk plan asks the owner once; the answer is an ordinary ledger question.
     if (!result.ok && to === "ready" && result.patch?.risk === "high" && !p.ledger.listQuestions().some((q) => q.agent_id === approvalTag(id))) {
@@ -253,6 +254,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     if (outcome.warning) deps.err(outcome.warning);
     p.ledger.updateTask(id, { status: to, ...(result.patch ?? {}) });
+    if (to === "done") {
+      const fixed = markFixed(p.ledger, id, gitState(taskWorktree(ctx, task)).commit ?? undefined);
+      if (fixed) deps.err(`Bug #${fixed.id} is marked fixed. Record what to remember so it does not come back: orchid bug lesson ${fixed.id} "<one line>"`);
+    }
     refresh();
     deps.out(`${id}: ${to}`);
     return true;
@@ -653,8 +658,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--task <id>", "task this run is evidence for (default: ORCHID_TASK_ID)")
     .option("--stream <id>", "stream this run belongs to")
     .option("--queue", "show who holds and who waits for each pool, and stop")
+    .option("--repeat <n>", "run it n times to tell a flaky test from a real failure", parseIntStrict)
     .option("--json", "with --queue, print JSON")
-    .action(async (kind: string | undefined, command: string[], opts: { task?: string; stream?: string; queue?: boolean; json?: boolean }) => {
+    .action(async (kind: string | undefined, command: string[], opts: { task?: string; stream?: string; queue?: boolean; json?: boolean; repeat?: number }) => {
       const queue = deps.jobs ?? new JobQueue(defaultJobsDbPath(deps.env));
       try {
         if (opts.queue) {
@@ -674,6 +680,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || undefined);
         const where = runLocation(p, deps.cwd, taskId, opts.stream);
         if (where.note) deps.err(where.note);
+        const times = Math.max(1, opts.repeat ?? 1);
+        const codes: number[] = [];
+        for (let i = 0; i < times; i++) {
         const result = await runJob({
           kind,
           command: joinCommand(command),
@@ -690,7 +699,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           log: deps.err,
           echo: deps.echoRuns,
         });
-        hookExit = result.exitCode;
+        codes.push(result.exitCode);
+        }
+        const failed = codes.filter((c) => c !== 0).length;
+        if (times > 1) {
+          deps.err(`orchid run: ${times - failed} of ${times} passed${failed && failed < times ? ": flaky" : failed ? ": fails every time, a real failure" : ""}.`);
+        }
+        hookExit = codes.find((c) => c !== 0) ?? 0;
       } finally {
         if (!deps.jobs) queue.close();
       }
@@ -724,6 +739,77 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (report.updated.length) deps.out(`Updated: ${report.updated.join(", ")}`);
       if (report.unchanged.length) deps.out(`Left as is: ${report.unchanged.join(", ")}`);
       deps.out("Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
+    });
+
+  const bug = program.command("bug").description("Bugs by class: the same failure seen twice is one bug with two hits.");
+  bug
+    .command("add [text]")
+    .description("Report an error, stack trace or failing output (from the text, --file, or stdin). Recurrences are counted, not filed again.")
+    .option("--file <path>", "read the failure from a file, such as a log")
+    .option("--task <id>", "the task it happened in (default: ORCHID_TASK_ID)")
+    .option("--stream <id>", "the stream it happened in")
+    .action(async (text: string | undefined, opts: { file?: string; task?: string; stream?: string }) => {
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      const body = opts.file ? readFileSync(path.resolve(deps.cwd, opts.file), "utf8") : text && text !== "-" ? text : await (deps.stdin ?? readStdin)();
+      const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || undefined);
+      const r = recordBug(p.ledger, config, { text: body, kind: "error", source: deps.env.ORCHID_ROLE ? "agent" : "cli", task_id: taskId, stream_id: opts.stream });
+      if (r.action === "ignored") throw new Error("Nothing in that looks like an error. Paste the error message or stack trace.");
+      const b = r.bug;
+      const seen = bugHits(p.ledger, b.id).length;
+      if (r.action === "new") deps.out(`Bug #${b.id}: ${b.title}`);
+      else if (r.action === "recurred") deps.out(`Bug #${b.id} again (${seen} hits): ${b.title}${b.lesson ? `\nLesson from its fix: ${b.lesson}` : ""}`);
+      else if (r.action === "escalated") deps.out(`Bug #${b.id} has shown up in ${r.cases.join(", ")}. ${r.taskId} in the inbox is for its root cause.`);
+      else if (r.action === "reopened") deps.out(`Bug #${b.id} was fixed at ${r.fixedCommit?.slice(0, 10) ?? "an earlier commit"} and is back. Reopened as ${r.taskId}.`);
+      refresh();
+    });
+  bug
+    .command("list")
+    .option("--status <status>", "open, fixed or wontfix")
+    .option("--json", "print JSON")
+    .action((opts: { status?: "open" | "fixed" | "wontfix"; json?: boolean }) => {
+      const p = open();
+      const rows = listBugs(p.ledger, opts.status).map((b) => ({ ...b, hits: bugHits(p.ledger, b.id).length }));
+      if (opts.json) return json(rows);
+      if (!rows.length) return deps.out("No bugs recorded.");
+      deps.out(rows.map((b) => `#${b.id} [${b.status}] ${b.hits} hit(s)${b.task_id ? ` ${b.task_id}` : ""}${b.reopened ? `, reopened ${b.reopened}x` : ""}: ${b.title}`).join("\n"));
+    });
+  bug
+    .command("show <id>")
+    .action((id: string) => {
+      const p = open();
+      const b = getBug(p.ledger, Number(id));
+      if (!b) throw new Error(`No bug #${id}`);
+      json({ ...b, hits: bugHits(p.ledger, b.id) });
+    });
+  bug
+    .command("lesson <id> <text>")
+    .description("Record what to remember from a fix. It goes into the owning stream's notes, which every new agent there reads.")
+    .action((id: string, text: string) => {
+      const p = open();
+      const b = addLesson(p.ledger, p.paths.dir, Number(id), text);
+      deps.out(`Bug #${b.id}: lesson saved${b.stream_id || b.task_id ? " and added to the stream's notes" : ""}.`);
+    });
+  bug
+    .command("wontfix <id>")
+    .description("Owner only: stop tracking a bug; new hits are counted but nothing is filed.")
+    .action((id: string) => {
+      if (deps.env.ORCHID_ROLE) throw new Error("Only the owner closes a bug as won't fix.");
+      const p = open();
+      p.ledger.db.prepare("UPDATE bugs SET status = 'wontfix' WHERE id = ?").run(Number(id));
+      p.ledger.logEvent("bug.wontfix", { bug: Number(id) });
+      deps.out(`Bug #${id}: wontfix`);
+    });
+  bug
+    .command("report")
+    .description("Recurring bug classes, the areas they come from, fixes that did not hold, and flaky tests.")
+    .option("--days <n>", "how far back (default: bugs.reportDays, 7)", parseIntStrict)
+    .option("--json", "print JSON")
+    .action((opts: { days?: number; json?: boolean }) => {
+      const p = open();
+      const r = bugReport(p.ledger, opts.days ?? loadConfig(p.paths.root).bugs.reportDays);
+      if (opts.json) return json(r);
+      deps.out(formatBugReport(r));
     });
 
   program

@@ -1,0 +1,165 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { bugFingerprint, bugHits, bugReport, getBug, listBugs } from "../../src/bugs/bugs.js";
+import { runCli } from "../../src/cli/app.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { JobQueue } from "../../src/jobs/queue.js";
+import { Ledger } from "../../src/ledger/ledger.js";
+import { healAfterFailure } from "../../src/streams/heal.js";
+import { git, tempDir, tempRepo } from "../helpers.js";
+
+async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin?: string) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
+  const code = await runCli(argv, {
+    cwd,
+    env: { PATH: process.env.PATH, ...env },
+    out: (t) => out.push(t),
+    err: (t) => err.push(t),
+    jobs,
+    jobPollMs: 10,
+    echoRuns: false,
+    stdin: async () => stdin ?? "",
+  });
+  jobs.close();
+  return { code, out: out.join("\n"), err: err.join("\n") };
+}
+
+const ledgerOf = (repo: string) => new Ledger(path.join(repo, ".orchid", "orchid.db"));
+
+/** A repo with a script that fails the way its argument says, with output that changes every run. */
+function repoWithFailure(config: Record<string, unknown> = {}) {
+  const repo = tempRepo();
+  writeFileSync(
+    path.join(repo, "fail.sh"),
+    [
+      'echo "run at $(date +%s%N) in $PWD"',
+      'echo " FAIL  test/parser.test.ts > parses $1"',
+      'echo "AssertionError: expected undefined to equal 3"',
+      'echo "    at parse ($PWD/src/parser.ts:$((RANDOM % 90 + 10)):7)"',
+      'echo " Tests  1 failed | 12 passed (13)"',
+      "exit 1",
+    ].join("\n") + "\n",
+  );
+  writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify(config));
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "script");
+  return repo;
+}
+
+describe("bug fingerprints", () => {
+  it("ignore paths, line numbers, ids and timings, but not the error", () => {
+    const a = bugFingerprint("FAIL /home/a/app/test/x.test.ts:12:3\nAssertionError: expected 1 to be 2\n    at run (/home/a/app/src/x.ts:40:9)\nDuration 1.2s");
+    const b = bugFingerprint("FAIL C:\\\\work\\\\app\\\\test\\\\x.test.ts:99:1\nAssertionError: expected 1 to be 2\n    at run (C:\\\\work\\\\app\\\\src\\\\x.ts:41:2)\nDuration 9s");
+    const c = bugFingerprint("FAIL /home/a/app/test/x.test.ts:12:3\nTypeError: cannot read properties of undefined\n    at run (/home/a/app/src/x.ts:40:9)");
+    expect(a!.fingerprint).toBe(b!.fingerprint);
+    expect(a!.fingerprint).not.toBe(c!.fingerprint);
+    expect(bugFingerprint("all good\n3 passed")).toBeUndefined();
+  });
+});
+
+describe("bugs by class", () => {
+  it("count the same failure in one task as one case, and file one root-cause item once it shows up in a second stream", async () => {
+    const repo = repoWithFailure();
+    await orchid(repo, ["stream", "open", "parser"]);
+    await orchid(repo, ["stream", "open", "cli"]);
+    await orchid(repo, ["task", "add", "T1", "Parser", "--stream", "parser", "--status", "running"]);
+    await orchid(repo, ["task", "add", "T2", "CLI", "--stream", "cli", "--status", "running"]);
+    await orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh empty"]);
+    await orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh empty"]);
+    let l = ledgerOf(repo);
+    expect(listBugs(l)).toHaveLength(1);
+    expect(l.getTask("BUG-1")).toBeUndefined();
+    l.close();
+
+    const second = await orchid(repo, ["run", "test", "--task", "T2", "--", "sh fail.sh empty"]);
+    expect(second.err).toContain("this failure (bug #1) has now shown up in T1, T2. BUG-1 in the inbox is for finding its root cause once.");
+    // A different failure is a different bug.
+    await orchid(repo, ["run", "test", "--task", "T2", "--", "sh fail.sh other"]);
+    l = ledgerOf(repo);
+    expect(l.getTask("BUG-1")).toMatchObject({ status: "inbox", lane: "fix", title: expect.stringContaining("seen in T1, T2") });
+    expect(bugHits(l, 1)).toHaveLength(3);
+    expect(listBugs(l)).toHaveLength(2);
+    l.close();
+  });
+
+  it("need a regression test to finish the root cause, reopen when the bug comes back, and keep the lesson in the stream's notes", async () => {
+    const repo = repoWithFailure({ enforcement: "block", bugs: { rootCauseAt: 1 } });
+    await orchid(repo, ["stream", "open", "parser"]);
+    await orchid(repo, ["task", "add", "T1", "Parser", "--stream", "parser", "--status", "running"]);
+    await orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh empty"]);
+    // The fix lands on its own branch, with no test.
+    git(repo, "checkout", "-q", "-b", "fix/bug-1");
+    writeFileSync(path.join(repo, "parser.js"), "module.exports = () => 3;\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "fix");
+    await orchid(repo, ["task", "update", "BUG-1", "--status", "verifying", "--force"]);
+    await orchid(repo, ["run", "test", "--task", "BUG-1", "--", "true"]);
+    const refused = await orchid(repo, ["task", "done", "BUG-1"]);
+    expect(refused.err).toMatch(/BUG-1 fixes bug #1 .* needs a regression test that reproduces it: no test file changed on this branch/);
+
+    writeFileSync(path.join(repo, "parser.test.js"), "require('node:assert').equal(require('./parser')(), 3);\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "regression test");
+    await orchid(repo, ["run", "test", "--task", "BUG-1", "--", "true"]);
+    const done = await orchid(repo, ["task", "done", "BUG-1"]);
+    expect(done.out).toBe("BUG-1: done");
+    expect(done.err).toContain('Bug #1 is marked fixed. Record what to remember so it does not come back: orchid bug lesson 1 "<one line>"');
+    const fixedAt = git(repo, "rev-parse", "HEAD");
+    await orchid(repo, ["bug", "lesson", "1", "Empty input reaches parse(); guard it at the entry, not in each caller."]);
+    expect(readFileSync(path.join(repo, ".orchid", "streams", "parser", "NOTES.md"), "utf8")).toContain("Lesson from bug #1");
+
+    // It comes back.
+    const back = await orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh empty"]);
+    expect(back.err).toContain(`bug #1 was fixed at ${fixedAt.slice(0, 10)} and is back. It is reopened as BUG-1.`);
+    const l = ledgerOf(repo);
+    expect(getBug(l, 1)).toMatchObject({ status: "open", reopened: 1, fixed_commit: fixedAt });
+    expect(l.getTask("BUG-1")!.status).toBe("inbox");
+    expect(bugReport(l, 7).regressed.map((b) => b.id)).toEqual([1]);
+    l.close();
+    expect((await orchid(repo, ["bug", "report"])).out).toContain("Fixes that did not hold:\n- #1");
+  });
+
+  it("take errors and stack traces from agents, and tell them a known bug's lesson", async () => {
+    const repo = tempRepo();
+    const trace = "TypeError: Cannot read properties of undefined (reading 'id')\n    at render (/w/a/src/ui/List.tsx:44:12)\n    at mount (/w/a/src/ui/App.tsx:9:3)";
+    expect((await orchid(repo, ["bug", "add", "-"], {}, trace)).out).toBe("Bug #1: TypeError: Cannot read properties of undefined (reading 'id')");
+    await orchid(repo, ["bug", "lesson", "1", "List items can be undefined while loading."]);
+    const again = await orchid(repo, ["bug", "add", trace.replace(/\/w\/a/g, "/home/b/other").replace("44:12", "51:2")]);
+    expect(again.out).toContain("Bug #1 again (2 hits)");
+    expect(again.out).toContain("Lesson from its fix: List items can be undefined while loading.");
+    expect((await orchid(repo, ["bug", "add", "all fine"])).err).toContain("Nothing in that looks like an error");
+  });
+});
+
+describe("flaky tests", () => {
+  it("are detected when one commit both passes and fails, and do not count against retries or repeated failures", async () => {
+    const repo = repoWithFailure({ repeatFailureLimit: 2 });
+    writeFileSync(path.join(repo, "flaky.sh"), 'if [ -f .pass ]; then rm .pass; exit 0; fi\ntouch .pass\nsh fail.sh flaky\n');
+    writeFileSync(path.join(repo, ".gitignore"), ".pass\n.orchid/\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "flaky");
+    await orchid(repo, ["task", "add", "T1", "x", "--status", "running"]);
+    await orchid(repo, ["run", "test", "--task", "T1", "--", "sh flaky.sh"]);
+    const pass = await orchid(repo, ["run", "test", "--task", "T1", "--", "sh flaky.sh"]);
+    expect(pass.err).toContain("both passed and failed on this commit: it is flaky");
+    const third = await orchid(repo, ["run", "test", "--task", "T1", "--", "sh flaky.sh"]);
+    await orchid(repo, ["run", "test", "--task", "T1", "--", "sh flaky.sh"]);
+    expect(third.err).not.toMatch(/failed the same way/);
+    const l = ledgerOf(repo);
+    expect(l.getTask("T1")!.status).toBe("running");
+    expect(bugHits(l, 1).every((h) => h.flaky === 1)).toBe(true);
+    // A worker that failed on it is not charged a retry.
+    const w = l.registerAgent({ role: "worker", id: "w1", task_id: "T1", status: "running" });
+    l.updateAgent(w.id, { status: "failed", last_summary: "tests fail" });
+    expect(healAfterFailure(l, { ...DEFAULT_CONFIG, retryBudget: 0 }, l.getAgent("w1")!, "failed")).toMatchObject({ action: "respawn" });
+    expect(l.getAgent("w1")!.last_summary).toMatch(/flaky test, not counted/);
+    expect(bugReport(l, 7).flaky).toHaveLength(1);
+    l.close();
+
+    const rep = await orchid(repo, ["run", "test", "--repeat", "4", "--", "sh flaky.sh"]);
+    expect(rep.err).toContain("2 of 4 passed: flaky.");
+  });
+});

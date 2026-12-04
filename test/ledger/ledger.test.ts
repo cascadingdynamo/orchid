@@ -18,7 +18,7 @@ describe("Ledger schema", () => {
     const tables = (ledger.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[])
       .map((r) => r.name)
       .filter((n) => !n.startsWith("sqlite_"));
-    expect(tables.sort()).toEqual(["agents", "checkpoints", "events", "kv", "questions", "runs", "sessions", "streams", "tasks"]);
+    expect(tables.sort()).toEqual(["agents", "bug_hits", "bugs", "checkpoints", "events", "kv", "questions", "runs", "sessions", "streams", "tasks"]);
     expect(ledger.db.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
   });
 

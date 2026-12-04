@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { createWriteStream, mkdirSync } from "node:fs";
+import { createWriteStream, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { isFlaky, recordBug } from "../bugs/bugs.js";
 import type { OrchidConfig } from "../config.js";
 import { gitState, type GitState } from "../git/worktrees.js";
 import type { Ledger } from "../ledger/ledger.js";
@@ -165,10 +166,40 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
   const durationMs = Date.now() - ran;
   const finished = options.ledger.finishRun(run.id, exitCode, durationMs);
   if (jobId !== undefined) options.queue.release(jobId, { durationMs });
+  const flaky = finished.clean === 1 && isFlaky(options.ledger, finished);
+  if (flaky) {
+    // Passed and failed on the same commit: earlier failures there were the test, not the code.
+    options.ledger.db
+      .prepare("UPDATE bug_hits SET flaky = 1 WHERE run_id IN (SELECT id FROM runs WHERE kind = ? AND command = ? AND commit_sha = ? AND exit_code != 0)")
+      .run(finished.kind, finished.command, finished.commit_sha);
+    options.ledger.logEvent("run.flaky", { run: finished.id, task: options.task_id ?? null, kind: finished.kind, commit: finished.commit_sha }, "orchid-run");
+    log(`orchid run: ${options.kind} both passed and failed on this commit: it is flaky. Flaky failures do not count against the task's retries. Confirm with --repeat 5.`);
+  }
+  if (exitCode !== 0) {
+    let logText = "";
+    try {
+      logText = readFileSync(logPath, "utf8");
+    } catch {
+      // No log; nothing to fingerprint.
+    }
+    const bug = recordBug(options.ledger, options.config, {
+      text: logText,
+      kind: options.kind,
+      source: "orchid-run",
+      task_id: options.task_id,
+      stream_id: options.stream_id,
+      run_id: finished.id,
+      commit_sha: finished.commit_sha ?? undefined,
+      flaky,
+    });
+    if (bug.action === "escalated") log(`orchid run: this failure (bug #${bug.bug.id}) has now shown up in ${bug.cases.join(", ")}. ${bug.taskId} in the inbox is for finding its root cause once.`);
+    else if (bug.action === "reopened") log(`orchid run: bug #${bug.bug.id} was fixed at ${bug.fixedCommit?.slice(0, 10) ?? "an earlier commit"} and is back. It is reopened as ${bug.taskId}.`);
+    else if (bug.action === "recurred" && bug.bug.lesson) log(`orchid run: this looks like bug #${bug.bug.id}. Lesson from its fix: ${bug.bug.lesson}`);
+  }
   if (exitCode !== 0 && options.task_id) {
     // A failed run sends a task in verifying back to running.
     if (options.ledger.getTask(options.task_id)?.status === "verifying") options.ledger.updateTask(options.task_id, { status: "running" });
-    const repeated = checkRepeatedFailure(options.ledger, options.config, finished);
+    const repeated = flaky ? { escalated: false } : checkRepeatedFailure(options.ledger, options.config, finished);
     if (repeated.escalated) {
       log(`orchid run: ${options.task_id} failed the same way ${options.config.repeatFailureLimit} times in a row. It is paused and the owner is asked (question #${repeated.questionId}). Stop working on it.`);
     }

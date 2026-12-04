@@ -342,7 +342,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     // The agent's task must be ready to work on: planned, dependencies done.
     const task = agent.task_id ? ctx.project.ledger.getTask(agent.task_id) : undefined;
     if (task && ctx.config.enforcement !== "off" && task.status !== "running") {
-      const gate = checkMove({ ledger: ctx.project.ledger, orchidDir: ctx.project.paths.dir, root: ctx.project.paths.root }, task, "running");
+      const gate = checkMove({ ledger: ctx.project.ledger, orchidDir: ctx.project.paths.dir, root: ctx.project.paths.root, config: ctx.config }, task, "running");
       const outcome = enforce(ctx.project.ledger, ctx.config.enforcement, task, "running", gate, { actor: "hook" });
       if (!outcome.applied) return deny(`Orchid: not spawning ${agent.id}. ${gate.reason}`);
       ctx.project.ledger.updateTask(task.id, { status: "running", owner_agent: task.owner_agent ?? agent.id });

@@ -1,3 +1,4 @@
+import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
 import type { Agent, LedgerEvent, Question, Stream, Task } from "../ledger/ledger.js";
 import type { Project } from "../ledger/project.js";
@@ -266,6 +267,7 @@ export class ControlBot {
       await this.postInboxCards();
       await this.postUnsentQuestions();
       await this.postDailyTally();
+      await this.postWeeklyBugReport();
     } finally {
       this.syncing = false;
     }
@@ -695,6 +697,17 @@ export class ControlBot {
   }
 
   /** In warn mode, once a day: how many moves block mode would have refused. */
+  /** Once every `bugs.reportDays` days, the bug report goes to #activity. */
+  private async postWeeklyBugReport(): Promise<void> {
+    const days = loadConfig(this.options.project.paths.root).bugs.reportDays;
+    const last = this.ledger.getSetting("discord.bugReportAt");
+    const now = Date.now();
+    if (last && now - Date.parse(last) < days * 86_400_000) return;
+    this.ledger.setSetting("discord.bugReportAt", new Date(now).toISOString());
+    if (!last) return; // start the clock the first time
+    await this.post("activity", formatBugReport(bugReport(this.ledger, days)));
+  }
+
   private async postDailyTally(): Promise<void> {
     const config = loadConfig(this.options.project.paths.root);
     if (config.enforcement !== "warn") return;

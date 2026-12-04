@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { DEFAULT_BUGS, type BugsConfig } from "./bugs/bugs.js";
 import { DEFAULT_USAGE, type UsageConfig } from "./streams/usage.js";
 
 /** A kind of test, build or check run through `orchid run`. */
@@ -54,6 +55,8 @@ export interface OrchidConfig {
   repeatFailureLimit: number;
   /** Open follow-up tasks a feature may collect before it pauses for your review. */
   followUpCap: number;
+  /** Bugs by class: when a recurring failure gets a root-cause task, what counts as a test file, report window. */
+  bugs: BugsConfig;
   /**
    * GitHub issues as intake. Off unless `repo` is set. Only issues with `label` sync
    * (default "orchid"). Uses the `gh` CLI's login; Orchid stores no GitHub token.
@@ -124,6 +127,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   retryBudget: 2,
   repeatFailureLimit: 3,
   followUpCap: 3,
+  bugs: DEFAULT_BUGS,
   orchestratorEditable: [".orchid/", "ROADMAP.md", "docs/"],
   requireLedgerEntryForAgents: true,
   hookCommand: "orchid",
@@ -167,6 +171,13 @@ export function loadConfig(root: string): OrchidConfig {
       throw new Error(`${CONFIG_FILE}: github.repo must look like "owner/name"`);
     }
     config.github = { label: "orchid", syncMinutes: 5, ...config.github };
+  }
+  config.bugs = { ...DEFAULT_BUGS, ...((raw as Partial<OrchidConfig>).bugs ?? {}) };
+  if (!Number.isInteger(config.bugs.rootCauseAt) || config.bugs.rootCauseAt < 1) throw new Error(`${CONFIG_FILE}: bugs.rootCauseAt must be a whole number of 1 or more`);
+  try {
+    new RegExp(config.bugs.testPattern);
+  } catch {
+    throw new Error(`${CONFIG_FILE}: bugs.testPattern is not a valid regular expression`);
   }
   const rawUsage = ((raw as Partial<OrchidConfig>).usage ?? {}) as Partial<UsageConfig>;
   config.usage = { ...DEFAULT_USAGE, ...rawUsage, pace: { ...DEFAULT_USAGE.pace, ...(rawUsage.pace ?? {}) } };

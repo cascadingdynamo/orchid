@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
+import { latestFailureFlaky } from "../bugs/bugs.js";
 import type { Agent, Ledger, Run } from "../ledger/ledger.js";
 
 /**
@@ -13,7 +14,7 @@ import type { Agent, Ledger, Run } from "../ledger/ledger.js";
  */
 
 /** Summaries that mark an agent stopped by Orchid itself, which do not count as failed attempts. */
-const NOT_A_FAILURE = /Interrupted by the usage limit/;
+const NOT_A_FAILURE = /Interrupted by the usage limit|flaky test, not counted/;
 
 export function handoffPath(orchidDir: string, streamId: string): string {
   return path.join(orchidDir, "streams", streamId, "HANDOFF.md");
@@ -64,6 +65,11 @@ export function healAfterFailure(ledger: Ledger, config: OrchidConfig, agent: Ag
   const taskId = agent.task_id;
   const task = taskId ? ledger.getTask(taskId) : undefined;
   if (!task || task.status === "done" || task.status === "dropped" || task.status === "blocked") return { action: "none" };
+  // A flaky test is not the agent's failure: note it so it is not counted against the retries.
+  const flakyRun = latestFailureFlaky(ledger, task.id);
+  if (flakyRun) {
+    ledger.updateAgent(agent.id, { last_summary: `${agent.last_summary ?? why} (flaky test, not counted: run #${flakyRun.id})` }, "supervisor");
+  }
   const attempts = failedAttempts(ledger, task.id).length;
   if (attempts > config.retryBudget) {
     const q = ledger.askQuestion({
