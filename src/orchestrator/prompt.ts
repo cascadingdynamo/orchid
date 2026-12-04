@@ -104,7 +104,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
   } catch {
     roadmapText = undefined;
   }
-  const gaps = roadmapText && !roadmapText.includes(GENERATED_ROADMAP) ? roadmapGaps(roadmapText, project.ledger.listTasks()) : [];
+  const gaps = roadmapText && !roadmapText.includes(GENERATED_ROADMAP) ? roadmapGaps(roadmapText, project.ledger.listTasks(), config.roadmapTasks) : [];
   if (gaps.length) {
     parts.push(
       "",

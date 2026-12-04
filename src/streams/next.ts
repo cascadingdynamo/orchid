@@ -250,7 +250,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     } catch {
       text = undefined;
     }
-    const gaps = text && !text.includes(GENERATED_ROADMAP) ? roadmapGaps(text, tasks) : [];
+    const gaps = text && !text.includes(GENERATED_ROADMAP) ? roadmapGaps(text, tasks, config.roadmapTasks) : [];
     if (gaps.length) return { action: "roadmap", sections: gaps, roadmap: file, waiting: refusals.length ? `ready work is waiting for a slot (${[...new Set(refusals)].join("; ")})` : undefined };
   }
 

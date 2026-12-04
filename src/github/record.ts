@@ -37,6 +37,8 @@ export interface ProjectBoard {
 
 export interface RecordResult extends SyncResult {
   created: string[];
+  /** Tasks linked to an issue their roadmap section already named. */
+  linked: string[];
   closedIssues: string[];
   reopened: number[];
   milestones: string[];
@@ -117,7 +119,7 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
   const gh = config.github!;
   const label = gh.label ?? "orchid";
   const pulled = await syncIssues(ledger, source, label);
-  const r: RecordResult = { ...pulled, created: [], closedIssues: [], reopened: [], milestones: [], epics: [], boardItems: 0, prLinks: [], skipped: [] };
+  const r: RecordResult = { ...pulled, created: [], linked: [], closedIssues: [], reopened: [], milestones: [], epics: [], boardItems: 0, prLinks: [], skipped: [] };
   // Degrade, don't fail: without write access only the intake runs, and without the project
   // scope the board is left alone. Each is reported once per pass.
   const access = await knownAccess(ledger, source, options.now ?? Date.now());
@@ -157,6 +159,17 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
   await step("issues", async () => {
     for (const t of ledger.listTasks()) {
       if (t.issue || t.status === "dropped") continue;
+      // A roadmap that already names its issue ("Task 1: ... (#113)"): link it, don't file a twin.
+      const named = /\(#(\d+)[,)]/.exec(`${t.roadmap_ref ?? ""} ${t.title}`) ?? /#(\d+)\b/.exec(t.roadmap_ref ?? "");
+      if (named) {
+        const existing = await source.get(Number(named[1]));
+        if (existing) {
+          ledger.updateTask(t.id, { issue: existing.number });
+          ledger.setSetting(`github.status:${t.id}`, t.status);
+          r.linked.push(t.id);
+          continue;
+        }
+      }
       const onRecord = t.status === "inbox" ? gh.fileInbox !== false : !!t.roadmap_ref || t.status !== "done";
       if (!onRecord) continue;
       const labels = [label, `lane:${t.lane}`, ...(t.severity !== "normal" ? [`severity:${t.severity}`] : []), ...(t.status !== "inbox" ? [QUEUED_LABEL] : []), ...(t.id.startsWith("BUG-") ? ["bug"] : [])];
@@ -229,6 +242,13 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
   await step("closing", async () => {
     for (const t of ledger.listTasks()) {
       if (!t.issue || (t.status !== "done" && t.status !== "dropped") || ledger.getSetting(`github.closed:${t.id}`)) continue;
+      // An issue several tasks share (Tasks 1 to 3 of #113) closes with the last of them.
+      const sharing = ledger.listTasks().filter((o) => o.issue === t.issue && o.id !== t.id);
+      if (sharing.some((o) => o.status !== "done" && o.status !== "dropped")) {
+        ledger.setSetting(`github.closed:${t.id}`, "shared");
+        if (t.status === "done") await source.comment(t.issue, `${t.id} (${t.title}) is done; ${sharing.filter((o) => o.status !== "done" && o.status !== "dropped").map((o) => o.id).join(", ")} still open here.`);
+        continue;
+      }
       const issue = await source.get(t.issue);
       ledger.setSetting(`github.closed:${t.id}`, t.status);
       if (!issue || issue.state === "closed") continue;
@@ -319,7 +339,7 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
 export function formatRecordResult(r: RecordResult): string {
   const parts = [
     `in: ${r.added.length} new, ${r.promoted.length} promoted, ${r.closed.length} closed on GitHub`,
-    `out: ${r.created.length} issue(s) filed, ${r.closedIssues.length} closed, ${r.reopened.length} reopened, ${r.milestones.length} milestone(s), ${r.epics.length} epic(s), ${r.boardItems} board update(s)`,
+    `out: ${r.created.length} issue(s) filed, ${r.linked.length} linked to existing issues, ${r.closedIssues.length} closed, ${r.reopened.length} reopened, ${r.milestones.length} milestone(s), ${r.epics.length} epic(s), ${r.boardItems} board update(s)`,
   ];
   const lines = [`GitHub ${parts.join("; ")}.`];
   for (const p of r.prLinks) lines.push(`PR #${p.pr} (stream ${p.stream}) does not link issue(s) ${p.missing.map((n) => `#${n}`).join(", ")}: add "Closes #n" to its description.`);

@@ -114,10 +114,13 @@ const DONE_MARK = /(✅|\[x\]|\(done\)|^status:\s*done\b|^done\.?$)/im;
  * Roadmap sections that no task refers to and that are not marked done. A fresh ledger with a
  * roadmap is not "done"; it has not been read yet (round 3: `next` said "the roadmap may be done").
  */
-export function roadmapGaps(roadmap: string, tasks: Pick<Task, "roadmap_ref" | "title">[]): string[] {
+export function roadmapGaps(roadmap: string, tasks: Pick<Task, "roadmap_ref" | "title">[], taskHeading?: string): string[] {
+  // A plan-shaped roadmap has prose sections too ("How this plan runs"); taskHeading picks the work units.
+  const only = taskHeading ? new RegExp(taskHeading, "i") : undefined;
   const refs = tasks.map((t) => (t.roadmap_ref ?? "").trim().toLowerCase()).filter(Boolean);
   const norm = (s: string) => s.toLowerCase().replace(/[`*_]/g, "").trim();
   return roadmapLeaves(roadmap)
+    .filter((s) => !only || only.test(s.heading))
     .filter((s) => !DONE_MARK.test(s.heading) && !DONE_MARK.test(s.body.split("\n")[0] ?? ""))
     .filter((s) => {
       const h = norm(s.heading);

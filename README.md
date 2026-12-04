@@ -154,6 +154,11 @@ Orchid uses the `gh` login on your machine and stores no GitHub token. Every
   the issues and milestones instead; `next` no longer reads it for gaps.
 - **Stream threads** in Discord get a line with the PR and issue links when they change.
 
+A roadmap section that names its issue, such as `### Task 1: Seam (#113)`, links the task to
+#113 instead of filing a new issue; tasks that share an issue close it with the last of them.
+For a plan-shaped roadmap with prose sections, set `"roadmapTasks": "^Task \\d+:"` so only
+those headings count as work.
+
 On a repository that already has issues, start with `"dryRun": true` in `github` (or
 `orchid issues sync --dry-run`): the sync prints every issue, milestone, label and comment
 it would write and changes nothing, and the daemon does not sync. Then `--apply` once, or

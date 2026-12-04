@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { checkPlan } from "../../src/ledger/gates.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { roadmapSection } from "../../src/ledger/plans.js";
+import { roadmapGaps, roadmapSection } from "../../src/ledger/plans.js";
 import { git, tempRepo } from "../helpers.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
@@ -111,6 +111,12 @@ describe("draft plans for roadmap tasks", () => {
     await orchid(repo, ["task", "add", "T", "Text", "--ref", "Text", "--status", "done"]);
     next = await orchid(repo, ["next"], ORCH);
     expect(next.out).toBe("Nothing to start: Nothing is ready. The roadmap may be done.");
+  });
+
+  it("counts only the headings roadmapTasks names in a plan-shaped roadmap", () => {
+    const plan = "# Plan\n\n## How this plan runs\nprose\n\n## Stage 1\n\n### Task 1: Seam (#113)\nx\n\n### Task 2: Helpers\ny\n\n## Redo-better candidates\nz\n";
+    expect(roadmapGaps(plan, [])).toEqual(["How this plan runs", "Task 1: Seam (#113)", "Task 2: Helpers", "Redo-better candidates"]);
+    expect(roadmapGaps(plan, [{ roadmap_ref: "Task 1:", title: "Seam" }], "^Task \\d+:")).toEqual(["Task 2: Helpers"]);
   });
 
   it("lists the roadmap sections without a task in every orchestrator prompt until they are added", async () => {

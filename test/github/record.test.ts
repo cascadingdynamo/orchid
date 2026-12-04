@@ -90,6 +90,24 @@ describe("GitHub as the record", () => {
     expect(pulled.closed).toEqual([]);
   });
 
+  it("links tasks to an issue their roadmap heading names, and closes it with the last of them", async () => {
+    const { ledger, config, gh } = setup({ roadmap: false });
+    gh.add({ number: 113, title: "Tests that race real disk work", labels: ["bug"] });
+    ledger.addTask({ id: "K1", title: "One file-I/O seam", status: "planned", roadmap_ref: "Task 1: One file-I/O seam and the slow-disk mode (#113)" });
+    ledger.addTask({ id: "K2", title: "Shared settle helpers", status: "planned", roadmap_ref: "Task 2: Shared settle helpers and path comparison (#113)" });
+    const r = await syncGitHub(ledger, config, gh);
+    expect(r.linked.sort()).toEqual(["K1", "K2"]);
+    expect(r.created).toEqual([]);
+    expect(ledger.getTask("K1")!.issue).toBe(113);
+    ledger.updateTask("K1", { status: "done" });
+    await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(113)!.state).toBe("open");
+    expect(gh.comments.at(-1)!.body).toBe("K1 (One file-I/O seam) is done; K2 still open here.");
+    ledger.updateTask("K2", { status: "done" });
+    await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(113)!.state).toBe("closed");
+  });
+
   it("lets GitHub win on title, milestone and priority", async () => {
     const { ledger, config, gh } = setup();
     seed(ledger);

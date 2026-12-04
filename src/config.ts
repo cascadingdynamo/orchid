@@ -29,6 +29,11 @@ export type Enforcement = "off" | "warn" | "block";
 export interface OrchidConfig {
   /** Roadmap file the orchestrator works from, relative to the root. */
   roadmap: string;
+  /**
+   * A regular expression for the roadmap headings that are units of work, such as "^Task \\d+:"
+   * for a plan file whose other sections are prose. Default: every leaf heading.
+   */
+  roadmapTasks?: string;
   /** Rules files the orchestrator must follow (your existing rules tooling plugs in here). */
   rules: string[];
   /**
@@ -210,6 +215,13 @@ export function loadConfig(root: string): OrchidConfig {
       throw new Error(`${CONFIG_FILE}: github.project must be {"owner": "name", "number": n}`);
     }
     config.github = { label: "orchid", syncMinutes: 5, ...config.github };
+  }
+  if (config.roadmapTasks !== undefined) {
+    try {
+      new RegExp(config.roadmapTasks);
+    } catch (err) {
+      throw new Error(`${CONFIG_FILE}: roadmapTasks is not a valid regular expression: ${(err as Error).message}`);
+    }
   }
   config.reuse = { ...DEFAULT_REUSE, ...((raw as Partial<OrchidConfig>).reuse ?? {}) };
   for (const key of ["catalog", "protected"] as const) {
