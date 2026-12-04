@@ -1,0 +1,62 @@
+import type { OrchidConfig } from "../config.js";
+
+/**
+ * Orchid's own permission policy for supervised sessions. Claude Code ignores a
+ * project's permission rules until the folder is trusted interactively, and an
+ * SDK session cannot show a prompt, so the supervisor answers permission requests
+ * itself through the SDK's `canUseTool` callback.
+ */
+
+export type PermissionDecision = { allow: true } | { allow: false; reason: string };
+
+/** Tools that read or plan and never need asking. */
+const ALWAYS = new Set(["Read", "Glob", "Grep", "LS", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "WebSearch", "WebFetch"]);
+const EDIT = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+
+/** Characters that chain, redirect or substitute commands. */
+const SHELL_META = /[;&|`$<>\n]/;
+
+/** True when the command is exactly one of the allowed programs, with any arguments. */
+export function bashAllowed(command: string, prefixes: string[]): boolean {
+  const cmd = command.trim();
+  // Quoted text is an argument, not shell syntax: '...' always, "..." unless it expands something.
+  const unquoted = cmd.replace(/'[^']*'/g, "''").replace(/"[^"$`\\]*"/g, '""');
+  if (!cmd || SHELL_META.test(unquoted)) return false;
+  return prefixes.some((p) => cmd === p || cmd.startsWith(p + " "));
+}
+
+export function decidePermission(
+  tool: string,
+  input: Record<string, unknown>,
+  context: { agentId?: string },
+  config: OrchidConfig,
+): PermissionDecision {
+  const worker = Boolean(context.agentId);
+  if (ALWAYS.has(tool)) return { allow: true };
+
+  // Edits: the PreToolUse hook already keeps the orchestrator out of source files.
+  if (EDIT.has(tool)) return { allow: true };
+
+  // Only the orchestrator spawns workers; the PreToolUse hook checks the ledger entry.
+  if (tool === "Agent" || tool === "Task") {
+    return worker ? { allow: false, reason: "Workers do not spawn their own subagents." } : { allow: true };
+  }
+
+  if (tool === "Bash") {
+    const command = String(input.command ?? "");
+    const prefixes = [config.hookCommand, "orchid", ...(worker ? config.workerBash : config.orchestratorBash)];
+    if (bashAllowed(command, prefixes)) return { allow: true };
+    return {
+      allow: false,
+      reason:
+        `Orchid denied this command for the ${worker ? "worker" : "orchestrator"}: \`${command.slice(0, 200)}\`. ` +
+        "Run one plain command at a time (no pipes, chaining or redirects). Allowed programs: " +
+        `${prefixes.join(", ")}. The human can add more in orchid.config.json (${worker ? "workerBash" : "orchestratorBash"}).`,
+    };
+  }
+
+  return {
+    allow: false,
+    reason: `Orchid does not allow the ${tool} tool in supervised sessions. The human can allow it with allowedTools in orchid.config.json.`,
+  };
+}

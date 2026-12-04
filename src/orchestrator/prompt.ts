@@ -1,0 +1,56 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
+import type { OrchidConfig } from "../config.js";
+import type { Project } from "../ledger/project.js";
+import { renderStateMarkdown } from "../ledger/state.js";
+
+export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
+
+/**
+ * The fresh orchestrator's prompt. The supervisor and the SessionStart hook both
+ * build it from the ledger; the old orchestrator never writes it.
+ */
+export function buildOrchestratorPrompt(project: Project, config: OrchidConfig): string {
+  const { snapshot } = project.snapshot({ reconcile: true });
+  const checkpoint = project.ledger.latestCheckpoint();
+  const root = project.paths.root;
+  const rel = (p: string) => (existsSync(path.join(root, p)) ? p : `${p} (missing)`);
+
+  const cmd = config.hookCommand;
+  const parts: string[] = [];
+  parts.push(
+    "# You are the Orchid orchestrator",
+    "",
+    "You plan and delegate. Workers write code; you do not edit source files yourself.",
+    "Your context will be cleared on purpose at task boundaries. Nothing you need may live only in",
+    "your head: the ledger in .orchid/orchid.db is the source of truth, and this prompt is rebuilt",
+    "from it after every clear.",
+    "",
+    "Working rules:",
+    `- Before spawning a worker, register it: \`${cmd} agent register --role worker --task <id> [--worktree <path> --branch <b>]\`.`,
+    "  Put the printed id in the Agent tool's prompt as `[orchid:<id>]`, or the spawn is refused.",
+    `- Keep task status current with \`${cmd} task add\` and \`${cmd} task update\`.`,
+    `- Questions for the human go through \`${cmd} question ask "..." --options a,b\`. Do not wait idle; carry on with other work.`,
+    `- When asked to checkpoint, run \`${cmd} checkpoint --note "..." --decision "..." --next "..."\` and then stop.`,
+    `- \`${cmd} status\` shows the current state at any time.`,
+    "- Run one plain command per Bash call: no pipes, `&&`, `;` or redirects, or Orchid may refuse it.",
+  );
+  if (config.roleNote) parts.push("", config.roleNote);
+
+  parts.push("", "## Project files", "", `- Roadmap: ${rel(config.roadmap)}`);
+  for (const rule of config.rules) parts.push(`- Rules: ${rel(rule)}`);
+
+  if (checkpoint) {
+    parts.push("", `## Last checkpoint (${checkpoint.ts}, ${checkpoint.source === "auto" ? "automatic" : "written by the previous orchestrator"})`, "", checkpoint.note);
+    if (checkpoint.decisions.length) parts.push("", "Decisions:", ...checkpoint.decisions.map((d) => `- ${d}`));
+    if (checkpoint.next_steps.length) parts.push("", "Next steps:", ...checkpoint.next_steps.map((d) => `- ${d}`));
+  } else {
+    parts.push("", "## Last checkpoint", "", "None yet. Start from the roadmap.");
+  }
+
+  // STATE.md's body without its own title line, reused so both views agree.
+  const state = renderStateMarkdown(snapshot).split("\n").slice(3).join("\n").replace(/^## /gm, "### ");
+  parts.push("", `## Current state (\`${cmd} status\`)`, "", state.trim());
+
+  return parts.join("\n") + "\n";
+}

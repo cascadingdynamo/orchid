@@ -1,0 +1,114 @@
+import {
+  AsyncQueue,
+  type ContextUsage,
+  type OrchestratorSession,
+  type SessionEvent,
+  type SessionRunner,
+  type StartOptions,
+} from "./session.js";
+
+/**
+ * What the fake orchestrator does with each message it receives. It can emit
+ * events (text, compaction) and act on the world (write to the ledger, as a real
+ * orchestrator would by running `orchid` commands). The fake ends the turn after
+ * the script returns, unless the script ends it itself.
+ */
+export type FakeScript = (message: string, session: FakeSession) => void | Promise<void>;
+
+export class FakeSession implements OrchestratorSession {
+  readonly queue = new AsyncQueue<SessionEvent>();
+  readonly received: string[] = [];
+  usage: ContextUsage = { fraction: 0.1, totalTokens: 20_000, maxTokens: 200_000 };
+  closed = false;
+  interrupted = 0;
+  private inbox: string[] = [];
+  private busy = false;
+  private turnEnded = false;
+
+  constructor(
+    readonly options: StartOptions,
+    private readonly script: FakeScript,
+  ) {
+    this.queue.push({ type: "init", sessionId: options.sessionId });
+    this.inbox.push(options.firstMessage);
+    queueMicrotask(() => void this.pump());
+  }
+
+  get events(): AsyncIterable<SessionEvent> {
+    return this.queue;
+  }
+
+  emit(event: SessionEvent): void {
+    this.queue.push(event);
+  }
+
+  setUsage(fraction: number): void {
+    this.usage = { fraction, totalTokens: Math.round(fraction * 200_000), maxTokens: 200_000 };
+  }
+
+  /** End the current turn now (for scripts that want to fail it or end it early). */
+  endTurn(ok = true, error?: string): void {
+    this.turnEnded = true;
+    this.emit({ type: "turn_end", ok, error });
+  }
+
+  /** Simulate the process dying. */
+  crash(error = "process exited with code 1"): void {
+    this.closed = true;
+    this.emit({ type: "exit", error });
+    this.queue.end();
+  }
+
+  send(text: string): void {
+    if (this.closed) throw new Error("Session is closed");
+    this.inbox.push(text);
+    void this.pump();
+  }
+
+  private async pump(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      while (this.inbox.length && !this.closed) {
+        const message = this.inbox.shift()!;
+        this.received.push(message);
+        this.turnEnded = false;
+        await this.script(message, this);
+        if (!this.turnEnded && !this.closed) this.emit({ type: "turn_end", ok: true });
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async contextUsage(): Promise<ContextUsage | undefined> {
+    return this.usage;
+  }
+
+  async interrupt(): Promise<void> {
+    this.interrupted++;
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.emit({ type: "exit" });
+    this.queue.end();
+  }
+}
+
+export class FakeSessionRunner implements SessionRunner {
+  readonly sessions: FakeSession[] = [];
+
+  constructor(public script: FakeScript = () => {}) {}
+
+  start(options: StartOptions): FakeSession {
+    const session = new FakeSession(options, (m, s) => this.script(m, s));
+    this.sessions.push(session);
+    return session;
+  }
+
+  get current(): FakeSession | undefined {
+    return this.sessions.at(-1);
+  }
+}

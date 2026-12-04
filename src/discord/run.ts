@@ -1,0 +1,33 @@
+import { DiscordJsChatClient } from "./discordjs.js";
+import { HelloBot } from "./hello.js";
+
+function required(name: string): string {
+  const value = process.env[name];
+  if (!value) {
+    console.error(`Missing ${name}. Copy .env.example to .env and fill it in.`);
+    process.exit(1);
+  }
+  return value;
+}
+
+const client = new DiscordJsChatClient(required("DISCORD_TOKEN"), required("DISCORD_GUILD_ID"));
+const bot = new HelloBot(client, {
+  ownerId: required("DISCORD_OWNER_ID"),
+  inboxChannel: process.env.DISCORD_INBOX_CHANNEL || "inbox",
+});
+
+try {
+  await bot.start();
+} catch (err) {
+  console.error((err as Error).message);
+  await client.disconnect().catch(() => undefined);
+  process.exit(1);
+}
+console.log("Orchid hello bot is running. Ctrl+C to stop.");
+
+const shutdown = async () => {
+  await bot.stop();
+  process.exit(0);
+};
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

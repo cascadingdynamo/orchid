@@ -1,0 +1,335 @@
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { FakeSessionRunner, type FakeScript, type FakeSession } from "../../src/supervisor/fake.js";
+import { Supervisor, type ClearReason } from "../../src/supervisor/supervisor.js";
+import { FakeSessionProbe, tempRepo } from "../helpers.js";
+
+async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
+  const start = Date.now();
+  while (!cond()) {
+    if (Date.now() - start > ms) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+function setup(script: FakeScript = () => {}, config: Partial<OrchidConfig> = {}) {
+  const repo = tempRepo();
+  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const runner = new FakeSessionRunner(script);
+  const supervisor = new Supervisor({
+    project,
+    config: { ...DEFAULT_CONFIG, ...config },
+    runner,
+    checkpointTimeoutMs: 500,
+    restartDelayMs: 5,
+  });
+  const alerts: string[] = [];
+  const clears: { reason: ClearReason; checkpoint: string }[] = [];
+  const texts: string[] = [];
+  supervisor.on({
+    alert: (t) => alerts.push(t),
+    cleared: (c) => clears.push(c),
+    text: (t) => texts.push(t),
+  });
+  return { repo, project, runner, supervisor, alerts, clears, texts, ledger: project.ledger };
+}
+
+/** A well-behaved orchestrator: answers checkpoint requests by writing one. */
+function obedient(project: () => Project, extra?: FakeScript): FakeScript {
+  return async (message, session) => {
+    if (message.includes("checkpoint now")) {
+      project().ledger.addCheckpoint({ note: `Checkpoint from ${session.options.sessionId}`, next_steps: ["keep going"] });
+      session.emit({ type: "text", text: "Checkpoint saved." });
+      return;
+    }
+    await extra?.(message, session);
+  };
+}
+
+describe("Supervisor", () => {
+  it("starts the orchestrator with a prompt built from the ledger and the supervisor env", async () => {
+    const t = setup();
+    t.ledger.addTask({ id: "T1", title: "Write the parser" });
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    expect(s.options.systemPromptAppend).toContain("You are the Orchid orchestrator");
+    expect(s.options.systemPromptAppend).toContain("Write the parser");
+    expect(s.options.env).toMatchObject({ ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1", ORCHID_SESSION_ID: s.options.sessionId });
+    expect(t.ledger.getSession(s.options.sessionId)).toMatchObject({ source: "startup", ended_at: null });
+    await t.supervisor.stop();
+    expect(t.ledger.getSession(s.options.sessionId)!.end_reason).toBe("stop");
+  });
+
+  it("removes API key variables from the orchestrator's environment unless API billing is allowed", async () => {
+    process.env.ANTHROPIC_API_KEY = "sk-test-not-real";
+    try {
+      const t = setup();
+      await t.supervisor.start();
+      const env = t.runner.current!.options.env;
+      expect("ANTHROPIC_API_KEY" in env && env.ANTHROPIC_API_KEY !== undefined).toBe(false);
+      expect(env.HOME).toBe(process.env.HOME);
+      await t.supervisor.stop();
+
+      const allowed = setup(() => {}, { allowApiBilling: true });
+      await allowed.supervisor.start();
+      expect(allowed.runner.current!.options.env.ANTHROPIC_API_KEY).toBe("sk-test-not-real");
+      await allowed.supervisor.stop();
+    } finally {
+      delete process.env.ANTHROPIC_API_KEY;
+    }
+  });
+
+  it("answers permission requests itself, alerts once per kind of denial, and logs every one", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    expect(s.options.env.PATH).toBe(process.env.PATH); // plain `orchid` needs no shim
+    const ask = s.options.canUseTool!;
+    expect(await ask("Bash", { command: "orchid status" }, {})).toEqual({ allow: true });
+    const denied = await ask("Bash", { command: "npm install left-pad" }, {});
+    expect(denied.allow).toBe(false);
+    await ask("Bash", { command: "npm install left-pad" }, {});
+    expect(t.alerts.filter((a) => a.includes("npm install left-pad"))).toHaveLength(1);
+    expect(t.ledger.listEvents({ kind: "permission.denied" })).toHaveLength(2);
+    await t.supervisor.stop();
+  });
+
+  it("puts a shim for the configured command on PATH and uses it in the checkpoint request", async () => {
+    let t!: ReturnType<typeof setup>;
+    t = setup(obedient(() => t.project, (m, s) => s.setUsage(m.startsWith("Orchid") ? 0.2 : 0.7)), { hookCommand: "node /opt/orchid/main.js" });
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    expect(s.options.env.PATH!.split(path.delimiter)[0]).toBe(path.join(t.project.paths.dir, "bin"));
+    expect(s.options.systemPromptAppend).toContain("`node /opt/orchid/main.js status`");
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.supervisor.sendFromHuman("work");
+    await waitFor(() => t.clears.length === 1, "clear");
+    expect(s.received.find((m) => m.includes("checkpoint now"))).toContain("`node /opt/orchid/main.js checkpoint");
+    expect(t.ledger.getSession(s.options.sessionId)!.tokens_at_end).toBe(140000);
+    await t.supervisor.stop();
+    expect(t.ledger.getSession(t.runner.current!.options.sessionId)!.tokens_at_end).not.toBeNull();
+  });
+
+  it("clears at the context threshold: checkpoint, verify, close, reload with the checkpoint", async () => {
+    let t!: ReturnType<typeof setup>;
+    t = setup(obedient(() => t.project, (m, s) => s.setUsage(m.startsWith("Orchid") ? 0.2 : 0.65)));
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.supervisor.sendFromHuman("do some big work");
+    await waitFor(() => t.runner.sessions.length === 2, "a second session");
+    const [first, second] = t.runner.sessions as [FakeSession, FakeSession];
+    expect(first.received.at(-1)).toContain("orchid checkpoint");
+    expect(first.closed).toBe(true);
+    expect(t.ledger.getSession(first.options.sessionId)!.end_reason).toBe("clear");
+    expect(second.options.systemPromptAppend).toContain(`Checkpoint from ${first.options.sessionId}`);
+    expect(t.clears[0]).toMatchObject({ reason: "context", checkpoint: "agent" });
+    await t.supervisor.stop();
+  });
+
+  it("does not clear on the threshold when no checkpoint is written, then forces it the second time", async () => {
+    const t = setup((m, s) => s.setUsage(m.startsWith("Orchid") ? 0.2 : 0.7)); // never checkpoints
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.supervisor.sendFromHuman("work");
+    await waitFor(() => t.alerts.some((a) => a.includes("was not cleared")), "first refusal");
+    expect(t.runner.sessions).toHaveLength(1);
+    // The next turn triggers again; the second failure forces an automatic checkpoint.
+    t.supervisor.sendFromHuman("carry on");
+    await waitFor(() => t.runner.sessions.length === 2, "forced clear", 5000);
+    expect(t.clears[0]).toMatchObject({ reason: "context", checkpoint: "auto" });
+    expect(t.ledger.latestCheckpoint()!.source).toBe("auto");
+    await t.supervisor.stop();
+  });
+
+  it("warns once instead of looping when a fresh session starts above the threshold", async () => {
+    let t!: ReturnType<typeof setup>;
+    t = setup(obedient(() => t.project, (_m, s) => s.setUsage(0.8)));
+    await t.supervisor.start();
+    for (let i = 0; i < 3; i++) {
+      await waitFor(() => !t.supervisor.status().turnActive, "turn");
+      t.supervisor.sendFromHuman(`more ${i}`);
+    }
+    await waitFor(() => !t.supervisor.status().turnActive, "turn");
+    expect(t.clears).toHaveLength(0);
+    expect(t.alerts.filter((a) => a.includes("already uses 80%"))).toHaveLength(1);
+    await t.supervisor.stop();
+  });
+
+  it("clears after a compaction instead of letting a second one happen", async () => {
+    let t!: ReturnType<typeof setup>;
+    let compacted = false;
+    t = setup(
+      obedient(() => t.project, (_m, s) => {
+        if (!compacted) {
+          compacted = true;
+          s.emit({ type: "compacted", trigger: "auto", preTokens: 150_000 });
+        }
+      }),
+    );
+    await t.supervisor.start();
+    await waitFor(() => t.clears.length === 1, "clear");
+    expect(t.clears[0]!.reason).toBe("compaction");
+    expect(t.ledger.getSession(t.runner.sessions[0]!.options.sessionId)!.compactions).toBe(1);
+    await t.supervisor.stop();
+  });
+
+  it("clears when the PreCompact hook asks for it through the ledger", async () => {
+    let t!: ReturnType<typeof setup>;
+    let asked = false;
+    t = setup(
+      obedient(() => t.project, () => {
+        if (!asked) {
+          asked = true;
+          t.ledger.logEvent("clear.requested", { reason: "compaction" }, "hook");
+        }
+      }),
+    );
+    await t.supervisor.start();
+    await waitFor(() => t.clears.length === 1, "clear");
+    expect(t.clears[0]!.reason).toBe("compaction");
+    await t.supervisor.stop();
+  });
+
+  it("clears at a task boundary once a delegation round has finished", async () => {
+    let t!: ReturnType<typeof setup>;
+    let round = 0;
+    t = setup(
+      obedient(() => t.project, (_m, s) => {
+        s.setUsage(0.3);
+        if (round++ === 0) {
+          const a = t.ledger.registerAgent({ role: "worker", status: "running" });
+          t.ledger.updateAgent(a.id, { status: "done", last_summary: "merged" });
+        }
+      }),
+    );
+    await t.supervisor.start();
+    await waitFor(() => t.clears.length === 1, "clear");
+    expect(t.clears[0]!.reason).toBe("task_boundary");
+    await t.supervisor.stop();
+  });
+
+  it("does not treat a round as finished while another agent is still running", async () => {
+    let t!: ReturnType<typeof setup>;
+    t = setup(
+      obedient(() => t.project, (_m, s) => {
+        s.setUsage(0.3);
+        t.ledger.registerAgent({ role: "worker", status: "running" });
+        const done = t.ledger.registerAgent({ role: "worker", status: "running" });
+        t.ledger.updateAgent(done.id, { status: "done" });
+      }),
+    );
+    await t.supervisor.start();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(t.clears).toHaveLength(0);
+    await t.supervisor.stop();
+  });
+
+  it("runs a manual /clear at the next turn boundary", async () => {
+    let t!: ReturnType<typeof setup>;
+    t = setup(obedient(() => t.project));
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.supervisor.requestClear();
+    await waitFor(() => t.clears.length === 1, "clear");
+    expect(t.clears[0]!.reason).toBe("manual");
+    await t.supervisor.stop();
+  });
+
+  it("queues human messages during a turn and delivers them after", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const t = setup(async (m) => {
+      if (m.startsWith("Orchid started")) await gate;
+    });
+    await t.supervisor.start();
+    t.supervisor.sendFromHuman("how is it going?");
+    expect(t.runner.current!.received).toHaveLength(1);
+    release();
+    await waitFor(() => t.runner.current!.received.includes("how is it going?"), "delivery");
+    await t.supervisor.stop();
+  });
+
+  it("restarts after a crash with backoff, and halts after repeated crashes until resumed", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    t.runner.current!.crash();
+    await waitFor(() => t.runner.sessions.length === 2, "restart");
+    expect(t.ledger.getSession(t.runner.sessions[0]!.options.sessionId)!.end_reason).toBe("crash");
+    t.runner.current!.crash();
+    await waitFor(() => t.runner.sessions.length === 3, "second restart");
+    t.runner.current!.crash();
+    await waitFor(() => t.supervisor.state === "halted", "halt");
+    expect(t.alerts.at(-1)).toMatch(/Stopped restarting/);
+    await t.supervisor.resume();
+    expect(t.runner.sessions).toHaveLength(4);
+    expect(t.supervisor.state).toBe("running");
+    await t.supervisor.stop();
+  });
+
+  it("marks sessions left open by a dead supervisor as crashed on start", async () => {
+    const t = setup();
+    t.ledger.startSession("left-over", "startup");
+    await t.supervisor.start();
+    expect(t.ledger.getSession("left-over")!.end_reason).toBe("crash");
+    expect(t.alerts[0]).toMatch(/never ended cleanly/);
+    await t.supervisor.stop();
+  });
+
+  it("pause interrupts and persists; resume carries on", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const t = setup(async (m) => {
+      if (m.startsWith("Orchid started")) await gate;
+    });
+    await t.supervisor.start();
+    await t.supervisor.pause();
+    expect(t.runner.current!.interrupted).toBe(1);
+    expect(t.ledger.getSetting("paused")).toBe("1");
+    release();
+    t.supervisor.sendFromHuman("queued while paused");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(t.runner.current!.received).not.toContain("queued while paused");
+
+    // A new supervisor process stays paused.
+    const again = new Supervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner });
+    await again.start();
+    expect(again.state).toBe("paused");
+    expect(t.runner.sessions).toHaveLength(1);
+
+    await t.supervisor.resume();
+    await waitFor(() => t.runner.current!.received.some((m) => m.startsWith("Orchid: resumed")), "resume");
+    expect(t.ledger.getSetting("paused")).toBeUndefined();
+    await t.supervisor.stop();
+  });
+
+  it("a long run clears itself several times with no manual handoff", async () => {
+    let t!: ReturnType<typeof setup>;
+    let usage = 0.1;
+    let worked = 0;
+    t = setup(
+      obedient(() => t.project, (m, s) => {
+        worked++;
+        usage += 0.1;
+        if (m.startsWith("Orchid reloaded")) usage = 0.1;
+        s.setUsage(usage);
+        s.emit({ type: "text", text: `turn ${worked}` });
+      }),
+    );
+    await t.supervisor.start();
+    for (let i = 0; i < 30; i++) {
+      await waitFor(() => !t.supervisor.status().turnActive && t.supervisor.state === "running", `turn ${i}`);
+      t.supervisor.sendFromHuman(`keep going ${i}`);
+    }
+    await waitFor(() => t.clears.length >= 4, "several clears");
+    expect(t.clears.every((c) => c.checkpoint === "agent")).toBe(true);
+    const ids = t.runner.sessions.map((s) => s.options.sessionId);
+    expect(new Set(ids).size).toBe(ids.length);
+    // Every reload got the previous session's checkpoint.
+    for (let i = 1; i < t.runner.sessions.length; i++) {
+      expect(t.runner.sessions[i]!.options.systemPromptAppend).toContain(`Checkpoint from ${ids[i - 1]}`);
+    }
+    await t.supervisor.stop();
+  });
+});

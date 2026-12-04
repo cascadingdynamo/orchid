@@ -1,0 +1,116 @@
+import path from "node:path";
+import Database from "better-sqlite3";
+import { describe, expect, it } from "vitest";
+import { Ledger } from "../../src/ledger/ledger.js";
+import { SCHEMA_VERSION } from "../../src/ledger/schema.js";
+import { tempDir } from "../helpers.js";
+
+function clock(start = "2026-12-04T10:00:00.000Z") {
+  let t = new Date(start).getTime();
+  return () => new Date((t += 1000));
+}
+
+const memory = () => new Ledger(":memory:", { now: clock() });
+
+describe("Ledger schema", () => {
+  it("creates all tables and records the schema version", () => {
+    const ledger = memory();
+    const tables = (ledger.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[])
+      .map((r) => r.name)
+      .filter((n) => !n.startsWith("sqlite_"));
+    expect(tables.sort()).toEqual(["agents", "checkpoints", "events", "kv", "questions", "sessions", "tasks"]);
+    expect(ledger.db.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
+  });
+
+  it("reopens an existing file without re-running migrations", () => {
+    const file = path.join(tempDir(), ".orchid", "orchid.db");
+    const a = new Ledger(file);
+    a.registerAgent({ role: "worker" });
+    a.close();
+    const b = new Ledger(file);
+    expect(b.listAgents()).toHaveLength(1);
+    b.close();
+  });
+
+  it("refuses a ledger written by a newer Orchid", () => {
+    const file = path.join(tempDir(), "orchid.db");
+    const raw = new Database(file);
+    raw.pragma("user_version = 999");
+    raw.close();
+    expect(() => new Ledger(file)).toThrow(/newer/);
+  });
+});
+
+describe("agents", () => {
+  it("registers with generated ids per role", () => {
+    const ledger = memory();
+    expect(ledger.registerAgent({ role: "orchestrator" }).id).toBe("orch-1");
+    expect(ledger.registerAgent({ role: "worker" }).id).toBe("worker-1");
+    expect(ledger.registerAgent({ role: "worker" }).id).toBe("worker-2");
+    ledger.registerAgent({ role: "worker", id: "worker-10" });
+    expect(ledger.registerAgent({ role: "worker" }).id).toBe("worker-11");
+  });
+
+  it("rejects duplicate ids, bad roles, and bad statuses", () => {
+    const ledger = memory();
+    ledger.registerAgent({ role: "worker", id: "w" });
+    expect(() => ledger.registerAgent({ role: "worker", id: "w" })).toThrow(/exists/);
+    expect(() => ledger.registerAgent({ role: "boss" as never })).toThrow(/role/);
+    expect(() => ledger.updateAgent("w", { status: "sleeping" as never })).toThrow(/status/);
+    expect(() => ledger.updateAgent("nope", { status: "done" })).toThrow(/No agent/);
+  });
+
+  it("updates only changed fields and logs each change as an event", () => {
+    const ledger = memory();
+    const a = ledger.registerAgent({ role: "worker", task_id: "T1" });
+    const b = ledger.updateAgent(a.id, { status: "running", task_id: "T1", last_summary: "started" });
+    expect(b.status).toBe("running");
+    expect(b.updated_at > a.updated_at).toBe(true);
+
+    const same = ledger.updateAgent(a.id, { status: "running" });
+    expect(same.updated_at).toBe(b.updated_at);
+
+    const events = ledger.listEvents();
+    expect(events.map((e) => e.kind)).toEqual(["agent.registered", "agent.updated"]);
+    expect(events[1]!.payload).toEqual({
+      id: a.id,
+      from: { status: "queued", last_summary: null },
+      to: { status: "running", last_summary: "started" },
+    });
+  });
+});
+
+describe("tasks and questions", () => {
+  it("stores depends_on as a list and round-trips it", () => {
+    const ledger = memory();
+    ledger.addTask({ id: "T1", title: "Ledger" });
+    ledger.addTask({ id: "T2", title: "CLI", depends_on: ["T1"], roadmap_ref: "Phase 2" });
+    expect(ledger.getTask("T2")!.depends_on).toEqual(["T1"]);
+    ledger.updateTask("T2", { status: "running", depends_on: ["T1", "T0"] });
+    expect(ledger.getTask("T2")).toMatchObject({ status: "running", depends_on: ["T1", "T0"] });
+  });
+
+  it("answers an open question once", () => {
+    const ledger = memory();
+    const q = ledger.askQuestion({ text: "Merge?", options: ["yes", "no"], agent_id: "orch-1" });
+    expect(ledger.listQuestions("open")).toHaveLength(1);
+    ledger.answerQuestion(q.id, "yes");
+    expect(ledger.listQuestions("open")).toHaveLength(0);
+    expect(ledger.getQuestion(q.id)).toMatchObject({ status: "answered", answer: "yes", options: ["yes", "no"] });
+    expect(() => ledger.answerQuestion(q.id, "no")).toThrow(/already/);
+  });
+});
+
+describe("transactions", () => {
+  it("rolls back the row and its event together when a write fails", () => {
+    const ledger = memory();
+    expect(() =>
+      ledger.transaction(() => {
+        ledger.registerAgent({ role: "worker", id: "w1" });
+        throw new Error("boom");
+      }),
+    ).toThrow("boom");
+    expect(ledger.listAgents()).toHaveLength(0);
+    expect(ledger.listEvents()).toHaveLength(0);
+  });
+});

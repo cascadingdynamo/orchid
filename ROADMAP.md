@@ -1,0 +1,74 @@
+# Orchid roadmap
+
+Each phase is useful without the next. A phase is done when its done criterion is met and
+covered by tests (or, where it needs real Discord or a real Claude session, listed under
+"Test locally").
+
+| # | Phase | Status |
+|---|-------|--------|
+| 1 | Hello from Discord | Built against a fake. Needs a local test with a real bot. |
+| 2 | Ledger and CLI | Done, tested offline against real temporary git repos. |
+| 3 | Hooks and `orchid init` | Built and tested with recorded payloads. Needs a local `/clear` test in real Claude Code. |
+| 4 | Supervisor | Built and tested with a scripted fake session. Needs a real multi-hour run. |
+| 5 | Discord control | Built and tested with a fake Discord client. Needs a real server. |
+| 6 | Polish | Templates, multi-project, crash recovery and a read-only dashboard built and tested. |
+
+## 1. Hello from Discord
+
+The bot posts to #inbox and echoes your reply, locked to your user ID.
+
+Done when a phone notification arrives and a reply round-trips.
+
+## 2. Ledger and CLI
+
+Schema, `orchid status`, `orchid agent register` and `orchid agent update`, reconcile
+against `git worktree list`, and the `.orchid/STATE.md` snapshot.
+
+Done when you can kill everything, run `orchid status`, and see every agent and worktree
+correctly.
+
+## 3. Hooks and `orchid init`
+
+`SessionStart` injection, `PreCompact` checkpoint, `SubagentStop` updates, `PreToolUse`
+guards, and `orchid init` to wire them.
+
+Done when a plain `/clear` in Claude Code gives a fresh orchestrator that knows its agents
+with no handoff note.
+
+## 4. Supervisor
+
+Launch the orchestrator through the Agent SDK, watch context use, and run checkpoint,
+clear, and reload on the clear triggers (task boundary, second compaction coming, context
+above a threshold that starts at 60 percent, manual `/clear`).
+
+Done when a multi-hour run clears itself several times with no manual handoff.
+
+## 5. Discord control
+
+Questions with buttons in #inbox, slash commands (`/status /agents /pause /resume /clear
+/answer`), the `tasks` forum with running, blocked, done tags, alerts, and an ntfy push
+fallback.
+
+Done when you can steer a whole session from your phone.
+
+## 6. Polish
+
+Project templates for `orchid init`, multi-project support, crash recovery, and an
+optional dashboard over Tailscale.
+
+## Test locally
+
+Everything above runs offline against fakes. These need the real thing:
+
+1. **Discord (phases 1 and 5).** Create the server and bot (see README), then run
+   `npm run bot` and check a phone notification arrives and a reply echoes. Then run
+   `orchid supervise` and try every slash command, a question button, and a task post.
+2. **Hooks (phase 3).** Run `orchid init` in a real repo, start Claude Code there, and
+   check the orchestrator's first message shows it knows the ledger. Register a worker,
+   type `/clear`, and check the fresh session still knows about it.
+3. **Supervisor (phase 4).** Run `orchid supervise` on a real roadmap for a few hours and
+   check the #alerts channel shows several context resets with orchestrator-written
+   checkpoints, and that no work is lost across them.
+4. **SDK details.** The Agent SDK adapter (`src/supervisor/sdk.ts`) and the discord.js
+   adapter (`src/discord/discordjs.ts`) are type-checked against the installed packages
+   but have never talked to the real services.

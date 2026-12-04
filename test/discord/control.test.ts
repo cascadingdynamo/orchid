@@ -1,0 +1,217 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { ControlBot } from "../../src/discord/control.js";
+import { FakeChatClient } from "../../src/discord/fake.js";
+import { MemoryNotifier, NtfyNotifier } from "../../src/discord/notify.js";
+import { splitMessage } from "../../src/discord/chat.js";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { Supervisor } from "../../src/supervisor/supervisor.js";
+import { FakeSessionProbe, tempRepo } from "../helpers.js";
+
+const OWNER = "owner-1";
+const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity" };
+
+async function waitFor(cond: () => boolean, what = "condition", ms = 3000) {
+  const start = Date.now();
+  while (!cond()) {
+    if (Date.now() - start > ms) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+async function setup(options: { supervised?: boolean; forum?: boolean } = {}) {
+  const repo = tempRepo();
+  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const client = new FakeChatClient(CHANNELS, options.forum === false ? [] : ["tasks"]);
+  const notifier = new MemoryNotifier();
+  const runner = new FakeSessionRunner((m, s) => {
+    if (m.includes("orchid checkpoint")) project.ledger.addCheckpoint({ note: "cp" });
+    else s.emit({ type: "text", text: `heard: ${m.slice(0, 40)}` });
+  });
+  const supervisor = options.supervised
+    ? new Supervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500 })
+    : undefined;
+  const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, notifier, pollMs: 0 });
+  await bot.start();
+  if (supervisor) await supervisor.start();
+  return { repo, project, client, notifier, runner, supervisor, bot, ledger: project.ledger };
+}
+
+describe("ControlBot", () => {
+  it("registers the six slash commands and says hello in #inbox", async () => {
+    const t = await setup();
+    expect(t.client.commands.map((c) => c.name)).toEqual(["status", "agents", "pause", "resume", "clear", "answer"]);
+    expect(t.client.inChannel("inbox")[0]!.content).toMatch(/online/);
+  });
+
+  it("posts questions to #inbox with buttons and records the answer from a press", async () => {
+    const t = await setup();
+    const q = t.ledger.askQuestion({ text: "Merge the lexer?", agent_id: "orch-1" });
+    await t.bot.sync();
+    const msg = t.client.inChannel("inbox").at(-1)!;
+    expect(msg.content).toContain("Question #1");
+    expect(msg.buttons!.map((b) => b.label)).toEqual(["Approve", "Reject", "Answer later"]);
+    expect(t.ledger.getQuestion(q.id)!.discord_message_id).toBe(msg.id);
+
+    await t.client.press(msg.id, `q:${q.id}:later`, OWNER);
+    expect(t.ledger.getQuestion(q.id)!.status).toBe("open");
+
+    await t.client.press(msg.id, `q:${q.id}:approve`, OWNER);
+    expect(t.ledger.getQuestion(q.id)).toMatchObject({ status: "answered", answer: "Approved" });
+    expect(msg.content).toContain("Answered: **Approved**");
+    expect(msg.buttons).toEqual([]);
+  });
+
+  it("uses the question's own options as buttons", async () => {
+    const t = await setup();
+    const q = t.ledger.askQuestion({ text: "Which DB?", options: ["sqlite", "postgres"] });
+    await t.bot.sync();
+    const msg = t.client.inChannel("inbox").at(-1)!;
+    expect(msg.buttons!.map((b) => b.label)).toEqual(["sqlite", "postgres", "Answer later"]);
+    await t.client.press(msg.id, `q:${q.id}:o1`, OWNER);
+    expect(t.ledger.getQuestion(q.id)!.answer).toBe("postgres");
+  });
+
+  it("ignores presses, commands and chat from anyone but the owner", async () => {
+    const t = await setup({ supervised: true });
+    const q = t.ledger.askQuestion({ text: "Deploy?" });
+    await t.bot.sync();
+    const msg = t.client.inChannel("inbox").at(-1)!;
+    await t.client.press(msg.id, `q:${q.id}:approve`, "stranger");
+    expect(t.ledger.getQuestion(q.id)!.status).toBe("open");
+    expect(await t.client.command("clear", "stranger")).toEqual(["Orchid only takes commands from its owner."]);
+    await t.client.deliver({ authorId: "stranger", channelId: "c-orch", content: "rm -rf everything" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.runner.current!.received.join("\n")).not.toContain("rm -rf");
+    await t.supervisor!.stop();
+  });
+
+  it("answers with /answer and passes the answer to the orchestrator", async () => {
+    const t = await setup({ supervised: true });
+    t.ledger.askQuestion({ text: "Use tabs?" });
+    await t.bot.sync();
+    expect(await t.client.command("answer", OWNER, { id: 1, text: "Spaces, two of them" })).toEqual(["Question #1 answered."]);
+    await waitFor(() => t.runner.current!.received.some((m) => m.includes("Spaces, two of them")), "answer relayed");
+    expect(await t.client.command("answer", OWNER, { id: 1, text: "again" })).toEqual(["Question #1 is already answered."]);
+    await t.supervisor!.stop();
+  });
+
+  it("relays #orchestrator chat both ways", async () => {
+    const t = await setup({ supervised: true });
+    await waitFor(() => !t.supervisor!.status().turnActive, "first turn");
+    await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "what are you on?" });
+    await waitFor(() => t.client.inChannel("orchestrator").some((m) => m.content.includes("heard: what are you on?")), "reply");
+    await t.supervisor!.stop();
+  });
+
+  it("runs /status, /agents, /pause, /resume and /clear", async () => {
+    const t = await setup({ supervised: true });
+    t.ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", status: "running", last_summary: "on it" });
+    const [status] = await t.client.command("status", OWNER);
+    expect(status).toContain("Orchestrator: **running**");
+    expect(status).toContain("Agents: 1 running");
+    expect((await t.client.command("agents", OWNER))[0]).toContain("`w1` running on T1: on it");
+
+    await t.client.command("pause", OWNER);
+    expect(t.supervisor!.state).toBe("paused");
+    await t.client.command("resume", OWNER);
+    expect(t.supervisor!.state).toBe("running");
+
+    await waitFor(() => !t.supervisor!.status().turnActive, "idle");
+    await t.client.command("clear", OWNER);
+    await waitFor(() => t.runner.sessions.length === 2, "clear");
+    await waitFor(() => t.client.inChannel("alerts").some((m) => m.content.startsWith("Context reset (manual)")), "reset alert");
+    await t.supervisor!.stop();
+  });
+
+  it("keeps one forum post per task with status tags, and archives it when done", async () => {
+    const t = await setup();
+    t.ledger.addTask({ id: "T1", title: "Lexer" });
+    await t.bot.sync();
+    expect(t.client.posts).toHaveLength(1);
+    const post = t.client.posts[0]!;
+    expect(post).toMatchObject({ title: "T1: Lexer", tagIds: [], archived: false });
+
+    t.ledger.updateTask("T1", { status: "running" });
+    await t.bot.sync();
+    expect(post.tagIds).toEqual(["tag-running"]);
+    t.ledger.updateTask("T1", { status: "blocked" });
+    await t.bot.sync();
+    expect(post.tagIds).toEqual(["tag-blocked"]);
+    t.ledger.updateTask("T1", { status: "done" });
+    await t.bot.sync();
+    expect(post).toMatchObject({ tagIds: ["tag-done"], archived: true });
+    expect(t.client.posts).toHaveLength(1);
+  });
+
+  it("routes agent changes: activity for routine, #inbox for blocked or stalled, #alerts for failures and orphans", async () => {
+    const t = await setup();
+    t.ledger.registerAgent({ role: "worker", id: "w1" });
+    t.ledger.updateAgent("w1", { status: "running" });
+    t.ledger.updateAgent("w1", { status: "blocked", last_summary: "needs an API key" });
+    t.ledger.updateAgent("w1", { status: "stalled" });
+    t.ledger.updateAgent("w1", { status: "failed", last_summary: "tests red" });
+    t.ledger.logEvent("worktree.orphan", { path: "/r/wt-x", branch: "feat/x" }, "reconcile");
+    await t.bot.sync();
+    const text = (c: string) => t.client.inChannel(c).map((m) => m.content).join("\n");
+    expect(text("activity")).toContain("w1 (worker) registered");
+    expect(text("activity")).toContain("w1 started");
+    expect(text("inbox")).toContain("w1 is blocked: needs an API key");
+    expect(text("inbox")).toContain("w1 is stalled");
+    expect(text("alerts")).toContain("w1 failed: tests red");
+    expect(text("alerts")).toContain("Orphan worktree: /r/wt-x (feat/x)");
+  });
+
+  it("does not repost old events after a restart", async () => {
+    const t = await setup();
+    t.ledger.registerAgent({ role: "worker", id: "w1" });
+    await t.bot.sync();
+    const before = t.client.sent.length;
+    const bot2 = new ControlBot(t.client, { ownerId: OWNER, project: t.project, pollMs: 0 });
+    await bot2.start();
+    expect(t.client.sent.length).toBe(before + 1); // just the hello
+  });
+
+  it("falls back to push notifications for urgent messages when Discord is down", async () => {
+    const t = await setup();
+    t.client.failSends = true;
+    t.ledger.registerAgent({ role: "worker", id: "w1" });
+    t.ledger.updateAgent("w1", { status: "failed", last_summary: "boom" });
+    t.ledger.askQuestion({ text: "Still there?" });
+    await t.bot.sync();
+    await t.bot.sync();
+    expect(t.notifier.pushed.map((p) => p.message)).toEqual(["w1 failed: boom", "Still there?"]);
+  });
+
+  it("works without a forum channel and says so", async () => {
+    const t = await setup({ forum: false });
+    expect(t.client.inChannel("alerts")[0]!.content).toMatch(/No forum channel named tasks/);
+    t.ledger.addTask({ id: "T1", title: "x" });
+    await t.bot.sync();
+    expect(t.client.posts).toHaveLength(0);
+  });
+});
+
+describe("NtfyNotifier", () => {
+  it("posts the message with a title and high priority", async () => {
+    const calls: { url: string; init: { headers: Record<string, string>; body: string } }[] = [];
+    const n = new NtfyNotifier("https://ntfy.example/topic", async (url, init) => {
+      calls.push({ url, init });
+      return { ok: true, status: 200 };
+    });
+    await n.push("Orchid: #alerts", "worker failed");
+    expect(calls[0]).toMatchObject({ url: "https://ntfy.example/topic", init: { body: "worker failed", headers: { Title: "Orchid: #alerts", Priority: "4" } } });
+    const failing = new NtfyNotifier("u", async () => ({ ok: false, status: 500 }));
+    await expect(failing.push("t", "m")).rejects.toThrow(/500/);
+  });
+});
+
+describe("splitMessage", () => {
+  it("splits on line breaks under the limit", () => {
+    const text = Array.from({ length: 50 }, (_, i) => `line ${i} `.repeat(10)).join("\n");
+    const chunks = splitMessage(text, 500);
+    expect(chunks.every((c) => c.length <= 500)).toBe(true);
+    expect(chunks.join("\n")).toBe(text);
+  });
+});

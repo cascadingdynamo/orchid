@@ -1,0 +1,266 @@
+# Decisions
+
+Newest last. Each entry says what was decided and why.
+
+## 2026-12-04: Stack and test strategy
+
+- TypeScript on Node 20+, ESM. better-sqlite3 for the ledger, discord.js for the bot,
+  commander for the CLI, vitest for tests, tsx to run TypeScript directly.
+- Every outside dependency sits behind an interface with an in-memory fake, because the
+  first build happens in a cloud session that cannot reach Discord or a local Claude
+  Code install. Reconcile tests use real temporary git repositories, since git is
+  available everywhere and faking its output would hide porcelain parsing bugs.
+
+## 2026-12-04: Phase 1 owner lock
+
+The hello bot drops every message whose author is not `DISCORD_OWNER_ID`, and every
+message from a bot, before any other handling. The check lives in the shared bot code,
+not in the discord.js adapter, so the fake exercises it too.
+
+## 2026-12-04: Ledger details beyond the plan
+
+- **`stalled` is a real agent status.** The plan lists queued, running, blocked, done,
+  failed, abandoned, but reconcile marks dead running agents `stalled`, so the schema
+  allows it. Done, failed and abandoned are terminal and reconcile never touches them.
+- **`agents.pid` column added.** Reconcile needs some way to tell whether a session is
+  live. Until the phase 4 supervisor can say which sessions it launched, an agent may
+  record a pid, and `PidSessionProbe` checks it with `kill(pid, 0)`. Running agents
+  without a pid are reported as "could not check" and left alone, rather than guessed at.
+- **Queued agents are not abandoned for a missing worktree.** The plan requires a ledger
+  entry before a worker is spawned, so an agent can legitimately exist before its
+  worktree does. Only agents that have started (running, blocked, stalled) are marked
+  abandoned when their worktree disappears.
+- **A worktree git still lists but whose directory is gone** is shown as MISSING, not as
+  an orphan. Orchid never runs `git worktree prune`.
+- **One ledger per repository, shared by all worktrees.** The ledger lives under the main
+  worktree (found with `git rev-parse --git-common-dir`), so a worker running
+  `orchid agent update` from its own worktree writes to the same file. `ORCHID_ROOT`
+  overrides this.
+- **Event log stays quiet.** `orchid status` reconciles on every run, so reconcile only
+  logs an event when it changes something, and logs each orphan once.
+- **Tasks and questions got minimal CLI commands** (`task add/update`,
+  `question ask/answer`) so STATE.md has something to show and phase 5 has a base.
+- **STATE.md is written atomically** (temp file and rename) after every write command.
+- `orchid init` (phase 3) must add `.orchid/` to the target repo's `.gitignore`.
+
+## 2026-12-04: Hook and Agent SDK check (for phases 3 and 4)
+
+Checked against code.claude.com/docs/en/hooks and the Agent SDK TypeScript, sessions and
+hooks pages on 2026-12-04. Re-check before building phase 3, since these change often.
+
+Where reality matches the plan:
+
+- `SessionStart` has matchers `startup`, `resume`, `clear`, `compact`, `fork`, and can
+  inject context through plain stdout or `hookSpecificOutput.additionalContext`.
+- `SubagentStop` gets `agent_id`, `agent_type`, `agent_transcript_path` and
+  `last_assistant_message`, which is enough to update the ledger entry.
+- `PreToolUse` gets `tool_name` and `tool_input` and can deny with exit code 2 or
+  `hookSpecificOutput.permissionDecision: "deny"`. Matchers like `Edit|Write` match
+  exact tool names.
+- Every hook gets `session_id`, `transcript_path` and `cwd`. Inside a subagent it also
+  gets `agent_id`, which is how the edit guard can tell the orchestrator from a worker.
+- The SDK (`@anthropic-ai/claude-agent-sdk`, `query()`) loads project settings, hooks
+  and CLAUDE.md by default, and also accepts hooks as in-process callbacks.
+
+Where reality differs from the plan, or adds to it:
+
+- **PreCompact can block compaction** (exit 2 or `"decision": "block"`). For a proactive
+  auto-compaction Claude Code skips it and carries on. But when compaction is a recovery
+  from a context-limit error, blocking makes the current request fail. Plan: block only
+  while the supervisor is ready to checkpoint and clear right away, and keep the
+  threshold trigger (60 percent) well below the auto-compact window so that case is rare.
+- **The subagent tool is called `Agent`, not `Task`.** The "require a ledger entry
+  before spawning a worker" guard matches `Agent`.
+- **`SubagentStart` exists** (it cannot block). It can register or mark running the
+  ledger entry automatically, so the orchestrator does less bookkeeping.
+- **The SDK reports context use directly.** `Query.getContextUsage()` returns
+  `totalTokens`, `maxTokens`, `percentage` and `autoCompactThreshold`, and the stream
+  emits a `compact_boundary` system message with `pre_tokens` after a compaction. The
+  supervisor can drive the threshold and "second compaction" triggers from these.
+- **The SDK has no clear call.** A supervisor "clear" means closing the current
+  `query()` and starting a new one without `resume`. The new session's `SessionStart`
+  source is then `startup`, not `clear`, so the supervisor should pass the fresh prompt
+  itself (system prompt append or first message) and not rely on the hook alone. The
+  `SessionStart` hook still covers a human typing `/clear` in a terminal session.
+- `PostCompact` and `SessionEnd` also exist and may be useful for the `sessions` table.
+
+Open question 2 in the plan (SDK or `claude -p --resume`) now leans to the SDK, because
+`getContextUsage()` and the compaction message give the supervisor what it needs without
+parsing transcripts.
+
+## 2026-12-04: Phase 3 hooks
+
+- **One entry point, `orchid hook <name>`,** for session-start, pre-compact,
+  post-compact, subagent-start, subagent-stop and pre-tool-use. `orchid init` writes
+  them into `.claude/settings.json`, keeps any hooks you already have, and replaces only
+  its own entries, so it is safe to re-run. `--command` sets how hooks call Orchid
+  (default `orchid`, which needs `npm link` or a global install).
+- **Who is the orchestrator.** `ORCHID_ROLE` wins (the supervisor sets it). Otherwise a
+  hook inside a subagent (payload has `agent_id`) is a worker, a session whose git
+  top-level is the main worktree is the orchestrator, and a session in a linked worktree
+  is a worker. Worker sessions get no prompt injection and no edit guard.
+- **Linking a spawn to the ledger.** The orchestrator registers a worker, then puts
+  `[orchid:<id>]` in the Agent tool's prompt. PreToolUse refuses the spawn unless that
+  agent exists and is queued, and logs `agent.spawn_requested`. SubagentStart's payload
+  has no prompt, so it claims the oldest requested spawn without a session and stores
+  the subagent's `agent_id` as the agent's `session_id`. Two spawns in the same instant
+  could be paired the wrong way round; the cost is two swapped summaries, which is
+  acceptable for now. SubagentStop marks it done with its last message as the summary.
+- **The edit guard covers Edit, Write, MultiEdit and NotebookEdit,** not Bash. A shell
+  command can still write files; blocking that reliably would need parsing commands.
+  The allowed paths come from `orchestratorEditable` in `orchid.config.json`.
+- **PreCompact always saves an automatic checkpoint** (source `auto`, with the
+  orchestrator's last message from the transcript). Under the supervisor
+  (`ORCHID_SUPERVISED=1`) it blocks auto compaction with exit 2 and logs
+  `clear.requested`; manual `/compact` is never blocked. Unsupervised, it lets
+  compaction run and tells the summary to stay short because the ledger holds the state.
+- **Checkpoints get their own table** (migration 2), plus a `kv` table for supervisor
+  settings and `compactions`/`source` columns on `sessions`.
+- **No SessionEnd hook.** `sessions.end_reason` only allows clear, compact and crash,
+  and a normal exit is none of those. Sessions left open are closed as `crash` by the
+  supervisor's crash recovery.
+
+## 2026-12-04: Phase 4 supervisor
+
+- **A session runner interface** (`SessionRunner`/`OrchestratorSession`) with two
+  implementations: the Agent SDK adapter and a scripted fake. The supervisor is tested
+  entirely against the fake, including a simulated long run with many clears.
+- **The fresh prompt goes in as a system prompt append** on Claude Code's own preset,
+  plus a short first user message. Under the supervisor (`ORCHID_SUPERVISED=1`) the
+  SessionStart hook records the session but does not inject the prompt a second time.
+- **The supervisor picks the session id** (`sessionId` option) and passes it as
+  `ORCHID_SESSION_ID`, so hooks, checkpoints and the `sessions` table agree.
+- **Trigger order** follows the plan: task boundary, then compaction, then the context
+  threshold, with manual `/clear` first because you asked for it. Details:
+  - Task boundary = some agent reached done, failed or abandoned during this session and
+    nothing is queued, running or blocked. It is skipped while context use is under
+    `boundaryMinFraction` (default 15 percent) so tiny rounds do not throw away a nearly
+    empty session.
+  - "Second compaction about to happen" is implemented as "a compaction has happened in
+    this session, so clear at the next turn boundary". The supervisor also blocks auto
+    compaction through the PreCompact hook and clears instead.
+  - A fresh session already above the threshold would be cleared forever. The supervisor
+    alerts once and does not clear on context for that session.
+- **Checkpoint verification.** The supervisor asks for `orchid checkpoint`, waits for the
+  turn (10 minutes by default), and checks for a new orchestrator-written checkpoint row.
+  It asks twice. If there is still none: for a compaction or manual clear it writes an
+  automatic checkpoint (with the last orchestrator message) and clears, with an alert;
+  for a boundary or threshold clear it alerts and tries again after the next turn,
+  forcing it on the second failure.
+- **Human messages** from #orchestrator are queued during a turn and delivered at the
+  next turn boundary, including after a clear.
+- **Crash recovery.** An unexpected session exit is recorded as `crash`, alerted, and
+  restarted with a doubling delay. After 3 crashes in 10 minutes the supervisor halts
+  and waits for `/resume`. On start, sessions left open by a dead supervisor are marked
+  crashed. `stop` was added to `end_reason` for a clean shutdown (migration 1 was edited
+  rather than adding a migration, since no ledger has been created from it yet).
+- **Pause persists** in the ledger's `kv` table, so a restarted daemon stays paused.
+
+## 2026-12-04: Phase 5 Discord control
+
+- **The bot mirrors the ledger** by polling its events (every 2 seconds) and remembers
+  the last event it handled, so a restart does not repost history. Everything (CLI,
+  hooks, buttons) writes to the ledger and the bot reacts, so there is one path.
+- **Routing:** routine agent changes and checkpoints to #activity; blocked and stalled
+  agents and questions to #inbox; failures, abandoned agents, orphan worktrees and
+  context resets to #alerts; orchestrator chat to #orchestrator.
+- **Questions** use their own options as buttons (up to 4) plus "Answer later", or
+  Approve / Reject / Answer later when they have none. `/answer id text` covers free
+  text. An answer from anywhere is passed to the orchestrator as a message.
+- **Owner lock** on messages, buttons and commands. Others get a one-line refusal on
+  buttons and commands (Discord shows an error otherwise) and nothing else.
+- **ntfy fallback** fires only when a send to #inbox or #alerts fails, and once per
+  question.
+- **Forum:** one post per task, tags running/blocked/done created if missing, archived
+  when done or dropped. Without a forum channel the bot alerts once and carries on.
+
+## 2026-12-04: Phase 6 polish
+
+- **`orchid init --template default|node|python`**; node and python add a worker rules
+  file and list it in `rules`.
+- **Multi-project:** `orchid supervise --projects projects.json` runs several projects in
+  one process on one Discord client. Each project gets its own channels, prefixed with
+  its name by default (`#app-inbox`, `app-tasks`), and answers only commands and buttons
+  used in its own channels. A `supervise: false` entry (or `--watch-only`) mirrors the
+  ledger without running an orchestrator.
+- **Dashboard:** `--dashboard <port>` serves a read-only page and `/api/status` on
+  127.0.0.1 only. Expose it with `tailscale serve`, never on a public interface; it has
+  no login.
+
+## 2026-12-04: Fixes from the first real-machine test
+
+The first local run (report on PR 1) found the supervised orchestrator blocked on every
+command, because Claude Code ignores a project's permission rules until the folder has
+been trusted interactively, and an SDK session cannot show a prompt.
+
+- **Orchid answers permission requests itself** through the SDK's `canUseTool`
+  (`src/supervisor/permissions.ts`). The orchestrator may run Orchid and `git`; workers
+  may run the programs in `workerBash` (git, npm, node, pytest and similar); both may
+  read and edit (the PreToolUse hook still keeps the orchestrator out of source files);
+  only the orchestrator may spawn subagents. A Bash command is allowed only when it is a
+  single plain command: pipes, `&&`, `;`, redirects and substitution outside quotes are
+  refused, so an allowed program cannot smuggle in another. `orchestratorBash`,
+  `workerBash` and `allowedTools` in `orchid.config.json` widen this.
+- **Every refusal is logged** (`permission.denied`, `guard.denied` events) and the first
+  refusal of each kind per supervisor run is sent to #alerts, so a blocked orchestrator
+  is visible instead of silently idle.
+- **The configured command is used everywhere.** The prompt, the checkpoint request and
+  the hook refusals say `hookCommand`, not a bare `orchid`. Supervised sessions also get
+  `.orchid/bin/orchid`, a shim that runs `hookCommand`, at the front of PATH.
+- **SessionEnd hook.** An unsupervised session that exits normally is recorded as
+  `stop`, and one ended by `/clear` as `clear`, instead of being marked crashed later.
+  Under the supervisor the hook does nothing, because the supervisor records its own
+  sessions and the two would race.
+- **`tokens_at_end` is recorded on stop** as well as on clear.
+- **`.npmrc` sets `ignore-scripts=true`.** better-sqlite3 ships prebuilt binaries but npm
+  still tried to compile it on a machine without a compiler. No dependency needs an
+  install script (esbuild's is optional), and the suite passes with them skipped.
+- **The node template creates a `package.json`** with `node --test`, so its worker rule
+  "run npm test" works from the start.
+- Fixed a race where the supervisor could deliver a message to a session that was stopped
+  while it was checking context use.
+
+## 2026-12-04: Runs on the Claude Code subscription, not the API
+
+Marc asked that Orchid be a Claude Code tool on his subscription, not an API application.
+Checked code.claude.com (agent-sdk/overview, headless, iam) on 2026-12-04:
+
+- The Agent SDK is Claude Code packaged as a library: it starts the Claude Code CLI as a
+  subprocess, and that CLI uses the same credentials as `claude` in a terminal. The
+  documented order is: an `ANTHROPIC_API_KEY` in the environment wins in non-interactive
+  use; otherwise the subscription login from `/login` is used, which is the default for
+  Pro and Max users. `--bare` mode never uses the subscription; Orchid does not use it.
+- The SDK overview says third-party developers may not offer claude.ai login or rate
+  limits in products they make available to others without approval. Orchid is a
+  personal tool that runs on your own machine with your own login, which is the same as
+  running `claude` yourself; if it were ever shared as a product, that rule would apply.
+- **Decision: keep the SDK, but pin it to the subscription.** Rewriting the supervisor to
+  drive `claude -p --input-format stream-json` would run the same CLI with the same
+  login, while losing `getContextUsage()` and the in-process permission callback. So:
+  - The orchestrator's environment has `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`
+    removed (the SDK's `env` replaces the subprocess environment, so they are really
+    gone). `"allowApiBilling": true` in orchid.config.json turns this off.
+  - The SDK runs the `claude` on your PATH (`pathToClaudeCodeExecutable`), the same CLI
+    you log in with, instead of its bundled copy. `claudePath` in the config overrides it.
+  - `orchid supervise` runs `claude auth status` first and refuses to start if Claude
+    Code is not logged in, or is logged in with an API key or a cloud provider, unless
+    `allowApiBilling` is set. It prints which login it is using.
+
+## 2026-12-04: The supervisor alone labels its sessions
+
+Marc's local re-run showed every supervised session recorded as `startup`, even those
+launched after a clear. The supervisor starts each session as a new Claude Code process, so
+the SessionStart hook always receives `source: startup` and was overwriting the
+supervisor's `clear` or `crash` label. Under `ORCHID_SUPERVISED=1` the SessionStart hook now
+leaves the sessions table to the supervisor, as SessionEnd already did. Orchid does start a
+fresh process rather than sending `/clear`; that is by design (see "Supervisor triggers").
+
+## 2026-12-04: A clear message when the bot is not in the server
+
+- Marc's step 5 hit `Unknown Guild` (10004) and got a raw discord.js stack trace. A guild
+  lookup that fails with 10004 or Missing Access (50001) now ends in one line that names
+  the server ID and gives an invite link built from the application ID, with exactly the
+  permissions the bot needs (`src/discord/invite.ts`). `npm run bot` prints it and exits 1;
+  `orchid supervise` prints it through the CLI's usual error line.
+- View Channels and Read Message History are now in the listed permissions and the invite.
+  A fresh server grants them to @everyone, but a private channel would not.

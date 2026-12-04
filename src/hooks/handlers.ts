@@ -1,0 +1,296 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import type { OrchidConfig } from "../config.js";
+import { normalizePath } from "../git/worktrees.js";
+import type { Project } from "../ledger/project.js";
+import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
+import { AGENT_TAG_PATTERN, buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+
+/**
+ * Claude Code hook handlers. Payload shapes follow code.claude.com/docs/en/hooks as
+ * checked on 2026-12-04 (see docs/decisions.md). Every field is treated as optional,
+ * because payloads change between releases.
+ */
+export interface HookPayload {
+  session_id?: string;
+  transcript_path?: string;
+  cwd?: string;
+  hook_event_name?: string;
+  /** Present when the hook fires inside a subagent. */
+  agent_id?: string;
+  agent_type?: string;
+  // SessionStart
+  source?: string;
+  // PreCompact
+  trigger?: string;
+  // SessionEnd
+  reason?: string;
+  // SubagentStop
+  last_assistant_message?: string;
+  agent_transcript_path?: string;
+  // PreToolUse
+  tool_name?: string;
+  tool_input?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface HookResult {
+  exitCode: number;
+  stdout?: string;
+  stderr?: string;
+}
+
+export interface HookContext {
+  project: Project;
+  config: OrchidConfig;
+  env: NodeJS.ProcessEnv;
+}
+
+export const HOOK_EVENTS = {
+  "session-start": "SessionStart",
+  "session-end": "SessionEnd",
+  "pre-compact": "PreCompact",
+  "post-compact": "PostCompact",
+  "subagent-start": "SubagentStart",
+  "subagent-stop": "SubagentStop",
+  "pre-tool-use": "PreToolUse",
+} as const;
+export type HookName = keyof typeof HOOK_EVENTS;
+
+const OK: HookResult = { exitCode: 0 };
+const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+const SPAWN_TOOLS = new Set(["Agent", "Task"]);
+
+/**
+ * Who this hook is running for. ORCHID_ROLE (set by the supervisor) wins. Otherwise
+ * a hook inside a subagent is a worker, a session in the main worktree is the
+ * orchestrator, and a session in a linked worktree is a worker.
+ */
+export function hookRole(payload: HookPayload, ctx: HookContext): "orchestrator" | "worker" {
+  if (payload.agent_id) return "worker";
+  const fromEnv = ctx.env.ORCHID_ROLE;
+  if (fromEnv === "orchestrator" || fromEnv === "worker") return fromEnv;
+  const cwd = payload.cwd ?? process.cwd();
+  try {
+    const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).trim();
+    return normalizePath(top) === ctx.project.paths.root ? "orchestrator" : "worker";
+  } catch {
+    return "worker";
+  }
+}
+
+function json(value: unknown): string {
+  return JSON.stringify(value);
+}
+
+export function sessionStart(payload: HookPayload, ctx: HookContext): HookResult {
+  if (hookRole(payload, ctx) !== "orchestrator") return OK;
+  const { ledger } = ctx.project;
+  const source = payload.source ?? "startup";
+  // The supervisor records its own sessions and why each began (startup, clear, crash).
+  // To Claude Code every supervised launch is a new process, so the hook would see
+  // "startup" and overwrite the supervisor's label.
+  if (payload.session_id && ctx.env.ORCHID_SUPERVISED !== "1") {
+    if (source === "clear") {
+      for (const s of ledger.openSessions()) if (s.id !== payload.session_id) ledger.endSession(s.id, "clear");
+    }
+    ledger.startSession(payload.session_id, source);
+  }
+  // Under the supervisor the prompt is passed in directly; injecting it again would duplicate it.
+  if (ctx.env.ORCHID_SUPERVISED === "1") return OK;
+  const prompt = buildOrchestratorPrompt(ctx.project, ctx.config);
+  return {
+    exitCode: 0,
+    stdout: json({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: prompt } }),
+  };
+}
+
+/** Text of the last assistant message in a Claude Code JSONL transcript, if readable. */
+export function lastAssistantText(transcriptPath: string | undefined, maxChars = 2000): string | undefined {
+  if (!transcriptPath || !existsSync(transcriptPath)) return undefined;
+  const lines = readFileSync(transcriptPath, "utf8").trimEnd().split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      const entry = JSON.parse(lines[i]!);
+      const message = entry.message ?? entry;
+      if ((entry.type ?? message.role) !== "assistant" && message.role !== "assistant") continue;
+      const content = message.content;
+      const text =
+        typeof content === "string"
+          ? content
+          : Array.isArray(content)
+            ? content
+                .filter((b: { type?: string }) => b?.type === "text")
+                .map((b: { text?: string }) => b.text ?? "")
+                .join("\n")
+            : "";
+      if (text.trim()) return text.trim().slice(-maxChars);
+    } catch {
+      // Skip lines that are not JSON.
+    }
+  }
+  return undefined;
+}
+
+export function preCompact(payload: HookPayload, ctx: HookContext): HookResult {
+  if (hookRole(payload, ctx) !== "orchestrator") return OK;
+  const { ledger } = ctx.project;
+  const trigger = payload.trigger ?? "auto";
+  ledger.logEvent("compaction.pending", { session_id: payload.session_id ?? null, trigger }, "hook");
+
+  // A compaction is a clear we did not choose. Save what we can first.
+  const last = lastAssistantText(payload.transcript_path);
+  ledger.addCheckpoint({
+    source: "auto",
+    session_id: payload.session_id,
+    note: `Automatic checkpoint before a ${trigger} compaction.${last ? ` The orchestrator's last message was:\n\n${last}` : ""}`,
+  });
+  ctx.project.snapshot();
+
+  if (ctx.env.ORCHID_SUPERVISED === "1" && trigger === "auto") {
+    ledger.logEvent("clear.requested", { reason: "compaction", session_id: payload.session_id ?? null }, "hook");
+    return {
+      exitCode: 2,
+      stderr: "Orchid: compaction blocked. The supervisor will checkpoint and clear this session instead.",
+    };
+  }
+  return {
+    exitCode: 0,
+    stdout:
+      "Keep the summary short. Orchid's ledger (.orchid/orchid.db) holds agents, tasks and open questions; " +
+      "after compaction the orchestrator gets the current state from it, so do not repeat that state here. " +
+      "Keep only reasoning that is not in the ledger.",
+  };
+}
+
+export function postCompact(payload: HookPayload, ctx: HookContext): HookResult {
+  if (hookRole(payload, ctx) !== "orchestrator" || !payload.session_id) return OK;
+  ctx.project.ledger.recordCompaction(payload.session_id);
+  return OK;
+}
+
+export function subagentStart(payload: HookPayload, ctx: HookContext): HookResult {
+  const subId = payload.agent_id;
+  if (!subId) return OK;
+  const { ledger } = ctx.project;
+  const agents = ledger.listAgents();
+  let agent = agents.find((a) => a.session_id === subId);
+
+  if (!agent) {
+    // Claim the oldest spawn the PreToolUse guard let through that has no session yet.
+    const pending = ledger
+      .listEvents({ kind: "agent.spawn_requested", limit: 1000 })
+      .map((e) => String(e.payload.id))
+      .map((id) => agents.find((a) => a.id === id))
+      .filter((a) => a && !a.session_id && a.status === "queued");
+    agent = pending[0];
+  }
+
+  if (!agent) {
+    ledger.logEvent("subagent.untracked", { agent_id: subId, agent_type: payload.agent_type ?? null }, "hook");
+    return OK;
+  }
+  ledger.updateAgent(agent.id, { session_id: subId, status: "running" }, "hook");
+  ctx.project.snapshot();
+  return OK;
+}
+
+export function subagentStop(payload: HookPayload, ctx: HookContext): HookResult {
+  const subId = payload.agent_id;
+  if (!subId) return OK;
+  const { ledger } = ctx.project;
+  const agent = ledger.listAgents().find((a) => a.session_id === subId);
+  if (!agent) {
+    ledger.logEvent("subagent.stopped_untracked", { agent_id: subId }, "hook");
+    return OK;
+  }
+  const summary = payload.last_assistant_message?.trim().slice(0, 500);
+  ledger.updateAgent(
+    agent.id,
+    {
+      status: TERMINAL_AGENT_STATUSES.includes(agent.status) ? agent.status : "done",
+      last_summary: summary || agent.last_summary || undefined,
+    },
+    "hook",
+  );
+  ctx.project.snapshot();
+  return OK;
+}
+
+function deny(reason: string): HookResult {
+  return {
+    exitCode: 0,
+    stdout: json({
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason },
+    }),
+  };
+}
+
+/** True when `file` (absolute or relative to root) is inside one of the allowed paths. */
+export function isEditable(file: string, root: string, allowed: string[]): boolean {
+  const rel = path.relative(root, path.resolve(root, file)).split(path.sep).join("/");
+  if (rel.startsWith("../") || path.isAbsolute(rel)) return false;
+  return allowed.some((a) => (a.endsWith("/") ? rel.startsWith(a) || rel + "/" === a : rel === a));
+}
+
+export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
+  if (hookRole(payload, ctx) !== "orchestrator") return OK;
+  const tool = payload.tool_name ?? "";
+  const input = payload.tool_input ?? {};
+
+  if (EDIT_TOOLS.has(tool)) {
+    const file = String(input.file_path ?? input.notebook_path ?? "");
+    if (file && !isEditable(file, ctx.project.paths.root, ctx.config.orchestratorEditable)) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, file }, "hook");
+      return deny(
+        `Orchid: the orchestrator does not edit source files. Register a worker for this change ` +
+          `(${ctx.config.hookCommand} agent register --role worker --task <id>) and delegate it. ` +
+          `You may edit: ${ctx.config.orchestratorEditable.join(", ")}.`,
+      );
+    }
+    return OK;
+  }
+
+  if (SPAWN_TOOLS.has(tool) && ctx.config.requireLedgerEntryForAgents) {
+    const text = `${input.description ?? ""}\n${input.prompt ?? ""}`;
+    const match = AGENT_TAG_PATTERN.exec(text);
+    const agent = match ? ctx.project.ledger.getAgent(match[1]!) : undefined;
+    if (!agent) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, reason: match ? "unknown agent" : "no tag" }, "hook");
+      return deny(
+        `Orchid: register the worker first with \`${ctx.config.hookCommand} agent register --role worker --task <id>\`, ` +
+          "then put `[orchid:<id>]` in the Agent prompt.",
+      );
+    }
+    if (agent.status !== "queued") {
+      ctx.project.ledger.logEvent("guard.denied", { tool, agent: agent.id, reason: `agent is ${agent.status}` }, "hook");
+      return deny(`Orchid: agent ${agent.id} is ${agent.status}, not queued. Register a new worker for a new spawn.`);
+    }
+    ctx.project.ledger.logEvent("agent.spawn_requested", { id: agent.id, tool_use_id: payload.tool_use_id ?? null }, "hook");
+    return OK;
+  }
+  return OK;
+}
+
+/**
+ * A session ended. `reason` is "clear" for /clear; anything else (exit, logout,
+ * Ctrl+C) is a normal stop, so it is not mistaken for a crash later.
+ */
+export function sessionEnd(payload: HookPayload, ctx: HookContext): HookResult {
+  if (hookRole(payload, ctx) !== "orchestrator" || !payload.session_id) return OK;
+  // The supervisor records how its own sessions end; the hook would race it.
+  if (ctx.env.ORCHID_SUPERVISED === "1") return OK;
+  ctx.project.ledger.endSession(payload.session_id, payload.reason === "clear" ? "clear" : "stop");
+  return OK;
+}
+
+export const HANDLERS: Record<HookName, (payload: HookPayload, ctx: HookContext) => HookResult> = {
+  "session-start": sessionStart,
+  "session-end": sessionEnd,
+  "pre-compact": preCompact,
+  "post-compact": postCompact,
+  "subagent-start": subagentStart,
+  "subagent-stop": subagentStop,
+  "pre-tool-use": preToolUse,
+};

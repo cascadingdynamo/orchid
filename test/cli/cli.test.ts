@@ -1,0 +1,137 @@
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli/app.js";
+import { addWorktree, tempRepo } from "../helpers.js";
+
+async function orchid(cwd: string, ...argv: string[]) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runCli(argv, {
+    cwd,
+    env: {},
+    out: (t) => out.push(t),
+    err: (t) => err.push(t),
+  });
+  return { code, out: out.join("\n"), err: err.join("\n") };
+}
+
+describe("orchid CLI", () => {
+  it("registers and updates an agent, and keeps STATE.md current", async () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "wt-a");
+
+    const reg = await orchid(repo, "agent", "register", "--role", "worker", "--task", "T1", "--worktree", wt, "--branch", "feat/wt-a");
+    expect(reg).toMatchObject({ code: 0, out: "worker-1" });
+
+    const state = path.join(repo, ".orchid", "STATE.md");
+    expect(readFileSync(state, "utf8")).toContain("| worker-1 | worker | queued | T1 | feat/wt-a |");
+
+    const upd = await orchid(repo, "agent", "update", "worker-1", "--status", "running", "--summary", "writing schema");
+    expect(upd.out).toBe("worker-1: running");
+    expect(readFileSync(state, "utf8")).toContain("writing schema");
+  });
+
+  it("shares one ledger across worktrees", async () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "wt-a");
+    await orchid(wt, "agent", "register", "--role", "worker", "--id", "from-worktree", "--worktree", ".");
+    expect(existsSync(path.join(repo, ".orchid", "orchid.db"))).toBe(true);
+    expect(existsSync(path.join(wt, ".orchid"))).toBe(false);
+    const status = await orchid(repo, "status", "--json");
+    const parsed = JSON.parse(status.out);
+    expect(parsed.agents[0]).toMatchObject({ id: "from-worktree", worktree_path: wt });
+  });
+
+  it("rejects bad input with a clear error and a non-zero exit", async () => {
+    const repo = tempRepo();
+    const bad = await orchid(repo, "agent", "register", "--role", "boss");
+    expect(bad.code).not.toBe(0);
+    expect(bad.err).toMatch(/boss/);
+
+    const missing = await orchid(repo, "agent", "update", "nobody", "--status", "done");
+    expect(missing).toMatchObject({ code: 1 });
+    expect(missing.err).toMatch(/No agent with id nobody/);
+  });
+
+  it("tracks tasks and questions", async () => {
+    const repo = tempRepo();
+    await orchid(repo, "task", "add", "T1", "Build the ledger", "--ref", "Phase 2");
+    const q = await orchid(repo, "question", "ask", "Merge T1?", "--options", "yes,no");
+    expect(q.out).toBe("1");
+    let status = await orchid(repo, "status");
+    expect(status.out).toContain("| T1 | todo | Build the ledger |");
+    expect(status.out).toContain("- #1: Merge T1? (options: yes / no)");
+    await orchid(repo, "question", "answer", "1", "yes");
+    status = await orchid(repo, "status");
+    expect(status.out).toContain("## Open questions\n\nNone.");
+  });
+
+  it("after everything is killed, status shows every agent and worktree correctly", async () => {
+    const repo = tempRepo();
+    const wtLive = addWorktree(repo, "wt-live");
+    const wtKilled = addWorktree(repo, "wt-killed");
+    const wtGone = addWorktree(repo, "wt-gone");
+    const wtStray = addWorktree(repo, "wt-stray");
+
+    // Two stand-in worker processes; one will be killed.
+    const live = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    const killed = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    try {
+      const reg = (id: string, wt: string, pid?: number) =>
+        orchid(repo, "agent", "register", "--role", "worker", "--id", id, "--worktree", wt, "--status", "running", ...(pid ? ["--pid", String(pid)] : []));
+      await reg("w-live", wtLive, live.pid);
+      await reg("w-killed", wtKilled, killed.pid);
+      await reg("w-gone", wtGone);
+      await orchid(repo, "agent", "register", "--role", "orchestrator", "--id", "orch-1", "--worktree", repo, "--status", "running");
+
+      killed.kill("SIGKILL");
+      await new Promise((r) => killed.once("exit", r));
+      rmSync(wtGone, { recursive: true, force: true });
+
+      const status = await orchid(repo, "status");
+      expect(status.code).toBe(0);
+      expect(status.out).toContain("Marked w-gone abandoned");
+      expect(status.out).toContain("Marked w-killed stalled");
+      expect(status.out).toContain(`Orphan worktree ${wtStray} (feat/wt-stray)`);
+      expect(status.out).toContain("Could not check sessions for orch-1");
+
+      const json = JSON.parse((await orchid(repo, "status", "--json", "--all")).out);
+      const byId = Object.fromEntries(json.agents.map((a: { id: string; status: string }) => [a.id, a.status]));
+      expect(byId).toEqual({ "w-live": "running", "w-killed": "stalled", "w-gone": "abandoned", "orch-1": "running" });
+
+      const worktrees = Object.fromEntries(
+        json.worktrees.map((w: { path: string; agentIds: string[]; orphan: boolean; prunable: boolean }) => [
+          w.path,
+          w.prunable ? "missing" : w.orphan ? "orphan" : w.agentIds.join(","),
+        ]),
+      );
+      expect(worktrees).toEqual({
+        [repo]: "orch-1",
+        [wtLive]: "w-live",
+        [wtKilled]: "w-killed",
+        [wtStray]: "orphan",
+        [wtGone]: "missing",
+      });
+
+      // Nothing was deleted.
+      expect(existsSync(wtStray)).toBe(true);
+      const stateMd = readFileSync(path.join(repo, ".orchid", "STATE.md"), "utf8");
+      expect(stateMd).toContain("ORPHAN");
+      expect(stateMd).toContain("MISSING (was w-gone)");
+    } finally {
+      live.kill("SIGKILL");
+    }
+  });
+
+  it("status --no-reconcile changes nothing", async () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "wt-a");
+    await orchid(repo, "agent", "register", "--role", "worker", "--id", "w1", "--worktree", wt, "--status", "running");
+    rmSync(wt, { recursive: true, force: true });
+    await orchid(repo, "status", "--no-reconcile");
+    const json = JSON.parse((await orchid(repo, "agent", "show", "w1")).out);
+    expect(json.status).toBe("running");
+  });
+});
