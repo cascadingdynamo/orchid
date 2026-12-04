@@ -560,7 +560,7 @@ replaces the fixed soft limit in the design doc's usage section (part 4 above).
   reading (`usage.window.<name>` in the ledger) and computes
   `pace = (1 − used) / (share of the window's time left)`. 1 is an even pace: the quota
   left would last exactly until the reset. Below 1 is ahead of pace.
-- **Cap.** At pace 1 or more, or below `usage.pace.ignoreBelow` (0.25) used, the full
+- **Cap.** At pace 1 or more, or below `usage.pace.ignoreBelow` (0.5, per window) used, the full
   `maxStreams`. Ahead of pace, `cap = max(1, floor(maxStreams × pace^curve))` with `curve` 1
   (linear) by default, and below `fixOnlyBelow` (0.5) only the fix lane opens. Examples with
   4 streams: 89% used with 1 day of 7 left is pace 0.77, so 3 streams; 80% with 4 days left
@@ -597,3 +597,7 @@ replaces the fixed soft limit in the design doc's usage section (part 4 above).
 - **The plan template the gate names exists.** A refusal for a missing plan re-creates
   `.orchid/plans/TEMPLATE.md` if it was deleted.
 - Tests that run commands keep `PATH`, so they pass where node lives under nvm.
+
+- 2026-12-04, Marc: "Pace shouldn't matter sub a certain percent usage." `usage.pace.ignoreBelow`
+  now defaults to 0.5: below half of a window used, every stream runs whatever the pace.
+  It applies to each window on its own. The boost stays off (no answer yet).

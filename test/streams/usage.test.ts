@@ -23,6 +23,9 @@ describe("usage pacing", () => {
     // Behind pace, or too early to tell: the full cap.
     expect(readingBudget(week(0.4, 3 * DAY), usage(), 4, now)).toMatchObject({ level: "ok", cap: 4 });
     expect(readingBudget(week(0.2, 6.9 * DAY), usage(), 4, now)).toMatchObject({ level: "ok", cap: 4 });
+    // Below ignoreBelow (50% by default) pace does not matter: 45% with 6 days left runs everything.
+    expect(readingBudget(week(0.45, 6 * DAY), usage(), 4, now)).toMatchObject({ level: "ok", cap: 4 });
+    expect(readingBudget(week(0.45, 6 * DAY), usage({}, { ignoreBelow: 0.3 }), 4, now)).toMatchObject({ level: "soft", cap: 2 });
   });
 
   it("keeps the hard limit, a softLimit floor, and fixed mode", () => {
@@ -48,6 +51,9 @@ describe("usage pacing", () => {
     const ledger = new Ledger(":memory:");
     const config: OrchidConfig = { ...DEFAULT_CONFIG, maxStreams: 4, usage: usage({}, { boostStreams: 1 }) };
     ledger.setSetting("usage.window.seven_day", JSON.stringify(week(0.3, 12 * HOUR)));
+    expect(usageBudget(ledger, config, now)).toMatchObject({ level: "boost", cap: 5 });
+    // Each window has its own floor: 40% of the 5-hour window in its first hour is ignored.
+    ledger.setSetting("usage.window.five_hour", JSON.stringify({ status: "allowed", utilization: 0.4, window: "five_hour", resetsAt: now + 4 * HOUR }));
     expect(usageBudget(ledger, config, now)).toMatchObject({ level: "boost", cap: 5 });
     // The 5-hour window is burning fast: 80% used with 4 of 5 hours left.
     ledger.setSetting("usage.window.five_hour", JSON.stringify({ status: "allowed_warning", utilization: 0.8, window: "five_hour", resetsAt: now + 4 * HOUR }));

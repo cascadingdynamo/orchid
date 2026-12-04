@@ -53,7 +53,7 @@ export interface UsageConfig {
 export const DEFAULT_USAGE: UsageConfig = {
   mode: "pace",
   hardLimit: 0.9,
-  pace: { ignoreBelow: 0.25, fixOnlyBelow: 0.5, curve: 1, boostStreams: 0, boostAt: 1.5, boostWithinHours: 24 },
+  pace: { ignoreBelow: 0.5, fixOnlyBelow: 0.5, curve: 1, boostStreams: 0, boostAt: 1.5, boostWithinHours: 24 },
 };
 
 const HOUR = 3_600_000;
