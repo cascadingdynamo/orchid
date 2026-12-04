@@ -344,6 +344,18 @@ describe("ControlBot", () => {
     expect(t.client.posts[0]!.messages.at(-1)).toBe("On GitHub: PR [#40](<https://github.com/me/app/pull/40>) · issues [#3](<https://github.com/me/app/issues/3>) (T1).");
   });
 
+  it("archives a task's own post once the task joins a stream, pointing at the stream's thread", async () => {
+    const t = await setup();
+    t.ledger.addTask({ id: "D2", title: "Dates", status: "ready" });
+    await t.bot.sync();
+    const own = t.client.posts.find((p) => p.title === "D2: Dates")!;
+    t.ledger.addStream({ id: "dates", display_name: "Dates" });
+    t.ledger.updateTask("D2", { stream_id: "dates", status: "running" });
+    await t.bot.sync();
+    expect(own).toMatchObject({ archived: true, tagIds: [] });
+    expect(own.messages.at(-1)).toBe("Moved to the Dates stream; its thread has the updates.");
+  });
+
   it("answers /next, /streams and /priority", async () => {
     const t = await setup();
     t.ledger.addTask({ id: "T1", title: "Tokens" });

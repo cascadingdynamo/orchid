@@ -788,6 +788,20 @@ export class ControlBot {
     const streamTask = this.ledger.getTask(id);
     if (streamTask && to.status) await this.feedLine(streamTask, to.status);
     if (streamTask?.stream_id) {
+      // A task that had its own post before it joined a stream: point to the stream's thread and
+      // archive the post, so the forum keeps one live thread per piece of work (round 4).
+      const own = this.ledger.getSetting(`forum:${id}`);
+      if (own && !this.ledger.getSetting(`forum:${id}:moved`)) {
+        this.ledger.setSetting(`forum:${id}:moved`, streamTask.stream_id);
+        try {
+          const name = this.ledger.getStream(streamTask.stream_id)?.display_name ?? streamTask.stream_id;
+          await this.client.postInThread(own, `Moved to the ${name} stream; its thread has the updates.`);
+          await this.client.setPostTags(own, []);
+          await this.client.setPostArchived(own, true);
+        } catch (err) {
+          console.error("archiving task post failed:", (err as Error).message);
+        }
+      }
       if (to.status) await this.streamLine(streamTask.stream_id, `${id}: ${to.status}${streamTask.owner_agent ? ` (${streamTask.owner_agent})` : ""}`);
       return;
     }

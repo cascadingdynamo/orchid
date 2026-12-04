@@ -106,6 +106,8 @@ export interface ChatClient {
   disconnect(): Promise<void>;
   /** Find a text channel by name (without the leading #) and return its id. */
   resolveChannel(name: string): Promise<string>;
+  /** The bot's own name once connected, for the startup log. */
+  botName?(): string | undefined;
   send(channelId: string, content: string): Promise<{ id: string }>;
   /**
    * Send under another display name (a stream's), through a channel webhook. Optional:

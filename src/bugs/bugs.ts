@@ -60,7 +60,9 @@ export const DEFAULT_BUGS: BugsConfig = {
 
 /** Lines that say what went wrong, as test runners and runtimes print them. */
 const ERROR_LINE =
-  /\b(error|exception|assert(ion)?|expected|failed|fail|panic|traceback|uncaught|unhandled|cannot|undefined is not|is not a function|segmentation)\b|✗|×|✖/i;
+  /\b(error|exception|assert(ion)?|expected|failed|fail|panic|traceback|uncaught|unhandled|cannot|undefined is not|is not a function|segmentation)\b|\b\w*(Error|Exception)\b|✗|×|✖/i;
+/** The line a runtime prints for the error itself ("TypeError: x is undefined"), the best title. */
+const ERROR_HEAD = /^(?:Uncaught\s+)?\w*(Error|Exception)(\s*\[[\w-]+\])?:\s/;
 /** Summary lines that change with every run and say nothing about which bug. */
 const NOISE = /^(tests?|test files|suites?|duration|start at|time|ran \d|ok \d|not ok \d+ -? *$|# (pass|fail|tests))/i;
 
@@ -87,6 +89,7 @@ export function bugFingerprint(text: string): { fingerprint: string; title: stri
   const errors: string[] = [];
   const frames: string[] = [];
   let title: string | undefined;
+  let headTitle: string | undefined;
   for (const raw of lines) {
     const line = raw.trim();
     if (!line) continue;
@@ -97,12 +100,14 @@ export function bugFingerprint(text: string): { fingerprint: string; title: stri
     if (NOISE.test(line) || !ERROR_LINE.test(line)) continue;
     const n = normalizeLine(line);
     if (errors.includes(n)) continue;
-    title ??= line.replace(/\x1b\[[0-9;]*m/g, "").slice(0, 140);
+    const clean = line.replace(/\x1b\[[0-9;]*m/g, "").slice(0, 140);
+    title ??= clean;
+    if (!headTitle && ERROR_HEAD.test(clean)) headTitle = clean;
     if (errors.length < 6) errors.push(n);
   }
   if (!errors.length) return undefined;
   const fingerprint = createHash("sha256").update([...errors, ...frames].join("\n")).digest("hex").slice(0, 16);
-  return { fingerprint, title: title! };
+  return { fingerprint, title: headTitle ?? title! };
 }
 
 /** A run is flaky when the same command on the same commit has both passed and failed. */

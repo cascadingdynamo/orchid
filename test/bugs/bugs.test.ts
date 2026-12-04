@@ -134,6 +134,15 @@ describe("bugs by class", () => {
   });
 });
 
+describe("bug fingerprints", () => {
+  it("catch TypeError, AssertionError and RangeError lines, and title the bug with the error line", () => {
+    for (const head of ["TypeError: x is not iterable", "AssertionError: expected 2 to equal 3", "RangeError: Invalid time value"]) {
+      const fp = bugFingerprint(`/r/src/a.js:2\n  if (!s) throw new Error(...)\n        ^\n\n${head}\n    at f (/r/src/a.js:2:9)`);
+      expect(fp?.title).toBe(head);
+    }
+  });
+});
+
 describe("flaky tests", () => {
   it("are detected when one commit both passes and fails, and do not count against retries or repeated failures", async () => {
     const repo = repoWithFailure({ repeatFailureLimit: 2 });
@@ -159,7 +168,11 @@ describe("flaky tests", () => {
     expect(bugReport(l, 7).flaky).toHaveLength(1);
     l.close();
 
+    // Said once per commit, not after every run.
+    expect(third.err).not.toContain("it is flaky");
     const rep = await orchid(repo, ["run", "test", "--repeat", "4", "--", "sh flaky.sh"]);
     expect(rep.err).toContain("2 of 4 passed: flaky.");
+    expect(rep.err).not.toContain("Confirm with --repeat");
+    expect((await orchid(repo, ["bug", "list"])).out).toMatch(/0 hit\(s\) \(\+\d+ flaky\)/);
   });
 });

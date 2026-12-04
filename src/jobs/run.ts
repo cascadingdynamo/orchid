@@ -27,6 +27,8 @@ export interface RunJobOptions {
   env?: NodeJS.ProcessEnv;
   /** How often a waiting job checks for a slot. */
   pollMs?: number;
+  /** Part of `orchid run --repeat`, which sums up flakiness itself. */
+  repeating?: boolean;
   /** Progress lines for the person or agent running it. */
   log?: (line: string) => void;
   /** Where the command's output goes besides the log file. Default: this process's stdout and stderr. */
@@ -173,7 +175,12 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
       .prepare("UPDATE bug_hits SET flaky = 1 WHERE run_id IN (SELECT id FROM runs WHERE kind = ? AND command = ? AND commit_sha = ? AND exit_code != 0)")
       .run(finished.kind, finished.command, finished.commit_sha);
     options.ledger.logEvent("run.flaky", { run: finished.id, task: options.task_id ?? null, kind: finished.kind, commit: finished.commit_sha }, "orchid-run");
-    log(`orchid run: ${options.kind} both passed and failed on this commit: it is flaky. Flaky failures do not count against the task's retries. Confirm with --repeat 5.`);
+    // Said once per command and commit, and not inside --repeat, which prints its own tally (round 4).
+    const said = `run.flakysaid:${finished.kind}:${finished.commit_sha}:${finished.command}`;
+    if (!options.repeating && !options.ledger.getSetting(said)) {
+      log(`orchid run: ${options.kind} both passed and failed on this commit: it is flaky. Flaky failures do not count against the task's retries. Confirm with --repeat 5.`);
+    }
+    options.ledger.setSetting(said, "1");
   }
   if (exitCode !== 0) {
     let logText = "";

@@ -74,6 +74,10 @@ export class FakeChatClient implements ChatClient {
     this.connected = true;
   }
 
+  botName(): string | undefined {
+    return this.connected ? "Orchid#0001" : undefined;
+  }
+
   async disconnect(): Promise<void> {
     this.connected = false;
   }

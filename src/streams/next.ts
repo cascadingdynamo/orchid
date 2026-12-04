@@ -122,10 +122,42 @@ function unstreamedReady(ledger: Ledger): Task[] {
   return ledger.listTasks().filter((t) => !t.stream_id && t.status === "ready" && depsDone(ledger, t));
 }
 
-/** A short slug from a task title, unique among streams. */
-export function suggestName(ledger: Ledger, title: string): string {
+const GENERIC_DIRS = new Set(["src", "lib", "test", "tests", "app", "packages", "pkg", "internal", "cmd", "docs", "__tests__", "spec"]);
+
+/** The folder a plan's files share, as a name ("src/math/sum.js" gives "math"). */
+function areaName(task: Task): string | undefined {
+  for (const f of planFiles(task)) {
+    const dir = f.split("/").slice(0, -1).filter((d) => d && !d.includes("*") && !GENERIC_DIRS.has(d.toLowerCase()));
+    if (dir.length) return dir.at(-1)!.toLowerCase();
+  }
+  return undefined;
+}
+
+/**
+ * The paths a stream works in: its owned paths, or else the folders its tasks' plans named.
+ * A stream opened without --owns still takes later work in the same place (round 4).
+ */
+export function streamArea(ledger: Ledger, stream: Stream): string[] {
+  if (stream.owned_paths.length) return stream.owned_paths;
+  const dirs = new Set<string>();
+  for (const t of ledger.listTasks()) {
+    if (t.stream_id !== stream.id) continue;
+    for (const f of planFiles(t)) {
+      const dir = f.split("/").slice(0, -1).join("/");
+      if (dir && !GENERIC_DIRS.has(dir.toLowerCase())) dirs.add(`${dir}/**`);
+    }
+  }
+  return [...dirs];
+}
+
+/**
+ * A short slug for a new stream, unique among streams: the folder its plan works in, else its
+ * roadmap section, else its title (round 4: titles gave names like "inbox-check-add").
+ */
+export function suggestName(ledger: Ledger, task: Pick<Task, "title" | "roadmap_ref" | "plan_path">): string {
+  const source = areaName(task as Task) ?? task.roadmap_ref ?? task.title;
   const base =
-    title
+    source
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, " ")
       .trim()
@@ -176,10 +208,11 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
   // 1b. An idle open stream takes a ready task in its own area (by the files its plan names)
   // before a new stream opens for it (round 3: M2 and M3 waited while the math stream sat idle).
   for (const stream of open) {
-    if (!stream.owned_paths.length || activeEditor(ledger, stream.id)) continue;
+    const area = streamArea(ledger, stream);
+    if (!area.length || activeEditor(ledger, stream.id)) continue;
     if (tasks.some((t) => t.stream_id === stream.id && t.status !== "done" && t.status !== "dropped")) continue;
     const mine = unstreamedReady(ledger)
-      .filter((t) => planFiles(t).some((f) => ownsPath(stream.owned_paths, f)))
+      .filter((t) => planFiles(t).some((f) => ownsPath(area, f)))
       .sort(byRank);
     if (mine[0]) return { action: "continue", stream, task: mine[0], resumed: false, notes: streamNotesPath(orchidDir, stream.id), adopt: true };
   }
@@ -191,7 +224,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     const critical = task.severity === "critical";
     const lane = critical ? "fix" : task.lane;
     const check = canOpen(ledger, config, lane, { critical });
-    if (check.ok) return { action: "open", lane, task, suggestedName: suggestName(ledger, task.title), critical };
+    if (check.ok) return { action: "open", lane, task, suggestedName: suggestName(ledger, task), critical };
     refusals.push(`${lane}: ${check.reason}`);
   }
 
