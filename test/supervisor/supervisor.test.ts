@@ -62,6 +62,25 @@ describe("Supervisor", () => {
     expect(t.ledger.getSession(s.options.sessionId)!.end_reason).toBe("stop");
   });
 
+  it("removes API key variables from the orchestrator's environment unless API billing is allowed", async () => {
+    process.env.ANTHROPIC_API_KEY = "sk-test-not-real";
+    try {
+      const t = setup();
+      await t.supervisor.start();
+      const env = t.runner.current!.options.env;
+      expect("ANTHROPIC_API_KEY" in env && env.ANTHROPIC_API_KEY !== undefined).toBe(false);
+      expect(env.HOME).toBe(process.env.HOME);
+      await t.supervisor.stop();
+
+      const allowed = setup(() => {}, { allowApiBilling: true });
+      await allowed.supervisor.start();
+      expect(allowed.runner.current!.options.env.ANTHROPIC_API_KEY).toBe("sk-test-not-real");
+      await allowed.supervisor.stop();
+    } finally {
+      delete process.env.ANTHROPIC_API_KEY;
+    }
+  });
+
   it("answers permission requests itself, alerts once per kind of denial, and logs every one", async () => {
     const t = setup();
     await t.supervisor.start();

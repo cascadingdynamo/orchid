@@ -35,6 +35,13 @@ export interface OrchidConfig {
   workerBash: string[];
   /** Extra tools allowed without asking in supervised sessions, in Claude Code rule syntax. */
   allowedTools: string[];
+  /**
+   * Off by default: the orchestrator runs on your Claude Code subscription login, and
+   * API key variables are removed from its environment. True allows API billing.
+   */
+  allowApiBilling: boolean;
+  /** Path to the `claude` CLI. Default: the one on PATH. */
+  claudePath?: string;
 }
 
 export const CONFIG_FILE = "orchid.config.json";
@@ -50,6 +57,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   orchestratorBash: ["git"],
   workerBash: ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make", "ls", "cat"],
   allowedTools: [],
+  allowApiBilling: false,
 };
 
 export function loadConfig(root: string): OrchidConfig {

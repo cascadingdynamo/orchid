@@ -44,6 +44,8 @@ export interface StartOptions {
   env: Record<string, string | undefined>;
   permissionMode?: string;
   model?: string;
+  /** The Claude Code CLI to run. Default: the SDK's bundled copy. */
+  claudeExecutable?: string;
   /** Tools allowed without asking, in Claude Code rule syntax. */
   allowedTools?: string[];
   /** Answers every permission request the session would otherwise prompt for. */

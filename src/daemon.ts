@@ -51,6 +51,8 @@ export interface DaemonOptions {
   notifier?: PushNotifier;
   pollMs?: number;
   log?: (text: string) => void;
+  /** The `claude` CLI supervised sessions run. */
+  claudeExecutable?: string;
 }
 
 export interface RunningProject {
@@ -79,7 +81,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
     const config = loadConfig(project.paths.root);
     const supervisor =
-      entry.supervise === false ? undefined : new Supervisor({ project, config, runner: options.runner });
+      entry.supervise === false ? undefined : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable });
     let bot: ControlBot | undefined;
     if (options.chat) {
       bot = new ControlBot(options.chat.client, {

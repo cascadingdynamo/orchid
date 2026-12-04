@@ -317,8 +317,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const { NtfyNotifier } = await import("../discord/notify.js");
       const notifier = deps.env.NTFY_URL ? new NtfyNotifier(deps.env.NTFY_URL) : undefined;
       const { SdkSessionRunner } = await import("../supervisor/sdk.js");
+      const { authProblem, findClaude, readAuthStatus } = await import("../supervisor/auth.js");
 
-      const daemon = await startDaemon({ projects, runner: new SdkSessionRunner(), chat, notifier, log: deps.out });
+      // Make sure the orchestrator will run on the Claude subscription login.
+      const claude = findClaude();
+      const supervised = projects.filter((p) => p.supervise !== false);
+      if (supervised.length) {
+        if (!claude) throw new Error("The `claude` CLI is not on PATH. Install Claude Code and log in first.");
+        const status = readAuthStatus(claude);
+        for (const p of supervised) {
+          const problem = authProblem(status, loadConfig(p.root).allowApiBilling);
+          if (problem) throw new Error(`${p.name}: ${problem}`);
+        }
+        deps.out(`Using ${claude} (logged in with ${status.authMethod ?? "unknown method"}). API key variables are removed from the orchestrator's environment.`);
+      }
+
+      const daemon = await startDaemon({ projects, runner: new SdkSessionRunner(), chat, notifier, log: deps.out, claudeExecutable: claude });
       let server: import("node:http").Server | undefined;
       if (opts.dashboard) {
         const { startDashboard } = await import("../dashboard.js");

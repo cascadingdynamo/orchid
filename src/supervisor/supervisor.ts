@@ -6,6 +6,7 @@ import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { API_KEY_VARS } from "./auth.js";
 import { decidePermission } from "./permissions.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner } from "./session.js";
 
@@ -35,6 +36,8 @@ export interface SupervisorOptions {
   /** Stop restarting after this many crashes within `crashWindowMs`. */
   maxCrashes?: number;
   crashWindowMs?: number;
+  /** The `claude` CLI the session runs. */
+  claudeExecutable?: string;
   /** Extra environment for the orchestrator session. */
   env?: Record<string, string | undefined>;
   now?: () => number;
@@ -165,7 +168,10 @@ export class Supervisor {
         ORCHID_ROOT: project.paths.root,
         // A bare `orchid` works in the session even when it is not installed on PATH.
         PATH: binDir ? `${binDir}${path.delimiter}${process.env.PATH ?? ""}` : process.env.PATH,
+        // Run on the Claude Code subscription login, not API billing (see auth.ts).
+        ...(config.allowApiBilling ? {} : Object.fromEntries(API_KEY_VARS.map((k) => [k, undefined]))),
       },
+      claudeExecutable: this.options.claudeExecutable,
       permissionMode: config.permissionMode,
       model: config.model,
       allowedTools: config.allowedTools,

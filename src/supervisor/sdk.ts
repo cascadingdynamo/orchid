@@ -23,6 +23,8 @@ class SdkSession implements OrchestratorSession {
   private closing = false;
 
   constructor(options: StartOptions) {
+    // `env` replaces the subprocess environment, so a variable left out (such as an
+    // API key the supervisor removed) is really gone.
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(options.env)) if (v !== undefined) env[k] = v;
     const sdkOptions: Options = {
@@ -33,6 +35,7 @@ class SdkSession implements OrchestratorSession {
     };
     if (options.permissionMode) sdkOptions.permissionMode = options.permissionMode as PermissionMode;
     if (options.model) sdkOptions.model = options.model;
+    if (options.claudeExecutable) sdkOptions.pathToClaudeCodeExecutable = options.claudeExecutable;
     if (options.allowedTools?.length) sdkOptions.allowedTools = options.allowedTools;
     const decide = options.canUseTool;
     if (decide) {
