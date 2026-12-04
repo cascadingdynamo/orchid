@@ -732,7 +732,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       let server: import("node:http").Server | undefined;
       if (opts.dashboard) {
         const { startDashboard } = await import("../dashboard.js");
-        server = await startDashboard(daemon.projects, opts.dashboard);
+        server = await startDashboard(daemon.projects, opts.dashboard, "127.0.0.1", new JobQueue(defaultJobsDbPath(deps.env)));
         deps.out(`Dashboard on http://127.0.0.1:${opts.dashboard}`);
       }
       await new Promise<void>((resolve) => {

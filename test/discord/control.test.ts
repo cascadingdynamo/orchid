@@ -39,9 +39,9 @@ async function setup(options: { supervised?: boolean; forum?: boolean } = {}) {
 }
 
 describe("ControlBot", () => {
-  it("registers the six slash commands and says hello in #inbox", async () => {
+  it("registers the slash commands and says hello in #inbox", async () => {
     const t = await setup();
-    expect(t.client.commands.map((c) => c.name)).toEqual(["status", "agents", "pause", "resume", "clear", "answer"]);
+    expect(t.client.commands.map((c) => c.name)).toEqual(["status", "agents", "pause", "resume", "clear", "answer", "next", "streams", "priority"]);
     expect(t.client.inChannel("inbox")[0]!.content).toMatch(/online/);
   });
 
@@ -228,7 +228,74 @@ describe("ControlBot", () => {
     expect(t.notifier.pushed.map((p) => p.message)).toEqual(["w1 failed: boom", "Still there?"]);
   });
 
-  it("works without a forum channel and says so", async () => {
+  it("posts as the stream, keeps one forum thread per stream, and puts handoffs and runs in it", async () => {
+    const t = await setup();
+    t.ledger.addStream({ id: "parser", display_name: "Parser", owned_paths: ["src/parser/**"] });
+    t.ledger.addTask({ id: "T1", title: "Tokens", stream_id: "parser" });
+    const w = t.ledger.registerAgent({ role: "worker", task_id: "T1", stream_id: "parser" });
+    t.ledger.updateAgent(w.id, { status: "running" });
+    t.ledger.updateTask("T1", { status: "running" });
+    const run = t.ledger.startRun({ task_id: "T1", kind: "test", command: "npm test", cwd: t.repo });
+    t.ledger.finishRun(run.id, 1, 1000);
+    t.ledger.updateAgent(w.id, { status: "done", last_summary: "Tokens done" });
+    t.ledger.updateStream("parser", { status: "merged" });
+    await t.bot.sync();
+
+    expect(t.client.posts.map((p) => p.title)).toEqual(["Parser"]); // no post per task
+    const thread = t.client.posts[0]!;
+    expect(thread.messages[0]).toContain("Owns: src/parser/**");
+    expect(thread.messages.slice(1)).toEqual([
+      "T1 added: Tokens",
+      `implementer ${w.id} started T1.`,
+      "T1: running",
+      "T1: test run #1 failed (exit 1).",
+      `implementer ${w.id} finished T1: Tokens done`,
+      "Stream is now merged.",
+    ]);
+    expect(thread.archived).toBe(true);
+    const activity = t.client.inChannel("activity").filter((m) => m.as);
+    expect(activity.map((m) => [m.as, m.content])).toEqual([
+      ["Parser · implementer", `${w.id} registered for T1.`],
+      ["Parser · implementer", `${w.id} started T1.`],
+      ["Parser · implementer", `${w.id} finished T1: Tokens done`],
+    ]);
+  });
+
+  it("puts inbox items in #inbox with Promote, Merge and Drop", async () => {
+    const t = await setup();
+    t.ledger.addTask({ id: "T1", title: "Handle empty config files" });
+    t.ledger.addTask({ id: "T2", title: "Empty config files crash", status: "inbox", parent: "T1" });
+    t.ledger.logEvent("inbox.duplicate", { task: "T2", like: "T1" });
+    t.ledger.addTask({ id: "T3", title: "Rename a variable", status: "inbox" });
+    await t.bot.sync();
+    const cards = t.client.inChannel("inbox").filter((m) => m.content.startsWith("**Inbox"));
+    expect(cards.map((c) => c.buttons!.map((b) => b.label))).toEqual([
+      ["Promote", "Merge into T1", "Drop"],
+      ["Promote", "Drop"],
+    ]);
+    expect(cards[0]!.content).toContain("(follow-up to T1)");
+    expect(cards[0]!.content).toContain("Looks like **T1**");
+
+    await t.client.press(cards[0]!.id, "t:T2:merge", OWNER);
+    expect(t.ledger.getTask("T2")!.status).toBe("dropped");
+    expect(cards[0]!.content).toContain("Merged into T1.");
+    await t.client.press(cards[1]!.id, "t:T3:promote", "stranger");
+    expect(t.ledger.getTask("T3")!.status).toBe("inbox");
+    await t.client.press(cards[1]!.id, "t:T3:promote", OWNER);
+    expect(t.ledger.getTask("T3")!.status).toBe("planned");
+    expect(t.ledger.listEvents({ kind: "task.promoted" })[0]!.payload).toMatchObject({ task: "T3", via: "discord" });
+  });
+
+  it("answers /next, /streams and /priority", async () => {
+    const t = await setup();
+    t.ledger.addTask({ id: "T1", title: "Tokens" });
+    expect(await t.client.command("next", OWNER)).toEqual(["Open a feature stream for T1: Tokens."]);
+    t.ledger.addStream({ id: "parser", display_name: "Parser" });
+    expect((await t.client.command("streams", OWNER))[0]).toContain("Stream slots: 1 of 4.\n**Parser** open, feature: 0/0 done");
+    expect(await t.client.command("priority", OWNER, { task: "T1", value: 5 })).toEqual(["T1: priority 5."]);
+  });
+
+    it("works without a forum channel and says so", async () => {
     const t = await setup({ forum: false });
     expect(t.client.inChannel("alerts")[0]!.content).toMatch(/No forum channel named tasks/);
     t.ledger.addTask({ id: "T1", title: "x" });

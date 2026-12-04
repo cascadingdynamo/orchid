@@ -41,8 +41,9 @@ checkpoint from the ledger.
 3. In the Discord developer portal, create an application and a bot. Turn on the Message
    Content intent (needed to read `#orchestrator`). Invite it with the `bot` and
    `applications.commands` scopes and these permissions: Manage Channels, Manage
-   Threads, Send Messages, Send Messages in Threads, Create Public Threads, Use Slash
-   Commands.
+   Threads, Manage Webhooks, Send Messages, Send Messages in Threads, Create Public
+   Threads, Use Slash Commands. Manage Webhooks lets it post under each stream's name;
+   without it, stream posts carry the name in bold instead.
 4. Copy `.env.example` to `.env` and fill in the token, your user ID and the server ID
    (turn on Developer Mode in Discord to copy IDs). Optionally set `NTFY_URL` for a push
    fallback when Discord is down.
@@ -64,7 +65,12 @@ Run it on a machine that stays awake. The supervisor answers the orchestrator's 
 requests itself (see `orchestratorBash`, `workerBash` and `allowedTools` in
 `orchid.config.json`), so the project folder does not need to be trusted first, and every
 refusal shows up in #alerts. In Discord: `/status`, `/agents`, `/pause`,
-`/resume`, `/clear`, `/answer`. Talk to the orchestrator in #orchestrator.
+`/resume`, `/clear`, `/answer`, `/next`, `/streams`, `/priority`. Talk to the orchestrator
+in #orchestrator. Inbox items get Promote, Merge and Drop buttons in #inbox. Each stream gets
+one thread in the `tasks` forum, and its agents post in #activity under the stream's name.
+
+When the Claude usage limit is reached, the supervisor pauses and resumes after the reset
+by itself (it says when in #alerts); `/resume` tries sooner.
 
 Several projects in one process:
 
@@ -89,13 +95,28 @@ orchid status [--all] [--json] [--no-reconcile]
 orchid reconcile
 orchid agent register --role worker --task T1 --worktree ../wt-a --branch feat/a [--pid N]
 orchid agent update <id> --status done --summary "merged"
-orchid task add T1 "Build the parser" --ref "Phase 2"
+orchid task add T1 "Build the parser" --ref "Phase 2" [--lane fix] [--severity critical] [--area src/parser]
+orchid task promote T1     # owner: inbox -> planned (files a GitHub issue if github is set)
+orchid task ready T1       # planned -> ready: checks .orchid/plans/T1.md
+orchid task done T1        # verifying -> done: needs a passing orchid run on the head commit
+orchid task drop|merge|priority ...
+orchid run test --task T1 -- npm test    # through the machine-wide queue, recorded as evidence
+orchid run --queue
+orchid next                # what to work on: continue a stream, open one, or wait
+orchid stream open parser --lane feature --task T1 --owns "src/parser/**" --branch feat/parser --worktree ../wt-parser
+orchid stream list|update|note ...
+orchid issues sync         # GitHub issues labelled "orchid" -> inbox
 orchid question ask "Merge?" --options yes,no
 orchid question answer 1 yes
 orchid checkpoint --note "..." --decision "..." --next "..."
 orchid prompt          # what a fresh orchestrator would be told
 orchid hook <name>     # called by Claude Code, reads the payload on stdin
 ```
+
+Settings for the scheduling features live in `orchid.config.json`: `enforcement`
+(`off`, `warn` or `block`; default `warn`), `maxStreams`, `lanes`, `usage`,
+`compactionsAllowed`, `pools`, `jobKinds`, `retryBudget`, `stallMinutes`,
+`followUpCap` and `github`. See docs/decisions.md for what each does and why.
 
 The ledger is `.orchid/orchid.db` under the main worktree, shared by every worktree, and
 `.orchid/STATE.md` is regenerated on every write.

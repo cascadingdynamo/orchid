@@ -78,8 +78,10 @@ describe("daemon", () => {
       const port = (server.address() as { port: number }).port;
       const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
       expect(html).toContain("Dashboard &lt;check&gt;");
+      expect(html).toContain("Stream slots: 0 of 4");
       const json = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json();
       expect(json[0]).toMatchObject({ name: "app", supervisor: { state: "running" } });
+      expect(json[0].board).toMatchObject({ slots: 0, maxStreams: 4, waiting: { ready: [{ id: "T1" }] } });
       expect((await fetch(`http://127.0.0.1:${port}/nope`)).status).toBe(404);
     } finally {
       server.close();

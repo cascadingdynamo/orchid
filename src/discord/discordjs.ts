@@ -6,6 +6,7 @@ import {
   Client,
   Events,
   GatewayIntentBits,
+  type Webhook,
   MessageFlags,
   REST,
   Routes,
@@ -101,6 +102,22 @@ export class DiscordJsChatClient implements ChatClient {
 
   async send(channelId: string, content: string): Promise<{ id: string }> {
     const sent = await (await this.textChannel(channelId)).send(content);
+    return { id: sent.id };
+  }
+
+  private readonly webhooks = new Map<string, Webhook>();
+
+  /** Post as a stream: one "Orchid" webhook per channel, with the stream's name as the username. Needs Manage Webhooks. */
+  async sendAs(channelId: string, name: string, content: string): Promise<{ id: string }> {
+    let hook = this.webhooks.get(channelId);
+    if (!hook) {
+      const channel = await this.client.channels.fetch(channelId);
+      if (!channel || channel.type !== ChannelType.GuildText) throw new Error(`Channel ${channelId} cannot take webhooks`);
+      const mine = (await channel.fetchWebhooks()).find((w) => w.name === "Orchid" && w.owner?.id === this.client.user?.id);
+      hook = mine ?? (await channel.createWebhook({ name: "Orchid" }));
+      this.webhooks.set(channelId, hook);
+    }
+    const sent = await hook.send({ content, username: name.slice(0, 80), allowedMentions: { parse: [] } });
     return { id: sent.id };
   }
 

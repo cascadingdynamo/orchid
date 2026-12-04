@@ -14,6 +14,8 @@ export interface SentMessage {
   channelId: string;
   content: string;
   buttons?: Button[];
+  /** The display name it was sent under, for `sendAs`. */
+  as?: string;
 }
 
 export interface FakePost {
@@ -73,6 +75,12 @@ export class FakeChatClient implements ChatClient {
     const id = `m${this.nextId++}`;
     this.sent.push({ id, channelId, content });
     return { id };
+  }
+
+  async sendAs(channelId: string, name: string, content: string): Promise<{ id: string }> {
+    const sent = await this.send(channelId, content);
+    this.sent.find((m) => m.id === sent.id)!.as = name;
+    return sent;
   }
 
   async sendWithButtons(channelId: string, content: string, buttons: Button[]): Promise<{ id: string }> {

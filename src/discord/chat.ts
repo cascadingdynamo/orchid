@@ -65,6 +65,11 @@ export interface ChatClient {
   /** Find a text channel by name (without the leading #) and return its id. */
   resolveChannel(name: string): Promise<string>;
   send(channelId: string, content: string): Promise<{ id: string }>;
+  /**
+   * Send under another display name (a stream's), through a channel webhook. Optional:
+   * without it, or when it fails, the bot sends as itself with the name in front.
+   */
+  sendAs?(channelId: string, name: string, content: string): Promise<{ id: string }>;
   onMessage(handler: MessageHandler): void;
 
   sendWithButtons(channelId: string, content: string, buttons: Button[]): Promise<{ id: string }>;
