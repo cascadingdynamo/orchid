@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { checkMove, enforce } from "../ledger/gates.js";
+import { writeHandoff } from "../streams/heal.js";
 import { activeEditor } from "../streams/next.js";
 import type { OrchidConfig } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
@@ -137,6 +138,20 @@ export function lastAssistantText(transcriptPath: string | undefined, maxChars =
 }
 
 export function preCompact(payload: HookPayload, ctx: HookContext): HookResult {
+  // A stream agent compacting: count it, and past its allowance ask for a handoff. Its
+  // compaction is not blocked, because blocking a recovery compaction fails the request.
+  if (payload.agent_id) {
+    const { ledger } = ctx.project;
+    const agent = ledger.listAgents().find((a) => a.session_id === payload.agent_id);
+    if (!agent) return OK;
+    const key = `compactions:${agent.id}`;
+    const count = Number(ledger.getSetting(key) ?? "0") + 1;
+    ledger.setSetting(key, String(count));
+    if (count > ctx.config.compactionsAllowed.stream) {
+      ledger.logEvent("handoff.requested", { agent: agent.id, task: agent.task_id, stream: agent.stream_id, compactions: count }, "hook");
+    }
+    return OK;
+  }
   if (hookRole(payload, ctx) !== "orchestrator") return OK;
   const { ledger } = ctx.project;
   const trigger = payload.trigger ?? "auto";
@@ -224,6 +239,9 @@ export function subagentStop(payload: HookPayload, ctx: HookContext): HookResult
     },
     "hook",
   );
+  // The per-stream checkpoint: where this agent left off, for the next one in the stream.
+  const ended = ledger.getAgent(agent.id)!;
+  writeHandoff(ctx.project.paths.dir, ended, summary, new Date().toISOString());
   // A worker saying it is finished moves its task to verifying, not done: done needs a passing run.
   const task = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
   if (task?.status === "running") ledger.updateTask(task.id, { status: "verifying" });
@@ -250,6 +268,12 @@ export function isEditable(file: string, root: string, allowed: string[]): boole
 export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
   const tool = payload.tool_name ?? "";
   const input = payload.tool_input ?? {};
+
+  // A subagent's tool call is its heartbeat; the supervisor uses it to spot stalls.
+  if (payload.agent_id) {
+    const agent = ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id);
+    if (agent) ctx.project.ledger.setSetting(`heartbeat:${agent.id}`, new Date().toISOString());
+  }
 
   // Every role: tests and builds go through `orchid run`, so their results are evidence.
   if (tool === "Bash" && ctx.config.enforcement !== "off") {

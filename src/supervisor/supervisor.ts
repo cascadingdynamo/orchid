@@ -7,6 +7,7 @@ import type { ReconcileResult } from "../ledger/reconcile.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { API_KEY_VARS } from "./auth.js";
+import { healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, UsageLimitInfo } from "./session.js";
 
@@ -173,7 +174,10 @@ export class Supervisor {
 
   /** Start supervising. Recovers from a previous crash, then launches the orchestrator. */
   async start(): Promise<void> {
-    this.idleTimer = setInterval(() => this.remindOpenQuestions(), this.options.idleCheckMs ?? 60_000);
+    this.idleTimer = setInterval(() => {
+      this.remindOpenQuestions();
+      void this.healStreams();
+    }, this.options.idleCheckMs ?? 60_000);
     this.idleTimer.unref?.();
     const stale = this.ledger.openSessions();
     for (const s of stale) this.ledger.endSession(s.id, "crash");
@@ -668,6 +672,67 @@ export class Supervisor {
       this.ledger.logEvent("question.reminded", { id: q.id }, "supervisor");
       this.emit("alert", `Question #${q.id} has waited ${minutes}+ minutes and the orchestrator is idle: ${q.text}`);
     }
+  }
+
+  /**
+   * Stream self-healing. Marks running workers with no tool call for `stallMinutes` as
+   * stalled, then, for every worker that stalled or failed since the last look, hands its
+   * task to a fresh agent (up to the retry budget) or escalates it to the owner. Also passes
+   * on handoff requests from stream agents past their compaction allowance.
+   */
+  private async healStreams(): Promise<void> {
+    if (this._state !== "running" || !this.session) return;
+    const { ledger } = this;
+    const config = this.options.config;
+    const now = this.now();
+    if (config.stallMinutes > 0) {
+      for (const a of ledger.listAgents()) {
+        if (a.role !== "worker" || a.status !== "running") continue;
+        const beat = Date.parse(ledger.getSetting(`heartbeat:${a.id}`) ?? a.updated_at);
+        if (now - beat >= config.stallMinutes * 60_000) {
+          ledger.updateAgent(a.id, { status: "stalled", last_summary: `No tool call for ${config.stallMinutes}+ minutes.` }, "supervisor");
+        }
+      }
+    }
+
+    const cursor = Number(ledger.getSetting("heal.lastEvent") ?? "0");
+    const events = ledger.eventsSince(cursor);
+    const messages: string[] = [];
+    let interrupt = false;
+    for (const e of events) {
+      if (e.kind === "agent.updated") {
+        const to = (e.payload.to ?? {}) as { status?: string };
+        if (to.status !== "stalled" && to.status !== "failed") continue;
+        const agent = ledger.getAgent(String(e.payload.id));
+        if (!agent || agent.role !== "worker") continue;
+        const outcome = healAfterFailure(ledger, config, agent, to.status);
+        if (outcome.action === "respawn") {
+          interrupt ||= to.status === "stalled";
+          if (agent.stream_id) noteStream(this.options.project.paths.dir, agent.stream_id, `${agent.id} ${to.status} on ${outcome.taskId}; handed to a fresh agent (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`, new Date(now).toISOString());
+          messages.push(
+            `Orchid: worker ${agent.id} ${to.status} on ${outcome.taskId}${agent.stream_id ? ` in stream ${agent.stream_id}` : ""}. ` +
+              `Start a fresh agent for it in the same worktree (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}): ask \`${config.hookCommand} next\`. ` +
+              "Point it at the stream's NOTES.md and HANDOFF.md and the task's plan, and have it check the worktree for uncommitted work first.",
+          );
+          this.emit("alert", `Worker ${agent.id} ${to.status} on ${outcome.taskId}; a fresh agent takes over (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`);
+        } else if (outcome.action === "escalate") {
+          messages.push(`Orchid: ${outcome.taskId} is paused after ${outcome.attempts} failed attempts; the owner is asked (question #${outcome.questionId}). Work on something else.`);
+          this.emit("alert", `${outcome.taskId} failed ${outcome.attempts} times and is paused. Question #${outcome.questionId} asks what next.`);
+        }
+      } else if (e.kind === "handoff.requested") {
+        messages.push(
+          `Orchid: worker ${String(e.payload.agent)} in stream ${String(e.payload.stream ?? "?")} has compacted ${String(e.payload.compactions)} times, past its allowance. ` +
+            "When it returns, do not send it more work: start a fresh agent for the stream's next step, pointed at HANDOFF.md.",
+        );
+      } else if (e.kind === "task.escalated" && e.actor === "orchid-run") {
+        this.emit("alert", `${String(e.payload.task)} failed the same way several runs in a row and is paused. Question #${String(e.payload.question)} asks what next.`);
+      }
+    }
+    if (events.length) ledger.setSetting("heal.lastEvent", String(events.at(-1)!.id));
+    if (!messages.length) return;
+    // A stalled worker holds the orchestrator's turn; stop it so the message gets through.
+    if (interrupt && this.turnActive) await this.session?.interrupt();
+    for (const m of messages) this.sendFromHuman(m);
   }
 
   async stop(): Promise<void> {

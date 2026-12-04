@@ -4,6 +4,7 @@ import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { gitState, type GitState } from "../git/worktrees.js";
 import type { Ledger } from "../ledger/ledger.js";
+import { checkRepeatedFailure } from "../streams/heal.js";
 import type { JobQueue, JobRank } from "./queue.js";
 
 /** Exit code when no slot came free in time (EX_TEMPFAIL, as kinetic's heavy lock uses). */
@@ -162,8 +163,16 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
     child.on("close", (code, signal) => done(code ?? (signal ? 128 + signalNumber(signal) : 1)));
   });
   const durationMs = Date.now() - ran;
-  options.ledger.finishRun(run.id, exitCode, durationMs);
+  const finished = options.ledger.finishRun(run.id, exitCode, durationMs);
   if (jobId !== undefined) options.queue.release(jobId, { durationMs });
+  if (exitCode !== 0 && options.task_id) {
+    // A failed run sends a task in verifying back to running.
+    if (options.ledger.getTask(options.task_id)?.status === "verifying") options.ledger.updateTask(options.task_id, { status: "running" });
+    const repeated = checkRepeatedFailure(options.ledger, options.config, finished);
+    if (repeated.escalated) {
+      log(`orchid run: ${options.task_id} failed the same way ${options.config.repeatFailureLimit} times in a row. It is paused and the owner is asked (question #${repeated.questionId}). Stop working on it.`);
+    }
+  }
   const where = git.commit ? ` on ${git.commit.slice(0, 10)}${git.clean ? "" : " (uncommitted changes, so it does not count as evidence)"}` : "";
   log(`orchid run: ${options.kind} ${exitCode === 0 ? "passed" : `failed (exit ${exitCode})`} in ${Math.round(durationMs / 100) / 10}s${where}. Run #${run.id}, log ${logPath}`);
   return { exitCode, runId: run.id, waitedMs };
