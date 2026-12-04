@@ -13,6 +13,8 @@ import { initProject } from "../init.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { TEMPLATES, type TemplateName } from "../templates.js";
 import { defaultJobsDbPath, JobQueue } from "../jobs/queue.js";
+import type { ChatClient } from "../discord/chat.js";
+import { setupChannels } from "../discord/control.js";
 import { approvalTag, checkMove, enforce, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath } from "../streams/next.js";
@@ -38,6 +40,8 @@ export interface CliDeps {
   echoRuns?: boolean;
   /** GitHub issues; default: the `gh` CLI for the configured repo. */
   issues?: IssueSource;
+  /** Chat client for `orchid discord setup`; tests pass a fake. */
+  chat?: ChatClient;
 }
 
 async function readStdin(): Promise<string> {
@@ -720,6 +724,31 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (report.updated.length) deps.out(`Updated: ${report.updated.join(", ")}`);
       if (report.unchanged.length) deps.out(`Left as is: ${report.unchanged.join(", ")}`);
       deps.out("Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
+    });
+
+  program
+    .command("discord")
+    .description("Discord helpers.")
+    .command("setup")
+    .description("Create the channels Orchid needs that your server lacks (#inbox, #orchestrator, #alerts, #activity and the tasks forum). Uses DISCORD_TOKEN and DISCORD_GUILD_ID.")
+    .action(async () => {
+      let client = deps.chat;
+      if (!client) {
+        for (const k of ["DISCORD_TOKEN", "DISCORD_GUILD_ID"]) if (!deps.env[k]) throw new Error(`Missing ${k}. Copy .env.example to .env and fill it in.`);
+        const { DiscordJsChatClient } = await import("../discord/discordjs.js");
+        client = new DiscordJsChatClient(deps.env.DISCORD_TOKEN!, deps.env.DISCORD_GUILD_ID!);
+      }
+      await client.connect();
+      try {
+        const r = await setupChannels(client);
+        if (r.existing.length) deps.out(`Already there: ${r.existing.join(", ")}`);
+        if (r.created.length) deps.out(`Created: ${r.created.join(", ")}`);
+        for (const f of r.failed) deps.err(`Could not set up ${f.name}: ${f.error}`);
+        if (r.failed.length) hookExit = 1;
+        else deps.out("Discord is ready. Mute #activity and the tasks forum if you like.");
+      } finally {
+        await client.disconnect();
+      }
     });
 
   program

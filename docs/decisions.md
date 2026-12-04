@@ -601,3 +601,11 @@ replaces the fixed soft limit in the design doc's usage section (part 4 above).
 - 2026-12-04, Marc: "Pace shouldn't matter sub a certain percent usage." `usage.pace.ignoreBelow`
   now defaults to 0.5: below half of a window used, every stream runs whatever the pace.
   It applies to each window on its own. The boost stays off (no answer yet).
+
+## 2026-12-04: `orchid discord setup`
+
+- Marc's step 5 stopped on a server with no `#inbox`. `orchid discord setup` now creates
+  whichever of `#inbox`, `#orchestrator`, `#alerts`, `#activity` and the `tasks` forum are
+  missing, using the bot's Manage Channels permission, and says which it could not create
+  (a forum needs Community mode). It never renames or deletes a channel.
+  `ChatClient.createChannel` is optional, with a fake.

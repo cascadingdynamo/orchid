@@ -114,6 +114,19 @@ export class FakeChatClient implements ChatClient {
     this.commandHandlers.push(handler);
   }
 
+  /** When set, creating a forum fails, as on a server without Community mode. */
+  noCommunity = false;
+
+  async createChannel(name: string, kind: "text" | "forum"): Promise<string> {
+    if (kind === "forum") {
+      if (this.noCommunity) throw new Error("Forum channels need Community mode");
+      this.forums.set(name, { id: `f-${name}`, tags: {} });
+      return `f-${name}`;
+    }
+    this.channels.set(name, `c-${name}`);
+    return `c-${name}`;
+  }
+
   async resolveForum(name: string, tagNames: string[]): Promise<Forum> {
     const forum = this.forums.get(name);
     if (!forum) throw new Error(`No forum named ${name}`);

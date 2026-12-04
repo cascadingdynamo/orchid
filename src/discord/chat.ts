@@ -81,6 +81,12 @@ export interface ChatClient {
   registerCommands(commands: SlashCommand[]): Promise<void>;
   onCommand(handler: CommandHandler): void;
 
+  /**
+   * Create a text channel or a forum and return its id. Optional; needs Manage Channels,
+   * and a forum needs the server's Community mode.
+   */
+  createChannel?(name: string, kind: "text" | "forum"): Promise<string>;
+
   /** Find a forum channel by name, creating any of `tagNames` it lacks. */
   resolveForum(name: string, tagNames: string[]): Promise<Forum>;
   createForumPost(forumId: string, title: string, content: string, tagIds: string[]): Promise<{ threadId: string }>;

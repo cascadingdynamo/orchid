@@ -326,3 +326,24 @@ describe("splitMessage", () => {
     expect(chunks.join("\n")).toBe(text);
   });
 });
+
+describe("orchid discord setup", () => {
+  it("creates the channels the server lacks and says which it could not", async () => {
+    const { runCli } = await import("../../src/cli/app.js");
+    const repo = tempRepo();
+    const client = new FakeChatClient({ inbox: "c-inbox" });
+    client.noCommunity = true;
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runCli(["discord", "setup"], { cwd: repo, env: {}, out: (t) => out.push(t), err: (t) => err.push(t), chat: client });
+    expect(out).toContain("Already there: #inbox");
+    expect(out).toContain("Created: #orchestrator, #alerts, #activity");
+    expect(err.join("\n")).toContain("Could not set up tasks (forum): Forum channels need Community mode");
+    expect(code).toBe(1);
+
+    client.noCommunity = false;
+    out.length = 0;
+    expect(await runCli(["discord", "setup"], { cwd: repo, env: {}, out: (t) => out.push(t), err: () => {}, chat: client })).toBe(0);
+    expect(out).toContain("Created: tasks (forum)");
+  });
+});

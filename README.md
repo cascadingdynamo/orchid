@@ -37,7 +37,8 @@ checkpoint from the ledger.
 1. Create a private server with only you in it, and turn on Community mode (Server
    Settings, Enable Community) so forum channels work.
 2. Create text channels `#inbox`, `#orchestrator`, `#alerts`, `#activity`, and a forum
-   channel `tasks`. Mute `#activity` and `tasks`.
+   channel `tasks`, or let `orchid discord setup` create them once the bot is in the server
+   (step 4). Mute `#activity` and `tasks`.
 3. In the Discord developer portal, create an application and a bot. Turn on the Message
    Content intent (needed to read `#orchestrator`). Invite it with the `bot` and
    `applications.commands` scopes and these permissions: View Channels, Read

@@ -211,6 +211,18 @@ export class DiscordJsChatClient implements ChatClient {
     return channel;
   }
 
+  async createChannel(name: string, kind: "text" | "forum"): Promise<string> {
+    const guild = await this.client.guilds.fetch(this.guildId);
+    try {
+      const channel = await guild.channels.create({ name, type: kind === "forum" ? ChannelType.GuildForum : ChannelType.GuildText });
+      return channel.id;
+    } catch (err) {
+      const why = (err as Error).message;
+      if (kind === "forum") throw new Error(`Could not create forum ${name} (${why}). Forums need Community mode: Server Settings, Enable Community.`);
+      throw new Error(`Could not create #${name} (${why}). The bot needs Manage Channels.`);
+    }
+  }
+
   async resolveForum(name: string, tagNames: string[]): Promise<Forum> {
     const match = (await this.guildChannels()).find((c) => c?.name === name && c.type === ChannelType.GuildForum);
     if (!match) throw new Error(`No forum channel named ${name}; turn on Community mode and create it`);

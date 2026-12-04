@@ -42,6 +42,43 @@ export const DEFAULT_CHANNELS: ChannelNames = {
   tasks: "tasks",
 };
 
+export interface ChannelSetup {
+  existing: string[];
+  created: string[];
+  failed: { name: string; error: string }[];
+}
+
+/** Create the channels Orchid needs that the server lacks: four text channels and the tasks forum. */
+export async function setupChannels(client: ChatClient, names: ChannelNames = DEFAULT_CHANNELS): Promise<ChannelSetup> {
+  const result: ChannelSetup = { existing: [], created: [], failed: [] };
+  const wanted: { name: string; kind: "text" | "forum" }[] = [
+    ...[names.inbox, names.orchestrator, names.alerts, names.activity].map((name) => ({ name, kind: "text" as const })),
+    { name: names.tasks, kind: "forum" },
+  ];
+  for (const { name, kind } of wanted) {
+    const label = kind === "text" ? `#${name}` : `${name} (forum)`;
+    try {
+      if (kind === "text") await client.resolveChannel(name);
+      else await client.resolveForum(name, []);
+      result.existing.push(label);
+      continue;
+    } catch {
+      // Missing: create it below.
+    }
+    if (!client.createChannel) {
+      result.failed.push({ name: label, error: "this chat client cannot create channels" });
+      continue;
+    }
+    try {
+      await client.createChannel(name, kind);
+      result.created.push(label);
+    } catch (err) {
+      result.failed.push({ name: label, error: (err as Error).message });
+    }
+  }
+  return result;
+}
+
 export interface ControlBotOptions {
   ownerId: string;
   project: Project;
