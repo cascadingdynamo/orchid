@@ -27,8 +27,50 @@ export interface ButtonPress {
   messageId: string;
   /** Reply to the presser only. */
   reply(text: string): Promise<void>;
+  /** Open a one-field form instead of replying; its submission arrives through `onFormSubmit`. */
+  showForm?(form: ChatForm): Promise<void>;
 }
 export type ButtonHandler = (press: ButtonPress) => void | Promise<void>;
+
+export interface ChatForm {
+  /** Custom id sent back with the submission. */
+  id: string;
+  title: string;
+  label: string;
+  /** Prefilled text. */
+  value?: string;
+}
+
+export interface FormSubmit {
+  customId: string;
+  userId: string;
+  value: string;
+  reply(text: string): Promise<void>;
+}
+
+export interface SelectChoice {
+  customId: string;
+  userId: string;
+  channelId: string;
+  messageId: string;
+  values: string[];
+  reply(text: string): Promise<void>;
+}
+
+export interface PollVote {
+  channelId: string;
+  messageId: string;
+  userId: string;
+  /** 0-based index into the poll's answers. */
+  answer: number;
+}
+
+export interface Reaction {
+  channelId: string;
+  messageId: string;
+  userId: string;
+  emoji: string;
+}
 
 export interface SlashCommandOption {
   name: string;
@@ -82,6 +124,23 @@ export interface ChatClient {
   /** Pin a message, so the board stays at hand. Optional, and best effort: it needs Pin Messages. */
   pinMessage?(channelId: string, messageId: string): Promise<void>;
   onButton(handler: ButtonHandler): void;
+
+  // Optional controls. Orchid picks which one a question gets (src/ledger/questions.ts); a
+  // client without one falls back to buttons and /orchid answer.
+  /** A message with a dropdown of up to 25 options. */
+  sendWithSelect?(channelId: string, content: string, select: { id: string; placeholder: string; options: string[] }): Promise<{ id: string }>;
+  onSelect?(handler: (choice: SelectChoice) => void | Promise<void>): void;
+  onFormSubmit?(handler: (form: FormSubmit) => void | Promise<void>): void;
+  /** A native poll; `hours` is its duration. */
+  sendPoll?(channelId: string, question: string, answers: string[], hours: number, multi: boolean): Promise<{ id: string }>;
+  /** Vote counts per answer, in order. */
+  pollResults?(channelId: string, messageId: string): Promise<number[]>;
+  endPoll?(channelId: string, messageId: string): Promise<void>;
+  onPollVote?(handler: (vote: PollVote) => void | Promise<void>): void;
+  addReaction?(channelId: string, messageId: string, emoji: string): Promise<void>;
+  onReaction?(handler: (reaction: Reaction) => void | Promise<void>): void;
+  /** A server scheduled event (an external one, at a place named by text). Needs Manage Events. */
+  createScheduledEvent?(event: { name: string; start: string; end: string; description: string; location: string }): Promise<{ id: string }>;
 
   /** Register slash commands for the one configured server only. */
   registerCommands(commands: SlashCommand[]): Promise<void>;

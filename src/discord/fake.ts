@@ -7,6 +7,11 @@ import type {
   Forum,
   MessageHandler,
   SlashCommand,
+  ChatForm,
+  FormSubmit,
+  PollVote,
+  Reaction,
+  SelectChoice,
 } from "./chat.js";
 
 export interface SentMessage {
@@ -18,6 +23,9 @@ export interface SentMessage {
   as?: string;
   /** An attached file, for `sendFile`. */
   file?: string;
+  select?: { id: string; placeholder: string; options: string[] };
+  poll?: { question: string; answers: string[]; hours: number; multi: boolean; ended: boolean; votes: number[] };
+  reactions?: string[];
 }
 
 export interface FakePost {
@@ -46,6 +54,13 @@ export class FakeChatClient implements ChatClient {
   private readonly handlers: MessageHandler[] = [];
   private readonly buttonHandlers: ButtonHandler[] = [];
   private readonly commandHandlers: CommandHandler[] = [];
+  private readonly selectHandlers: ((c: SelectChoice) => void | Promise<void>)[] = [];
+  private readonly formHandlers: ((f: FormSubmit) => void | Promise<void>)[] = [];
+  private readonly voteHandlers: ((v: PollVote) => void | Promise<void>)[] = [];
+  private readonly reactionHandlers: ((r: Reaction) => void | Promise<void>)[] = [];
+  /** Forms opened by a button press. */
+  readonly forms: ChatForm[] = [];
+  readonly events: { name: string; start: string; end: string; description: string; location: string }[] = [];
   private readonly channels: Map<string, string>;
   private readonly forums = new Map<string, Forum>();
   private nextId = 1;
@@ -115,6 +130,79 @@ export class FakeChatClient implements ChatClient {
 
   onButton(handler: ButtonHandler): void {
     this.buttonHandlers.push(handler);
+  }
+
+  async sendWithSelect(channelId: string, content: string, select: { id: string; placeholder: string; options: string[] }): Promise<{ id: string }> {
+    const sent = await this.send(channelId, content);
+    this.sent.find((m) => m.id === sent.id)!.select = select;
+    return sent;
+  }
+
+  onSelect(handler: (c: SelectChoice) => void | Promise<void>): void {
+    this.selectHandlers.push(handler);
+  }
+
+  onFormSubmit(handler: (f: FormSubmit) => void | Promise<void>): void {
+    this.formHandlers.push(handler);
+  }
+
+  async sendPoll(channelId: string, question: string, answers: string[], hours: number, multi: boolean): Promise<{ id: string }> {
+    const sent = await this.send(channelId, question);
+    this.sent.find((m) => m.id === sent.id)!.poll = { question, answers, hours, multi, ended: false, votes: answers.map(() => 0) };
+    return sent;
+  }
+
+  async pollResults(_channelId: string, messageId: string): Promise<number[]> {
+    return [...(this.sent.find((m) => m.id === messageId)?.poll?.votes ?? [])];
+  }
+
+  async endPoll(_channelId: string, messageId: string): Promise<void> {
+    const poll = this.sent.find((m) => m.id === messageId)?.poll;
+    if (poll) poll.ended = true;
+  }
+
+  onPollVote(handler: (v: PollVote) => void | Promise<void>): void {
+    this.voteHandlers.push(handler);
+  }
+
+  async addReaction(_channelId: string, messageId: string, emoji: string): Promise<void> {
+    const m = this.sent.find((x) => x.id === messageId);
+    if (m) (m.reactions ??= []).push(emoji);
+  }
+
+  onReaction(handler: (r: Reaction) => void | Promise<void>): void {
+    this.reactionHandlers.push(handler);
+  }
+
+  async createScheduledEvent(event: { name: string; start: string; end: string; description: string; location: string }): Promise<{ id: string }> {
+    this.events.push(event);
+    return { id: `e${this.nextId++}` };
+  }
+
+  /** Simulate picking from a dropdown. */
+  async choose(messageId: string, values: string[], userId: string): Promise<void> {
+    const msg = this.sent.find((m) => m.id === messageId);
+    for (const h of this.selectHandlers) {
+      await h({ customId: msg?.select?.id ?? "", userId, channelId: msg?.channelId ?? "", messageId, values, reply: async (text) => void this.replies.push({ text, ephemeral: true }) });
+    }
+  }
+
+  /** Simulate submitting a form a button opened. */
+  async submitForm(customId: string, value: string, userId: string): Promise<void> {
+    for (const h of this.formHandlers) await h({ customId, userId, value, reply: async (text) => void this.replies.push({ text, ephemeral: true }) });
+  }
+
+  /** Simulate a poll vote. */
+  async vote(messageId: string, answer: number, userId: string): Promise<void> {
+    const msg = this.sent.find((m) => m.id === messageId);
+    if (msg?.poll) msg.poll.votes[answer] = (msg.poll.votes[answer] ?? 0) + 1;
+    for (const h of this.voteHandlers) await h({ channelId: msg?.channelId ?? "", messageId, userId, answer });
+  }
+
+  /** Simulate a reaction on a message. */
+  async react(messageId: string, emoji: string, userId: string): Promise<void> {
+    const msg = this.sent.find((m) => m.id === messageId);
+    for (const h of this.reactionHandlers) await h({ channelId: msg?.channelId ?? "", messageId, userId, emoji });
   }
 
   async registerCommands(commands: SlashCommand[]): Promise<void> {
@@ -207,6 +295,9 @@ export class FakeChatClient implements ChatClient {
         messageId,
         reply: async (text) => {
           this.replies.push({ text, ephemeral: true });
+        },
+        showForm: async (form) => {
+          this.forms.push(form);
         },
       });
     }

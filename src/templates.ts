@@ -67,6 +67,8 @@ Done when: \`npm test\` passes and the feature is covered by a test.
 - To show the owner something, such as a screenshot of a UI change, save it in your worktree
   and run \`orchid image <file> --caption "<what it shows>"\` (PNG, JPEG, GIF or WebP, up to
   8 MB). Add \`--question <id>\` to show it beside a question you asked.
+- Need the owner's decision? \`orchid question ask "..." --type confirm|choose|text|poll\`
+  (with \`--options\` for choose and poll). Never post to Discord yourself.
 - File work you notice but should not do now as a follow-up, for the owner to decide:
   \`orchid task add <new id> "<title>" --parent <task>\`.
 - Finish with \`orchid agent update <your id> --status done --summary "..."\`.
@@ -102,6 +104,8 @@ Done when: \`pytest\` passes and the feature is covered by a test.
 - To show the owner something, such as a screenshot of a UI change, save it in your worktree
   and run \`orchid image <file> --caption "<what it shows>"\` (PNG, JPEG, GIF or WebP, up to
   8 MB). Add \`--question <id>\` to show it beside a question you asked.
+- Need the owner's decision? \`orchid question ask "..." --type confirm|choose|text|poll\`
+  (with \`--options\` for choose and poll). Never post to Discord yourself.
 - File work you notice but should not do now as a follow-up, for the owner to decide:
   \`orchid task add <new id> "<title>" --parent <task>\`.
 - Finish with \`orchid agent update <your id> --status done --summary "..."\`.

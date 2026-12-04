@@ -256,6 +256,9 @@ function withContext(text: string): HookResult {
   return { exitCode: 0, stdout: json({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: text } }) };
 }
 
+/** A Discord API call or webhook, or the bot token, in a command or URL. */
+export const DISCORD_DIRECT = /discord(?:app)?\.com\/api|discord\.com\/(?:api\/)?webhooks|\$\{?DISCORD_(?:TOKEN|BOT_TOKEN|WEBHOOK)/i;
+
 function deny(reason: string): HookResult {
   return {
     exitCode: 0,
@@ -280,6 +283,19 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
   if (payload.agent_id) {
     const agent = ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id);
     if (agent) ctx.project.ledger.setSetting(`heartbeat:${agent.id}`, new Date().toISOString());
+  }
+
+  // Every role: Discord is Orchid's. An agent never posts there itself, with its own buttons or
+  // wording; it asks with `orchid question ask --type` and shares with `orchid image`.
+  if (tool === "Bash" || tool === "WebFetch") {
+    const text = String(input.command ?? input.url ?? "");
+    if (DISCORD_DIRECT.test(text)) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "discord_direct" }, "hook");
+      return deny(
+        "Orchid: agents do not post to Discord directly. To ask the owner, use " +
+          `\`${ctx.config.hookCommand} question ask "..." --type confirm|choose|text|poll\`; to show a picture, \`${ctx.config.hookCommand} image <file>\`.`,
+      );
+    }
   }
 
   // Every role: tests and builds go through `orchid run`, so their results are evidence.

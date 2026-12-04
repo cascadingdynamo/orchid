@@ -6,14 +6,18 @@
 /** Discord permission bits the bot needs (https://discord.com/developers/docs/topics/permissions). */
 export const BOT_PERMISSIONS: Record<string, bigint> = {
   "Manage Channels": 1n << 4n,
+  "Add Reactions": 1n << 6n,
   "View Channels": 1n << 10n,
   "Send Messages": 1n << 11n,
+  "Attach Files": 1n << 15n,
   "Read Message History": 1n << 16n,
   "Manage Webhooks": 1n << 29n,
   "Use Slash Commands": 1n << 31n,
+  "Manage Events": 1n << 33n,
   "Manage Threads": 1n << 34n,
   "Create Public Threads": 1n << 35n,
   "Send Messages in Threads": 1n << 38n,
+  "Pin Messages": 1n << 51n,
 };
 
 export function permissionBits(): bigint {

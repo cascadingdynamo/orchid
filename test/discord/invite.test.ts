@@ -7,7 +7,7 @@ describe("bot invite", () => {
     expect(url.searchParams.get("client_id")).toBe("123");
     expect(url.searchParams.get("scope")).toBe("bot applications.commands");
     const bits = BigInt(url.searchParams.get("permissions")!);
-    for (const bit of [4n, 10n, 11n, 16n, 29n, 31n, 34n, 35n, 38n]) expect(bits & (1n << bit)).not.toBe(0n);
+    for (const bit of [4n, 6n, 10n, 11n, 15n, 16n, 29n, 31n, 33n, 34n, 35n, 38n, 51n]) expect(bits & (1n << bit)).not.toBe(0n);
   });
 
   it("explains an Unknown Guild or Missing Access error in one line", () => {

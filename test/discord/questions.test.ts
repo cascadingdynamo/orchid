@@ -1,0 +1,152 @@
+import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli/app.js";
+import { ControlBot } from "../../src/discord/control.js";
+import { FakeChatClient } from "../../src/discord/fake.js";
+import { DISCORD_DIRECT } from "../../src/hooks/handlers.js";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { normalizeQuestion, pollAnswer, widgetFor } from "../../src/ledger/questions.js";
+import { FakeSessionProbe, tempRepo } from "../helpers.js";
+
+const OWNER = "owner-1";
+const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-act" };
+
+async function setup() {
+  const repo = tempRepo();
+  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const client = new FakeChatClient(CHANNELS, ["tasks"]);
+  const bot = new ControlBot(client, { ownerId: OWNER, project, pollMs: 0 });
+  await bot.start();
+  return { repo, project, client, bot, ledger: project.ledger };
+}
+
+const opts = (n: number) => Array.from({ length: n }, (_, i) => `Option ${i + 1}`);
+
+describe("question types", () => {
+  it("map to exactly one control each", () => {
+    expect(widgetFor({ kind: "confirm", options: [] })).toBe("buttons");
+    expect(widgetFor({ kind: "choose", options: opts(4) })).toBe("buttons");
+    expect(widgetFor({ kind: "choose", options: opts(5) })).toBe("select");
+    expect(widgetFor({ kind: "text", options: [] })).toBe("form");
+    expect(widgetFor({ kind: "poll", options: opts(3) })).toBe("poll");
+  });
+
+  it("refuse combinations that don't fit the type", () => {
+    const now = Date.parse("2026-12-04T00:00:00Z");
+    expect(normalizeQuestion({ text: "Go?" }, now).kind).toBe("confirm");
+    expect(normalizeQuestion({ text: "Which?", options: ["a", "b"] }, now).kind).toBe("choose");
+    expect(() => normalizeQuestion({ text: "Go?", kind: "confirm", options: ["a", "b"] }, now)).toThrow(/takes no options/);
+    expect(() => normalizeQuestion({ text: "Which?", kind: "choose", options: opts(26) }, now)).toThrow(/1 to 25/);
+    expect(() => normalizeQuestion({ text: "Rank?", kind: "poll", options: opts(3) }, now)).toThrow(/needs --default/);
+    expect(() => normalizeQuestion({ text: "Rank?", kind: "poll", options: opts(3), default_answer: "Nope" }, now)).toThrow(/not one of the options/);
+    expect(() => normalizeQuestion({ text: "Which?", options: ["a", "b"], default_answer: "a" }, now)).toThrow(/for polls only/);
+    const poll = normalizeQuestion({ text: "Next?", kind: "poll", options: opts(3), default_answer: "option 2", expires_hours: 2 }, now);
+    expect(poll).toMatchObject({ default_answer: "Option 2", expires_at: "2026-12-04T02:00:00.000Z", multi: false });
+    expect(pollAnswer({ ...poll, multi: false }, [0, 0, 0])).toEqual({ answer: "Option 2", voted: false });
+    expect(pollAnswer({ ...poll, multi: false }, [0, 0, 2])).toEqual({ answer: "Option 3", voted: true });
+    expect(pollAnswer({ ...poll, multi: true }, [1, 0, 2])).toEqual({ answer: "Option 1, Option 3", voted: true });
+  });
+
+  it("show five or more choices as a dropdown, and take the owner's pick", async () => {
+    const t = await setup();
+    const q = t.ledger.askQuestion({ text: "Which stream next?", options: opts(6) });
+    await t.bot.sync();
+    const msg = t.client.inChannel("inbox").at(-1)!;
+    expect(msg.select).toEqual({ id: `q:${q.id}:select`, placeholder: "Choose…", options: opts(6) });
+    await t.client.choose(msg.id, ["Option 5"], "someone-else");
+    expect(t.ledger.getQuestion(q.id)!.status).toBe("open");
+    await t.client.choose(msg.id, ["Option 5"], OWNER);
+    expect(t.ledger.getQuestion(q.id)).toMatchObject({ status: "answered", answer: "Option 5" });
+  });
+
+  it("open a form for a typed answer", async () => {
+    const t = await setup();
+    const q = t.ledger.askQuestion({ text: "How should the board read?", kind: "text" });
+    await t.bot.sync();
+    const msg = t.client.inChannel("inbox").at(-1)!;
+    expect(msg.buttons!.map((b) => b.label)).toEqual(["Answer", "Answer later"]);
+    await t.client.press(msg.id, `q:${q.id}:form`, OWNER);
+    expect(t.client.forms[0]).toMatchObject({ id: `q:${q.id}:form`, title: `Question #${q.id}` });
+    await t.client.submitForm(`q:${q.id}:form`, "  Short lines, task names first. ", OWNER);
+    expect(t.ledger.getQuestion(q.id)!.answer).toBe("Short lines, task names first.");
+  });
+
+  it("post a poll that the owner's vote settles, or that falls back to its default when it closes", async () => {
+    const t = await setup();
+    const voted = t.ledger.askQuestion({ text: "Colour?", kind: "poll", options: ["Red", "Blue"], default_answer: "Blue", expires_hours: 24 });
+    const quiet = t.ledger.askQuestion({ text: "Order?", kind: "poll", options: ["A", "B", "C"], default_answer: "C", expires_hours: 1 });
+    await t.bot.sync();
+    const polls = t.client.inChannel("inbox").filter((m) => m.poll);
+    expect(polls.map((m) => [m.poll!.answers, m.poll!.hours])).toEqual([
+      [["Red", "Blue"], 24],
+      [["A", "B", "C"], 1],
+    ]);
+    await t.client.vote(polls[0]!.id, 0, OWNER);
+    expect(t.ledger.getQuestion(voted.id)).toMatchObject({ status: "answered", answer: "Red" });
+    expect(polls[0]!.poll!.ended).toBe(true);
+    // Past the deadline with no votes: the default.
+    t.ledger.db.prepare("UPDATE questions SET expires_at = ? WHERE id = ?").run(new Date(Date.now() - 1000).toISOString(), quiet.id);
+    await t.bot.sync();
+    expect(t.ledger.getQuestion(quiet.id)).toMatchObject({ status: "answered", answer: "C" });
+  });
+
+  it("take question types from the CLI and refuse a bad one", async () => {
+    const t = await setup();
+    const run = async (argv: string[]) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runCli(argv, { cwd: t.repo, env: { PATH: process.env.PATH }, out: (x) => out.push(x), err: (x) => err.push(x) });
+      return { code, out: out.join("\n"), err: err.join("\n") };
+    };
+    expect((await run(["question", "ask", "Which way?", "--type", "poll", "--options", "a,b", "--default", "b", "--expires", "3"])).out).toBe("1");
+    expect(t.ledger.getQuestion(1)).toMatchObject({ kind: "poll", default_answer: "b" });
+    const bad = await run(["question", "ask", "Ship it?", "--type", "confirm", "--options", "yes,no"]);
+    expect(bad.code).toBe(1);
+    expect(bad.err).toMatch(/A confirm question takes no options/);
+  });
+});
+
+describe("reaction shortcuts and forum tags", () => {
+  it("✅ on 'waits to be merged' tells the orchestrator to merge, 🔁 on 'Blocked' makes the task ready", async () => {
+    const t = await setup();
+    t.ledger.addStream({ id: "math", lane: "feature", owned_paths: ["src/math/"], branch: "feat/math" });
+    t.ledger.addTask({ id: "M1", title: "Add sum.js", status: "running", stream_id: "math" });
+    t.ledger.addTask({ id: "M2", title: "Add product.js", status: "running" });
+    await t.bot.sync();
+    t.ledger.updateTask("M1", { status: "done" });
+    t.ledger.updateTask("M2", { status: "blocked" });
+    await t.bot.sync();
+    const orch = t.client.inChannel("orchestrator");
+    const merge = orch.find((m) => m.content.includes("waits to be merged"))!;
+    const blocked = orch.find((m) => m.content.startsWith("Blocked:"))!;
+    expect(merge.reactions).toEqual(["✅"]);
+    expect(blocked.reactions).toEqual(["🔁"]);
+    expect(t.client.posts.find((p) => p.title === "math")!.tagIds).toEqual(["tag-ready to merge"]);
+
+    await t.client.react(merge.id, "🔁", OWNER); // the wrong emoji does nothing
+    await t.client.react(merge.id, "✅", "someone-else"); // only the owner
+    expect(t.ledger.listEvents({ kind: "stream.merge_approved" })).toHaveLength(0);
+    await t.client.react(merge.id, "✅", OWNER);
+    expect(t.ledger.listEvents({ kind: "stream.merge_approved" })[0]!.payload).toMatchObject({ stream: "math" });
+    await t.client.react(blocked.id, "🔁", OWNER);
+    expect(t.ledger.getTask("M2")!.status).toBe("ready");
+  });
+
+  it("refuses an agent's own calls to Discord", () => {
+    expect(DISCORD_DIRECT.test("curl -X POST https://discord.com/api/v10/channels/1/messages")).toBe(true);
+    expect(DISCORD_DIRECT.test("curl $DISCORD_WEBHOOK_URL -d x")).toBe(true);
+    expect(DISCORD_DIRECT.test('curl "${DISCORD_WEBHOOK}" -d x')).toBe(true);
+    expect(DISCORD_DIRECT.test("curl https://discordapp.com/api/webhooks/1/abc")).toBe(true);
+    expect(DISCORD_DIRECT.test("npm test")).toBe(false);
+  });
+});
+
+describe("the weekly review", () => {
+  it("creates a server event with the week's report", async () => {
+    const t = await setup();
+    t.ledger.setSetting("discord.bugReportAt", new Date(Date.now() - 8 * 86_400_000).toISOString());
+    await t.bot.sync();
+    expect(t.client.events).toHaveLength(1);
+    expect(t.client.events[0]).toMatchObject({ name: "Orchid weekly review", location: "#orchestrator" });
+    expect(Date.parse(t.client.events[0]!.start)).toBeGreaterThan(Date.now());
+  });
+});

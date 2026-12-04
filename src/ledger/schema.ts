@@ -253,6 +253,15 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX bug_hits_bug ON bug_hits (bug_id, id);
   `,
+  // 5: question types. The asker says what kind of answer it needs; Orchid alone picks the
+  // Discord control for it (see src/ledger/questions.ts).
+  `
+  ALTER TABLE questions ADD COLUMN kind TEXT NOT NULL DEFAULT 'confirm';
+  ALTER TABLE questions ADD COLUMN default_answer TEXT;
+  ALTER TABLE questions ADD COLUMN expires_at TEXT;
+  ALTER TABLE questions ADD COLUMN multi INTEGER NOT NULL DEFAULT 0;
+  UPDATE questions SET kind = 'choose' WHERE options != '[]';
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

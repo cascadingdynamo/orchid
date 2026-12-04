@@ -21,6 +21,7 @@ import { currentCatalog, justify } from "../reuse/guard.js";
 import { enforceFindings, formatFindings, PATTERN_PRESETS, runChecks } from "../checks/checks.js";
 import { draftPlan } from "../ledger/plans.js";
 import { postImage } from "../ledger/images.js";
+import { QUESTION_KINDS } from "../ledger/questions.js";
 import { approvalTag, checkMove, enforce, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
@@ -653,8 +654,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   question
     .command("ask <text>")
+    .description("Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README).")
     .option("--agent <agentId>")
+    .addOption(new Option("--type <kind>", "confirm (yes/no), choose (1-25 options), text (typed answer) or poll (non-urgent, with a default)").choices([...QUESTION_KINDS]))
     .option("--options <choices>", "comma-separated choices", list)
+    .option("--default <option>", "poll: the answer if nobody votes before it closes")
+    .option("--expires <hours>", "poll: hours until it closes (1-168, default 24)", parseIntStrict)
+    .option("--multi", "poll: several options may be picked")
     .action((text: string, opts) => {
       const same = findOpenQuestion(open().ledger, text, opts.agent);
       if (same) {
@@ -662,7 +668,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out(String(same.id));
         return;
       }
-      const q = open().ledger.askQuestion({ text, agent_id: opts.agent, options: opts.options });
+      const q = open().ledger.askQuestion({
+        text,
+        agent_id: opts.agent,
+        options: opts.options,
+        kind: opts.type,
+        default_answer: opts.default,
+        expires_hours: opts.expires,
+        multi: opts.multi,
+      });
       refresh();
       deps.out(String(q.id));
     });
