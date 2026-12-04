@@ -1,6 +1,8 @@
-import type { Agent, LedgerEvent, Question, Task } from "../ledger/ledger.js";
+import { loadConfig } from "../config.js";
+import type { Agent, LedgerEvent, Question, Stream, Task } from "../ledger/ledger.js";
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
+import { activeEditor, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
 import type { SupervisorListener, SupervisorState } from "../supervisor/supervisor.js";
 import { splitMessage, type Button, type ChatClient, type Forum, type SlashCommand } from "./chat.js";
 import { isFromOwner } from "./hello.js";
@@ -9,9 +11,15 @@ import type { PushNotifier } from "./notify.js";
 /** What the bot needs from the supervisor. Optional: without one the bot only mirrors the ledger. */
 export interface SupervisorControl {
   readonly state: SupervisorState;
-  status(): { state: SupervisorState; context: { fraction: number } | null; compactions: number; queuedMessages: number };
+  status(): {
+    state: SupervisorState;
+    context: { fraction: number } | null;
+    compactions: number;
+    queuedMessages: number;
+    limit?: { resumeAt: string; window: string | null; pausedTasks: string[] } | null;
+  };
   on(listener: SupervisorListener): void;
-  sendFromHuman(text: string): void;
+  sendFromHuman(text: string, owner?: boolean): void;
   requestClear(): void;
   pause(): Promise<void>;
   resume(): Promise<void>;
@@ -33,6 +41,43 @@ export const DEFAULT_CHANNELS: ChannelNames = {
   activity: "activity",
   tasks: "tasks",
 };
+
+export interface ChannelSetup {
+  existing: string[];
+  created: string[];
+  failed: { name: string; error: string }[];
+}
+
+/** Create the channels Orchid needs that the server lacks: four text channels and the tasks forum. */
+export async function setupChannels(client: ChatClient, names: ChannelNames = DEFAULT_CHANNELS): Promise<ChannelSetup> {
+  const result: ChannelSetup = { existing: [], created: [], failed: [] };
+  const wanted: { name: string; kind: "text" | "forum" }[] = [
+    ...[names.inbox, names.orchestrator, names.alerts, names.activity].map((name) => ({ name, kind: "text" as const })),
+    { name: names.tasks, kind: "forum" },
+  ];
+  for (const { name, kind } of wanted) {
+    const label = kind === "text" ? `#${name}` : `${name} (forum)`;
+    try {
+      if (kind === "text") await client.resolveChannel(name);
+      else await client.resolveForum(name, []);
+      result.existing.push(label);
+      continue;
+    } catch {
+      // Missing: create it below.
+    }
+    if (!client.createChannel) {
+      result.failed.push({ name: label, error: "this chat client cannot create channels" });
+      continue;
+    }
+    try {
+      await client.createChannel(name, kind);
+      result.created.push(label);
+    } catch (err) {
+      result.failed.push({ name: label, error: (err as Error).message });
+    }
+  }
+  return result;
+}
 
 export interface ControlBotOptions {
   ownerId: string;
@@ -66,12 +111,30 @@ export const COMMANDS: SlashCommand[] = [
       { name: "text", description: "Your answer", type: "string", required: true },
     ],
   },
+  { name: "next", description: "What the orchestrator should work on next" },
+  { name: "streams", description: "Streams, their slots and their editors" },
+  {
+    name: "priority",
+    description: "Set a task's priority (higher runs sooner in its lane)",
+    options: [
+      { name: "task", description: "Task id", type: "string", required: true },
+      { name: "value", description: "Priority", type: "integer", required: true },
+    ],
+  },
 ];
 
 const FORUM_TAGS = ["running", "blocked", "done"] as const;
+const STREAM_TAG: Record<string, (typeof FORUM_TAGS)[number] | undefined> = {
+  waiting: "blocked",
+  open: "running",
+  review: "running",
+  merged: "done",
+  dropped: "done",
+};
 const TASK_TAG: Record<string, (typeof FORUM_TAGS)[number] | undefined> = {
-  todo: undefined,
   running: "running",
+  verifying: "running",
+  paused: "blocked",
   blocked: "blocked",
   done: "done",
   dropped: "done",
@@ -90,7 +153,11 @@ export class ControlBot {
   private forum?: Forum;
   private timer?: NodeJS.Timeout;
   private syncing = false;
+  private stopping = false;
+  private inFlight?: Promise<void>;
   private readonly names: ChannelNames;
+  /** Inbox items seen in this sync, with a likely duplicate if one was flagged. */
+  private readonly pendingInbox = new Map<string, string | undefined>();
 
   constructor(
     private readonly client: ChatClient,
@@ -124,7 +191,7 @@ export class ControlBot {
         await this.post("orchestrator", "No supervisor is running, so there is no orchestrator to talk to.");
         return;
       }
-      this.options.supervisor.sendFromHuman(text);
+      this.options.supervisor.sendFromHuman(text, true);
     });
     this.client.onButton((press) => {
       if (this.options.shared && press.channelId !== this.ids.inbox) return;
@@ -136,7 +203,8 @@ export class ControlBot {
     });
 
     this.options.supervisor?.on({
-      text: (t) => void this.post("orchestrator", t),
+      // Only the orchestrator's answer to the owner; its step-by-step text stays out of Discord.
+      reply: (t) => void this.post("orchestrator", t),
       alert: (t) => void this.post("alerts", t),
       cleared: (c) =>
         void this.post(
@@ -149,14 +217,17 @@ export class ControlBot {
       // First run: start from now, but still post questions that are already open.
       this.ledger.setSetting("discord.lastEvent", String(this.ledger.lastEventId()));
     }
-    await this.post("inbox", `Orchid is online${this.label}. /status for a summary.`, false);
+    await this.post("inbox", `Orchid is online${this.label}. /orchid status for a summary.`, false);
     await this.sync();
     const poll = this.options.pollMs ?? 2000;
     if (poll > 0) this.timer = setInterval(() => void this.sync(), poll);
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
     if (this.timer) clearInterval(this.timer);
+    // Let a sync that is under way finish before the daemon closes the ledger (round 3 crash).
+    await this.inFlight?.catch(() => {});
     // A shared client belongs to the daemon, which disconnects it once.
     if (!this.options.shared) await this.client.disconnect();
   }
@@ -190,18 +261,28 @@ export class ControlBot {
 
   /** Process ledger events since the last sync. Safe to call at any time. */
   async sync(): Promise<void> {
-    if (this.syncing) return;
+    if (this.syncing || this.stopping) return;
     this.syncing = true;
+    const run = this.syncOnce();
+    this.inFlight = run;
     try {
-      const last = Number(this.ledger.getSetting("discord.lastEvent") ?? "0");
+      await run;
+    } finally {
+      this.syncing = false;
+      this.inFlight = undefined;
+    }
+  }
+
+  private async syncOnce(): Promise<void> {
+    const last = Number(this.ledger.getSetting("discord.lastEvent") ?? "0");
       for (const event of this.ledger.eventsSince(last)) {
         await this.handleEvent(event);
         this.ledger.setSetting("discord.lastEvent", String(event.id));
       }
+      await this.postInboxCards();
       await this.postUnsentQuestions();
-    } finally {
-      this.syncing = false;
-    }
+      await this.postDailyTally();
+      await this.updateBoard();
   }
 
   private async handleEvent(e: LedgerEvent): Promise<void> {
@@ -213,15 +294,38 @@ export class ControlBot {
         break;
       case "agent.registered": {
         const a = p.agent as Agent;
-        await this.post("activity", `${a.id} (${a.role}) registered${a.task_id ? ` for ${a.task_id}` : ""}.`);
+        if (a.stream_id) await this.postAsStream("activity", a, `${a.id} registered${a.task_id ? ` for ${a.task_id}` : ""}.`);
+        else await this.post("activity", `${a.id} (${a.role}) registered${a.task_id ? ` for ${a.task_id}` : ""}.`);
+        break;
+      }
+      case "stream.added":
+        await this.createStreamPost(p.stream as Stream);
+        break;
+      case "stream.updated":
+        await this.onStreamUpdated(String(p.id), (p.to ?? {}) as Partial<Stream>);
+        break;
+      case "inbox.duplicate":
+        this.pendingInbox.set(String(p.task), String(p.like));
+        break;
+      case "run.finished": {
+        const task = p.task_id ? this.ledger.getTask(String(p.task_id)) : undefined;
+        if (task?.stream_id) {
+          const ok = Number(p.exit_code) === 0;
+          await this.streamLine(task.stream_id, `${task.id}: ${String(p.kind)} run #${String(p.id)} ${ok ? "passed" : `failed (exit ${String(p.exit_code)})`}.`);
+        }
         break;
       }
       case "agent.updated":
         await this.onAgentUpdated(String(p.id), (p.to ?? {}) as Partial<Agent>);
         break;
-      case "task.added":
-        await this.createTaskPost(p.task as Task);
+      case "task.added": {
+        const t = p.task as Task;
+        if (t.status === "inbox") {
+          if (!this.pendingInbox.has(t.id)) this.pendingInbox.set(t.id, undefined);
+        } else if (t.stream_id) await this.streamLine(t.stream_id, `${t.id} added: ${t.title}`);
+        else await this.createTaskPost(t);
         break;
+      }
       case "task.updated":
         await this.onTaskUpdated(String(p.id), (p.to ?? {}) as Partial<Task>);
         break;
@@ -237,6 +341,24 @@ export class ControlBot {
   private async onAgentUpdated(id: string, to: Partial<Agent>): Promise<void> {
     if (!to.status) return;
     const agent = this.ledger.getAgent(id);
+    if (agent?.stream_id) {
+      const said = to.last_summary ?? agent.last_summary;
+      const line: Partial<Record<string, string>> = {
+        running: `started ${agent.task_id ?? ""}`.trim() + ".",
+        done: `finished ${agent.task_id ?? ""}${said ? `: ${said}` : "."}`,
+        blocked: `is blocked${said ? `: ${said}` : "."}`,
+        stalled: `stalled${said ? `: ${said}` : "."}`,
+        failed: `failed${said ? `: ${said}` : "."}`,
+        paused: "paused for the usage limit.",
+      };
+      const text = line[to.status];
+      if (text) {
+        // A handoff shows as one line in the stream's thread, and in #activity under the stream's name.
+        await this.streamLine(agent.stream_id, `${agent.kind} ${agent.id} ${text}`);
+        await this.postAsStream(to.status === "failed" || to.status === "stalled" ? "alerts" : "activity", agent, `${agent.id} ${text}`);
+        return;
+      }
+    }
     // Prefer the summary from this change; the agent may have moved on since.
     const text = to.last_summary ?? agent?.last_summary;
     const summary = text ? `: ${text}` : "";
@@ -262,12 +384,95 @@ export class ControlBot {
     }
   }
 
+  // ---- #orchestrator: the feed and the board --------------------------------------------
+
+  /** A task by name, for people: "**Add sum.js** (M1)". */
+  private taskName(t: Pick<Task, "id" | "title">): string {
+    return `**${t.title}** (${t.id})`;
+  }
+
+  /**
+   * One short line in #orchestrator per event that matters to the owner, written by Orchid from
+   * the ledger, never by the model: a task started, finished, got blocked or paused, or a stream
+   * finished and waits to be merged.
+   */
+  private async feedLine(task: Task, status: string): Promise<void> {
+    const where = task.stream_id ? ` in ${this.ledger.getStream(task.stream_id)?.display_name ?? task.stream_id}` : "";
+    const line: Partial<Record<string, string>> = {
+      running: `Started ${this.taskName(task)}${where}.`,
+      done: `Done: ${this.taskName(task)}${where}.`,
+      blocked: `Blocked: ${this.taskName(task)}${where}. See #alerts.`,
+      paused: `Paused: ${this.taskName(task)}${where}.`,
+    };
+    const text = line[status];
+    if (!text) return;
+    await this.post("orchestrator", text);
+    if (status === "done" && task.stream_id) {
+      const stream = this.ledger.getStream(task.stream_id);
+      if (stream && awaitingMerge(this.ledger, stream)) await this.post("orchestrator", `Stream ${stream.display_name} has finished all its tasks and waits to be merged (branch ${stream.branch ?? "?"}). Its slot is free.`);
+    }
+  }
+
+  /** The board: one message in #orchestrator, edited in place (and pinned when the bot may). */
+  boardText(): string {
+    const config = loadConfig(this.options.project.paths.root);
+    const tasks = this.ledger.listTasks();
+    const streams = this.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
+    const budget = usageBudget(this.ledger, config);
+    const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
+    const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (${budget.reason})` : ""}.`];
+    for (const x of streams) {
+      const mine = tasks.filter((t) => t.stream_id === x.id && t.status !== "dropped");
+      const done = mine.filter((t) => t.status === "done").length;
+      const current = mine.find((t) => t.status === "running" || t.status === "verifying") ?? mine.find((t) => t.status === "blocked" || t.status === "paused");
+      const state = awaitingMerge(this.ledger, x)
+        ? "done, waiting to merge"
+        : current
+          ? `${current.status === "verifying" ? "checking" : current.status === "running" ? "working on" : current.status} ${this.taskName(current)}`
+          : activeEditor(this.ledger, x.id)
+            ? "working"
+            : "idle";
+      lines.push(`- **${x.display_name}**: ${state}. ${done} of ${mine.length} done.`);
+    }
+    if (!streams.length) lines.push("- No streams open.");
+    const loose = tasks.filter((t) => !t.stream_id);
+    const ready = loose.filter((t) => t.status === "ready" || t.status === "paused");
+    if (ready.length) lines.push(`Up next: ${ready.slice(0, 4).map((t) => this.taskName(t)).join(", ")}${ready.length > 4 ? ` and ${ready.length - 4} more` : ""}.`);
+    const planned = loose.filter((t) => t.status === "planned").length;
+    const inbox = loose.filter((t) => t.status === "inbox").length;
+    const questions = this.ledger.listQuestions("open").length;
+    const rest = [planned ? `${planned} being planned` : "", inbox ? `${inbox} in the inbox` : "", questions ? `${questions} question${questions === 1 ? "" : "s"} for you in #inbox` : ""].filter(Boolean);
+    if (rest.length) lines.push(`${rest.join(", ")}.`.replace(/^./, (c) => c.toUpperCase()));
+    return lines.join("\n");
+  }
+
+  private async updateBoard(): Promise<void> {
+    const text = this.boardText();
+    if (this.ledger.getSetting("discord.boardText") === text) return;
+    const id = this.ledger.getSetting("discord.boardMessage");
+    const stamped = `${text}\n-# Updated <t:${Math.floor(Date.now() / 1000)}:R>`;
+    try {
+      if (id) {
+        await this.client.editMessage(this.ids.orchestrator, id, stamped);
+      } else {
+        const msg = await this.client.send(this.ids.orchestrator, stamped);
+        this.ledger.setSetting("discord.boardMessage", msg.id);
+        await this.client.pinMessage?.(this.ids.orchestrator, msg.id).catch(() => {});
+      }
+      this.ledger.setSetting("discord.boardText", text);
+    } catch (err) {
+      // The board message was deleted: post a new one next time.
+      if (id) this.ledger.setSetting("discord.boardMessage", undefined);
+      console.error("updating the board failed:", (err as Error).message);
+    }
+  }
+
   // ---- questions ----------------------------------------------------------------
 
   private questionText(q: Question): string {
     const from = q.agent_id ? ` from ${q.agent_id}` : "";
     const opts = q.options.length ? `\nOptions: ${q.options.join(" / ")}` : "";
-    return `**Question #${q.id}**${from}${this.label}\n${q.text}${opts}\nOr reply with \`/answer id:${q.id} text:...\``;
+    return `**Question #${q.id}**${from}${this.label}\n${q.text}${opts}\nOr reply with \`/orchid answer id:${q.id} text:...\``;
   }
 
   private questionButtons(q: Question): Button[] {
@@ -304,9 +509,7 @@ export class ControlBot {
   private async closeQuestion(id: number): Promise<void> {
     const q = this.ledger.getQuestion(id);
     if (!q) return;
-    if (q.status === "answered" && this.options.supervisor) {
-      this.options.supervisor.sendFromHuman(`The human answered question #${q.id} ("${q.text}"): ${q.answer}`);
-    }
+    // The supervisor relays the answer to the orchestrator itself (see healStreams).
     if (!q.discord_message_id || q.discord_message_id === "push-fallback") return;
     const result = q.status === "answered" ? `Answered: **${q.answer}**` : "Cancelled.";
     try {
@@ -318,6 +521,8 @@ export class ControlBot {
 
   private async onButton(customId: string, userId: string, reply: (t: string) => Promise<void>): Promise<void> {
     if (userId !== this.options.ownerId) return reply("Orchid only takes answers from its owner.");
+    const t = /^t:([^:]+):(promote|drop|merge)$/.exec(customId);
+    if (t) return this.onInboxButton(t[1]!, t[2] as "promote" | "drop" | "merge", reply);
     const m = /^q:(\d+):(approve|reject|later|o\d)$/.exec(customId);
     if (!m) return;
     const q = this.ledger.getQuestion(Number(m[1]));
@@ -354,6 +559,14 @@ export class ControlBot {
   }
 
   private async onTaskUpdated(id: string, to: Partial<Task>): Promise<void> {
+    const streamTask = this.ledger.getTask(id);
+    if (streamTask && to.status) await this.feedLine(streamTask, to.status);
+    if (streamTask?.stream_id) {
+      if (to.status) await this.streamLine(streamTask.stream_id, `${id}: ${to.status}${streamTask.owner_agent ? ` (${streamTask.owner_agent})` : ""}`);
+      return;
+    }
+    // Inbox items live as cards in #inbox; they get a forum post once promoted.
+    if (streamTask?.status === "inbox") return;
     if (!this.forum) return;
     let threadId = this.ledger.getSetting(`forum:${id}`);
     const task = this.ledger.getTask(id);
@@ -393,11 +606,14 @@ export class ControlBot {
       case "pause":
         if (!sup) return needSup();
         await sup.pause();
-        return reply("Paused. The orchestrator stops after its current step. /resume to continue.");
+        return reply("Paused. The orchestrator stops after its current step. /orchid resume to continue.");
       case "resume":
         if (!sup) return needSup();
-        await sup.resume();
-        return reply("Resumed.");
+        {
+          const limited = sup.state === "limited";
+          await sup.resume();
+          return reply(limited ? "Trying now. If the usage limit has not reset, Orchid will pause again and say when." : "Resumed.");
+        }
       case "clear":
         if (!sup) return needSup();
         sup.requestClear();
@@ -415,9 +631,190 @@ export class ControlBot {
         await this.sync();
         return;
       }
+      case "next": {
+        const next = nextWork(this.ledger, loadConfig(this.options.project.paths.root), this.options.project.paths.dir, this.options.project.paths.root);
+        if (next.action === "continue") return reply(`Continue stream **${next.stream.id}** with ${next.task.id}: ${next.task.title}${next.resumed ? " (interrupted earlier)" : ""}.`);
+        if (next.action === "open") return reply(`Open a ${next.lane} stream for ${next.task.id}: ${next.task.title}${next.critical ? " (critical)" : ""}.`);
+        if (next.action === "plan") return reply(`Plan ${next.task.id}: ${next.task.title}, then mark it ready.`);
+        if (next.action === "roadmap") return reply(`Add the roadmap's tasks first: ${next.sections.length} section(s) have none (${next.sections.slice(0, 5).join(", ")}${next.sections.length > 5 ? ", …" : ""}).`);
+        return reply(`Nothing to start: ${next.reason}`);
+      }
+      case "streams":
+        return reply(this.streamsText());
+      case "priority": {
+        const id = String(options.task ?? "");
+        if (!this.ledger.getTask(id)) return reply(`No task ${id}.`, { ephemeral: true });
+        const updated = this.ledger.updateTask(id, { priority: Number(options.value) });
+        this.options.project.snapshot();
+        return reply(`${updated.id}: priority ${updated.priority}.`);
+      }
       default:
         return reply(`Unknown command /${name}.`, { ephemeral: true });
     }
+  }
+
+  // ---- streams ------------------------------------------------------------------------
+
+  /** Post under the stream's name ("parser · implementer"). */
+  private async postAsStream(channel: Channel, agent: Agent, text: string): Promise<void> {
+    const stream = agent.stream_id ? this.ledger.getStream(agent.stream_id) : undefined;
+    if (!stream) {
+      await this.post(channel, text);
+      return;
+    }
+    const name = `${stream.display_name} · ${agent.kind}`;
+    if (this.client.sendAs) {
+      try {
+        for (const chunk of splitMessage(text)) await this.client.sendAs(this.ids[channel], name, chunk);
+        return;
+      } catch (err) {
+        console.error("posting as a stream failed (does the bot have Manage Webhooks?):", (err as Error).message);
+      }
+    }
+    await this.post(channel, `**${name}**: ${text}`);
+  }
+
+  private async createStreamPost(stream: Stream): Promise<void> {
+    if (!this.forum || this.ledger.getSetting(`forum:stream:${stream.id}`)) return;
+    try {
+      const body = [
+        `Stream **${stream.display_name}** (${stream.lane} lane)`,
+        stream.branch ? `Branch: ${stream.branch}` : "",
+        stream.owned_paths.length ? `Owns: ${stream.owned_paths.join(", ")}` : "",
+        stream.depends_on.length ? `Waits for: ${stream.depends_on.join(", ")}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      const tag = STREAM_TAG[stream.status];
+      const post = await this.client.createForumPost(this.forum.id, `${stream.display_name}`.slice(0, 100), body, tag && this.forum.tags[tag] ? [this.forum.tags[tag]!] : []);
+      this.ledger.setSetting(`forum:stream:${stream.id}`, post.threadId);
+    } catch (err) {
+      console.error("creating stream post failed:", (err as Error).message);
+    }
+  }
+
+  /** One line in the stream's forum thread: its tasks, handoffs, runs and PR, in order. */
+  private async streamLine(streamId: string, text: string): Promise<void> {
+    if (!this.forum) return;
+    let thread = this.ledger.getSetting(`forum:stream:${streamId}`);
+    if (!thread) {
+      const stream = this.ledger.getStream(streamId);
+      if (!stream) return;
+      await this.createStreamPost(stream);
+      thread = this.ledger.getSetting(`forum:stream:${streamId}`);
+      if (!thread) return;
+    }
+    try {
+      await this.client.postInThread(thread, text);
+    } catch (err) {
+      console.error("posting in stream thread failed:", (err as Error).message);
+    }
+  }
+
+  private async onStreamUpdated(id: string, to: Partial<Stream>): Promise<void> {
+    if (!to.status) return;
+    await this.streamLine(id, `Stream is now ${to.status}.`);
+    const thread = this.ledger.getSetting(`forum:stream:${id}`);
+    if (!thread || !this.forum) return;
+    const tag = STREAM_TAG[to.status];
+    try {
+      await this.client.setPostTags(thread, tag && this.forum.tags[tag] ? [this.forum.tags[tag]!] : []);
+      if (to.status === "merged" || to.status === "dropped") await this.client.setPostArchived(thread, true);
+    } catch (err) {
+      console.error("updating stream post failed:", (err as Error).message);
+    }
+  }
+
+  streamsText(): string {
+    const config = loadConfig(this.options.project.paths.root);
+    const streams = this.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
+    const budget = usageBudget(this.ledger, config);
+    const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
+    const lines = [`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap ${config.maxStreams}; ${budget.reason})` : ""}.`];
+    for (const x of streams) {
+      const editor = activeEditor(this.ledger, x.id);
+      const tasks = this.ledger.listTasks().filter((t) => t.stream_id === x.id);
+      lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? "done, waiting to merge" : x.status}, ${x.lane}: ${tasks.filter((t) => t.status === "done").length}/${tasks.length} done${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""}`);
+    }
+    return lines.join("\n");
+  }
+
+  // ---- inbox --------------------------------------------------------------------------
+
+  /** Inbox items wait for the owner: one card each in #inbox with Promote, Drop and (for a likely duplicate) Merge. */
+  private async postInboxCards(): Promise<void> {
+    for (const [id, like] of this.pendingInbox) {
+      this.pendingInbox.delete(id);
+      const task = this.ledger.getTask(id);
+      if (!task || task.status !== "inbox" || this.ledger.getSetting(`inbox:${id}`)) continue;
+      const from = task.parent ? ` (follow-up to ${task.parent})` : task.issue ? ` (issue #${task.issue})` : "";
+      const dup = like ? `\nLooks like **${like}**: ${this.ledger.getTask(like)?.title ?? ""}` : "";
+      const buttons: Button[] = [
+        { id: `t:${id}:promote`, label: "Promote", style: "success" },
+        ...(like ? [{ id: `t:${id}:merge`, label: `Merge into ${like}`.slice(0, 80), style: "primary" as const }] : []),
+        { id: `t:${id}:drop`, label: "Drop", style: "danger" },
+      ];
+      try {
+        const msg = await this.client.sendWithButtons(this.ids.inbox, `**Inbox: ${id}**${from}${this.label}\n${task.title}\nLane ${task.lane}, severity ${task.severity}.${dup}`, buttons);
+        this.ledger.setSetting(`inbox:${id}`, JSON.stringify({ message: msg.id, like: like ?? null }));
+      } catch (err) {
+        console.error("posting inbox item failed:", (err as Error).message);
+      }
+    }
+  }
+
+  private async onInboxButton(id: string, action: "promote" | "drop" | "merge", reply: (t: string) => Promise<void>): Promise<void> {
+    const task = this.ledger.getTask(id);
+    if (!task) return reply(`Task ${id} no longer exists.`);
+    if (task.status !== "inbox") return reply(`${id} is already ${task.status}.`);
+    const card = JSON.parse(this.ledger.getSetting(`inbox:${id}`) ?? "{}") as { message?: string; like?: string | null };
+    let result: string;
+    if (action === "promote") {
+      this.ledger.updateTask(id, { status: "planned" });
+      this.ledger.logEvent("task.promoted", { task: id, via: "discord" }, "discord");
+      result = "Promoted to planned. It needs a plan file before work starts.";
+    } else if (action === "merge" && card.like) {
+      this.ledger.updateTask(id, { status: "dropped" });
+      this.ledger.logEvent("task.merged", { task: id, into: card.like }, "discord");
+      result = `Merged into ${card.like}.`;
+    } else {
+      this.ledger.updateTask(id, { status: "dropped" });
+      this.ledger.logEvent("task.dropped", { task: id, reason: "owner pressed Drop" }, "discord");
+      result = "Dropped.";
+    }
+    this.options.project.snapshot();
+    if (card.message) {
+      try {
+        await this.client.editMessage(this.ids.inbox, card.message, `**Inbox: ${id}**\n${task.title}\n\n${result}`, []);
+      } catch (err) {
+        console.error("updating inbox card failed:", (err as Error).message);
+      }
+    }
+    await reply(`${id}: ${result}`);
+    await this.sync();
+  }
+
+  /** In warn mode, once a day: how many moves block mode would have refused. */
+  private async postDailyTally(): Promise<void> {
+    const config = loadConfig(this.options.project.paths.root);
+    if (config.enforcement !== "warn") return;
+    const today = new Date().toISOString().slice(0, 10);
+    const last = this.ledger.getSetting("discord.tallyDate");
+    if (last === today) return;
+    this.ledger.setSetting("discord.tallyDate", today);
+    if (!last) return; // first day: start counting from now
+    const since = Date.now() - 24 * 3_600_000;
+    const events = this.ledger.listEvents({ kind: "gate.would_block", limit: 10_000 }).filter((e) => Date.parse(e.ts) >= since);
+    if (!events.length) {
+      await this.post("activity", "Warn mode, last 24 hours: nothing would have been blocked.");
+      return;
+    }
+    const byRule = new Map<string, number>();
+    for (const e of events) {
+      const rule = String(e.payload.rule ?? (e.payload.to ? `to ${String(e.payload.to)}` : e.payload.stream ? "stream slot" : "other"));
+      byRule.set(rule, (byRule.get(rule) ?? 0) + 1);
+    }
+    await this.post("activity", `Warn mode, last 24 hours: block mode would have refused ${events.length} move(s): ${[...byRule].map(([r, n]) => `${r} ${n}`).join(", ")}.`);
   }
 
   statusText(): string {
@@ -425,7 +822,13 @@ export class ControlBot {
     const sup = this.options.supervisor?.status();
     if (sup) {
       const ctx = sup.context ? `${Math.round(sup.context.fraction * 100)}% context` : "context unknown";
-      lines.push(`Orchestrator: **${sup.state}**, ${ctx}, ${sup.compactions} compaction(s) this session${sup.queuedMessages ? `, ${sup.queuedMessages} message(s) queued` : ""}.`);
+      if (sup.limit) {
+        const sec = Math.round(Date.parse(sup.limit.resumeAt) / 1000);
+        const paused = sup.limit.pausedTasks.length ? ` Paused tasks: ${sup.limit.pausedTasks.join(", ")}.` : "";
+        lines.push(`Orchestrator: **waiting for the usage limit**. Resumes <t:${sec}:f> (<t:${sec}:R>); /orchid resume tries now.${paused}`);
+      } else {
+        lines.push(`Orchestrator: **${sup.state}**, ${ctx}, ${sup.compactions} compaction(s) this session${sup.queuedMessages ? `, ${sup.queuedMessages} message(s) queued` : ""}.`);
+      }
     } else {
       lines.push("No supervisor running.");
     }

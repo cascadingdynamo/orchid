@@ -2,20 +2,24 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
+import { readingBudget } from "../streams/usage.js";
 import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { API_KEY_VARS } from "./auth.js";
+import { healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
-import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner } from "./session.js";
+import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, UsageLimitInfo } from "./session.js";
 
 export type ClearReason = "task_boundary" | "compaction" | "context" | "manual";
-export type SupervisorState = "stopped" | "running" | "paused" | "clearing" | "halted";
+export type SupervisorState = "stopped" | "running" | "paused" | "clearing" | "halted" | "limited";
 
 export interface SupervisorListener {
-  /** The orchestrator said something (for #orchestrator). */
+  /** The orchestrator said something. Every step's text: for logs, not for Discord. */
   text?(text: string): void;
+  /** The orchestrator's answer to the owner: the last text of a turn that a message from the owner started (for #orchestrator). */
+  reply?(text: string): void;
   /** Something needs attention (for #alerts). */
   alert?(text: string): void;
   /** The orchestrator was cleared and reloaded. */
@@ -40,6 +44,12 @@ export interface SupervisorOptions {
   claudeExecutable?: string;
   /** Extra environment for the orchestrator session. */
   env?: Record<string, string | undefined>;
+  /** While limited, how often to check whether it is time to resume. */
+  limitCheckMs?: number;
+  /** Added to the reset time before resuming, so the window has really reset. */
+  limitMarginMs?: number;
+  /** How often to look for questions the idle orchestrator is waiting on. */
+  idleCheckMs?: number;
   now?: () => number;
 }
 
@@ -57,10 +67,46 @@ export function checkpointInstruction(cmd: string): string {
 
 const FORCED: ReadonlySet<ClearReason> = new Set(["compaction", "manual"]);
 
+/** When Claude Code gives no reset time, wait 15, then 30, then 60 minutes between tries. */
+const LIMIT_BACKOFF_MS = [15 * 60_000, 30 * 60_000, 60 * 60_000];
+export const RESUME_NOW = "Resume now (uses extra usage if your plan has it)";
+export const WAIT_FOR_RESET = "Wait for the reset";
+
+/** Ledger kv keys for the usage-limit pause. The pause survives a restart of Orchid. */
+const LIMIT_KEY = "usage.limit";
+
+interface LimitState {
+  /** When to resume, ms since the epoch. */
+  resumeAt: number;
+  window?: string;
+  resetsAt?: number;
+  /** How many tries in a row had no reset time (for the backoff). */
+  attempts: number;
+  pausedTasks: string[];
+  pausedAgents: string[];
+  questionId?: number;
+}
+
+/** A time for Discord: each reader sees it in their own time zone. Also the UTC time for logs and push. */
+/** Discord renders `<t:…>` as local time; a terminal shows the plain UTC time that follows it. */
+export function plainTimestamps(text: string): string {
+  return text.replace(/<t:\d+:[a-zA-Z]> \(<t:\d+:R>, ([^)]*)\)/g, "$1").replace(/<t:(\d+):[a-zA-Z]>/g, (_, sec: string) => new Date(Number(sec) * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC");
+}
+
+export function formatResetTime(ms: number): string {
+  const sec = Math.round(ms / 1000);
+  return `<t:${sec}:f> (<t:${sec}:R>, ${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC)`;
+}
+
 /**
  * Owns the orchestrator's lifecycle: starts it with a prompt built from the ledger,
  * watches for the clear triggers, and runs checkpoint, clear, reload.
  */
+/** Put before the owner's messages, so the orchestrator knows its last words go back to Discord. */
+export const OWNER_PREFIX =
+  "[From the owner, on Discord. Your final message this turn is posted back to them; nothing else you write is. " +
+  "Answer in at most three short sentences, name tasks by their title (not only the id), and leave out commit hashes and step-by-step narration.]";
+
 export class Supervisor {
   private session?: OrchestratorSession;
   private sessionId?: string;
@@ -69,7 +115,10 @@ export class Supervisor {
   private turnActive = false;
   private turnWaiters: ((ok: boolean) => void)[] = [];
   private pendingClear?: ClearReason;
-  private outbox: string[] = [];
+  private outbox: { text: string; owner: boolean }[] = [];
+  /** The current turn answers the owner, so its last text goes back to them. */
+  private replying = false;
+  private replyText = "";
   private compactions = 0;
   private sessionStartEvent = 0;
   private lastText = "";
@@ -83,6 +132,14 @@ export class Supervisor {
   /** Permission denials already alerted, so a retrying agent does not flood #alerts. */
   private readonly deniedKeys = new Set<string>();
   private readonly now: () => number;
+  /** The latest usage-limit report from Claude Code in this session. */
+  private lastLimit?: UsageLimitInfo;
+  private describedWindow = false;
+  private idleTimer?: ReturnType<typeof setInterval>;
+  private readonly reminded = new Set<number>();
+  private warnedLimitWindow?: string;
+  private limit?: LimitState;
+  private limitTimer?: ReturnType<typeof setInterval>;
 
   constructor(private readonly options: SupervisorOptions) {
     this.now = options.now ?? Date.now;
@@ -125,11 +182,24 @@ export class Supervisor {
       queuedMessages: this.outbox.length,
       pendingClear: this.pendingClear ?? null,
       turnActive: this.turnActive,
+      limit: this.limit
+        ? { resumeAt: new Date(this.limit.resumeAt).toISOString(), window: this.limit.window ?? null, pausedTasks: this.limit.pausedTasks }
+        : null,
     };
   }
 
   /** Start supervising. Recovers from a previous crash, then launches the orchestrator. */
   async start(): Promise<void> {
+    this.idleTimer = setInterval(() => {
+      this.remindOpenQuestions();
+      void this.healStreams();
+    }, this.options.idleCheckMs ?? 60_000);
+    this.idleTimer.unref?.();
+    // Healing and answer relays look only at events from now on, not at an old ledger's history.
+    if (this.ledger.getSetting("heal.lastEvent") === undefined) {
+      const row = this.ledger.db.prepare("SELECT MAX(id) AS id FROM events").get() as { id: number | null };
+      this.ledger.setSetting("heal.lastEvent", String(row.id ?? 0));
+    }
     const stale = this.ledger.openSessions();
     for (const s of stale) this.ledger.endSession(s.id, "crash");
     if (stale.length) {
@@ -137,13 +207,21 @@ export class Supervisor {
     }
     if (this.ledger.getSetting("paused") === "1") {
       this.setState("paused");
-      this.emit("alert", "Orchid is paused from a previous run. Send /resume to start the orchestrator.");
+      this.emit("alert", "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
+      return;
+    }
+    const saved = this.ledger.getSetting(LIMIT_KEY);
+    if (saved) {
+      this.limit = JSON.parse(saved) as LimitState;
+      this.setState("limited");
+      this.emit("alert", `Orchid is waiting for the usage limit to reset. Resuming at ${formatResetTime(this.limit.resumeAt)}. Send /orchid resume to try now.`);
+      this.startLimitTimer();
       return;
     }
     this.launch("startup");
   }
 
-  private launch(source: string): void {
+  private launch(source: string, firstMessage?: string): void {
     const { project, config, runner } = this.options;
     const result = project.reconcile();
     if (result.abandoned.length || result.stalled.length || result.orphans.length) this.emit("reconciled", result);
@@ -156,9 +234,10 @@ export class Supervisor {
       sessionId: id,
       systemPromptAppend: prompt,
       firstMessage:
-        source === "startup"
+        firstMessage ??
+        (source === "startup"
           ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
-          : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`,
+          : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
       env: {
         ...process.env,
         ...this.options.env,
@@ -195,6 +274,7 @@ export class Supervisor {
     this.warnedFreshOverThreshold = false;
     this.pendingClear = undefined;
     this.lastUsage = undefined;
+    this.lastLimit = undefined;
     this.ledger.startSession(id, source);
     this.sessionStartEvent = this.ledger.lastEventId();
     this.turnActive = true;
@@ -215,18 +295,49 @@ export class Supervisor {
         break;
       case "text":
         this.lastText = event.text;
+        if (this.replying) this.replyText = event.text;
         this.emit("text", event.text);
         break;
       case "compacted":
         this.compactions++;
         if (this.sessionId) this.ledger.recordCompaction(this.sessionId, event.preTokens);
-        // One compaction has happened; clear before a second one does.
-        this.pendingClear ??= "compaction";
+        // The allowance is used up: clear at the next turn boundary, before another compaction.
+        if (this.compactions >= this.options.config.compactionsAllowed.orchestrator) this.pendingClear ??= "compaction";
+        break;
+      case "rate_limit":
+        this.lastLimit = event.limit;
+        {
+          const reading = JSON.stringify({ ...event.limit, at: new Date(this.now()).toISOString() });
+          this.ledger.setSetting("usage.last", reading);
+          // One reading per window, so the budget can pace the 5-hour and 7-day windows together.
+          if (event.limit.window) this.ledger.setSetting(`usage.window.${event.limit.window}`, reading);
+        }
+        if (event.limit.status === "allowed_warning" && this.warnedLimitWindow !== event.limit.window) {
+          // Claude Code warns early; tell the owner only when the budget (pace, limits in the config) actually slows Orchid.
+          const budget = readingBudget(event.limit, this.options.config.usage, this.options.config.maxStreams, this.now());
+          if (budget && (budget.level === "soft" || budget.level === "hard")) {
+            this.warnedLimitWindow = event.limit.window;
+            const reset = event.limit.resetsAt ? ` Resets ${formatResetTime(event.limit.resetsAt)}.` : "";
+            this.emit("alert", `Usage is close to the ${windowName(event.limit.window)} limit: ${budget.reason}.${reset}`);
+          }
+        }
+        if (event.limit.status === "rejected" && !this.turnActive) void this.enterLimit(event.limit);
         break;
       case "turn_end": {
         this.turnActive = false;
+        if (this.replying && this.replyText.trim()) this.emit("reply", this.replyText.trim());
+        this.replying = false;
+        this.replyText = "";
         this.turnsThisSession++;
-        if (!event.ok) this.emit("alert", `Orchestrator turn failed: ${event.error ?? "unknown error"}`);
+        if (event.rateLimited || this.lastLimit?.status === "rejected") {
+          for (const w of this.turnWaiters.splice(0)) w(false);
+          void this.enterLimit(this.lastLimit ?? { status: "rejected" });
+          break;
+        }
+        if (event.ok) this.lastLimitAttempts = 0;
+        // A turn Orchid interrupted itself (to get a message through, pause or clear) ends with an error; that is expected.
+        if (!event.ok && !this.interrupting) this.emit("alert", `Orchestrator turn failed: ${event.error ?? "unknown error"}`);
+        this.interrupting = false;
         const waiters = this.turnWaiters.splice(0);
         for (const w of waiters) w(event.ok);
         void this.decide();
@@ -235,7 +346,9 @@ export class Supervisor {
       case "exit":
         this.turnActive = false;
         for (const w of this.turnWaiters.splice(0)) w(false);
-        if (!this.intentionalClose.has(session)) void this.onCrash(event.error);
+        if (this.intentionalClose.has(session)) break;
+        if (this.lastLimit?.status === "rejected") void this.enterLimit(this.lastLimit);
+        else void this.onCrash(event.error);
         break;
     }
   }
@@ -249,7 +362,7 @@ export class Supervisor {
     const max = this.options.maxCrashes ?? 3;
     if (this.crashTimes.length >= max) {
       this.setState("halted");
-      this.emit("alert", `Orchestrator crashed ${this.crashTimes.length} times in ${Math.round(window / 60_000)} minutes (${error ?? "no error"}). Stopped restarting; send /resume when it is safe.`);
+      this.emit("alert", `Orchestrator crashed ${this.crashTimes.length} times in ${Math.round(window / 60_000)} minutes (${error ?? "no error"}). Stopped restarting; send /orchid resume when it is safe.`);
       return;
     }
     const delay = (this.options.restartDelayMs ?? 5000) * 2 ** (this.crashTimes.length - 1);
@@ -273,7 +386,7 @@ export class Supervisor {
         return;
       }
       const next = this.outbox.shift();
-      if (next !== undefined) this.deliver(next);
+      if (next !== undefined) this.deliver(next.text, next.owner);
     } finally {
       this.deciding = false;
     }
@@ -286,10 +399,13 @@ export class Supervisor {
 
     this.lastUsage = (await this.session?.contextUsage()) ?? this.lastUsage;
     const fraction = this.lastUsage?.fraction ?? 0;
-    const threshold = this.options.config.contextThreshold;
+    const { threshold, boundary } = this.thresholds(this.lastUsage);
+    this.describeThresholds();
 
-    if (this.isTaskBoundary() && fraction >= this.options.config.boundaryMinFraction) return "task_boundary";
+    if (this.isTaskBoundary() && fraction >= boundary) return "task_boundary";
     if (this.pendingClear) return this.pendingClear;
+    // While compactions remain, Claude Code's own compaction handles a full context.
+    if (this.compactions < this.options.config.compactionsAllowed.orchestrator) return undefined;
     if (fraction >= threshold) {
       // A session that starts above the threshold would be cleared forever. Say so once instead.
       if (this.turnsThisSession <= 1) {
@@ -303,6 +419,34 @@ export class Supervisor {
       return "context";
     }
     return undefined;
+  }
+
+  /** The clear thresholds as fractions, from token counts when the config gives them. */
+  private thresholds(usage?: ContextUsage): { threshold: number; boundary: number } {
+    const { config } = this.options;
+    const max = usage?.maxTokens;
+    return {
+      threshold: config.contextThresholdTokens && max ? config.contextThresholdTokens / max : config.contextThreshold,
+      boundary: config.boundaryMinTokens && max ? config.boundaryMinTokens / max : config.boundaryMinFraction,
+    };
+  }
+
+  /** Say once what the clear settings mean for this model's context window. */
+  private describeThresholds(): void {
+    const usage = this.lastUsage;
+    if (this.describedWindow || !usage?.maxTokens) return;
+    this.describedWindow = true;
+    const { threshold, boundary } = this.thresholds(usage);
+    const k = (f: number) => `${Math.round((f * usage.maxTokens) / 1000)}k`;
+    const allowed = this.options.config.compactionsAllowed.orchestrator;
+    const main =
+      allowed > 0
+        ? `may compact ${allowed} time(s), then is checkpointed and cleared`
+        : `clears at ${k(threshold)} tokens (${Math.round(threshold * 100)}%) and after any compaction`;
+    this.emit(
+      "alert",
+      `Context window: ${k(1)} tokens. The orchestrator ${main}, and at a task boundary once it uses ${k(boundary)} (${Math.round(boundary * 100)}%). It now uses ${k(usage.fraction)}.`,
+    );
   }
 
   /**
@@ -320,10 +464,19 @@ export class Supervisor {
     return !this.ledger.listAgents().some((a) => a.status === "queued" || a.status === "running" || a.status === "blocked");
   }
 
-  private deliver(text: string): void {
+  private interrupting = false;
+
+  private async interruptTurn(session: NonNullable<typeof this.session>): Promise<void> {
+    this.interrupting = true;
+    await session.interrupt();
+  }
+
+  private deliver(text: string, owner = false): void {
     if (!this.session) return;
     this.turnActive = true;
-    this.session.send(text);
+    this.replying = owner;
+    this.replyText = "";
+    this.session.send(owner ? `${OWNER_PREFIX}\n\n${text}` : text);
   }
 
   private waitForTurn(timeoutMs: number): Promise<boolean> {
@@ -353,7 +506,7 @@ export class Supervisor {
 
     let saved = false;
     for (let attempt = 1; attempt <= 2 && !saved; attempt++) {
-      if (this.turnActive) await session.interrupt();
+      if (this.turnActive) await this.interruptTurn(session);
       this.turnActive = true;
       const instruction = checkpointInstruction(this.options.config.hookCommand);
       session.send(
@@ -361,7 +514,7 @@ export class Supervisor {
       );
       await this.waitForTurn(timeout);
       saved = (this.ledger.latestCheckpoint({ source: "agent" })?.id ?? 0) > before;
-      if (this.session !== session) return false; // crashed meanwhile
+      if (this.session !== session || this.limit) return false; // crashed or hit the usage limit meanwhile
     }
 
     let checkpoint: "agent" | "auto" = "agent";
@@ -393,10 +546,13 @@ export class Supervisor {
     return true;
   }
 
-  /** A message from the human for the orchestrator. Delivered at the next turn boundary. */
-  sendFromHuman(text: string): void {
-    if (this._state === "running" && !this.turnActive && this.session) this.deliver(text);
-    else this.outbox.push(text);
+  /**
+   * A message for the orchestrator, delivered at the next turn boundary. `owner` marks one the
+   * owner typed (in #orchestrator): only the last text of the turn it starts is posted back.
+   */
+  sendFromHuman(text: string, owner = false): void {
+    if (this._state === "running" && !this.turnActive && this.session) this.deliver(text, owner);
+    else this.outbox.push({ text, owner });
   }
 
   /** Ask for a clear at the next turn boundary (Discord /clear). */
@@ -407,12 +563,17 @@ export class Supervisor {
 
   async pause(): Promise<void> {
     this.ledger.setSetting("paused", "1");
+    this.stopLimitTimer();
     this.setState("paused");
-    if (this.turnActive) await this.session?.interrupt();
+    if (this.turnActive && this.session) await this.interruptTurn(this.session);
   }
 
   async resume(): Promise<void> {
     this.ledger.setSetting("paused", undefined);
+    if (this.limit) {
+      this.resumeFromLimit("manual");
+      return;
+    }
     if (this._state === "halted" || !this.session) {
       this.crashTimes = [];
       this.launch("startup");
@@ -422,8 +583,214 @@ export class Supervisor {
     if (!this.turnActive) this.deliver(`Orchid: resumed. Check \`${this.options.config.hookCommand} status\`, then carry on.`);
   }
 
+  /**
+   * The subscription's usage limit stopped the orchestrator. Save where things stand,
+   * mark running work paused, end the session, and wait for the reset. Claude Code would
+   * only fail every turn until then, so there is nothing to gain from keeping it open.
+   */
+  private async enterLimit(info: UsageLimitInfo): Promise<void> {
+    const session = this.session;
+    if (this.limit || !session || !this.sessionId) return;
+    const now = this.now();
+    const attempts = info.resetsAt ? 0 : (this.lastLimitAttempts ?? 0) + 1;
+    const margin = this.options.limitMarginMs ?? 2 * 60_000;
+    const resumeAt =
+      info.resetsAt && info.resetsAt > now
+        ? info.resetsAt + margin
+        : now + LIMIT_BACKOFF_MS[Math.min(Math.max(attempts, 1), LIMIT_BACKOFF_MS.length) - 1]!;
+
+    const pausedTasks = this.ledger.listTasks().filter((t) => t.status === "running").map((t) => t.id);
+    const pausedAgents = this.ledger.listAgents().filter((a) => a.status === "running").map((a) => a.id);
+    this.limit = { resumeAt, window: info.window, resetsAt: info.resetsAt, attempts, pausedTasks, pausedAgents };
+    this.setState("limited");
+
+    const from = this.sessionId;
+    this.session = undefined;
+    this.turnActive = false;
+    this.intentionalClose.add(session);
+    const usage = (await session.contextUsage().catch(() => undefined)) ?? this.lastUsage;
+    session.close();
+
+    this.ledger.transaction(() => {
+      for (const id of pausedTasks) this.ledger.updateTask(id, { status: "paused" });
+      for (const id of pausedAgents) this.ledger.updateAgent(id, { status: "paused" }, "supervisor");
+      this.ledger.addCheckpoint({
+        source: "auto",
+        session_id: from,
+        note:
+          `Usage limit reached${info.window ? ` (${windowName(info.window)})` : ""}. Orchid paused the work and will resume at ${new Date(resumeAt).toISOString()}.` +
+          (pausedTasks.length ? ` Interrupted tasks: ${pausedTasks.join(", ")}.` : "") +
+          (this.lastText ? ` The orchestrator's last message was:\n\n${this.lastText.slice(-2000)}` : ""),
+        next_steps: pausedTasks.length ? [`Pick up the interrupted tasks first: ${pausedTasks.join(", ")}`] : [],
+      });
+      this.ledger.endSession(from, "limit", usage?.totalTokens);
+      this.ledger.logEvent("usage.limited", { window: info.window ?? null, resetsAt: info.resetsAt ?? null, resumeAt, pausedTasks, pausedAgents }, "supervisor");
+    });
+
+    const weekly = info.window?.startsWith("seven_day") ?? false;
+    if (weekly) {
+      const q = this.ledger.askQuestion({
+        agent_id: "supervisor",
+        text: `The weekly usage limit is reached. Orchid will resume at ${formatResetTime(resumeAt)}. Wait, or resume now?`,
+        options: [WAIT_FOR_RESET, RESUME_NOW],
+      });
+      this.limit.questionId = q.id;
+    }
+    this.saveLimit();
+    const tasks = pausedTasks.length ? ` Paused ${pausedTasks.length} task(s): ${pausedTasks.join(", ")}.` : "";
+    const when = info.resetsAt ? `Resuming at ${formatResetTime(resumeAt)}.` : `Claude Code gave no reset time; trying again at ${formatResetTime(resumeAt)}.`;
+    this.emit("alert", `Usage limit reached${info.window ? ` (${windowName(info.window)})` : ""}.${tasks} ${when} Send /orchid resume to try sooner.`);
+    this.startLimitTimer();
+  }
+
+  private lastLimitAttempts?: number;
+
+  private saveLimit(): void {
+    this.ledger.setSetting(LIMIT_KEY, this.limit ? JSON.stringify(this.limit) : undefined);
+  }
+
+  private startLimitTimer(): void {
+    this.stopLimitTimer();
+    this.limitTimer = setInterval(() => this.checkLimit(), this.options.limitCheckMs ?? 60_000);
+    this.limitTimer.unref?.();
+  }
+
+  private stopLimitTimer(): void {
+    if (this.limitTimer) clearInterval(this.limitTimer);
+    this.limitTimer = undefined;
+  }
+
+  /** While limited: resume when the reset time passes, or when the human chose to resume now. */
+  private checkLimit(): void {
+    const limit = this.limit;
+    if (!limit || this._state !== "limited") return;
+    if (limit.questionId !== undefined) {
+      const q = this.ledger.getQuestion(limit.questionId);
+      if (q?.status === "answered" && q.answer === RESUME_NOW) {
+        this.resumeFromLimit("manual");
+        return;
+      }
+    }
+    if (this.now() >= limit.resumeAt) this.resumeFromLimit("reset");
+  }
+
+  /** Leave the limited state and start a fresh orchestrator, interrupted tasks first. */
+  private resumeFromLimit(why: "reset" | "manual"): void {
+    const limit = this.limit;
+    if (!limit) return;
+    this.stopLimitTimer();
+    this.lastLimitAttempts = limit.attempts;
+    this.limit = undefined;
+    this.saveLimit();
+    if (limit.questionId !== undefined && this.ledger.getQuestion(limit.questionId)?.status === "open") {
+      this.ledger.cancelQuestion(limit.questionId);
+    }
+    this.ledger.transaction(() => {
+      for (const id of limit.pausedTasks) {
+        if (this.ledger.getTask(id)?.status === "paused") this.ledger.updateTask(id, { status: "ready" });
+      }
+      // Their processes ended with the session; the orchestrator dispatches the work again.
+      for (const id of limit.pausedAgents) {
+        if (this.ledger.getAgent(id)?.status === "paused") {
+          this.ledger.updateAgent(id, { status: "abandoned", last_summary: "Interrupted by the usage limit." }, "supervisor");
+        }
+      }
+      this.ledger.logEvent("usage.resumed", { why, tasks: limit.pausedTasks }, "supervisor");
+    });
+    this.crashTimes = [];
+    const first = limit.pausedTasks.length
+      ? `Orchid resumed you after a usage limit. These tasks were interrupted and come first: ${limit.pausedTasks.join(", ")}. Their worktrees may hold uncommitted work; check them before you dispatch again. Your state is in the system prompt.`
+      : "Orchid resumed you after a usage limit. Your state is in the system prompt; continue from the last checkpoint's next steps.";
+    this.launch("limit", first);
+    this.emit("alert", `Resumed after the usage limit${why === "manual" ? " (asked to resume now)" : ""}: ${limit.pausedTasks.length} paused task(s) first.`);
+  }
+
+  /**
+   * An orchestrator waiting on an answer goes quiet. Once a question has been open for
+   * `questionReminderMinutes` while the orchestrator is idle, remind the owner, once per question.
+   */
+  private remindOpenQuestions(): void {
+    const minutes = this.options.config.questionReminderMinutes;
+    if (!minutes || this._state !== "running" || this.turnActive) return;
+    const cutoff = this.now() - minutes * 60_000;
+    for (const q of this.ledger.listQuestions("open")) {
+      if (this.reminded.has(q.id) || q.agent_id === "supervisor" || Date.parse(q.created_at) > cutoff) continue;
+      this.reminded.add(q.id);
+      this.ledger.logEvent("question.reminded", { id: q.id }, "supervisor");
+      this.emit("alert", `Question #${q.id} has waited ${minutes}+ minutes and the orchestrator is idle: ${q.text}`);
+    }
+  }
+
+  /**
+   * Stream self-healing. Marks running workers with no tool call for `stallMinutes` as
+   * stalled, then, for every worker that stalled or failed since the last look, hands its
+   * task to a fresh agent (up to the retry budget) or escalates it to the owner. Also passes
+   * on handoff requests from stream agents past their compaction allowance.
+   */
+  private async healStreams(): Promise<void> {
+    if (this._state !== "running" || !this.session) return;
+    const { ledger } = this;
+    const config = this.options.config;
+    const now = this.now();
+    if (config.stallMinutes > 0) {
+      for (const a of ledger.listAgents()) {
+        if (a.role !== "worker" || a.status !== "running") continue;
+        const beat = Date.parse(ledger.getSetting(`heartbeat:${a.id}`) ?? a.updated_at);
+        if (now - beat >= config.stallMinutes * 60_000) {
+          ledger.updateAgent(a.id, { status: "stalled", last_summary: `No tool call for ${config.stallMinutes}+ minutes.` }, "supervisor");
+        }
+      }
+    }
+
+    const cursor = Number(ledger.getSetting("heal.lastEvent") ?? "0");
+    const events = ledger.eventsSince(cursor);
+    const messages: string[] = [];
+    let interrupt = false;
+    for (const e of events) {
+      if (e.kind === "agent.updated") {
+        const to = (e.payload.to ?? {}) as { status?: string };
+        if (to.status !== "stalled" && to.status !== "failed") continue;
+        const agent = ledger.getAgent(String(e.payload.id));
+        if (!agent || agent.role !== "worker") continue;
+        const outcome = healAfterFailure(ledger, config, agent, to.status);
+        if (outcome.action === "respawn") {
+          interrupt ||= to.status === "stalled";
+          if (agent.stream_id) noteStream(this.options.project.paths.dir, agent.stream_id, `${agent.id} ${to.status} on ${outcome.taskId}; handed to a fresh agent (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`, new Date(now).toISOString());
+          messages.push(
+            `Orchid: worker ${agent.id} ${to.status} on ${outcome.taskId}${agent.stream_id ? ` in stream ${agent.stream_id}` : ""}. ` +
+              `Start a fresh agent for it in the same worktree (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}): ask \`${config.hookCommand} next\`. ` +
+              "Point it at the stream's NOTES.md and HANDOFF.md and the task's plan, and have it check the worktree for uncommitted work first.",
+          );
+          this.emit("alert", `Worker ${agent.id} ${to.status} on ${outcome.taskId}; a fresh agent takes over (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`);
+        } else if (outcome.action === "escalate") {
+          messages.push(`Orchid: ${outcome.taskId} is paused after ${outcome.attempts} failed attempts; the owner is asked (question #${outcome.questionId}). Work on something else.`);
+          this.emit("alert", `${outcome.taskId} failed ${outcome.attempts} times and is paused. Question #${outcome.questionId} asks what next.`);
+        }
+      } else if (e.kind === "question.answered") {
+        // Answers reach the orchestrator whether they came from Discord, the CLI or the dashboard.
+        const q = ledger.getQuestion(Number(e.payload.id));
+        if (q?.status === "answered" && q.agent_id !== "supervisor") messages.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}`);
+      } else if (e.kind === "handoff.requested") {
+        messages.push(
+          `Orchid: worker ${String(e.payload.agent)} in stream ${String(e.payload.stream ?? "?")} has compacted ${String(e.payload.compactions)} times, past its allowance. ` +
+            "When it returns, do not send it more work: start a fresh agent for the stream's next step, pointed at HANDOFF.md.",
+        );
+      } else if (e.kind === "task.escalated" && e.actor === "orchid-run") {
+        this.emit("alert", `${String(e.payload.task)} failed the same way several runs in a row and is paused. Question #${String(e.payload.question)} asks what next.`);
+      }
+    }
+    if (events.length) ledger.setSetting("heal.lastEvent", String(events.at(-1)!.id));
+    if (!messages.length) return;
+    // A stalled worker holds the orchestrator's turn; stop it so the message gets through.
+    if (interrupt && this.turnActive && this.session) await this.interruptTurn(this.session);
+    for (const m of messages) this.sendFromHuman(m);
+  }
+
   async stop(): Promise<void> {
     const session = this.session;
+    this.stopLimitTimer();
+    if (this.idleTimer) clearInterval(this.idleTimer);
+    this.idleTimer = undefined;
     this.setState("stopped");
     if (session && this.sessionId) {
       this.intentionalClose.add(session);
@@ -452,6 +819,23 @@ export function writeOrchidShim(orchidDir: string, command: string): string | un
 function summarizeInput(input: Record<string, unknown>): string {
   const text = typeof input.command === "string" ? input.command : JSON.stringify(input);
   return text.slice(0, 300);
+}
+
+function windowName(window?: string): string {
+  switch (window) {
+    case "five_hour":
+      return "5-hour";
+    case "seven_day":
+      return "weekly";
+    case "seven_day_opus":
+      return "weekly Opus";
+    case "seven_day_sonnet":
+      return "weekly Sonnet";
+    case undefined:
+      return "usage";
+    default:
+      return window.replace(/_/g, " ");
+  }
 }
 
 function sleep(ms: number): Promise<void> {

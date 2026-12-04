@@ -27,25 +27,56 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     "from it after every clear.",
     "",
     "Working rules:",
+    `- Ask \`${cmd} next\` what to do; never pick a task yourself. It says which stream to continue, or which`,
+    "  stream to open when a slot is free, or why to wait. Work happens in streams: one branch in one worktree,",
+    `  at most one editing agent at a time (\`${cmd} stream open|list|update|note\`). Each worker you spawn reads its`,
+    "  stream's notes file and its task's plan first; tell it so, and tell it to add what it learns with",
+    `  \`${cmd} stream note <stream> "..."\`. Mark a stream merged with \`${cmd} stream update <s> --status merged\`.`,
     `- Before spawning a worker, register it: \`${cmd} agent register --role worker --task <id> [--worktree <path> --branch <b>]\`.`,
     "  Put the printed id in the Agent tool's prompt as `[orchid:<id>]`, or the spawn is refused.",
-    `- Keep task status current with \`${cmd} task add\` and \`${cmd} task update\`.`,
+    `- Keep task status current with \`${cmd} task add\` and \`${cmd} task update\`. Tasks move`,
+    "  inbox → planned → ready → running → verifying → done, and each forward move needs evidence:",
+    `  add roadmap tasks with \`--ref "<roadmap section>"\` (they start planned); anything else you or a worker`,
+    "  adds lands in the inbox, and only the human promotes inbox items. Orchid drafts each planned task's plan from",
+    "  the roadmap; when `next` says to plan a task, check the draft, delete its draft line, and mark it ready:",
+    `  \`${cmd} task ready <id>\` needs .orchid/plans/<id>.md`,
+    "  (Scope, Risk, Test plan, Files); a worker is spawned only for a ready task whose dependencies are done;",
+    `  \`${cmd} task done <id>\` needs a passing \`${cmd} run\` on the task branch's head commit from a clean tree.`,
     `- Questions for the human go through \`${cmd} question ask "..." --options a,b\`. Do not wait idle; carry on with other work.`,
     `- When asked to checkpoint, run \`${cmd} checkpoint --note "..." --decision "..." --next "..."\` and then stop.`,
     `- \`${cmd} status\` shows the current state at any time.`,
     "- Run one plain command per Bash call: no pipes, `&&`, `;` or redirects, or Orchid may refuse it.",
+    `- Tests, builds and checks go through \`${cmd} run <kind> --task <id> -- <command>\` (kinds: ${Object.keys(config.jobKinds).join(", ")}),`,
+    "  which waits for a free slot on this machine and records the result as the task's evidence. Tell every",
+    "  worker this, and to start it with the Bash tool's background option: a busy queue outlasts a Bash call.",
   );
   if (config.roleNote) parts.push("", config.roleNote);
 
   parts.push("", "## Project files", "", `- Roadmap: ${rel(config.roadmap)}`);
   for (const rule of config.rules) parts.push(`- Rules: ${rel(rule)}`);
 
+  const streams = project.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
+  if (streams.length) {
+    parts.push("", "## Streams", "");
+    for (const x of streams) {
+      parts.push(
+        `- ${x.id} (${x.lane}, ${x.status})${x.branch ? ` branch ${x.branch}` : ""}${x.worktree ? ` in ${x.worktree}` : ""}${x.owned_paths.length ? `, owns ${x.owned_paths.join(", ")}` : ""}; notes: ${path.join(project.paths.dir, "streams", x.id, "NOTES.md")}`,
+      );
+    }
+  }
+
   if (checkpoint) {
     parts.push("", `## Last checkpoint (${checkpoint.ts}, ${checkpoint.source === "auto" ? "automatic" : "written by the previous orchestrator"})`, "", checkpoint.note);
     if (checkpoint.decisions.length) parts.push("", "Decisions:", ...checkpoint.decisions.map((d) => `- ${d}`));
     if (checkpoint.next_steps.length) parts.push("", "Next steps:", ...checkpoint.next_steps.map((d) => `- ${d}`));
   } else {
-    parts.push("", "## Last checkpoint", "", "None yet. Start from the roadmap.");
+    parts.push(
+      "",
+      "## Last checkpoint",
+      "",
+      `None yet. First read the roadmap and add every section that is not done as a task (\`${cmd} task add <id> "<title>" --ref "<section>"\`,`,
+      `with --depends where one needs another), even if the ledger already has other tasks. Then ask \`${cmd} next\`.`,
+    );
   }
 
   // STATE.md's body without its own title line, reused so both views agree.

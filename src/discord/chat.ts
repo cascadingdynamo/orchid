@@ -65,16 +65,29 @@ export interface ChatClient {
   /** Find a text channel by name (without the leading #) and return its id. */
   resolveChannel(name: string): Promise<string>;
   send(channelId: string, content: string): Promise<{ id: string }>;
+  /**
+   * Send under another display name (a stream's), through a channel webhook. Optional:
+   * without it, or when it fails, the bot sends as itself with the name in front.
+   */
+  sendAs?(channelId: string, name: string, content: string): Promise<{ id: string }>;
   onMessage(handler: MessageHandler): void;
 
   sendWithButtons(channelId: string, content: string, buttons: Button[]): Promise<{ id: string }>;
   /** Replace a message's text; `buttons: []` removes its buttons. */
   editMessage(channelId: string, messageId: string, content: string, buttons?: Button[]): Promise<void>;
+  /** Pin a message, so the board stays at hand. Optional, and best effort: it needs Pin Messages. */
+  pinMessage?(channelId: string, messageId: string): Promise<void>;
   onButton(handler: ButtonHandler): void;
 
   /** Register slash commands for the one configured server only. */
   registerCommands(commands: SlashCommand[]): Promise<void>;
   onCommand(handler: CommandHandler): void;
+
+  /**
+   * Create a text channel or a forum and return its id. Optional; needs Manage Channels,
+   * and a forum needs the server's Community mode.
+   */
+  createChannel?(name: string, kind: "text" | "forum"): Promise<string>;
 
   /** Find a forum channel by name, creating any of `tagNames` it lacks. */
   resolveForum(name: string, tagNames: string[]): Promise<Forum>;

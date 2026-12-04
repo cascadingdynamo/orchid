@@ -1,6 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
+import { checkMove, enforce } from "../ledger/gates.js";
+import { writeHandoff } from "../streams/heal.js";
+import { activeEditor } from "../streams/next.js";
 import type { OrchidConfig } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
 import type { Project } from "../ledger/project.js";
@@ -134,6 +138,20 @@ export function lastAssistantText(transcriptPath: string | undefined, maxChars =
 }
 
 export function preCompact(payload: HookPayload, ctx: HookContext): HookResult {
+  // A stream agent compacting: count it, and past its allowance ask for a handoff. Its
+  // compaction is not blocked, because blocking a recovery compaction fails the request.
+  if (payload.agent_id) {
+    const { ledger } = ctx.project;
+    const agent = ledger.listAgents().find((a) => a.session_id === payload.agent_id);
+    if (!agent) return OK;
+    const key = `compactions:${agent.id}`;
+    const count = Number(ledger.getSetting(key) ?? "0") + 1;
+    ledger.setSetting(key, String(count));
+    if (count > ctx.config.compactionsAllowed.stream) {
+      ledger.logEvent("handoff.requested", { agent: agent.id, task: agent.task_id, stream: agent.stream_id, compactions: count }, "hook");
+    }
+    return OK;
+  }
   if (hookRole(payload, ctx) !== "orchestrator") return OK;
   const { ledger } = ctx.project;
   const trigger = payload.trigger ?? "auto";
@@ -148,7 +166,12 @@ export function preCompact(payload: HookPayload, ctx: HookContext): HookResult {
   });
   ctx.project.snapshot();
 
-  if (ctx.env.ORCHID_SUPERVISED === "1" && trigger === "auto") {
+  // Under the supervisor, a session may compact `compactionsAllowed.orchestrator` times. After that,
+  // auto compaction is blocked and the supervisor checkpoints and clears instead. The
+  // supervisor normally clears right after the last allowed compaction, so a block here
+  // (which fails the request when compaction is a context-limit recovery) is rare.
+  const done = payload.session_id ? (ledger.getSession(payload.session_id)?.compactions ?? 0) : 0;
+  if (ctx.env.ORCHID_SUPERVISED === "1" && trigger === "auto" && done >= ctx.config.compactionsAllowed.orchestrator) {
     ledger.logEvent("clear.requested", { reason: "compaction", session_id: payload.session_id ?? null }, "hook");
     return {
       exitCode: 2,
@@ -166,6 +189,8 @@ export function preCompact(payload: HookPayload, ctx: HookContext): HookResult {
 
 export function postCompact(payload: HookPayload, ctx: HookContext): HookResult {
   if (hookRole(payload, ctx) !== "orchestrator" || !payload.session_id) return OK;
+  // The supervisor counts its sessions' compactions from the SDK stream; counting here too would double them.
+  if (ctx.env.ORCHID_SUPERVISED === "1") return OK;
   ctx.project.ledger.recordCompaction(payload.session_id);
   return OK;
 }
@@ -214,6 +239,12 @@ export function subagentStop(payload: HookPayload, ctx: HookContext): HookResult
     },
     "hook",
   );
+  // The per-stream checkpoint: where this agent left off, for the next one in the stream.
+  const ended = ledger.getAgent(agent.id)!;
+  writeHandoff(ctx.project.paths.dir, ended, summary, new Date().toISOString());
+  // A worker saying it is finished moves its task to verifying, not done: done needs a passing run.
+  const task = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
+  if (task?.status === "running") ledger.updateTask(task.id, { status: "verifying" });
   ctx.project.snapshot();
   return OK;
 }
@@ -235,9 +266,31 @@ export function isEditable(file: string, root: string, allowed: string[]): boole
 }
 
 export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
-  if (hookRole(payload, ctx) !== "orchestrator") return OK;
   const tool = payload.tool_name ?? "";
   const input = payload.tool_input ?? {};
+
+  // A subagent's tool call is its heartbeat; the supervisor uses it to spot stalls.
+  if (payload.agent_id) {
+    const agent = ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id);
+    if (agent) ctx.project.ledger.setSetting(`heartbeat:${agent.id}`, new Date().toISOString());
+  }
+
+  // Every role: tests and builds go through `orchid run`, so their results are evidence.
+  if (tool === "Bash" && ctx.config.enforcement !== "off") {
+    const command = String(input.command ?? "");
+    const kind = unwrappedKind(command, ctx.config);
+    if (kind) {
+      const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+      const event = { rule: "unwrapped_run", command: command.slice(0, 300), kind, agent: agent?.id ?? null };
+      if (ctx.config.enforcement === "block") {
+        ctx.project.ledger.logEvent("gate.blocked", event, "hook");
+        return deny(wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined));
+      }
+      ctx.project.ledger.logEvent("gate.would_block", event, "hook");
+    }
+  }
+
+  if (hookRole(payload, ctx) !== "orchestrator") return OK;
 
   if (EDIT_TOOLS.has(tool)) {
     const file = String(input.file_path ?? input.notebook_path ?? "");
@@ -266,6 +319,33 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     if (agent.status !== "queued") {
       ctx.project.ledger.logEvent("guard.denied", { tool, agent: agent.id, reason: `agent is ${agent.status}` }, "hook");
       return deny(`Orchid: agent ${agent.id} is ${agent.status}, not queued. Register a new worker for a new spawn.`);
+    }
+    // Streams: the stream must be open, and it has at most one editor at a time.
+    const stream = agent.stream_id ? ctx.project.ledger.getStream(agent.stream_id) : undefined;
+    if (stream && ctx.config.enforcement !== "off") {
+      const editor = agent.kind === "implementer" ? activeEditor(ctx.project.ledger, stream.id, agent.id) : undefined;
+      const problem =
+        stream.status !== "open"
+          ? `stream ${stream.id} is ${stream.status}, not open`
+          : editor
+            ? `stream ${stream.id} already has an editor (${editor.id} on ${editor.task_id ?? "?"}); one editing agent per stream`
+            : undefined;
+      if (problem) {
+        const event = { tool, agent: agent.id, stream: stream.id, reason: problem };
+        if (ctx.config.enforcement === "block") {
+          ctx.project.ledger.logEvent("gate.blocked", event, "hook");
+          return deny(`Orchid: not spawning ${agent.id}: ${problem}.`);
+        }
+        ctx.project.ledger.logEvent("gate.would_block", event, "hook");
+      }
+    }
+    // The agent's task must be ready to work on: planned, dependencies done.
+    const task = agent.task_id ? ctx.project.ledger.getTask(agent.task_id) : undefined;
+    if (task && ctx.config.enforcement !== "off" && task.status !== "running") {
+      const gate = checkMove({ ledger: ctx.project.ledger, orchidDir: ctx.project.paths.dir, root: ctx.project.paths.root }, task, "running");
+      const outcome = enforce(ctx.project.ledger, ctx.config.enforcement, task, "running", gate, { actor: "hook" });
+      if (!outcome.applied) return deny(`Orchid: not spawning ${agent.id}. ${gate.reason}`);
+      ctx.project.ledger.updateTask(task.id, { status: "running", owner_agent: task.owner_agent ?? agent.id });
     }
     ctx.project.ledger.logEvent("agent.spawn_requested", { id: agent.id, tool_use_id: payload.tool_use_id ?? null }, "hook");
     return OK;

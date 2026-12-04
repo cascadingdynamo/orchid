@@ -9,7 +9,8 @@ import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
 import type { SessionRunner } from "./supervisor/session.js";
-import { Supervisor } from "./supervisor/supervisor.js";
+import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
+import { GhIssueSource, syncIssues, type IssueSource } from "./github/issues.js";
 
 export interface ProjectEntry {
   name: string;
@@ -53,6 +54,8 @@ export interface DaemonOptions {
   log?: (text: string) => void;
   /** The `claude` CLI supervised sessions run. */
   claudeExecutable?: string;
+  /** GitHub issues for a project's configured repo. Default: the `gh` CLI. */
+  issues?: (repo: string) => IssueSource;
 }
 
 export interface RunningProject {
@@ -60,6 +63,8 @@ export interface RunningProject {
   project: Project;
   supervisor?: Supervisor;
   bot?: ControlBot;
+  /** Runs one GitHub sync now (also run every github.syncMinutes). */
+  syncIssues?: () => Promise<void>;
 }
 
 export interface Daemon {
@@ -76,6 +81,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const log = options.log ?? ((t: string) => console.log(t));
   const multi = options.projects.length > 1;
   const running: RunningProject[] = [];
+  const timers: ReturnType<typeof setInterval>[] = [];
 
   for (const [i, entry] of options.projects.entries()) {
     const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
@@ -97,18 +103,43 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       await bot.start();
     }
     if (supervisor) {
-      supervisor.on({ alert: (t) => log(`[${entry.name}] ${t}`), state: (s) => log(`[${entry.name}] state: ${s}`) });
+      supervisor.on({ alert: (t) => log(`[${entry.name}] ${options.chat ? t : plainTimestamps(t)}`), state: (s) => log(`[${entry.name}] state: ${s}`) });
       // Without Discord the terminal is the only place to see the orchestrator talk.
       if (!options.chat) supervisor.on({ text: (t) => log(`[${entry.name}] orchestrator: ${t}`) });
       await supervisor.start();
     }
-    running.push({ entry, project, supervisor, bot });
+    let sync: (() => Promise<void>) | undefined;
+    if (config.github) {
+      const source = (options.issues ?? ((repo: string) => new GhIssueSource(repo)))(config.github.repo);
+      const label = config.github.label ?? "orchid";
+      let busy = false;
+      sync = async () => {
+        if (busy) return;
+        busy = true;
+        try {
+          const r = await syncIssues(project.ledger, source, label);
+          if (r.added.length || r.promoted.length || r.closed.length) {
+            log(`[${entry.name}] GitHub: ${r.added.length} new, ${r.promoted.length} promoted, ${r.closed.length} closed`);
+          }
+        } catch (err) {
+          log(`[${entry.name}] GitHub sync failed: ${(err as Error).message}`);
+        } finally {
+          busy = false;
+        }
+      };
+      const timer = setInterval(() => void sync!(), (config.github.syncMinutes ?? 5) * 60_000);
+      timer.unref?.();
+      timers.push(timer);
+      void sync();
+    }
+    running.push({ entry, project, supervisor, bot, syncIssues: sync });
     log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
   }
 
   return {
     projects: running,
     async stop() {
+      for (const t of timers) clearInterval(t);
       for (const r of running) {
         await r.supervisor?.stop();
         await r.bot?.stop();

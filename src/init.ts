@@ -1,3 +1,4 @@
+import { PLAN_TEMPLATE } from "./ledger/gates.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, type OrchidConfig } from "./config.js";
@@ -20,7 +21,8 @@ export interface InitReport {
 }
 
 const MATCHERS: Partial<Record<HookName, string>> = {
-  "pre-tool-use": "Edit|Write|MultiEdit|NotebookEdit|Agent|Task",
+  // Every tool: each call is a stream agent's heartbeat, and Bash needs the `orchid run` rule.
+  "pre-tool-use": "*",
 };
 
 interface HookHandler {
@@ -89,6 +91,9 @@ export function initProject(options: InitOptions): InitReport {
   for (const [file, content] of Object.entries(template.files ?? {})) {
     writeIfMissing(path.join(root, file), content, report, root);
   }
+
+  // Plans live next to the ledger, shared by every worktree (see docs/decisions.md, "Task gates").
+  writeIfMissing(path.join(root, ".orchid", "plans", "TEMPLATE.md"), PLAN_TEMPLATE, report, root);
 
   // .gitignore: the ledger is local state, never committed.
   const gitignore = path.join(root, ".gitignore");

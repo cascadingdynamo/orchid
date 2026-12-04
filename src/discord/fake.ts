@@ -14,6 +14,8 @@ export interface SentMessage {
   channelId: string;
   content: string;
   buttons?: Button[];
+  /** The display name it was sent under, for `sendAs`. */
+  as?: string;
 }
 
 export interface FakePost {
@@ -75,6 +77,12 @@ export class FakeChatClient implements ChatClient {
     return { id };
   }
 
+  async sendAs(channelId: string, name: string, content: string): Promise<{ id: string }> {
+    const sent = await this.send(channelId, content);
+    this.sent.find((m) => m.id === sent.id)!.as = name;
+    return sent;
+  }
+
   async sendWithButtons(channelId: string, content: string, buttons: Button[]): Promise<{ id: string }> {
     this.check();
     const id = `m${this.nextId++}`;
@@ -88,6 +96,13 @@ export class FakeChatClient implements ChatClient {
     if (!msg) throw new Error(`No message ${messageId}`);
     msg.content = content;
     if (buttons) msg.buttons = buttons;
+  }
+
+  readonly pinned: string[] = [];
+
+  async pinMessage(_channelId: string, messageId: string): Promise<void> {
+    this.check();
+    this.pinned.push(messageId);
   }
 
   onMessage(handler: MessageHandler): void {
@@ -104,6 +119,19 @@ export class FakeChatClient implements ChatClient {
 
   onCommand(handler: CommandHandler): void {
     this.commandHandlers.push(handler);
+  }
+
+  /** When set, creating a forum fails, as on a server without Community mode. */
+  noCommunity = false;
+
+  async createChannel(name: string, kind: "text" | "forum"): Promise<string> {
+    if (kind === "forum") {
+      if (this.noCommunity) throw new Error("Forum channels need Community mode");
+      this.forums.set(name, { id: `f-${name}`, tags: {} });
+      return `f-${name}`;
+    }
+    this.channels.set(name, `c-${name}`);
+    return `c-${name}`;
   }
 
   async resolveForum(name: string, tagNames: string[]): Promise<Forum> {

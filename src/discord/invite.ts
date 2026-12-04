@@ -9,6 +9,7 @@ export const BOT_PERMISSIONS: Record<string, bigint> = {
   "View Channels": 1n << 10n,
   "Send Messages": 1n << 11n,
   "Read Message History": 1n << 16n,
+  "Manage Webhooks": 1n << 29n,
   "Use Slash Commands": 1n << 31n,
   "Manage Threads": 1n << 34n,
   "Create Public Threads": 1n << 35n,

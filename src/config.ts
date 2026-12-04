@@ -1,5 +1,26 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { DEFAULT_USAGE, type UsageConfig } from "./streams/usage.js";
+
+/** A kind of test, build or check run through `orchid run`. */
+export interface JobKind {
+  /** Pool whose slots this kind uses. */
+  pool: string;
+  /** Command prefixes that count as this kind, for spotting runs that skip `orchid run`. */
+  patterns: string[];
+  /** Wait while free memory is below this, in MB. */
+  minFreeMb?: number;
+  /** Give up waiting for a slot after this many minutes (exit 75). Default 20. */
+  maxWaitMinutes?: number;
+}
+
+export interface CompactionsAllowed {
+  orchestrator: number;
+  stream: number;
+}
+
+/** How strictly the gates and the test-scheduling rule are applied. */
+export type Enforcement = "off" | "warn" | "block";
 
 /** Project settings, read from `orchid.config.json` at the repository root. */
 export interface OrchidConfig {
@@ -7,8 +28,43 @@ export interface OrchidConfig {
   roadmap: string;
   /** Rules files the orchestrator must follow (your existing rules tooling plugs in here). */
   rules: string[];
-  /** Clear the orchestrator once context use passes this fraction of the window. */
+  /**
+   * Clear the orchestrator once context use passes this fraction of the window. Only applies
+   * once the compaction allowance is used up (or when it is 0).
+   */
   contextThreshold: number;
+  /**
+   * Compactions a session may go through before Orchid checkpoints and clears it (the
+   * orchestrator) or hands its work to a fresh agent (stream agents). Default 1 for the
+   * orchestrator, 2 for stream agents.
+   * A single number in the config file sets both.
+   */
+  compactionsAllowed: CompactionsAllowed;
+  /** How many streams may be open at once: your cap. The usage budget lowers it when ahead of pace (or raises it near a reset if usage.pace.boostStreams is set). */
+  maxStreams: number;
+  /** Stream slots each lane is guaranteed. A lane may borrow another's idle slot. */
+  lanes: Record<string, { min: number }>;
+  /** Usage budget: pace against the 5-hour and 7-day windows, with a hard limit. See src/streams/usage.ts. */
+  usage: UsageConfig;
+  /** A running stream agent with no tool call for this many minutes counts as stalled. */
+  stallMinutes: number;
+  /** Fresh agents a task gets after one stalls or fails, before it pauses and asks you. */
+  retryBudget: number;
+  /** The same test failure this many runs in a row escalates the task to you. */
+  repeatFailureLimit: number;
+  /** Open follow-up tasks a feature may collect before it pauses for your review. */
+  followUpCap: number;
+  /**
+   * GitHub issues as intake. Off unless `repo` is set. Only issues with `label` sync
+   * (default "orchid"). Uses the `gh` CLI's login; Orchid stores no GitHub token.
+   */
+  github?: { repo: string; label?: string; syncMinutes?: number };
+  /** Remind the owner once about a question left open this many minutes while the orchestrator is idle. 0 turns it off. */
+  questionReminderMinutes: number;
+  /** If set, overrides contextThreshold with an absolute token count (context windows differ by model and plan). */
+  contextThresholdTokens?: number;
+  /** If set, overrides boundaryMinFraction with an absolute token count. */
+  boundaryMinTokens?: number;
   /**
    * Paths (relative to the root) the orchestrator may edit itself. A path ending in
    * `/` covers everything under it. Everything else must go through a worker.
@@ -42,6 +98,15 @@ export interface OrchidConfig {
   allowApiBilling: boolean;
   /** Path to the `claude` CLI. Default: the one on PATH. */
   claudePath?: string;
+  /** off, warn (log what would have been refused) or block. Default warn. */
+  enforcement: Enforcement;
+  /**
+   * Slots per pool for `orchid run`. Pools are machine-wide: every project on the
+   * machine shares them, and the largest count any project sets wins.
+   */
+  pools: Record<string, number>;
+  /** Job kinds for `orchid run <kind>`. */
+  jobKinds: Record<string, JobKind>;
 }
 
 export const CONFIG_FILE = "orchid.config.json";
@@ -50,6 +115,15 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   roadmap: "ROADMAP.md",
   rules: ["CLAUDE.md"],
   contextThreshold: 0.6,
+  compactionsAllowed: { orchestrator: 1, stream: 2 },
+  questionReminderMinutes: 30,
+  maxStreams: 4,
+  lanes: { fix: { min: 1 }, feature: { min: 2 } },
+  usage: DEFAULT_USAGE,
+  stallMinutes: 20,
+  retryBudget: 2,
+  repeatFailureLimit: 3,
+  followUpCap: 3,
   orchestratorEditable: [".orchid/", "ROADMAP.md", "docs/"],
   requireLedgerEntryForAgents: true,
   hookCommand: "orchid",
@@ -58,6 +132,17 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   workerBash: ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make", "ls", "cat"],
   allowedTools: [],
   allowApiBilling: false,
+  enforcement: "warn",
+  pools: { test: 2, heavy: 1 },
+  jobKinds: {
+    commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
+    test: {
+      pool: "test",
+      patterns: ["npm test", "npm run test", "npx vitest", "vitest", "pnpm test", "yarn test", "pytest", "python -m pytest", "python3 -m pytest", "make test"],
+      maxWaitMinutes: 20,
+    },
+    build: { pool: "heavy", patterns: ["npm run build", "pnpm build", "yarn build", "make build", "make"], minFreeMb: 2400, maxWaitMinutes: 20 },
+  },
 };
 
 export function loadConfig(root: string): OrchidConfig {
@@ -76,6 +161,62 @@ export function loadConfig(root: string): OrchidConfig {
   }
   for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools"] as const) {
     if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
+  }
+  if (config.github !== undefined) {
+    if (!config.github || typeof config.github.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(config.github.repo)) {
+      throw new Error(`${CONFIG_FILE}: github.repo must look like "owner/name"`);
+    }
+    config.github = { label: "orchid", syncMinutes: 5, ...config.github };
+  }
+  const rawUsage = ((raw as Partial<OrchidConfig>).usage ?? {}) as Partial<UsageConfig>;
+  config.usage = { ...DEFAULT_USAGE, ...rawUsage, pace: { ...DEFAULT_USAGE.pace, ...(rawUsage.pace ?? {}) } };
+  const u = config.usage;
+  if (u.mode !== "pace" && u.mode !== "fixed") throw new Error(`${CONFIG_FILE}: usage.mode must be "pace" or "fixed"`);
+  if (!(u.hardLimit > 0 && u.hardLimit <= 1)) throw new Error(`${CONFIG_FILE}: usage.hardLimit must be above 0 and at most 1`);
+  if (u.softLimit !== undefined && !(u.softLimit > 0 && u.softLimit <= u.hardLimit)) {
+    throw new Error(`${CONFIG_FILE}: usage needs 0 < softLimit <= hardLimit`);
+  }
+  const pc = u.pace;
+  if (![pc.ignoreBelow, pc.fixOnlyBelow, pc.curve, pc.boostAt, pc.boostWithinHours].every((n) => typeof n === "number" && n >= 0) || !Number.isInteger(pc.boostStreams) || pc.boostStreams < 0) {
+    throw new Error(`${CONFIG_FILE}: usage.pace values must be numbers of 0 or more, and boostStreams a whole number`);
+  }
+  for (const key of ["maxStreams", "stallMinutes", "retryBudget", "repeatFailureLimit", "followUpCap"] as const) {
+    if (!Number.isInteger(config[key]) || config[key] < 0) throw new Error(`${CONFIG_FILE}: ${key} must be a whole number of 0 or more`);
+  }
+  const minTotal = Object.values(config.lanes).reduce((n, l) => n + (l?.min ?? 0), 0);
+  if (minTotal > config.maxStreams) {
+    throw new Error(`${CONFIG_FILE}: the lanes' minimum slots (${minTotal}) add up to more than maxStreams (${config.maxStreams})`);
+  }
+  for (const key of ["contextThresholdTokens", "boundaryMinTokens"] as const) {
+    const v = config[key];
+    if (v !== undefined && !(Number.isInteger(v) && v > 0)) throw new Error(`${CONFIG_FILE}: ${key} must be a whole number of tokens`);
+  }
+  const allowed = (raw as { compactionsAllowed?: unknown }).compactionsAllowed;
+  config.compactionsAllowed =
+    typeof allowed === "number"
+      ? { orchestrator: allowed, stream: allowed }
+      : { ...DEFAULT_CONFIG.compactionsAllowed, ...((allowed as Partial<CompactionsAllowed> | undefined) ?? {}) };
+  for (const [role, n] of Object.entries(config.compactionsAllowed)) {
+    if (!Number.isInteger(n) || n < 0) {
+      throw new Error(`${CONFIG_FILE}: compactionsAllowed.${role} must be a whole number of 0 or more, got ${String(n)}`);
+    }
+  }
+  if (!["off", "warn", "block"].includes(config.enforcement)) {
+    throw new Error(`${CONFIG_FILE}: enforcement must be off, warn or block, got ${String(config.enforcement)}`);
+  }
+  // Pools and kinds merge over the defaults, so a project can add one without restating the rest.
+  const userPools = (raw as Partial<OrchidConfig>).pools ?? {};
+  const userKinds = (raw as Partial<OrchidConfig>).jobKinds ?? {};
+  config.pools = { ...DEFAULT_CONFIG.pools, ...userPools };
+  config.jobKinds = { ...DEFAULT_CONFIG.jobKinds, ...userKinds };
+  for (const [name, slots] of Object.entries(config.pools)) {
+    if (!Number.isInteger(slots) || slots < 1) throw new Error(`${CONFIG_FILE}: pools.${name} must be a whole number of at least 1`);
+  }
+  for (const [name, kind] of Object.entries(config.jobKinds)) {
+    if (!kind || typeof kind.pool !== "string" || !Array.isArray(kind.patterns)) {
+      throw new Error(`${CONFIG_FILE}: jobKinds.${name} needs a pool and a list of patterns`);
+    }
+    if (!(kind.pool in config.pools)) throw new Error(`${CONFIG_FILE}: jobKinds.${name} uses pool "${kind.pool}", which is not in pools`);
   }
   return config;
 }

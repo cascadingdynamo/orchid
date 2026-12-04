@@ -27,10 +27,10 @@ async function setup(options: { supervised?: boolean; forum?: boolean } = {}) {
   const notifier = new MemoryNotifier();
   const runner = new FakeSessionRunner((m, s) => {
     if (m.includes("orchid checkpoint")) project.ledger.addCheckpoint({ note: "cp" });
-    else s.emit({ type: "text", text: `heard: ${m.slice(0, 40)}` });
+    else s.emit({ type: "text", text: `heard: ${m.split("\n").at(-1)!.slice(0, 40)}` });
   });
   const supervisor = options.supervised
-    ? new Supervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500 })
+    ? new Supervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10 })
     : undefined;
   const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, notifier, pollMs: 0 });
   await bot.start();
@@ -39,10 +39,33 @@ async function setup(options: { supervised?: boolean; forum?: boolean } = {}) {
 }
 
 describe("ControlBot", () => {
-  it("registers the six slash commands and says hello in #inbox", async () => {
+  it("registers the slash commands and says hello in #inbox", async () => {
     const t = await setup();
-    expect(t.client.commands.map((c) => c.name)).toEqual(["status", "agents", "pause", "resume", "clear", "answer"]);
-    expect(t.client.inChannel("inbox")[0]!.content).toMatch(/online/);
+    expect(t.client.commands.map((c) => c.name)).toEqual(["status", "agents", "pause", "resume", "clear", "answer", "next", "streams", "priority"]);
+    expect(t.client.inChannel("inbox")[0]!.content).toBe("Orchid is online. /orchid status for a summary.");
+  });
+
+  it("finishes a sync under way before it stops, so the ledger can close safely", async () => {
+    const t = await setup();
+    t.ledger.askQuestion({ text: "Anything?" });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const send = t.client.sendWithButtons.bind(t.client);
+    t.client.sendWithButtons = async (...args) => {
+      await gate;
+      return send(...args);
+    };
+    const syncing = t.bot.sync();
+    const stopping = t.bot.stop();
+    let stopped = false;
+    void stopping.then(() => (stopped = true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(stopped).toBe(false); // waits for the sync
+    release();
+    await stopping;
+    await syncing;
+    t.project.close();
+    await t.bot.sync(); // a timer firing after stop does nothing
   });
 
   it("posts questions to #inbox with buttons and records the answer from a press", async () => {
@@ -97,12 +120,82 @@ describe("ControlBot", () => {
     await t.supervisor!.stop();
   });
 
-  it("relays #orchestrator chat both ways", async () => {
+  it("shows the usage-limit wait in /status and says /resume is only a try", async () => {
+    const repo = tempRepo();
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const client = new FakeChatClient(CHANNELS, ["tasks"]);
+    let resumed = 0;
+    const supervisor = {
+      state: "limited" as const,
+      status: () => ({
+        state: "limited" as const,
+        context: null,
+        compactions: 0,
+        queuedMessages: 0,
+        limit: { resumeAt: "2026-12-04T21:02:00.000Z", window: "five_hour", pausedTasks: ["T1"] },
+      }),
+      on: () => {},
+      sendFromHuman: () => {},
+      requestClear: () => {},
+      pause: async () => {},
+      resume: async () => {
+        resumed++;
+      },
+    };
+    const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0 });
+    await bot.start();
+    const [status] = await client.command("status", OWNER);
+    expect(status).toContain("waiting for the usage limit");
+    expect(status).toContain(`<t:${Date.parse("2026-12-04T21:02:00Z") / 1000}:f>`);
+    expect(status).toContain("Paused tasks: T1");
+    const [reply] = await client.command("resume", OWNER);
+    expect(reply).toContain("Trying now");
+    expect(resumed).toBe(1);
+  });
+
+  it("does not relay answers to the supervisor's own questions to the orchestrator", async () => {
+    const t = await setup({ supervised: true });
+    const q = t.ledger.askQuestion({ text: "Weekly limit: wait?", agent_id: "supervisor", options: ["Wait for the reset"] });
+    await t.bot.sync();
+    const msg = t.client.inChannel("inbox").at(-1)!;
+    await t.client.press(msg.id, `q:${q.id}:o0`, OWNER);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.runner.current!.received.join("\n")).not.toContain("Weekly limit");
+    await t.supervisor!.stop();
+  });
+
+  it("relays #orchestrator chat both ways, but only the orchestrator's answer to the owner", async () => {
     const t = await setup({ supervised: true });
     await waitFor(() => !t.supervisor!.status().turnActive, "first turn");
+    // The startup turn's text (narration) is not posted.
+    expect(t.client.inChannel("orchestrator").some((m) => m.content.startsWith("heard:"))).toBe(false);
     await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "what are you on?" });
     await waitFor(() => t.client.inChannel("orchestrator").some((m) => m.content.includes("heard: what are you on?")), "reply");
+    expect(t.runner.current!.received.at(-1)).toMatch(/^\[From the owner, on Discord\./);
     await t.supervisor!.stop();
+  });
+
+  it("posts one line per task event, naming the task and stream, and keeps one board edited in place", async () => {
+    const t = await setup({});
+    t.ledger.addStream({ id: "math", lane: "feature", owned_paths: ["src/math/"], branch: "feat/math" });
+    t.ledger.addTask({ id: "M1", title: "Add sum.js", status: "ready", stream_id: "math" });
+    await t.bot.sync();
+    const board = () => t.client.inChannel("orchestrator").filter((m) => m.content.startsWith("**Orchid board**"));
+    expect(board()).toHaveLength(1);
+    expect(board()[0]!.content).toContain("- **math**: idle. 0 of 1 done.");
+    expect(t.client.pinned).toContain(board()[0]!.id);
+    t.ledger.updateTask("M1", { status: "running" });
+    await t.bot.sync();
+    expect(t.client.inChannel("orchestrator").map((m) => m.content)).toContain("Started **Add sum.js** (M1) in math.");
+    expect(board()).toHaveLength(1);
+    expect(board()[0]!.content).toContain("working on **Add sum.js** (M1)");
+    t.ledger.updateTask("M1", { status: "done" });
+    await t.bot.sync();
+    const lines = t.client.inChannel("orchestrator").map((m) => m.content);
+    expect(lines).toContain("Done: **Add sum.js** (M1) in math.");
+    expect(lines.some((l) => /Stream math has finished all its tasks and waits to be merged \(branch feat\/math\)\. Its slot is free\./.test(l))).toBe(true);
+    expect(board()[0]!.content).toContain("Stream slots: 0 of");
+    expect(board()[0]!.content).toContain("- **math**: done, waiting to merge.");
   });
 
   it("runs /status, /agents, /pause, /resume and /clear", async () => {
@@ -184,7 +277,74 @@ describe("ControlBot", () => {
     expect(t.notifier.pushed.map((p) => p.message)).toEqual(["w1 failed: boom", "Still there?"]);
   });
 
-  it("works without a forum channel and says so", async () => {
+  it("posts as the stream, keeps one forum thread per stream, and puts handoffs and runs in it", async () => {
+    const t = await setup();
+    t.ledger.addStream({ id: "parser", display_name: "Parser", owned_paths: ["src/parser/**"] });
+    t.ledger.addTask({ id: "T1", title: "Tokens", stream_id: "parser" });
+    const w = t.ledger.registerAgent({ role: "worker", task_id: "T1", stream_id: "parser" });
+    t.ledger.updateAgent(w.id, { status: "running" });
+    t.ledger.updateTask("T1", { status: "running" });
+    const run = t.ledger.startRun({ task_id: "T1", kind: "test", command: "npm test", cwd: t.repo });
+    t.ledger.finishRun(run.id, 1, 1000);
+    t.ledger.updateAgent(w.id, { status: "done", last_summary: "Tokens done" });
+    t.ledger.updateStream("parser", { status: "merged" });
+    await t.bot.sync();
+
+    expect(t.client.posts.map((p) => p.title)).toEqual(["Parser"]); // no post per task
+    const thread = t.client.posts[0]!;
+    expect(thread.messages[0]).toContain("Owns: src/parser/**");
+    expect(thread.messages.slice(1)).toEqual([
+      "T1 added: Tokens",
+      `implementer ${w.id} started T1.`,
+      "T1: running",
+      "T1: test run #1 failed (exit 1).",
+      `implementer ${w.id} finished T1: Tokens done`,
+      "Stream is now merged.",
+    ]);
+    expect(thread.archived).toBe(true);
+    const activity = t.client.inChannel("activity").filter((m) => m.as);
+    expect(activity.map((m) => [m.as, m.content])).toEqual([
+      ["Parser · implementer", `${w.id} registered for T1.`],
+      ["Parser · implementer", `${w.id} started T1.`],
+      ["Parser · implementer", `${w.id} finished T1: Tokens done`],
+    ]);
+  });
+
+  it("puts inbox items in #inbox with Promote, Merge and Drop", async () => {
+    const t = await setup();
+    t.ledger.addTask({ id: "T1", title: "Handle empty config files" });
+    t.ledger.addTask({ id: "T2", title: "Empty config files crash", status: "inbox", parent: "T1" });
+    t.ledger.logEvent("inbox.duplicate", { task: "T2", like: "T1" });
+    t.ledger.addTask({ id: "T3", title: "Rename a variable", status: "inbox" });
+    await t.bot.sync();
+    const cards = t.client.inChannel("inbox").filter((m) => m.content.startsWith("**Inbox"));
+    expect(cards.map((c) => c.buttons!.map((b) => b.label))).toEqual([
+      ["Promote", "Merge into T1", "Drop"],
+      ["Promote", "Drop"],
+    ]);
+    expect(cards[0]!.content).toContain("(follow-up to T1)");
+    expect(cards[0]!.content).toContain("Looks like **T1**");
+
+    await t.client.press(cards[0]!.id, "t:T2:merge", OWNER);
+    expect(t.ledger.getTask("T2")!.status).toBe("dropped");
+    expect(cards[0]!.content).toContain("Merged into T1.");
+    await t.client.press(cards[1]!.id, "t:T3:promote", "stranger");
+    expect(t.ledger.getTask("T3")!.status).toBe("inbox");
+    await t.client.press(cards[1]!.id, "t:T3:promote", OWNER);
+    expect(t.ledger.getTask("T3")!.status).toBe("planned");
+    expect(t.ledger.listEvents({ kind: "task.promoted" })[0]!.payload).toMatchObject({ task: "T3", via: "discord" });
+  });
+
+  it("answers /next, /streams and /priority", async () => {
+    const t = await setup();
+    t.ledger.addTask({ id: "T1", title: "Tokens" });
+    expect(await t.client.command("next", OWNER)).toEqual(["Open a feature stream for T1: Tokens."]);
+    t.ledger.addStream({ id: "parser", display_name: "Parser" });
+    expect((await t.client.command("streams", OWNER))[0]).toContain("Stream slots: 1 of 4.\n**Parser** open, feature: 0/0 done");
+    expect(await t.client.command("priority", OWNER, { task: "T1", value: 5 })).toEqual(["T1: priority 5."]);
+  });
+
+    it("works without a forum channel and says so", async () => {
     const t = await setup({ forum: false });
     expect(t.client.inChannel("alerts")[0]!.content).toMatch(/No forum channel named tasks/);
     t.ledger.addTask({ id: "T1", title: "x" });
@@ -213,5 +373,26 @@ describe("splitMessage", () => {
     const chunks = splitMessage(text, 500);
     expect(chunks.every((c) => c.length <= 500)).toBe(true);
     expect(chunks.join("\n")).toBe(text);
+  });
+});
+
+describe("orchid discord setup", () => {
+  it("creates the channels the server lacks and says which it could not", async () => {
+    const { runCli } = await import("../../src/cli/app.js");
+    const repo = tempRepo();
+    const client = new FakeChatClient({ inbox: "c-inbox" });
+    client.noCommunity = true;
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runCli(["discord", "setup"], { cwd: repo, env: {}, out: (t) => out.push(t), err: (t) => err.push(t), chat: client });
+    expect(out).toContain("Already there: #inbox");
+    expect(out).toContain("Created: #orchestrator, #alerts, #activity");
+    expect(err.join("\n")).toContain("Could not set up tasks (forum): Forum channels need Community mode");
+    expect(code).toBe(1);
+
+    client.noCommunity = false;
+    out.length = 0;
+    expect(await runCli(["discord", "setup"], { cwd: repo, env: {}, out: (t) => out.push(t), err: () => {}, chat: client })).toBe(0);
+    expect(out).toContain("Created: tasks (forum)");
   });
 });

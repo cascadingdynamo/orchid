@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionRunner, type FakeScript, type FakeSession } from "../../src/supervisor/fake.js";
-import { Supervisor, type ClearReason } from "../../src/supervisor/supervisor.js";
+import { plainTimestamps, Supervisor, type ClearReason } from "../../src/supervisor/supervisor.js";
 import { FakeSessionProbe, tempRepo } from "../helpers.js";
 
 async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
@@ -20,10 +20,12 @@ function setup(script: FakeScript = () => {}, config: Partial<OrchidConfig> = {}
   const runner = new FakeSessionRunner(script);
   const supervisor = new Supervisor({
     project,
-    config: { ...DEFAULT_CONFIG, ...config },
+    // Most tests here exercise the clear triggers, so they start with no compaction allowance.
+    config: { ...DEFAULT_CONFIG, compactionsAllowed: { orchestrator: 0, stream: 0 }, ...config },
     runner,
     checkpointTimeoutMs: 500,
     restartDelayMs: 5,
+    idleCheckMs: 10,
   });
   const alerts: string[] = [];
   const clears: { reason: ClearReason; checkpoint: string }[] = [];
@@ -175,7 +177,70 @@ describe("Supervisor", () => {
     await t.supervisor.stop();
   });
 
-  it("clears when the PreCompact hook asks for it through the ledger", async () => {
+  it("lets a session compact up to the allowance, ignores the context threshold meanwhile, then clears", async () => {
+    let t!: ReturnType<typeof setup>;
+    let turn = 0;
+    t = setup(
+      obedient(() => t.project, (_m, s) => {
+        turn++;
+        s.setUsage(0.9); // over the threshold the whole time
+        if (turn === 2 || turn === 4) s.emit({ type: "compacted", trigger: "auto", preTokens: 900_000 });
+      }),
+      { compactionsAllowed: { orchestrator: 2, stream: 2 } },
+    );
+    await t.supervisor.start();
+    for (let i = 0; i < 4; i++) {
+      await waitFor(() => !t.supervisor.status().turnActive, `turn ${i + 1}`);
+      if (i < 3) t.supervisor.sendFromHuman(`message ${i}`);
+    }
+    await waitFor(() => t.clears.length === 1, "clear after the second compaction");
+    expect(t.clears[0]!.reason).toBe("compaction");
+    expect(turn).toBeGreaterThanOrEqual(4);
+    expect(t.ledger.getSession(t.runner.sessions[0]!.options.sessionId)!.compactions).toBe(2);
+    await t.supervisor.stop();
+  });
+
+  it("does not clear after one compaction while the allowance has room", async () => {
+    let t!: ReturnType<typeof setup>;
+    let compacted = false;
+    t = setup(
+      obedient(() => t.project, (_m, s) => {
+        if (!compacted) {
+          compacted = true;
+          s.emit({ type: "compacted", trigger: "auto", preTokens: 150_000 });
+        }
+      }),
+      { compactionsAllowed: { orchestrator: 2, stream: 2 } },
+    );
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.supervisor.sendFromHuman("carry on");
+    await waitFor(() => t.runner.current!.received.includes("carry on") && !t.supervisor.status().turnActive, "second turn");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.clears).toHaveLength(0);
+    await t.supervisor.stop();
+  });
+
+    it("takes the threshold in tokens when configured, and says once what the settings mean for the window", async () => {
+    let t!: ReturnType<typeof setup>;
+    // 400k window: 60% would be 240k, but contextThresholdTokens puts the clear at 100k.
+    t = setup(
+      obedient(() => t.project, (m, s) => {
+        s.usage = m.startsWith("Orchid") ? { fraction: 0.1, totalTokens: 40_000, maxTokens: 400_000 } : { fraction: 0.3, totalTokens: 120_000, maxTokens: 400_000 };
+      }),
+      { contextThresholdTokens: 100_000 },
+    );
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.supervisor.sendFromHuman("work");
+    await waitFor(() => t.clears.length === 1, "clear at 100k tokens");
+    expect(t.clears[0]!.reason).toBe("context");
+    const described = t.alerts.filter((a) => a.startsWith("Context window:"));
+    expect(described).toEqual(["Context window: 400k tokens. The orchestrator clears at 100k tokens (25%) and after any compaction, and at a task boundary once it uses 60k (15%). It now uses 40k."]);
+    await t.supervisor.stop();
+  });
+
+    it("clears when the PreCompact hook asks for it through the ledger", async () => {
     let t!: ReturnType<typeof setup>;
     let asked = false;
     t = setup(
@@ -235,6 +300,24 @@ describe("Supervisor", () => {
     await waitFor(() => t.clears.length === 1, "clear");
     expect(t.clears[0]!.reason).toBe("manual");
     await t.supervisor.stop();
+  });
+
+  it("passes an answer given outside Discord (CLI, dashboard) to the orchestrator, but not an old one", async () => {
+    const t = setup();
+    const old = t.ledger.askQuestion({ text: "Old?" });
+    t.ledger.answerQuestion(old.id, "Long ago");
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "idle");
+    const q = t.ledger.askQuestion({ text: "Remove the worktrees?" });
+    t.ledger.answerQuestion(q.id, "Keep them");
+    await waitFor(() => t.runner.current!.received.some((m) => m.includes("Keep them")), "answer relayed");
+    expect(t.runner.current!.received.join("\n")).not.toContain("Long ago");
+    await t.supervisor.stop();
+  });
+
+  it("shows plain times in the terminal instead of Discord timestamp markup", () => {
+    expect(plainTimestamps("Resets <t:1796497200:f> (<t:1796497200:R>, 2026-12-05 19:00 UTC).")).toBe("Resets 2026-12-05 19:00 UTC.");
+    expect(plainTimestamps("Resuming at <t:1796497200:f>.")).toBe("Resuming at 2026-12-05 19:00 UTC.");
   });
 
   it("queues human messages during a turn and delivers them after", async () => {

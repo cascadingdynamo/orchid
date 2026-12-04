@@ -4,8 +4,14 @@ import path from "node:path";
 import {
   AGENT_ROLES,
   AGENT_STATUSES,
+  RISKS,
+  SEVERITIES,
+  STREAM_STATUSES,
+  type StreamStatus,
   TASK_STATUSES,
   migrate,
+  type Risk,
+  type Severity,
   type AgentRole,
   type AgentStatus,
   type QuestionStatus,
@@ -25,6 +31,9 @@ export interface Agent {
   started_at: string;
   updated_at: string;
   last_summary: string | null;
+  stream_id: string | null;
+  /** implementer (the stream's one editor) or reviewer (reads only). */
+  kind: string;
 }
 
 export interface Task {
@@ -36,6 +45,21 @@ export interface Task {
   depends_on: string[];
   created_at: string;
   updated_at: string;
+  /** fix or feature (or a lane the config adds). */
+  lane: string;
+  severity: Severity;
+  /** Higher runs sooner within a lane. */
+  priority: number;
+  parent: string | null;
+  plan_path: string | null;
+  risk: Risk | null;
+  size: string | null;
+  stream_id: string | null;
+  /** GitHub issue number, for tasks that came from an issue. */
+  issue: number | null;
+  milestone: string | null;
+  /** Queue order: lower was queued earlier. */
+  seq: number;
 }
 
 export interface Question {
@@ -48,6 +72,67 @@ export interface Question {
   discord_message_id: string | null;
   created_at: string;
   answered_at: string | null;
+}
+
+/** One branch in one worktree, working through its tasks with at most one editing agent. */
+export interface Stream {
+  id: string;
+  display_name: string;
+  lane: string;
+  status: StreamStatus;
+  branch: string | null;
+  worktree: string | null;
+  milestone: string | null;
+  /** The area this stream owns (path globs such as `web/**`). */
+  owned_paths: string[];
+  depends_on: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AddStreamInput {
+  id: string;
+  display_name?: string;
+  lane?: string;
+  status?: StreamStatus;
+  branch?: string;
+  worktree?: string;
+  milestone?: string;
+  owned_paths?: string[];
+  depends_on?: string[];
+}
+
+export type StreamPatch = Partial<Omit<Stream, "id" | "created_at" | "updated_at">>;
+
+/** One `orchid run`: the evidence a task's done gate looks for. */
+export interface Run {
+  id: number;
+  task_id: string | null;
+  stream_id: string | null;
+  kind: string;
+  command: string;
+  cwd: string;
+  branch: string | null;
+  commit_sha: string | null;
+  /** 1 if the working tree had no uncommitted changes when the run started. */
+  clean: number | null;
+  exit_code: number | null;
+  started_at: string;
+  ended_at: string | null;
+  duration_ms: number | null;
+  log_path: string | null;
+}
+
+export interface StartRunInput {
+  task_id?: string;
+  stream_id?: string;
+  kind: string;
+  command: string;
+  cwd: string;
+  branch?: string;
+  commit_sha?: string;
+  clean?: boolean;
+  log_path?: string;
 }
 
 export interface LedgerEvent {
@@ -88,10 +173,12 @@ export interface RegisterAgentInput {
   pid?: number;
   status?: AgentStatus;
   last_summary?: string;
+  stream_id?: string;
+  kind?: string;
 }
 
 export type AgentPatch = Partial<
-  Pick<Agent, "task_id" | "worktree_path" | "branch" | "session_id" | "pid" | "status" | "last_summary">
+  Pick<Agent, "task_id" | "worktree_path" | "branch" | "session_id" | "pid" | "status" | "last_summary" | "stream_id" | "kind">
 >;
 
 export interface AddTaskInput {
@@ -101,9 +188,38 @@ export interface AddTaskInput {
   status?: TaskStatus;
   owner_agent?: string;
   depends_on?: string[];
+  lane?: string;
+  severity?: Severity;
+  priority?: number;
+  parent?: string;
+  plan_path?: string;
+  risk?: Risk;
+  size?: string;
+  stream_id?: string;
+  issue?: number;
+  milestone?: string;
 }
 
-export type TaskPatch = Partial<Pick<Task, "title" | "roadmap_ref" | "status" | "owner_agent" | "depends_on">>;
+export type TaskPatch = Partial<
+  Pick<
+    Task,
+    | "title"
+    | "roadmap_ref"
+    | "status"
+    | "owner_agent"
+    | "depends_on"
+    | "lane"
+    | "severity"
+    | "priority"
+    | "parent"
+    | "plan_path"
+    | "risk"
+    | "size"
+    | "stream_id"
+    | "issue"
+    | "milestone"
+  >
+>;
 
 export interface LedgerOptions {
   /** Clock override for tests. */
@@ -112,7 +228,7 @@ export interface LedgerOptions {
   actor?: string;
 }
 
-const AGENT_PATCH_FIELDS = ["task_id", "worktree_path", "branch", "session_id", "pid", "status", "last_summary"] as const;
+const AGENT_PATCH_FIELDS = ["task_id", "worktree_path", "branch", "session_id", "pid", "status", "last_summary", "stream_id", "kind"] as const;
 
 function assertOneOf<T extends string>(value: string, allowed: readonly T[], what: string): asserts value is T {
   if (!allowed.includes(value as T)) {
@@ -166,8 +282,8 @@ export class Ledger {
       const ts = this.ts();
       this.db
         .prepare(
-          `INSERT INTO agents (id, role, task_id, worktree_path, branch, session_id, pid, status, started_at, updated_at, last_summary)
-           VALUES (@id, @role, @task_id, @worktree_path, @branch, @session_id, @pid, @status, @ts, @ts, @last_summary)`,
+          `INSERT INTO agents (id, role, task_id, worktree_path, branch, session_id, pid, status, started_at, updated_at, last_summary, stream_id, kind)
+           VALUES (@id, @role, @task_id, @worktree_path, @branch, @session_id, @pid, @status, @ts, @ts, @last_summary, @stream_id, @kind)`,
         )
         .run({
           id,
@@ -180,6 +296,8 @@ export class Ledger {
           status,
           ts,
           last_summary: input.last_summary ?? null,
+          stream_id: input.stream_id ?? null,
+          kind: input.kind ?? "implementer",
         });
       const agent = this.getAgent(id)!;
       this.event("agent.registered", { agent });
@@ -229,15 +347,18 @@ export class Ledger {
   // ---- tasks --------------------------------------------------------------
 
   addTask(input: AddTaskInput): Task {
-    const status = input.status ?? "todo";
+    const status = input.status ?? "ready";
     assertOneOf(status, TASK_STATUSES, "task status");
+    if (input.severity !== undefined) assertOneOf(input.severity, SEVERITIES, "severity");
+    if (input.risk !== undefined) assertOneOf(input.risk, RISKS, "risk");
     return this.db.transaction(() => {
       if (this.getTask(input.id)) throw new Error(`Task ${input.id} already exists`);
       const ts = this.ts();
       this.db
         .prepare(
-          `INSERT INTO tasks (id, title, roadmap_ref, status, owner_agent, depends_on, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO tasks (id, title, roadmap_ref, status, owner_agent, depends_on, created_at, updated_at,
+             lane, severity, priority, parent, plan_path, risk, size, stream_id, issue, milestone, seq)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM tasks))`,
         )
         .run(
           input.id,
@@ -248,6 +369,16 @@ export class Ledger {
           JSON.stringify(input.depends_on ?? []),
           ts,
           ts,
+          input.lane ?? "feature",
+          input.severity ?? "normal",
+          input.priority ?? 0,
+          input.parent ?? null,
+          input.plan_path ?? null,
+          input.risk ?? null,
+          input.size ?? null,
+          input.stream_id ?? null,
+          input.issue ?? null,
+          input.milestone ?? null,
         );
       const task = this.getTask(input.id)!;
       this.event("task.added", { task });
@@ -257,6 +388,8 @@ export class Ledger {
 
   updateTask(id: string, patch: TaskPatch): Task {
     if (patch.status !== undefined) assertOneOf(patch.status, TASK_STATUSES, "task status");
+    if (patch.severity !== undefined) assertOneOf(patch.severity, SEVERITIES, "severity");
+    if (patch.risk != null) assertOneOf(patch.risk, RISKS, "risk");
     return this.db.transaction(() => {
       const before = this.getTask(id);
       if (!before) throw new Error(`No task with id ${id}`);
@@ -438,6 +571,128 @@ export class Ledger {
     return this.db.prepare("SELECT * FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC").all() as SessionRow[];
   }
 
+  // ---- streams ------------------------------------------------------------
+
+  addStream(input: AddStreamInput): Stream {
+    if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(input.id)) {
+      throw new Error(`Stream name "${input.id}" must be a short slug: lowercase letters, digits and dashes.`);
+    }
+    const status = input.status ?? "open";
+    assertOneOf(status, STREAM_STATUSES, "stream status");
+    return this.db.transaction(() => {
+      if (this.getStream(input.id)) throw new Error(`Stream ${input.id} already exists`);
+      const ts = this.ts();
+      this.db
+        .prepare(
+          `INSERT INTO streams (id, display_name, lane, status, branch, worktree, milestone, owned_paths, depends_on, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.id,
+          input.display_name ?? input.id,
+          input.lane ?? "feature",
+          status,
+          input.branch ?? null,
+          input.worktree ?? null,
+          input.milestone ?? null,
+          JSON.stringify(input.owned_paths ?? []),
+          JSON.stringify(input.depends_on ?? []),
+          ts,
+          ts,
+        );
+      const stream = this.getStream(input.id)!;
+      this.event("stream.added", { stream });
+      return stream;
+    })();
+  }
+
+  updateStream(id: string, patch: StreamPatch): Stream {
+    if (patch.status !== undefined) assertOneOf(patch.status, STREAM_STATUSES, "stream status");
+    return this.db.transaction(() => {
+      const before = this.getStream(id);
+      if (!before) throw new Error(`No stream with id ${id}`);
+      const changes: Record<string, unknown> = {};
+      for (const [field, value] of Object.entries(patch)) {
+        if (value === undefined) continue;
+        if (JSON.stringify(before[field as keyof Stream]) !== JSON.stringify(value)) changes[field] = value;
+      }
+      if (Object.keys(changes).length === 0) return before;
+      const params: Record<string, unknown> = { ...changes, updated_at: this.ts(), id };
+      for (const f of ["owned_paths", "depends_on"]) if (params[f]) params[f] = JSON.stringify(params[f]);
+      const sets = Object.keys(changes).map((f) => `${f} = @${f}`);
+      this.db.prepare(`UPDATE streams SET ${sets.join(", ")}, updated_at = @updated_at WHERE id = @id`).run(params);
+      this.event("stream.updated", { id, to: changes });
+      return this.getStream(id)!;
+    })();
+  }
+
+  getStream(id: string): Stream | undefined {
+    const row = this.db.prepare("SELECT * FROM streams WHERE id = ?").get(id) as RawStream | undefined;
+    return row ? parseStream(row) : undefined;
+  }
+
+  listStreams(): Stream[] {
+    return (this.db.prepare("SELECT * FROM streams ORDER BY created_at, id").all() as RawStream[]).map(parseStream);
+  }
+
+  // ---- runs ---------------------------------------------------------------
+
+  startRun(input: StartRunInput): Run {
+    return this.db.transaction(() => {
+      const info = this.db
+        .prepare(
+          `INSERT INTO runs (task_id, stream_id, kind, command, cwd, branch, commit_sha, clean, started_at, log_path)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.task_id ?? null,
+          input.stream_id ?? null,
+          input.kind,
+          input.command,
+          input.cwd,
+          input.branch ?? null,
+          input.commit_sha ?? null,
+          input.clean === undefined ? null : input.clean ? 1 : 0,
+          this.ts(),
+          input.log_path ?? null,
+        );
+      const run = this.getRun(Number(info.lastInsertRowid))!;
+      this.event("run.started", { id: run.id, task_id: run.task_id, kind: run.kind, command: run.command, commit: run.commit_sha });
+      return run;
+    })();
+  }
+
+  finishRun(id: number, exitCode: number, durationMs: number): Run {
+    return this.db.transaction(() => {
+      this.db.prepare("UPDATE runs SET exit_code = ?, ended_at = ?, duration_ms = ? WHERE id = ?").run(exitCode, this.ts(), durationMs, id);
+      const run = this.getRun(id);
+      if (!run) throw new Error(`No run with id ${id}`);
+      this.event("run.finished", { id, task_id: run.task_id, kind: run.kind, exit_code: exitCode, duration_ms: durationMs });
+      return run;
+    })();
+  }
+
+  getRun(id: number): Run | undefined {
+    return this.db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as Run | undefined;
+  }
+
+  listRuns(options: { task_id?: string; limit?: number } = {}): Run[] {
+    const limit = options.limit ?? 50;
+    const rows = (
+      options.task_id
+        ? this.db.prepare("SELECT * FROM runs WHERE task_id = ? ORDER BY id DESC LIMIT ?").all(options.task_id, limit)
+        : this.db.prepare("SELECT * FROM runs ORDER BY id DESC LIMIT ?").all(limit)
+    ) as Run[];
+    return rows.reverse();
+  }
+
+  /** A passing run of the task on exactly this commit, from a clean tree: the done gate's evidence. */
+  passingRun(taskId: string, commitSha: string): Run | undefined {
+    return this.db
+      .prepare("SELECT * FROM runs WHERE task_id = ? AND commit_sha = ? AND clean = 1 AND exit_code = 0 ORDER BY id DESC LIMIT 1")
+      .get(taskId, commitSha) as Run | undefined;
+  }
+
   // ---- key/value ------------------------------------------------------------
 
   getSetting(key: string): string | undefined {
@@ -485,6 +740,12 @@ export class Ledger {
   transaction<T>(fn: () => T): T {
     return this.db.transaction(fn)();
   }
+}
+
+type RawStream = Omit<Stream, "owned_paths" | "depends_on"> & { owned_paths: string; depends_on: string };
+
+function parseStream(row: RawStream): Stream {
+  return { ...row, owned_paths: JSON.parse(row.owned_paths), depends_on: JSON.parse(row.depends_on) };
 }
 
 type RawCheckpoint = Omit<Checkpoint, "decisions" | "next_steps"> & { decisions: string; next_steps: string };

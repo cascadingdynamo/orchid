@@ -255,6 +255,275 @@ supervisor's `clear` or `crash` label. Under `ORCHID_SUPERVISED=1` the SessionSt
 leaves the sessions table to the supervisor, as SessionEnd already did. Orchid does start a
 fresh process rather than sending `/clear`; that is by design (see "Supervisor triggers").
 
+## 2026-12-04: Scheduling design, part 1: ledger migration 3 and the usage-limit pause
+
+Source: the design doc "Orchid: work and test scheduling design". Built on the stacked branch
+`claude/orchid-scheduling`, so PR 1 stays stable for Marc's local re-run.
+
+**Migration 3.** Status checks move out of SQL and into code (`assertOneOf`), so adding a
+status no longer needs a table rebuild. Tasks get the design's stages
+(`inbox → planned → ready → running → verifying → done`, plus `blocked`, `paused`,
+`dropped`); an old `todo` becomes `ready`. Tasks gain lane, severity, priority, parent,
+plan_path, risk, size, stream_id, issue, milestone and seq (queue order, filled from the old
+row order). Agents gain `paused`, stream_id and kind. Sessions gain cost_usd and the end
+reason `limit`. New tables: `streams` and `runs`. Migration 1 now spells out the status lists
+it was released with, so changing the constants can never change a released migration.
+`orchid task add` defaults to `ready` for now; intake into `inbox` comes with part 5.
+
+**Usage-limit pause.** Checked against @anthropic-ai/claude-agent-sdk 0.3.336's types:
+`rate_limit_event` carries `rate_limit_info {status: allowed | allowed_warning | rejected,
+resetsAt?, rateLimitType?, utilization?}`, and an assistant message can carry
+`error: "rate_limit"`. The types do not say what unit `resetsAt` is in; the CLI copies the
+API's reset header (seconds), so the adapter treats values under 10^12 as seconds and larger
+ones as milliseconds. Utilization above 1 is read as a percentage.
+
+When a turn ends rate-limited (or a `rejected` event arrives between turns, or the process
+exits after one), the supervisor:
+- marks running tasks and agents `paused`, writes an automatic checkpoint that names them,
+  ends the session with reason `limit`, and logs `usage.limited`;
+- saves the wait in kv `usage.limit`, so it survives an Orchid restart;
+- sends one alert with the resume time as a Discord timestamp (each reader sees their own
+  time zone) plus UTC;
+- resumes at the reset time plus a 2-minute margin (`limitMarginMs`), or after 15, 30, then
+  60 minutes when Claude Code gives no reset time;
+- on resume, sets the paused tasks back to `ready`, marks the paused agents `abandoned`
+  (their processes ended with the session), and starts a fresh orchestrator whose first
+  message lists the interrupted tasks first and warns that their worktrees may hold
+  uncommitted work.
+
+`/resume` while waiting tries at once; if the limit still holds, the next turn pauses again.
+For a weekly limit (`seven_day*`) Orchid also asks in #inbox: "Wait for the reset" or "Resume
+now (uses extra usage if your plan has it)". It never offers switching to an API key: that
+would break the subscription-only guarantee. The answer to this supervisor question is not
+relayed to the orchestrator. `allowed_warning` gives one alert per window.
+
+Deferred: the design's StopFailure hook for unsupervised sessions. Unsupervised orchestrators
+are not the main path, and the hook's payload was not checked yet.
+
+## 2026-12-04: Scheduling design, part 2: `orchid run`
+
+`orchid run <kind> [--task T] -- <command>` waits for a slot, runs the command, and records
+the run in the project ledger's `runs` table: task, kind, command, cwd, branch, head commit,
+whether the tree was clean (`.orchid/` excluded), exit code, start, end, duration, and a log
+under `.orchid/runs/<id>.log`. `Ledger.passingRun(task, commit)` is the evidence the done
+gate will look for: exit 0, clean tree, exactly that commit.
+
+- **Machine-wide queue.** The doc's recommended default. The queue is one SQLite file per
+  machine (`ORCHID_JOBS_DB`, else `$XDG_STATE_HOME/orchid/jobs.db`, else
+  `~/.local/state/orchid/jobs.db`; `%LOCALAPPDATA%\orchid\jobs.db` on Windows). A slot is
+  taken in a `BEGIN IMMEDIATE` transaction, so two processes never share one. Each project
+  ledger keeps its own results.
+- **Pools and kinds** come from `orchid.config.json` and merge over the defaults:
+  pools `{test: 2, heavy: 1}`; kinds `commit` and `test` (pool test) and `build` (pool heavy,
+  2400 MB free-memory floor, as kinetic's lock had). When projects disagree on a pool's
+  size, the largest count among the queued jobs wins.
+- **Order:** critical tasks, then tasks in `verifying`, then higher priority, then the kind
+  whose median of its last 20 runs is shorter, then arrival.
+- **Waiting:** gives up after `maxWaitMinutes` (default 20) with exit 75, the same as
+  kinetic. Agents are told to start `orchid run` with the Bash tool's background option,
+  because a Bash call times out first.
+- **Dead holders:** each row records the `orchid run` pid plus its start time (Linux
+  `/proc/<pid>/stat`), so a reused pid is not mistaken for the holder. When the holder is gone,
+  the command's process group is ended and the slot freed. SIGINT and SIGTERM are passed on to
+  the command's process group.
+- **Re-entrant:** inside an `orchid run` (`ORCHID_JOB_HELD=1`) or with `CI` set, the queue is
+  skipped, but the run is still recorded.
+- `orchid run --queue` lists holders and waiters. Refusing unwrapped test commands is part 3,
+  with the enforcement modes; `enforcement` (default `warn`) is already in the config.
+
+## 2026-12-04: Compactions are allowed before a clear (orchestrator 1, stream agents 2)
+
+Marc: one or two compactions are usually fine, and one context window is not enough for real
+progress. Until now the supervisor cleared after the first compaction and at 60 percent context.
+
+- New setting `compactionsAllowed`, per role: `{ "orchestrator": 1, "stream": 2 }` by
+  default; a single number sets both. The name matches the design doc. The orchestrator value
+  applies now; the stream value applies when streams land (there, "clear" means hand the task
+  to a fresh agent). The orchestrator gets 1 because research suggests 0 to 1 for a planner
+  that must keep its decisions sharp; Marc approved that default the same day.
+- While a session has compactions left, Claude Code's own auto compaction handles a full
+  context: the supervised PreCompact hook lets it run (still saving an automatic checkpoint
+  first), and the `contextThreshold` trigger is ignored.
+- Once the session has used the allowance, the supervisor checkpoints and clears at the next
+  turn boundary, before another compaction can happen. If one is attempted anyway, the
+  PreCompact hook blocks it and asks for a clear, as before.
+- The PreCompact recovery caveat (above, "PreCompact can block compaction") still holds:
+  blocking a compaction that recovers from a context-limit error fails that request. The
+  allowance makes this rarer, because the supervisor clears right after the last allowed
+  compaction instead of waiting for the next one.
+- Task-boundary clears and manual `/clear` are unchanged.
+- `compactionsAllowed.orchestrator: 0` restores the old behaviour: clear after the first compaction and
+  at `contextThreshold`.
+- Under the supervisor, the PostCompact hook no longer counts compactions. The supervisor
+  already counts them from the SDK's `compact_boundary` messages, so each was counted twice.
+
+## 2026-12-04: Scheduling design, part 3: task gates (warn mode first)
+
+- `enforcement` is `off`, `warn` (default) or `block`. Warn lets every move through, prints
+  why block mode would refuse it, and logs `gate.would_block`; block refuses and logs
+  `gate.blocked`. The owner (no `ORCHID_ROLE`) can pass `--force`, logged as `gate.forced`;
+  agents cannot.
+- The gates, in `src/ledger/gates.ts`:
+  - inbox → planned: only `orchid task promote` (owner only). Tasks an agent adds now start
+    in `inbox`; tasks you add start in `ready`. Marc's re-test saw the orchestrator add T7 on
+    its own; that would now wait in the inbox.
+  - planned → ready: `orchid task ready` parses `.orchid/plans/<id>.md` for Scope, Risk
+    (low, medium or high), Test plan and Files, and stores the risk and plan path. Only high
+    risk asks for approval (the doc's default): one ledger question with Approve and Reject.
+  - ready → running: every `depends_on` task is done. Checked when the orchestrator spawns
+    the task's worker (PreToolUse on Agent), which also marks the task running. Stream
+    checks come with streams.
+  - running → verifying: SubagentStop now moves the task to `verifying`, not `done`.
+  - verifying → done: `orchid task done` needs a passing `orchid run` for the task on the
+    head commit of the task's worktree (its owner's, else any of its agents', else its
+    stream's, else the main one), from a clean tree.
+  - Backward moves and blocked, paused, dropped are always allowed.
+- **Plans are not committed.** The doc puts plans "in the repo under .orchid/plans/". `.orchid/`
+  is gitignored and shared by every worktree (like the ledger), so a plan written by any
+  agent is visible to all of them and survives a clear, without a plan commit landing on
+  whichever branch wrote it. `orchid init` writes `.orchid/plans/TEMPLATE.md`.
+- **Unwrapped test commands.** A Bash command that starts with a job kind's pattern (after
+  any `VAR=value` prefixes) and is not `orchid run` is logged in warn mode and refused in
+  block mode, with the exact command to use. This runs in the PreToolUse hook for every role,
+  and in the supervisor's `canUseTool` in block mode in case the hooks are not installed.
+- Deferred: the git pre-commit and pre-push hooks, and the Stop-hook version of the done gate.
+
+## 2026-12-04: Fixes from Marc's second local test (report on PR 1)
+
+- **The window was 400k tokens, not 200k,** so the 25 percent test threshold was never
+  reached. New optional `contextThresholdTokens` and `boundaryMinTokens` override the
+  fractions with absolute counts. At its first turn the supervisor says once what the
+  settings mean for this window ("Context window: 400k tokens. The orchestrator may compact
+  1 time(s), then is checkpointed and cleared, and at a task boundary once it uses 60k").
+- **Sessions after a clear were labelled `startup`.** Fixed on PR 1: the SessionStart hook
+  no longer writes the session row under the supervisor. That also explains the extra
+  `session.started` events in the report.
+- **The orchestrator could not run `npm test` to check master.** It can now run
+  `orchid run test -- npm test`, which its Bash allow list already covers, and the prompt says
+  tests go through `orchid run`. Adding `npm` to `orchestratorBash` is not needed.
+- **The orchestrator added a task (T7) on its own.** Tasks added by an agent now start in the
+  inbox, and only the owner promotes them (part 3).
+- **An orchestrator waiting on a question went silently idle.** New
+  `questionReminderMinutes` (default 30): once a question has been open that long while the
+  orchestrator is idle, the supervisor alerts once for it. This works without Discord too.
+
+## 2026-12-04: Scheduling design, part 4: streams, the cap, lanes and `orchid next`
+
+- **Streams** live in the `streams` table: a short slug name (the doc's default), display
+  name, lane, status (`waiting → open → review → merged | dropped`), branch, worktree, owned
+  paths, depends_on, milestone. `orchid stream open|update|note|list`. A stream with unmerged
+  dependencies opens as `waiting` and becomes `open` when they merge. Marking a stream merged
+  queues "Merge main into <s>" as a ready task on every other open stream.
+- **Area ownership** (Marc, 2026-12-04): a stream owns an area (`--owns web/**`), not a persona.
+  `orchid task add --area <path>` routes a task to the stream that owns that path. Each
+  stream has `.orchid/streams/<id>/NOTES.md`; every fresh agent is told to read it first and
+  to add what it learns with `orchid stream note`. Owner review of cross-area changes comes
+  with the verifying check (part 4b).
+- **One editor per stream.** Agents carry `stream_id` (from their task by default) and `kind`
+  (`implementer` edits, `reviewer` reads). PreToolUse on Agent refuses a second running
+  implementer in a stream, or a spawn into a stream that is not open (warn mode logs it).
+- **The cap.** `maxStreams` (default 4) is Marc's number; the usage budget can only lower it.
+  Streams in `open` or `review` hold a slot; `waiting` ones do not. Streams waiting on Marc
+  or on usage keep their slot (the doc's default).
+- **Lanes:** `lanes: {fix: {min: 1}, feature: {min: 2}}` by default. A lane below its
+  minimum can always open (under the cap). Otherwise a lane may borrow an idle slot, unless
+  that slot is needed for another lane that is below its minimum and has ready work. Lane
+  minimums may not add up to more than `maxStreams`.
+- **Critical** tasks go to the fix lane and may open a fix stream over the cap when no fix
+  stream is open (not while waiting for a usage reset).
+- **Usage budget** from the latest rate-limit reading (`usage.last`): at `allowed_warning` or
+  `usage.softLimit` (0.75) the cap halves and only the fix lane opens; at `rejected` or
+  `usage.hardLimit` (0.9) nothing opens; while waiting for a reset, nothing opens. The SDK
+  reports utilization reliably only with warnings, so between warnings the full cap applies.
+  Pacing the 7-day window and the experimental usage query are not built yet.
+- **`orchid next`** answers in this order: an open stream with no running editor continues
+  with its best task (paused first, then critical, then priority with inheritance from the
+  tasks that depend on it, then queue order); otherwise open a stream for the best ready
+  task whose lane has a slot; otherwise wait, saying why (slots in use, editors at work,
+  planned tasks without plans, inbox items for the owner). The orchestrator prompt now
+  says to ask `orchid next` and never pick a task itself. Aging is not built (off by default
+  in the doc).
+
+## 2026-12-04: Part 4b: stream self-healing (approved by Marc)
+
+A stream's state lives in Orchid (branch, worktree, tasks, notes, handoff, runs), so its
+agent is disposable.
+
+- **Heartbeat:** every tool call a subagent makes (PreToolUse with `agent_id`) stamps
+  `heartbeat:<agent>` in kv. The supervisor checks every minute; a running worker with no
+  tool call for `stallMinutes` (default 20) is marked `stalled`.
+- **Respawn:** when a worker stalls or reports `failed`, its task goes to `paused` with no
+  owner, which puts it first in `orchid next` for its stream, so a fresh agent picks it up in
+  the same worktree. The supervisor tells the orchestrator (interrupting its turn first if the
+  stalled worker is holding it), alerts once, and notes it in the stream's NOTES.md.
+- **Retry budget:** `retryBudget` (default 2) fresh agents after the first failure. Usage-limit
+  stops do not count. After that the task is `blocked` and a question asks "Try again",
+  "Drop it" or "I'll look at it".
+- **Per-stream checkpoint:** SubagentStop writes `.orchid/streams/<id>/HANDOFF.md` with the
+  agent, task, worktree, branch and its last message. Fresh agents are pointed at it.
+- **Stream agents' compaction allowance** (`compactionsAllowed.stream`, default 2): PreCompact
+  with an `agent_id` is counted per agent. Past the allowance it logs `handoff.requested`
+  and the orchestrator is told to start a fresh agent for the stream's next step. The
+  compaction itself is not blocked, because blocking a recovery compaction fails the request.
+  Not verified: whether Claude Code fires PreCompact inside subagents. If it does not, the
+  stall check and the retry budget still apply.
+- **Repeated failures:** when a task's last `repeatFailureLimit` (default 3) runs of a kind
+  all failed with the same fingerprint (the last 30 log lines with numbers and hex ids
+  blanked), `orchid run` blocks the task, asks the owner, and tells the agent to stop. Any
+  failed run sends a task in `verifying` back to `running`.
+
+## 2026-12-04: Scheduling design, part 5: intake inbox and GitHub issues
+
+- **Inbox.** Agent-filed tasks land in `inbox` (part 3). New here: a likely duplicate (word
+  overlap with an open task's title) is flagged on the command line and as an
+  `inbox.duplicate` event, for the Discord card; `orchid task merge <id> --into <other>` and
+  `orchid task drop <id>` for the owner.
+- **Follow-up cap** (`followUpCap`, default 3, the doc's default). A task an agent files while
+  working on task F (`ORCHID_TASK_ID`) records `parent = F`. When F has that many open
+  children, F is blocked and a question asks the owner to review. The children still land in
+  the inbox. Promotion rules (auto-promote, for example critical from CI) are not built; only
+  the owner promotes.
+- **GitHub issues** (`github: {repo, label: "orchid", syncMinutes: 5}`), off unless `repo` is
+  set. Only issues with the label sync, which was the doc's recommended default. Behind an
+  `IssueSource` interface with a `gh api` adapter (uses gh's login, so Orchid stores no
+  token) and an in-memory fake.
+  - An issue becomes an inbox task `GH-<n>`; labels `lane:*` and `severity:*` set lane and
+    severity; the milestone is copied.
+  - The `orchid:queued` label (added by you, or by `orchid task promote`) moves it to planned.
+  - A closed issue finishes the task (`completed`, for example from a merged PR with
+    "Closes #n") or drops it (`not_planned`). This bypasses the done gate, because the owner
+    closed the issue.
+  - Write-back: an `orchid:running` or `orchid:blocked` label and one comment per status
+    change (running, verifying, blocked, done).
+  - Promoting an agent-filed item files it as an issue, already labelled queued.
+  - `orchid issues sync` runs one pass; the daemon runs one every `syncMinutes`.
+- Not built yet: milestones and epics (`orchid plan sync`), lookahead planning streams.
+
+## 2026-12-04: Scheduling design, part 6: stream feed and board
+
+- **Posting as a stream:** `ChatClient.sendAs` posts through one "Orchid" webhook per channel
+  with the stream's display name plus the agent's kind ("Parser · implementer") as the
+  username. It needs the Manage Webhooks permission; without it, or if it fails, the bot
+  posts as itself with the name in bold. Per-stream avatars are not set.
+- **Forum:** one thread per stream instead of one post per task. Its tasks, handoffs
+  (agent started, finished, stalled), `orchid run` results and status changes are lines in
+  that thread, in order; it is archived when the stream merges or is dropped. Tasks outside
+  any stream keep a post each, as before.
+- **Inbox cards:** each inbox item gets a card in #inbox with Promote, Merge into <duplicate>
+  (when one was flagged) and Drop. Only the owner's presses count.
+- New slash commands `/next`, `/streams`, `/priority`.
+- In warn mode, #activity gets a daily tally of what block mode would have refused.
+- **Dashboard:** a board per project with one row per stream (lane, status, current editor)
+  and a column per stage (ready, running, verifying, done), the slot count against the cap,
+  what waits outside streams, and a panel with the machine's `orchid run` queue.
+  `/api/status` includes the board.
+
+## 2026-12-04: Roadmap tasks an agent adds start planned
+
+- A task an agent (`ORCHID_ROLE` set) adds with `--ref "<roadmap section>"` starts as
+  planned, because the roadmap is already approved by the owner. Anything else an agent adds
+  still lands in the inbox and waits for the owner. Without this, every roadmap task the
+  orchestrator copied into the ledger would have waited in the inbox and the run would stall.
 ## 2026-12-04: A clear message when the bot is not in the server
 
 - Marc's step 5 hit `Unknown Guild` (10004) and got a raw discord.js stack trace. A guild
@@ -264,3 +533,150 @@ fresh process rather than sending `/clear`; that is by design (see "Supervisor t
   `orchid supervise` prints it through the CLI's usual error line.
 - View Channels and Read Message History are now in the listed permissions and the invite.
   A fresh server grants them to @everyone, but a private channel would not.
+
+## 2026-12-04: Two fixes from the PR 2 test round
+
+- **The soft limit is the owner's setting.** `usageBudget` throttled whenever Claude Code
+  reported `allowed_warning`, whatever `usage.softLimit` said, so at 85% with a 90% soft
+  limit Orchid ran one stream and fixes only. Now, when a reading has a utilization figure,
+  only `softLimit` and `hardLimit` decide; `allowed_warning` throttles only when there is no
+  figure, and `rejected` still stops new streams. A reading whose window has already reset
+  (`resetsAt` in the past) no longer counts.
+- **`orchid run` runs where the work is.** It used the folder the process started in, and
+  `--stream` only labelled the run. Agents start in the main checkout and the guard refuses
+  `cd`, so no stream could produce evidence for its own task. Now `--stream` runs in that
+  stream's worktree (an error if the recorded worktree is missing). Without `--stream`, or
+  for a stream with no worktree recorded, a run started from the main checkout for a task
+  runs in the task's worktree, the same one the done gate checks (owner agent's, any
+  agent's, then the stream's). A run started inside another folder stays there. Orchid says
+  where it ran when that is not the starting folder. Worker rules now pass `--stream`.
+
+## 2026-12-04: Usage paced against time left, not a fixed line
+
+Marc: "90% with 1 day remaining is different than 80% with 4 days remaining." This
+replaces the fixed soft limit in the design doc's usage section (part 4 above).
+
+- **Pace.** For each window Claude Code reports (5-hour and 7-day), Orchid keeps the latest
+  reading (`usage.window.<name>` in the ledger) and computes
+  `pace = (1 − used) / (share of the window's time left)`. 1 is an even pace: the quota
+  left would last exactly until the reset. Below 1 is ahead of pace.
+- **Cap.** At pace 1 or more, or below `usage.pace.ignoreBelow` (0.5, per window) used, the full
+  `maxStreams`. Ahead of pace, `cap = max(1, floor(maxStreams × pace^curve))` with `curve` 1
+  (linear) by default, and below `fixOnlyBelow` (0.5) only the fix lane opens. Examples with
+  4 streams: 89% used with 1 day of 7 left is pace 0.77, so 3 streams; 80% with 4 days left
+  is pace 0.35, so 1 stream, fixes only; 40% with 3 days left is behind pace, so 4.
+- **Use it or lose it.** `usage.pace.boostStreams` (default 0, off) adds streams over
+  `maxStreams` within `boostWithinHours` (24) of a 7-day reset when pace is at least
+  `boostAt` (1.5), and only if no other window is ahead of pace. Off by default because
+  `maxStreams` is the owner's cap; turn it on to spend a light week's leftover quota.
+- **Strictest window wins.** The 5-hour window is paced the same way (no boost), and the
+  budget is the strictest of the windows.
+- **Kept.** `usage.hardLimit` (0.9) still stops new streams in any window, and `rejected`
+  or a usage-limit pause still opens nothing. `usage.softLimit` is now optional: in pace
+  mode it is a floor that always throttles at or past it (half the cap, fix lane only);
+  `usage.mode: "fixed"` restores the old behaviour, with softLimit defaulting to 0.75.
+  Readings without a reset time or a known window length fall back to those lines, and a
+  bare `allowed_warning` with no figure still halves the cap.
+- `stream list`, `/streams` and the dashboard show the reason, such as "89% used with 1.0
+  days left of the seven-day window, ahead of an even pace (77% of it): 3 streams".
+
+## 2026-12-04: More fixes from the PR 2 test report
+
+- **Answers reach the orchestrator without Discord.** Only the Discord bot relayed
+  `question.answered`, so an answer given with `orchid question answer` (or with Discord
+  off) never reached an idle orchestrator. The supervisor now relays answers itself from
+  its event poll, whatever answered them; the bot no longer does, so nothing is sent twice.
+  The poll starts at the newest event when a supervisor first runs on a ledger, so old
+  answers and stalls are not replayed.
+- **No "turn failed" alert for Orchid's own interrupts.** Interrupting a turn to deliver a
+  stall message (or to pause or clear) ends it with `error_during_execution`; that is now
+  expected and not alerted.
+- **The usage notice follows the budget.** "Usage is close to the … limit" now appears only
+  when the pace budget actually slows Orchid, and says why.
+- **Plain times in the terminal.** With Discord off, `<t:…>` timestamps print as UTC times.
+- **The plan template the gate names exists.** A refusal for a missing plan re-creates
+  `.orchid/plans/TEMPLATE.md` if it was deleted.
+- Tests that run commands keep `PATH`, so they pass where node lives under nvm.
+
+- 2026-12-04, Marc: "Pace shouldn't matter sub a certain percent usage." `usage.pace.ignoreBelow`
+  now defaults to 0.5: below half of a window used, every stream runs whatever the pace.
+  It applies to each window on its own. The boost stays off (no answer yet).
+
+## 2026-12-04: `orchid discord setup`
+
+- Marc's step 5 stopped on a server with no `#inbox`. `orchid discord setup` now creates
+  whichever of `#inbox`, `#orchestrator`, `#alerts`, `#activity` and the `tasks` forum are
+  missing, using the bot's Manage Channels permission, and says which it could not create
+  (a forum needs Community mode). It never renames or deletes a channel.
+  `ChatClient.createChannel` is optional, with a fake.
+
+## 2026-12-04: PreToolUse runs for every tool
+
+- `orchid init` registered PreToolUse only for edit and spawn tools, so in a real session
+  the hook never saw Bash (the `orchid run` rule for unwrapped tests) or Read and Grep (the
+  stall heartbeat, which a reading or test-running agent needs most). The matcher is now
+  `*`. Each tool call starts one short `orchid hook` process. Run `orchid init` again in an
+  existing project to update its settings; Orchid's own hook entries are replaced.
+
+## 2026-12-04: Round 3 fixes: plans, slots, and a readable #orchestrator
+
+From Marc's round 3 run.
+
+- **Plans are drafted, not left to the model.** Roadmap tasks start planned and need
+  `.orchid/plans/<id>.md`, but nothing wrote it, and `orchid next` only offered ready tasks,
+  so it said "wait" while nine tasks sat at planned. (Warn mode did not block anything:
+  `task ready` was simply never called.) Now `task add` of a planned task and `task
+  promote` draft the plan from the task's roadmap section (the heading that contains the
+  `--ref` text): the section as Scope, a "medium" risk guess, done-criterion and test lines
+  as the Test plan, backticked paths as Files. `orchid next` gains a `plan` action: when no
+  stream can continue or open, it names the best planned task whose dependencies are done
+  and its plan, drafting it if missing. The draft starts with a `<!-- draft: -->` line; the
+  plan gate treats that as unchecked, so block mode wants a human or the orchestrator to
+  read it first, while warn mode lets it through and logs `gate.would_block`.
+- **Finished streams give their slot back.** An open or in-review stream holds a slot only
+  while it has an unfinished task or an editor at work (or no tasks yet). A stream whose
+  tasks are all done shows as "done, waiting to merge" and no longer blocks new streams.
+  Orchid still does not merge or close branches itself (the no-automatic-deletion rule);
+  #orchestrator says when a stream is ready to merge.
+- **#orchestrator is written by Orchid, not the model.** The orchestrator's text from every
+  step (narration, hashes, plans) no longer goes to Discord; it stays in the session log
+  and the terminal. What #orchestrator gets:
+  - the orchestrator's answer to a message the owner typed there: only the last text of
+    that turn, with a note on the message asking for at most three short sentences that
+    name tasks by title;
+  - one line per task event, formatted from the ledger: "Started **Add sum.js** (M1) in
+    math.", "Done: …", "Blocked: …", "Paused: …", and "Stream X has finished all its tasks
+    and waits to be merged";
+  - one board message, edited in place on each change and pinned when the bot may (best
+    effort: pinning needs the Pin Messages permission): slots in use, each stream with what
+    it is doing and how many tasks are done, what is up next by name, and counts of
+    planned, inbox and open questions. Questions stay in #inbox with buttons.
+  Details (registrations, runs, checkpoints) stay in #activity and the stream threads.
+
+## 2026-12-04: Fixes from the round 3 report
+
+Marc's report (PR 2 comment) was from commit 1b24552, before the plan, slot and feed fixes
+above. Its other findings:
+
+- **Roadmap never read.** With only the pre-seeded drill task in the ledger, `next` said
+  "Nothing is ready. The roadmap may be done." and the orchestrator believed it. `next` now
+  compares ROADMAP.md's leaf sections (headings of level 2 or deeper with no sub-heading)
+  with the tasks' `--ref`s. Sections no task refers to, unless marked done (✅, `[x]`,
+  `(done)` or a first line "Status: done"), give a `roadmap` action that lists them and says
+  how to add them. It comes after continue, open and plan, before "wait". The first-run
+  prompt now says to add every roadmap section as a task first, even when the ledger already
+  has tasks.
+- **Idle stream, waiting tasks in its area.** An open stream with no unfinished task and no
+  editor is offered a ready, unstreamed task whose plan's `## Files` names a path the stream
+  owns. `orchid next` moves the task into the stream and says so. This comes before opening
+  a new stream, so related work stays on one branch.
+- **Crash on stop.** `ControlBot.stop()` now sets a stopping flag and waits for a sync that
+  is under way, so the daemon closes the ledger only after it. A timer that fires after
+  stop does nothing.
+- **`/status` clashed with another app's.** Every command is now a subcommand of one
+  `/orchid` command (`/orchid status`, `/orchid next` and so on), registered per guild.
+  Registering replaces the old bare commands. Messages and the README say `/orchid …`.
+- **Duplicate questions.** `orchid question ask` returns the open question from the same
+  asker that shares most of its words (Jaccard 0.6 or more), instead of filing another.
+- **Stalled agent after its task was done.** When a task moves to done, agents on it still
+  marked stalled are set to done ("finished by another agent").

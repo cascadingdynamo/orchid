@@ -1,0 +1,138 @@
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import type { OrchidConfig } from "../config.js";
+import type { Agent, Ledger, Run } from "../ledger/ledger.js";
+
+/**
+ * Self-healing for stream agents (approved by Marc, 2026-12-04). A stream's state lives in
+ * Orchid (branch, worktree, tasks, notes, last runs), so its agent is disposable: when one
+ * stalls or fails, the task goes back to the front of its stream for a fresh agent in the
+ * same worktree, up to `retryBudget` times. After that, or when the same test keeps
+ * failing, the task stops and the owner is asked.
+ */
+
+/** Summaries that mark an agent stopped by Orchid itself, which do not count as failed attempts. */
+const NOT_A_FAILURE = /Interrupted by the usage limit/;
+
+export function handoffPath(orchidDir: string, streamId: string): string {
+  return path.join(orchidDir, "streams", streamId, "HANDOFF.md");
+}
+
+/** Overwrite the stream's handoff with where the last agent left off: the per-stream checkpoint. */
+export function writeHandoff(orchidDir: string, agent: Agent, summary: string | undefined, when: string): void {
+  if (!agent.stream_id) return;
+  const file = handoffPath(orchidDir, agent.stream_id);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(
+    file,
+    [
+      `# Stream ${agent.stream_id}: last handoff`,
+      "",
+      `- When: ${when}`,
+      `- Agent: ${agent.id} (${agent.kind}), task ${agent.task_id ?? "none"}, ended ${agent.status}`,
+      agent.worktree_path ? `- Worktree: ${agent.worktree_path}${agent.branch ? ` on ${agent.branch}` : ""}` : "",
+      "",
+      "## Its last words",
+      "",
+      summary?.trim() || "(none recorded)",
+      "",
+    ]
+      .filter((l) => l !== undefined)
+      .join("\n"),
+  );
+}
+
+export type HealOutcome =
+  | { action: "respawn"; attempt: number; budget: number; taskId: string; streamId: string | null }
+  | { action: "escalate"; attempts: number; taskId: string; questionId: number }
+  | { action: "none" };
+
+/** Failed attempts at a task: its agents that stalled, failed or were abandoned, not counting usage-limit stops. */
+export function failedAttempts(ledger: Ledger, taskId: string): Agent[] {
+  return ledger
+    .listAgents()
+    .filter((a) => a.task_id === taskId && a.kind === "implementer")
+    .filter((a) => (a.status === "stalled" || a.status === "failed" || a.status === "abandoned") && !NOT_A_FAILURE.test(a.last_summary ?? ""));
+}
+
+/**
+ * An agent stalled or failed. Put its task back at the front of the stream for a fresh agent,
+ * or, once the retry budget is spent, block the task and ask the owner.
+ */
+export function healAfterFailure(ledger: Ledger, config: OrchidConfig, agent: Agent, why: string): HealOutcome {
+  const taskId = agent.task_id;
+  const task = taskId ? ledger.getTask(taskId) : undefined;
+  if (!task || task.status === "done" || task.status === "dropped" || task.status === "blocked") return { action: "none" };
+  const attempts = failedAttempts(ledger, task.id).length;
+  if (attempts > config.retryBudget) {
+    const q = ledger.askQuestion({
+      agent_id: `heal:${task.id}`,
+      text: `${task.id} (${task.title}) has failed ${attempts} times (latest: ${agent.id} ${why}). It is paused. What next?`,
+      options: ["Try again", "Drop it", "I'll look at it"],
+    });
+    ledger.transaction(() => {
+      ledger.updateTask(task.id, { status: "blocked" });
+      ledger.logEvent("task.escalated", { task: task.id, reason: "retry budget spent", attempts, question: q.id }, "supervisor");
+    });
+    return { action: "escalate", attempts, taskId: task.id, questionId: q.id };
+  }
+  ledger.transaction(() => {
+    // Paused tasks come first in `orchid next`, so a fresh agent picks it up in the same stream.
+    ledger.updateTask(task.id, { status: "paused" });
+    ledger.db.prepare("UPDATE tasks SET owner_agent = NULL WHERE id = ?").run(task.id);
+    ledger.logEvent("task.respawn", { task: task.id, agent: agent.id, why, attempt: attempts + 1, budget: config.retryBudget }, "supervisor");
+  });
+  return { action: "respawn", attempt: attempts, budget: config.retryBudget, taskId: task.id, streamId: agent.stream_id };
+}
+
+/**
+ * A fingerprint of a failed run's output: the last lines of its log with numbers, times
+ * and hex ids blanked, so the same failure on different runs matches.
+ */
+export function failureSignature(log: string): string {
+  const tail = log
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(-30)
+    .map((l) => l.replace(/\b[0-9a-f]{7,40}\b/gi, "#").replace(/\d+(\.\d+)?/g, "0"))
+    .join("\n");
+  return createHash("sha256").update(tail).digest("hex").slice(0, 16);
+}
+
+function runSignature(run: Run): string | undefined {
+  if (!run.log_path || !existsSync(run.log_path)) return undefined;
+  return failureSignature(readFileSync(run.log_path, "utf8"));
+}
+
+/**
+ * After a failed run: when the task's last `repeatFailureLimit` runs all failed the same
+ * way, stop the task and ask the owner, instead of letting agents loop on it.
+ */
+export function checkRepeatedFailure(ledger: Ledger, config: OrchidConfig, run: Run): { escalated: boolean; questionId?: number } {
+  if (!run.task_id || run.exit_code === 0 || config.repeatFailureLimit < 2) return { escalated: false };
+  const recent = ledger.listRuns({ task_id: run.task_id, limit: config.repeatFailureLimit }).filter((r) => r.kind === run.kind);
+  if (recent.length < config.repeatFailureLimit || recent.some((r) => r.exit_code === 0)) return { escalated: false };
+  const sigs = recent.map(runSignature);
+  if (sigs.some((s) => !s) || new Set(sigs).size !== 1) return { escalated: false };
+  const task = ledger.getTask(run.task_id);
+  if (!task || task.status === "blocked") return { escalated: false };
+  const q = ledger.askQuestion({
+    agent_id: `heal:${task.id}`,
+    text: `${task.id} (${task.title}) failed the same way ${recent.length} runs in a row (\`${run.command}\`, log ${run.log_path}). It is paused. What next?`,
+    options: ["Try again", "Drop it", "I'll look at it"],
+  });
+  ledger.transaction(() => {
+    ledger.updateTask(task.id, { status: "blocked" });
+    ledger.logEvent("task.escalated", { task: task.id, reason: "same failure repeated", runs: recent.map((r) => r.id), question: q.id }, "orchid-run");
+  });
+  return { escalated: true, questionId: q.id };
+}
+
+/** Append a line to the stream's notes (used for handoff history the next agent should see). */
+export function noteStream(orchidDir: string, streamId: string, line: string, when: string): void {
+  const file = path.join(orchidDir, "streams", streamId, "NOTES.md");
+  mkdirSync(path.dirname(file), { recursive: true });
+  appendFileSync(file, `- ${when.slice(0, 10)}: ${line}\n`);
+}

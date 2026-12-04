@@ -12,6 +12,7 @@ covered by tests (or, where it needs real Discord or a real Claude session, list
 | 4 | Supervisor | Built and tested with a scripted fake session. Needs a real multi-hour run. |
 | 5 | Discord control | Built and tested with a fake Discord client. Needs a real server. |
 | 6 | Polish | Templates, multi-project, crash recovery and a read-only dashboard built and tested. |
+| 7 | Scheduling design | Built and tested offline (PR 2): usage-limit pause, `orchid run`, task gates (warn mode), streams with self-healing, intake and GitHub issues, stream feed and board. Needs a local test. |
 
 ## 1. Hello from Discord
 
@@ -55,6 +56,14 @@ Done when you can steer a whole session from your phone.
 
 Project templates for `orchid init`, multi-project support, crash recovery, and an
 optional dashboard over Tailscale.
+
+## 7. Scheduling design
+
+From the design doc "Orchid: work and test scheduling design". Done when the orchestrator
+works through a roadmap in streams via `orchid next`, every task reaches done only with a
+passing `orchid run`, a usage limit pauses and resumes it, and a stalled worker is replaced
+without help. Not built yet: milestones and epics (`orchid plan sync`), aging, 7-day pacing,
+git pre-commit and pre-push hooks.
 
 ## Test locally
 

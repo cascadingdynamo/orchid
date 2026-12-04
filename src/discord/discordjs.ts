@@ -6,6 +6,7 @@ import {
   Client,
   Events,
   GatewayIntentBits,
+  type Webhook,
   MessageFlags,
   REST,
   Routes,
@@ -23,6 +24,9 @@ import type {
   SlashCommand,
 } from "./chat.js";
 import { guildAccessMessage } from "./invite.js";
+
+/** Every Orchid command is a subcommand of this one. */
+export const COMMAND_GROUP = "orchid";
 
 const STYLES: Record<NonNullable<Button["style"]>, ButtonStyle> = {
   primary: ButtonStyle.Primary,
@@ -110,6 +114,22 @@ export class DiscordJsChatClient implements ChatClient {
     return { id: sent.id };
   }
 
+  private readonly webhooks = new Map<string, Webhook>();
+
+  /** Post as a stream: one "Orchid" webhook per channel, with the stream's name as the username. Needs Manage Webhooks. */
+  async sendAs(channelId: string, name: string, content: string): Promise<{ id: string }> {
+    let hook = this.webhooks.get(channelId);
+    if (!hook) {
+      const channel = await this.client.channels.fetch(channelId);
+      if (!channel || channel.type !== ChannelType.GuildText) throw new Error(`Channel ${channelId} cannot take webhooks`);
+      const mine = (await channel.fetchWebhooks()).find((w) => w.name === "Orchid" && w.owner?.id === this.client.user?.id);
+      hook = mine ?? (await channel.createWebhook({ name: "Orchid" }));
+      this.webhooks.set(channelId, hook);
+    }
+    const sent = await hook.send({ content, username: name.slice(0, 80), allowedMentions: { parse: [] } });
+    return { id: sent.id };
+  }
+
   async sendWithButtons(channelId: string, content: string, buttons: Button[]): Promise<{ id: string }> {
     const sent = await (await this.textChannel(channelId)).send({ content, components: rows(buttons) });
     return { id: sent.id };
@@ -120,6 +140,12 @@ export class DiscordJsChatClient implements ChatClient {
     if (!("messages" in channel)) throw new Error(`Channel ${channelId} has no messages`);
     const message = await channel.messages.fetch(messageId);
     await message.edit(buttons ? { content, components: rows(buttons) } : { content });
+  }
+
+  async pinMessage(channelId: string, messageId: string): Promise<void> {
+    const channel = await this.textChannel(channelId);
+    if (!("messages" in channel)) throw new Error(`Channel ${channelId} has no messages`);
+    await (await channel.messages.fetch(messageId)).pin();
   }
 
   onMessage(handler: MessageHandler): void {
@@ -155,14 +181,20 @@ export class DiscordJsChatClient implements ChatClient {
   }
 
   async registerCommands(commands: SlashCommand[]): Promise<void> {
-    const body = commands.map((c) => {
-      const b = new SlashCommandBuilder().setName(c.name).setDescription(c.description);
-      for (const o of c.options ?? []) {
-        if (o.type === "integer") b.addIntegerOption((x) => x.setName(o.name).setDescription(o.description).setRequired(Boolean(o.required)));
-        else b.addStringOption((x) => x.setName(o.name).setDescription(o.description).setRequired(Boolean(o.required)));
-      }
-      return b.toJSON();
-    });
+    // One `/orchid` command with a subcommand each (`/orchid status`), so the names never
+    // collide with another app's `/status` in the same server (round 3 report).
+    const group = new SlashCommandBuilder().setName(COMMAND_GROUP).setDescription("Orchid: status, questions and control");
+    for (const c of commands) {
+      group.addSubcommand((sub) => {
+        sub.setName(c.name).setDescription(c.description);
+        for (const o of c.options ?? []) {
+          if (o.type === "integer") sub.addIntegerOption((x) => x.setName(o.name).setDescription(o.description).setRequired(Boolean(o.required)));
+          else sub.addStringOption((x) => x.setName(o.name).setDescription(o.description).setRequired(Boolean(o.required)));
+        }
+        return sub;
+      });
+    }
+    const body = [group.toJSON()];
     const appId = this.client.application?.id;
     if (!appId) throw new Error("Connect before registering commands");
     // Guild commands only: they appear in your server and nowhere else.
@@ -171,12 +203,13 @@ export class DiscordJsChatClient implements ChatClient {
 
   onCommand(handler: CommandHandler): void {
     this.client.on(Events.InteractionCreate, (interaction) => {
-      if (!interaction.isChatInputCommand() || interaction.guildId !== this.guildId) return;
+      if (!interaction.isChatInputCommand() || interaction.guildId !== this.guildId || interaction.commandName !== COMMAND_GROUP) return;
+      const sub = interaction.options.data[0];
       const options: Record<string, string | number | undefined> = {};
-      for (const o of interaction.options.data) options[o.name] = o.value as string | number | undefined;
+      for (const o of sub?.options ?? []) options[o.name] = o.value as string | number | undefined;
       void Promise.resolve(
         handler({
-          name: interaction.commandName,
+          name: interaction.options.getSubcommand(),
           userId: interaction.user.id,
           channelId: interaction.channelId,
           options,
@@ -192,6 +225,18 @@ export class DiscordJsChatClient implements ChatClient {
     const channel = await this.client.channels.fetch(id);
     if (!channel || channel.type !== ChannelType.GuildForum) throw new Error(`Channel ${id} is not a forum`);
     return channel;
+  }
+
+  async createChannel(name: string, kind: "text" | "forum"): Promise<string> {
+    const guild = await this.client.guilds.fetch(this.guildId);
+    try {
+      const channel = await guild.channels.create({ name, type: kind === "forum" ? ChannelType.GuildForum : ChannelType.GuildText });
+      return channel.id;
+    } catch (err) {
+      const why = (err as Error).message;
+      if (kind === "forum") throw new Error(`Could not create forum ${name} (${why}). Forums need Community mode: Server Settings, Enable Community.`);
+      throw new Error(`Could not create #${name} (${why}). The bot needs Manage Channels.`);
+    }
   }
 
   async resolveForum(name: string, tagNames: string[]): Promise<Forum> {

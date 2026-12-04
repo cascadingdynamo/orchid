@@ -61,7 +61,7 @@ describe("orchid CLI", () => {
     const q = await orchid(repo, "question", "ask", "Merge T1?", "--options", "yes,no");
     expect(q.out).toBe("1");
     let status = await orchid(repo, "status");
-    expect(status.out).toContain("| T1 | todo | Build the ledger |");
+    expect(status.out).toContain("| T1 | ready | Build the ledger |");
     expect(status.out).toContain("- #1: Merge T1? (options: yes / no)");
     await orchid(repo, "question", "answer", "1", "yes");
     status = await orchid(repo, "status");
