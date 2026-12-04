@@ -92,3 +92,36 @@ export function draftPlan(orchidDir: string, root: string, roadmapFile: string, 
     return { path: file, created: false };
   }
 }
+
+/** Headings of level 2 or deeper with no deeper heading under them: the roadmap's units of work. */
+export function roadmapLeaves(roadmap: string): { heading: string; body: string }[] {
+  const lines = roadmap.split(/\r?\n/);
+  const heads = lines.map((l, i) => ({ i, m: /^(#{2,6})\s+(.+?)\s*#*\s*$/.exec(l) })).filter((h) => h.m);
+  const out: { heading: string; body: string }[] = [];
+  heads.forEach((h, k) => {
+    const level = h.m![1]!.length;
+    const next = heads[k + 1];
+    if (next && next.m![1]!.length > level) return; // has children
+    const end = next ? next.i : lines.length;
+    out.push({ heading: h.m![2]!, body: lines.slice(h.i + 1, end).join("\n").trim() });
+  });
+  return out;
+}
+
+const DONE_MARK = /(✅|\[x\]|\(done\)|^status:\s*done\b|^done\.?$)/im;
+
+/**
+ * Roadmap sections that no task refers to and that are not marked done. A fresh ledger with a
+ * roadmap is not "done"; it has not been read yet (round 3: `next` said "the roadmap may be done").
+ */
+export function roadmapGaps(roadmap: string, tasks: Pick<Task, "roadmap_ref" | "title">[]): string[] {
+  const refs = tasks.map((t) => (t.roadmap_ref ?? "").trim().toLowerCase()).filter(Boolean);
+  const norm = (s: string) => s.toLowerCase().replace(/[`*_]/g, "").trim();
+  return roadmapLeaves(roadmap)
+    .filter((s) => !DONE_MARK.test(s.heading) && !DONE_MARK.test(s.body.split("\n")[0] ?? ""))
+    .filter((s) => {
+      const h = norm(s.heading);
+      return !refs.some((r) => h.includes(r) || r.includes(h));
+    })
+    .map((s) => s.heading);
+}

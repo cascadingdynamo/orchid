@@ -21,7 +21,7 @@ import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from ".
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { joinCommand, runJob } from "../jobs/run.js";
 import { GhIssueSource, publishPromoted, QUEUED_LABEL, syncIssues, type IssueSource } from "../github/issues.js";
-import { findDuplicate } from "../ledger/inbox.js";
+import { findDuplicate, findOpenQuestion } from "../ledger/inbox.js";
 
 export interface CliDeps {
   cwd: string;
@@ -254,6 +254,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     if (outcome.warning) deps.err(outcome.warning);
     p.ledger.updateTask(id, { status: to, ...(result.patch ?? {}) });
+    if (to === "done") {
+      // A stalled agent whose task another agent finished is history, not stuck work.
+      for (const a of p.ledger.listAgents().filter((x) => x.task_id === id && x.status === "stalled")) {
+        p.ledger.updateAgent(a.id, { status: "done", last_summary: `${id} was finished by another agent.` });
+      }
+    }
     refresh();
     deps.out(`${id}: ${to}`);
     return true;
@@ -576,12 +582,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .action((opts: { json?: boolean }) => {
       const p = open();
       const config = loadConfig(p.paths.root);
-      const next = nextWork(p.ledger, config, p.paths.dir);
+      const next = nextWork(p.ledger, config, p.paths.dir, p.paths.root);
       if (opts.json) return json(next);
       const cmd = config.hookCommand;
       switch (next.action) {
         case "continue": {
           const t = next.task;
+          if (next.adopt) {
+            p.ledger.updateTask(t.id, { stream_id: next.stream.id });
+            refresh();
+            deps.out(`${t.id} is in stream ${next.stream.id}'s area (${next.stream.owned_paths.join(", ")}), so Orchid moved it there.`);
+          }
           deps.out(
             [
               `Continue stream ${next.stream.id} with ${t.id}: ${t.title}${next.resumed ? " (interrupted earlier; check its worktree for uncommitted work)" : ""}.`,
@@ -611,6 +622,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           );
           return;
         }
+        case "roadmap":
+          deps.out(
+            [
+              `Add the roadmap's tasks first${next.waiting ? ` (meanwhile ${next.waiting})` : ""}. These sections of ${next.roadmap} have no task:`,
+              ...next.sections.map((h) => `- ${h}`),
+              `For each: ${cmd} task add <id> "<title>" --ref "<section heading>" [--depends <ids>]. Orchid drafts each plan; then ask ${cmd} next again.`,
+              "A section that is already done: mark its heading (done) in the roadmap.",
+            ].join("\n"),
+          );
+          return;
         case "wait":
           deps.out(`Nothing to start: ${next.reason}`);
       }
@@ -623,6 +644,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--agent <agentId>")
     .option("--options <choices>", "comma-separated choices", list)
     .action((text: string, opts) => {
+      const same = findOpenQuestion(open().ledger, text, opts.agent);
+      if (same) {
+        deps.err(`Question #${same.id} already asks this ("${same.text}"); it is still open.`);
+        deps.out(String(same.id));
+        return;
+      }
       const q = open().ledger.askQuestion({ text, agent_id: opts.agent, options: opts.options });
       refresh();
       deps.out(String(q.id));

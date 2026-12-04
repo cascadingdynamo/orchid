@@ -25,6 +25,9 @@ import type {
 } from "./chat.js";
 import { guildAccessMessage } from "./invite.js";
 
+/** Every Orchid command is a subcommand of this one. */
+export const COMMAND_GROUP = "orchid";
+
 const STYLES: Record<NonNullable<Button["style"]>, ButtonStyle> = {
   primary: ButtonStyle.Primary,
   secondary: ButtonStyle.Secondary,
@@ -178,14 +181,20 @@ export class DiscordJsChatClient implements ChatClient {
   }
 
   async registerCommands(commands: SlashCommand[]): Promise<void> {
-    const body = commands.map((c) => {
-      const b = new SlashCommandBuilder().setName(c.name).setDescription(c.description);
-      for (const o of c.options ?? []) {
-        if (o.type === "integer") b.addIntegerOption((x) => x.setName(o.name).setDescription(o.description).setRequired(Boolean(o.required)));
-        else b.addStringOption((x) => x.setName(o.name).setDescription(o.description).setRequired(Boolean(o.required)));
-      }
-      return b.toJSON();
-    });
+    // One `/orchid` command with a subcommand each (`/orchid status`), so the names never
+    // collide with another app's `/status` in the same server (round 3 report).
+    const group = new SlashCommandBuilder().setName(COMMAND_GROUP).setDescription("Orchid: status, questions and control");
+    for (const c of commands) {
+      group.addSubcommand((sub) => {
+        sub.setName(c.name).setDescription(c.description);
+        for (const o of c.options ?? []) {
+          if (o.type === "integer") sub.addIntegerOption((x) => x.setName(o.name).setDescription(o.description).setRequired(Boolean(o.required)));
+          else sub.addStringOption((x) => x.setName(o.name).setDescription(o.description).setRequired(Boolean(o.required)));
+        }
+        return sub;
+      });
+    }
+    const body = [group.toJSON()];
     const appId = this.client.application?.id;
     if (!appId) throw new Error("Connect before registering commands");
     // Guild commands only: they appear in your server and nowhere else.
@@ -194,12 +203,13 @@ export class DiscordJsChatClient implements ChatClient {
 
   onCommand(handler: CommandHandler): void {
     this.client.on(Events.InteractionCreate, (interaction) => {
-      if (!interaction.isChatInputCommand() || interaction.guildId !== this.guildId) return;
+      if (!interaction.isChatInputCommand() || interaction.guildId !== this.guildId || interaction.commandName !== COMMAND_GROUP) return;
+      const sub = interaction.options.data[0];
       const options: Record<string, string | number | undefined> = {};
-      for (const o of interaction.options.data) options[o.name] = o.value as string | number | undefined;
+      for (const o of sub?.options ?? []) options[o.name] = o.value as string | number | undefined;
       void Promise.resolve(
         handler({
-          name: interaction.commandName,
+          name: interaction.options.getSubcommand(),
           userId: interaction.user.id,
           channelId: interaction.channelId,
           options,

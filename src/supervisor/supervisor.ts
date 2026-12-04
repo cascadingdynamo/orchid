@@ -207,14 +207,14 @@ export class Supervisor {
     }
     if (this.ledger.getSetting("paused") === "1") {
       this.setState("paused");
-      this.emit("alert", "Orchid is paused from a previous run. Send /resume to start the orchestrator.");
+      this.emit("alert", "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
       return;
     }
     const saved = this.ledger.getSetting(LIMIT_KEY);
     if (saved) {
       this.limit = JSON.parse(saved) as LimitState;
       this.setState("limited");
-      this.emit("alert", `Orchid is waiting for the usage limit to reset. Resuming at ${formatResetTime(this.limit.resumeAt)}. Send /resume to try now.`);
+      this.emit("alert", `Orchid is waiting for the usage limit to reset. Resuming at ${formatResetTime(this.limit.resumeAt)}. Send /orchid resume to try now.`);
       this.startLimitTimer();
       return;
     }
@@ -362,7 +362,7 @@ export class Supervisor {
     const max = this.options.maxCrashes ?? 3;
     if (this.crashTimes.length >= max) {
       this.setState("halted");
-      this.emit("alert", `Orchestrator crashed ${this.crashTimes.length} times in ${Math.round(window / 60_000)} minutes (${error ?? "no error"}). Stopped restarting; send /resume when it is safe.`);
+      this.emit("alert", `Orchestrator crashed ${this.crashTimes.length} times in ${Math.round(window / 60_000)} minutes (${error ?? "no error"}). Stopped restarting; send /orchid resume when it is safe.`);
       return;
     }
     const delay = (this.options.restartDelayMs ?? 5000) * 2 ** (this.crashTimes.length - 1);
@@ -639,7 +639,7 @@ export class Supervisor {
     this.saveLimit();
     const tasks = pausedTasks.length ? ` Paused ${pausedTasks.length} task(s): ${pausedTasks.join(", ")}.` : "";
     const when = info.resetsAt ? `Resuming at ${formatResetTime(resumeAt)}.` : `Claude Code gave no reset time; trying again at ${formatResetTime(resumeAt)}.`;
-    this.emit("alert", `Usage limit reached${info.window ? ` (${windowName(info.window)})` : ""}.${tasks} ${when} Send /resume to try sooner.`);
+    this.emit("alert", `Usage limit reached${info.window ? ` (${windowName(info.window)})` : ""}.${tasks} ${when} Send /orchid resume to try sooner.`);
     this.startLimitTimer();
   }
 

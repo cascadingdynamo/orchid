@@ -98,4 +98,41 @@ describe("draft plans for roadmap tasks", () => {
     expect(list.out).toContain("Stream slots: 0 of 1.");
     expect(list.out).toContain("first  open (done, waiting to merge; holds no slot)");
   });
+
+  it("tells the orchestrator to add the roadmap's sections when no task covers them, instead of 'the roadmap may be done'", async () => {
+    const repo = repoWith("warn");
+    // A pre-seeded task without a roadmap ref, like round 3's drill task.
+    await orchid(repo, ["task", "add", "DR", "Drill", "--status", "done"]);
+    let next = await orchid(repo, ["next"], ORCH);
+    expect(next.out).toContain("Add the roadmap's tasks first.");
+    expect(next.out).toContain("- M1: sum\n- M2: product\n- Text");
+    await orchid(repo, ["task", "add", "M1", "Add sum.js", "--ref", "M1: sum", "--status", "done"]);
+    await orchid(repo, ["task", "add", "M2", "Add product.js", "--ref", "M2", "--status", "done"]);
+    await orchid(repo, ["task", "add", "T", "Text", "--ref", "Text", "--status", "done"]);
+    next = await orchid(repo, ["next"], ORCH);
+    expect(next.out).toBe("Nothing to start: Nothing is ready. The roadmap may be done.");
+  });
+
+  it("gives an idle stream the ready tasks whose plans name files in its area", async () => {
+    const repo = repoWith("off");
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement: "off", maxStreams: 3, lanes: { fix: { min: 0 }, feature: { min: 0 } } }));
+    await orchid(repo, ["task", "add", "M1", "Sum", "--status", "done"]);
+    await orchid(repo, ["stream", "open", "math", "--task", "M1", "--owns", "src/math/"]);
+    await orchid(repo, ["task", "add", "M2", "Product", "--ref", "M2: product"], ORCH);
+    const plan = path.join(repo, ".orchid", "plans", "M2.md");
+    writeFileSync(plan, "# M2\n\n## Scope\nx\n\n## Risk\nlow\n\n## Test plan\nnode --test\n\n## Files\n- `src/math/product.js`\n");
+    await orchid(repo, ["task", "ready", "M2"], ORCH);
+    const next = await orchid(repo, ["next"], ORCH);
+    expect(next.out).toContain("M2 is in stream math's area (src/math/), so Orchid moved it there.");
+    expect(next.out).toContain("Continue stream math with M2: Product.");
+  });
+
+  it("does not ask the same open question twice", async () => {
+    const repo = repoWith("off");
+    expect((await orchid(repo, ["question", "ask", "Merge drill and contributing into main?"], ORCH)).out).toBe("1");
+    const again = await orchid(repo, ["question", "ask", "Merge drill and contributing into main now?"], ORCH);
+    expect(again.out).toBe("1");
+    expect(again.err).toContain("Question #1 already asks this");
+    expect((await orchid(repo, ["question", "ask", "Which colour for the board?"], ORCH)).out).toBe("2");
+  });
 });

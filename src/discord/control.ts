@@ -153,6 +153,8 @@ export class ControlBot {
   private forum?: Forum;
   private timer?: NodeJS.Timeout;
   private syncing = false;
+  private stopping = false;
+  private inFlight?: Promise<void>;
   private readonly names: ChannelNames;
   /** Inbox items seen in this sync, with a likely duplicate if one was flagged. */
   private readonly pendingInbox = new Map<string, string | undefined>();
@@ -215,14 +217,17 @@ export class ControlBot {
       // First run: start from now, but still post questions that are already open.
       this.ledger.setSetting("discord.lastEvent", String(this.ledger.lastEventId()));
     }
-    await this.post("inbox", `Orchid is online${this.label}. /status for a summary.`, false);
+    await this.post("inbox", `Orchid is online${this.label}. /orchid status for a summary.`, false);
     await this.sync();
     const poll = this.options.pollMs ?? 2000;
     if (poll > 0) this.timer = setInterval(() => void this.sync(), poll);
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
     if (this.timer) clearInterval(this.timer);
+    // Let a sync that is under way finish before the daemon closes the ledger (round 3 crash).
+    await this.inFlight?.catch(() => {});
     // A shared client belongs to the daemon, which disconnects it once.
     if (!this.options.shared) await this.client.disconnect();
   }
@@ -256,10 +261,20 @@ export class ControlBot {
 
   /** Process ledger events since the last sync. Safe to call at any time. */
   async sync(): Promise<void> {
-    if (this.syncing) return;
+    if (this.syncing || this.stopping) return;
     this.syncing = true;
+    const run = this.syncOnce();
+    this.inFlight = run;
     try {
-      const last = Number(this.ledger.getSetting("discord.lastEvent") ?? "0");
+      await run;
+    } finally {
+      this.syncing = false;
+      this.inFlight = undefined;
+    }
+  }
+
+  private async syncOnce(): Promise<void> {
+    const last = Number(this.ledger.getSetting("discord.lastEvent") ?? "0");
       for (const event of this.ledger.eventsSince(last)) {
         await this.handleEvent(event);
         this.ledger.setSetting("discord.lastEvent", String(event.id));
@@ -268,9 +283,6 @@ export class ControlBot {
       await this.postUnsentQuestions();
       await this.postDailyTally();
       await this.updateBoard();
-    } finally {
-      this.syncing = false;
-    }
   }
 
   private async handleEvent(e: LedgerEvent): Promise<void> {
@@ -460,7 +472,7 @@ export class ControlBot {
   private questionText(q: Question): string {
     const from = q.agent_id ? ` from ${q.agent_id}` : "";
     const opts = q.options.length ? `\nOptions: ${q.options.join(" / ")}` : "";
-    return `**Question #${q.id}**${from}${this.label}\n${q.text}${opts}\nOr reply with \`/answer id:${q.id} text:...\``;
+    return `**Question #${q.id}**${from}${this.label}\n${q.text}${opts}\nOr reply with \`/orchid answer id:${q.id} text:...\``;
   }
 
   private questionButtons(q: Question): Button[] {
@@ -594,7 +606,7 @@ export class ControlBot {
       case "pause":
         if (!sup) return needSup();
         await sup.pause();
-        return reply("Paused. The orchestrator stops after its current step. /resume to continue.");
+        return reply("Paused. The orchestrator stops after its current step. /orchid resume to continue.");
       case "resume":
         if (!sup) return needSup();
         {
@@ -620,10 +632,11 @@ export class ControlBot {
         return;
       }
       case "next": {
-        const next = nextWork(this.ledger, loadConfig(this.options.project.paths.root), this.options.project.paths.dir);
+        const next = nextWork(this.ledger, loadConfig(this.options.project.paths.root), this.options.project.paths.dir, this.options.project.paths.root);
         if (next.action === "continue") return reply(`Continue stream **${next.stream.id}** with ${next.task.id}: ${next.task.title}${next.resumed ? " (interrupted earlier)" : ""}.`);
         if (next.action === "open") return reply(`Open a ${next.lane} stream for ${next.task.id}: ${next.task.title}${next.critical ? " (critical)" : ""}.`);
         if (next.action === "plan") return reply(`Plan ${next.task.id}: ${next.task.title}, then mark it ready.`);
+        if (next.action === "roadmap") return reply(`Add the roadmap's tasks first: ${next.sections.length} section(s) have none (${next.sections.slice(0, 5).join(", ")}${next.sections.length > 5 ? ", …" : ""}).`);
         return reply(`Nothing to start: ${next.reason}`);
       }
       case "streams":
@@ -812,7 +825,7 @@ export class ControlBot {
       if (sup.limit) {
         const sec = Math.round(Date.parse(sup.limit.resumeAt) / 1000);
         const paused = sup.limit.pausedTasks.length ? ` Paused tasks: ${sup.limit.pausedTasks.join(", ")}.` : "";
-        lines.push(`Orchestrator: **waiting for the usage limit**. Resumes <t:${sec}:f> (<t:${sec}:R>); /resume tries now.${paused}`);
+        lines.push(`Orchestrator: **waiting for the usage limit**. Resumes <t:${sec}:f> (<t:${sec}:R>); /orchid resume tries now.${paused}`);
       } else {
         lines.push(`Orchestrator: **${sup.state}**, ${ctx}, ${sup.compactions} compaction(s) this session${sup.queuedMessages ? `, ${sup.queuedMessages} message(s) queued` : ""}.`);
       }
