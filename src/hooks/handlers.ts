@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { checkMove, enforce } from "../ledger/gates.js";
+import { searchBeforeCreate } from "../reuse/guard.js";
 import { writeHandoff } from "../streams/heal.js";
 import { activeEditor } from "../streams/next.js";
 import type { OrchidConfig } from "../config.js";
@@ -249,6 +250,11 @@ export function subagentStop(payload: HookPayload, ctx: HookContext): HookResult
   return OK;
 }
 
+/** Let the call through, and add a note to the agent's context next to the tool result. */
+function withContext(text: string): HookResult {
+  return { exitCode: 0, stdout: json({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: text } }) };
+}
+
 function deny(reason: string): HookResult {
   return {
     exitCode: 0,
@@ -288,6 +294,14 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
       }
       ctx.project.ledger.logEvent("gate.would_block", event, "hook");
     }
+  }
+
+  // Every role: a new file in a shared area needs a search first.
+  if (tool === "Write") {
+    const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+    const verdict = searchBeforeCreate(ctx.project.ledger, ctx.config, ctx.project.paths, String(input.file_path ?? ""), agent?.id);
+    if (verdict.deny) return deny(verdict.deny);
+    if (verdict.context && hookRole(payload, ctx) !== "orchestrator") return withContext(verdict.context);
   }
 
   if (hookRole(payload, ctx) !== "orchestrator") return OK;

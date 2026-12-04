@@ -16,6 +16,8 @@ import { defaultJobsDbPath, JobQueue } from "../jobs/queue.js";
 import type { ChatClient } from "../discord/chat.js";
 import { setupChannels } from "../discord/control.js";
 import { addLesson, bugHits, bugReport, formatBugReport, getBug, listBugs, markFixed, recordBug } from "../bugs/bugs.js";
+import { buildCatalog, formatCatalog, saveCatalog } from "../reuse/catalog.js";
+import { currentCatalog, justify } from "../reuse/guard.js";
 import { approvalTag, checkMove, enforce, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath } from "../streams/next.js";
@@ -731,14 +733,50 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--command <cmd>", "how hooks run Orchid", "orchid")
     .addOption(new Option("--template <name>", "project template").choices(Object.keys(TEMPLATES)).default("default"))
     .option("--rules <files>", "comma-separated rules files for the orchestrator", list)
-    .action((opts: { command: string; template: TemplateName; rules?: string[] }) => {
+    .option("--no-lsp", "do not enable the TypeScript language server plugin")
+    .action((opts: { command: string; template: TemplateName; rules?: string[]; lsp: boolean }) => {
       const root = projectPaths(deps.cwd, deps.env).root;
-      const report = initProject({ root, command: opts.command, template: opts.template, rules: opts.rules });
+      const report = initProject({ root, command: opts.command, template: opts.template, rules: opts.rules, lsp: opts.lsp });
       refresh();
       if (report.created.length) deps.out(`Created: ${report.created.join(", ")}`);
       if (report.updated.length) deps.out(`Updated: ${report.updated.join(", ")}`);
       if (report.unchanged.length) deps.out(`Left as is: ${report.unchanged.join(", ")}`);
+      for (const n of report.notes) deps.out(n);
       deps.out("Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
+    });
+
+  program
+    .command("catalog")
+    .description("What the code already has (components, icons, style tokens, utilities), so you reuse it instead of writing your own.")
+    .option("--stream <id>", "the stream's area first")
+    .option("--area <globs>", "these paths first", list)
+    .option("--query <words>", "entries whose names match these words")
+    .option("--build", "rebuild it now")
+    .option("--json", "print JSON")
+    .action((opts: { stream?: string; area?: string[]; query?: string; build?: boolean; json?: boolean }) => {
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      const catalog = opts.build ? buildCatalog(p.paths.root, config.reuse) : currentCatalog(p.paths.root, p.paths.dir, config);
+      if (opts.build) saveCatalog(p.paths.dir, catalog);
+      if (opts.json) return json(catalog);
+      const area = opts.area ?? (opts.stream ? p.ledger.getStream(opts.stream)?.owned_paths : undefined);
+      if (opts.build) deps.err(`Catalog: ${catalog.entries.length} entries from ${catalog.source === "typescript" ? "the TypeScript parser" : "a scan of export lines"}.`);
+      deps.out(formatCatalog(catalog, { area, query: opts.query, max: config.reuse.maxShown }));
+    });
+
+  program
+    .command("reuse")
+    .description("Search before create.")
+    .command("justify <file>")
+    .description("Before a new file in a protected folder: name what you checked and why none of it fits.")
+    .requiredOption("--checked <names>", "catalog entries or files you looked at, comma-separated", list)
+    .requiredOption("--reason <text>", "why none of them fits")
+    .action((file: string, opts: { checked: string[]; reason: string }) => {
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      const r = justify(p.ledger, config, p.paths, path.resolve(deps.cwd, file), opts.checked, opts.reason, deps.env.ORCHID_ROLE ? "agent" : "cli");
+      if (r.unknown.length) deps.err(`Not in the catalog: ${r.unknown.join(", ")}.`);
+      deps.out(`${r.rel}: noted. You may create it now.`);
     });
 
   const bug = program.command("bug").description("Bugs by class: the same failure seen twice is one bug with two hits.");

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { DEFAULT_BUGS, type BugsConfig } from "./bugs/bugs.js";
+import { DEFAULT_REUSE, type ReuseConfig } from "./reuse/catalog.js";
 import { DEFAULT_USAGE, type UsageConfig } from "./streams/usage.js";
 
 /** A kind of test, build or check run through `orchid run`. */
@@ -104,6 +105,14 @@ export interface OrchidConfig {
   /** off, warn (log what would have been refused) or block. Default warn. */
   enforcement: Enforcement;
   /**
+   * Per-gate modes that override `enforcement`, so each gate can move from warn to block on
+   * its own (`orchid gates report` says which are ready). Gates: promote, plan, approval,
+   * order, deps, evidence, regression, unwrapped_run, reuse, patterns, duplicates, boundaries.
+   */
+  gates: Record<string, Enforcement>;
+  /** The reuse catalog and search-before-create. */
+  reuse: ReuseConfig;
+  /**
    * Slots per pool for `orchid run`. Pools are machine-wide: every project on the
    * machine shares them, and the largest count any project sets wins.
    */
@@ -137,6 +146,8 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   allowedTools: [],
   allowApiBilling: false,
   enforcement: "warn",
+  gates: {},
+  reuse: DEFAULT_REUSE,
   pools: { test: 2, heavy: 1 },
   jobKinds: {
     commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
@@ -171,6 +182,14 @@ export function loadConfig(root: string): OrchidConfig {
       throw new Error(`${CONFIG_FILE}: github.repo must look like "owner/name"`);
     }
     config.github = { label: "orchid", syncMinutes: 5, ...config.github };
+  }
+  config.reuse = { ...DEFAULT_REUSE, ...((raw as Partial<OrchidConfig>).reuse ?? {}) };
+  for (const key of ["catalog", "protected"] as const) {
+    if (!Array.isArray(config.reuse[key])) throw new Error(`${CONFIG_FILE}: reuse.${key} must be a list of globs`);
+  }
+  config.gates = { ...((raw as Partial<OrchidConfig>).gates ?? {}) };
+  for (const [gate, mode] of Object.entries(config.gates)) {
+    if (!["off", "warn", "block"].includes(mode)) throw new Error(`${CONFIG_FILE}: gates.${gate} must be off, warn or block`);
   }
   config.bugs = { ...DEFAULT_BUGS, ...((raw as Partial<OrchidConfig>).bugs ?? {}) };
   if (!Number.isInteger(config.bugs.rootCauseAt) || config.bugs.rootCauseAt < 1) throw new Error(`${CONFIG_FILE}: bugs.rootCauseAt must be a whole number of 1 or more`);
@@ -230,4 +249,9 @@ export function loadConfig(root: string): OrchidConfig {
     if (!(kind.pool in config.pools)) throw new Error(`${CONFIG_FILE}: jobKinds.${name} uses pool "${kind.pool}", which is not in pools`);
   }
   return config;
+}
+
+/** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
+export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, gate?: string): Enforcement {
+  return (gate && config.gates?.[gate]) || config.enforcement;
 }
