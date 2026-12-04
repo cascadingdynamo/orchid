@@ -17,6 +17,8 @@ import { approvalTag, checkMove, enforce } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath } from "../streams/next.js";
 import { joinCommand, runJob } from "../jobs/run.js";
+import { GhIssueSource, publishPromoted, QUEUED_LABEL, syncIssues, type IssueSource } from "../github/issues.js";
+import { findDuplicate } from "../ledger/inbox.js";
 
 export interface CliDeps {
   cwd: string;
@@ -34,6 +36,8 @@ export interface CliDeps {
   jobPollMs?: number;
   /** Pass `orchid run` output through to this process (default true). */
   echoRuns?: boolean;
+  /** GitHub issues; default: the `gh` CLI for the configured repo. */
+  issues?: IssueSource;
 }
 
 async function readStdin(): Promise<string> {
@@ -219,6 +223,31 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   };
   let taskExit = 0;
 
+  /** A feature that has collected followUpCap open follow-ups pauses for the owner's review. */
+  const checkFollowUpCap = (parentId: string) => {
+    const p = open();
+    const config = loadConfig(p.paths.root);
+    const parentTask = p.ledger.getTask(parentId);
+    if (!parentTask || !config.followUpCap) return;
+    const children = p.ledger.listTasks().filter((t) => t.parent === parentId && t.status !== "done" && t.status !== "dropped");
+    if (children.length < config.followUpCap || parentTask.status === "blocked") return;
+    if (p.ledger.listQuestions("open").some((q) => q.agent_id === `followups:${parentId}`)) return;
+    const q = p.ledger.askQuestion({
+      agent_id: `followups:${parentId}`,
+      text: `${parentId} (${parentTask.title}) has ${children.length} open follow-ups: ${children.map((c) => c.id).join(", ")}. It is paused until you review them. Carry on?`,
+      options: ["Carry on", "Drop the follow-ups", "I'll look"],
+    });
+    p.ledger.updateTask(parentId, { status: "blocked" });
+    p.ledger.logEvent("task.followup_cap", { task: parentId, children: children.map((c) => c.id), question: q.id });
+    deps.err(`${parentId} reached its follow-up cap (${config.followUpCap}); it is paused and the owner is asked (question #${q.id}).`);
+  };
+
+  const issueSource = (): { source: IssueSource; label: string } | undefined => {
+    const config = loadConfig(open().paths.root);
+    if (!config.github) return undefined;
+    return { source: deps.issues ?? new GhIssueSource(config.github.repo), label: config.github.label ?? "orchid" };
+  };
+
   task
     .command("add <id> <title>")
     .option("--ref <roadmapRef>", "roadmap section this task comes from")
@@ -240,6 +269,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         stream = open().ledger.listStreams().find((x) => x.status !== "merged" && x.status !== "dropped" && ownsPath(x.owned_paths, rel))?.id;
       }
       if (stream && !open().ledger.getStream(stream)) throw new Error(`No stream ${stream}`);
+      // An agent filing work while on a task files it as that task's follow-up.
+      const parent: string | undefined = opts.parent ?? (deps.env.ORCHID_ROLE && deps.env.ORCHID_TASK_ID ? deps.env.ORCHID_TASK_ID : undefined);
+      const dup = status === "inbox" ? findDuplicate(open().ledger, title) : undefined;
       open().ledger.addTask({
         stream_id: stream,
         id,
@@ -251,8 +283,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         lane: opts.lane,
         severity: opts.severity as Severity | undefined,
         priority: opts.priority,
-        parent: opts.parent,
+        parent,
       });
+      if (dup) {
+        open().ledger.logEvent("inbox.duplicate", { task: id, like: dup.id, title: dup.title });
+        deps.err(`Note: this looks like ${dup.id} ("${dup.title}"). The owner can merge it.`);
+      }
+      if (parent) checkFollowUpCap(parent);
       refresh();
       deps.out(stream && !opts.stream ? `${id} (routed to stream ${stream})` : id);
     });
@@ -283,9 +320,43 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   task
     .command("promote <id>")
     .description("Owner only: take a task out of the inbox (inbox → planned).")
-    .action((id: string) => {
+    .action(async (id: string) => {
       if (deps.env.ORCHID_ROLE) throw new Error("Only the owner promotes inbox items. Ask with `orchid question ask`.");
-      if (!move(id, "planned", { promoted: true })) taskExit = 1;
+      if (!move(id, "planned", { promoted: true })) {
+        taskExit = 1;
+        return;
+      }
+      open().ledger.logEvent("task.promoted", { task: id, via: "cli" });
+      const gh = issueSource();
+      if (!gh) return;
+      const t = open().ledger.getTask(id)!;
+      if (t.issue) await gh.source.addLabels(t.issue, [QUEUED_LABEL]);
+      else deps.out(`Filed as issue #${await publishPromoted(open().ledger, gh.source, gh.label, id)}.`);
+    });
+
+  task
+    .command("drop <id>")
+    .description("Owner: drop a task (an inbox item not worth doing, for example).")
+    .option("--reason <text>")
+    .action((id: string, opts: { reason?: string }) => {
+      const t = open().ledger.updateTask(id, { status: "dropped" });
+      open().ledger.logEvent("task.dropped", { task: id, reason: opts.reason ?? null });
+      refresh();
+      deps.out(`${t.id}: dropped`);
+    });
+
+  task
+    .command("merge <id>")
+    .description("Owner: fold a duplicate into another task.")
+    .requiredOption("--into <other>", "the task that stays")
+    .action((id: string, opts: { into: string }) => {
+      const p = open();
+      const other = p.ledger.getTask(opts.into);
+      if (!other) throw new Error(`No task with id ${opts.into}`);
+      p.ledger.updateTask(id, { status: "dropped" });
+      p.ledger.logEvent("task.merged", { task: id, into: opts.into });
+      refresh();
+      deps.out(`${id}: merged into ${opts.into}`);
     });
 
   task
@@ -311,6 +382,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const t = open().ledger.updateTask(id, { priority: parseIntStrict(n) });
       refresh();
       deps.out(`${t.id}: priority ${t.priority}`);
+    });
+
+  program
+    .command("issues")
+    .description("GitHub issues as intake (needs github.repo in orchid.config.json and a logged-in gh).")
+    .command("sync")
+    .description("Copy issues labelled for Orchid into the inbox, apply orchid:queued and closes, and write progress back.")
+    .action(async () => {
+      const gh = issueSource();
+      if (!gh) throw new Error("GitHub sync is off. Set github.repo in orchid.config.json.");
+      const r = await syncIssues(open().ledger, gh.source, gh.label);
+      refresh();
+      deps.out(`Added ${r.added.length}, promoted ${r.promoted.length}, closed ${r.closed.length}, updated ${r.wroteBack.length} issue(s).`);
     });
 
   const stream = program.command("stream").description("Streams: one branch in one worktree, one editing agent at a time.");

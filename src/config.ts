@@ -53,6 +53,11 @@ export interface OrchidConfig {
   repeatFailureLimit: number;
   /** Open follow-up tasks a feature may collect before it pauses for your review. */
   followUpCap: number;
+  /**
+   * GitHub issues as intake. Off unless `repo` is set. Only issues with `label` sync
+   * (default "orchid"). Uses the `gh` CLI's login; Orchid stores no GitHub token.
+   */
+  github?: { repo: string; label?: string; syncMinutes?: number };
   /** Remind the owner once about a question left open this many minutes while the orchestrator is idle. 0 turns it off. */
   questionReminderMinutes: number;
   /** If set, overrides contextThreshold with an absolute token count (context windows differ by model and plan). */
@@ -155,6 +160,12 @@ export function loadConfig(root: string): OrchidConfig {
   }
   for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools"] as const) {
     if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
+  }
+  if (config.github !== undefined) {
+    if (!config.github || typeof config.github.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(config.github.repo)) {
+      throw new Error(`${CONFIG_FILE}: github.repo must look like "owner/name"`);
+    }
+    config.github = { label: "orchid", syncMinutes: 5, ...config.github };
   }
   config.usage = { ...DEFAULT_CONFIG.usage, ...((raw as Partial<OrchidConfig>).usage ?? {}) };
   if (!(config.usage.softLimit > 0 && config.usage.softLimit <= config.usage.hardLimit && config.usage.hardLimit <= 1)) {
