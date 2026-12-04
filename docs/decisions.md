@@ -331,13 +331,16 @@ gate will look for: exit 0, clean tree, exactly that commit.
 - `orchid run --queue` lists holders and waiters. Refusing unwrapped test commands is part 3,
   with the enforcement modes; `enforcement` (default `warn`) is already in the config.
 
-## 2026-12-04: Compactions are allowed (default 2) before a clear
+## 2026-12-04: Compactions are allowed before a clear (orchestrator 1, stream agents 2)
 
 Marc: one or two compactions are usually fine, and one context window is not enough for real
 progress. Until now the supervisor cleared after the first compaction and at 60 percent context.
 
-- New setting `compactionAllowance` (default 2). It applies to the orchestrator now, and to
-  stream agents when streams land (there, "clear" means hand the task to a fresh agent).
+- New setting `compactionsAllowed`, per role: `{ "orchestrator": 1, "stream": 2 }` by
+  default; a single number sets both. The name matches the design doc. The orchestrator value
+  applies now; the stream value applies when streams land (there, "clear" means hand the task
+  to a fresh agent). The orchestrator gets 1 because research suggests 0 to 1 for a planner
+  that must keep its decisions sharp; Marc approved that default the same day.
 - While a session has compactions left, Claude Code's own auto compaction handles a full
   context: the supervised PreCompact hook lets it run (still saving an automatic checkpoint
   first), and the `contextThreshold` trigger is ignored.
@@ -349,7 +352,7 @@ progress. Until now the supervisor cleared after the first compaction and at 60 
   allowance makes this rarer, because the supervisor clears right after the last allowed
   compaction instead of waiting for the next one.
 - Task-boundary clears and manual `/clear` are unchanged.
-- `compactionAllowance: 0` restores the old behaviour: clear after the first compaction and
+- `compactionsAllowed.orchestrator: 0` restores the old behaviour: clear after the first compaction and
   at `contextThreshold`.
 - Under the supervisor, the PostCompact hook no longer counts compactions. The supervisor
   already counts them from the SDK's `compact_boundary` messages, so each was counted twice.

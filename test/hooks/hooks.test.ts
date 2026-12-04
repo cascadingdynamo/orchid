@@ -208,11 +208,10 @@ describe("PreCompact hook", () => {
     expect(prompt).toContain("Waiting on worker-2's tests.");
   });
 
-  it("lets a supervised session compact until the allowance (default 2) is used up", async () => {
+  it("lets a supervised orchestrator compact until its allowance (default 1) is used up", async () => {
     const repo = tempRepo();
     const ledger = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     ledger.startSession("s1", "startup");
-    ledger.recordCompaction("s1");
     ledger.close();
     const r = await hook(repo, "pre-compact", { trigger: "auto", session_id: "s1" }, { ORCHID_SUPERVISED: "1" });
     expect(r.code).toBe(0);
@@ -220,7 +219,7 @@ describe("PreCompact hook", () => {
     // The supervisor counts compactions itself; PostCompact must not add to it.
     await hook(repo, "post-compact", { session_id: "s1" }, { ORCHID_SUPERVISED: "1" });
     const after = new Ledger(path.join(repo, ".orchid", "orchid.db"));
-    expect(after.getSession("s1")!.compactions).toBe(1);
+    expect(after.getSession("s1")!.compactions).toBe(0);
     after.close();
   });
 
@@ -228,7 +227,6 @@ describe("PreCompact hook", () => {
     const repo = tempRepo();
     const ledger = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     ledger.startSession("s1", "startup");
-    ledger.recordCompaction("s1");
     ledger.recordCompaction("s1");
     ledger.close();
     const r = await hook(repo, "pre-compact", { trigger: "auto", session_id: "s1" }, { ORCHID_SUPERVISED: "1" });
@@ -311,7 +309,7 @@ describe("hook binary", () => {
     const repo = tempRepo();
     const tsx = path.resolve("node_modules/.bin/tsx");
     const main = path.resolve("src/cli/main.ts");
-    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ compactionAllowance: 0 }));
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ compactionsAllowed: 0 }));
     const r = spawnSync(tsx, [main, "hook", "pre-compact"], {
       cwd: repo,
       input: JSON.stringify({ trigger: "auto", session_id: "s1", cwd: repo }),

@@ -13,6 +13,11 @@ export interface JobKind {
   maxWaitMinutes?: number;
 }
 
+export interface CompactionsAllowed {
+  orchestrator: number;
+  stream: number;
+}
+
 /** How strictly the gates and the test-scheduling rule are applied. */
 export type Enforcement = "off" | "warn" | "block";
 
@@ -29,9 +34,11 @@ export interface OrchidConfig {
   contextThreshold: number;
   /**
    * Compactions a session may go through before Orchid checkpoints and clears it (the
-   * orchestrator) or hands its work to a fresh agent (stream agents). Default 2.
+   * orchestrator) or hands its work to a fresh agent (stream agents). Default 1 for the
+   * orchestrator, 2 for stream agents.
+   * A single number in the config file sets both.
    */
-  compactionAllowance: number;
+  compactionsAllowed: CompactionsAllowed;
   /**
    * Paths (relative to the root) the orchestrator may edit itself. A path ending in
    * `/` covers everything under it. Everything else must go through a worker.
@@ -82,7 +89,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   roadmap: "ROADMAP.md",
   rules: ["CLAUDE.md"],
   contextThreshold: 0.6,
-  compactionAllowance: 2,
+  compactionsAllowed: { orchestrator: 1, stream: 2 },
   orchestratorEditable: [".orchid/", "ROADMAP.md", "docs/"],
   requireLedgerEntryForAgents: true,
   hookCommand: "orchid",
@@ -121,8 +128,15 @@ export function loadConfig(root: string): OrchidConfig {
   for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools"] as const) {
     if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
   }
-  if (!Number.isInteger(config.compactionAllowance) || config.compactionAllowance < 0) {
-    throw new Error(`${CONFIG_FILE}: compactionAllowance must be a whole number of 0 or more, got ${config.compactionAllowance}`);
+  const allowed = (raw as { compactionsAllowed?: unknown }).compactionsAllowed;
+  config.compactionsAllowed =
+    typeof allowed === "number"
+      ? { orchestrator: allowed, stream: allowed }
+      : { ...DEFAULT_CONFIG.compactionsAllowed, ...((allowed as Partial<CompactionsAllowed> | undefined) ?? {}) };
+  for (const [role, n] of Object.entries(config.compactionsAllowed)) {
+    if (!Number.isInteger(n) || n < 0) {
+      throw new Error(`${CONFIG_FILE}: compactionsAllowed.${role} must be a whole number of 0 or more, got ${String(n)}`);
+    }
   }
   if (!["off", "warn", "block"].includes(config.enforcement)) {
     throw new Error(`${CONFIG_FILE}: enforcement must be off, warn or block, got ${String(config.enforcement)}`);

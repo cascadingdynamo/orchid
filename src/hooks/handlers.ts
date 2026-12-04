@@ -148,12 +148,12 @@ export function preCompact(payload: HookPayload, ctx: HookContext): HookResult {
   });
   ctx.project.snapshot();
 
-  // Under the supervisor, a session may compact `compactionAllowance` times. After that,
+  // Under the supervisor, a session may compact `compactionsAllowed.orchestrator` times. After that,
   // auto compaction is blocked and the supervisor checkpoints and clears instead. The
   // supervisor normally clears right after the last allowed compaction, so a block here
   // (which fails the request when compaction is a context-limit recovery) is rare.
   const done = payload.session_id ? (ledger.getSession(payload.session_id)?.compactions ?? 0) : 0;
-  if (ctx.env.ORCHID_SUPERVISED === "1" && trigger === "auto" && done >= ctx.config.compactionAllowance) {
+  if (ctx.env.ORCHID_SUPERVISED === "1" && trigger === "auto" && done >= ctx.config.compactionsAllowed.orchestrator) {
     ledger.logEvent("clear.requested", { reason: "compaction", session_id: payload.session_id ?? null }, "hook");
     return {
       exitCode: 2,

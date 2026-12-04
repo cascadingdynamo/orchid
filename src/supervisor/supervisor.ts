@@ -269,7 +269,7 @@ export class Supervisor {
         this.compactions++;
         if (this.sessionId) this.ledger.recordCompaction(this.sessionId, event.preTokens);
         // The allowance is used up: clear at the next turn boundary, before another compaction.
-        if (this.compactions >= this.options.config.compactionAllowance) this.pendingClear ??= "compaction";
+        if (this.compactions >= this.options.config.compactionsAllowed.orchestrator) this.pendingClear ??= "compaction";
         break;
       case "rate_limit":
         this.lastLimit = event.limit;
@@ -358,7 +358,7 @@ export class Supervisor {
     if (this.isTaskBoundary() && fraction >= this.options.config.boundaryMinFraction) return "task_boundary";
     if (this.pendingClear) return this.pendingClear;
     // While compactions remain, Claude Code's own compaction handles a full context.
-    if (this.compactions < this.options.config.compactionAllowance) return undefined;
+    if (this.compactions < this.options.config.compactionsAllowed.orchestrator) return undefined;
     if (fraction >= threshold) {
       // A session that starts above the threshold would be cleared forever. Say so once instead.
       if (this.turnsThisSession <= 1) {

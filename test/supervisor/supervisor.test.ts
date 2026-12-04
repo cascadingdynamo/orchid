@@ -21,7 +21,7 @@ function setup(script: FakeScript = () => {}, config: Partial<OrchidConfig> = {}
   const supervisor = new Supervisor({
     project,
     // Most tests here exercise the clear triggers, so they start with no compaction allowance.
-    config: { ...DEFAULT_CONFIG, compactionAllowance: 0, ...config },
+    config: { ...DEFAULT_CONFIG, compactionsAllowed: { orchestrator: 0, stream: 0 }, ...config },
     runner,
     checkpointTimeoutMs: 500,
     restartDelayMs: 5,
@@ -185,7 +185,7 @@ describe("Supervisor", () => {
         s.setUsage(0.9); // over the threshold the whole time
         if (turn === 2 || turn === 4) s.emit({ type: "compacted", trigger: "auto", preTokens: 900_000 });
       }),
-      { compactionAllowance: 2 },
+      { compactionsAllowed: { orchestrator: 2, stream: 2 } },
     );
     await t.supervisor.start();
     for (let i = 0; i < 4; i++) {
@@ -209,7 +209,7 @@ describe("Supervisor", () => {
           s.emit({ type: "compacted", trigger: "auto", preTokens: 150_000 });
         }
       }),
-      { compactionAllowance: 2 },
+      { compactionsAllowed: { orchestrator: 2, stream: 2 } },
     );
     await t.supervisor.start();
     await waitFor(() => !t.supervisor.status().turnActive, "first turn");
