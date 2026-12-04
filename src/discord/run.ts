@@ -16,7 +16,13 @@ const bot = new HelloBot(client, {
   inboxChannel: process.env.DISCORD_INBOX_CHANNEL || "inbox",
 });
 
-await bot.start();
+try {
+  await bot.start();
+} catch (err) {
+  console.error((err as Error).message);
+  await client.disconnect().catch(() => undefined);
+  process.exit(1);
+}
 console.log("Orchid hello bot is running. Ctrl+C to stop.");
 
 const shutdown = async () => {

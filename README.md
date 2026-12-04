@@ -40,9 +40,10 @@ checkpoint from the ledger.
    channel `tasks`. Mute `#activity` and `tasks`.
 3. In the Discord developer portal, create an application and a bot. Turn on the Message
    Content intent (needed to read `#orchestrator`). Invite it with the `bot` and
-   `applications.commands` scopes and these permissions: Manage Channels, Manage
-   Threads, Send Messages, Send Messages in Threads, Create Public Threads, Use Slash
-   Commands.
+   `applications.commands` scopes and these permissions: View Channels, Read
+   Message History, Manage Channels, Manage Threads, Send Messages, Send Messages in
+   Threads, Create Public Threads, Use Slash Commands. If the bot can't see the server,
+   Orchid prints an invite link with exactly these permissions.
 4. Copy `.env.example` to `.env` and fill in the token, your user ID and the server ID
    (turn on Developer Mode in Discord to copy IDs). Optionally set `NTFY_URL` for a push
    fallback when Discord is down.

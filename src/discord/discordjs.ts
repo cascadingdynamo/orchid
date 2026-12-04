@@ -22,6 +22,7 @@ import type {
   MessageHandler,
   SlashCommand,
 } from "./chat.js";
+import { guildAccessMessage } from "./invite.js";
 
 const STYLES: Record<NonNullable<Button["style"]>, ButtonStyle> = {
   primary: ButtonStyle.Primary,
@@ -80,8 +81,13 @@ export class DiscordJsChatClient implements ChatClient {
   }
 
   private async guildChannels() {
-    const guild = await this.client.guilds.fetch(this.guildId);
-    return guild.channels.fetch();
+    try {
+      const guild = await this.client.guilds.fetch(this.guildId);
+      return await guild.channels.fetch();
+    } catch (err) {
+      const message = guildAccessMessage(err, this.guildId, this.client.application?.id);
+      throw message ? new Error(message) : err;
+    }
   }
 
   async resolveChannel(name: string): Promise<string> {
