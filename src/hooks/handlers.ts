@@ -88,7 +88,10 @@ export function sessionStart(payload: HookPayload, ctx: HookContext): HookResult
   if (hookRole(payload, ctx) !== "orchestrator") return OK;
   const { ledger } = ctx.project;
   const source = payload.source ?? "startup";
-  if (payload.session_id) {
+  // The supervisor records its own sessions and why each began (startup, clear, crash).
+  // To Claude Code every supervised launch is a new process, so the hook would see
+  // "startup" and overwrite the supervisor's label.
+  if (payload.session_id && ctx.env.ORCHID_SUPERVISED !== "1") {
     if (source === "clear") {
       for (const s of ledger.openSessions()) if (s.id !== payload.session_id) ledger.endSession(s.id, "clear");
     }

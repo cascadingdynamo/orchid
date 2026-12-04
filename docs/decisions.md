@@ -245,3 +245,12 @@ Checked code.claude.com (agent-sdk/overview, headless, iam) on 2026-12-04:
   - `orchid supervise` runs `claude auth status` first and refuses to start if Claude
     Code is not logged in, or is logged in with an API key or a cloud provider, unless
     `allowApiBilling` is set. It prints which login it is using.
+
+## 2026-12-04: The supervisor alone labels its sessions
+
+Marc's local re-run showed every supervised session recorded as `startup`, even those
+launched after a clear. The supervisor starts each session as a new Claude Code process, so
+the SessionStart hook always receives `source: startup` and was overwriting the
+supervisor's `clear` or `crash` label. Under `ORCHID_SUPERVISED=1` the SessionStart hook now
+leaves the sessions table to the supervisor, as SessionEnd already did. Orchid does start a
+fresh process rather than sending `/clear`; that is by design (see "Supervisor triggers").

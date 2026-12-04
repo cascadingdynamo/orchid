@@ -227,6 +227,19 @@ describe("PreCompact hook", () => {
   });
 });
 
+describe("SessionStart hook under the supervisor", () => {
+  it("leaves the supervisor's session source alone", async () => {
+    const repo = tempRepo();
+    let ledger = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    ledger.startSession("s1", "clear");
+    ledger.close();
+    await hook(repo, "session-start", { session_id: "s1", source: "startup" }, { ORCHID_SUPERVISED: "1" });
+    ledger = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(ledger.getSession("s1")!.source).toBe("clear");
+    ledger.close();
+  });
+});
+
 describe("SessionEnd hook", () => {
   it("records a normal exit as stop and /clear as clear, so neither looks like a crash", async () => {
     const repo = tempRepo();
