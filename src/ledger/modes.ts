@@ -1,4 +1,4 @@
-import { gateMode, type Enforcement, type OrchidConfig } from "../config.js";
+import { gateMode, WARN_BY_DEFAULT, type Enforcement, type OrchidConfig } from "../config.js";
 import type { Ledger, Task } from "./ledger.js";
 
 /**
@@ -91,12 +91,28 @@ export function streamMode(ledger: Ledger, config: Pick<OrchidConfig, "enforceme
 }
 
 /** The mode for `gate` on this task: project, then stream, then the task's risk tier and its own setting. */
-export function effectiveMode(ledger: Ledger, config: Pick<OrchidConfig, "enforcement" | "gates">, gate: string | undefined, task?: Task | null, streamId?: string | null): Enforcement {
+export function effectiveMode(
+  ledger: Ledger,
+  config: Pick<OrchidConfig, "enforcement" | "gates"> & { health?: { blockVanity?: boolean } },
+  gate: string | undefined,
+  task?: Task | null,
+  streamId?: string | null,
+): Enforcement {
   const g = gate ?? ALL;
+  const mode = layered(ledger, config, g, task, streamId);
+  // Vanity metrics (file length, coverage, ...) only warn unless the project opts in (Marc, 2026-12-04).
+  if (g === "ratchet_vanity" && !config.health?.blockVanity && RANK[mode] > RANK.warn) return "warn";
+  return mode;
+}
+
+function layered(ledger: Ledger, config: Pick<OrchidConfig, "enforcement" | "gates">, g: string, task?: Task | null, streamId?: string | null): Enforcement {
   let mode = streamMode(ledger, config, g, streamId ?? task?.stream_id);
   if (mode === "off" || !task) return mode;
-  if (task.risk === "medium") mode = tighter(mode, "block");
-  if (task.risk === "high") mode = tighter(mode, "strict");
+  // Risk tiers tighten the gates that guard behaviour; the advisory ones (warn by default) stay advisory.
+  if (!WARN_BY_DEFAULT.has(g)) {
+    if (task.risk === "medium") mode = tighter(mode, "block");
+    if (task.risk === "high") mode = tighter(mode, "strict");
+  }
   const t = taskModes(ledger, task.id);
   const own = (g !== ALL && t.gates[g]) || t.default;
   if (own) mode = tighter(mode, own);

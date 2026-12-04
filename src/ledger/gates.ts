@@ -1,3 +1,5 @@
+import { plannedRegressions } from "../maintenance/health.js";
+import { ratchetGate } from "../maintenance/ratchet.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { regressionTestCheck } from "../bugs/bugs.js";
@@ -59,6 +61,10 @@ Which tests prove it works, run with \`orchid run test --task <id> -- <command>\
 
 ## Files
 The files or folders this task will touch.
+
+## Redo-better candidates
+What in this area should be redone better, each with its cost, its benefit and a decision
+(now, later as a maintenance task, or never). "None found" is an answer.
 `;
 
 export interface GateContext {
@@ -85,6 +91,8 @@ const ORDER: Partial<Record<TaskStatus, number>> = { inbox: 0, planned: 1, ready
 
 /** The plan-approval question for a task is tagged so it can be found again. */
 export const approvalTag = (taskId: string) => `plan:${taskId}`;
+/** The planned-regression approval question for a task. */
+export const regressionTag = (taskId: string) => `regression:${taskId}`;
 
 /** Where the task's code is: its owner's worktree, else its stream's, else the main worktree. */
 export function taskWorktree(ctx: GateContext, task: Task): string {
@@ -152,6 +160,17 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
           return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
         }
       }
+      const text = readFileSync(file, "utf8");
+      // A planned regression (a refactor that gets worse before it gets better) is approved at planning time.
+      if (plannedRegressions(text).length) {
+        const q = ctx.ledger.listQuestions().filter((x) => x.agent_id === regressionTag(task.id)).at(-1);
+        if (!q || q.status !== "answered" || !/^(y|yes|approve|approved|ok)$/i.test((q.answer ?? "").trim())) {
+          return { ok: false, reason: `${task.id}'s plan declares planned regressions, which need the owner's approval${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
+        }
+      }
+      if (!/^#{1,3}\s+redo-better candidates\s*$/im.test(text)) {
+        return { ok: false, reason: `The plan for ${task.id} has no "## Redo-better candidates" section. List what in this area should be redone better, with cost, benefit and a decision ("None found" is an answer).`, patch, gate: "redo_better" };
+      }
       return { ok: true, patch };
     }
     case "running": {
@@ -208,6 +227,11 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
             gate: "review",
           };
         }
+      }
+      // Code health: budgets and ratchets, judged here and at merge only, never per commit.
+      if (ctx.config) {
+        const ratchet = ratchetGate(ctx.ledger, ctx.config, task, state.commit);
+        if (ratchet) return ratchet;
       }
       return { ok: true };
     }

@@ -24,7 +24,7 @@ import { enforceFindings, formatFindings, PATTERN_PRESETS, runChecks } from "../
 import { draftPlan } from "../ledger/plans.js";
 import { postImage } from "../ledger/images.js";
 import { QUESTION_KINDS } from "../ledger/questions.js";
-import { approvalTag, checkMove, enforce, taskWorktree } from "../ledger/gates.js";
+import { approvalTag, checkMove, enforce, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { joinCommand, runJob } from "../jobs/run.js";
@@ -35,6 +35,9 @@ import { checkAccess, formatRecordResult, previewGitHub, recordOptions, syncGitH
 import { ADR_LABEL, adrBody, renderRoadmap } from "../github/roadmap.js";
 import { findDuplicate, findOpenQuestion } from "../ledger/inbox.js";
 import { registerUpdateCommand } from "./update.js";
+import { registerMaintenanceCommands } from "./maintain.js";
+import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
+import { formatFinding, refusalAdvice } from "../maintenance/health.js";
 import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
 import { pluginHookDuplicate } from "../plugin/plugin.js";
 import { RESTART_CODE, type Shell } from "../update/update.js";
@@ -104,7 +107,7 @@ function describeReconcile(r: ReconcileResult): string[] {
  * main checkout, it runs in the task's worktree (the one the done gate
  * checks). Started from inside some other folder, such as a worktree, it stays there.
  */
-function runLocation(p: Project, cwd: string, taskId: string | undefined, streamId: string | undefined): { cwd: string; stream?: string; note?: string } {
+export function runLocation(p: Project, cwd: string, taskId: string | undefined, streamId: string | undefined): { cwd: string; stream?: string; note?: string } {
   const same = (a: string, b: string) => {
     try {
       return realpathSync(a) === realpathSync(b);
@@ -275,8 +278,34 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       });
       result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
     }
-    const outcome = enforce(p.ledger, effectiveMode(p.ledger, config, result.gate, result.patch?.risk ? { ...task, risk: result.patch.risk } : task), task, to, result, { force: opts.force, actor: deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? "agent" : "cli") });
+    // Planned regressions in a plan are approved by the owner at planning time, like a high-risk plan.
+    if (!result.ok && to === "ready" && result.gate === "approval" && /planned regressions/.test(result.reason ?? "") && !p.ledger.listQuestions().some((q) => q.agent_id === regressionTag(id))) {
+      const q = p.ledger.askQuestion({
+        agent_id: regressionTag(id),
+        kind: "confirm",
+        text: `${id} (${task.title}) plans to make some code health numbers worse for a while; see "Planned regressions" in ${result.patch?.plan_path}. Approve?`,
+      });
+      result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
+    }
+    const mode = effectiveMode(p.ledger, config, result.gate, result.patch?.risk ? { ...task, risk: result.patch.risk } : task);
+    const outcome = enforce(p.ledger, mode, task, to, result, { force: opts.force, actor: deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? "agent" : "cli") });
     if (!outcome.applied) {
+      if (result.gate?.startsWith("ratchet")) {
+        // Ratchet refusals share the task's retry budget, then go to the owner, so an agent does not loop on a metric.
+        const failures = ratchetFailures(p.ledger, id);
+        deps.err(`Refused: ${result.reason} ${refusalAdvice(id, mode === "strict")} (${failures} of ${config.retryBudget} tries used.)`);
+        if (failures >= config.retryBudget && !p.ledger.listQuestions().some((q) => q.agent_id === `ratchet-escalation:${id}`)) {
+          const q = p.ledger.askQuestion({
+            agent_id: `ratchet-escalation:${id}`,
+            kind: "choose",
+            text: `${id} failed its code-health ratchets ${failures} times: ${result.reason}`,
+            options: ["Re-plan the task", "Grant an exception", "Make it a spike", "Drop it"],
+          });
+          p.ledger.updateTask(id, { status: "blocked" });
+          deps.err(`${id} is blocked and the owner is asked (question #${q.id}).`);
+        }
+        return false;
+      }
       deps.err(`Refused: ${result.reason}`);
       return false;
     }
@@ -734,6 +763,28 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           if (mode !== "off") {
             p.ledger.logEvent(opts.force && mode === "block" ? "gate.forced" : "gate.would_block", { gate: "pr_links", stream: name, missing: missing.split(",").map(Number) });
             deps.err(what);
+          }
+        }
+        // A spike skips ratchets while it explores, but cannot reach main until they pass.
+        const config = loadConfig(p.paths.root);
+        if (healthOn(config)) {
+          for (const t of p.ledger.listTasks().filter((x) => x.stream_id === name && isSpike(p.ledger, x.id))) {
+            const record = healthRecord(p.ledger, t.id);
+            const open = record?.findings.filter((f) => !f.allowedBy) ?? [];
+            if (record && !open.length) continue;
+            const gate = open.some((f) => f.behavioural) || !record ? "ratchet" : "ratchet_vanity";
+            const mode = effectiveMode(p.ledger, config, gate, t);
+            const what = `${t.id} is a spike and cannot merge until its ratchets pass: ${record ? open.slice(0, 3).map(formatFinding).join("; ") : "it has no health check"}. Run orchid health --task ${t.id}.`;
+            if ((mode === "block" || mode === "strict") && !opts.force) {
+              p.ledger.logEvent("gate.blocked", { gate, stream: name, task: t.id, reason: what });
+              deps.err(what);
+              taskExit = 1;
+              return;
+            }
+            if (mode !== "off") {
+              p.ledger.logEvent(opts.force ? "gate.forced" : "gate.would_block", { gate, stream: name, task: t.id, reason: what });
+              deps.err(what);
+            }
           }
         }
       }
@@ -1345,6 +1396,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     });
 
   registerUpdateCommand(program, deps, (code) => (hookExit = code));
+  registerMaintenanceCommands(program, { deps, open, json, refresh, setExit: (code) => (hookExit = code) });
 
   program
     .command("skills")

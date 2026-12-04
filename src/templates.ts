@@ -1,4 +1,8 @@
 import type { OrchidConfig } from "./config.js";
+import { healthConfig } from "./maintenance/health-config.js";
+
+/** New projects start with file length judged against its budget; turn on more in orchid.config.json. */
+const HEALTH_START = healthConfig({ metrics: { fileLines: { on: true, budget: 400 } } as never });
 
 export interface Template {
   description: string;
@@ -31,6 +35,8 @@ Done when: a check anyone can run.
     config: {
       rules: ["CLAUDE.md", ".orchid-rules/worker.md"],
       orchestratorEditable: [".orchid/", "ROADMAP.md", "docs/", "CHANGELOG.md"],
+      health: HEALTH_START,
+      standards: ["risk-review", "conventional-commits", "docs-check"],
     },
     roadmap: `${ROADMAP_HEADER}
 ## 1. First milestone
@@ -77,7 +83,7 @@ Done when: \`npm test\` passes and the feature is covered by a test.
   },
   python: {
     description: "A Python project: rules in CLAUDE.md, pytest must pass before a worker reports done.",
-    config: { rules: ["CLAUDE.md", ".orchid-rules/worker.md"] },
+    config: { rules: ["CLAUDE.md", ".orchid-rules/worker.md"], health: HEALTH_START, standards: ["risk-review", "conventional-commits", "docs-check"] },
     roadmap: `${ROADMAP_HEADER}
 ## 1. First milestone
 
