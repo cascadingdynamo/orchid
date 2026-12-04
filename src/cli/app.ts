@@ -20,6 +20,7 @@ import { buildCatalog, formatCatalog, saveCatalog } from "../reuse/catalog.js";
 import { currentCatalog, justify } from "../reuse/guard.js";
 import { enforceFindings, formatFindings, PATTERN_PRESETS, runChecks } from "../checks/checks.js";
 import { draftPlan } from "../ledger/plans.js";
+import { postImage } from "../ledger/images.js";
 import { approvalTag, checkMove, enforce, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
@@ -874,6 +875,34 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (blocked) deps.err("Blocked: fix the findings above, or add an opt-out with a reason to the rule in orchid.config.json.");
       }
       if (blocked) taskExit = 1;
+    });
+
+  program
+    .command("image <file>")
+    .description("Share a picture (PNG, JPEG, GIF or WebP, up to 8 MB), such as a UI screenshot, in Discord: the stream's thread, #inbox with a question, or #orchestrator.")
+    .option("--caption <text>", "what it shows, in a sentence")
+    .option("--task <id>", "the task it belongs to (default: ORCHID_TASK_ID)")
+    .option("--stream <id>", "the stream whose thread gets it (default: the task's stream)")
+    .option("--question <id>", "show it in #inbox with this question", parseIntStrict)
+    .action((file: string, opts: { caption?: string; task?: string; stream?: string; question?: number }) => {
+      const p = open();
+      const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
+      const task = taskId ? p.ledger.getTask(taskId) : undefined;
+      if (taskId && !task) throw new Error(`No task ${taskId}.`);
+      const stream = opts.stream ?? task?.stream_id ?? undefined;
+      if (stream && !p.ledger.getStream(stream)) throw new Error(`No stream ${stream}.`);
+      // Only files inside the project or one of its worktrees can be shared.
+      const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root };
+      const roots = [
+        p.paths.root,
+        ...p.ledger.listStreams().flatMap((x) => (x.worktree ? [x.worktree] : [])),
+        ...p.ledger.listAgents().flatMap((a) => (a.worktree_path ? [a.worktree_path] : [])),
+        ...(task ? [taskWorktree(ctx, task)] : []),
+      ];
+      const agent = p.ledger.listAgents().find((a) => a.task_id === taskId && a.status === "running")?.id;
+      const post = postImage(p.ledger, p.paths.dir, roots, path.resolve(deps.cwd, file), { caption: opts.caption, stream, task: taskId, question: opts.question, agent }, deps.env.ORCHID_ROLE ? "agent" : "cli");
+      const where = post.question ? `#inbox with question #${post.question}` : post.stream ? `stream ${post.stream}'s thread` : "#orchestrator";
+      deps.out(`Image ${post.id} (${post.name}) will appear in ${where}.`);
     });
 
   program

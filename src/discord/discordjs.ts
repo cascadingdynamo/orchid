@@ -266,6 +266,15 @@ export class DiscordJsChatClient implements ChatClient {
     await (await this.thread(threadId)).setAppliedTags(tagIds);
   }
 
+  async sendFile(channelId: string, content: string, file: { path: string; name: string }): Promise<{ id: string }> {
+    const sent = await (await this.textChannel(channelId)).send({ content, files: [{ attachment: file.path, name: file.name }], allowedMentions: { parse: [] } });
+    return { id: sent.id };
+  }
+
+  async postFileInThread(threadId: string, content: string, file: { path: string; name: string }): Promise<void> {
+    await (await this.thread(threadId)).send({ content, files: [{ attachment: file.path, name: file.name }], allowedMentions: { parse: [] } });
+  }
+
   async postInThread(threadId: string, content: string): Promise<void> {
     await (await this.thread(threadId)).send(content);
   }

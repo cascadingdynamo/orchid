@@ -75,6 +75,10 @@ export interface ChatClient {
   sendWithButtons(channelId: string, content: string, buttons: Button[]): Promise<{ id: string }>;
   /** Replace a message's text; `buttons: []` removes its buttons. */
   editMessage(channelId: string, messageId: string, content: string, buttons?: Button[]): Promise<void>;
+  /** Send a message with one file attached (an agent's screenshot). */
+  sendFile?(channelId: string, content: string, file: { path: string; name: string }): Promise<{ id: string }>;
+  /** Post in a forum thread with one file attached. */
+  postFileInThread?(threadId: string, content: string, file: { path: string; name: string }): Promise<void>;
   /** Pin a message, so the board stays at hand. Optional, and best effort: it needs Pin Messages. */
   pinMessage?(channelId: string, messageId: string): Promise<void>;
   onButton(handler: ButtonHandler): void;

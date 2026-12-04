@@ -43,6 +43,8 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     "  (Scope, Risk, Test plan, Files); a worker is spawned only for a ready task whose dependencies are done;",
     `  \`${cmd} task done <id>\` needs a passing \`${cmd} run\` on the task branch's head commit from a clean tree.`,
     `- Questions for the human go through \`${cmd} question ask "..." --options a,b\`. Do not wait idle; carry on with other work.`,
+    `- To show the human a picture (a worker's UI screenshot, say), use \`${cmd} image <file> --caption "..."\` (add --question <id>`,
+    "  to put it beside a question). Tell workers they can too. Discord shows only what Orchid posts; your own text does not reach it.",
     `- When asked to checkpoint, run \`${cmd} checkpoint --note "..." --decision "..." --next "..."\` and then stop.`,
     `- \`${cmd} status\` shows the current state at any time.`,
     "- Run one plain command per Bash call: no pipes, `&&`, `;` or redirects, or Orchid may refuse it.",

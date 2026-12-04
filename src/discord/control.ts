@@ -1,6 +1,7 @@
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
 import { eventGate } from "../ledger/gates-report.js";
+import type { ImagePost } from "../ledger/images.js";
 import type { Agent, LedgerEvent, Question, Stream, Task } from "../ledger/ledger.js";
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
@@ -332,6 +333,9 @@ export class ControlBot {
       case "task.updated":
         await this.onTaskUpdated(String(p.id), (p.to ?? {}) as Partial<Task>);
         break;
+      case "image.posted":
+        await this.postImage(p as unknown as ImagePost);
+        break;
       case "worktree.orphan":
         await this.post("alerts", `Orphan worktree: ${p.path}${p.branch ? ` (${p.branch})` : ""}. No agent owns it. Orchid will not delete it; decide what to do.`);
         break;
@@ -384,6 +388,33 @@ export class ControlBot {
       case "abandoned":
         await this.post("alerts", `${id} was abandoned${summary}`);
         break;
+    }
+  }
+
+  /** An agent's picture, with a caption Orchid writes: who sent it, for which task, and their one-line note. */
+  private async postImage(img: ImagePost): Promise<void> {
+    const task = img.task ? this.ledger.getTask(img.task) : undefined;
+    const stream = img.stream ? this.ledger.getStream(img.stream) : undefined;
+    const from = [stream?.display_name, img.agent].filter(Boolean).join(" · ");
+    const about = task ? ` on ${this.taskName(task)}` : "";
+    const head = img.question ? `Picture for question #${img.question}` : `Picture${from ? ` from ${from}` : ""}${about}`;
+    const text = `${head}${img.caption ? `: ${img.caption}` : "."}`.slice(0, 1900);
+    const file = { path: img.file, name: img.name };
+    try {
+      if (!this.client.sendFile) {
+        await this.post("activity", `${text} (this chat client cannot upload files; it is at ${img.file})`);
+        return;
+      }
+      if (img.question) {
+        await this.client.sendFile(this.ids.inbox, text, file);
+        return;
+      }
+      const thread = img.stream ? await this.streamThread(img.stream) : undefined;
+      if (thread && this.client.postFileInThread) await this.client.postFileInThread(thread, text, file);
+      else await this.client.sendFile(this.ids.orchestrator, text, file);
+    } catch (err) {
+      console.error("uploading an image failed:", (err as Error).message);
+      await this.post("alerts", `Could not upload image ${img.id} (${img.name}): ${(err as Error).message}. It is at ${img.file}.`);
     }
   }
 
@@ -697,16 +728,20 @@ export class ControlBot {
   }
 
   /** One line in the stream's forum thread: its tasks, handoffs, runs and PR, in order. */
+  /** The stream's forum thread, created on first use. */
+  private async streamThread(streamId: string): Promise<string | undefined> {
+    if (!this.forum) return undefined;
+    const known = this.ledger.getSetting(`forum:stream:${streamId}`);
+    if (known) return known;
+    const stream = this.ledger.getStream(streamId);
+    if (!stream) return undefined;
+    await this.createStreamPost(stream);
+    return this.ledger.getSetting(`forum:stream:${streamId}`);
+  }
+
   private async streamLine(streamId: string, text: string): Promise<void> {
-    if (!this.forum) return;
-    let thread = this.ledger.getSetting(`forum:stream:${streamId}`);
-    if (!thread) {
-      const stream = this.ledger.getStream(streamId);
-      if (!stream) return;
-      await this.createStreamPost(stream);
-      thread = this.ledger.getSetting(`forum:stream:${streamId}`);
-      if (!thread) return;
-    }
+    const thread = await this.streamThread(streamId);
+    if (!thread) return;
     try {
       await this.client.postInThread(thread, text);
     } catch (err) {

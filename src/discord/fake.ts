@@ -16,6 +16,8 @@ export interface SentMessage {
   buttons?: Button[];
   /** The display name it was sent under, for `sendAs`. */
   as?: string;
+  /** An attached file, for `sendFile`. */
+  file?: string;
 }
 
 export interface FakePost {
@@ -25,6 +27,8 @@ export interface FakePost {
   tagIds: string[];
   archived: boolean;
   messages: string[];
+  /** Files attached in the thread, by name. */
+  files: string[];
 }
 
 /**
@@ -144,7 +148,7 @@ export class FakeChatClient implements ChatClient {
   async createForumPost(forumId: string, title: string, content: string, tagIds: string[]): Promise<{ threadId: string }> {
     this.check();
     const threadId = `t${this.nextId++}`;
-    this.posts.push({ threadId, forumId, title, tagIds, archived: false, messages: [content] });
+    this.posts.push({ threadId, forumId, title, tagIds, archived: false, messages: [content], files: [] });
     return { threadId };
   }
 
@@ -157,6 +161,18 @@ export class FakeChatClient implements ChatClient {
   async setPostTags(threadId: string, tagIds: string[]): Promise<void> {
     this.check();
     this.post(threadId).tagIds = tagIds;
+  }
+
+  async sendFile(channelId: string, content: string, file: { path: string; name: string }): Promise<{ id: string }> {
+    const sent = await this.send(channelId, content);
+    this.sent.find((m) => m.id === sent.id)!.file = file.name;
+    return sent;
+  }
+
+  async postFileInThread(threadId: string, content: string, file: { path: string; name: string }): Promise<void> {
+    this.check();
+    this.post(threadId).messages.push(content);
+    this.post(threadId).files.push(file.name);
   }
 
   async postInThread(threadId: string, content: string): Promise<void> {
