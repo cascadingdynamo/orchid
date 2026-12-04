@@ -9,7 +9,10 @@ import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { activeEditor, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
 import type { SupervisorListener, SupervisorState } from "../supervisor/supervisor.js";
-import { splitMessage, type Button, type ButtonPress, type FormSubmit, type PollVote, type Reaction, type SelectChoice, type ChatClient, type Forum, type SlashCommand } from "./chat.js";
+import { splitMessage, type Button, type ButtonPress, type FormSubmit, type PollVote, type Reaction, type SelectChoice, type ChatClient, type Forum, type ReplyOptions, type SlashCommand } from "./chat.js";
+import path from "node:path";
+import { listSkills, skillsEmbeds } from "../skills/skills.js";
+import { orchidRoot } from "../update/update.js";
 import { isFromOwner } from "./hello.js";
 import type { PushNotifier } from "./notify.js";
 
@@ -117,6 +120,11 @@ export const COMMANDS: SlashCommand[] = [
     ],
   },
   { name: "next", description: "What the orchestrator should work on next" },
+  {
+    name: "skills",
+    description: "Skills Orchid's agents can use, by source, and the plugins (flags missing required ones)",
+    options: [{ name: "filter", description: "Only skills whose name contains this", type: "string" }],
+  },
   { name: "streams", description: "Streams, their slots and their editors" },
   {
     name: "priority",
@@ -840,7 +848,7 @@ export class ControlBot {
     name: string,
     userId: string,
     options: Record<string, string | number | undefined>,
-    reply: (t: string, o?: { ephemeral?: boolean }) => Promise<void>,
+    reply: (t: string, o?: ReplyOptions) => Promise<void>,
   ): Promise<void> {
     if (userId !== this.options.ownerId) return reply("Orchid only takes commands from its owner.", { ephemeral: true });
     const sup = this.options.supervisor;
@@ -888,6 +896,16 @@ export class ControlBot {
       }
       case "streams":
         return reply(this.streamsText());
+      case "skills": {
+        const root = this.options.project.paths.root;
+        const report = listSkills({
+          root,
+          orchidPlugin: path.join(orchidRoot(), "plugin"),
+          required: loadConfig(root).requiredPlugins,
+          filter: options.filter ? String(options.filter) : undefined,
+        });
+        return reply("", { embeds: skillsEmbeds(report) });
+      }
       case "priority": {
         const id = String(options.task ?? "");
         if (!this.ledger.getTask(id)) return reply(`No task ${id}.`, { ephemeral: true });

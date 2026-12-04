@@ -35,6 +35,7 @@ import { checkAccess, formatRecordResult, previewGitHub, recordOptions, syncGitH
 import { ADR_LABEL, adrBody, renderRoadmap } from "../github/roadmap.js";
 import { findDuplicate, findOpenQuestion } from "../ledger/inbox.js";
 import { registerUpdateCommand } from "./update.js";
+import { pluginHookDuplicate } from "../plugin/plugin.js";
 import { RESTART_CODE, type Shell } from "../update/update.js";
 
 export interface CliDeps {
@@ -941,11 +942,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   program
     .command("hook <name>")
     .description(`Run a Claude Code hook (${Object.keys(HANDLERS).join(", ")}). Reads the payload from stdin.`)
-    .action(async (name: string) => {
+    .option("--via <source>", "who installed this hook: plugin (Orchid's Claude Code plugin) or settings")
+    .option("--plugin-root <dir>", "the plugin's folder, as Claude Code passes it")
+    .action(async (name: string, opts: { via?: string; pluginRoot?: string }) => {
       const handler = HANDLERS[name as HookName];
       if (!handler) throw new Error(`Unknown hook ${name}`);
       const raw = await (deps.stdin ?? readStdin)();
       const payload = raw.trim() ? JSON.parse(raw) : {};
+      // The same hook can arrive twice: from the plugin and from settings.json, or from two
+      // copies of the plugin. Only one may act (see pluginHookDuplicate).
+      if (opts.via === "plugin" && pluginHookDuplicate(name, projectPaths(deps.cwd, deps.env).root, deps.env, opts.pluginRoot)) return;
       const p = open("hook");
       const result = handler(payload, { project: p, config: loadConfig(p.paths.root), env: deps.env });
       if (result.stdout) deps.out(result.stdout);
@@ -960,9 +966,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .addOption(new Option("--template <name>", "project template").choices(Object.keys(TEMPLATES)).default("default"))
     .option("--rules <files>", "comma-separated rules files for the orchestrator", list)
     .option("--no-lsp", "do not enable the TypeScript language server plugin")
-    .action((opts: { command: string; template: TemplateName; rules?: string[]; lsp: boolean }) => {
+    .option("--no-plugin", "do not enable Orchid's Claude Code plugin (skills and role subagents)")
+    .addOption(new Option("--hooks <where>", "where Orchid's hooks live: settings.json, or only the plugin").choices(["settings", "plugin"]).default("settings"))
+    .addOption(new Option("--plugin-source <source>", "where Claude Code gets Orchid's plugin: GitHub (committed settings) or this Orchid checkout (settings.local.json)").choices(["github", "local"]).default("github"))
+    .action((opts: { command: string; template: TemplateName; rules?: string[]; lsp: boolean; plugin: boolean; hooks: "settings" | "plugin"; pluginSource: "github" | "local" }) => {
       const root = projectPaths(deps.cwd, deps.env).root;
-      const report = initProject({ root, command: opts.command, template: opts.template, rules: opts.rules, lsp: opts.lsp });
+      const report = initProject({ root, command: opts.command, template: opts.template, rules: opts.rules, lsp: opts.lsp, plugin: opts.plugin, hooks: opts.hooks, pluginSource: opts.pluginSource, orchidRoot: deps.orchidRoot });
       refresh();
       if (report.created.length) deps.out(`Created: ${report.created.join(", ")}`);
       if (report.updated.length) deps.out(`Updated: ${report.updated.join(", ")}`);
@@ -1252,6 +1261,27 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     });
 
   registerUpdateCommand(program, deps, (code) => (hookExit = code));
+
+  program
+    .command("skills")
+    .description("Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.")
+    .option("--filter <name>", "only skills whose name contains this")
+    .option("--json", "print JSON")
+    .action(async (opts: { filter?: string; json?: boolean }) => {
+      const { listSkills, formatSkills } = await import("../skills/skills.js");
+      const { orchidRoot } = await import("../update/update.js");
+      const root = projectPaths(deps.cwd, deps.env).root;
+      const report = listSkills({
+        root,
+        orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin"),
+        home: deps.env.HOME,
+        required: loadConfig(root).requiredPlugins,
+        filter: opts.filter,
+      });
+      if (opts.json) return json(report);
+      deps.out(formatSkills(report));
+      if (report.missing.length) hookExit = 1;
+    });
 
   program
     .command("supervise")

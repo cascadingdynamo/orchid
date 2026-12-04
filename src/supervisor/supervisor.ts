@@ -275,6 +275,8 @@ export class Supervisor {
         ORCHID_SUPERVISED: "1",
         ORCHID_SESSION_ID: id,
         ORCHID_ROOT: project.paths.root,
+        // The plugin copy this session loads; hooks from any other copy stand down.
+        ...(pluginDir ? { ORCHID_PLUGIN_DIR: pluginDir } : {}),
         // A bare `orchid` works in the session even when it is not installed on PATH.
         PATH: binDir ? `${binDir}${path.delimiter}${process.env.PATH ?? ""}` : process.env.PATH,
         // Run on the Claude Code subscription login, not API billing (see auth.ts).

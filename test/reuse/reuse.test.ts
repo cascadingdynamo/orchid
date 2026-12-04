@@ -100,9 +100,9 @@ describe("orchid init and the language server", () => {
     const a = tempRepo();
     const r = await orchid(a, ["init", "--template", "node"]);
     expect(r.out).toContain("Enabled the typescript-lsp@claude-plugins-official plugin");
-    expect(JSON.parse(readFileSync(path.join(a, ".claude", "settings.json"), "utf8")).enabledPlugins).toEqual({ "typescript-lsp@claude-plugins-official": true });
+    expect(JSON.parse(readFileSync(path.join(a, ".claude", "settings.json"), "utf8")).enabledPlugins).toEqual({ "typescript-lsp@claude-plugins-official": true, "orchid@orchid": true });
     const b = tempRepo();
     await orchid(b, ["init", "--template", "node", "--no-lsp"]);
-    expect(JSON.parse(readFileSync(path.join(b, ".claude", "settings.json"), "utf8")).enabledPlugins).toBeUndefined();
+    expect(JSON.parse(readFileSync(path.join(b, ".claude", "settings.json"), "utf8")).enabledPlugins).toEqual({ "orchid@orchid": true });
   });
 });

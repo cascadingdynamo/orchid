@@ -85,13 +85,28 @@ export interface SlashCommand {
   options?: SlashCommandOption[];
 }
 
+/** A compact Discord embed: a title, short fields and a footer. */
+export interface Embed {
+  title: string;
+  fields: { name: string; value: string }[];
+  footer?: string;
+}
+
+export interface ReplyOptions {
+  ephemeral?: boolean;
+  embeds?: Embed[];
+}
+
 export interface CommandInvocation {
   name: string;
   userId: string;
   channelId: string;
   options: Record<string, string | number | undefined>;
-  /** Reply to the command. Visible only to the caller when `ephemeral` is set. */
-  reply(text: string, options?: { ephemeral?: boolean }): Promise<void>;
+  /**
+   * Reply to the command. Visible only to the caller when `ephemeral` is set. Each of `embeds` is
+   * one page: the first goes with the reply, the rest follow as separate messages.
+   */
+  reply(text: string, options?: ReplyOptions): Promise<void>;
 }
 export type CommandHandler = (command: CommandInvocation) => void | Promise<void>;
 

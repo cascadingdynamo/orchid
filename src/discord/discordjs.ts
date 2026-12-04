@@ -18,6 +18,7 @@ import {
   REST,
   Routes,
   SlashCommandBuilder,
+  EmbedBuilder,
   type ForumChannel,
   type Message,
 } from "discord.js";
@@ -357,7 +358,14 @@ export class DiscordJsChatClient implements ChatClient {
           channelId: interaction.channelId,
           options,
           reply: async (text, opts) => {
-            await interaction.reply({ content: text.slice(0, 2000), flags: opts?.ephemeral ? MessageFlags.Ephemeral : undefined });
+            const flags = opts?.ephemeral ? MessageFlags.Ephemeral : undefined;
+            const pages = (opts?.embeds ?? []).map((e) => {
+              const b = new EmbedBuilder().setTitle(e.title.slice(0, 256)).addFields(e.fields.slice(0, 25).map((f) => ({ name: f.name.slice(0, 256), value: f.value.slice(0, 1024) || "-" })));
+              if (e.footer) b.setFooter({ text: e.footer.slice(0, 2048) });
+              return b;
+            });
+            await interaction.reply({ content: text ? text.slice(0, 2000) : undefined, embeds: pages.slice(0, 1), flags });
+            for (const page of pages.slice(1)) await interaction.followUp({ embeds: [page], flags });
           },
         }),
       ).catch((err) => console.error("command handler failed:", err));
