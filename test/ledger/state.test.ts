@@ -14,6 +14,8 @@ const agent = (over: Partial<Agent>): Agent => ({
   started_at: "2026-12-04T10:00:00.000Z",
   updated_at: "2026-12-04T10:00:00.000Z",
   last_summary: null,
+  stream_id: null,
+  kind: "implementer",
   ...over,
 });
 

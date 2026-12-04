@@ -1,3 +1,4 @@
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Command, CommanderError, Option } from "commander";
 import { normalizePath, type WorktreeSource } from "../git/worktrees.js";
@@ -13,7 +14,8 @@ import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { TEMPLATES, type TemplateName } from "../templates.js";
 import { defaultJobsDbPath, JobQueue } from "../jobs/queue.js";
 import { approvalTag, checkMove, enforce } from "../ledger/gates.js";
-import { SEVERITIES, type Severity } from "../ledger/schema.js";
+import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
+import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath } from "../streams/next.js";
 import { joinCommand, runJob } from "../jobs/run.js";
 
 export interface CliDeps {
@@ -122,15 +124,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--pid <pid>", "process id used to check the session is live", parseIntStrict)
     .addOption(new Option("--status <status>", "initial status").choices(AGENT_STATUSES).default("queued"))
     .option("--summary <text>", "short note on what the agent is doing")
+    .option("--stream <id>", "stream the agent works in (default: its task's stream)")
+    .addOption(new Option("--kind <kind>", "implementer edits; reviewer only reads").choices(["implementer", "reviewer"]).default("implementer"))
     .option("--json", "print the agent as JSON")
     .action((opts) => {
       const p = open();
+      const stream = opts.stream ?? (opts.task ? p.ledger.getTask(opts.task)?.stream_id ?? undefined : undefined);
+      const s = stream ? p.ledger.getStream(stream) : undefined;
+      if (stream && !s) throw new Error(`No stream ${stream}`);
       const created = p.ledger.registerAgent({
+        stream_id: stream,
+        kind: opts.kind,
         role: opts.role as AgentRole,
         id: opts.id,
         task_id: opts.task,
-        worktree_path: opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined,
-        branch: opts.branch,
+        worktree_path: opts.worktree ? normalizePath(opts.worktree, deps.cwd) : (s?.worktree ?? undefined),
+        branch: opts.branch ?? s?.branch ?? undefined,
         session_id: opts.session,
         pid: opts.pid,
         status: opts.status as AgentStatus,
@@ -219,11 +228,20 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .addOption(new Option("--severity <severity>").choices(SEVERITIES))
     .option("--priority <n>", "higher runs sooner within its lane", parseIntStrict)
     .option("--parent <id>", "the task this one follows up")
+    .option("--stream <id>", "stream to work it in")
+    .option("--area <path>", "a file or folder it touches; routes it to the stream that owns that area")
     .addOption(new Option("--status <status>", "default: inbox when an agent adds it, ready when you do").choices(TASK_STATUSES))
     .action((id: string, title: string, opts) => {
       // Work an agent finds goes to the inbox; you decide whether it is worth doing.
       const status = (opts.status as TaskStatus | undefined) ?? (deps.env.ORCHID_ROLE ? "inbox" : "ready");
+      let stream: string | undefined = opts.stream;
+      if (!stream && opts.area) {
+        const rel = path.relative(open().paths.root, path.resolve(deps.cwd, opts.area)).split(path.sep).join("/");
+        stream = open().ledger.listStreams().find((x) => x.status !== "merged" && x.status !== "dropped" && ownsPath(x.owned_paths, rel))?.id;
+      }
+      if (stream && !open().ledger.getStream(stream)) throw new Error(`No stream ${stream}`);
       open().ledger.addTask({
+        stream_id: stream,
         id,
         title,
         roadmap_ref: opts.ref,
@@ -236,7 +254,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         parent: opts.parent,
       });
       refresh();
-      deps.out(id);
+      deps.out(stream && !opts.stream ? `${id} (routed to stream ${stream})` : id);
     });
 
   task
@@ -293,6 +311,163 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const t = open().ledger.updateTask(id, { priority: parseIntStrict(n) });
       refresh();
       deps.out(`${t.id}: priority ${t.priority}`);
+    });
+
+  const stream = program.command("stream").description("Streams: one branch in one worktree, one editing agent at a time.");
+
+  stream
+    .command("open <name>")
+    .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode.")
+    .option("--lane <lane>", "fix or feature", "feature")
+    .option("--display <name>", "name shown in Discord and the board")
+    .option("--branch <branch>")
+    .option("--worktree <path>")
+    .option("--owns <paths>", "comma-separated path globs this stream owns, e.g. web/**", list)
+    .option("--depends <ids>", "streams that must merge first; the stream waits until they do", list)
+    .option("--milestone <name>")
+    .option("--task <ids>", "comma-separated tasks to work in this stream", list)
+    .option("--force", "owner only: open even over the cap (logged)")
+    .action((name: string, opts) => {
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      const tasks: string[] = opts.task ?? [];
+      const critical = tasks.some((t) => p.ledger.getTask(t)?.severity === "critical");
+      const waitingOn = (opts.depends ?? []).filter((d: string) => p.ledger.getStream(d)?.status !== "merged");
+      if (!waitingOn.length) {
+        const check = canOpen(p.ledger, config, opts.lane, { critical });
+        if (!check.ok) {
+          if (opts.force && deps.env.ORCHID_ROLE) throw new Error("--force is for the owner, not for agents.");
+          const event = { stream: name, lane: opts.lane, reason: check.reason };
+          if (opts.force) p.ledger.logEvent("gate.forced", event);
+          else if (config.enforcement === "block") {
+            p.ledger.logEvent("gate.blocked", event);
+            deps.err(`Refused: no stream slot for lane ${opts.lane}: ${check.reason}.`);
+            taskExit = 1;
+            return;
+          } else if (config.enforcement === "warn") {
+            p.ledger.logEvent("gate.would_block", event);
+            deps.err(`Warning (block mode would refuse this): no stream slot for lane ${opts.lane}: ${check.reason}.`);
+          }
+        }
+      }
+      const created = p.ledger.addStream({
+        id: name,
+        display_name: opts.display,
+        lane: opts.lane,
+        status: waitingOn.length ? "waiting" : "open",
+        branch: opts.branch,
+        worktree: opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined,
+        owned_paths: opts.owns,
+        depends_on: opts.depends,
+        milestone: opts.milestone,
+      });
+      for (const t of tasks) p.ledger.updateTask(t, { stream_id: name });
+      const notes = streamNotesPath(p.paths.dir, name);
+      mkdirSync(path.dirname(notes), { recursive: true });
+      if (!existsSync(notes)) {
+        writeFileSync(notes, `# Stream ${name} notes\n\nConventions, pitfalls and decisions for this stream's area${created.owned_paths.length ? ` (${created.owned_paths.join(", ")})` : ""}. Every fresh agent in the stream reads this first; add to it with \`orchid stream note ${name} "..."\`.\n`);
+      }
+      refresh();
+      deps.out(`${name}: ${created.status}${waitingOn.length ? ` (waiting for ${waitingOn.join(", ")} to merge)` : ""}`);
+    });
+
+  stream
+    .command("update <name>")
+    .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream.")
+    .addOption(new Option("--status <status>").choices(STREAM_STATUSES))
+    .option("--owns <paths>", "comma-separated path globs", list)
+    .option("--branch <branch>")
+    .option("--worktree <path>")
+    .action((name: string, opts) => {
+      const p = open();
+      const updated = p.ledger.updateStream(name, {
+        status: opts.status as StreamStatus | undefined,
+        owned_paths: opts.owns,
+        branch: opts.branch,
+        worktree: opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined,
+      });
+      if (opts.status === "merged") {
+        for (const other of p.ledger.listStreams()) {
+          if (other.id === name) continue;
+          if (other.status === "waiting" && other.depends_on.every((d) => p.ledger.getStream(d)?.status === "merged")) {
+            p.ledger.updateStream(other.id, { status: "open" });
+          }
+          if (other.status === "open") {
+            const id = `${other.id}-sync-${name}`;
+            if (!p.ledger.getTask(id)) {
+              p.ledger.addTask({ id, title: `Merge main into ${other.id} (after ${name} merged)`, status: "ready", lane: other.lane, stream_id: other.id, priority: 1 });
+            }
+          }
+        }
+      }
+      refresh();
+      deps.out(`${updated.id}: ${updated.status}`);
+    });
+
+  stream
+    .command("note <name> <text>")
+    .description("Add a line to the stream's notes, which every fresh agent in it reads.")
+    .action((name: string, text: string) => {
+      const p = open();
+      if (!p.ledger.getStream(name)) throw new Error(`No stream ${name}`);
+      const notes = streamNotesPath(p.paths.dir, name);
+      mkdirSync(path.dirname(notes), { recursive: true });
+      appendFileSync(notes, `- ${new Date().toISOString().slice(0, 10)}: ${text.replace(/\s+/g, " ").trim()}\n`);
+      deps.out(notes);
+    });
+
+  stream
+    .command("list")
+    .option("--json", "print JSON")
+    .action((opts: { json?: boolean }) => {
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      const streams = p.ledger.listStreams();
+      if (opts.json) return json(streams);
+      const budget = canOpen(p.ledger, config, "feature").budget;
+      const holding = streams.filter((x) => x.status === "open" || x.status === "review").length;
+      deps.out(`Stream slots: ${holding} of ${budget.cap}${budget.cap < config.maxStreams ? ` (your cap ${config.maxStreams}; ${budget.reason})` : ""}.`);
+      for (const x of streams) {
+        const editor = activeEditor(p.ledger, x.id);
+        const tasks = p.ledger.listTasks().filter((t) => t.stream_id === x.id);
+        const doneCount = tasks.filter((t) => t.status === "done").length;
+        deps.out(`${x.id}  ${x.status}  ${x.lane}  ${doneCount}/${tasks.length} tasks done${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
+      }
+    });
+
+  program
+    .command("next")
+    .description("What to work on next: continue a stream, open a new one, or wait (and why).")
+    .option("--json", "print JSON")
+    .action((opts: { json?: boolean }) => {
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      const next = nextWork(p.ledger, config, p.paths.dir);
+      if (opts.json) return json(next);
+      const cmd = config.hookCommand;
+      switch (next.action) {
+        case "continue": {
+          const t = next.task;
+          deps.out(
+            [
+              `Continue stream ${next.stream.id} with ${t.id}: ${t.title}${next.resumed ? " (interrupted earlier; check its worktree for uncommitted work)" : ""}.`,
+              `Register its editor: ${cmd} agent register --role worker --kind implementer --task ${t.id}`,
+              `Point the agent at: the stream notes ${next.notes}${t.plan_path ? `, the plan ${t.plan_path}` : ""}${next.stream.worktree ? `, worktree ${next.stream.worktree}` : ""}.`,
+            ].join("\n"),
+          );
+          return;
+        }
+        case "open":
+          deps.out(
+            [
+              `Open a ${next.lane} stream for ${next.task.id}: ${next.task.title}${next.critical ? " (critical)" : ""}.`,
+              `${cmd} stream open ${next.suggestedName} --lane ${next.lane} --task ${next.task.id} --branch <branch> --worktree <path> [--owns <paths>]`,
+            ].join("\n"),
+          );
+          return;
+        case "wait":
+          deps.out(`Nothing to start: ${next.reason}`);
+      }
     });
 
   const question = program.command("question").description("Questions waiting on you.");

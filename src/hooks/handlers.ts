@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { checkMove, enforce } from "../ledger/gates.js";
+import { activeEditor } from "../streams/next.js";
 import type { OrchidConfig } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
 import type { Project } from "../ledger/project.js";
@@ -294,6 +295,25 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     if (agent.status !== "queued") {
       ctx.project.ledger.logEvent("guard.denied", { tool, agent: agent.id, reason: `agent is ${agent.status}` }, "hook");
       return deny(`Orchid: agent ${agent.id} is ${agent.status}, not queued. Register a new worker for a new spawn.`);
+    }
+    // Streams: the stream must be open, and it has at most one editor at a time.
+    const stream = agent.stream_id ? ctx.project.ledger.getStream(agent.stream_id) : undefined;
+    if (stream && ctx.config.enforcement !== "off") {
+      const editor = agent.kind === "implementer" ? activeEditor(ctx.project.ledger, stream.id, agent.id) : undefined;
+      const problem =
+        stream.status !== "open"
+          ? `stream ${stream.id} is ${stream.status}, not open`
+          : editor
+            ? `stream ${stream.id} already has an editor (${editor.id} on ${editor.task_id ?? "?"}); one editing agent per stream`
+            : undefined;
+      if (problem) {
+        const event = { tool, agent: agent.id, stream: stream.id, reason: problem };
+        if (ctx.config.enforcement === "block") {
+          ctx.project.ledger.logEvent("gate.blocked", event, "hook");
+          return deny(`Orchid: not spawning ${agent.id}: ${problem}.`);
+        }
+        ctx.project.ledger.logEvent("gate.would_block", event, "hook");
+      }
     }
     // The agent's task must be ready to work on: planned, dependencies done.
     const task = agent.task_id ? ctx.project.ledger.getTask(agent.task_id) : undefined;

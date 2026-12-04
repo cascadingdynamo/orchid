@@ -27,6 +27,11 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     "from it after every clear.",
     "",
     "Working rules:",
+    `- Ask \`${cmd} next\` what to do; never pick a task yourself. It says which stream to continue, or which`,
+    "  stream to open when a slot is free, or why to wait. Work happens in streams: one branch in one worktree,",
+    `  at most one editing agent at a time (\`${cmd} stream open|list|update|note\`). Each worker you spawn reads its`,
+    "  stream's notes file and its task's plan first; tell it so, and tell it to add what it learns with",
+    `  \`${cmd} stream note <stream> "..."\`. Mark a stream merged with \`${cmd} stream update <s> --status merged\`.`,
     `- Before spawning a worker, register it: \`${cmd} agent register --role worker --task <id> [--worktree <path> --branch <b>]\`.`,
     "  Put the printed id in the Agent tool's prompt as `[orchid:<id>]`, or the spawn is refused.",
     `- Keep task status current with \`${cmd} task add\` and \`${cmd} task update\`. Tasks move`,
@@ -46,6 +51,16 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
 
   parts.push("", "## Project files", "", `- Roadmap: ${rel(config.roadmap)}`);
   for (const rule of config.rules) parts.push(`- Rules: ${rel(rule)}`);
+
+  const streams = project.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
+  if (streams.length) {
+    parts.push("", "## Streams", "");
+    for (const x of streams) {
+      parts.push(
+        `- ${x.id} (${x.lane}, ${x.status})${x.branch ? ` branch ${x.branch}` : ""}${x.worktree ? ` in ${x.worktree}` : ""}${x.owned_paths.length ? `, owns ${x.owned_paths.join(", ")}` : ""}; notes: ${path.join(project.paths.dir, "streams", x.id, "NOTES.md")}`,
+      );
+    }
+  }
 
   if (checkpoint) {
     parts.push("", `## Last checkpoint (${checkpoint.ts}, ${checkpoint.source === "auto" ? "automatic" : "written by the previous orchestrator"})`, "", checkpoint.note);

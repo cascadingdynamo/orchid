@@ -39,6 +39,20 @@ export interface OrchidConfig {
    * A single number in the config file sets both.
    */
   compactionsAllowed: CompactionsAllowed;
+  /** How many streams may be open at once: your cap. The usage budget can only lower it. */
+  maxStreams: number;
+  /** Stream slots each lane is guaranteed. A lane may borrow another's idle slot. */
+  lanes: Record<string, { min: number }>;
+  /** Usage budget, as fractions of a 5-hour or 7-day window. */
+  usage: { softLimit: number; hardLimit: number };
+  /** A running stream agent with no tool call for this many minutes counts as stalled. */
+  stallMinutes: number;
+  /** Fresh agents a task gets after one stalls or fails, before it pauses and asks you. */
+  retryBudget: number;
+  /** The same test failure this many runs in a row escalates the task to you. */
+  repeatFailureLimit: number;
+  /** Open follow-up tasks a feature may collect before it pauses for your review. */
+  followUpCap: number;
   /** Remind the owner once about a question left open this many minutes while the orchestrator is idle. 0 turns it off. */
   questionReminderMinutes: number;
   /** If set, overrides contextThreshold with an absolute token count (context windows differ by model and plan). */
@@ -97,6 +111,13 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   contextThreshold: 0.6,
   compactionsAllowed: { orchestrator: 1, stream: 2 },
   questionReminderMinutes: 30,
+  maxStreams: 4,
+  lanes: { fix: { min: 1 }, feature: { min: 2 } },
+  usage: { softLimit: 0.75, hardLimit: 0.9 },
+  stallMinutes: 20,
+  retryBudget: 2,
+  repeatFailureLimit: 3,
+  followUpCap: 3,
   orchestratorEditable: [".orchid/", "ROADMAP.md", "docs/"],
   requireLedgerEntryForAgents: true,
   hookCommand: "orchid",
@@ -134,6 +155,17 @@ export function loadConfig(root: string): OrchidConfig {
   }
   for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools"] as const) {
     if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
+  }
+  config.usage = { ...DEFAULT_CONFIG.usage, ...((raw as Partial<OrchidConfig>).usage ?? {}) };
+  if (!(config.usage.softLimit > 0 && config.usage.softLimit <= config.usage.hardLimit && config.usage.hardLimit <= 1)) {
+    throw new Error(`${CONFIG_FILE}: usage needs 0 < softLimit <= hardLimit <= 1`);
+  }
+  for (const key of ["maxStreams", "stallMinutes", "retryBudget", "repeatFailureLimit", "followUpCap"] as const) {
+    if (!Number.isInteger(config[key]) || config[key] < 0) throw new Error(`${CONFIG_FILE}: ${key} must be a whole number of 0 or more`);
+  }
+  const minTotal = Object.values(config.lanes).reduce((n, l) => n + (l?.min ?? 0), 0);
+  if (minTotal > config.maxStreams) {
+    throw new Error(`${CONFIG_FILE}: the lanes' minimum slots (${minTotal}) add up to more than maxStreams (${config.maxStreams})`);
   }
   for (const key of ["contextThresholdTokens", "boundaryMinTokens"] as const) {
     const v = config[key];

@@ -6,6 +6,8 @@ import {
   AGENT_STATUSES,
   RISKS,
   SEVERITIES,
+  STREAM_STATUSES,
+  type StreamStatus,
   TASK_STATUSES,
   migrate,
   type Risk,
@@ -29,6 +31,9 @@ export interface Agent {
   started_at: string;
   updated_at: string;
   last_summary: string | null;
+  stream_id: string | null;
+  /** implementer (the stream's one editor) or reviewer (reads only). */
+  kind: string;
 }
 
 export interface Task {
@@ -68,6 +73,36 @@ export interface Question {
   created_at: string;
   answered_at: string | null;
 }
+
+/** One branch in one worktree, working through its tasks with at most one editing agent. */
+export interface Stream {
+  id: string;
+  display_name: string;
+  lane: string;
+  status: StreamStatus;
+  branch: string | null;
+  worktree: string | null;
+  milestone: string | null;
+  /** The area this stream owns (path globs such as `web/**`). */
+  owned_paths: string[];
+  depends_on: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AddStreamInput {
+  id: string;
+  display_name?: string;
+  lane?: string;
+  status?: StreamStatus;
+  branch?: string;
+  worktree?: string;
+  milestone?: string;
+  owned_paths?: string[];
+  depends_on?: string[];
+}
+
+export type StreamPatch = Partial<Omit<Stream, "id" | "created_at" | "updated_at">>;
 
 /** One `orchid run`: the evidence a task's done gate looks for. */
 export interface Run {
@@ -138,10 +173,12 @@ export interface RegisterAgentInput {
   pid?: number;
   status?: AgentStatus;
   last_summary?: string;
+  stream_id?: string;
+  kind?: string;
 }
 
 export type AgentPatch = Partial<
-  Pick<Agent, "task_id" | "worktree_path" | "branch" | "session_id" | "pid" | "status" | "last_summary">
+  Pick<Agent, "task_id" | "worktree_path" | "branch" | "session_id" | "pid" | "status" | "last_summary" | "stream_id" | "kind">
 >;
 
 export interface AddTaskInput {
@@ -191,7 +228,7 @@ export interface LedgerOptions {
   actor?: string;
 }
 
-const AGENT_PATCH_FIELDS = ["task_id", "worktree_path", "branch", "session_id", "pid", "status", "last_summary"] as const;
+const AGENT_PATCH_FIELDS = ["task_id", "worktree_path", "branch", "session_id", "pid", "status", "last_summary", "stream_id", "kind"] as const;
 
 function assertOneOf<T extends string>(value: string, allowed: readonly T[], what: string): asserts value is T {
   if (!allowed.includes(value as T)) {
@@ -245,8 +282,8 @@ export class Ledger {
       const ts = this.ts();
       this.db
         .prepare(
-          `INSERT INTO agents (id, role, task_id, worktree_path, branch, session_id, pid, status, started_at, updated_at, last_summary)
-           VALUES (@id, @role, @task_id, @worktree_path, @branch, @session_id, @pid, @status, @ts, @ts, @last_summary)`,
+          `INSERT INTO agents (id, role, task_id, worktree_path, branch, session_id, pid, status, started_at, updated_at, last_summary, stream_id, kind)
+           VALUES (@id, @role, @task_id, @worktree_path, @branch, @session_id, @pid, @status, @ts, @ts, @last_summary, @stream_id, @kind)`,
         )
         .run({
           id,
@@ -259,6 +296,8 @@ export class Ledger {
           status,
           ts,
           last_summary: input.last_summary ?? null,
+          stream_id: input.stream_id ?? null,
+          kind: input.kind ?? "implementer",
         });
       const agent = this.getAgent(id)!;
       this.event("agent.registered", { agent });
@@ -532,6 +571,70 @@ export class Ledger {
     return this.db.prepare("SELECT * FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC").all() as SessionRow[];
   }
 
+  // ---- streams ------------------------------------------------------------
+
+  addStream(input: AddStreamInput): Stream {
+    if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(input.id)) {
+      throw new Error(`Stream name "${input.id}" must be a short slug: lowercase letters, digits and dashes.`);
+    }
+    const status = input.status ?? "open";
+    assertOneOf(status, STREAM_STATUSES, "stream status");
+    return this.db.transaction(() => {
+      if (this.getStream(input.id)) throw new Error(`Stream ${input.id} already exists`);
+      const ts = this.ts();
+      this.db
+        .prepare(
+          `INSERT INTO streams (id, display_name, lane, status, branch, worktree, milestone, owned_paths, depends_on, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.id,
+          input.display_name ?? input.id,
+          input.lane ?? "feature",
+          status,
+          input.branch ?? null,
+          input.worktree ?? null,
+          input.milestone ?? null,
+          JSON.stringify(input.owned_paths ?? []),
+          JSON.stringify(input.depends_on ?? []),
+          ts,
+          ts,
+        );
+      const stream = this.getStream(input.id)!;
+      this.event("stream.added", { stream });
+      return stream;
+    })();
+  }
+
+  updateStream(id: string, patch: StreamPatch): Stream {
+    if (patch.status !== undefined) assertOneOf(patch.status, STREAM_STATUSES, "stream status");
+    return this.db.transaction(() => {
+      const before = this.getStream(id);
+      if (!before) throw new Error(`No stream with id ${id}`);
+      const changes: Record<string, unknown> = {};
+      for (const [field, value] of Object.entries(patch)) {
+        if (value === undefined) continue;
+        if (JSON.stringify(before[field as keyof Stream]) !== JSON.stringify(value)) changes[field] = value;
+      }
+      if (Object.keys(changes).length === 0) return before;
+      const params: Record<string, unknown> = { ...changes, updated_at: this.ts(), id };
+      for (const f of ["owned_paths", "depends_on"]) if (params[f]) params[f] = JSON.stringify(params[f]);
+      const sets = Object.keys(changes).map((f) => `${f} = @${f}`);
+      this.db.prepare(`UPDATE streams SET ${sets.join(", ")}, updated_at = @updated_at WHERE id = @id`).run(params);
+      this.event("stream.updated", { id, to: changes });
+      return this.getStream(id)!;
+    })();
+  }
+
+  getStream(id: string): Stream | undefined {
+    const row = this.db.prepare("SELECT * FROM streams WHERE id = ?").get(id) as RawStream | undefined;
+    return row ? parseStream(row) : undefined;
+  }
+
+  listStreams(): Stream[] {
+    return (this.db.prepare("SELECT * FROM streams ORDER BY created_at, id").all() as RawStream[]).map(parseStream);
+  }
+
   // ---- runs ---------------------------------------------------------------
 
   startRun(input: StartRunInput): Run {
@@ -637,6 +740,12 @@ export class Ledger {
   transaction<T>(fn: () => T): T {
     return this.db.transaction(fn)();
   }
+}
+
+type RawStream = Omit<Stream, "owned_paths" | "depends_on"> & { owned_paths: string; depends_on: string };
+
+function parseStream(row: RawStream): Stream {
+  return { ...row, owned_paths: JSON.parse(row.owned_paths), depends_on: JSON.parse(row.depends_on) };
 }
 
 type RawCheckpoint = Omit<Checkpoint, "decisions" | "next_steps"> & { decisions: string; next_steps: string };

@@ -1,0 +1,166 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli/app.js";
+import { Ledger } from "../../src/ledger/ledger.js";
+import { effectivePriorities, ownsPath } from "../../src/streams/next.js";
+import { git, tempRepo } from "../helpers.js";
+
+async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin?: unknown) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runCli(argv, {
+    cwd,
+    env,
+    out: (t) => out.push(t),
+    err: (t) => err.push(t),
+    stdin: async () => (stdin === undefined ? "" : JSON.stringify(stdin)),
+  });
+  return { code, out: out.join("\n"), err: err.join("\n") };
+}
+
+function repoWith(config: Record<string, unknown>) {
+  const repo = tempRepo();
+  writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify(config));
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "config");
+  return repo;
+}
+
+const ledgerOf = (repo: string) => new Ledger(path.join(repo, ".orchid", "orchid.db"));
+
+describe("orchid next and the stream cap", () => {
+  it("opens streams while slots are free, then continues them, and says why it waits", async () => {
+    const repo = repoWith({ enforcement: "block", maxStreams: 2, lanes: { fix: { min: 0 }, feature: { min: 1 } } });
+    await orchid(repo, ["task", "add", "T1", "Parse config files"]);
+    await orchid(repo, ["task", "add", "T2", "Render the board"]);
+    await orchid(repo, ["task", "add", "T3", "Export CSV"]);
+
+    let next = await orchid(repo, ["next"]);
+    expect(next.out).toContain("Open a feature stream for T1: Parse config files.");
+    expect(next.out).toContain("stream open parse-config-files --lane feature --task T1");
+    expect((await orchid(repo, ["stream", "open", "parser", "--task", "T1", "--owns", "src/parser/**"])).out).toBe("parser: open");
+    expect(readFileSync(path.join(repo, ".orchid", "streams", "parser", "NOTES.md"), "utf8")).toContain("src/parser/**");
+
+    // The open stream has no editor yet, so it comes first.
+    next = await orchid(repo, ["next"]);
+    expect(next.out).toMatch(/^Continue stream parser with T1/);
+    expect(next.out).toContain(path.join(repo, ".orchid", "streams", "parser", "NOTES.md"));
+
+    // Give it an editor, then the next ready task needs a new stream.
+    const w = (await orchid(repo, ["agent", "register", "--role", "worker", "--task", "T1", "--status", "running"])).out;
+    let l = ledgerOf(repo);
+    expect(l.getAgent(w)).toMatchObject({ stream_id: "parser", kind: "implementer" });
+    l.close();
+    expect((await orchid(repo, ["next"])).out).toMatch(/^Open a feature stream for T2/);
+    await orchid(repo, ["stream", "open", "board", "--task", "T2"]);
+    await orchid(repo, ["agent", "register", "--role", "worker", "--task", "T2", "--status", "running"]);
+
+    // Two of two slots in use.
+    next = await orchid(repo, ["next"]);
+    expect(next.out).toContain("Nothing to start: ready work is waiting for a slot (feature: 2 of 2 stream slots in use)");
+    expect(next.out).toContain("streams with an editor at work: parser, board");
+    const refused = await orchid(repo, ["stream", "open", "export", "--task", "T3"]);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain("Refused: no stream slot for lane feature");
+
+    const list = await orchid(repo, ["stream", "list"]);
+    expect(list.out).toContain("Stream slots: 2 of 2.");
+    expect(list.out).toMatch(/parser {2}open {2}feature {2}0\/1 tasks done {2}editor worker-1 on T1 {2}owns src\/parser\/\*\*/);
+  });
+
+  it("keeps a slot for the fix lane, and lets critical work open a fix stream over the cap", async () => {
+    const repo = repoWith({ enforcement: "block", maxStreams: 2, lanes: { fix: { min: 1 }, feature: { min: 1 } } });
+    await orchid(repo, ["task", "add", "F1", "Feature one"]);
+    await orchid(repo, ["task", "add", "F2", "Feature two"]);
+    await orchid(repo, ["task", "add", "B1", "Fix the flaky test", "--lane", "fix"]);
+    await orchid(repo, ["stream", "open", "one", "--task", "F1"]);
+    await orchid(repo, ["agent", "register", "--role", "worker", "--task", "F1", "--status", "running"]);
+    // A second feature stream would take the slot the waiting fix needs.
+    const feature = await orchid(repo, ["stream", "open", "two", "--task", "F2"]);
+    expect(feature.err).toMatch(/kept for another lane/);
+    expect((await orchid(repo, ["next"])).out).toMatch(/Open a fix stream for B1/);
+    await orchid(repo, ["stream", "open", "fixes", "--lane", "fix", "--task", "B1"]);
+
+    // A critical item goes to a fix stream; once the fix stream has merged, it may open one even when the cap is full.
+    await orchid(repo, ["task", "add", "C1", "Main build is red", "--lane", "fix", "--severity", "critical"]);
+    await orchid(repo, ["stream", "update", "fixes", "--status", "merged"]);
+    expect((await orchid(repo, ["next"])).out).toMatch(/Open a fix stream for C1: Main build is red \(critical\)/);
+    await orchid(repo, ["stream", "open", "two", "--task", "F2", "--force"]);
+    await orchid(repo, ["agent", "register", "--role", "worker", "--task", "F2", "--status", "running"]);
+    // Now two streams hold both slots, and the critical fix still opens.
+    expect((await orchid(repo, ["stream", "open", "hotfix", "--lane", "fix", "--task", "C1"])).out).toBe("hotfix: open");
+  });
+
+  it("lowers the cap past the soft usage limit and opens nothing past the hard one", async () => {
+    const repo = repoWith({ maxStreams: 4, lanes: { fix: { min: 1 }, feature: { min: 1 } } });
+    await orchid(repo, ["task", "add", "F1", "Feature"]);
+    await orchid(repo, ["task", "add", "B1", "Bug", "--lane", "fix"]);
+    let l = ledgerOf(repo);
+    l.setSetting("usage.last", JSON.stringify({ status: "allowed_warning", utilization: 0.8, window: "five_hour" }));
+    l.close();
+    expect((await orchid(repo, ["next"])).out).toMatch(/Open a fix stream for B1/);
+    await orchid(repo, ["stream", "open", "fixes", "--lane", "fix", "--task", "B1"]);
+    await orchid(repo, ["agent", "register", "--role", "worker", "--task", "B1", "--status", "running"]);
+    expect((await orchid(repo, ["next"])).out).toContain("usage past the soft limit (80%): half the cap, fix lane only");
+    expect((await orchid(repo, ["stream", "list"])).out).toContain("Stream slots: 1 of 2 (your cap 4;");
+
+    l = ledgerOf(repo);
+    l.setSetting("usage.last", JSON.stringify({ status: "allowed", utilization: 0.95 }));
+    l.close();
+    expect((await orchid(repo, ["next"])).out).toContain("usage at the hard limit (95%): no new streams");
+  });
+
+  it("refuses a second editor in a stream at spawn, but allows a reviewer", async () => {
+    const repo = repoWith({ enforcement: "block" });
+    await orchid(repo, ["task", "add", "T1", "a"]);
+    await orchid(repo, ["task", "add", "T2", "b"]);
+    await orchid(repo, ["stream", "open", "s1", "--task", "T1,T2"]);
+    await orchid(repo, ["agent", "register", "--role", "worker", "--id", "w1", "--task", "T1", "--status", "running"]);
+    await orchid(repo, ["agent", "register", "--role", "worker", "--id", "w2", "--task", "T2"]);
+    await orchid(repo, ["agent", "register", "--role", "worker", "--id", "r1", "--task", "T1", "--kind", "reviewer"]);
+    const spawn = (id: string) =>
+      orchid(repo, ["hook", "pre-tool-use"], {}, { cwd: repo, session_id: "s", tool_name: "Agent", tool_input: { prompt: `[orchid:${id}] go` } });
+    const second = await spawn("w2");
+    expect(JSON.parse(second.out).hookSpecificOutput.permissionDecisionReason).toContain("already has an editor (w1 on T1)");
+    expect((await spawn("r1")).out).toBe("");
+  });
+
+  it("opens waiting streams and queues a merge of main into open ones when a stream merges", async () => {
+    const repo = repoWith({});
+    await orchid(repo, ["stream", "open", "base"]);
+    await orchid(repo, ["stream", "open", "other"]);
+    expect((await orchid(repo, ["stream", "open", "later", "--depends", "base"])).out).toBe("later: waiting (waiting for base to merge)");
+    await orchid(repo, ["stream", "update", "base", "--status", "merged"]);
+    const l = ledgerOf(repo);
+    expect(l.getStream("later")!.status).toBe("open");
+    expect(l.getTask("other-sync-base")).toMatchObject({ stream_id: "other", status: "ready", title: "Merge main into other (after base merged)" });
+    l.close();
+  });
+
+  it("routes a task to the stream that owns its area, and appends stream notes", async () => {
+    const repo = repoWith({});
+    await orchid(repo, ["stream", "open", "web", "--owns", "web/**"]);
+    expect((await orchid(repo, ["task", "add", "T1", "Fix the login form", "--area", "web/login/form.tsx"])).out).toBe("T1 (routed to stream web)");
+    const note = await orchid(repo, ["stream", "note", "web", "Forms use the shared validator in web/lib."]);
+    expect(readFileSync(note.out, "utf8")).toMatch(/- \d{4}-\d{2}-\d{2}: Forms use the shared validator in web\/lib\.\n$/);
+  });
+});
+
+describe("stream helpers", () => {
+  it("matches owned path globs", () => {
+    expect(ownsPath(["web/**"], "web/a/b.ts")).toBe(true);
+    expect(ownsPath(["web"], "web/a.ts")).toBe(true);
+    expect(ownsPath(["src/*.ts"], "src/a.ts")).toBe(true);
+    expect(ownsPath(["src/*.ts"], "src/x/a.ts")).toBe(false);
+    expect(ownsPath(["web/**"], "webby/a.ts")).toBe(false);
+  });
+
+  it("lifts a dependency to the priority of the tasks waiting on it", () => {
+    const t = (id: string, priority: number, depends_on: string[] = []) =>
+      ({ id, priority, depends_on, status: "ready" }) as unknown as Parameters<typeof effectivePriorities>[0][number];
+    const eff = effectivePriorities([t("A", 0), t("B", 0, ["A"]), t("C", 5, ["B"])]);
+    expect(eff.get("A")).toBe(5);
+    expect(eff.get("B")).toBe(5);
+  });
+});
