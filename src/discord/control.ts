@@ -2,7 +2,7 @@ import { loadConfig } from "../config.js";
 import type { Agent, LedgerEvent, Question, Stream, Task } from "../ledger/ledger.js";
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
-import { activeEditor, nextWork, usageBudget } from "../streams/next.js";
+import { activeEditor, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
 import type { SupervisorListener, SupervisorState } from "../supervisor/supervisor.js";
 import { splitMessage, type Button, type ChatClient, type Forum, type SlashCommand } from "./chat.js";
 import { isFromOwner } from "./hello.js";
@@ -19,7 +19,7 @@ export interface SupervisorControl {
     limit?: { resumeAt: string; window: string | null; pausedTasks: string[] } | null;
   };
   on(listener: SupervisorListener): void;
-  sendFromHuman(text: string): void;
+  sendFromHuman(text: string, owner?: boolean): void;
   requestClear(): void;
   pause(): Promise<void>;
   resume(): Promise<void>;
@@ -189,7 +189,7 @@ export class ControlBot {
         await this.post("orchestrator", "No supervisor is running, so there is no orchestrator to talk to.");
         return;
       }
-      this.options.supervisor.sendFromHuman(text);
+      this.options.supervisor.sendFromHuman(text, true);
     });
     this.client.onButton((press) => {
       if (this.options.shared && press.channelId !== this.ids.inbox) return;
@@ -201,7 +201,8 @@ export class ControlBot {
     });
 
     this.options.supervisor?.on({
-      text: (t) => void this.post("orchestrator", t),
+      // Only the orchestrator's answer to the owner; its step-by-step text stays out of Discord.
+      reply: (t) => void this.post("orchestrator", t),
       alert: (t) => void this.post("alerts", t),
       cleared: (c) =>
         void this.post(
@@ -266,6 +267,7 @@ export class ControlBot {
       await this.postInboxCards();
       await this.postUnsentQuestions();
       await this.postDailyTally();
+      await this.updateBoard();
     } finally {
       this.syncing = false;
     }
@@ -370,6 +372,89 @@ export class ControlBot {
     }
   }
 
+  // ---- #orchestrator: the feed and the board --------------------------------------------
+
+  /** A task by name, for people: "**Add sum.js** (M1)". */
+  private taskName(t: Pick<Task, "id" | "title">): string {
+    return `**${t.title}** (${t.id})`;
+  }
+
+  /**
+   * One short line in #orchestrator per event that matters to the owner, written by Orchid from
+   * the ledger, never by the model: a task started, finished, got blocked or paused, or a stream
+   * finished and waits to be merged.
+   */
+  private async feedLine(task: Task, status: string): Promise<void> {
+    const where = task.stream_id ? ` in ${this.ledger.getStream(task.stream_id)?.display_name ?? task.stream_id}` : "";
+    const line: Partial<Record<string, string>> = {
+      running: `Started ${this.taskName(task)}${where}.`,
+      done: `Done: ${this.taskName(task)}${where}.`,
+      blocked: `Blocked: ${this.taskName(task)}${where}. See #alerts.`,
+      paused: `Paused: ${this.taskName(task)}${where}.`,
+    };
+    const text = line[status];
+    if (!text) return;
+    await this.post("orchestrator", text);
+    if (status === "done" && task.stream_id) {
+      const stream = this.ledger.getStream(task.stream_id);
+      if (stream && awaitingMerge(this.ledger, stream)) await this.post("orchestrator", `Stream ${stream.display_name} has finished all its tasks and waits to be merged (branch ${stream.branch ?? "?"}). Its slot is free.`);
+    }
+  }
+
+  /** The board: one message in #orchestrator, edited in place (and pinned when the bot may). */
+  boardText(): string {
+    const config = loadConfig(this.options.project.paths.root);
+    const tasks = this.ledger.listTasks();
+    const streams = this.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
+    const budget = usageBudget(this.ledger, config);
+    const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
+    const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (${budget.reason})` : ""}.`];
+    for (const x of streams) {
+      const mine = tasks.filter((t) => t.stream_id === x.id && t.status !== "dropped");
+      const done = mine.filter((t) => t.status === "done").length;
+      const current = mine.find((t) => t.status === "running" || t.status === "verifying") ?? mine.find((t) => t.status === "blocked" || t.status === "paused");
+      const state = awaitingMerge(this.ledger, x)
+        ? "done, waiting to merge"
+        : current
+          ? `${current.status === "verifying" ? "checking" : current.status === "running" ? "working on" : current.status} ${this.taskName(current)}`
+          : activeEditor(this.ledger, x.id)
+            ? "working"
+            : "idle";
+      lines.push(`- **${x.display_name}**: ${state}. ${done} of ${mine.length} done.`);
+    }
+    if (!streams.length) lines.push("- No streams open.");
+    const loose = tasks.filter((t) => !t.stream_id);
+    const ready = loose.filter((t) => t.status === "ready" || t.status === "paused");
+    if (ready.length) lines.push(`Up next: ${ready.slice(0, 4).map((t) => this.taskName(t)).join(", ")}${ready.length > 4 ? ` and ${ready.length - 4} more` : ""}.`);
+    const planned = loose.filter((t) => t.status === "planned").length;
+    const inbox = loose.filter((t) => t.status === "inbox").length;
+    const questions = this.ledger.listQuestions("open").length;
+    const rest = [planned ? `${planned} being planned` : "", inbox ? `${inbox} in the inbox` : "", questions ? `${questions} question${questions === 1 ? "" : "s"} for you in #inbox` : ""].filter(Boolean);
+    if (rest.length) lines.push(`${rest.join(", ")}.`.replace(/^./, (c) => c.toUpperCase()));
+    return lines.join("\n");
+  }
+
+  private async updateBoard(): Promise<void> {
+    const text = this.boardText();
+    if (this.ledger.getSetting("discord.boardText") === text) return;
+    const id = this.ledger.getSetting("discord.boardMessage");
+    const stamped = `${text}\n-# Updated <t:${Math.floor(Date.now() / 1000)}:R>`;
+    try {
+      if (id) {
+        await this.client.editMessage(this.ids.orchestrator, id, stamped);
+      } else {
+        const msg = await this.client.send(this.ids.orchestrator, stamped);
+        this.ledger.setSetting("discord.boardMessage", msg.id);
+        await this.client.pinMessage?.(this.ids.orchestrator, msg.id).catch(() => {});
+      }
+      this.ledger.setSetting("discord.boardText", text);
+    } catch (err) {
+      // The board message was deleted: post a new one next time.
+      if (id) this.ledger.setSetting("discord.boardMessage", undefined);
+      console.error("updating the board failed:", (err as Error).message);
+    }
+  }
+
   // ---- questions ----------------------------------------------------------------
 
   private questionText(q: Question): string {
@@ -463,6 +548,7 @@ export class ControlBot {
 
   private async onTaskUpdated(id: string, to: Partial<Task>): Promise<void> {
     const streamTask = this.ledger.getTask(id);
+    if (streamTask && to.status) await this.feedLine(streamTask, to.status);
     if (streamTask?.stream_id) {
       if (to.status) await this.streamLine(streamTask.stream_id, `${id}: ${to.status}${streamTask.owner_agent ? ` (${streamTask.owner_agent})` : ""}`);
       return;
@@ -537,6 +623,7 @@ export class ControlBot {
         const next = nextWork(this.ledger, loadConfig(this.options.project.paths.root), this.options.project.paths.dir);
         if (next.action === "continue") return reply(`Continue stream **${next.stream.id}** with ${next.task.id}: ${next.task.title}${next.resumed ? " (interrupted earlier)" : ""}.`);
         if (next.action === "open") return reply(`Open a ${next.lane} stream for ${next.task.id}: ${next.task.title}${next.critical ? " (critical)" : ""}.`);
+        if (next.action === "plan") return reply(`Plan ${next.task.id}: ${next.task.title}, then mark it ready.`);
         return reply(`Nothing to start: ${next.reason}`);
       }
       case "streams":
@@ -629,12 +716,12 @@ export class ControlBot {
     const config = loadConfig(this.options.project.paths.root);
     const streams = this.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
     const budget = usageBudget(this.ledger, config);
-    const holding = streams.filter((x) => x.status === "open" || x.status === "review").length;
+    const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
     const lines = [`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap ${config.maxStreams}; ${budget.reason})` : ""}.`];
     for (const x of streams) {
       const editor = activeEditor(this.ledger, x.id);
       const tasks = this.ledger.listTasks().filter((t) => t.stream_id === x.id);
-      lines.push(`**${x.display_name}** ${x.status}, ${x.lane}: ${tasks.filter((t) => t.status === "done").length}/${tasks.length} done${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""}`);
+      lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? "done, waiting to merge" : x.status}, ${x.lane}: ${tasks.filter((t) => t.status === "done").length}/${tasks.length} done${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""}`);
     }
     return lines.join("\n");
   }

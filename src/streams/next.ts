@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { type Budget, usageBudget } from "./usage.js";
@@ -10,6 +11,23 @@ import type { Agent, Ledger, Stream, Task } from "../ledger/ledger.js";
 
 /** Streams that hold a slot: open ones, and ones in review (their PR is still running checks). */
 const HOLDS_SLOT = new Set(["open", "review"]);
+
+/**
+ * Whether a stream holds one of the `maxStreams` slots: it is open or in review and still has
+ * work (an unfinished task, or an editor at work). A stream whose tasks are all done waits to
+ * be merged without blocking new work (round 3: finished, unmerged streams starved the rest).
+ */
+export function holdsSlot(ledger: Ledger, stream: Stream): boolean {
+  if (!HOLDS_SLOT.has(stream.status)) return false;
+  const tasks = ledger.listTasks().filter((t) => t.stream_id === stream.id);
+  if (!tasks.length) return true; // just opened
+  return tasks.some((t) => t.status !== "done" && t.status !== "dropped") || !!activeEditor(ledger, stream.id);
+}
+
+/** Open or in-review streams whose tasks are all done: waiting for a merge, holding no slot. */
+export function awaitingMerge(ledger: Ledger, stream: Stream): boolean {
+  return HOLDS_SLOT.has(stream.status) && !holdsSlot(ledger, stream);
+}
 
 export { usageBudget, type Budget, type UsageLevel } from "./usage.js";
 
@@ -37,6 +55,8 @@ export function effectivePriorities(tasks: Task[]): Map<string, number> {
 export type NextResult =
   | { action: "continue"; stream: Stream; task: Task; resumed: boolean; notes: string }
   | { action: "open"; lane: string; task: Task; suggestedName: string; critical: boolean }
+  /** A planned task whose dependencies are done needs its plan checked (`orchid next` drafts one if missing). */
+  | { action: "plan"; task: Task; plan: string; exists: boolean; waiting?: string }
   | { action: "wait"; reason: string };
 
 export function streamNotesPath(orchidDir: string, streamId: string): string {
@@ -53,7 +73,7 @@ export function activeEditor(ledger: Ledger, streamId: string, except?: string):
 /** Whether a new stream may open in `lane` now, and why not. */
 export function canOpen(ledger: Ledger, config: OrchidConfig, lane: string, options: { critical?: boolean } = {}): { ok: boolean; reason?: string; budget: Budget } {
   const budget = usageBudget(ledger, config);
-  const streams = ledger.listStreams().filter((s) => HOLDS_SLOT.has(s.status));
+  const streams = ledger.listStreams().filter((s) => holdsSlot(ledger, s));
   const inLane = (l: string) => streams.filter((s) => s.lane === l).length;
   // Critical work may open a fix stream even over the cap, if none is open.
   if (options.critical && lane === "fix" && inLane("fix") === 0 && budget.level !== "limited") return { ok: true, budget };
@@ -147,14 +167,27 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     refusals.push(`${lane}: ${check.reason}`);
   }
 
-  // 3. Nothing to start. Say why.
+  // 3. Nothing can start, but a planned task can be made ready: plan it while slots are busy.
+  const plannable = tasks.filter((t) => t.status === "planned" && depsDone(ledger, t)).sort(byRank);
+  if (plannable[0]) {
+    const plan = path.join(orchidDir, "plans", `${plannable[0].id}.md`);
+    return {
+      action: "plan",
+      task: plannable[0],
+      plan,
+      exists: existsSync(plan),
+      waiting: refusals.length ? `ready work is waiting for a slot (${[...new Set(refusals)].join("; ")})` : undefined,
+    };
+  }
+
+  // 4. Nothing to start. Say why.
   const busy = open.filter((s) => activeEditor(ledger, s.id)).map((s) => s.id);
   const inbox = tasks.filter((t) => t.status === "inbox").length;
   const planned = tasks.filter((t) => t.status === "planned").length;
   const parts: string[] = [];
   if (refusals.length) parts.push(`ready work is waiting for a slot (${[...new Set(refusals)].join("; ")})`);
   if (busy.length) parts.push(`streams with an editor at work: ${busy.join(", ")}`);
-  if (planned) parts.push(`${planned} planned task(s) need a plan file and \`orchid task ready\``);
+  if (planned) parts.push(`${planned} planned task(s) wait for the tasks they depend on`);
   if (inbox) parts.push(`${inbox} inbox item(s) wait for the owner to promote them`);
   return { action: "wait", reason: parts.length ? parts.join(". ") + "." : "Nothing is ready. The roadmap may be done." };
 }

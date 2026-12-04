@@ -139,6 +139,12 @@ export class DiscordJsChatClient implements ChatClient {
     await message.edit(buttons ? { content, components: rows(buttons) } : { content });
   }
 
+  async pinMessage(channelId: string, messageId: string): Promise<void> {
+    const channel = await this.textChannel(channelId);
+    if (!("messages" in channel)) throw new Error(`Channel ${channelId} has no messages`);
+    await (await channel.messages.fetch(messageId)).pin();
+  }
+
   onMessage(handler: MessageHandler): void {
     this.client.on(Events.MessageCreate, (message: Message) => {
       if (message.guildId !== this.guildId) return;
