@@ -23,8 +23,11 @@ export interface CompactionsAllowed {
   stream: number;
 }
 
-/** How strictly the gates and the test-scheduling rule are applied. */
-export type Enforcement = "off" | "warn" | "block";
+/**
+ * How strictly a gate is applied. Projects and streams use off, warn or block; strict is for one
+ * task only (block, no ratchet exceptions, a clean adversarial review, evidence on the final commit).
+ */
+export type Enforcement = "off" | "warn" | "block" | "strict";
 
 /** Project settings, read from `orchid.config.json` at the repository root. */
 export interface OrchidConfig {

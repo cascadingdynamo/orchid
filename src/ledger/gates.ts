@@ -100,7 +100,16 @@ export function taskWorktree(ctx: GateContext, task: Task): string {
 }
 
 /** Check whether `task` may move to `to`. Backward moves, blocked, paused and dropped are always allowed. */
-export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options: { promoted?: boolean } = {}): GateResult {
+/** The latest adversarial review recorded for a task (`orchid task review --adversarial`). */
+export function adversarialReview(ledger: Ledger, taskId: string): { verdict: string; commit: string | null } | undefined {
+  const e = ledger
+    .listEvents({ kind: "task.reviewed", limit: 100_000 })
+    .filter((x) => x.payload.task === taskId && x.payload.adversarial)
+    .at(-1);
+  return e ? { verdict: String(e.payload.verdict), commit: (e.payload.commit as string | null) ?? null } : undefined;
+}
+
+export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options: { promoted?: boolean; strict?: boolean } = {}): GateResult {
   const from = task.status;
   if (from === to) return { ok: true };
   if (to === "blocked" || to === "paused" || to === "dropped" || to === "inbox") return { ok: true };
@@ -186,6 +195,20 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         const missing = regressionTestCheck(ctx.ledger, ctx.config, task, cwd);
         if (missing) return { ok: false, reason: missing, gate: "regression" };
       }
+      // Strict (high risk, or set for this task): an adversarial review that came back clean on this commit.
+      if (options.strict) {
+        const review = adversarialReview(ctx.ledger, task.id);
+        if (!review || review.verdict !== "clean" || review.commit !== state.commit) {
+          return {
+            ok: false,
+            reason:
+              `${task.id} is strict and needs a clean adversarial review of ${state.commit.slice(0, 10)}` +
+              (review ? ` (the last one was ${review.verdict} on ${review.commit?.slice(0, 10) ?? "an unknown commit"})` : "") +
+              `. Have the orchid:reviewer subagent review it adversarially, then \`orchid task review ${task.id} --adversarial --verdict clean\`.`,
+            gate: "review",
+          };
+        }
+      }
       return { ok: true };
     }
   }
@@ -213,6 +236,6 @@ export function enforce(ledger: Ledger, mode: Enforcement, task: Task, to: TaskS
     ledger.logEvent("gate.would_block", payload, options.actor);
     return { ...result, applied: true, warning: `Warning (block mode would refuse this): ${result.reason}` };
   }
-  ledger.logEvent("gate.blocked", payload, options.actor);
+  ledger.logEvent("gate.blocked", { ...payload, mode }, options.actor);
   return { ...result, applied: false };
 }

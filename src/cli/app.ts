@@ -29,12 +29,13 @@ import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from ".
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { joinCommand, runJob } from "../jobs/run.js";
 import { ciVerdict, GhCiSource, type CiSource } from "../github/ci.js";
-import { formatGatesReport, gatesReport } from "../ledger/gates-report.js";
+import { formatGatesReport, gatesReport, streamPromotions } from "../ledger/gates-report.js";
 import { GhIssueSource, publishPromoted, QUEUED_LABEL, type IssueSource } from "../github/issues.js";
 import { checkAccess, formatRecordResult, previewGitHub, recordOptions, syncGitHub, type ProjectBoard } from "../github/record.js";
 import { ADR_LABEL, adrBody, renderRoadmap } from "../github/roadmap.js";
 import { findDuplicate, findOpenQuestion } from "../ledger/inbox.js";
 import { registerUpdateCommand } from "./update.js";
+import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
 import { pluginHookDuplicate } from "../plugin/plugin.js";
 import { RESTART_CODE, type Shell } from "../update/update.js";
 
@@ -263,7 +264,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     if (!task) throw new Error(`No task with id ${id}`);
     if (opts.force && deps.env.ORCHID_ROLE) throw new Error("--force is for the owner, not for agents.");
     const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root, config };
-    let result = checkMove(ctx, task, to, { promoted: opts.promoted });
+    const strict = effectiveMode(p.ledger, config, "review", task) === "strict";
+    let result = checkMove(ctx, task, to, { promoted: opts.promoted, strict });
     // A high-risk plan asks the owner once; the answer is an ordinary ledger question.
     if (!result.ok && to === "ready" && result.patch?.risk === "high" && !p.ledger.listQuestions().some((q) => q.agent_id === approvalTag(id))) {
       const q = p.ledger.askQuestion({
@@ -273,7 +275,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       });
       result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
     }
-    const outcome = enforce(p.ledger, gateMode(config, result.gate), task, to, result, { force: opts.force, actor: deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? "agent" : "cli") });
+    const outcome = enforce(p.ledger, effectiveMode(p.ledger, config, result.gate, result.patch?.risk ? { ...task, risk: result.patch.risk } : task), task, to, result, { force: opts.force, actor: deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? "agent" : "cli") });
     if (!outcome.applied) {
       deps.err(`Refused: ${result.reason}`);
       return false;
@@ -489,6 +491,55 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const t = open().ledger.updateTask(id, { priority: parseIntStrict(n) });
       refresh();
       deps.out(`${t.id}: priority ${t.priority}`);
+    });
+
+  task
+    .command("show <id>")
+    .description("A task: status, stream, plan, risk, its effective gate mode, and its last runs and reviews.")
+    .option("--json", "print JSON")
+    .action((id: string, opts: { json?: boolean }) => {
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      const t = p.ledger.getTask(id);
+      if (!t) throw new Error(`No task with id ${id}`);
+      const mode = effectiveMode(p.ledger, config, undefined, t);
+      const runs = p.ledger.listRuns({ task_id: id, limit: 5 });
+      const reviews = p.ledger.listEvents({ kind: "task.reviewed", limit: 100_000 }).filter((e) => e.payload.task === id).slice(-3);
+      if (opts.json) return json({ ...t, mode, runs, reviews: reviews.map((e) => e.payload) });
+      deps.out(
+        [
+          `${t.id}: ${t.title}`,
+          `Status ${t.status} · lane ${t.lane}${t.stream_id ? ` · stream ${t.stream_id}` : ""}${t.risk ? ` · ${t.risk} risk` : ""}${t.issue ? ` · issue #${t.issue}` : ""}`,
+          `Gate mode: ${mode}${mode === "strict" ? " (block, no ratchet exceptions, a clean adversarial review and evidence on the final commit)" : ""}`,
+          t.plan_path ? `Plan: ${t.plan_path}` : "",
+          t.depends_on.length ? `Depends on: ${t.depends_on.join(", ")}` : "",
+          ...(runs.length ? ["Runs:", ...runs.map((r) => `  #${r.id} ${r.kind} ${r.exit_code === 0 ? "passed" : r.exit_code === null ? "running" : `failed (${r.exit_code})`} on ${r.commit_sha?.slice(0, 10) ?? "?"}${r.clean ? "" : " (dirty tree)"}: ${r.command}`)] : []),
+          ...(reviews.length ? ["Reviews:", ...reviews.map((e) => `  ${e.payload.adversarial ? "adversarial " : ""}${e.payload.verdict} on ${String(e.payload.commit ?? "?").slice(0, 10)}${e.payload.summary ? `: ${e.payload.summary}` : ""}`)] : []),
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      );
+    });
+
+  task
+    .command("review <id>")
+    .description("Record a review of the task's head commit (the orchid:reviewer subagent runs this). A strict task needs a clean adversarial one to be done; gaming flagged by a review counts as a failed attempt.")
+    .requiredOption("--verdict <verdict>", "clean, issues, or gaming (changes made to satisfy a metric, not to improve the code)")
+    .option("--adversarial", "an adversarial review (needed for strict tasks)")
+    .option("--summary <text>", "what was found, one issue per line with file and line")
+    .action((id: string, opts: { verdict: string; adversarial?: boolean; summary?: string }) => {
+      const p = open();
+      const t = p.ledger.getTask(id);
+      if (!t) throw new Error(`No task with id ${id}`);
+      if (!["clean", "issues", "gaming"].includes(opts.verdict)) throw new Error("--verdict is clean, issues or gaming.");
+      const commit = gitState(taskWorktree({ ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root }, t)).commit;
+      p.ledger.logEvent("task.reviewed", { task: id, verdict: opts.verdict, adversarial: Boolean(opts.adversarial), commit, summary: opts.summary ?? null }, deps.env.ORCHID_ACTOR || "reviewer");
+      if (opts.verdict === "gaming") {
+        // Gaming a ratchet (meaningless assertions, artificial file splits) counts against the task's retry budget.
+        p.ledger.logEvent("ratchet.gaming", { task: id, commit, summary: opts.summary ?? null }, "reviewer");
+      }
+      refresh();
+      deps.out(`${id}: ${opts.adversarial ? "adversarial " : ""}review ${opts.verdict} on ${commit?.slice(0, 10) ?? "an unknown commit"}.`);
     });
 
   program
@@ -1090,18 +1141,51 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(`Image ${post.id} (${post.name}) will appear in ${where}.`);
     });
 
-  program
-    .command("gates")
-    .description("The task and code gates.")
+  const gates = program.command("gates").description("The task and code gates.");
+  gates
     .command("report")
-    .description("Per gate: how often block mode would have refused, and which gates are quiet enough to move to block.")
+    .description("Per gate: how often block mode would have refused, which gates are quiet enough to move to block, and which streams could.")
     .option("--days <n>", "how far back", parseIntStrict, 7)
     .option("--json", "print JSON")
     .action((opts: { days: number; json?: boolean }) => {
       const p = open();
-      const rows = gatesReport(p.ledger, loadConfig(p.paths.root), opts.days);
-      if (opts.json) return json(rows);
-      deps.out(formatGatesReport(rows, opts.days));
+      const config = loadConfig(p.paths.root);
+      const rows = gatesReport(p.ledger, config, opts.days);
+      const streams = streamPromotions(p.ledger, config, opts.days);
+      if (opts.json) return json({ gates: rows, streams });
+      deps.out(formatGatesReport(rows, opts.days, streams));
+    });
+  gates
+    .command("set <gate> <mode>")
+    .description(
+      'Set a gate\'s mode ("all" for every gate) for a stream (off, warn, block) or a task (block, strict). Tightening applies at once; loosening a stream needs the owner, and a task never loosens.',
+    )
+    .option("--stream <id>", "the stream")
+    .option("--task <id>", "the task")
+    .action((gate: string, mode: string, opts: { stream?: string; task?: string }) => {
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      if (Boolean(opts.stream) === Boolean(opts.task)) throw new Error("Give --stream or --task (one of them).");
+      const actor = deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? deps.env.ORCHID_ROLE : "owner");
+      const r = opts.stream
+        ? setStreamMode(p.ledger, config, opts.stream, gate, mode as StreamLevel, { owner: !deps.env.ORCHID_ROLE, actor })
+        : setTaskMode(p.ledger, config, opts.task!, gate, mode as "block" | "strict", actor);
+      refresh();
+      deps.out(r.message);
+    });
+  gates
+    .command("show")
+    .description("The modes in force: the project's, each stream's, and each open task's effective mode.")
+    .action(() => {
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      deps.out(`Project: ${config.enforcement}${Object.keys(config.gates).length ? ` (${Object.entries(config.gates).map(([g, m]) => `${g} ${m}`).join(", ")})` : ""}`);
+      for (const s of p.ledger.listStreams().filter((x) => x.status !== "dropped" && x.status !== "merged")) {
+        deps.out(`Stream ${s.id}: ${describeStreamModes(p.ledger, config, s.id)}`);
+        for (const t of p.ledger.listTasks().filter((x) => x.stream_id === s.id && x.status !== "done" && x.status !== "dropped")) {
+          deps.out(`  ${t.id}${t.risk ? ` (${t.risk} risk)` : ""}: ${effectiveMode(p.ledger, config, undefined, t)}`);
+        }
+      }
     });
 
   program

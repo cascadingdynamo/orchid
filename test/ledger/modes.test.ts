@@ -1,0 +1,99 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
+import { runCli } from "../../src/cli/app.js";
+import { gatesReport, streamPromotions } from "../../src/ledger/gates-report.js";
+import { effectiveMode, setStreamMode, setTaskMode, streamMode } from "../../src/ledger/modes.js";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { buildBoard } from "../../src/streams/board.js";
+import path from "node:path";
+import { FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
+
+function setup(config: Partial<OrchidConfig> = {}) {
+  const repo = tempRepo();
+  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const ledger = project.ledger;
+  ledger.addStream({ id: "parser", lane: "feature" });
+  const add = (id: string, risk?: "low" | "medium" | "high") => ledger.addTask({ id, title: id, stream_id: "parser", ...(risk ? { risk } : {}) });
+  return { repo, project, ledger, add, config: { ...DEFAULT_CONFIG, ...config } };
+}
+
+describe("gate modes per project, stream and task", () => {
+  it("layers project, stream and risk tier: low follows the stream, medium is at least block, high is strict", () => {
+    const t = setup({ enforcement: "warn", gates: { reuse: "off" } });
+    const low = t.add("T1", "low");
+    const med = t.add("T2", "medium");
+    const high = t.add("T3", "high");
+    expect(effectiveMode(t.ledger, t.config, "evidence", low)).toBe("warn");
+    expect(effectiveMode(t.ledger, t.config, "evidence", med)).toBe("block");
+    expect(effectiveMode(t.ledger, t.config, "evidence", high)).toBe("strict");
+    // A gate the project turned off stays off, whatever the tier.
+    expect(effectiveMode(t.ledger, t.config, "reuse", high)).toBe("off");
+
+    setStreamMode(t.ledger, t.config, "parser", "all", "block", { owner: false, actor: "orchestrator" });
+    expect(effectiveMode(t.ledger, t.config, "evidence", t.ledger.getTask("T1"))).toBe("block");
+    expect(streamMode(t.ledger, t.config, "plan", "parser")).toBe("block");
+  });
+
+  it("tightening is free; an agent's loosening waits for the owner's yes; the owner's applies at once", () => {
+    const t = setup();
+    expect(setStreamMode(t.ledger, t.config, "parser", "evidence", "block", { owner: false, actor: "orchestrator" }).applied).toBe(true);
+    const asked = setStreamMode(t.ledger, t.config, "parser", "evidence", "warn", { owner: false, actor: "orchestrator" });
+    expect(asked).toMatchObject({ applied: false, question: expect.any(Number) });
+    expect(streamMode(t.ledger, t.config, "evidence", "parser")).toBe("block");
+    expect(setStreamMode(t.ledger, t.config, "parser", "evidence", "warn", { owner: false, actor: "orchestrator" }).message).toContain("Already waiting");
+    t.ledger.answerQuestion(asked.question!, "yes");
+    expect(streamMode(t.ledger, t.config, "evidence", "parser")).toBe("warn");
+    expect(t.ledger.eventsSince(0, "gates.changed").at(-1)!.payload).toMatchObject({ to: "warn", approved: `question #${asked.question}` });
+
+    // A no leaves it as it was.
+    setStreamMode(t.ledger, t.config, "parser", "plan", "block", { owner: false, actor: "orchestrator" });
+    const no = setStreamMode(t.ledger, t.config, "parser", "plan", "off", { owner: false, actor: "orchestrator" });
+    t.ledger.answerQuestion(no.question!, "no");
+    expect(streamMode(t.ledger, t.config, "plan", "parser")).toBe("block");
+
+    expect(setStreamMode(t.ledger, t.config, "parser", "plan", "warn", { owner: true, actor: "owner" }).applied).toBe(true);
+    expect(() => setStreamMode(t.ledger, t.config, "parser", "plan", "strict" as never, { owner: true, actor: "owner" })).toThrow(/Strict is for one task/);
+  });
+
+  it("a task can be made strict, never looser", () => {
+    const t = setup();
+    t.add("T1", "low");
+    expect(setTaskMode(t.ledger, t.config, "T1", "all", "strict", "orchestrator").applied).toBe(true);
+    expect(effectiveMode(t.ledger, t.config, "evidence", t.ledger.getTask("T1"))).toBe("strict");
+    expect(() => setTaskMode(t.ledger, t.config, "T1", "all", "warn", "orchestrator")).toThrow(/only be made stricter/);
+    expect(setTaskMode(t.ledger, t.config, "T1", "all", "block", "orchestrator").applied).toBe(false);
+  });
+
+  it("shows modes on the board and suggests per-stream promotions", () => {
+    const t = setup();
+    t.add("T1", "high");
+    t.add("T2");
+    const board = buildBoard(t.ledger, t.config);
+    expect(board.rows[0]!.gates).toBe("warn (project)");
+    expect(board.rows[0]!.stages.ready.map((c) => c.mode)).toEqual(["strict", "warn"]);
+    t.ledger.updateTask("T2", { status: "done" });
+    expect(streamPromotions(t.ledger, t.config, 7)[0]).toMatchObject({ stream: "parser", mode: "warn", advice: expect.stringContaining("ready for block") });
+    t.ledger.logEvent("gate.would_block", { gate: "evidence", task: "T1", reason: "x" });
+    expect(streamPromotions(t.ledger, t.config, 7)[0]!.advice).toContain("keep warning");
+    expect(gatesReport(t.ledger, t.config, 7).map((r) => r.gate)).toContain("review");
+  });
+
+  it("a strict task needs a clean adversarial review on its head commit to be done", async () => {
+    const t = setup({ enforcement: "block" });
+    const out: string[] = [];
+    const err: string[] = [];
+    const env = { ORCHID_JOBS_DB: path.join(tempDir(), "jobs.db") };
+    const cli = (...args: string[]) => runCli(args, { cwd: t.repo, env, out: (s) => out.push(s), err: (s) => err.push(s), echoRuns: false });
+    t.ledger.addTask({ id: "T9", title: "Risky", status: "verifying", risk: "high" });
+    await cli("run", "test", "--task", "T9", "--", "true");
+    expect(await cli("task", "done", "T9")).not.toBe(0);
+    expect(err.join("\n")).toContain("needs a clean adversarial review");
+    await cli("task", "review", "T9", "--adversarial", "--verdict", "issues", "--summary", "undo path untested");
+    expect(await cli("task", "done", "T9")).not.toBe(0);
+    await cli("task", "review", "T9", "--adversarial", "--verdict", "clean");
+    expect(await cli("task", "done", "T9")).toBe(0);
+    await cli("task", "show", "T9");
+    expect(out.join("\n")).toContain("Gate mode: strict");
+    t.project.close();
+  });
+});

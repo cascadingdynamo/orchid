@@ -1,4 +1,5 @@
-import type { OrchidConfig } from "../config.js";
+import type { Enforcement, OrchidConfig } from "../config.js";
+import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { activeEditor, holdsSlot, usageBudget, type Budget } from "./next.js";
 
@@ -9,6 +10,8 @@ export interface BoardCard {
   title: string;
   status: Task["status"];
   severity: Task["severity"];
+  /** The task's effective gate mode (warn, block, or strict). */
+  mode: Enforcement;
 }
 
 export interface BoardRow {
@@ -17,6 +20,8 @@ export interface BoardRow {
   lane: string;
   status: string;
   editor: { id: string; task: string | null } | null;
+  /** The stream's gate modes, in one line. */
+  gates: string;
   /** Tasks per stage; paused and blocked tasks sit with ready. */
   stages: Record<(typeof BOARD_STAGES)[number], BoardCard[]>;
 }
@@ -30,10 +35,9 @@ export interface Board {
   waiting: { inbox: BoardCard[]; planned: BoardCard[]; ready: BoardCard[] };
 }
 
-const card = (t: Task): BoardCard => ({ id: t.id, title: t.title, status: t.status, severity: t.severity });
-
 /** One row per stream and a column per task stage (design doc, "Names in the feed and board"). */
 export function buildBoard(ledger: Ledger, config: OrchidConfig): Board {
+  const card = (t: Task): BoardCard => ({ id: t.id, title: t.title, status: t.status, severity: t.severity, mode: effectiveMode(ledger, config, undefined, t) });
   const tasks = ledger.listTasks();
   const streams = ledger.listStreams().filter((s) => s.status !== "dropped");
   const rows: BoardRow[] = streams.map((s) => {
@@ -41,7 +45,7 @@ export function buildBoard(ledger: Ledger, config: OrchidConfig): Board {
     const stage = (t: Task) => (t.status === "running" || t.status === "verifying" || t.status === "done" ? t.status : "ready");
     const stages = Object.fromEntries(BOARD_STAGES.map((st) => [st, mine.filter((t) => stage(t) === st).map(card)])) as BoardRow["stages"];
     const editor = activeEditor(ledger, s.id);
-    return { stream: s.id, display: s.display_name, lane: s.lane, status: s.status, editor: editor ? { id: editor.id, task: editor.task_id } : null, stages };
+    return { stream: s.id, display: s.display_name, lane: s.lane, status: s.status, editor: editor ? { id: editor.id, task: editor.task_id } : null, gates: describeStreamModes(ledger, config, s.id), stages };
   });
   const loose = tasks.filter((t) => !t.stream_id);
   return {

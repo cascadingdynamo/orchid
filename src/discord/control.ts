@@ -12,6 +12,7 @@ import type { SupervisorListener, SupervisorState } from "../supervisor/supervis
 import { splitMessage, type Button, type ButtonPress, type FormSubmit, type PollVote, type Reaction, type SelectChoice, type ChatClient, type Forum, type ReplyOptions, type SlashCommand } from "./chat.js";
 import path from "node:path";
 import { listSkills, skillsEmbeds } from "../skills/skills.js";
+import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
 import { orchidRoot } from "../update/update.js";
 import { isFromOwner } from "./hello.js";
 import type { PushNotifier } from "./notify.js";
@@ -1026,7 +1027,9 @@ export class ControlBot {
     for (const x of streams) {
       const editor = activeEditor(this.ledger, x.id);
       const tasks = this.ledger.listTasks().filter((t) => t.stream_id === x.id);
-      lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? "done, waiting to merge" : x.status}, ${x.lane}: ${tasks.filter((t) => t.status === "done").length}/${tasks.length} done${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""}`);
+      lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? "done, waiting to merge" : x.status}, ${x.lane}: ${tasks.filter((t) => t.status === "done").length}/${tasks.length} done${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
+      const tight = tasks.filter((t) => t.status !== "done" && t.status !== "dropped").map((t) => [t.id, effectiveMode(this.ledger, config, undefined, t)] as const).filter(([, m]) => m === "strict" || m === "block");
+      if (tight.length) lines.push(`  ${tight.map(([id, m]) => `${id} ${m}`).join(", ")}`);
     }
     return lines.join("\n");
   }

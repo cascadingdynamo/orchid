@@ -1,3 +1,4 @@
+import { effectiveMode } from "../ledger/modes.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -382,7 +383,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     const task = agent.task_id ? ctx.project.ledger.getTask(agent.task_id) : undefined;
     if (task && ctx.config.enforcement !== "off" && task.status !== "running") {
       const gate = checkMove({ ledger: ctx.project.ledger, orchidDir: ctx.project.paths.dir, root: ctx.project.paths.root, config: ctx.config }, task, "running");
-      const outcome = enforce(ctx.project.ledger, gateMode(ctx.config, gate.gate), task, "running", gate, { actor: "hook" });
+      const outcome = enforce(ctx.project.ledger, effectiveMode(ctx.project.ledger, ctx.config, gate.gate, task), task, "running", gate, { actor: "hook" });
       if (!outcome.applied) return deny(`Orchid: not spawning ${agent.id}. ${gate.reason}`);
       ctx.project.ledger.updateTask(task.id, { status: "running", owner_agent: task.owner_agent ?? agent.id });
     }
