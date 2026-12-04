@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
+import { checkMove, enforce } from "../ledger/gates.js";
 import type { OrchidConfig } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
 import type { Project } from "../ledger/project.js";
@@ -221,6 +223,9 @@ export function subagentStop(payload: HookPayload, ctx: HookContext): HookResult
     },
     "hook",
   );
+  // A worker saying it is finished moves its task to verifying, not done: done needs a passing run.
+  const task = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
+  if (task?.status === "running") ledger.updateTask(task.id, { status: "verifying" });
   ctx.project.snapshot();
   return OK;
 }
@@ -242,9 +247,25 @@ export function isEditable(file: string, root: string, allowed: string[]): boole
 }
 
 export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
-  if (hookRole(payload, ctx) !== "orchestrator") return OK;
   const tool = payload.tool_name ?? "";
   const input = payload.tool_input ?? {};
+
+  // Every role: tests and builds go through `orchid run`, so their results are evidence.
+  if (tool === "Bash" && ctx.config.enforcement !== "off") {
+    const command = String(input.command ?? "");
+    const kind = unwrappedKind(command, ctx.config);
+    if (kind) {
+      const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+      const event = { rule: "unwrapped_run", command: command.slice(0, 300), kind, agent: agent?.id ?? null };
+      if (ctx.config.enforcement === "block") {
+        ctx.project.ledger.logEvent("gate.blocked", event, "hook");
+        return deny(wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined));
+      }
+      ctx.project.ledger.logEvent("gate.would_block", event, "hook");
+    }
+  }
+
+  if (hookRole(payload, ctx) !== "orchestrator") return OK;
 
   if (EDIT_TOOLS.has(tool)) {
     const file = String(input.file_path ?? input.notebook_path ?? "");
@@ -273,6 +294,14 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     if (agent.status !== "queued") {
       ctx.project.ledger.logEvent("guard.denied", { tool, agent: agent.id, reason: `agent is ${agent.status}` }, "hook");
       return deny(`Orchid: agent ${agent.id} is ${agent.status}, not queued. Register a new worker for a new spawn.`);
+    }
+    // The agent's task must be ready to work on: planned, dependencies done.
+    const task = agent.task_id ? ctx.project.ledger.getTask(agent.task_id) : undefined;
+    if (task && ctx.config.enforcement !== "off" && task.status !== "running") {
+      const gate = checkMove({ ledger: ctx.project.ledger, orchidDir: ctx.project.paths.dir, root: ctx.project.paths.root }, task, "running");
+      const outcome = enforce(ctx.project.ledger, ctx.config.enforcement, task, "running", gate, { actor: "hook" });
+      if (!outcome.applied) return deny(`Orchid: not spawning ${agent.id}. ${gate.reason}`);
+      ctx.project.ledger.updateTask(task.id, { status: "running", owner_agent: task.owner_agent ?? agent.id });
     }
     ctx.project.ledger.logEvent("agent.spawn_requested", { id: agent.id, tool_use_id: payload.tool_use_id ?? null }, "hook");
     return OK;

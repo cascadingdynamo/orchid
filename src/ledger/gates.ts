@@ -1,0 +1,187 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import type { Enforcement } from "../config.js";
+import { gitState, type GitState } from "../git/worktrees.js";
+import type { Ledger, Task } from "./ledger.js";
+import type { Risk, TaskStatus } from "./schema.js";
+
+/**
+ * Task gates (design doc, "Task states and gates"). A task moves forward only when the
+ * ledger holds the evidence for the move, and the model never writes that evidence itself.
+ */
+
+export const PLAN_SECTIONS = ["Scope", "Risk", "Test plan", "Files"] as const;
+
+export interface PlanCheck {
+  ok: boolean;
+  missing: string[];
+  risk?: Risk;
+}
+
+/** Where a task's plan lives: `.orchid/plans/<task>.md` in the main worktree, shared by all worktrees. */
+export function planPath(orchidDir: string, taskId: string): string {
+  return path.join(orchidDir, "plans", `${taskId}.md`);
+}
+
+/** A plan needs `## Scope`, `## Risk`, `## Test plan` and `## Files`, each with something under it. Risk says low, medium or high. */
+export function checkPlan(text: string): PlanCheck {
+  const sections = new Map<string, string>();
+  let current: string | undefined;
+  for (const line of text.split(/\r?\n/)) {
+    const h = /^#{1,3}\s+(.+?)\s*$/.exec(line);
+    if (h) {
+      current = h[1]!.toLowerCase();
+      sections.set(current, "");
+    } else if (current) {
+      sections.set(current, sections.get(current)! + line + "\n");
+    }
+  }
+  const missing: string[] = PLAN_SECTIONS.filter((s) => !(sections.get(s.toLowerCase()) ?? "").trim());
+  const riskText = (sections.get("risk") ?? "").toLowerCase();
+  const risk = (["high", "medium", "low"] as const).find((r) => new RegExp(`\\b${r}\\b`).test(riskText));
+  if (!missing.includes("Risk") && !risk) missing.push("Risk (say low, medium or high)");
+  return { ok: missing.length === 0, missing, risk };
+}
+
+export const PLAN_TEMPLATE = `# <task id>: <title>
+
+## Scope
+What changes, and what is deliberately left out.
+
+## Risk
+low | medium | high, and why. High-risk plans wait for the owner's approval.
+
+## Test plan
+Which tests prove it works, run with \`orchid run test --task <id> -- <command>\`.
+
+## Files
+The files or folders this task will touch.
+`;
+
+export interface GateContext {
+  ledger: Ledger;
+  /** The project's `.orchid` folder. */
+  orchidDir: string;
+  /** The main worktree, used when the task has no worktree of its own. */
+  root: string;
+  git?: (cwd: string) => GitState;
+}
+
+export interface GateResult {
+  ok: boolean;
+  reason?: string;
+  /** Fields the move sets as a side effect (plan path, risk). */
+  patch?: Partial<Pick<Task, "plan_path" | "risk">>;
+}
+
+const ORDER: Partial<Record<TaskStatus, number>> = { inbox: 0, planned: 1, ready: 2, running: 3, verifying: 4, done: 5 };
+
+/** The plan-approval question for a task is tagged so it can be found again. */
+export const approvalTag = (taskId: string) => `plan:${taskId}`;
+
+/** Where the task's code is: its owner's worktree, else its stream's, else the main worktree. */
+export function taskWorktree(ctx: GateContext, task: Task): string {
+  const owner = task.owner_agent ? ctx.ledger.getAgent(task.owner_agent) : undefined;
+  if (owner?.worktree_path && existsSync(owner.worktree_path)) return owner.worktree_path;
+  const viaAgent = ctx.ledger.listAgents().find((a) => a.task_id === task.id && a.worktree_path && existsSync(a.worktree_path));
+  if (viaAgent?.worktree_path) return viaAgent.worktree_path;
+  if (task.stream_id) {
+    const row = ctx.ledger.db.prepare("SELECT worktree FROM streams WHERE id = ?").get(task.stream_id) as { worktree: string | null } | undefined;
+    if (row?.worktree && existsSync(row.worktree)) return row.worktree;
+  }
+  return ctx.root;
+}
+
+/** Check whether `task` may move to `to`. Backward moves, blocked, paused and dropped are always allowed. */
+export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options: { promoted?: boolean } = {}): GateResult {
+  const from = task.status;
+  if (from === to) return { ok: true };
+  if (to === "blocked" || to === "paused" || to === "dropped" || to === "inbox") return { ok: true };
+  const fromRank = ORDER[from];
+  const toRank = ORDER[to]!;
+
+  switch (to) {
+    case "planned":
+      if (from === "inbox" && !options.promoted) {
+        return { ok: false, reason: `${task.id} is in the inbox. Only the owner promotes it: \`orchid task promote ${task.id}\` or the Promote button.` };
+      }
+      return { ok: true };
+    case "ready": {
+      // Coming back from running, verifying, blocked or paused: it already passed this gate.
+      if (fromRank !== undefined && fromRank > toRank) return { ok: true };
+      if (from !== "inbox" && from !== "planned") return { ok: true };
+      if (from === "inbox" && !options.promoted) {
+        return { ok: false, reason: `${task.id} is in the inbox. Promote it first: \`orchid task promote ${task.id}\`.` };
+      }
+      const file = planPath(ctx.orchidDir, task.id);
+      if (!existsSync(file)) {
+        return { ok: false, reason: `${task.id} has no plan. Write ${file} with ## Scope, ## Risk, ## Test plan and ## Files (template: ${path.join(ctx.orchidDir, "plans", "TEMPLATE.md")}).` };
+      }
+      const plan = checkPlan(readFileSync(file, "utf8"));
+      if (!plan.ok) return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.` };
+      const patch = { plan_path: file, risk: plan.risk! };
+      if (plan.risk === "high") {
+        const q = ctx.ledger.listQuestions().filter((x) => x.agent_id === approvalTag(task.id)).at(-1);
+        if (!q || q.status !== "answered" || !/^approved?$/i.test(q.answer ?? "")) {
+          return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch };
+        }
+      }
+      return { ok: true, patch };
+    }
+    case "running": {
+      if (fromRank !== undefined && fromRank < ORDER.ready!) {
+        return { ok: false, reason: `${task.id} is ${from}. It must be ready (planned, with a plan file) before work starts.` };
+      }
+      const waiting = task.depends_on.filter((id) => ctx.ledger.getTask(id)?.status !== "done");
+      if (waiting.length) return { ok: false, reason: `${task.id} depends on ${waiting.join(", ")}, not done yet.` };
+      return { ok: true };
+    }
+    case "verifying":
+      if (fromRank !== undefined && fromRank < ORDER.running!) {
+        return { ok: false, reason: `${task.id} is ${from}; it has to be worked on (running) before it is verified.` };
+      }
+      return { ok: true };
+    case "done": {
+      const cwd = taskWorktree(ctx, task);
+      const state = (ctx.git ?? gitState)(cwd);
+      if (!state.commit) return { ok: false, reason: `Could not read the git head in ${cwd}, so ${task.id} has no evidence.` };
+      const run = ctx.ledger.passingRun(task.id, state.commit);
+      if (!run) {
+        return {
+          ok: false,
+          reason:
+            `${task.id} has no passing run on ${state.commit.slice(0, 10)} (${state.branch ?? "detached"} in ${cwd}) from a clean tree. ` +
+            `Commit, then run \`orchid run test --task ${task.id} -- <test command>\`.`,
+        };
+      }
+      if (state.clean === false) return { ok: false, reason: `${cwd} has uncommitted changes. Commit them and run the tests again.` };
+      return { ok: true };
+    }
+  }
+  return { ok: true };
+}
+
+export interface GateOutcome extends GateResult {
+  /** The move went ahead (allowed, warn mode, off, or forced). */
+  applied: boolean;
+  warning?: string;
+}
+
+/**
+ * Apply the enforcement mode to a gate result: off ignores it, warn logs
+ * `gate.would_block` and lets the move through, block refuses. `force` (owner only) always passes and is logged.
+ */
+export function enforce(ledger: Ledger, mode: Enforcement, task: Task, to: TaskStatus, result: GateResult, options: { force?: boolean; actor?: string } = {}): GateOutcome {
+  if (result.ok || mode === "off") return { ...result, applied: true };
+  const payload = { task: task.id, from: task.status, to, reason: result.reason };
+  if (options.force) {
+    ledger.logEvent("gate.forced", payload, options.actor);
+    return { ...result, applied: true, warning: `Forced past the gate: ${result.reason}` };
+  }
+  if (mode === "warn") {
+    ledger.logEvent("gate.would_block", payload, options.actor);
+    return { ...result, applied: true, warning: `Warning (block mode would refuse this): ${result.reason}` };
+  }
+  ledger.logEvent("gate.blocked", payload, options.actor);
+  return { ...result, applied: false };
+}

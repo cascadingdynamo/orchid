@@ -12,6 +12,8 @@ import { initProject } from "../init.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { TEMPLATES, type TemplateName } from "../templates.js";
 import { defaultJobsDbPath, JobQueue } from "../jobs/queue.js";
+import { approvalTag, checkMove, enforce } from "../ledger/gates.js";
+import { SEVERITIES, type Severity } from "../ledger/schema.js";
 import { joinCommand, runJob } from "../jobs/run.js";
 
 export interface CliDeps {
@@ -177,20 +179,61 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   const task = program.command("task").description("Add and update tasks.");
 
+  /** Move a task through its gate, in the project's enforcement mode. Returns false if refused. */
+  const move = (id: string, to: TaskStatus, opts: { force?: boolean; promoted?: boolean } = {}): boolean => {
+    const p = open();
+    const config = loadConfig(p.paths.root);
+    const task = p.ledger.getTask(id);
+    if (!task) throw new Error(`No task with id ${id}`);
+    if (opts.force && deps.env.ORCHID_ROLE) throw new Error("--force is for the owner, not for agents.");
+    const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root };
+    let result = checkMove(ctx, task, to, { promoted: opts.promoted });
+    // A high-risk plan asks the owner once; the answer is an ordinary ledger question.
+    if (!result.ok && to === "ready" && result.patch?.risk === "high" && !p.ledger.listQuestions().some((q) => q.agent_id === approvalTag(id))) {
+      const q = p.ledger.askQuestion({
+        agent_id: approvalTag(id),
+        text: `Approve the high-risk plan for ${id} (${task.title})? It is at ${result.patch.plan_path}.`,
+        options: ["Approve", "Reject"],
+      });
+      result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
+    }
+    const outcome = enforce(p.ledger, config.enforcement, task, to, result, { force: opts.force, actor: deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? "agent" : "cli") });
+    if (!outcome.applied) {
+      deps.err(`Refused: ${result.reason}`);
+      return false;
+    }
+    if (outcome.warning) deps.err(outcome.warning);
+    p.ledger.updateTask(id, { status: to, ...(result.patch ?? {}) });
+    refresh();
+    deps.out(`${id}: ${to}`);
+    return true;
+  };
+  let taskExit = 0;
+
   task
     .command("add <id> <title>")
     .option("--ref <roadmapRef>", "roadmap section this task comes from")
     .option("--depends <ids>", "comma-separated task ids", list)
     .option("--owner <agentId>")
-    .addOption(new Option("--status <status>").choices(TASK_STATUSES).default("ready"))
+    .option("--lane <lane>", "fix or feature", "feature")
+    .addOption(new Option("--severity <severity>").choices(SEVERITIES))
+    .option("--priority <n>", "higher runs sooner within its lane", parseIntStrict)
+    .option("--parent <id>", "the task this one follows up")
+    .addOption(new Option("--status <status>", "default: inbox when an agent adds it, ready when you do").choices(TASK_STATUSES))
     .action((id: string, title: string, opts) => {
+      // Work an agent finds goes to the inbox; you decide whether it is worth doing.
+      const status = (opts.status as TaskStatus | undefined) ?? (deps.env.ORCHID_ROLE ? "inbox" : "ready");
       open().ledger.addTask({
         id,
         title,
         roadmap_ref: opts.ref,
         depends_on: opts.depends,
         owner_agent: opts.owner,
-        status: opts.status as TaskStatus,
+        status,
+        lane: opts.lane,
+        severity: opts.severity as Severity | undefined,
+        priority: opts.priority,
+        parent: opts.parent,
       });
       refresh();
       deps.out(id);
@@ -203,16 +246,53 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--depends <ids>", "comma-separated task ids", list)
     .option("--owner <agentId>")
     .addOption(new Option("--status <status>").choices(TASK_STATUSES))
+    .option("--force", "owner only: move past a gate anyway (logged)")
     .action((id: string, opts) => {
       const t = open().ledger.updateTask(id, {
         title: opts.title,
         roadmap_ref: opts.ref,
         depends_on: opts.depends,
         owner_agent: opts.owner,
-        status: opts.status,
       });
+      if (opts.status) {
+        if (!move(id, opts.status as TaskStatus, { force: opts.force })) taskExit = 1;
+        return;
+      }
       refresh();
       deps.out(`${t.id}: ${t.status}`);
+    });
+
+  task
+    .command("promote <id>")
+    .description("Owner only: take a task out of the inbox (inbox → planned).")
+    .action((id: string) => {
+      if (deps.env.ORCHID_ROLE) throw new Error("Only the owner promotes inbox items. Ask with `orchid question ask`.");
+      if (!move(id, "planned", { promoted: true })) taskExit = 1;
+    });
+
+  task
+    .command("ready <id>")
+    .description("planned → ready: checks .orchid/plans/<id>.md (Scope, Risk, Test plan, Files); high risk needs your approval.")
+    .option("--force", "owner only: move past the gate anyway (logged)")
+    .action((id: string, opts: { force?: boolean }) => {
+      if (!move(id, "ready", { force: opts.force })) taskExit = 1;
+    });
+
+  task
+    .command("done <id>")
+    .description("verifying → done: needs a passing `orchid run` on the task branch's head commit, from a clean tree.")
+    .option("--force", "owner only: move past the gate anyway (logged)")
+    .action((id: string, opts: { force?: boolean }) => {
+      if (!move(id, "done", { force: opts.force })) taskExit = 1;
+    });
+
+  task
+    .command("priority <id> <n>")
+    .description("Set a task's priority; higher runs sooner within its lane.")
+    .action((id: string, n: string) => {
+      const t = open().ledger.updateTask(id, { priority: parseIntStrict(n) });
+      refresh();
+      deps.out(`${t.id}: priority ${t.priority}`);
     });
 
   const question = program.command("question").description("Questions waiting on you.");
@@ -407,7 +487,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   try {
     await program.parseAsync(argv, { from: "user" });
-    return hookExit;
+    return hookExit || taskExit;
   } catch (err) {
     if (err instanceof CommanderError) {
       return err.code === "commander.helpDisplayed" || err.code === "commander.version" ? 0 : err.exitCode || 1;
