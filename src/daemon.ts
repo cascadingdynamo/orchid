@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { loadConfig } from "./config.js";
 import type { ChatClient } from "./discord/chat.js";
@@ -32,7 +33,8 @@ export function loadProjects(file: string): ProjectEntry[] {
     if (!p?.name || !p?.root) throw new Error(`Project ${i + 1} in ${file} needs a name and a root`);
     if (seen.has(p.name)) throw new Error(`Project name ${p.name} appears twice in ${file}`);
     seen.add(p.name);
-    return { ...p, root: mainRepoRoot(path.resolve(path.dirname(file), p.root)) };
+    const root = p.root.startsWith("~/") ? path.join(homedir(), p.root.slice(2)) : p.root;
+    return { ...p, root: mainRepoRoot(path.resolve(path.dirname(file), root)) };
   });
 }
 
