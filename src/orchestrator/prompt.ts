@@ -1,8 +1,9 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import type { Project } from "../ledger/project.js";
 import { renderStateMarkdown } from "../ledger/state.js";
+import { roadmapGaps } from "../ledger/plans.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 
@@ -42,10 +43,16 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     `  \`${cmd} task ready <id>\` needs .orchid/plans/<id>.md`,
     "  (Scope, Risk, Test plan, Files); a worker is spawned only for a ready task whose dependencies are done;",
     `  \`${cmd} task done <id>\` needs a passing \`${cmd} run\` on the task branch's head commit from a clean tree.`,
-    `- Questions for the human go through \`${cmd} question ask "..." --options a,b\`. Do not wait idle; carry on with other work.`,
+    `- Questions for the human go through \`${cmd} question ask "..." --type <kind>\`, and nothing else reaches Discord:`,
+    "  confirm (yes or no), choose with --options a,b,... (2 to 25), text (a typed answer, such as an edited plan), or",
+    "  poll with --options, --default <option> and --expires <hours> for something that can wait and has a sensible default.",
+    "  Orchid decides how each looks; do not describe buttons or reactions. Do not wait idle; carry on with other work.",
+    `- To show the human a picture (a worker's UI screenshot, say), use \`${cmd} image <file> --caption "..."\` (add --question <id>`,
+    "  to put it beside a question). Tell workers they can too. Discord shows only what Orchid posts; your own text does not reach it.",
     `- When asked to checkpoint, run \`${cmd} checkpoint --note "..." --decision "..." --next "..."\` and then stop.`,
     `- \`${cmd} status\` shows the current state at any time.`,
-    "- Run one plain command per Bash call: no pipes, `&&`, `;` or redirects, or Orchid may refuse it.",
+    "- Run one plain command per Bash call: no pipes, `&&`, `;` or redirects, or Orchid may refuse it. Put text that holds",
+    "  backticks or `$` in single quotes (`stream note s 'use `name(args)`'`); in double quotes bash would run it.",
     `- Tests, builds and checks go through \`${cmd} run <kind> --task <id> -- <command>\` (kinds: ${Object.keys(config.jobKinds).join(", ")}),`,
     "  which waits for a free slot on this machine and records the result as the task's evidence. Tell every",
     "  worker this, and to start it with the Bash tool's background option: a busy queue outlasts a Bash call.",
@@ -76,6 +83,25 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
       "",
       `None yet. First read the roadmap and add every section that is not done as a task (\`${cmd} task add <id> "<title>" --ref "<section>"\`,`,
       `with --depends where one needs another), even if the ledger already has other tasks. Then ask \`${cmd} next\`.`,
+    );
+  }
+
+  // Roadmap sections with no task, listed by name every time the prompt is built, so seeding does
+  // not depend on the orchestrator deciding to read the roadmap (round 4: it sat idle until woken).
+  let roadmapText: string | undefined;
+  try {
+    roadmapText = readFileSync(path.join(root, config.roadmap), "utf8");
+  } catch {
+    roadmapText = undefined;
+  }
+  const gaps = roadmapText ? roadmapGaps(roadmapText, project.ledger.listTasks()) : [];
+  if (gaps.length) {
+    parts.push(
+      "",
+      "## Roadmap sections without a task",
+      "",
+      `Add these before anything else, one \`${cmd} task add <id> "<title>" --ref "<section>"\` each (with --depends where needed):`,
+      ...gaps.map((g) => `- ${g}`),
     );
   }
 

@@ -7,6 +7,11 @@ import type {
   Forum,
   MessageHandler,
   SlashCommand,
+  ChatForm,
+  FormSubmit,
+  PollVote,
+  Reaction,
+  SelectChoice,
 } from "./chat.js";
 
 export interface SentMessage {
@@ -16,6 +21,11 @@ export interface SentMessage {
   buttons?: Button[];
   /** The display name it was sent under, for `sendAs`. */
   as?: string;
+  /** An attached file, for `sendFile`. */
+  file?: string;
+  select?: { id: string; placeholder: string; options: string[] };
+  poll?: { question: string; answers: string[]; hours: number; multi: boolean; ended: boolean; votes: number[] };
+  reactions?: string[];
 }
 
 export interface FakePost {
@@ -25,6 +35,10 @@ export interface FakePost {
   tagIds: string[];
   archived: boolean;
   messages: string[];
+  /** Files attached in the thread, by name. */
+  files: string[];
+  /** The display name each message was posted under (undefined: the bot itself). */
+  authors: (string | undefined)[];
 }
 
 /**
@@ -42,6 +56,13 @@ export class FakeChatClient implements ChatClient {
   private readonly handlers: MessageHandler[] = [];
   private readonly buttonHandlers: ButtonHandler[] = [];
   private readonly commandHandlers: CommandHandler[] = [];
+  private readonly selectHandlers: ((c: SelectChoice) => void | Promise<void>)[] = [];
+  private readonly formHandlers: ((f: FormSubmit) => void | Promise<void>)[] = [];
+  private readonly voteHandlers: ((v: PollVote) => void | Promise<void>)[] = [];
+  private readonly reactionHandlers: ((r: Reaction) => void | Promise<void>)[] = [];
+  /** Forms opened by a button press. */
+  readonly forms: ChatForm[] = [];
+  readonly events: { name: string; start: string; end: string; description: string; location: string }[] = [];
   private readonly channels: Map<string, string>;
   private readonly forums = new Map<string, Forum>();
   private nextId = 1;
@@ -53,6 +74,10 @@ export class FakeChatClient implements ChatClient {
 
   async connect(): Promise<void> {
     this.connected = true;
+  }
+
+  botName(): string | undefined {
+    return this.connected ? "Orchid#0001" : undefined;
   }
 
   async disconnect(): Promise<void> {
@@ -113,6 +138,79 @@ export class FakeChatClient implements ChatClient {
     this.buttonHandlers.push(handler);
   }
 
+  async sendWithSelect(channelId: string, content: string, select: { id: string; placeholder: string; options: string[] }): Promise<{ id: string }> {
+    const sent = await this.send(channelId, content);
+    this.sent.find((m) => m.id === sent.id)!.select = select;
+    return sent;
+  }
+
+  onSelect(handler: (c: SelectChoice) => void | Promise<void>): void {
+    this.selectHandlers.push(handler);
+  }
+
+  onFormSubmit(handler: (f: FormSubmit) => void | Promise<void>): void {
+    this.formHandlers.push(handler);
+  }
+
+  async sendPoll(channelId: string, question: string, answers: string[], hours: number, multi: boolean): Promise<{ id: string }> {
+    const sent = await this.send(channelId, question);
+    this.sent.find((m) => m.id === sent.id)!.poll = { question, answers, hours, multi, ended: false, votes: answers.map(() => 0) };
+    return sent;
+  }
+
+  async pollResults(_channelId: string, messageId: string): Promise<number[]> {
+    return [...(this.sent.find((m) => m.id === messageId)?.poll?.votes ?? [])];
+  }
+
+  async endPoll(_channelId: string, messageId: string): Promise<void> {
+    const poll = this.sent.find((m) => m.id === messageId)?.poll;
+    if (poll) poll.ended = true;
+  }
+
+  onPollVote(handler: (v: PollVote) => void | Promise<void>): void {
+    this.voteHandlers.push(handler);
+  }
+
+  async addReaction(_channelId: string, messageId: string, emoji: string): Promise<void> {
+    const m = this.sent.find((x) => x.id === messageId);
+    if (m) (m.reactions ??= []).push(emoji);
+  }
+
+  onReaction(handler: (r: Reaction) => void | Promise<void>): void {
+    this.reactionHandlers.push(handler);
+  }
+
+  async createScheduledEvent(event: { name: string; start: string; end: string; description: string; location: string }): Promise<{ id: string }> {
+    this.events.push(event);
+    return { id: `e${this.nextId++}` };
+  }
+
+  /** Simulate picking from a dropdown. */
+  async choose(messageId: string, values: string[], userId: string): Promise<void> {
+    const msg = this.sent.find((m) => m.id === messageId);
+    for (const h of this.selectHandlers) {
+      await h({ customId: msg?.select?.id ?? "", userId, channelId: msg?.channelId ?? "", messageId, values, reply: async (text) => void this.replies.push({ text, ephemeral: true }) });
+    }
+  }
+
+  /** Simulate submitting a form a button opened. */
+  async submitForm(customId: string, value: string, userId: string): Promise<void> {
+    for (const h of this.formHandlers) await h({ customId, userId, value, reply: async (text) => void this.replies.push({ text, ephemeral: true }) });
+  }
+
+  /** Simulate a poll vote. */
+  async vote(messageId: string, answer: number, userId: string): Promise<void> {
+    const msg = this.sent.find((m) => m.id === messageId);
+    if (msg?.poll) msg.poll.votes[answer] = (msg.poll.votes[answer] ?? 0) + 1;
+    for (const h of this.voteHandlers) await h({ channelId: msg?.channelId ?? "", messageId, userId, answer });
+  }
+
+  /** Simulate a reaction on a message. */
+  async react(messageId: string, emoji: string, userId: string): Promise<void> {
+    const msg = this.sent.find((m) => m.id === messageId);
+    for (const h of this.reactionHandlers) await h({ channelId: msg?.channelId ?? "", messageId, userId, emoji });
+  }
+
   async registerCommands(commands: SlashCommand[]): Promise<void> {
     this.commands = commands;
   }
@@ -144,7 +242,7 @@ export class FakeChatClient implements ChatClient {
   async createForumPost(forumId: string, title: string, content: string, tagIds: string[]): Promise<{ threadId: string }> {
     this.check();
     const threadId = `t${this.nextId++}`;
-    this.posts.push({ threadId, forumId, title, tagIds, archived: false, messages: [content] });
+    this.posts.push({ threadId, forumId, title, tagIds, archived: false, messages: [content], files: [], authors: [undefined] });
     return { threadId };
   }
 
@@ -159,9 +257,41 @@ export class FakeChatClient implements ChatClient {
     this.post(threadId).tagIds = tagIds;
   }
 
+  async sendFile(channelId: string, content: string, file: { path: string; name: string }): Promise<{ id: string }> {
+    const sent = await this.send(channelId, content);
+    this.sent.find((m) => m.id === sent.id)!.file = file.name;
+    return sent;
+  }
+
+  async postFileInThread(threadId: string, content: string, file: { path: string; name: string }): Promise<void> {
+    this.check();
+    this.post(threadId).messages.push(content);
+    this.post(threadId).authors.push(undefined);
+    this.post(threadId).files.push(file.name);
+  }
+
   async postInThread(threadId: string, content: string): Promise<void> {
     this.check();
     this.post(threadId).messages.push(content);
+    this.post(threadId).authors.push(undefined);
+  }
+
+  /** When set, webhook posts fail, as without Manage Webhooks. */
+  failWebhooks = false;
+
+  async createForumPostAs(forumId: string, name: string, title: string, content: string, tagIds: string[]): Promise<{ threadId: string }> {
+    if (this.failWebhooks) throw new Error("Missing Permissions");
+    const r = await this.createForumPost(forumId, title, content, tagIds);
+    this.post(r.threadId).authors[0] = name;
+    return r;
+  }
+
+  async postInThreadAs(threadId: string, name: string, content: string): Promise<void> {
+    if (this.failWebhooks) throw new Error("Missing Permissions");
+    await this.postInThread(threadId, content);
+    const p = this.post(threadId);
+    p.authors[p.authors.length - 1] = name;
+    p.archived = false;
   }
 
   async setPostArchived(threadId: string, archived: boolean): Promise<void> {
@@ -191,6 +321,9 @@ export class FakeChatClient implements ChatClient {
         messageId,
         reply: async (text) => {
           this.replies.push({ text, ephemeral: true });
+        },
+        showForm: async (form) => {
+          this.forms.push(form);
         },
       });
     }

@@ -113,6 +113,18 @@ describe("draft plans for roadmap tasks", () => {
     expect(next.out).toBe("Nothing to start: Nothing is ready. The roadmap may be done.");
   });
 
+  it("lists the roadmap sections without a task in every orchestrator prompt until they are added", async () => {
+    const repo = repoWith("warn");
+    let prompt = (await orchid(repo, ["prompt"])).out;
+    expect(prompt).toContain("## Roadmap sections without a task");
+    expect(prompt).toContain("- M1: sum\n- M2: product\n- Text");
+    await orchid(repo, ["task", "add", "M1", "Add sum.js", "--ref", "M1: sum"], ORCH);
+    await orchid(repo, ["task", "add", "M2", "Add product.js", "--ref", "M2"], ORCH);
+    await orchid(repo, ["task", "add", "T", "Text", "--ref", "Text"], ORCH);
+    prompt = (await orchid(repo, ["prompt"])).out;
+    expect(prompt).not.toContain("## Roadmap sections without a task");
+  });
+
   it("gives an idle stream the ready tasks whose plans name files in its area", async () => {
     const repo = repoWith("off");
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement: "off", maxStreams: 3, lanes: { fix: { min: 0 }, feature: { min: 0 } } }));
@@ -125,6 +137,38 @@ describe("draft plans for roadmap tasks", () => {
     const next = await orchid(repo, ["next"], ORCH);
     expect(next.out).toContain("M2 is in stream math's area (src/math/), so Orchid moved it there.");
     expect(next.out).toContain("Continue stream math with M2: Product.");
+  });
+
+  it("gives an idle stream opened without --owns the tasks in the folders its plans named, and names new streams by folder", async () => {
+    const repo = repoWith("off");
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement: "off", maxStreams: 3, lanes: { fix: { min: 0 }, feature: { min: 0 } } }));
+    const plan = (id: string, file: string) =>
+      writeFileSync(path.join(repo, ".orchid", "plans", `${id}.md`), `# ${id}\n\n## Scope\nx\n\n## Risk\nlow\n\n## Test plan\nnode --test\n\n## Files\n- \`${file}\`\n`);
+    await orchid(repo, ["task", "add", "M1", "Add sum of an array of numbers", "--ref", "M1"], ORCH);
+    plan("M1", "src/math/sum.js");
+    await orchid(repo, ["task", "ready", "M1"], ORCH);
+    // Round 4: the stream was named from the title ("inbox-check-add"); now from the plan's folder.
+    expect((await orchid(repo, ["next"], ORCH)).out).toContain("orchid stream open math");
+    await orchid(repo, ["stream", "open", "math", "--task", "M1"]);
+    await orchid(repo, ["task", "update", "M1", "--status", "done", "--force"]);
+    await orchid(repo, ["task", "add", "M2", "Add multiply", "--ref", "M2"], ORCH);
+    plan("M2", "src/math/multiply.js");
+    await orchid(repo, ["task", "ready", "M2"], ORCH);
+    const next = await orchid(repo, ["next"], ORCH);
+    expect(next.out).toContain("Continue stream math with M2: Add multiply.");
+  });
+
+  it("adds a merge-main task only to streams with work left, not to finished ones", async () => {
+    const repo = repoWith("off");
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement: "off", maxStreams: 3, lanes: { fix: { min: 0 }, feature: { min: 0 } } }));
+    for (const [s, t, status] of [["math", "M1", "done"], ["text", "X1", "running"], ["web", "W1", "done"]] as const) {
+      await orchid(repo, ["task", "add", t, t, "--status", status]);
+      await orchid(repo, ["stream", "open", s, "--task", t]);
+    }
+    await orchid(repo, ["stream", "update", "web", "--status", "merged"]);
+    const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(l.listTasks().filter((t) => t.id.includes("-sync-")).map((t) => t.id)).toEqual(["text-sync-web"]);
+    l.close();
   });
 
   it("does not ask the same open question twice", async () => {

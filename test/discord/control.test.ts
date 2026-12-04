@@ -335,6 +335,33 @@ describe("ControlBot", () => {
     expect(t.ledger.listEvents({ kind: "task.promoted" })[0]!.payload).toMatchObject({ task: "T3", via: "discord" });
   });
 
+  it("posts in a stream's thread under the stream's name, and falls back to the bot without webhooks", async () => {
+    const t = await setup();
+    t.ledger.addStream({ id: "parser", display_name: "Parser" });
+    t.ledger.addTask({ id: "T1", title: "Tokens", stream_id: "parser" });
+    await t.bot.sync();
+    const thread = t.client.posts[0]!;
+    expect(thread.authors).toEqual(["Parser", "Parser"]);
+    expect(thread.messages[0]).toBe("Stream Parser (feature lane)");
+    t.client.failWebhooks = true;
+    t.ledger.updateTask("T1", { status: "running" });
+    await t.bot.sync();
+    expect(thread.authors.at(-1)).toBeUndefined();
+    expect(thread.messages.at(-1)).toBe("T1: running");
+  });
+
+  it("archives a task's own post once the task joins a stream, pointing at the stream's thread", async () => {
+    const t = await setup();
+    t.ledger.addTask({ id: "D2", title: "Dates", status: "ready" });
+    await t.bot.sync();
+    const own = t.client.posts.find((p) => p.title === "D2: Dates")!;
+    t.ledger.addStream({ id: "dates", display_name: "Dates" });
+    t.ledger.updateTask("D2", { stream_id: "dates", status: "running" });
+    await t.bot.sync();
+    expect(own).toMatchObject({ archived: true, tagIds: [] });
+    expect(own.messages.at(-1)).toBe("Moved to the Dates stream; its thread has the updates.");
+  });
+
   it("answers /next, /streams and /priority", async () => {
     const t = await setup();
     t.ledger.addTask({ id: "T1", title: "Tokens" });

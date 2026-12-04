@@ -27,8 +27,50 @@ export interface ButtonPress {
   messageId: string;
   /** Reply to the presser only. */
   reply(text: string): Promise<void>;
+  /** Open a one-field form instead of replying; its submission arrives through `onFormSubmit`. */
+  showForm?(form: ChatForm): Promise<void>;
 }
 export type ButtonHandler = (press: ButtonPress) => void | Promise<void>;
+
+export interface ChatForm {
+  /** Custom id sent back with the submission. */
+  id: string;
+  title: string;
+  label: string;
+  /** Prefilled text. */
+  value?: string;
+}
+
+export interface FormSubmit {
+  customId: string;
+  userId: string;
+  value: string;
+  reply(text: string): Promise<void>;
+}
+
+export interface SelectChoice {
+  customId: string;
+  userId: string;
+  channelId: string;
+  messageId: string;
+  values: string[];
+  reply(text: string): Promise<void>;
+}
+
+export interface PollVote {
+  channelId: string;
+  messageId: string;
+  userId: string;
+  /** 0-based index into the poll's answers. */
+  answer: number;
+}
+
+export interface Reaction {
+  channelId: string;
+  messageId: string;
+  userId: string;
+  emoji: string;
+}
 
 export interface SlashCommandOption {
   name: string;
@@ -64,6 +106,8 @@ export interface ChatClient {
   disconnect(): Promise<void>;
   /** Find a text channel by name (without the leading #) and return its id. */
   resolveChannel(name: string): Promise<string>;
+  /** The bot's own name once connected, for the startup log. */
+  botName?(): string | undefined;
   send(channelId: string, content: string): Promise<{ id: string }>;
   /**
    * Send under another display name (a stream's), through a channel webhook. Optional:
@@ -75,9 +119,30 @@ export interface ChatClient {
   sendWithButtons(channelId: string, content: string, buttons: Button[]): Promise<{ id: string }>;
   /** Replace a message's text; `buttons: []` removes its buttons. */
   editMessage(channelId: string, messageId: string, content: string, buttons?: Button[]): Promise<void>;
+  /** Send a message with one file attached (an agent's screenshot). */
+  sendFile?(channelId: string, content: string, file: { path: string; name: string }): Promise<{ id: string }>;
+  /** Post in a forum thread with one file attached. */
+  postFileInThread?(threadId: string, content: string, file: { path: string; name: string }): Promise<void>;
   /** Pin a message, so the board stays at hand. Optional, and best effort: it needs Pin Messages. */
   pinMessage?(channelId: string, messageId: string): Promise<void>;
   onButton(handler: ButtonHandler): void;
+
+  // Optional controls. Orchid picks which one a question gets (src/ledger/questions.ts); a
+  // client without one falls back to buttons and /orchid answer.
+  /** A message with a dropdown of up to 25 options. */
+  sendWithSelect?(channelId: string, content: string, select: { id: string; placeholder: string; options: string[] }): Promise<{ id: string }>;
+  onSelect?(handler: (choice: SelectChoice) => void | Promise<void>): void;
+  onFormSubmit?(handler: (form: FormSubmit) => void | Promise<void>): void;
+  /** A native poll; `hours` is its duration. */
+  sendPoll?(channelId: string, question: string, answers: string[], hours: number, multi: boolean): Promise<{ id: string }>;
+  /** Vote counts per answer, in order. */
+  pollResults?(channelId: string, messageId: string): Promise<number[]>;
+  endPoll?(channelId: string, messageId: string): Promise<void>;
+  onPollVote?(handler: (vote: PollVote) => void | Promise<void>): void;
+  addReaction?(channelId: string, messageId: string, emoji: string): Promise<void>;
+  onReaction?(handler: (reaction: Reaction) => void | Promise<void>): void;
+  /** A server scheduled event (an external one, at a place named by text). Needs Manage Events. */
+  createScheduledEvent?(event: { name: string; start: string; end: string; description: string; location: string }): Promise<{ id: string }>;
 
   /** Register slash commands for the one configured server only. */
   registerCommands(commands: SlashCommand[]): Promise<void>;
@@ -94,6 +159,12 @@ export interface ChatClient {
   createForumPost(forumId: string, title: string, content: string, tagIds: string[]): Promise<{ threadId: string }>;
   setPostTags(threadId: string, tagIds: string[]): Promise<void>;
   postInThread(threadId: string, content: string): Promise<void>;
+  /**
+   * A forum post, and posts in its thread, under another display name (a stream's), through
+   * the forum's webhook. Optional: without them, or when they fail, the bot posts as itself.
+   */
+  createForumPostAs?(forumId: string, name: string, title: string, content: string, tagIds: string[]): Promise<{ threadId: string }>;
+  postInThreadAs?(threadId: string, name: string, content: string): Promise<void>;
   setPostArchived(threadId: string, archived: boolean): Promise<void>;
 }
 

@@ -6,6 +6,13 @@ import {
   Client,
   Events,
   GatewayIntentBits,
+  GuildScheduledEventEntityType,
+  GuildScheduledEventPrivacyLevel,
+  ModalBuilder,
+  Partials,
+  StringSelectMenuBuilder,
+  TextInputBuilder,
+  TextInputStyle,
   type Webhook,
   MessageFlags,
   REST,
@@ -19,8 +26,12 @@ import type {
   ButtonHandler,
   ChatClient,
   CommandHandler,
+  FormSubmit,
   Forum,
   MessageHandler,
+  PollVote,
+  Reaction,
+  SelectChoice,
   SlashCommand,
 } from "./chat.js";
 import { guildAccessMessage } from "./invite.js";
@@ -60,12 +71,25 @@ export class DiscordJsChatClient implements ChatClient {
   private readonly client: Client;
   private connecting?: Promise<void>;
 
+  botName(): string | undefined {
+    return this.client.user?.tag;
+  }
+
   constructor(
     private readonly token: string,
     private readonly guildId: string,
   ) {
     this.client = new Client({
-      intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
+      intents: [
+        GatewayIntentBits.Guilds,
+        GatewayIntentBits.GuildMessages,
+        GatewayIntentBits.MessageContent,
+        // Owner votes on question polls and reactions on Orchid's shortcut posts.
+        GatewayIntentBits.GuildMessagePolls,
+        GatewayIntentBits.GuildMessageReactions,
+      ],
+      // Reactions on messages sent before a restart arrive for uncached messages.
+      partials: [Partials.Message, Partials.Reaction, Partials.User, Partials.Channel],
     });
   }
 
@@ -175,9 +199,128 @@ export class DiscordJsChatClient implements ChatClient {
           reply: async (text) => {
             await interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
           },
+          showForm: async (form) => {
+            const input = new TextInputBuilder()
+              .setCustomId("answer")
+              .setLabel(form.label.slice(0, 45))
+              .setStyle(TextInputStyle.Paragraph)
+              .setRequired(true)
+              .setMaxLength(4000);
+            if (form.value) input.setValue(form.value.slice(0, 4000));
+            const modal = new ModalBuilder()
+              .setCustomId(form.id)
+              .setTitle(form.title.slice(0, 45))
+              .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
+            await interaction.showModal(modal);
+          },
         }),
       ).catch((err) => console.error("button handler failed:", err));
     });
+  }
+
+  async sendWithSelect(channelId: string, content: string, select: { id: string; placeholder: string; options: string[] }): Promise<{ id: string }> {
+    const menu = new StringSelectMenuBuilder()
+      .setCustomId(select.id)
+      .setPlaceholder(select.placeholder)
+      .addOptions(select.options.slice(0, 25).map((o) => ({ label: o.slice(0, 100), value: o.slice(0, 100) })));
+    const sent = await (await this.textChannel(channelId)).send({ content, components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)] });
+    return { id: sent.id };
+  }
+
+  onSelect(handler: (choice: SelectChoice) => void | Promise<void>): void {
+    this.client.on(Events.InteractionCreate, (interaction) => {
+      if (!interaction.isStringSelectMenu() || interaction.guildId !== this.guildId) return;
+      void Promise.resolve(
+        handler({
+          customId: interaction.customId,
+          userId: interaction.user.id,
+          channelId: interaction.channelId,
+          messageId: interaction.message.id,
+          values: interaction.values,
+          reply: async (text) => {
+            await interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
+          },
+        }),
+      ).catch((err) => console.error("select handler failed:", err));
+    });
+  }
+
+  onFormSubmit(handler: (form: FormSubmit) => void | Promise<void>): void {
+    this.client.on(Events.InteractionCreate, (interaction) => {
+      if (!interaction.isModalSubmit() || interaction.guildId !== this.guildId) return;
+      void Promise.resolve(
+        handler({
+          customId: interaction.customId,
+          userId: interaction.user.id,
+          value: interaction.fields.getTextInputValue("answer"),
+          reply: async (text) => {
+            await interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
+          },
+        }),
+      ).catch((err) => console.error("form handler failed:", err));
+    });
+  }
+
+  async sendPoll(channelId: string, question: string, answers: string[], hours: number, multi: boolean): Promise<{ id: string }> {
+    const sent = await (await this.textChannel(channelId)).send({
+      poll: { question: { text: question.slice(0, 300) }, answers: answers.map((text) => ({ text: text.slice(0, 55) })), duration: hours, allowMultiselect: multi },
+    });
+    return { id: sent.id };
+  }
+
+  private async message(channelId: string, messageId: string) {
+    const channel = await this.textChannel(channelId);
+    if (!("messages" in channel)) throw new Error(`Channel ${channelId} has no messages`);
+    return channel.messages.fetch(messageId);
+  }
+
+  async pollResults(channelId: string, messageId: string): Promise<number[]> {
+    const poll = (await this.message(channelId, messageId)).poll;
+    if (!poll) return [];
+    // Answers are keyed by id, 1-based, in the order they were sent.
+    return [...poll.answers.values()].sort((a, b) => a.id - b.id).map((a) => a.voteCount);
+  }
+
+  async endPoll(channelId: string, messageId: string): Promise<void> {
+    const poll = (await this.message(channelId, messageId)).poll;
+    if (poll && !poll.resultsFinalized) await poll.end();
+  }
+
+  onPollVote(handler: (vote: PollVote) => void | Promise<void>): void {
+    this.client.on(Events.MessagePollVoteAdd, (answer, userId) => {
+      const message = answer.poll.message;
+      if (message.guildId !== this.guildId) return;
+      void Promise.resolve(handler({ channelId: message.channelId, messageId: message.id, userId, answer: answer.id - 1 })).catch((err) =>
+        console.error("poll vote handler failed:", err),
+      );
+    });
+  }
+
+  async addReaction(channelId: string, messageId: string, emoji: string): Promise<void> {
+    await (await this.message(channelId, messageId)).react(emoji);
+  }
+
+  onReaction(handler: (reaction: Reaction) => void | Promise<void>): void {
+    this.client.on(Events.MessageReactionAdd, (reaction, user) => {
+      if (user.bot || reaction.message.guildId !== this.guildId) return;
+      void Promise.resolve(
+        handler({ channelId: reaction.message.channelId, messageId: reaction.message.id, userId: user.id, emoji: reaction.emoji.name ?? "" }),
+      ).catch((err) => console.error("reaction handler failed:", err));
+    });
+  }
+
+  async createScheduledEvent(event: { name: string; start: string; end: string; description: string; location: string }): Promise<{ id: string }> {
+    const guild = await this.client.guilds.fetch(this.guildId);
+    const created = await guild.scheduledEvents.create({
+      name: event.name,
+      scheduledStartTime: new Date(event.start),
+      scheduledEndTime: new Date(event.end),
+      privacyLevel: GuildScheduledEventPrivacyLevel.GuildOnly,
+      entityType: GuildScheduledEventEntityType.External,
+      description: event.description,
+      entityMetadata: { location: event.location },
+    });
+    return { id: created.id };
   }
 
   async registerCommands(commands: SlashCommand[]): Promise<void> {
@@ -264,6 +407,42 @@ export class DiscordJsChatClient implements ChatClient {
 
   async setPostTags(threadId: string, tagIds: string[]): Promise<void> {
     await (await this.thread(threadId)).setAppliedTags(tagIds);
+  }
+
+  async sendFile(channelId: string, content: string, file: { path: string; name: string }): Promise<{ id: string }> {
+    const sent = await (await this.textChannel(channelId)).send({ content, files: [{ attachment: file.path, name: file.name }], allowedMentions: { parse: [] } });
+    return { id: sent.id };
+  }
+
+  async postFileInThread(threadId: string, content: string, file: { path: string; name: string }): Promise<void> {
+    await (await this.thread(threadId)).send({ content, files: [{ attachment: file.path, name: file.name }], allowedMentions: { parse: [] } });
+  }
+
+  /** The forum's "Orchid" webhook (Manage Webhooks), for posting under a stream's name. */
+  private async forumHook(forumId: string): Promise<Webhook> {
+    let hook = this.webhooks.get(forumId);
+    if (!hook) {
+      const forum = await this.forumChannel(forumId);
+      const mine = (await forum.fetchWebhooks()).find((w) => w.name === "Orchid" && w.owner?.id === this.client.user?.id);
+      hook = mine ?? (await forum.createWebhook({ name: "Orchid" }));
+      this.webhooks.set(forumId, hook);
+    }
+    return hook;
+  }
+
+  async createForumPostAs(forumId: string, name: string, title: string, content: string, tagIds: string[]): Promise<{ threadId: string }> {
+    const hook = await this.forumHook(forumId);
+    const sent = await hook.send({ content, username: name.slice(0, 80), threadName: title, appliedTags: tagIds, allowedMentions: { parse: [] } });
+    return { threadId: sent.channelId };
+  }
+
+  async postInThreadAs(threadId: string, name: string, content: string): Promise<void> {
+    const thread = await this.thread(threadId);
+    if (!thread.parentId) throw new Error(`Thread ${threadId} has no forum`);
+    const hook = await this.forumHook(thread.parentId);
+    // A webhook post does not unarchive a thread the way a bot message does.
+    if (thread.archived) await thread.setArchived(false);
+    await hook.send({ content, username: name.slice(0, 80), threadId, allowedMentions: { parse: [] } });
   }
 
   async postInThread(threadId: string, content: string): Promise<void> {

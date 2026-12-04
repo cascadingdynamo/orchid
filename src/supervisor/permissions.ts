@@ -1,4 +1,4 @@
-import type { OrchidConfig } from "../config.js";
+import { gateMode, type OrchidConfig } from "../config.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 
 /**
@@ -46,7 +46,7 @@ export function decidePermission(
   if (tool === "Bash") {
     const command = String(input.command ?? "");
     // Same rule as the PreToolUse hook, in case the project's hooks are not installed.
-    const kind = config.enforcement === "block" ? unwrappedKind(command, config) : undefined;
+    const kind = gateMode(config, "unwrapped_run") === "block" ? unwrappedKind(command, config) : undefined;
     if (kind) return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand) };
     const prefixes = [config.hookCommand, "orchid", ...(worker ? config.workerBash : config.orchestratorBash)];
     if (bashAllowed(command, prefixes)) return { allow: true };
@@ -55,7 +55,9 @@ export function decidePermission(
       reason:
         `Orchid denied this command for the ${worker ? "worker" : "orchestrator"}: \`${command.slice(0, 200)}\`. ` +
         "Run one plain command at a time (no pipes, chaining or redirects). Allowed programs: " +
-        `${prefixes.join(", ")}. The human can add more in orchid.config.json (${worker ? "workerBash" : "orchestratorBash"}).`,
+        `${prefixes.join(", ")}. The human can add more in orchid.config.json (${worker ? "workerBash" : "orchestratorBash"}).` +
+        // Round 4: a note with `code` in double quotes. Bash runs backticks there, so it is not a false positive.
+        (/"[^"]*`[^"]*"/.test(command) ? " Backticks inside double quotes run as a command in bash: put text that holds backticks in single quotes." : ""),
     };
   }
 

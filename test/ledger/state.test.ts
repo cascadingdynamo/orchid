@@ -43,6 +43,10 @@ describe("renderStateMarkdown", () => {
           discord_message_id: null,
           created_at: "T",
           answered_at: null,
+          kind: "confirm" as const,
+          default_answer: null,
+          expires_at: null,
+          multi: false,
         },
       ],
       worktrees: [

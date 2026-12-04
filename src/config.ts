@@ -1,5 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { DEFAULT_BUGS, type BugsConfig } from "./bugs/bugs.js";
+import { DEFAULT_REUSE, type ReuseConfig } from "./reuse/catalog.js";
+import { DEFAULT_CHECKS, PATTERN_PRESETS, type ChecksConfig, type PatternRule } from "./checks/rules.js";
 import { DEFAULT_USAGE, type UsageConfig } from "./streams/usage.js";
 
 /** A kind of test, build or check run through `orchid run`. */
@@ -54,6 +57,8 @@ export interface OrchidConfig {
   repeatFailureLimit: number;
   /** Open follow-up tasks a feature may collect before it pauses for your review. */
   followUpCap: number;
+  /** Bugs by class: when a recurring failure gets a root-cause task, what counts as a test file, report window. */
+  bugs: BugsConfig;
   /**
    * GitHub issues as intake. Off unless `repo` is set. Only issues with `label` sync
    * (default "orchid"). Uses the `gh` CLI's login; Orchid stores no GitHub token.
@@ -101,6 +106,20 @@ export interface OrchidConfig {
   /** off, warn (log what would have been refused) or block. Default warn. */
   enforcement: Enforcement;
   /**
+   * Per-gate modes that override `enforcement`, so each gate can move from warn to block on
+   * its own (`orchid gates report` says which are ready). Gates: promote, plan, approval,
+   * order, deps, evidence, regression, unwrapped_run, reuse, patterns, duplicates, boundaries.
+   */
+  gates: Record<string, Enforcement>;
+  /** The reuse catalog and search-before-create. */
+  reuse: ReuseConfig;
+  /**
+   * Checks on what a branch adds (`orchid check`): pattern rules (a preset name such as
+   * "raw-colour" or a full rule), module boundaries, near-duplicates, and the run kinds the
+   * done gate requires.
+   */
+  checks: ChecksConfig;
+  /**
    * Slots per pool for `orchid run`. Pools are machine-wide: every project on the
    * machine shares them, and the largest count any project sets wins.
    */
@@ -124,6 +143,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   retryBudget: 2,
   repeatFailureLimit: 3,
   followUpCap: 3,
+  bugs: DEFAULT_BUGS,
   orchestratorEditable: [".orchid/", "ROADMAP.md", "docs/"],
   requireLedgerEntryForAgents: true,
   hookCommand: "orchid",
@@ -133,6 +153,9 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   allowedTools: [],
   allowApiBilling: false,
   enforcement: "warn",
+  gates: {},
+  reuse: DEFAULT_REUSE,
+  checks: DEFAULT_CHECKS,
   pools: { test: 2, heavy: 1 },
   jobKinds: {
     commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
@@ -167,6 +190,49 @@ export function loadConfig(root: string): OrchidConfig {
       throw new Error(`${CONFIG_FILE}: github.repo must look like "owner/name"`);
     }
     config.github = { label: "orchid", syncMinutes: 5, ...config.github };
+  }
+  config.reuse = { ...DEFAULT_REUSE, ...((raw as Partial<OrchidConfig>).reuse ?? {}) };
+  for (const key of ["catalog", "protected"] as const) {
+    if (!Array.isArray(config.reuse[key])) throw new Error(`${CONFIG_FILE}: reuse.${key} must be a list of globs`);
+  }
+  const rawChecks = ((raw as Partial<OrchidConfig>).checks ?? {}) as Partial<Omit<ChecksConfig, "patterns">> & { patterns?: (string | PatternRule)[] };
+  config.checks = {
+    ...DEFAULT_CHECKS,
+    ...rawChecks,
+    patterns: (rawChecks.patterns ?? []).map((p) => {
+      if (typeof p === "string") {
+        const preset = PATTERN_PRESETS[p];
+        if (!preset) throw new Error(`${CONFIG_FILE}: checks.patterns: no preset "${p}". Presets: ${Object.keys(PATTERN_PRESETS).join(", ")}`);
+        return preset;
+      }
+      if (!p || typeof p.id !== "string" || typeof p.pattern !== "string" || typeof p.message !== "string") {
+        throw new Error(`${CONFIG_FILE}: each checks.patterns rule needs id, pattern and message`);
+      }
+      try {
+        new RegExp(p.pattern);
+      } catch {
+        throw new Error(`${CONFIG_FILE}: checks.patterns ${p.id}: not a valid regular expression`);
+      }
+      return p;
+    }),
+  };
+  for (const b of config.checks.boundaries) {
+    if (!b || typeof b.id !== "string" || !Array.isArray(b.from) || !Array.isArray(b.to) || typeof b.message !== "string") {
+      throw new Error(`${CONFIG_FILE}: each checks.boundaries rule needs id, from, to and message`);
+    }
+  }
+  if (!Array.isArray(config.checks.requiredKinds)) throw new Error(`${CONFIG_FILE}: checks.requiredKinds must be a list`);
+  if (!Number.isInteger(config.checks.duplicateMinLines) || config.checks.duplicateMinLines < 0) throw new Error(`${CONFIG_FILE}: checks.duplicateMinLines must be a whole number`);
+  config.gates = { ...((raw as Partial<OrchidConfig>).gates ?? {}) };
+  for (const [gate, mode] of Object.entries(config.gates)) {
+    if (!["off", "warn", "block"].includes(mode)) throw new Error(`${CONFIG_FILE}: gates.${gate} must be off, warn or block`);
+  }
+  config.bugs = { ...DEFAULT_BUGS, ...((raw as Partial<OrchidConfig>).bugs ?? {}) };
+  if (!Number.isInteger(config.bugs.rootCauseAt) || config.bugs.rootCauseAt < 1) throw new Error(`${CONFIG_FILE}: bugs.rootCauseAt must be a whole number of 1 or more`);
+  try {
+    new RegExp(config.bugs.testPattern);
+  } catch {
+    throw new Error(`${CONFIG_FILE}: bugs.testPattern is not a valid regular expression`);
   }
   const rawUsage = ((raw as Partial<OrchidConfig>).usage ?? {}) as Partial<UsageConfig>;
   config.usage = { ...DEFAULT_USAGE, ...rawUsage, pace: { ...DEFAULT_USAGE.pace, ...(rawUsage.pace ?? {}) } };
@@ -219,4 +285,9 @@ export function loadConfig(root: string): OrchidConfig {
     if (!(kind.pool in config.pools)) throw new Error(`${CONFIG_FILE}: jobKinds.${name} uses pool "${kind.pool}", which is not in pools`);
   }
   return config;
+}
+
+/** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
+export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, gate?: string): Enforcement {
+  return (gate && config.gates?.[gate]) || config.enforcement;
 }

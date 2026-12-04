@@ -222,6 +222,46 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX runs_task ON runs (task_id, id);
   `,
+  // 4: bugs by class. One row per failure fingerprint, one hit per time it was seen.
+  `
+  CREATE TABLE bugs (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    fingerprint  TEXT NOT NULL UNIQUE,
+    title        TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'open',
+    task_id      TEXT,
+    stream_id    TEXT,
+    fixed_commit TEXT,
+    fixed_at     TEXT,
+    reopened     INTEGER NOT NULL DEFAULT 0,
+    lesson       TEXT,
+    sample       TEXT,
+    first_seen   TEXT NOT NULL,
+    last_seen    TEXT NOT NULL
+  );
+  CREATE TABLE bug_hits (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    bug_id     INTEGER NOT NULL REFERENCES bugs(id),
+    task_id    TEXT,
+    stream_id  TEXT,
+    run_id     INTEGER,
+    commit_sha TEXT,
+    source     TEXT NOT NULL,
+    flaky      INTEGER NOT NULL DEFAULT 0,
+    at         TEXT NOT NULL
+  );
+  CREATE INDEX bug_hits_bug ON bug_hits (bug_id, id);
+  `,
+  // 5: question types. The asker says what kind of answer it needs; Orchid alone picks the
+  // Discord control for it (see src/ledger/questions.ts).
+  `
+  ALTER TABLE questions ADD COLUMN kind TEXT NOT NULL DEFAULT 'confirm';
+  ALTER TABLE questions ADD COLUMN default_answer TEXT;
+  ALTER TABLE questions ADD COLUMN expires_at TEXT;
+  ALTER TABLE questions ADD COLUMN multi INTEGER NOT NULL DEFAULT 0;
+  UPDATE questions SET kind = 'choose' WHERE options != '[]';
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

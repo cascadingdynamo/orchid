@@ -610,6 +610,40 @@ replaces the fixed soft limit in the design doc's usage section (part 4 above).
   (a forum needs Community mode). It never renames or deletes a channel.
   `ChatClient.createChannel` is optional, with a fake.
 
+## 2026-12-04: Bugs by class (PR 3, part 1)
+
+Marc: "same issue coming up multiple times". Built on a new branch, `claude/orchid-quality`
+(PR 3, stacked on PR 2), so PR 2 stays stable for his round 3 test.
+
+- **Fingerprint.** `bugFingerprint` keeps the lines that say what went wrong (error,
+  assertion, FAIL, ✗ and so on) and the top three stack frames, with paths reduced to file
+  names, line and column numbers, hex ids and numbers blanked, and run summaries (Tests,
+  Duration) dropped. So the same failure on another machine, path or line is one bug.
+- **Storage.** Migration 4 adds `bugs` (one row per fingerprint) and `bug_hits` (one per
+  sighting, with task, stream, run, commit, and whether it was flaky).
+- **Sources.** Every failed `orchid run` is recorded. Agents report errors and stack
+  traces with `orchid bug add` (text, `--file` or stdin); worker rules say so.
+- **Recurrence and root cause.** Repeats inside one task are one case (that is normal work
+  in progress). When a bug shows up in `bugs.rootCauseAt` (2) distinct tasks or streams,
+  Orchid files one inbox item, `BUG-<n>`, lane fix, listing every case: the cross-stream
+  merge from research round 2. Later sightings update its list. The owner promotes it, as
+  with every agent-found item.
+- **Regression test required.** The done gate for a `BUG-<n>` task also needs a test file
+  (`bugs.testPattern`) changed on its branch since it left main. Gate name `regression`.
+- **Fixed, then reopened.** Done marks the bug fixed at the task's commit. If the same
+  fingerprint shows up again, the bug reopens, its task goes back to the inbox, and the
+  message names the commit whose fix did not hold.
+- **Lessons.** `orchid bug lesson <id> "<line>"` stores the lesson and appends it to the
+  owning stream's NOTES.md, which every fresh agent there reads. Done on a bug task asks
+  for one. A later sighting of a bug with a lesson prints it.
+- **Report.** `orchid bug report` (and #activity every `bugs.reportDays`, 7): recurring
+  classes, hits by stream, fixes that did not hold, flaky tests.
+- **Flaky tests.** A run is flaky when the same command on the same commit has both passed
+  and failed on a clean tree. Its failures are marked flaky, are not counted as cases,
+  do not trigger the repeated-failure escalation, and a worker that failed on one is not
+  charged a retry. `orchid run --repeat N` reruns to tell flaky from real.
+- Gate refusals now name their gate (promote, plan, approval, order, deps, evidence,
+  regression), for per-gate enforcement later in this PR.
 ## 2026-12-04: PreToolUse runs for every tool
 
 - `orchid init` registered PreToolUse only for edit and spawn tools, so in a real session
@@ -617,6 +651,76 @@ replaces the fixed soft limit in the design doc's usage section (part 4 above).
   stall heartbeat, which a reading or test-running agent needs most). The matcher is now
   `*`. Each tool call starts one short `orchid hook` process. Run `orchid init` again in an
   existing project to update its settings; Orchid's own hook entries are replaced.
+
+## 2026-12-04: Reuse catalog and search before create (PR 3, part 2)
+
+Marc: AI "tends to make its own solution a lot", such as a new icon or its own styling.
+
+- **Catalog.** `orchid catalog` lists what the code exports under `reuse.catalog` globs
+  (default src, lib, app, apps, packages; tests left out): components (PascalCase exports
+  in .tsx/.jsx), icons (`*Icon` components, files named icons, and .svg files), design
+  tokens (CSS custom properties, with their trailing comment), functions, constants,
+  classes and types, each with file, line and the first doc-comment line. `--stream`
+  shows the stream's own area first plus the shared tokens, icons and components;
+  `--query` ranks by shared name words. It is cached in `.orchid/catalog.json` for an hour.
+- **Parser.** The classic TypeScript compiler API is used when the project's own
+  `typescript` has it (TypeScript 5 and 6). TypeScript 7, which kinetic and Orchid use, is
+  the native compiler and has no stable JavaScript API yet, so with it Orchid scans export
+  lines instead. The language server answers "where is X used" once an agent asks; the
+  catalog's job is to show that X exists before it writes its own.
+- **Language server.** `orchid init` enables `typescript-lsp@claude-plugins-official` in
+  the project's `.claude/settings.json` for JavaScript and TypeScript projects (`--no-lsp`
+  to skip) and says to install `typescript-language-server`. Checked against
+  code.claude.com/docs/en/plugins/code-intelligence on 2026-12-04.
+- **Search before create.** A `Write` of a new file under `reuse.protected` (default none;
+  for kinetic, `apps/desktop/src/ui/look/` and the kit) is the `reuse` gate. Warn mode lets
+  it through and adds the similar catalog entries to the agent's context
+  (`additionalContext`, documented for PreToolUse); block mode refuses until
+  `orchid reuse justify <file> --checked <names> --reason <why>` records what was checked.
+  At least one checked name must be a catalog entry or a file, so the note reflects a real
+  look.
+- **Per-gate modes.** `gates: { "<gate>": "off" | "warn" | "block" }` overrides
+  `enforcement` for one gate.
+- Worker rules tell agents to check the catalog before writing a component, icon, style,
+  token or helper.
+
+## 2026-12-04: Checks on what a branch adds (PR 3, part 3)
+
+Kinetic already enforces much of its look and module rules with code: dependency-cruiser
+(`npm run arch`: no deep imports, extensions only through the public API), Biome, and its
+look-guard tests (tokens only, SVG only in icons.tsx, no raw controls outside the kit,
+opt-outs with reasons that only shrink). Orchid does not repeat those. It runs them as
+evidence (`checks.requiredKinds`) and adds what is still prose or needs the ledger.
+
+- **`orchid check`** looks only at lines the branch adds since its merge base with main
+  (or `--base`), so old code doesn't drown new findings. Three gates, each with its own
+  mode under `gates`, so each can go from warn to block on its own:
+  - `patterns`: regular expressions on added lines, with `paths`, `exclude` and opt-outs.
+    `checks.patterns` takes a preset name (`raw-colour`, `inline-svg`, `inline-style`,
+    modelled on kinetic's look guards) or a full rule. Opt-outs are keyed by
+    `"<file>: <trimmed line>"` with a reason; one whose line is gone from a touched file is
+    reported, so the list only shrinks (kinetic's rule).
+  - `boundaries`: config rules (`from` globs, `to` globs or package names, `allow` for a
+    public entry) plus, when `streamBoundaries` is on, a relative import from one open
+    stream's area into another's. That ties module boundaries to stream areas without a
+    separate declaration.
+  - `duplicates`: windows of `duplicateMinLines` (default 8) normalised lines (indentation,
+    comments, brace-only and import lines dropped) that already exist elsewhere in the
+    catalog's files. Hashing windows is cheap and needs no dependency; it catches copy and
+    paste, not rewrites, which is the case that matters most for "the agent wrote its own".
+- Each run is recorded as a `check` run on the commit (exit 1 when a block-mode gate has
+  findings), and every finding is logged as `gate.would_block` or `gate.blocked`, which
+  the gates report (part 4) counts.
+- **Done gate.** `checks.requiredKinds` lists run kinds the done move needs on the head
+  commit besides the usual passing run, such as `["check", "arch", "lint"]`. A `check` run
+  never counts as the test evidence by itself, since it doesn't run the code.
+- **At edit time.** The PreToolUse hook applies the pattern rules to the text of a Write,
+  Edit or MultiEdit: in warn mode the agent sees the finding next to the result
+  (`additionalContext`), in block mode the edit is refused with the reason. Catching a raw
+  colour as it is written is cheaper than at the end of the task. Boundaries and
+  duplicates stay in `orchid check`, since they need the whole diff.
+- `checks.ts` imports `gateMode` from config, and config needs the defaults, so the rule
+  types and defaults live in `checks/rules.ts` to keep the import graph acyclic.
 
 ## 2026-12-04: Round 3 fixes: plans, slots, and a readable #orchestrator
 
@@ -653,6 +757,30 @@ From Marc's round 3 run.
     planned, inbox and open questions. Questions stay in #inbox with buttons.
   Details (registrations, runs, checkpoints) stay in #activity and the stream threads.
 
+## 2026-12-04: CI evidence and per-gate promotion (PR 3, part 4)
+
+- **Every gate is named, and each has its own mode.** Gate events now carry `gate`, and
+  every check reads `gateMode(config, gate)`: task moves (promote, plan, approval, order,
+  deps, evidence, regression), `unwrapped_run` (tests outside `orchid run`), `editor` (one
+  editing agent per stream), `slots` (the stream cap), and the code gates (reuse, patterns,
+  duplicates, boundaries). Older events without the field are mapped by their shape.
+- **`orchid gates report [--days 7]`.** Per gate: how often block mode would have refused,
+  how often it did and was forced, the most common reasons (task ids and hashes masked, so
+  the same reason groups), and advice. A warn-mode gate with nothing in the window is
+  "ready for block", with the exact config line; one that still fires says how often.
+  Promotion stays a human decision: the report suggests, it never changes the config. The
+  daily warn-mode tally in #activity now groups by gate and points at the report.
+- **CI as evidence.** `orchid ci sync [--task] [--stream] [--sha]` reads the GitHub check runs
+  on the task's head commit (`gh api repos/<repo>/commits/<sha>/check-runs`, behind the
+  `CiSource` interface with a fake for tests) and records a `ci` run on that commit: exit
+  0 when every check completed as success, neutral or skipped, 1 when any failed. Pending
+  or absent checks record nothing. A changed verdict adds a row; the same verdict does not.
+  `checks.requiredKinds: ["ci"]` makes the done gate wait for green CI. A ci run also
+  counts as the test evidence, since CI runs the tests on that exact commit.
+- **Repeated failures across streams** were already merged by part 1: a bug's fingerprint
+  is the same whichever stream hits it, so hits from different streams count toward one
+  bug, and the root-cause task is one inbox item.
+
 ## 2026-12-04: Fixes from the round 3 report
 
 Marc's report (PR 2 comment) was from commit 1b24552, before the plan, slot and feed fixes
@@ -680,3 +808,101 @@ above. Its other findings:
   asker that shares most of its words (Jaccard 0.6 or more), instead of filing another.
 - **Stalled agent after its task was done.** When a task moves to done, agents on it still
   marked stalled are set to done ("finished by another agent").
+
+## 2026-12-04: Agents can share pictures in Discord
+
+Marc: "make it possible for an agent to pass a picture to discord". `orchid image <file>
+[--caption] [--task] [--stream] [--question]`:
+
+- Only PNG, JPEG, GIF and WebP, checked by the file's first bytes (not only the name, and
+  the name must match), up to 8 MB (under Discord's upload limit for bots). Only files inside
+  the project root or a known worktree (streams', agents', the task's), after resolving
+  symlinks, so an agent cannot post an arbitrary file from the machine.
+- The file is copied to `.orchid/images/<n>-<name>` and logged as `image.posted`, so the
+  upload survives a removed worktree and a bot that was offline; the bot uploads it on its
+  next sync, like every other ledger event.
+- Where it goes follows the feed design: with `--question`, #inbox (next to the card);
+  otherwise the stream's forum thread (from `--stream` or the task's stream); otherwise
+  #orchestrator. Orchid writes the caption: "Picture from <stream> · <agent> on **<task
+  title>** (<id>): <the agent's one line>". A failed upload goes to #alerts with the local
+  path.
+- `ChatClient` gains optional `sendFile` and `postFileInThread`, with the fake recording
+  file names. Worker rules and the orchestrator prompt say how and when to use it.
+
+## 2026-12-04: Question types, and one control per type
+
+Marc wanted polls, dropdowns, forms, reaction shortcuts, forum tags and a weekly review
+event (not voice notes), "clearly defined so agents aren't using different ways for me to
+respond to every question".
+
+- **The asker picks a type, Orchid picks the control.** `orchid question ask --type`
+  confirm, choose, text or poll (migration 5 adds `kind`, `default_answer`, `expires_at` and
+  `multi`). `src/ledger/questions.ts` holds the only mapping: confirm → Approve/Reject
+  buttons; choose with 1 to 4 options → buttons; choose with 5 to 25 → a dropdown; text →
+  an Answer button that opens a one-field form; poll (2 to 10 options, a required
+  `--default`, `--expires` 1 to 168 hours, optional `--multi`) → a Discord poll. Bad
+  combinations are refused at ask time. Without `--type`, questions with options are
+  choose and without are confirm, so existing callers keep their buttons. `/orchid answer`
+  works for all.
+- **Polls.** A single-choice poll is settled by the owner's vote. A multi-choice poll,
+  or one nobody votes in, is closed at its deadline on the next sync: the most-voted
+  option(s), else the default. `question.poll_closed` records the counts.
+- **Reactions are not answers.** They are two fixed shortcuts on Orchid's own
+  #orchestrator posts, where the bot adds the emoji: ✅ on "waits to be merged" logs
+  `stream.merge_approved`, which the supervisor relays to the orchestrator as "merge it";
+  🔁 on "Blocked"/"Paused" puts the task back to ready and tells the orchestrator. Owner
+  only, the matching emoji only, one use per post.
+- **Forum tags for streams:** in progress, needs you (an open question from one of its
+  agents or a plan approval, or a paused task), blocked, ready to merge, done. Recomputed
+  on each sync and set only when they change.
+- **Weekly review event.** With the weekly bug report, the bot creates an external
+  server event an hour later, "Orchid weekly review", whose description holds the bug
+  report, the usage line and the gates ready for block.
+- **Agents cannot post to Discord themselves.** The PreToolUse hook refuses Bash and
+  WebFetch calls that reach Discord's API or webhooks or use the Discord token variables,
+  pointing at `question ask` and `orchid image`.
+- The invite asks for Add Reactions, Attach Files, Manage Events and Pin Messages too, and
+  the client adds the poll and reaction intents (not privileged) with partials for posts
+  from before a restart. Each is best effort: without a permission that feature is skipped.
+- Checked against the discord.js 14.28 API in node_modules: `poll` in `send`,
+  `Poll.end()`, `Events.MessagePollVoteAdd`, `ModalBuilder`, `StringSelectMenuBuilder`,
+  `guild.scheduledEvents.create` with an External entity.
+
+## 2026-12-04: Fixes from the round 4 report
+
+Round 4 tested 0b894d3, one commit before the round 3 fixes (395f516). So "the roadmap may
+be done" (finding 3) and the missing `/orchid` group were already fixed, and are not changed
+again here.
+
+- **No sync tasks for finished streams.** Marking a stream merged adds "Merge main into X"
+  only for open streams that still have work (`holdsSlot` and not `awaitingMerge`). A
+  finished stream gets main when it merges. Round 4 had 12 sync workers for 11 real tasks,
+  and the sync tasks gave finished streams their slots back.
+- **Streams keep their area without --owns.** `streamArea` is the owned paths, or else the
+  folders its tasks' plans named. An idle stream takes a ready task in that area before a new
+  one opens. New streams are named from the plan's folder (`src/math/sum.js` gives `math`),
+  then the roadmap section, then the title.
+- **Bug fingerprints** match `\w*(Error|Exception)` (TypeError, AssertionError and RangeError
+  recorded no bug before). The title is the error line itself when there is one, not the
+  source excerpt above it.
+- **Flaky message** once per command and commit, and never inside `--repeat`, which prints
+  its own tally. `bug list` counts flaky hits separately.
+- **Task posts in the forum** are archived with a pointer when the task joins a stream, so
+  one thread per piece of work stays live.
+- **"Discord bot ready as <name>"** is logged at startup.
+- **Backticks in double quotes stay refused.** Bash runs them there, so this was not a false
+  positive: the agent's note would have run `name(args)`. The denial and the prompt now say
+  to use single quotes.
+- Small ones: `gates report` masks every task id (BUG-1, QE) and issue number, so alike
+  reasons group; inbox to running is refused under `promote`, not `order`; `check --stream`
+  records its run against the stream's task at hand; a finished agent's heartbeat key is
+  deleted.
+- **Roadmap seeding does not wait on the orchestrator.** Every orchestrator prompt now lists
+  the roadmap sections with no task, by name, until each has one. `next` already asks for them
+  (395f516); this covers the start, before the first `next`.
+- **Stream threads post under the stream's name.** The forum post and the lines in it go
+  through the forum's "Orchid" webhook with the stream's display name, like #activity. Without
+  Manage Webhooks it falls back to the bot (and stops trying until a restart). The opening
+  line is plain text, not bold.
+- **Fixes stay on PR 3** rather than being rebased into PR 2: the stack merges in order, and
+  rewriting shared branches would break Marc's local checkouts.

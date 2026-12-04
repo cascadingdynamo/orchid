@@ -43,9 +43,12 @@ checkpoint from the ledger.
    Content intent (needed to read `#orchestrator`). Invite it with the `bot` and
    `applications.commands` scopes and these permissions: View Channels, Read
    Message History, Manage Channels, Manage Threads, Manage Webhooks, Send Messages,
-   Send Messages in Threads, Create Public Threads, Use Slash Commands. Manage Webhooks
-   lets it post under each stream's name; without it, stream posts carry the name in bold
-   instead. If the bot can't see the server, Orchid prints an invite link with exactly
+   Send Messages in Threads, Create Public Threads, Use Slash Commands, Add Reactions,
+   Attach Files, Manage Events, Pin Messages. Manage Webhooks lets it post under each
+   stream's name; without it, stream posts carry the name in bold instead. Without Manage
+   Events there is no weekly review event, and without Pin Messages the board is not
+   pinned; everything else still works. A bot invited before December 2026 needs the new
+   link for these. If the bot can't see the server, Orchid prints an invite link with exactly
    these permissions.
 4. Copy `.env.example` to `.env` and fill in the token, your user ID and the server ID
    (turn on Developer Mode in Discord to copy IDs). Optionally set `NTFY_URL` for a push
@@ -72,6 +75,32 @@ it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resu
 `answer`, `next`, `streams`, `priority`. Talk to the orchestrator
 in #orchestrator. Inbox items get Promote, Merge and Drop buttons in #inbox. Each stream gets
 one thread in the `tasks` forum, and its agents post in #activity under the stream's name.
+
+### How you answer questions
+
+Agents choose only the kind of question; Orchid alone decides how it looks in #inbox, the
+same way every time (the mapping is in `src/ledger/questions.ts`):
+
+| Kind (`orchid question ask --type`) | Options | In #inbox | Answer |
+|---|---|---|---|
+| `confirm` (default without options) | none | Approve, Reject, Answer later buttons | Approved or Rejected |
+| `choose` (default with options) | 1 to 4 | a button per option, and Answer later | the option |
+| `choose` | 5 to 25 | a dropdown | the option |
+| `text` | none | an Answer button that opens a form | what you type |
+| `poll` (with `--default`, `--expires <hours>`, optional `--multi`) | 2 to 10 | a Discord poll | your vote; when it closes with no vote, the default |
+
+`/orchid answer id:<n> text:...` answers any of them. A single-choice poll is settled by
+your vote; a `--multi` one when it closes.
+
+Reactions never answer questions. They are two fixed shortcuts on Orchid's own posts in
+#orchestrator, where Orchid adds the emoji for you: ✅ on "waits to be merged" tells the
+orchestrator to merge that stream, and 🔁 on "Blocked" or "Paused" puts the task back to
+ready. Stream threads in the tasks forum are tagged in progress, needs you, blocked, ready
+to merge or done. Each week, with the bug report, Orchid creates a "weekly review" server
+event with the week's reports in it.
+
+Agents cannot post to Discord themselves: Orchid refuses commands that call Discord's API
+or a webhook, so every message, button and poll comes from Orchid.
 
 When the Claude usage limit is reached, the supervisor pauses and resumes after the reset
 by itself (it says when in #alerts); `/orchid resume` tries sooner.
@@ -115,12 +144,44 @@ orchid question answer 1 yes
 orchid checkpoint --note "..." --decision "..." --next "..."
 orchid prompt          # what a fresh orchestrator would be told
 orchid hook <name>     # called by Claude Code, reads the payload on stdin
+orchid bug add|list|show|lesson|wontfix|report   # bugs by class, counted on recurrence
+orchid catalog [--stream S] [--query words]     # what already exists, before writing your own
+orchid reuse justify <file> --checked A,B --reason "..."
+orchid check [--task T1] [--base main] [--presets]  # patterns, boundaries, copied code
 ```
 
 Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 (`off`, `warn` or `block`; default `warn`), `maxStreams`, `lanes`, `usage`,
 `compactionsAllowed`, `pools`, `jobKinds`, `retryBudget`, `stallMinutes`,
-`followUpCap` and `github`. See docs/decisions.md for what each does and why.
+`followUpCap`, `github`, `bugs`, `reuse`, `checks` and `gates` (per-gate modes). See docs/decisions.md for what each does and why.
+
+### Checks for a project like kinetic
+
+Projects that already have their own architecture and lint commands run them as evidence;
+Orchid adds the rules that were only written in prose. For example:
+
+```json
+{
+  "reuse": { "protected": ["apps/desktop/src/ui/look/", "apps/desktop/src/ui/kit/"] },
+  "checks": {
+    "patterns": ["raw-colour", "inline-svg"],
+    "boundaries": [
+      { "id": "kit-only", "from": ["apps/desktop/src/**"], "to": ["apps/desktop/src/ui/kit/*/"],
+        "allow": ["apps/desktop/src/ui/kit/index.ts"], "message": "Import the kit from its index." }
+    ],
+    "requiredKinds": ["check", "arch", "lint"]
+  },
+  "jobKinds": {
+    "arch": { "pool": "test", "patterns": ["npm run arch"], "maxWaitMinutes": 20 },
+    "lint": { "pool": "test", "patterns": ["npm run lint"], "maxWaitMinutes": 20 }
+  },
+  "gates": { "reuse": "warn", "patterns": "warn", "duplicates": "warn", "boundaries": "warn" }
+}
+```
+
+With that, `orchid task done` needs a passing `orchid check`, `orchid run arch -- npm run arch`
+and `orchid run lint -- npm run lint` on the head commit, besides the tests. Move a gate to
+`block` once `orchid gates report` shows it has stopped firing.
 
 The ledger is `.orchid/orchid.db` under the main worktree, shared by every worktree, and
 `.orchid/STATE.md` is regenerated on every write.

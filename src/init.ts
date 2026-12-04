@@ -12,13 +12,19 @@ export interface InitOptions {
   template?: TemplateName;
   /** Rules files to point the orchestrator at, instead of the template's. */
   rules?: string[];
+  /** Enable the TypeScript language server plugin (default: yes for JavaScript and TypeScript projects). */
+  lsp?: boolean;
 }
 
 export interface InitReport {
   created: string[];
   updated: string[];
   unchanged: string[];
+  notes: string[];
 }
+
+/** Claude Code's TypeScript language server plugin, from the official marketplace. */
+export const LSP_PLUGIN = "typescript-lsp@claude-plugins-official";
 
 const MATCHERS: Partial<Record<HookName, string>> = {
   // Every tool: each call is a stream agent's heartbeat, and Bash needs the `orchid run` rule.
@@ -75,7 +81,7 @@ function writeIfMissing(file: string, content: string, report: InitReport, root:
 /** Set up a repository for Orchid. Never overwrites a file the user already has, except to merge hooks. */
 export function initProject(options: InitOptions): InitReport {
   const { root } = options;
-  const report: InitReport = { created: [], updated: [], unchanged: [] };
+  const report: InitReport = { created: [], updated: [], unchanged: [], notes: [] };
   const template: Template | undefined = (TEMPLATES as Record<string, Template>)[options.template ?? "default"];
   if (!template) throw new Error(`Unknown template "${options.template}". Choose one of: ${Object.keys(TEMPLATES).join(", ")}`);
   const command = options.command ?? DEFAULT_CONFIG.hookCommand;
@@ -115,7 +121,18 @@ export function initProject(options: InitOptions): InitReport {
       throw new Error(`.claude/settings.json is not valid JSON; fix it before running init: ${(err as Error).message}`);
     }
   }
-  const merged = mergeHooks(settings, command);
+  let merged = mergeHooks(settings, command);
+  // TypeScript and JavaScript projects get the TypeScript language server plugin, so agents can
+  // look up definitions and references before writing their own version of something.
+  const usesTs = options.template === "node" || existsSync(path.join(root, "tsconfig.json")) || existsSync(path.join(root, "package.json"));
+  if (usesTs && options.lsp !== false) {
+    const plugins = { ...((merged.enabledPlugins as Record<string, boolean> | undefined) ?? {}) };
+    if (!(LSP_PLUGIN in plugins)) {
+      plugins[LSP_PLUGIN] = true;
+      merged = { ...merged, enabledPlugins: plugins };
+      report.notes.push(`Enabled the ${LSP_PLUGIN} plugin. It needs the language server on PATH: npm install -g typescript-language-server typescript`);
+    }
+  }
   const before = JSON.stringify(settings);
   if (JSON.stringify(merged) !== before) {
     mkdirSync(path.dirname(settingsFile), { recursive: true });

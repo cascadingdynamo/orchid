@@ -1,0 +1,350 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import type { OrchidConfig } from "../config.js";
+import type { Ledger, Run, Task } from "../ledger/ledger.js";
+import { noteStream } from "../streams/heal.js";
+
+/**
+ * Bugs by class (design: "bug tracking by class"). A failure is fingerprinted with the
+ * paths, line numbers, ids and numbers taken out, so the same bug seen twice is one row
+ * with two hits. A bug seen in two different tasks or streams gets one root-cause task
+ * that needs a regression test; a fixed bug that comes back is reopened, with the commit
+ * that was meant to fix it.
+ */
+
+export type BugStatus = "open" | "fixed" | "wontfix";
+
+export interface Bug {
+  id: number;
+  fingerprint: string;
+  title: string;
+  kind: string;
+  status: BugStatus;
+  task_id: string | null;
+  stream_id: string | null;
+  fixed_commit: string | null;
+  fixed_at: string | null;
+  reopened: number;
+  lesson: string | null;
+  sample: string | null;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface BugHit {
+  id: number;
+  bug_id: number;
+  task_id: string | null;
+  stream_id: string | null;
+  run_id: number | null;
+  commit_sha: string | null;
+  source: string;
+  flaky: number;
+  at: string;
+}
+
+export interface BugsConfig {
+  /** Distinct tasks (or streams) a bug must show up in before it gets a root-cause task. */
+  rootCauseAt: number;
+  /** Files that count as tests, for the regression-test requirement (a regular expression). */
+  testPattern: string;
+  /** Days the bug report covers. */
+  reportDays: number;
+}
+
+export const DEFAULT_BUGS: BugsConfig = {
+  rootCauseAt: 2,
+  testPattern: String.raw`(^|/)(test|tests|__tests__|spec)/|\.(test|spec)\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.py$|_test\.(py|go)$`,
+  reportDays: 7,
+};
+
+/** Lines that say what went wrong, as test runners and runtimes print them. */
+const ERROR_LINE =
+  /\b(error|exception|assert(ion)?|expected|failed|fail|panic|traceback|uncaught|unhandled|cannot|undefined is not|is not a function|segmentation)\b|\b\w*(Error|Exception)\b|✗|×|✖/i;
+/** The line a runtime prints for the error itself ("TypeError: x is undefined"), the best title. */
+const ERROR_HEAD = /^(?:Uncaught\s+)?\w*(Error|Exception)(\s*\[[\w-]+\])?:\s/;
+/** Summary lines that change with every run and say nothing about which bug. */
+const NOISE = /^(tests?|test files|suites?|duration|start at|time|ran \d|ok \d|not ok \d+ -? *$|# (pass|fail|tests))/i;
+
+/** Make one line comparable across machines and runs. */
+export function normalizeLine(line: string): string {
+  return line
+    .trim()
+    .replace(/\x1b\[[0-9;]*m/g, "")
+    .replace(/\bat (?:async )?([\w$.<>[\] ]+?) \((?:[A-Za-z]:)?[^()]*\)/g, "at $1")
+    .replace(/(?:file:\/\/)?(?:[A-Za-z]:)?(?:[\w.@~-]*[\\/])+([\w.@-]+?)(?::\d+)+\b/g, "$1")
+    .replace(/(?:file:\/\/)?(?:[A-Za-z]:)?(?:[\\/][\w.@~-]+)+[\\/]([\w.@-]+)/g, "$1")
+    .replace(/\b[0-9a-f]{7,40}\b/gi, "#")
+    .replace(/\b0x[0-9a-f]+\b/gi, "#")
+    .replace(/\d+(\.\d+)?/g, "0")
+    .replace(/\s+/g, " ");
+}
+
+/**
+ * Fingerprint a failure from its output: the lines that say what went wrong and the top
+ * frames of the first stack trace, normalised. Undefined when nothing looks like an error.
+ */
+export function bugFingerprint(text: string): { fingerprint: string; title: string } | undefined {
+  const lines = text.split(/\r?\n/);
+  const errors: string[] = [];
+  const frames: string[] = [];
+  let title: string | undefined;
+  let headTitle: string | undefined;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (/^at\s/.test(line)) {
+      if (frames.length < 3) frames.push(normalizeLine(line));
+      continue;
+    }
+    if (NOISE.test(line) || !ERROR_LINE.test(line)) continue;
+    const n = normalizeLine(line);
+    if (errors.includes(n)) continue;
+    const clean = line.replace(/\x1b\[[0-9;]*m/g, "").slice(0, 140);
+    title ??= clean;
+    if (!headTitle && ERROR_HEAD.test(clean)) headTitle = clean;
+    if (errors.length < 6) errors.push(n);
+  }
+  if (!errors.length) return undefined;
+  const fingerprint = createHash("sha256").update([...errors, ...frames].join("\n")).digest("hex").slice(0, 16);
+  return { fingerprint, title: headTitle ?? title! };
+}
+
+/** A run is flaky when the same command on the same commit has both passed and failed. */
+export function isFlaky(ledger: Ledger, run: Pick<Run, "kind" | "command" | "commit_sha">): boolean {
+  if (!run.commit_sha) return false;
+  const rows = ledger.db
+    .prepare("SELECT DISTINCT exit_code = 0 AS ok FROM runs WHERE kind = ? AND command = ? AND commit_sha = ? AND clean = 1 AND exit_code IS NOT NULL")
+    .all(run.kind, run.command, run.commit_sha) as { ok: number }[];
+  return rows.length > 1;
+}
+
+/** The task's latest failed run, if the same command on that commit also passed. */
+export function latestFailureFlaky(ledger: Ledger, taskId: string): Run | undefined {
+  const failed = ledger.listRuns({ task_id: taskId, limit: 20 }).find((r) => r.exit_code !== null && r.exit_code !== 0);
+  return failed && isFlaky(ledger, failed) ? failed : undefined;
+}
+
+export function getBug(ledger: Ledger, id: number): Bug | undefined {
+  return ledger.db.prepare("SELECT * FROM bugs WHERE id = ?").get(id) as Bug | undefined;
+}
+
+export function listBugs(ledger: Ledger, status?: BugStatus): Bug[] {
+  return (status
+    ? ledger.db.prepare("SELECT * FROM bugs WHERE status = ? ORDER BY last_seen DESC").all(status)
+    : ledger.db.prepare("SELECT * FROM bugs ORDER BY last_seen DESC").all()) as Bug[];
+}
+
+export function bugHits(ledger: Ledger, bugId: number): BugHit[] {
+  return ledger.db.prepare("SELECT * FROM bug_hits WHERE bug_id = ? ORDER BY id").all(bugId) as BugHit[];
+}
+
+export function bugForTask(ledger: Ledger, taskId: string): Bug | undefined {
+  return ledger.db.prepare("SELECT * FROM bugs WHERE task_id = ?").get(taskId) as Bug | undefined;
+}
+
+/** The distinct places a bug was seen, flaky hits left out: tasks, or streams for hits with no task. */
+function cases(hits: BugHit[]): string[] {
+  const out = new Set<string>();
+  for (const h of hits) {
+    if (h.flaky) continue;
+    out.add(h.task_id ?? (h.stream_id ? `stream ${h.stream_id}` : "outside any task"));
+  }
+  return [...out];
+}
+
+export interface RecordInput {
+  text: string;
+  kind: string;
+  source: string;
+  task_id?: string;
+  stream_id?: string;
+  run_id?: number;
+  commit_sha?: string;
+  flaky?: boolean;
+}
+
+export type RecordOutcome =
+  | { action: "ignored" }
+  | { action: "new" | "recurred"; bug: Bug }
+  | { action: "escalated"; bug: Bug; taskId: string; cases: string[] }
+  | { action: "reopened"; bug: Bug; taskId: string; fixedCommit: string | null };
+
+/** Record one failure. Escalates or reopens as the rules say, and logs what it did. */
+export function recordBug(ledger: Ledger, config: OrchidConfig, input: RecordInput, now = new Date()): RecordOutcome {
+  const fp = bugFingerprint(input.text);
+  if (!fp) return { action: "ignored" };
+  const at = now.toISOString();
+  const task = input.task_id ? ledger.getTask(input.task_id) : undefined;
+  const stream = input.stream_id ?? task?.stream_id ?? null;
+  return ledger.transaction(() => {
+    let bug = ledger.db.prepare("SELECT * FROM bugs WHERE fingerprint = ?").get(fp.fingerprint) as Bug | undefined;
+    const sample = input.text.split(/\r?\n/).filter(Boolean).slice(-40).join("\n").slice(0, 4000);
+    let fresh = false;
+    if (!bug) {
+      const id = ledger.db
+        .prepare("INSERT INTO bugs (fingerprint, title, kind, sample, stream_id, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(fp.fingerprint, fp.title, input.kind, sample, stream, at, at).lastInsertRowid as number;
+      bug = getBug(ledger, id)!;
+      fresh = true;
+    } else {
+      ledger.db.prepare("UPDATE bugs SET last_seen = ?, sample = ? WHERE id = ?").run(at, sample, bug.id);
+    }
+    ledger.db
+      .prepare("INSERT INTO bug_hits (bug_id, task_id, stream_id, run_id, commit_sha, source, flaky, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(bug.id, input.task_id ?? null, stream, input.run_id ?? null, input.commit_sha ?? null, input.source, input.flaky ? 1 : 0, at);
+    ledger.logEvent("bug.seen", { bug: bug.id, task: input.task_id ?? null, stream, run: input.run_id ?? null, flaky: !!input.flaky, title: fp.title }, input.source);
+    if (input.flaky) return { action: fresh ? "new" : "recurred", bug: getBug(ledger, bug.id)! } as const;
+
+    // A fixed bug is back: the fix did not hold.
+    if (bug.status === "fixed") {
+      ledger.db.prepare("UPDATE bugs SET status = 'open', reopened = reopened + 1 WHERE id = ?").run(bug.id);
+      const taskId = rootCauseTask(ledger, bug, cases(bugHits(ledger, bug.id)), `came back after ${bug.fixed_commit?.slice(0, 10) ?? "its fix"}`);
+      ledger.logEvent("bug.reopened", { bug: bug.id, fixed_commit: bug.fixed_commit, task: taskId }, input.source);
+      return { action: "reopened", bug: getBug(ledger, bug.id)!, taskId, fixedCommit: bug.fixed_commit } as const;
+    }
+    if (bug.status === "wontfix") return { action: "recurred", bug } as const;
+
+    const seenIn = cases(bugHits(ledger, bug.id));
+    const rootTask = bug.task_id ? ledger.getTask(bug.task_id) : undefined;
+    const rootOpen = rootTask && rootTask.status !== "done" && rootTask.status !== "dropped";
+    if (seenIn.length >= config.bugs.rootCauseAt && !rootOpen) {
+      const taskId = rootCauseTask(ledger, bug, seenIn, `seen in ${seenIn.length} places`);
+      ledger.logEvent("bug.escalated", { bug: bug.id, task: taskId, cases: seenIn }, input.source);
+      return { action: "escalated", bug: getBug(ledger, bug.id)!, taskId, cases: seenIn } as const;
+    }
+    if (rootOpen) {
+      // Keep the root-cause task's list of cases current.
+      ledger.updateTask(rootTask.id, { title: rootCauseTitle(bug, seenIn) });
+    }
+    return { action: fresh ? "new" : "recurred", bug: getBug(ledger, bug.id)! } as const;
+  });
+}
+
+function rootCauseTitle(bug: Bug, seenIn: string[]): string {
+  return `Root cause: ${bug.title.slice(0, 90)} (bug #${bug.id}, seen in ${seenIn.join(", ") || "one place"})`;
+}
+
+/**
+ * One inbox item per bug, with every case in it, so it is fixed once. The owner promotes it;
+ * its done gate needs a test file changed on its branch (the regression test).
+ */
+function rootCauseTask(ledger: Ledger, bug: Bug, seenIn: string[], why: string): string {
+  const existing = bug.task_id ? ledger.getTask(bug.task_id) : undefined;
+  const title = rootCauseTitle(bug, seenIn);
+  if (existing) {
+    ledger.updateTask(existing.id, { title, status: "inbox" });
+    return existing.id;
+  }
+  const id = `BUG-${bug.id}`;
+  if (!ledger.getTask(id)) {
+    ledger.addTask({ id, title, status: "inbox", lane: "fix", stream_id: bug.stream_id ?? undefined });
+  }
+  ledger.db.prepare("UPDATE bugs SET task_id = ? WHERE id = ?").run(id, bug.id);
+  ledger.logEvent("bug.task", { bug: bug.id, task: id, why }, "orchid");
+  return id;
+}
+
+/** Files changed on the task's branch since it left the main line. */
+export function changedSinceBase(cwd: string, base = "main"): string[] | undefined {
+  const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  let mergeBase: string | undefined;
+  for (const b of [base, "master", "origin/main", "origin/master"]) {
+    try {
+      mergeBase = git("merge-base", "HEAD", b);
+      break;
+    } catch {
+      // Try the next name.
+    }
+  }
+  if (!mergeBase) return undefined;
+  try {
+    const out = git("diff", "--name-only", mergeBase, "HEAD");
+    return out ? out.split("\n") : [];
+  } catch {
+    return undefined;
+  }
+}
+
+/** The extra done-gate rule for a bug's root-cause task: a test file changed on its branch. */
+export function regressionTestCheck(ledger: Ledger, config: OrchidConfig, task: Task, cwd: string): string | undefined {
+  const bug = bugForTask(ledger, task.id);
+  if (!bug) return undefined;
+  const changed = changedSinceBase(cwd);
+  if (!changed) return undefined; // No main line to compare with; the evidence rule still applies.
+  const pattern = new RegExp(config.bugs.testPattern);
+  if (changed.some((f) => pattern.test(f))) return undefined;
+  return `${task.id} fixes bug #${bug.id} (${bug.title.slice(0, 80)}) and needs a regression test that reproduces it: no test file changed on this branch (${changed.length} file(s) changed).`;
+}
+
+/** A root-cause task reached done: the bug is fixed at that commit. */
+export function markFixed(ledger: Ledger, taskId: string, commit: string | undefined, now = new Date()): Bug | undefined {
+  const bug = bugForTask(ledger, taskId);
+  if (!bug || bug.status === "fixed") return undefined;
+  ledger.db.prepare("UPDATE bugs SET status = 'fixed', fixed_commit = ?, fixed_at = ? WHERE id = ?").run(commit ?? null, now.toISOString(), bug.id);
+  ledger.logEvent("bug.fixed", { bug: bug.id, task: taskId, commit: commit ?? null }, "orchid");
+  return getBug(ledger, bug.id);
+}
+
+/** Save the lesson from a fix and add it to the owning stream's notes, so the next agent there reads it. */
+export function addLesson(ledger: Ledger, orchidDir: string, bugId: number, lesson: string, now = new Date()): Bug {
+  const bug = getBug(ledger, bugId);
+  if (!bug) throw new Error(`No bug #${bugId}`);
+  const task = bug.task_id ? ledger.getTask(bug.task_id) : undefined;
+  const stream = task?.stream_id ?? bug.stream_id;
+  ledger.db.prepare("UPDATE bugs SET lesson = ? WHERE id = ?").run(lesson, bugId);
+  if (stream) noteStream(orchidDir, stream, `Lesson from bug #${bugId} (${bug.title.slice(0, 60)}): ${lesson}`, now.toISOString());
+  ledger.logEvent("bug.lesson", { bug: bugId, stream: stream ?? null, lesson });
+  return getBug(ledger, bugId)!;
+}
+
+export interface BugReport {
+  days: number;
+  recurring: { bug: Bug; hits: number; cases: string[] }[];
+  areas: { stream: string; hits: number }[];
+  regressed: Bug[];
+  flaky: { bug: Bug; hits: number }[];
+}
+
+/** The weekly report: top recurring classes, which areas produce bugs, fixes that did not hold, and flaky tests. */
+export function bugReport(ledger: Ledger, days: number, now = new Date()): BugReport {
+  const since = new Date(now.getTime() - days * 86_400_000).toISOString();
+  const hits = ledger.db.prepare("SELECT * FROM bug_hits WHERE at >= ?").all(since) as BugHit[];
+  const byBug = new Map<number, BugHit[]>();
+  for (const h of hits) byBug.set(h.bug_id, [...(byBug.get(h.bug_id) ?? []), h]);
+  const recurring = [...byBug.entries()]
+    .map(([id, hs]) => ({ bug: getBug(ledger, id)!, hits: hs.filter((h) => !h.flaky).length, cases: cases(hs) }))
+    .filter((r) => r.hits > 1 || r.cases.length > 1)
+    .sort((a, b) => b.cases.length - a.cases.length || b.hits - a.hits)
+    .slice(0, 10);
+  const areaCount = new Map<string, number>();
+  for (const h of hits) if (!h.flaky) areaCount.set(h.stream_id ?? "(no stream)", (areaCount.get(h.stream_id ?? "(no stream)") ?? 0) + 1);
+  const areas = [...areaCount.entries()].map(([stream, n]) => ({ stream, hits: n })).sort((a, b) => b.hits - a.hits);
+  const regressed = ledger.db
+    .prepare("SELECT b.* FROM bugs b WHERE b.reopened > 0 AND EXISTS (SELECT 1 FROM events e WHERE e.kind = 'bug.reopened' AND e.ts >= ? AND json_extract(e.payload, '$.bug') = b.id)")
+    .all(since) as Bug[];
+  const flaky = [...byBug.entries()]
+    .map(([id, hs]) => ({ bug: getBug(ledger, id)!, hits: hs.filter((h) => h.flaky).length }))
+    .filter((f) => f.hits > 0)
+    .sort((a, b) => b.hits - a.hits);
+  return { days, recurring, areas, regressed, flaky };
+}
+
+export function formatBugReport(r: BugReport): string {
+  const lines = [`Bugs over the last ${r.days} days`];
+  if (!r.recurring.length && !r.regressed.length && !r.flaky.length) return `${lines[0]}: nothing recurring, nothing regressed, no flaky tests.`;
+  if (r.recurring.length) {
+    lines.push("", "Recurring:");
+    for (const x of r.recurring) lines.push(`- #${x.bug.id} ${x.bug.title.slice(0, 80)}: ${x.hits} hit(s) in ${x.cases.join(", ")} [${x.bug.status}${x.bug.task_id ? `, ${x.bug.task_id}` : ""}]`);
+  }
+  if (r.areas.length) lines.push("", `By area: ${r.areas.map((a) => `${a.stream} ${a.hits}`).join(", ")}`);
+  if (r.regressed.length) {
+    lines.push("", "Fixes that did not hold:");
+    for (const b of r.regressed) lines.push(`- #${b.id} ${b.title.slice(0, 80)} (fixed at ${b.fixed_commit?.slice(0, 10) ?? "?"}, reopened ${b.reopened} time(s))`);
+  }
+  if (r.flaky.length) {
+    lines.push("", "Flaky (passed and failed on the same commit; not counted against retries):");
+    for (const f of r.flaky) lines.push(`- #${f.bug.id} ${f.bug.title.slice(0, 80)}: ${f.hits} flaky failure(s)`);
+  }
+  return lines.join("\n");
+}

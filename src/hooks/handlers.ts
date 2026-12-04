@@ -3,9 +3,11 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { checkMove, enforce } from "../ledger/gates.js";
+import { relPath, searchBeforeCreate } from "../reuse/guard.js";
+import { checkEdit } from "../checks/checks.js";
 import { writeHandoff } from "../streams/heal.js";
 import { activeEditor } from "../streams/next.js";
-import type { OrchidConfig } from "../config.js";
+import { gateMode, type OrchidConfig } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
@@ -249,6 +251,14 @@ export function subagentStop(payload: HookPayload, ctx: HookContext): HookResult
   return OK;
 }
 
+/** Let the call through, and add a note to the agent's context next to the tool result. */
+function withContext(text: string): HookResult {
+  return { exitCode: 0, stdout: json({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: text } }) };
+}
+
+/** A Discord API call or webhook, or the bot token, in a command or URL. */
+export const DISCORD_DIRECT = /discord(?:app)?\.com\/api|discord\.com\/(?:api\/)?webhooks|\$\{?DISCORD_(?:TOKEN|BOT_TOKEN|WEBHOOK)/i;
+
 function deny(reason: string): HookResult {
   return {
     exitCode: 0,
@@ -275,19 +285,48 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     if (agent) ctx.project.ledger.setSetting(`heartbeat:${agent.id}`, new Date().toISOString());
   }
 
+  // Every role: Discord is Orchid's. An agent never posts there itself, with its own buttons or
+  // wording; it asks with `orchid question ask --type` and shares with `orchid image`.
+  if (tool === "Bash" || tool === "WebFetch") {
+    const text = String(input.command ?? input.url ?? "");
+    if (DISCORD_DIRECT.test(text)) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "discord_direct" }, "hook");
+      return deny(
+        "Orchid: agents do not post to Discord directly. To ask the owner, use " +
+          `\`${ctx.config.hookCommand} question ask "..." --type confirm|choose|text|poll\`; to show a picture, \`${ctx.config.hookCommand} image <file>\`.`,
+      );
+    }
+  }
+
   // Every role: tests and builds go through `orchid run`, so their results are evidence.
-  if (tool === "Bash" && ctx.config.enforcement !== "off") {
+  if (tool === "Bash" && gateMode(ctx.config, "unwrapped_run") !== "off") {
     const command = String(input.command ?? "");
     const kind = unwrappedKind(command, ctx.config);
     if (kind) {
       const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
-      const event = { rule: "unwrapped_run", command: command.slice(0, 300), kind, agent: agent?.id ?? null };
-      if (ctx.config.enforcement === "block") {
+      const event = { gate: "unwrapped_run", rule: "unwrapped_run", command: command.slice(0, 300), kind, agent: agent?.id ?? null };
+      if (gateMode(ctx.config, "unwrapped_run") === "block") {
         ctx.project.ledger.logEvent("gate.blocked", event, "hook");
         return deny(wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined));
       }
       ctx.project.ledger.logEvent("gate.would_block", event, "hook");
     }
+  }
+
+  // Every role: a new file in a shared area needs a search first.
+  if (tool === "Write") {
+    const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+    const verdict = searchBeforeCreate(ctx.project.ledger, ctx.config, ctx.project.paths, String(input.file_path ?? ""), agent?.id);
+    if (verdict.deny) return deny(verdict.deny);
+    if (verdict.context && hookRole(payload, ctx) !== "orchestrator") return withContext(verdict.context);
+  }
+  // Every role: the project's pattern rules, on the text being written.
+  if (tool === "Write" || tool === "Edit" || tool === "MultiEdit") {
+    const file = String(input.file_path ?? "");
+    const rel = file ? relPath(file, ctx.project.paths.root) : "";
+    const verdict = checkEdit(ctx.project.ledger, ctx.config, rel, tool, input as Record<string, unknown>);
+    if (verdict.deny) return deny(verdict.deny);
+    if (verdict.context && hookRole(payload, ctx) !== "orchestrator") return withContext(verdict.context);
   }
 
   if (hookRole(payload, ctx) !== "orchestrator") return OK;
@@ -322,7 +361,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     }
     // Streams: the stream must be open, and it has at most one editor at a time.
     const stream = agent.stream_id ? ctx.project.ledger.getStream(agent.stream_id) : undefined;
-    if (stream && ctx.config.enforcement !== "off") {
+    if (stream && gateMode(ctx.config, "editor") !== "off") {
       const editor = agent.kind === "implementer" ? activeEditor(ctx.project.ledger, stream.id, agent.id) : undefined;
       const problem =
         stream.status !== "open"
@@ -331,8 +370,8 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
             ? `stream ${stream.id} already has an editor (${editor.id} on ${editor.task_id ?? "?"}); one editing agent per stream`
             : undefined;
       if (problem) {
-        const event = { tool, agent: agent.id, stream: stream.id, reason: problem };
-        if (ctx.config.enforcement === "block") {
+        const event = { gate: "editor", tool, agent: agent.id, stream: stream.id, reason: problem };
+        if (gateMode(ctx.config, "editor") === "block") {
           ctx.project.ledger.logEvent("gate.blocked", event, "hook");
           return deny(`Orchid: not spawning ${agent.id}: ${problem}.`);
         }
@@ -342,8 +381,8 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     // The agent's task must be ready to work on: planned, dependencies done.
     const task = agent.task_id ? ctx.project.ledger.getTask(agent.task_id) : undefined;
     if (task && ctx.config.enforcement !== "off" && task.status !== "running") {
-      const gate = checkMove({ ledger: ctx.project.ledger, orchidDir: ctx.project.paths.dir, root: ctx.project.paths.root }, task, "running");
-      const outcome = enforce(ctx.project.ledger, ctx.config.enforcement, task, "running", gate, { actor: "hook" });
+      const gate = checkMove({ ledger: ctx.project.ledger, orchidDir: ctx.project.paths.dir, root: ctx.project.paths.root, config: ctx.config }, task, "running");
+      const outcome = enforce(ctx.project.ledger, gateMode(ctx.config, gate.gate), task, "running", gate, { actor: "hook" });
       if (!outcome.applied) return deny(`Orchid: not spawning ${agent.id}. ${gate.reason}`);
       ctx.project.ledger.updateTask(task.id, { status: "running", owner_agent: task.owner_agent ?? agent.id });
     }

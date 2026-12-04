@@ -770,6 +770,14 @@ export class Supervisor {
         // Answers reach the orchestrator whether they came from Discord, the CLI or the dashboard.
         const q = ledger.getQuestion(Number(e.payload.id));
         if (q?.status === "answered" && q.agent_id !== "supervisor") messages.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}`);
+      } else if (e.kind === "stream.merge_approved") {
+        const stream = ledger.getStream(String(e.payload.stream));
+        messages.push(
+          `The owner approved merging stream ${String(e.payload.stream)}${stream?.branch ? ` (branch ${stream.branch})` : ""}. Merge it into the main branch, ` +
+            `then \`${config.hookCommand} stream update ${String(e.payload.stream)} --status merged\`.`,
+        );
+      } else if (e.kind === "task.retry_requested") {
+        messages.push(`The owner asked to retry ${String(e.payload.task)}; it is ready again. Ask \`${config.hookCommand} next\`.`);
       } else if (e.kind === "handoff.requested") {
         messages.push(
           `Orchid: worker ${String(e.payload.agent)} in stream ${String(e.payload.stream ?? "?")} has compacted ${String(e.payload.compactions)} times, past its allowance. ` +

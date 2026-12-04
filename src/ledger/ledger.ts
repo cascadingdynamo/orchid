@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { normalizeQuestion, type QuestionInput, type QuestionKind } from "./questions.js";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import {
@@ -72,6 +73,13 @@ export interface Question {
   discord_message_id: string | null;
   created_at: string;
   answered_at: string | null;
+  /** What kind of answer it needs: confirm, choose, text or poll. */
+  kind: QuestionKind;
+  /** For a poll: the answer if nobody votes before `expires_at`. */
+  default_answer: string | null;
+  expires_at: string | null;
+  /** For a poll: more than one option may be picked. */
+  multi: boolean;
 }
 
 /** One branch in one worktree, working through its tasks with at most one editing agent. */
@@ -321,6 +329,8 @@ export class Ledger {
         .run({ ...changes, updated_at: this.ts(), id });
       const from = Object.fromEntries(Object.keys(changes).map((f) => [f, before[f as keyof Agent]]));
       this.event("agent.updated", { id, from, to: changes }, actor);
+      // A finished agent no longer beats; drop its heartbeat (round 4: 23 stale keys).
+      if (changes.status === "done" || changes.status === "failed" || changes.status === "abandoned") this.setSetting(`heartbeat:${id}`, undefined);
       return this.getAgent(id)!;
     })();
   }
@@ -425,13 +435,14 @@ export class Ledger {
 
   // ---- questions ----------------------------------------------------------
 
-  askQuestion(input: { text: string; agent_id?: string; options?: string[] }): Question {
+  askQuestion(input: QuestionInput): Question {
+    const q = normalizeQuestion(input, Date.parse(this.ts()));
     return this.db.transaction(() => {
       const info = this.db
         .prepare(
-          "INSERT INTO questions (agent_id, text, options, status, created_at) VALUES (?, ?, ?, 'open', ?)",
+          "INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?)",
         )
-        .run(input.agent_id ?? null, input.text, JSON.stringify(input.options ?? []), this.ts());
+        .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0);
       const question = this.getQuestion(Number(info.lastInsertRowid))!;
       this.event("question.asked", { question });
       return question;
@@ -452,10 +463,8 @@ export class Ledger {
   }
 
   getQuestion(id: number): Question | undefined {
-    const row = this.db.prepare("SELECT * FROM questions WHERE id = ?").get(id) as
-      | (Omit<Question, "options"> & { options: string })
-      | undefined;
-    return row ? { ...row, options: JSON.parse(row.options) } : undefined;
+    const row = this.db.prepare("SELECT * FROM questions WHERE id = ?").get(id) as RawQuestion | undefined;
+    return row ? parseQuestion(row) : undefined;
   }
 
   listQuestions(status?: QuestionStatus): Question[] {
@@ -463,8 +472,8 @@ export class Ledger {
       status
         ? this.db.prepare("SELECT * FROM questions WHERE status = ? ORDER BY id").all(status)
         : this.db.prepare("SELECT * FROM questions ORDER BY id").all()
-    ) as (Omit<Question, "options"> & { options: string })[];
-    return rows.map((row) => ({ ...row, options: JSON.parse(row.options) }));
+    ) as RawQuestion[];
+    return rows.map(parseQuestion);
   }
 
   cancelQuestion(id: number): Question {
@@ -687,10 +696,15 @@ export class Ledger {
   }
 
   /** A passing run of the task on exactly this commit, from a clean tree: the done gate's evidence. */
-  passingRun(taskId: string, commitSha: string): Run | undefined {
-    return this.db
-      .prepare("SELECT * FROM runs WHERE task_id = ? AND commit_sha = ? AND clean = 1 AND exit_code = 0 ORDER BY id DESC LIMIT 1")
-      .get(taskId, commitSha) as Run | undefined;
+  passingRun(taskId: string, commitSha: string, kind?: string): Run | undefined {
+    // Without a kind, any run but a `check` run: checks look at the diff, they don't test it.
+    return (
+      kind
+        ? this.db.prepare("SELECT * FROM runs WHERE task_id = ? AND commit_sha = ? AND clean = 1 AND exit_code = 0 AND kind = ? ORDER BY id DESC LIMIT 1").get(taskId, commitSha, kind)
+        : this.db
+            .prepare("SELECT * FROM runs WHERE task_id = ? AND commit_sha = ? AND clean = 1 AND exit_code = 0 AND kind != 'check' ORDER BY id DESC LIMIT 1")
+            .get(taskId, commitSha)
+    ) as Run | undefined;
   }
 
   // ---- key/value ------------------------------------------------------------
@@ -743,6 +757,12 @@ export class Ledger {
 }
 
 type RawStream = Omit<Stream, "owned_paths" | "depends_on"> & { owned_paths: string; depends_on: string };
+
+type RawQuestion = Omit<Question, "options" | "multi"> & { options: string; multi: number };
+
+function parseQuestion(row: RawQuestion): Question {
+  return { ...row, options: JSON.parse(row.options), multi: !!row.multi };
+}
 
 function parseStream(row: RawStream): Stream {
   return { ...row, owned_paths: JSON.parse(row.owned_paths), depends_on: JSON.parse(row.depends_on) };
