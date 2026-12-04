@@ -1,0 +1,105 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { startDashboard } from "../src/dashboard.js";
+import { loadProjects, prefixedChannels, startDaemon } from "../src/daemon.js";
+import { FakeChatClient } from "../src/discord/fake.js";
+import { FakeSessionRunner } from "../src/supervisor/fake.js";
+import { tempDir, tempRepo } from "./helpers.js";
+
+const OWNER = "owner-1";
+
+function channelsFor(...names: string[]) {
+  const out: Record<string, string> = {};
+  const forums: string[] = [];
+  for (const n of names) {
+    const c = prefixedChannels(n);
+    for (const key of ["inbox", "orchestrator", "alerts", "activity"] as const) out[c[key]] = `c-${c[key]}`;
+    forums.push(c.tasks);
+  }
+  return { channels: out, forums };
+}
+
+describe("daemon", () => {
+  it("runs two projects on one Discord client, each in its own channels", async () => {
+    const a = tempRepo();
+    const b = tempRepo();
+    const { channels, forums } = channelsFor("app", "site");
+    const client = new FakeChatClient(channels, forums);
+    const runner = new FakeSessionRunner();
+    const daemon = await startDaemon({
+      projects: [
+        { name: "app", root: a },
+        { name: "site", root: b },
+      ],
+      runner,
+      chat: { client, ownerId: OWNER },
+      pollMs: 0,
+      log: () => {},
+    });
+    try {
+      expect(runner.sessions.map((s) => s.options.cwd)).toEqual([a, b]);
+      expect(client.inChannel("app-inbox")[0]!.content).toBe("Orchid is online for app. /status for a summary.");
+      expect(client.inChannel("site-inbox")[0]!.content).toContain("for site");
+
+      // A question in one project goes only to that project's inbox.
+      daemon.projects[1]!.project.ledger.askQuestion({ text: "Ship the site?" });
+      await daemon.projects[1]!.bot!.sync();
+      await daemon.projects[0]!.bot!.sync();
+      expect(client.inChannel("site-inbox").at(-1)!.content).toContain("Ship the site?");
+      expect(client.inChannel("app-inbox").some((m) => m.content.includes("Ship the site?"))).toBe(false);
+
+      // A command is answered only by the project whose channel it was used in.
+      const replies = await client.command("pause", OWNER, {}, "site-inbox");
+      expect(replies).toHaveLength(1);
+      expect(daemon.projects[1]!.supervisor!.state).toBe("paused");
+      expect(daemon.projects[0]!.supervisor!.state).toBe("running");
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it("watch-only projects get a bot but no orchestrator", async () => {
+    const a = tempRepo();
+    const client = new FakeChatClient({ inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" }, ["tasks"]);
+    const runner = new FakeSessionRunner();
+    const daemon = await startDaemon({ projects: [{ name: "app", root: a, supervise: false }], runner, chat: { client, ownerId: OWNER }, pollMs: 0, log: () => {} });
+    expect(runner.sessions).toHaveLength(0);
+    expect(daemon.projects[0]!.bot).toBeDefined();
+    await daemon.stop();
+  });
+
+  it("serves a read-only dashboard", async () => {
+    const a = tempRepo();
+    const daemon = await startDaemon({ projects: [{ name: "app", root: a }], runner: new FakeSessionRunner(), log: () => {} });
+    daemon.projects[0]!.project.ledger.addTask({ id: "T1", title: "Dashboard <check>" });
+    const server = await startDashboard(daemon.projects, 0);
+    try {
+      const port = (server.address() as { port: number }).port;
+      const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
+      expect(html).toContain("Dashboard &lt;check&gt;");
+      const json = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json();
+      expect(json[0]).toMatchObject({ name: "app", supervisor: { state: "running" } });
+      expect((await fetch(`http://127.0.0.1:${port}/nope`)).status).toBe(404);
+    } finally {
+      server.close();
+      await daemon.stop();
+    }
+  });
+});
+
+describe("loadProjects", () => {
+  it("resolves roots against the file and rejects bad entries", () => {
+    const repo = tempRepo();
+    const dir = path.dirname(repo);
+    const file = path.join(dir, "projects.json");
+    writeFileSync(file, JSON.stringify([{ name: "app", root: "./repo" }]));
+    expect(loadProjects(file)).toEqual([{ name: "app", root: repo }]);
+
+    writeFileSync(file, JSON.stringify([{ name: "app", root: "./repo" }, { name: "app", root: "./repo" }]));
+    expect(() => loadProjects(file)).toThrow(/twice/);
+    writeFileSync(file, "[]");
+    expect(() => loadProjects(file)).toThrow(/non-empty/);
+    expect(() => loadProjects(path.join(tempDir(), "missing.json"))).toThrow(/No projects file/);
+  });
+});

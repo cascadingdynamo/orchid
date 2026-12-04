@@ -13,6 +13,52 @@ export interface ChatMessage {
 
 export type MessageHandler = (message: ChatMessage) => void | Promise<void>;
 
+export interface Button {
+  /** Custom id sent back when pressed. At most 100 characters. */
+  id: string;
+  label: string;
+  style?: "primary" | "secondary" | "success" | "danger";
+}
+
+export interface ButtonPress {
+  customId: string;
+  userId: string;
+  channelId: string;
+  messageId: string;
+  /** Reply to the presser only. */
+  reply(text: string): Promise<void>;
+}
+export type ButtonHandler = (press: ButtonPress) => void | Promise<void>;
+
+export interface SlashCommandOption {
+  name: string;
+  description: string;
+  type: "string" | "integer";
+  required?: boolean;
+}
+
+export interface SlashCommand {
+  name: string;
+  description: string;
+  options?: SlashCommandOption[];
+}
+
+export interface CommandInvocation {
+  name: string;
+  userId: string;
+  channelId: string;
+  options: Record<string, string | number | undefined>;
+  /** Reply to the command. Visible only to the caller when `ephemeral` is set. */
+  reply(text: string, options?: { ephemeral?: boolean }): Promise<void>;
+}
+export type CommandHandler = (command: CommandInvocation) => void | Promise<void>;
+
+export interface Forum {
+  id: string;
+  /** Tag name to tag id. */
+  tags: Record<string, string>;
+}
+
 export interface ChatClient {
   connect(): Promise<void>;
   disconnect(): Promise<void>;
@@ -20,4 +66,37 @@ export interface ChatClient {
   resolveChannel(name: string): Promise<string>;
   send(channelId: string, content: string): Promise<{ id: string }>;
   onMessage(handler: MessageHandler): void;
+
+  sendWithButtons(channelId: string, content: string, buttons: Button[]): Promise<{ id: string }>;
+  /** Replace a message's text; `buttons: []` removes its buttons. */
+  editMessage(channelId: string, messageId: string, content: string, buttons?: Button[]): Promise<void>;
+  onButton(handler: ButtonHandler): void;
+
+  /** Register slash commands for the one configured server only. */
+  registerCommands(commands: SlashCommand[]): Promise<void>;
+  onCommand(handler: CommandHandler): void;
+
+  /** Find a forum channel by name, creating any of `tagNames` it lacks. */
+  resolveForum(name: string, tagNames: string[]): Promise<Forum>;
+  createForumPost(forumId: string, title: string, content: string, tagIds: string[]): Promise<{ threadId: string }>;
+  setPostTags(threadId: string, tagIds: string[]): Promise<void>;
+  postInThread(threadId: string, content: string): Promise<void>;
+  setPostArchived(threadId: string, archived: boolean): Promise<void>;
+}
+
+/** Discord's message length limit. */
+export const MAX_MESSAGE = 2000;
+
+/** Split long text into chunks Discord accepts, preferring line breaks. */
+export function splitMessage(text: string, max = MAX_MESSAGE): string[] {
+  const chunks: string[] = [];
+  let rest = text;
+  while (rest.length > max) {
+    let cut = rest.lastIndexOf("\n", max);
+    if (cut < max / 2) cut = max;
+    chunks.push(rest.slice(0, cut));
+    rest = rest.slice(cut).replace(/^\n/, "");
+  }
+  if (rest.length) chunks.push(rest);
+  return chunks;
 }

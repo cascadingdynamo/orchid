@@ -1,3 +1,4 @@
+import path from "node:path";
 import { Command, CommanderError, Option } from "commander";
 import { normalizePath, type WorktreeSource } from "../git/worktrees.js";
 import type { AgentPatch } from "../ledger/ledger.js";
@@ -287,6 +288,50 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (report.updated.length) deps.out(`Updated: ${report.updated.join(", ")}`);
       if (report.unchanged.length) deps.out(`Left as is: ${report.unchanged.join(", ")}`);
       deps.out("Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
+    });
+
+  program
+    .command("supervise")
+    .description("Run the supervisor and the Discord bot until stopped (Ctrl+C).")
+    .option("--projects <file>", "JSON list of projects to run together (default: this repository)")
+    .option("--no-discord", "run without Discord (alerts go to the terminal)")
+    .option("--dashboard <port>", "serve a read-only status page on 127.0.0.1:<port>", parseIntStrict)
+    .option("--watch-only", "mirror the ledger to Discord without running an orchestrator")
+    .action(async (opts: { projects?: string; discord: boolean; dashboard?: number; watchOnly?: boolean }) => {
+      const { startDaemon, loadProjects } = await import("../daemon.js");
+      const projects = opts.projects
+        ? loadProjects(path.resolve(deps.cwd, opts.projects))
+        : [{ name: path.basename(projectPaths(deps.cwd, deps.env).root), root: projectPaths(deps.cwd, deps.env).root }];
+      if (opts.watchOnly) for (const p of projects) p.supervise = false;
+
+      let chat;
+      if (opts.discord) {
+        const need = (k: string) => {
+          const v = deps.env[k];
+          if (!v) throw new Error(`Missing ${k}. Set it, or run with --no-discord.`);
+          return v;
+        };
+        const { DiscordJsChatClient } = await import("../discord/discordjs.js");
+        chat = { client: new DiscordJsChatClient(need("DISCORD_TOKEN"), need("DISCORD_GUILD_ID")), ownerId: need("DISCORD_OWNER_ID") };
+      }
+      const { NtfyNotifier } = await import("../discord/notify.js");
+      const notifier = deps.env.NTFY_URL ? new NtfyNotifier(deps.env.NTFY_URL) : undefined;
+      const { SdkSessionRunner } = await import("../supervisor/sdk.js");
+
+      const daemon = await startDaemon({ projects, runner: new SdkSessionRunner(), chat, notifier, log: deps.out });
+      let server: import("node:http").Server | undefined;
+      if (opts.dashboard) {
+        const { startDashboard } = await import("../dashboard.js");
+        server = await startDashboard(daemon.projects, opts.dashboard);
+        deps.out(`Dashboard on http://127.0.0.1:${opts.dashboard}`);
+      }
+      await new Promise<void>((resolve) => {
+        process.once("SIGINT", resolve);
+        process.once("SIGTERM", resolve);
+      });
+      deps.out("Stopping...");
+      server?.close();
+      await daemon.stop();
     });
 
   try {
