@@ -17,6 +17,30 @@ import {
  * a streaming prompt, `sessionId`, `getContextUsage()`, and `compact_boundary`
  * system messages.
  */
+/** The SDK options for a session, apart from the prompt. Exported for tests. */
+export function sdkOptions(options: StartOptions): Options {
+  // `env` replaces the subprocess environment, so a variable left out (such as an
+  // API key the supervisor removed) is really gone.
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(options.env)) if (v !== undefined) env[k] = v;
+  const sdkOptions: Options = {
+    cwd: options.cwd,
+    sessionId: options.sessionId,
+    systemPrompt: { type: "preset", preset: "claude_code", append: options.systemPromptAppend },
+    env,
+    // Load the user's, the project's and local settings: their skills, plugins, MCP servers and
+    // CLAUDE.md, exactly as a plain `claude` in that folder would (checked against SDK 0.3.336:
+    // omitting the option loads all three today, but say so rather than rely on the default).
+    settingSources: options.settingSources ?? ["user", "project", "local"],
+  };
+  if (options.plugins?.length) sdkOptions.plugins = options.plugins.map((p) => ({ type: "local" as const, path: p }));
+  if (options.permissionMode) sdkOptions.permissionMode = options.permissionMode as PermissionMode;
+  if (options.model) sdkOptions.model = options.model;
+  if (options.claudeExecutable) sdkOptions.pathToClaudeCodeExecutable = options.claudeExecutable;
+  if (options.allowedTools?.length) sdkOptions.allowedTools = options.allowedTools;
+  return sdkOptions;
+}
+
 class SdkSession implements OrchestratorSession {
   private readonly input = new AsyncQueue<SDKUserMessage>();
   private readonly output = new AsyncQueue<SessionEvent>();
@@ -25,29 +49,16 @@ class SdkSession implements OrchestratorSession {
   private rateLimited = false;
 
   constructor(options: StartOptions) {
-    // `env` replaces the subprocess environment, so a variable left out (such as an
-    // API key the supervisor removed) is really gone.
-    const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(options.env)) if (v !== undefined) env[k] = v;
-    const sdkOptions: Options = {
-      cwd: options.cwd,
-      sessionId: options.sessionId,
-      systemPrompt: { type: "preset", preset: "claude_code", append: options.systemPromptAppend },
-      env,
-    };
-    if (options.permissionMode) sdkOptions.permissionMode = options.permissionMode as PermissionMode;
-    if (options.model) sdkOptions.model = options.model;
-    if (options.claudeExecutable) sdkOptions.pathToClaudeCodeExecutable = options.claudeExecutable;
-    if (options.allowedTools?.length) sdkOptions.allowedTools = options.allowedTools;
+    const opts = sdkOptions(options);
     const decide = options.canUseTool;
     if (decide) {
-      sdkOptions.canUseTool = async (toolName, input, ctx) => {
+      opts.canUseTool = async (toolName, input, ctx) => {
         const d = await decide(toolName, input, { agentId: ctx.agentID });
         return d.allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: d.message };
       };
     }
 
-    this.q = query({ prompt: this.input, options: sdkOptions });
+    this.q = query({ prompt: this.input, options: opts });
     this.send(options.firstMessage);
     void this.consume();
   }
@@ -70,7 +81,7 @@ class SdkSession implements OrchestratorSession {
   private translate(message: SDKMessage): void {
     switch (message.type) {
       case "system":
-        if (message.subtype === "init") this.output.push({ type: "init", sessionId: message.session_id });
+        if (message.subtype === "init") this.output.push({ type: "init", sessionId: message.session_id, claudeVersion: message.claude_code_version });
         else if (message.subtype === "compact_boundary") {
           this.output.push({
             type: "compacted",
@@ -128,6 +139,11 @@ class SdkSession implements OrchestratorSession {
 
   async interrupt(): Promise<void> {
     await this.q.interrupt();
+  }
+
+  async reloadPlugins(options: { refuseIfBusy?: boolean; holdOnCacheImpact?: boolean }): Promise<{ held: boolean }> {
+    const r = (await this.q.reloadPlugins(options)) as { held?: boolean };
+    return { held: Boolean(r.held) };
   }
 
   close(): void {

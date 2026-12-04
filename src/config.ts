@@ -4,6 +4,7 @@ import { DEFAULT_BUGS, type BugsConfig } from "./bugs/bugs.js";
 import { DEFAULT_REUSE, type ReuseConfig } from "./reuse/catalog.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS, type ChecksConfig, type PatternRule } from "./checks/rules.js";
 import { DEFAULT_USAGE, type UsageConfig } from "./streams/usage.js";
+import type { ClaudeCodeConfig } from "./update/versions.js";
 
 /** A kind of test, build or check run through `orchid run`. */
 export interface JobKind {
@@ -147,6 +148,24 @@ export interface OrchidConfig {
   pools: Record<string, number>;
   /** Job kinds for `orchid run <kind>`. */
   jobKinds: Record<string, JobKind>;
+  /** Claude Code CLI version rules for new sessions: a minimum, or a pinned version. Default: any. */
+  claudeCode?: ClaudeCodeConfig;
+  /** Live updates (`orchid update`). */
+  updates: {
+    /**
+     * When a changed plugin reaches a running session: "idle" reloads it when the session is idle
+     * unless that would change the tool list and cost the prompt cache (then at the next clear),
+     * "idle-force" reloads when idle regardless, "next-session" only in new sessions.
+     */
+    pluginReload: "idle" | "idle-force" | "next-session";
+  };
+  /**
+   * Programs a session may run with Bash while it is using a skill (up to 10 minutes after the
+   * Skill call), on top of its role's list. Projects add the commands their own skills run.
+   */
+  skillBash: string[];
+  /** Claude Code plugins every session in this project needs, as "name@marketplace". `orchid init` enables them; `orchid skills` flags missing ones. */
+  requiredPlugins: string[];
 }
 
 export const CONFIG_FILE = "orchid.config.json";
@@ -178,6 +197,9 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   reuse: DEFAULT_REUSE,
   checks: DEFAULT_CHECKS,
   pools: { test: 2, heavy: 1 },
+  updates: { pluginReload: "idle" },
+  skillBash: ["node", "npx", "python3", "python", "ls", "cat", "head", "tail", "wc", "jq", "grep", "find"],
+  requiredPlugins: [],
   jobKinds: {
     commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
     test: {
@@ -203,7 +225,13 @@ export function loadConfig(root: string): OrchidConfig {
   if (!(config.contextThreshold > 0 && config.contextThreshold < 1)) {
     throw new Error(`${CONFIG_FILE}: contextThreshold must be between 0 and 1, got ${config.contextThreshold}`);
   }
-  for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools"] as const) {
+  config.updates = { ...DEFAULT_CONFIG.updates, ...((raw as Partial<OrchidConfig>).updates ?? {}) };
+  if (!["idle", "idle-force", "next-session"].includes(config.updates.pluginReload)) throw new Error(`${CONFIG_FILE}: updates.pluginReload must be idle, idle-force or next-session`);
+  for (const key of ["minVersion", "pinVersion"] as const) {
+    const v = config.claudeCode?.[key];
+    if (v !== undefined && !/^\d+\.\d+\.\d+$/.test(v)) throw new Error(`${CONFIG_FILE}: claudeCode.${key} must look like 2.1.300`);
+  }
+  for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools", "skillBash", "requiredPlugins"] as const) {
     if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
   }
   if (config.github !== undefined) {

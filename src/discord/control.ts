@@ -251,6 +251,11 @@ export class ControlBot {
    * Send to a channel. When Discord fails, urgent channels fall back to the push
    * notifier so nothing that needs you is lost silently.
    */
+  /** Post in #alerts (Orchid updates, from the daemon). */
+  async alert(text: string): Promise<void> {
+    await this.post("alerts", text);
+  }
+
   private async post(channel: Channel, text: string, fallback = URGENT.has(channel)): Promise<boolean> {
     try {
       for (const chunk of splitMessage(text)) await this.client.send(this.ids[channel], chunk);

@@ -12,6 +12,7 @@ import type { SessionRunner } from "./supervisor/session.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import { GhIssueSource, type IssueSource } from "./github/issues.js";
 import { formatRecordResult, recordOptions, syncGitHub, type ProjectBoard } from "./github/record.js";
+import { readUpdateState, writeUpdateState } from "./update/update.js";
 
 export interface ProjectEntry {
   name: string;
@@ -59,6 +60,16 @@ export interface DaemonOptions {
   issues?: (repo: string) => IssueSource;
   /** A Projects board, for tests; the real one comes from github.project. */
   board?: ProjectBoard;
+  /**
+   * Called once an update is ready to apply: every orchestrator has checkpointed and stopped.
+   * `orchid supervise` exits with RESTART_CODE so its keeper applies the update. Without it, the
+   * daemon only says that a restart is due.
+   */
+  onRestart?: () => void;
+  /** Environment for the update state file (tests point it at a temporary folder). */
+  env?: NodeJS.ProcessEnv;
+  /** How often to look for a pending update. Default 30 seconds. */
+  updateCheckMs?: number;
 }
 
 export interface RunningProject {
@@ -72,6 +83,8 @@ export interface RunningProject {
 
 export interface Daemon {
   projects: RunningProject[];
+  /** Look for a pending update now (also run every updateCheckMs). */
+  checkUpdate(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -157,8 +170,61 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
   }
 
+  // Live updates: announce what the last update did, and restart for a requested one at a task boundary.
+  const env = options.env ?? process.env;
+  let restarting = false;
+  const alertAll = (text: string) => {
+    for (const r of running) {
+      log(`[${r.entry.name}] ${text}`);
+      r.project.ledger.logEvent("orchid.update", { text }, "supervisor");
+    }
+    void Promise.all(running.map((r) => r.bot?.alert(text))).catch(() => undefined);
+  };
+  const checkUpdate = async () => {
+    const state = readUpdateState(env);
+    if (!state || restarting) return;
+    if (!state.announced && ["applied", "rolled-back", "failed"].includes(state.status)) {
+      writeUpdateState({ ...state, announced: true }, env);
+      alertAll(
+        state.status === "applied"
+          ? `Orchid updated to ${state.to.slice(0, 7)} (from ${state.from.slice(0, 7)}).`
+          : `The Orchid update to ${state.to.slice(0, 7)} failed and ${state.status === "rolled-back" ? `was rolled back to ${state.from.slice(0, 7)}` : "could not be rolled back; check the terminal"}: ${state.error ?? "unknown error"}`,
+      );
+      return;
+    }
+    if (state.status !== "requested" || state.pluginOnly) return;
+    const waiting = running.flatMap((r) => {
+      const b = r.supervisor?.atRestartBoundary() ?? { ok: true };
+      return b.ok ? [] : [`${r.entry.name}: ${b.reason}`];
+    });
+    if (waiting.length) {
+      if (!state.announced) {
+        writeUpdateState({ ...state, announced: true }, env);
+        alertAll(`An Orchid update (${state.to.slice(0, 7)}) is waiting for a task boundary: ${waiting.join("; ")}.`);
+      }
+      return;
+    }
+    if (!options.onRestart) {
+      if (!state.announced) {
+        writeUpdateState({ ...state, announced: true }, env);
+        alertAll("An Orchid update is ready. This Orchid was started without its keeper, so stop it and run `orchid update` then `orchid supervise`.");
+      }
+      return;
+    }
+    restarting = true;
+    alertAll(`Restarting onto Orchid ${state.to.slice(0, 7)}: checkpointing the orchestrator first.`);
+    for (const r of running) await r.supervisor?.checkpointForRestart();
+    writeUpdateState({ ...state, status: "ready", projects: running.map((r) => r.project.paths.root), announced: false }, env);
+    options.onRestart();
+  };
+  const updateTimer = setInterval(() => void checkUpdate().catch((err) => log(`update check failed: ${(err as Error).message}`)), options.updateCheckMs ?? 30_000);
+  updateTimer.unref?.();
+  timers.push(updateTimer);
+  void checkUpdate();
+
   return {
     projects: running,
+    checkUpdate,
     async stop() {
       for (const t of timers) clearInterval(t);
       for (const r of running) {

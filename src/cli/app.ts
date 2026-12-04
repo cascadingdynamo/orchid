@@ -34,6 +34,8 @@ import { GhIssueSource, publishPromoted, QUEUED_LABEL, type IssueSource } from "
 import { checkAccess, formatRecordResult, previewGitHub, recordOptions, syncGitHub, type ProjectBoard } from "../github/record.js";
 import { ADR_LABEL, adrBody, renderRoadmap } from "../github/roadmap.js";
 import { findDuplicate, findOpenQuestion } from "../ledger/inbox.js";
+import { registerUpdateCommand } from "./update.js";
+import { RESTART_CODE, type Shell } from "../update/update.js";
 
 export interface CliDeps {
   cwd: string;
@@ -59,6 +61,12 @@ export interface CliDeps {
   ci?: CiSource;
   /** Chat client for `orchid discord setup`; tests pass a fake. */
   chat?: ChatClient;
+  /** git and npm for `orchid update`; tests pass a fake. */
+  shell?: Shell;
+  /** The Orchid checkout `orchid update` moves; default the one this code runs from. */
+  orchidRoot?: string;
+  /** The running supervisor keeper's pid, if any (tests). */
+  keeper?: () => number | undefined;
 }
 
 async function readStdin(): Promise<string> {
@@ -1243,6 +1251,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     });
 
+  registerUpdateCommand(program, deps, (code) => (hookExit = code));
+
   program
     .command("supervise")
     .description("Run the supervisor and the Discord bot until stopped (Ctrl+C).")
@@ -1250,7 +1260,32 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--no-discord", "run without Discord (alerts go to the terminal)")
     .option("--dashboard <port>", "serve a read-only status page on 127.0.0.1:<port>", parseIntStrict)
     .option("--watch-only", "mirror the ledger to Discord without running an orchestrator")
-    .action(async (opts: { projects?: string; discord: boolean; dashboard?: number; watchOnly?: boolean }) => {
+    .option("--no-keeper", "run the daemon in this process, without the keeper that applies updates and rolls them back")
+    .addOption(new Option("--child", "run as the keeper's daemon process").hideHelp())
+    .action(async (opts: { projects?: string; discord: boolean; dashboard?: number; watchOnly?: boolean; keeper: boolean; child?: boolean }) => {
+      // The keeper: run the daemon as a child, restart it onto a new version when an update is ready.
+      if (opts.keeper && !opts.child) {
+        const { spawn } = await import("node:child_process");
+        const { runKeeper } = await import("../update/keeper.js");
+        const { writeKeeperPid, realShell, orchidRoot } = await import("../update/update.js");
+        writeKeeperPid(process.pid, deps.env);
+        let child: import("node:child_process").ChildProcess | undefined;
+        const forward = (sig: NodeJS.Signals) => () => child?.kill(sig);
+        process.on("SIGINT", forward("SIGINT"));
+        process.on("SIGTERM", forward("SIGTERM"));
+        hookExit = await runKeeper({
+          spawnChild: () =>
+            new Promise((resolve) => {
+              child = spawn(process.execPath, [process.argv[1]!, ...argv, "--child"], { stdio: "inherit", env: deps.env });
+              child.on("exit", (code) => resolve(code));
+            }),
+          shell: deps.shell ?? realShell,
+          root: deps.orchidRoot ?? orchidRoot(),
+          env: deps.env,
+          log: deps.out,
+        });
+        return;
+      }
       const { startDaemon, loadProjects } = await import("../daemon.js");
       const projects = opts.projects
         ? loadProjects(path.resolve(deps.cwd, opts.projects))
@@ -1285,18 +1320,30 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out(`Using ${claude} (logged in with ${status.authMethod ?? "unknown method"}). API key variables are removed from the orchestrator's environment.`);
       }
 
-      const daemon = await startDaemon({ projects, runner: new SdkSessionRunner(), chat, notifier, log: deps.out, claudeExecutable: claude });
+      let restart: (() => void) | undefined;
+      const daemon = await startDaemon({
+        projects,
+        runner: new SdkSessionRunner(),
+        chat,
+        notifier,
+        log: deps.out,
+        claudeExecutable: claude,
+        env: deps.env,
+        onRestart: opts.child ? () => restart?.() : undefined,
+      });
       let server: import("node:http").Server | undefined;
       if (opts.dashboard) {
         const { startDashboard } = await import("../dashboard.js");
         server = await startDashboard(daemon.projects, opts.dashboard, "127.0.0.1", new JobQueue(defaultJobsDbPath(deps.env)));
         deps.out(`Dashboard on http://127.0.0.1:${opts.dashboard}`);
       }
-      await new Promise<void>((resolve) => {
-        process.once("SIGINT", resolve);
-        process.once("SIGTERM", resolve);
+      const restarting = await new Promise<boolean>((resolve) => {
+        process.once("SIGINT", () => resolve(false));
+        process.once("SIGTERM", () => resolve(false));
+        restart = () => resolve(true);
       });
-      deps.out("Stopping...");
+      deps.out(restarting ? "Stopping for the update..." : "Stopping...");
+      if (restarting) hookExit = RESTART_CODE;
       server?.close();
       await daemon.stop();
     });

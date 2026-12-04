@@ -5,7 +5,7 @@
 
 export type SessionEvent =
   /** The session is up. `sessionId` is Claude's id for it. */
-  | { type: "init"; sessionId: string }
+  | { type: "init"; sessionId: string; claudeVersion?: string }
   /** Assistant text from the orchestrator itself (not from its subagents). */
   | { type: "text"; text: string }
   /** A turn finished, successfully or not. `rateLimited` is set when a usage limit stopped it. */
@@ -43,6 +43,12 @@ export interface OrchestratorSession {
   interrupt(): Promise<void>;
   /** End the session for good. Its events stream ends with an `exit` event. */
   close(): void;
+  /**
+   * Reload plugins from disk into the running session. With refuseIfBusy it throws an error whose
+   * `errorCode` is "reload_plugins_busy" while a turn or an agent runs; with holdOnCacheImpact it
+   * applies nothing (held: true) when the reload would change the tool list and cost the prompt cache.
+   */
+  reloadPlugins?(options: { refuseIfBusy?: boolean; holdOnCacheImpact?: boolean }): Promise<{ held: boolean }>;
 }
 
 export interface StartOptions {
@@ -60,6 +66,14 @@ export interface StartOptions {
   claudeExecutable?: string;
   /** Tools allowed without asking, in Claude Code rule syntax. */
   allowedTools?: string[];
+  /** Plugin folders to load (Orchid's own plugin), on top of the ones the settings enable. */
+  plugins?: string[];
+  /**
+   * Which settings files the session reads: user (~/.claude), project (.claude/settings.json and
+   * CLAUDE.md) and local. All three, so the user's and the project's own skills, plugins and MCP
+   * servers load in supervised sessions just as in a plain \`claude\`.
+   */
+  settingSources?: ("user" | "project" | "local")[];
   /** Answers every permission request the session would otherwise prompt for. */
   canUseTool?: (tool: string, input: Record<string, unknown>, context: { agentId?: string }) => Promise<ToolPermission>;
 }

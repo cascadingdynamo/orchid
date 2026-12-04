@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import { normalizeQuestion, type QuestionInput, type QuestionKind } from "./questions.js";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import {
   AGENT_ROLES,
@@ -259,7 +259,7 @@ export class Ledger {
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("busy_timeout = 5000");
     this.db.pragma("foreign_keys = ON");
-    migrate(this.db);
+    migrate(this.db, undefined, file === ":memory:" ? undefined : (from) => backupLedger(this.db, file, from));
     this.now = options.now ?? (() => new Date());
     this.actor = options.actor ?? "cli";
   }
@@ -772,4 +772,21 @@ type RawCheckpoint = Omit<Checkpoint, "decisions" | "next_steps"> & { decisions:
 
 function parseCheckpoint(row: RawCheckpoint): Checkpoint {
   return { ...row, decisions: JSON.parse(row.decisions), next_steps: JSON.parse(row.next_steps) };
+}
+
+/**
+ * Copy the ledger before a migration, to <ledger dir>/backups/orchid-v<from>-<time>.db. A rolled
+ * back update restores the newest one taken after it was applied (src/update/keeper.ts).
+ */
+export function backupLedger(db: Database.Database, file: string, from: number): string | undefined {
+  const dir = path.join(path.dirname(file), "backups");
+  mkdirSync(dir, { recursive: true });
+  const target = path.join(dir, `orchid-v${from}-${new Date().toISOString().replace(/[:.]/g, "-")}.db`);
+  if (existsSync(target)) return undefined;
+  try {
+    db.prepare("VACUUM INTO ?").run(target);
+    return target;
+  } catch (err) {
+    throw new Error(`Could not back up the ledger before migrating it (${(err as Error).message}); nothing was changed.`);
+  }
 }
