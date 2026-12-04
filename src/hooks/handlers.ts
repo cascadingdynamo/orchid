@@ -91,6 +91,8 @@ export function sessionStart(payload: HookPayload, ctx: HookContext): HookResult
     }
     ledger.startSession(payload.session_id, source);
   }
+  // Under the supervisor the prompt is passed in directly; injecting it again would duplicate it.
+  if (ctx.env.ORCHID_SUPERVISED === "1") return OK;
   const prompt = buildOrchestratorPrompt(ctx.project, ctx.config);
   return {
     exitCode: 0,

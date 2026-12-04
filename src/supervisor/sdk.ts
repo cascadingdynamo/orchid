@@ -1,0 +1,121 @@
+import { query, type Options, type PermissionMode, type Query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import {
+  AsyncQueue,
+  type ContextUsage,
+  type OrchestratorSession,
+  type SessionEvent,
+  type SessionRunner,
+  type StartOptions,
+} from "./session.js";
+
+/**
+ * Runs the orchestrator through the Claude Agent SDK. Not covered by the offline
+ * tests (it needs a Claude login); exercise it locally with `orchid supervise`.
+ *
+ * Checked against @anthropic-ai/claude-agent-sdk 0.3.x on 2026-12-04: `query()` with
+ * a streaming prompt, `sessionId`, `getContextUsage()`, and `compact_boundary`
+ * system messages.
+ */
+class SdkSession implements OrchestratorSession {
+  private readonly input = new AsyncQueue<SDKUserMessage>();
+  private readonly output = new AsyncQueue<SessionEvent>();
+  private readonly q: Query;
+  private closing = false;
+
+  constructor(options: StartOptions) {
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(options.env)) if (v !== undefined) env[k] = v;
+    const sdkOptions: Options = {
+      cwd: options.cwd,
+      sessionId: options.sessionId,
+      systemPrompt: { type: "preset", preset: "claude_code", append: options.systemPromptAppend },
+      env,
+    };
+    if (options.permissionMode) sdkOptions.permissionMode = options.permissionMode as PermissionMode;
+    if (options.model) sdkOptions.model = options.model;
+
+    this.q = query({ prompt: this.input, options: sdkOptions });
+    this.send(options.firstMessage);
+    void this.consume();
+  }
+
+  get events(): AsyncIterable<SessionEvent> {
+    return this.output;
+  }
+
+  private async consume(): Promise<void> {
+    let error: string | undefined;
+    try {
+      for await (const message of this.q) this.translate(message);
+    } catch (err) {
+      error = (err as Error).message;
+    }
+    this.output.push(this.closing ? { type: "exit" } : { type: "exit", error: error ?? "session ended unexpectedly" });
+    this.output.end();
+  }
+
+  private translate(message: SDKMessage): void {
+    switch (message.type) {
+      case "system":
+        if (message.subtype === "init") this.output.push({ type: "init", sessionId: message.session_id });
+        else if (message.subtype === "compact_boundary") {
+          this.output.push({
+            type: "compacted",
+            trigger: message.compact_metadata.trigger,
+            preTokens: message.compact_metadata.pre_tokens,
+          });
+        }
+        break;
+      case "assistant": {
+        if (message.parent_tool_use_id) break; // a subagent's message
+        const text = message.message.content
+          .filter((b): b is Extract<typeof b, { type: "text" }> => b.type === "text")
+          .map((b) => b.text)
+          .join("\n")
+          .trim();
+        if (text) this.output.push({ type: "text", text });
+        break;
+      }
+      case "result":
+        this.output.push(
+          message.subtype === "success"
+            ? { type: "turn_end", ok: true }
+            : { type: "turn_end", ok: false, error: message.subtype },
+        );
+        break;
+    }
+  }
+
+  send(text: string): void {
+    this.input.push({
+      type: "user",
+      message: { role: "user", content: text },
+      parent_tool_use_id: null,
+    } as SDKUserMessage);
+  }
+
+  async contextUsage(): Promise<ContextUsage | undefined> {
+    try {
+      const usage = await this.q.getContextUsage({ detail: "summary" });
+      return { fraction: usage.percentage / 100, totalTokens: usage.totalTokens, maxTokens: usage.maxTokens };
+    } catch {
+      return undefined;
+    }
+  }
+
+  async interrupt(): Promise<void> {
+    await this.q.interrupt();
+  }
+
+  close(): void {
+    this.closing = true;
+    this.input.end();
+    this.q.close();
+  }
+}
+
+export class SdkSessionRunner implements SessionRunner {
+  start(options: StartOptions): OrchestratorSession {
+    return new SdkSession(options);
+  }
+}

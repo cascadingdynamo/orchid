@@ -1,0 +1,88 @@
+/**
+ * The slice of a Claude session the supervisor drives. The Agent SDK adapter and
+ * the scripted fake both implement it, so the supervisor is tested offline.
+ */
+
+export type SessionEvent =
+  /** The session is up. `sessionId` is Claude's id for it. */
+  | { type: "init"; sessionId: string }
+  /** Assistant text from the orchestrator itself (not from its subagents). */
+  | { type: "text"; text: string }
+  /** A turn finished, successfully or not. */
+  | { type: "turn_end"; ok: boolean; error?: string }
+  /** Claude Code compacted the conversation. */
+  | { type: "compacted"; trigger: "manual" | "auto"; preTokens?: number }
+  /** The session ended. `error` is set when it ended without being asked to. */
+  | { type: "exit"; error?: string };
+
+export interface ContextUsage {
+  /** Fraction of the window in use, 0 to 1. */
+  fraction: number;
+  totalTokens: number;
+  maxTokens: number;
+}
+
+export interface OrchestratorSession {
+  readonly events: AsyncIterable<SessionEvent>;
+  /** Queue a user message. Delivered when the session is ready for it. */
+  send(text: string): void;
+  contextUsage(): Promise<ContextUsage | undefined>;
+  /** Stop the current turn. */
+  interrupt(): Promise<void>;
+  /** End the session for good. Its events stream ends with an `exit` event. */
+  close(): void;
+}
+
+export interface StartOptions {
+  cwd: string;
+  /** Claude session id to use, so hooks and the ledger agree on it. */
+  sessionId: string;
+  /** Appended to Claude Code's own system prompt. */
+  systemPromptAppend: string;
+  /** First user message of the session. */
+  firstMessage: string;
+  env: Record<string, string | undefined>;
+  permissionMode?: string;
+  model?: string;
+}
+
+export interface SessionRunner {
+  start(options: StartOptions): OrchestratorSession;
+}
+
+/** An async queue: push values in, iterate them out. Used by both runners. */
+export class AsyncQueue<T> implements AsyncIterable<T> {
+  private readonly items: T[] = [];
+  private readonly waiters: ((r: IteratorResult<T>) => void)[] = [];
+  private closed = false;
+
+  push(item: T): void {
+    if (this.closed) return;
+    const waiter = this.waiters.shift();
+    if (waiter) waiter({ value: item, done: false });
+    else this.items.push(item);
+  }
+
+  end(): void {
+    this.closed = true;
+    for (const w of this.waiters.splice(0)) w({ value: undefined as never, done: true });
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<T> {
+    return {
+      next: () => {
+        if (this.items.length) return Promise.resolve({ value: this.items.shift()!, done: false });
+        if (this.closed) return Promise.resolve({ value: undefined as never, done: true });
+        return new Promise((resolve) => this.waiters.push(resolve));
+      },
+      return: () => {
+        this.end();
+        return Promise.resolve({ value: undefined as never, done: true });
+      },
+    };
+  }
+}

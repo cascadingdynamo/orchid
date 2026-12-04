@@ -20,6 +20,15 @@ export interface OrchidConfig {
   hookCommand: string;
   /** Optional extra text for the orchestrator's role statement. */
   roleNote?: string;
+  /**
+   * Skip a task-boundary clear while context use is below this fraction, so a
+   * nearly empty session is not thrown away after every small round.
+   */
+  boundaryMinFraction: number;
+  /** Passed to the Agent SDK for the orchestrator session, for example "acceptEdits". */
+  permissionMode?: string;
+  /** Model for the orchestrator session. Default: Claude Code's default. */
+  model?: string;
 }
 
 export const CONFIG_FILE = "orchid.config.json";
@@ -31,6 +40,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   orchestratorEditable: [".orchid/", "ROADMAP.md", "docs/"],
   requireLedgerEntryForAgents: true,
   hookCommand: "orchid",
+  boundaryMinFraction: 0.15,
 };
 
 export function loadConfig(root: string): OrchidConfig {

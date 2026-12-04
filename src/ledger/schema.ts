@@ -15,7 +15,7 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const QUESTION_STATUSES = ["open", "answered", "cancelled"] as const;
 export type QuestionStatus = (typeof QUESTION_STATUSES)[number];
 
-export const SESSION_END_REASONS = ["clear", "compact", "crash"] as const;
+export const SESSION_END_REASONS = ["clear", "compact", "crash", "stop"] as const;
 export type SessionEndReason = (typeof SESSION_END_REASONS)[number];
 
 const inList = (values: readonly string[]) => values.map((v) => `'${v}'`).join(", ");
