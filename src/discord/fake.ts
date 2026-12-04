@@ -37,6 +37,8 @@ export interface FakePost {
   messages: string[];
   /** Files attached in the thread, by name. */
   files: string[];
+  /** The display name each message was posted under (undefined: the bot itself). */
+  authors: (string | undefined)[];
 }
 
 /**
@@ -240,7 +242,7 @@ export class FakeChatClient implements ChatClient {
   async createForumPost(forumId: string, title: string, content: string, tagIds: string[]): Promise<{ threadId: string }> {
     this.check();
     const threadId = `t${this.nextId++}`;
-    this.posts.push({ threadId, forumId, title, tagIds, archived: false, messages: [content], files: [] });
+    this.posts.push({ threadId, forumId, title, tagIds, archived: false, messages: [content], files: [], authors: [undefined] });
     return { threadId };
   }
 
@@ -264,12 +266,32 @@ export class FakeChatClient implements ChatClient {
   async postFileInThread(threadId: string, content: string, file: { path: string; name: string }): Promise<void> {
     this.check();
     this.post(threadId).messages.push(content);
+    this.post(threadId).authors.push(undefined);
     this.post(threadId).files.push(file.name);
   }
 
   async postInThread(threadId: string, content: string): Promise<void> {
     this.check();
     this.post(threadId).messages.push(content);
+    this.post(threadId).authors.push(undefined);
+  }
+
+  /** When set, webhook posts fail, as without Manage Webhooks. */
+  failWebhooks = false;
+
+  async createForumPostAs(forumId: string, name: string, title: string, content: string, tagIds: string[]): Promise<{ threadId: string }> {
+    if (this.failWebhooks) throw new Error("Missing Permissions");
+    const r = await this.createForumPost(forumId, title, content, tagIds);
+    this.post(r.threadId).authors[0] = name;
+    return r;
+  }
+
+  async postInThreadAs(threadId: string, name: string, content: string): Promise<void> {
+    if (this.failWebhooks) throw new Error("Missing Permissions");
+    await this.postInThread(threadId, content);
+    const p = this.post(threadId);
+    p.authors[p.authors.length - 1] = name;
+    p.archived = false;
   }
 
   async setPostArchived(threadId: string, archived: boolean): Promise<void> {

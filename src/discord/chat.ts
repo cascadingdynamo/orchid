@@ -159,6 +159,12 @@ export interface ChatClient {
   createForumPost(forumId: string, title: string, content: string, tagIds: string[]): Promise<{ threadId: string }>;
   setPostTags(threadId: string, tagIds: string[]): Promise<void>;
   postInThread(threadId: string, content: string): Promise<void>;
+  /**
+   * A forum post, and posts in its thread, under another display name (a stream's), through
+   * the forum's webhook. Optional: without them, or when they fail, the bot posts as itself.
+   */
+  createForumPostAs?(forumId: string, name: string, title: string, content: string, tagIds: string[]): Promise<{ threadId: string }>;
+  postInThreadAs?(threadId: string, name: string, content: string): Promise<void>;
   setPostArchived(threadId: string, archived: boolean): Promise<void>;
 }
 

@@ -936,3 +936,12 @@ again here.
   reasons group; inbox to running is refused under `promote`, not `order`; `check --stream`
   records its run against the stream's task at hand; a finished agent's heartbeat key is
   deleted.
+- **Roadmap seeding does not wait on the orchestrator.** Every orchestrator prompt now lists
+  the roadmap sections with no task, by name, until each has one. `next` already asks for them
+  (395f516); this covers the start, before the first `next`.
+- **Stream threads post under the stream's name.** The forum post and the lines in it go
+  through the forum's "Orchid" webhook with the stream's display name, like #activity. Without
+  Manage Webhooks it falls back to the bot (and stops trying until a restart). The opening
+  line is plain text, not bold.
+- **Fixes stay on PR 3** rather than being rebased into PR 2: the stack merges in order, and
+  rewriting shared branches would break Marc's local checkouts.

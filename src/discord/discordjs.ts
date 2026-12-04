@@ -418,6 +418,33 @@ export class DiscordJsChatClient implements ChatClient {
     await (await this.thread(threadId)).send({ content, files: [{ attachment: file.path, name: file.name }], allowedMentions: { parse: [] } });
   }
 
+  /** The forum's "Orchid" webhook (Manage Webhooks), for posting under a stream's name. */
+  private async forumHook(forumId: string): Promise<Webhook> {
+    let hook = this.webhooks.get(forumId);
+    if (!hook) {
+      const forum = await this.forumChannel(forumId);
+      const mine = (await forum.fetchWebhooks()).find((w) => w.name === "Orchid" && w.owner?.id === this.client.user?.id);
+      hook = mine ?? (await forum.createWebhook({ name: "Orchid" }));
+      this.webhooks.set(forumId, hook);
+    }
+    return hook;
+  }
+
+  async createForumPostAs(forumId: string, name: string, title: string, content: string, tagIds: string[]): Promise<{ threadId: string }> {
+    const hook = await this.forumHook(forumId);
+    const sent = await hook.send({ content, username: name.slice(0, 80), threadName: title, appliedTags: tagIds, allowedMentions: { parse: [] } });
+    return { threadId: sent.channelId };
+  }
+
+  async postInThreadAs(threadId: string, name: string, content: string): Promise<void> {
+    const thread = await this.thread(threadId);
+    if (!thread.parentId) throw new Error(`Thread ${threadId} has no forum`);
+    const hook = await this.forumHook(thread.parentId);
+    // A webhook post does not unarchive a thread the way a bot message does.
+    if (thread.archived) await thread.setArchived(false);
+    await hook.send({ content, username: name.slice(0, 80), threadId, allowedMentions: { parse: [] } });
+  }
+
   async postInThread(threadId: string, content: string): Promise<void> {
     await (await this.thread(threadId)).send(content);
   }
