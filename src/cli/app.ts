@@ -174,7 +174,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--ref <roadmapRef>", "roadmap section this task comes from")
     .option("--depends <ids>", "comma-separated task ids", list)
     .option("--owner <agentId>")
-    .addOption(new Option("--status <status>").choices(TASK_STATUSES).default("todo"))
+    .addOption(new Option("--status <status>").choices(TASK_STATUSES).default("ready"))
     .action((id: string, title: string, opts) => {
       open().ledger.addTask({
         id,

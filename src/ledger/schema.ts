@@ -3,19 +3,32 @@ import type Database from "better-sqlite3";
 export const AGENT_ROLES = ["orchestrator", "worker"] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
 
-export const AGENT_STATUSES = ["queued", "running", "blocked", "stalled", "done", "failed", "abandoned"] as const;
+export const AGENT_STATUSES = ["queued", "running", "blocked", "stalled", "paused", "done", "failed", "abandoned"] as const;
 export type AgentStatus = (typeof AGENT_STATUSES)[number];
 
 /** Statuses that mean the agent is finished; reconcile leaves these alone. */
 export const TERMINAL_AGENT_STATUSES: readonly AgentStatus[] = ["done", "failed", "abandoned"];
 
-export const TASK_STATUSES = ["todo", "running", "blocked", "done", "dropped"] as const;
+/**
+ * inbox → planned → ready → running → verifying → done, plus blocked and dropped.
+ * See docs/decisions.md ("Task stages and gates"). `todo` from older ledgers became `ready`.
+ */
+export const TASK_STATUSES = ["inbox", "planned", "ready", "running", "verifying", "blocked", "paused", "done", "dropped"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+export const LANES_DEFAULT = ["fix", "feature"] as const;
+export const SEVERITIES = ["critical", "normal", "minor"] as const;
+export type Severity = (typeof SEVERITIES)[number];
+export const RISKS = ["low", "medium", "high"] as const;
+export type Risk = (typeof RISKS)[number];
+
+export const STREAM_STATUSES = ["waiting", "open", "review", "merged", "dropped"] as const;
+export type StreamStatus = (typeof STREAM_STATUSES)[number];
 
 export const QUESTION_STATUSES = ["open", "answered", "cancelled"] as const;
 export type QuestionStatus = (typeof QUESTION_STATUSES)[number];
 
-export const SESSION_END_REASONS = ["clear", "compact", "crash", "stop"] as const;
+export const SESSION_END_REASONS = ["clear", "compact", "crash", "stop", "limit"] as const;
 export type SessionEndReason = (typeof SESSION_END_REASONS)[number];
 
 const inList = (values: readonly string[]) => values.map((v) => `'${v}'`).join(", ");
@@ -25,17 +38,26 @@ const inList = (values: readonly string[]) => values.map((v) => `'${v}'`).join("
  * PRAGMA user_version to its index + 1. Never edit a released migration;
  * append a new one.
  */
+// The lists migration 1 was released with. Later statuses are checked in code (migration 3).
+const V1 = {
+  agentRoles: ["orchestrator", "worker"],
+  agentStatuses: ["queued", "running", "blocked", "stalled", "done", "failed", "abandoned"],
+  taskStatuses: ["todo", "running", "blocked", "done", "dropped"],
+  questionStatuses: ["open", "answered", "cancelled"],
+  endReasons: ["clear", "compact", "crash", "stop"],
+};
+
 const MIGRATIONS: string[] = [
   `
   CREATE TABLE agents (
     id            TEXT PRIMARY KEY,
-    role          TEXT NOT NULL CHECK (role IN (${inList(AGENT_ROLES)})),
+    role          TEXT NOT NULL CHECK (role IN (${inList(V1.agentRoles)})),
     task_id       TEXT,
     worktree_path TEXT,
     branch        TEXT,
     session_id    TEXT,
     pid           INTEGER,
-    status        TEXT NOT NULL CHECK (status IN (${inList(AGENT_STATUSES)})),
+    status        TEXT NOT NULL CHECK (status IN (${inList(V1.agentStatuses)})),
     started_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL,
     last_summary  TEXT
@@ -45,7 +67,7 @@ const MIGRATIONS: string[] = [
     id          TEXT PRIMARY KEY,
     title       TEXT NOT NULL,
     roadmap_ref TEXT,
-    status      TEXT NOT NULL CHECK (status IN (${inList(TASK_STATUSES)})),
+    status      TEXT NOT NULL CHECK (status IN (${inList(V1.taskStatuses)})),
     owner_agent TEXT,
     depends_on  TEXT NOT NULL DEFAULT '[]',
     created_at  TEXT NOT NULL,
@@ -57,7 +79,7 @@ const MIGRATIONS: string[] = [
     agent_id           TEXT,
     text               TEXT NOT NULL,
     options            TEXT NOT NULL DEFAULT '[]',
-    status             TEXT NOT NULL CHECK (status IN (${inList(QUESTION_STATUSES)})),
+    status             TEXT NOT NULL CHECK (status IN (${inList(V1.questionStatuses)})),
     answer             TEXT,
     discord_message_id TEXT,
     created_at         TEXT NOT NULL,
@@ -68,7 +90,7 @@ const MIGRATIONS: string[] = [
     id            TEXT PRIMARY KEY,
     started_at    TEXT NOT NULL,
     ended_at      TEXT,
-    end_reason    TEXT CHECK (end_reason IS NULL OR end_reason IN (${inList(SESSION_END_REASONS)})),
+    end_reason    TEXT CHECK (end_reason IS NULL OR end_reason IN (${inList(V1.endReasons)})),
     tokens_at_end INTEGER
   );
 
@@ -103,18 +125,116 @@ const MIGRATIONS: string[] = [
   ALTER TABLE sessions ADD COLUMN compactions INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE sessions ADD COLUMN source TEXT;
   `,
+  // 3: scheduling design. Status checks move from SQL into code (so new statuses need
+  // no table rebuild), tasks gain queue fields, and streams and runs are added.
+  `
+  CREATE TABLE agents_new (
+    id            TEXT PRIMARY KEY,
+    role          TEXT NOT NULL,
+    task_id       TEXT,
+    worktree_path TEXT,
+    branch        TEXT,
+    session_id    TEXT,
+    pid           INTEGER,
+    status        TEXT NOT NULL,
+    started_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    last_summary  TEXT,
+    stream_id     TEXT,
+    kind          TEXT NOT NULL DEFAULT 'implementer'
+  );
+  INSERT INTO agents_new (id, role, task_id, worktree_path, branch, session_id, pid, status, started_at, updated_at, last_summary)
+    SELECT id, role, task_id, worktree_path, branch, session_id, pid, status, started_at, updated_at, last_summary FROM agents;
+  DROP TABLE agents;
+  ALTER TABLE agents_new RENAME TO agents;
+  CREATE INDEX agents_status ON agents (status);
+
+  CREATE TABLE tasks_new (
+    id          TEXT PRIMARY KEY,
+    title       TEXT NOT NULL,
+    roadmap_ref TEXT,
+    status      TEXT NOT NULL,
+    owner_agent TEXT,
+    depends_on  TEXT NOT NULL DEFAULT '[]',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    lane        TEXT NOT NULL DEFAULT 'feature',
+    severity    TEXT NOT NULL DEFAULT 'normal',
+    priority    INTEGER NOT NULL DEFAULT 0,
+    parent      TEXT,
+    plan_path   TEXT,
+    risk        TEXT,
+    size        TEXT,
+    stream_id   TEXT,
+    issue       INTEGER,
+    milestone   TEXT,
+    seq         INTEGER NOT NULL DEFAULT 0
+  );
+  INSERT INTO tasks_new (id, title, roadmap_ref, status, owner_agent, depends_on, created_at, updated_at, seq)
+    SELECT id, title, roadmap_ref, CASE status WHEN 'todo' THEN 'ready' ELSE status END, owner_agent, depends_on, created_at, updated_at, rowid FROM tasks;
+  DROP TABLE tasks;
+  ALTER TABLE tasks_new RENAME TO tasks;
+
+  CREATE TABLE sessions_new (
+    id            TEXT PRIMARY KEY,
+    started_at    TEXT NOT NULL,
+    ended_at      TEXT,
+    end_reason    TEXT,
+    tokens_at_end INTEGER,
+    compactions   INTEGER NOT NULL DEFAULT 0,
+    source        TEXT,
+    cost_usd      REAL
+  );
+  INSERT INTO sessions_new (id, started_at, ended_at, end_reason, tokens_at_end, compactions, source)
+    SELECT id, started_at, ended_at, end_reason, tokens_at_end, compactions, source FROM sessions;
+  DROP TABLE sessions;
+  ALTER TABLE sessions_new RENAME TO sessions;
+
+  CREATE TABLE streams (
+    id           TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    lane         TEXT NOT NULL,
+    status       TEXT NOT NULL,
+    branch       TEXT,
+    worktree     TEXT,
+    milestone    TEXT,
+    owned_paths  TEXT NOT NULL DEFAULT '[]',
+    depends_on   TEXT NOT NULL DEFAULT '[]',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+  );
+
+  CREATE TABLE runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id     TEXT,
+    stream_id   TEXT,
+    kind        TEXT NOT NULL,
+    command     TEXT NOT NULL,
+    cwd         TEXT NOT NULL,
+    branch      TEXT,
+    commit_sha  TEXT,
+    clean       INTEGER,
+    exit_code   INTEGER,
+    started_at  TEXT NOT NULL,
+    ended_at    TEXT,
+    duration_ms INTEGER,
+    log_path    TEXT
+  );
+  CREATE INDEX runs_task ON runs (task_id, id);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
-export function migrate(db: Database.Database): void {
+/** Bring the ledger up to `target` (the latest by default; tests pass a lower one to build an old ledger). */
+export function migrate(db: Database.Database, target: number = MIGRATIONS.length): void {
   const current = db.pragma("user_version", { simple: true }) as number;
   if (current > MIGRATIONS.length) {
     throw new Error(
       `Ledger schema version ${current} is newer than this Orchid (${MIGRATIONS.length}). Upgrade Orchid.`,
     );
   }
-  for (let v = current; v < MIGRATIONS.length; v++) {
+  for (let v = current; v < target; v++) {
     db.transaction(() => {
       db.exec(MIGRATIONS[v]!);
       db.pragma(`user_version = ${v + 1}`);

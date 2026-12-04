@@ -2,7 +2,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { SCHEMA_VERSION } from "../../src/ledger/schema.js";
+import { migrate, SCHEMA_VERSION } from "../../src/ledger/schema.js";
 import { tempDir } from "../helpers.js";
 
 function clock(start = "2026-12-04T10:00:00.000Z") {
@@ -18,8 +18,26 @@ describe("Ledger schema", () => {
     const tables = (ledger.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[])
       .map((r) => r.name)
       .filter((n) => !n.startsWith("sqlite_"));
-    expect(tables.sort()).toEqual(["agents", "checkpoints", "events", "kv", "questions", "sessions", "tasks"]);
+    expect(tables.sort()).toEqual(["agents", "checkpoints", "events", "kv", "questions", "runs", "sessions", "streams", "tasks"]);
     expect(ledger.db.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
+  });
+
+  it("upgrades a version 2 ledger: todo tasks become ready and keep their order", () => {
+    const file = path.join(tempDir(), "old.db");
+    const old = new Database(file);
+    migrate(old, 2);
+    const ins = old.prepare("INSERT INTO tasks (id, title, status, created_at, updated_at) VALUES (?, ?, ?, 't', 't')");
+    ins.run("T1", "first", "todo");
+    ins.run("T2", "second", "done");
+    old.close();
+    const ledger = new Ledger(file);
+    expect(ledger.db.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
+    const rows = ledger.db.prepare("SELECT id, status, lane, severity, seq FROM tasks ORDER BY seq").all();
+    expect(rows).toEqual([
+      { id: "T1", status: "ready", lane: "feature", severity: "normal", seq: 1 },
+      { id: "T2", status: "done", lane: "feature", severity: "normal", seq: 2 },
+    ]);
+    ledger.close();
   });
 
   it("reopens an existing file without re-running migrations", () => {

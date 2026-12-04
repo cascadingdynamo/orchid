@@ -70,8 +70,9 @@ export const COMMANDS: SlashCommand[] = [
 
 const FORUM_TAGS = ["running", "blocked", "done"] as const;
 const TASK_TAG: Record<string, (typeof FORUM_TAGS)[number] | undefined> = {
-  todo: undefined,
   running: "running",
+  verifying: "running",
+  paused: "blocked",
   blocked: "blocked",
   done: "done",
   dropped: "done",

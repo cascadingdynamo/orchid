@@ -229,7 +229,7 @@ export class Ledger {
   // ---- tasks --------------------------------------------------------------
 
   addTask(input: AddTaskInput): Task {
-    const status = input.status ?? "todo";
+    const status = input.status ?? "ready";
     assertOneOf(status, TASK_STATUSES, "task status");
     return this.db.transaction(() => {
       if (this.getTask(input.id)) throw new Error(`Task ${input.id} already exists`);
