@@ -33,6 +33,7 @@ export interface HealthRecord {
 const recordKey = (task: string) => `health:${task}`;
 const SPIKE_KEY = (task: string) => `task.kind:${task}`;
 const EXCEPTIONS = "ratchet.exceptions";
+const NO_CHECK = "has no health check";
 export const exceptionTag = (task: string, metric: string, scope: string) => `ratchet:${task}:${metric}:${scope}`;
 
 export function isSpike(ledger: Ledger, taskId: string): boolean {
@@ -225,9 +226,11 @@ export function plannedApproved(ledger: Ledger, task: Task): boolean {
   return Boolean(q && q.status === "answered" && /^(y|yes|approve|approved|ok)$/i.test((q.answer ?? "").trim()));
 }
 
-/** Failed ratchet checks and flagged gaming for a task: they share the task's retry budget. */
+/** Failed ratchet checks and flagged gaming for a task: they share the task's retry budget. A missing health check is not a failure. */
 export function ratchetFailures(ledger: Ledger, taskId: string): number {
-  const blocked = ledger.listEvents({ kind: "gate.blocked", limit: 100_000 }).filter((e) => e.payload.task === taskId && String(e.payload.gate ?? "").startsWith("ratchet")).length;
+  const blocked = ledger
+    .listEvents({ kind: "gate.blocked", limit: 100_000 })
+    .filter((e) => e.payload.task === taskId && String(e.payload.gate ?? "").startsWith("ratchet") && !String(e.payload.reason ?? "").includes(NO_CHECK)).length;
   const gaming = ledger.listEvents({ kind: "ratchet.gaming", limit: 100_000 }).filter((e) => e.payload.task === taskId).length;
   return blocked + gaming;
 }
@@ -241,7 +244,7 @@ export function ratchetGate(ledger: Ledger, config: OrchidConfig, task: Task, he
   const behaviouralOn = (["lintErrors", "typeErrors"] as MetricName[]).some((m) => config.health.metrics[m].on);
   const record = healthRecord(ledger, task.id);
   if (!record || record.commit !== head) {
-    return { ok: false, reason: `${task.id} has no health check on ${head.slice(0, 10)}. Run \`orchid health --task ${task.id} --write\` and commit the baseline if it changed.`, gate: behaviouralOn ? "ratchet" : "ratchet_vanity" };
+    return { ok: false, reason: `${task.id} ${NO_CHECK} on ${head.slice(0, 10)}. Run \`orchid health --task ${task.id} --write\` and commit the baseline if it changed.`, gate: behaviouralOn ? "ratchet" : "ratchet_vanity" };
   }
   const open = record.findings.filter((f) => !f.allowedBy);
   const behavioural = open.filter((f) => f.behavioural);

@@ -129,12 +129,14 @@ export function postPoll(ledger: Ledger, now = Date.now()): number | undefined {
   if (ledger.listQuestions().some((q) => q.agent_id === tag)) return undefined;
   const open = ledger.listTasks().filter((t) => t.lane === MAINTENANCE_LANE && t.status === "inbox").slice(0, 10);
   if (open.length < 2) return undefined;
+  const options = open.map((t) => `${t.id} ${t.title}`.slice(0, 55));
   const q = ledger.askQuestion({
     agent_id: tag,
     kind: "poll",
     multi: true,
-    text: "Maintenance this week: vote for what to fix first. The top picks go into the maintenance lane.",
-    options: open.map((t) => `${t.id} ${t.title}`.slice(0, 55)),
+    text: "Maintenance this week: vote for what to fix first. The top picks go into the maintenance lane. With no votes, the oldest one goes.",
+    options,
+    default_answer: options[0]!,
     expires_hours: 48,
   });
   return q.id;
@@ -180,4 +182,40 @@ export function maintenanceShare(ledger: Ledger, config: OrchidConfig, now = Dat
     if (s.lane === MAINTENANCE_LANE) maint += h;
   }
   return { used: total ? maint / total : 0, target: config.maintenance.share, hours: total };
+}
+
+export interface SweepResult {
+  promoted: string[];
+  added: Task[];
+  poll?: number;
+  share: { used: number; target: number; hours: number };
+}
+
+/** Whether the weekly sweep is due (maintenance.sweepDays since the last one; 0 turns it off). */
+export function sweepDue(ledger: Ledger, config: OrchidConfig, now = Date.now()): boolean {
+  if (!(config.maintenance.sweepDays > 0)) return false;
+  const last = Date.parse(ledger.getSetting("sweep.last") ?? "");
+  return !Number.isFinite(last) || now - last >= config.maintenance.sweepDays * DAY;
+}
+
+/** One sweep: apply last week's poll, file new candidates, post this week's poll. */
+export function runSweep(ledger: Ledger, config: OrchidConfig, root: string, options: { poll?: boolean; now?: number } = {}): SweepResult {
+  const now = options.now ?? Date.now();
+  const promoted = applyPoll(ledger, config);
+  const added = fileCandidates(ledger, sweepCandidates(ledger, config, root, now));
+  const poll = options.poll === false ? undefined : postPoll(ledger, now);
+  ledger.setSetting("sweep.last", new Date(now).toISOString());
+  ledger.logEvent("maintenance.sweep", { promoted, added: added.map((t) => t.id), poll: poll ?? null });
+  return { promoted, added, poll, share: maintenanceShare(ledger, config, now) };
+}
+
+export function formatSweep(r: SweepResult): string {
+  return [
+    r.promoted.length ? `Promoted from the poll: ${r.promoted.join(", ")}.` : "",
+    `${r.added.length} new candidate(s) in the inbox${r.added.length ? `: ${r.added.map((t) => t.id).join(", ")}` : ""}.`,
+    r.poll ? `Posted the weekly poll (question #${r.poll}).` : "",
+    `Maintenance share: ${Math.round(r.share.used * 100)}% of ${Math.round(r.share.hours)} stream-hour(s) this week; target ${Math.round(r.share.target * 100)}%.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }

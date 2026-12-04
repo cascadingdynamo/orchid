@@ -290,7 +290,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const mode = effectiveMode(p.ledger, config, result.gate, result.patch?.risk ? { ...task, risk: result.patch.risk } : task);
     const outcome = enforce(p.ledger, mode, task, to, result, { force: opts.force, actor: deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? "agent" : "cli") });
     if (!outcome.applied) {
-      if (result.gate?.startsWith("ratchet")) {
+      if (result.gate?.startsWith("ratchet") && !/has no health check/.test(result.reason ?? "")) {
         // Ratchet refusals share the task's retry budget, then go to the owner, so an agent does not loop on a metric.
         const failures = ratchetFailures(p.ledger, id);
         deps.err(`Refused: ${result.reason} ${refusalAdvice(id, mode === "strict")} (${failures} of ${config.retryBudget} tries used.)`);

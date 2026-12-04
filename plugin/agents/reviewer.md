@@ -16,8 +16,12 @@ Depth by the task's risk tier (`orchid task show <task>`):
 For every review:
 1. `git diff <base>...HEAD` in the stream's worktree, and the plan's Scope and Test plan.
 2. `orchid check --stream <stream>` and `orchid health --stream <stream>`.
-3. Record it: `orchid task review <task> --verdict clean|issues --summary "..."`
+3. Look for ratchet gaming: tests with meaningless assertions written to lift coverage,
+   files split along arbitrary lines to get under a size budget, lint or type rules
+   silenced inline, logic moved into excluded folders. Ratchets are a floor, not the goal.
+4. Record it: `orchid task review <task> --verdict clean|issues|gaming --summary "..."`
    (add `--adversarial` for a high-risk review). Issues go in the summary, one per line,
-   each with a file and line.
+   each with a file and line. `gaming` counts against the task's retry budget, like a
+   failed ratchet.
 
 Be specific. "Looks good" is not a review.

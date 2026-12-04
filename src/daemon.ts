@@ -1,3 +1,4 @@
+import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -85,6 +86,8 @@ export interface Daemon {
   projects: RunningProject[];
   /** Look for a pending update now (also run every updateCheckMs). */
   checkUpdate(): Promise<void>;
+  /** Run the weekly health sweep where it is due (also checked every hour). */
+  sweep(now?: number): void;
   stop(): Promise<void>;
 }
 
@@ -222,9 +225,26 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   timers.push(updateTimer);
   void checkUpdate();
 
+  // The weekly health sweep: files maintenance candidates and posts the ranking poll.
+  const sweep = (now = Date.now()) => {
+    for (const r of running) {
+      try {
+        const cfg = loadConfig(r.project.paths.root);
+        if (!sweepDue(r.project.ledger, cfg, now)) continue;
+        log(`[${r.entry.name}] Weekly health sweep: ${formatSweep(runSweep(r.project.ledger, cfg, r.project.paths.root, { now })).replace(/\n/g, " ")}`);
+      } catch (err) {
+        log(`[${r.entry.name}] health sweep failed: ${(err as Error).message}`);
+      }
+    }
+  };
+  const sweepTimer = setInterval(() => sweep(), 3_600_000);
+  sweepTimer.unref?.();
+  timers.push(sweepTimer);
+
   return {
     projects: running,
     checkUpdate,
+    sweep,
     async stop() {
       for (const t of timers) clearInterval(t);
       for (const r of running) {

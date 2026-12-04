@@ -7,7 +7,7 @@ import type { Project } from "../ledger/project.js";
 import { formatFinding, initialBaseline, measure, projectAreas, readBaseline, writeBaseline, type MetricName } from "../maintenance/health.js";
 import { healthRecord, requestException, runHealthCheck, setSpike } from "../maintenance/ratchet.js";
 import { commitMessageProblem, runStandards } from "../maintenance/standards.js";
-import { applyPoll, fileCandidates, maintenanceShare, postPoll, sweepCandidates } from "../maintenance/sweep.js";
+import { formatSweep, runSweep, sweepCandidates } from "../maintenance/sweep.js";
 import { runLocation, type CliDeps } from "./app.js";
 
 interface Ctx {
@@ -137,22 +137,9 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
         deps.out(found.length ? found.map((c) => `${c.title} (${c.why}; cost ${c.cost}; benefit ${c.benefit})`).join("\n") : "Nothing found.");
         return;
       }
-      const promoted = applyPoll(p.ledger, config);
-      const added = fileCandidates(p.ledger, found);
-      const poll = opts.poll ? postPoll(p.ledger) : undefined;
-      p.ledger.setSetting("sweep.last", new Date().toISOString());
+      const r = runSweep(p.ledger, config, p.paths.root, { poll: opts.poll });
       ctx.refresh();
-      const share = maintenanceShare(p.ledger, config);
-      deps.out(
-        [
-          promoted.length ? `Promoted from the poll: ${promoted.join(", ")}.` : "",
-          `${added.length} new candidate(s) in the inbox${added.length ? `: ${added.map((t) => t.id).join(", ")}` : ""}.`,
-          poll ? `Posted the weekly poll (question #${poll}).` : "",
-          `Maintenance share: ${Math.round(share.used * 100)}% of ${Math.round(share.hours)} stream-hour(s) this week; target ${Math.round(share.target * 100)}%.`,
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      );
+      deps.out(formatSweep(r));
     });
 
   const standards = program

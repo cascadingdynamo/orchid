@@ -31,9 +31,18 @@ The files or folders this task will touch.
 ## Redo-better candidates
 Things in this area that should be redone better, each with its cost, its benefit and a
 decision (now, later as a maintenance task, or never). "None found" is an answer.
+
+## Planned regressions
+Only when the task must make a code-health number worse for a while (a refactor that gets
+worse before it gets better). One line each, with a limit, an end date and a reason:
+- fileLines src/parser/index.ts up to 900 until 2026-12-20: split lands in the next task
+The owner approves these with the plan. Leave the section out when there are none.
 ```
 
 4. Move it on: `orchid task update <id> --status ready`. If the gate refuses, it says what is
    missing.
+
+Code health: new code is judged against each metric's budget, and code already over budget
+against its bar in `orchid.health.json`, at the done gate only (`orchid health --task <id>`).
 
 Keep the plan short. It is a contract for the next agent, not an essay.
