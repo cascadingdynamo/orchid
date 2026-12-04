@@ -644,3 +644,10 @@ Marc: "same issue coming up multiple times". Built on a new branch, `claude/orch
   charged a retry. `orchid run --repeat N` reruns to tell flaky from real.
 - Gate refusals now name their gate (promote, plan, approval, order, deps, evidence,
   regression), for per-gate enforcement later in this PR.
+## 2026-12-04: PreToolUse runs for every tool
+
+- `orchid init` registered PreToolUse only for edit and spawn tools, so in a real session
+  the hook never saw Bash (the `orchid run` rule for unwrapped tests) or Read and Grep (the
+  stall heartbeat, which a reading or test-running agent needs most). The matcher is now
+  `*`. Each tool call starts one short `orchid hook` process. Run `orchid init` again in an
+  existing project to update its settings; Orchid's own hook entries are replaced.

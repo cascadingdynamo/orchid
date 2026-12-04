@@ -40,7 +40,7 @@ describe("orchid init", () => {
       ["PostCompact", "PreCompact", "PreToolUse", "SessionEnd", "SessionStart", "SubagentStart", "SubagentStop"].sort(),
     );
     expect(settings.hooks.PreToolUse[0]).toEqual({
-      matcher: "Edit|Write|MultiEdit|NotebookEdit|Agent|Task",
+      matcher: "*",
       hooks: [{ type: "command", command: "orchid hook pre-tool-use" }],
     });
     expect(readFileSync(path.join(repo, ".gitignore"), "utf8")).toContain(".orchid/");
