@@ -75,6 +75,8 @@ export interface ChatClient {
   sendWithButtons(channelId: string, content: string, buttons: Button[]): Promise<{ id: string }>;
   /** Replace a message's text; `buttons: []` removes its buttons. */
   editMessage(channelId: string, messageId: string, content: string, buttons?: Button[]): Promise<void>;
+  /** Pin a message, so the board stays at hand. Optional, and best effort: it needs Pin Messages. */
+  pinMessage?(channelId: string, messageId: string): Promise<void>;
   onButton(handler: ButtonHandler): void;
 
   /** Register slash commands for the one configured server only. */

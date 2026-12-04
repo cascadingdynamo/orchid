@@ -19,9 +19,10 @@ import { addLesson, bugHits, bugReport, formatBugReport, getBug, listBugs, markF
 import { buildCatalog, formatCatalog, saveCatalog } from "../reuse/catalog.js";
 import { currentCatalog, justify } from "../reuse/guard.js";
 import { enforceFindings, formatFindings, PATTERN_PRESETS, runChecks } from "../checks/checks.js";
+import { draftPlan } from "../ledger/plans.js";
 import { approvalTag, checkMove, enforce, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
-import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath } from "../streams/next.js";
+import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { joinCommand, runJob } from "../jobs/run.js";
 import { GhIssueSource, publishPromoted, QUEUED_LABEL, syncIssues, type IssueSource } from "../github/issues.js";
 import { findDuplicate } from "../ledger/inbox.js";
@@ -267,6 +268,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   };
   let taskExit = 0;
 
+  /** Draft a planned task's plan from its roadmap section, unless it has one. */
+  const draftFor = (id: string): string | undefined => {
+    const p = open();
+    const task = p.ledger.getTask(id);
+    if (!task) return undefined;
+    const r = draftPlan(p.paths.dir, p.paths.root, loadConfig(p.paths.root).roadmap, task);
+    if (r.created) p.ledger.logEvent("plan.drafted", { task: id, path: r.path });
+    return r.path;
+  };
+
   /** A feature that has collected followUpCap open follow-ups pauses for the owner's review. */
   const checkFollowUpCap = (parentId: string) => {
     const p = open();
@@ -335,6 +346,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.err(`Note: this looks like ${dup.id} ("${dup.title}"). The owner can merge it.`);
       }
       if (parent) checkFollowUpCap(parent);
+      if (status === "planned") draftFor(id);
       refresh();
       deps.out(stream && !opts.stream ? `${id} (routed to stream ${stream})` : id);
     });
@@ -372,6 +384,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return;
       }
       open().ledger.logEvent("task.promoted", { task: id, via: "cli" });
+      draftFor(id);
       const gh = issueSource();
       if (!gh) return;
       const t = open().ledger.getTask(id)!;
@@ -554,13 +567,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const streams = p.ledger.listStreams();
       if (opts.json) return json(streams);
       const budget = canOpen(p.ledger, config, "feature").budget;
-      const holding = streams.filter((x) => x.status === "open" || x.status === "review").length;
+      const holding = streams.filter((x) => holdsSlot(p.ledger, x)).length;
       deps.out(`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap ${config.maxStreams}; ${budget.reason})` : ""}.`);
       for (const x of streams) {
         const editor = activeEditor(p.ledger, x.id);
         const tasks = p.ledger.listTasks().filter((t) => t.stream_id === x.id);
         const doneCount = tasks.filter((t) => t.status === "done").length;
-        deps.out(`${x.id}  ${x.status}  ${x.lane}  ${doneCount}/${tasks.length} tasks done${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
+        deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? " (done, waiting to merge; holds no slot)" : ""}  ${x.lane}  ${doneCount}/${tasks.length} tasks done${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
       }
     });
 
@@ -594,6 +607,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             ].join("\n"),
           );
           return;
+        case "plan": {
+          const t = next.task;
+          const file = next.exists ? next.plan : (draftFor(t.id) ?? next.plan);
+          deps.out(
+            [
+              `Plan ${t.id}: ${t.title}${next.waiting ? ` (meanwhile ${next.waiting})` : ""}.`,
+              `${next.exists ? "Its plan" : "Orchid drafted its plan from the roadmap"}: ${file}. Check Scope, Risk, Test plan and Files, delete the draft line if there is one, then run:`,
+              `${cmd} task ready ${t.id}`,
+            ].join("\n"),
+          );
+          return;
+        }
         case "wait":
           deps.out(`Nothing to start: ${next.reason}`);
       }

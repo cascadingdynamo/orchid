@@ -1,6 +1,6 @@
 import type { OrchidConfig } from "../config.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
-import { activeEditor, usageBudget, type Budget } from "./next.js";
+import { activeEditor, holdsSlot, usageBudget, type Budget } from "./next.js";
 
 export const BOARD_STAGES = ["ready", "running", "verifying", "done"] as const;
 
@@ -45,7 +45,7 @@ export function buildBoard(ledger: Ledger, config: OrchidConfig): Board {
   });
   const loose = tasks.filter((t) => !t.stream_id);
   return {
-    slots: streams.filter((s) => s.status === "open" || s.status === "review").length,
+    slots: streams.filter((s) => holdsSlot(ledger, s)).length,
     budget: usageBudget(ledger, config),
     maxStreams: config.maxStreams,
     rows,

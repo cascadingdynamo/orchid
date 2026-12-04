@@ -41,6 +41,8 @@ export function checkPlan(text: string): PlanCheck {
   const riskText = (sections.get("risk") ?? "").toLowerCase();
   const risk = (["high", "medium", "low"] as const).find((r) => new RegExp(`\\b${r}\\b`).test(riskText));
   if (!missing.includes("Risk") && !risk) missing.push("Risk (say low, medium or high)");
+  // Orchid's own draft (see plans.ts) needs reading first; the marker line is the proof.
+  if (text.includes("<!-- draft:")) missing.push("a check of Orchid's draft (delete the draft line at the top once you have)");
   return { ok: missing.length === 0, missing, risk };
 }
 

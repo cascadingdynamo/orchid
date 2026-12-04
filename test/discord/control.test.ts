@@ -27,7 +27,7 @@ async function setup(options: { supervised?: boolean; forum?: boolean } = {}) {
   const notifier = new MemoryNotifier();
   const runner = new FakeSessionRunner((m, s) => {
     if (m.includes("orchid checkpoint")) project.ledger.addCheckpoint({ note: "cp" });
-    else s.emit({ type: "text", text: `heard: ${m.slice(0, 40)}` });
+    else s.emit({ type: "text", text: `heard: ${m.split("\n").at(-1)!.slice(0, 40)}` });
   });
   const supervisor = options.supervised
     ? new Supervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10 })
@@ -141,12 +141,38 @@ describe("ControlBot", () => {
     await t.supervisor!.stop();
   });
 
-  it("relays #orchestrator chat both ways", async () => {
+  it("relays #orchestrator chat both ways, but only the orchestrator's answer to the owner", async () => {
     const t = await setup({ supervised: true });
     await waitFor(() => !t.supervisor!.status().turnActive, "first turn");
+    // The startup turn's text (narration) is not posted.
+    expect(t.client.inChannel("orchestrator").some((m) => m.content.startsWith("heard:"))).toBe(false);
     await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "what are you on?" });
     await waitFor(() => t.client.inChannel("orchestrator").some((m) => m.content.includes("heard: what are you on?")), "reply");
+    expect(t.runner.current!.received.at(-1)).toMatch(/^\[From the owner, on Discord\./);
     await t.supervisor!.stop();
+  });
+
+  it("posts one line per task event, naming the task and stream, and keeps one board edited in place", async () => {
+    const t = await setup({});
+    t.ledger.addStream({ id: "math", lane: "feature", owned_paths: ["src/math/"], branch: "feat/math" });
+    t.ledger.addTask({ id: "M1", title: "Add sum.js", status: "ready", stream_id: "math" });
+    await t.bot.sync();
+    const board = () => t.client.inChannel("orchestrator").filter((m) => m.content.startsWith("**Orchid board**"));
+    expect(board()).toHaveLength(1);
+    expect(board()[0]!.content).toContain("- **math**: idle. 0 of 1 done.");
+    expect(t.client.pinned).toContain(board()[0]!.id);
+    t.ledger.updateTask("M1", { status: "running" });
+    await t.bot.sync();
+    expect(t.client.inChannel("orchestrator").map((m) => m.content)).toContain("Started **Add sum.js** (M1) in math.");
+    expect(board()).toHaveLength(1);
+    expect(board()[0]!.content).toContain("working on **Add sum.js** (M1)");
+    t.ledger.updateTask("M1", { status: "done" });
+    await t.bot.sync();
+    const lines = t.client.inChannel("orchestrator").map((m) => m.content);
+    expect(lines).toContain("Done: **Add sum.js** (M1) in math.");
+    expect(lines.some((l) => /Stream math has finished all its tasks and waits to be merged \(branch feat\/math\)\. Its slot is free\./.test(l))).toBe(true);
+    expect(board()[0]!.content).toContain("Stream slots: 0 of");
+    expect(board()[0]!.content).toContain("- **math**: done, waiting to merge.");
   });
 
   it("runs /status, /agents, /pause, /resume and /clear", async () => {

@@ -16,8 +16,10 @@ export type ClearReason = "task_boundary" | "compaction" | "context" | "manual";
 export type SupervisorState = "stopped" | "running" | "paused" | "clearing" | "halted" | "limited";
 
 export interface SupervisorListener {
-  /** The orchestrator said something (for #orchestrator). */
+  /** The orchestrator said something. Every step's text: for logs, not for Discord. */
   text?(text: string): void;
+  /** The orchestrator's answer to the owner: the last text of a turn that a message from the owner started (for #orchestrator). */
+  reply?(text: string): void;
   /** Something needs attention (for #alerts). */
   alert?(text: string): void;
   /** The orchestrator was cleared and reloaded. */
@@ -100,6 +102,11 @@ export function formatResetTime(ms: number): string {
  * Owns the orchestrator's lifecycle: starts it with a prompt built from the ledger,
  * watches for the clear triggers, and runs checkpoint, clear, reload.
  */
+/** Put before the owner's messages, so the orchestrator knows its last words go back to Discord. */
+export const OWNER_PREFIX =
+  "[From the owner, on Discord. Your final message this turn is posted back to them; nothing else you write is. " +
+  "Answer in at most three short sentences, name tasks by their title (not only the id), and leave out commit hashes and step-by-step narration.]";
+
 export class Supervisor {
   private session?: OrchestratorSession;
   private sessionId?: string;
@@ -108,7 +115,10 @@ export class Supervisor {
   private turnActive = false;
   private turnWaiters: ((ok: boolean) => void)[] = [];
   private pendingClear?: ClearReason;
-  private outbox: string[] = [];
+  private outbox: { text: string; owner: boolean }[] = [];
+  /** The current turn answers the owner, so its last text goes back to them. */
+  private replying = false;
+  private replyText = "";
   private compactions = 0;
   private sessionStartEvent = 0;
   private lastText = "";
@@ -285,6 +295,7 @@ export class Supervisor {
         break;
       case "text":
         this.lastText = event.text;
+        if (this.replying) this.replyText = event.text;
         this.emit("text", event.text);
         break;
       case "compacted":
@@ -314,6 +325,9 @@ export class Supervisor {
         break;
       case "turn_end": {
         this.turnActive = false;
+        if (this.replying && this.replyText.trim()) this.emit("reply", this.replyText.trim());
+        this.replying = false;
+        this.replyText = "";
         this.turnsThisSession++;
         if (event.rateLimited || this.lastLimit?.status === "rejected") {
           for (const w of this.turnWaiters.splice(0)) w(false);
@@ -372,7 +386,7 @@ export class Supervisor {
         return;
       }
       const next = this.outbox.shift();
-      if (next !== undefined) this.deliver(next);
+      if (next !== undefined) this.deliver(next.text, next.owner);
     } finally {
       this.deciding = false;
     }
@@ -457,10 +471,12 @@ export class Supervisor {
     await session.interrupt();
   }
 
-  private deliver(text: string): void {
+  private deliver(text: string, owner = false): void {
     if (!this.session) return;
     this.turnActive = true;
-    this.session.send(text);
+    this.replying = owner;
+    this.replyText = "";
+    this.session.send(owner ? `${OWNER_PREFIX}\n\n${text}` : text);
   }
 
   private waitForTurn(timeoutMs: number): Promise<boolean> {
@@ -530,10 +546,13 @@ export class Supervisor {
     return true;
   }
 
-  /** A message from the human for the orchestrator. Delivered at the next turn boundary. */
-  sendFromHuman(text: string): void {
-    if (this._state === "running" && !this.turnActive && this.session) this.deliver(text);
-    else this.outbox.push(text);
+  /**
+   * A message for the orchestrator, delivered at the next turn boundary. `owner` marks one the
+   * owner typed (in #orchestrator): only the last text of the turn it starts is posted back.
+   */
+  sendFromHuman(text: string, owner = false): void {
+    if (this._state === "running" && !this.turnActive && this.session) this.deliver(text, owner);
+    else this.outbox.push({ text, owner });
   }
 
   /** Ask for a clear at the next turn boundary (Discord /clear). */

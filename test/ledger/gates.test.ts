@@ -68,8 +68,9 @@ describe("task gates in block mode", () => {
     // planned → ready needs the plan file.
     const noPlan = await orchid(repo, ["task", "ready", "T1"]);
     expect(noPlan.code).toBe(1);
-    expect(noPlan.err).toMatch(/has no plan/);
-    expect(existsSync(path.join(repo, ".orchid", "plans", "TEMPLATE.md"))).toBe(true); // the path it names exists
+    // Promoting drafted the plan from the roadmap; the gate wants it checked first.
+    expect(noPlan.err).toMatch(/a check of Orchid's draft/);
+    expect(existsSync(path.join(repo, ".orchid", "plans", "T1.md"))).toBe(true); // the draft it names exists
     writePlan(repo, "T1", PLAN("low"));
     expect((await orchid(repo, ["task", "ready", "T1"])).out).toBe("T1: ready");
     l = ledger();

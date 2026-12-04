@@ -98,6 +98,13 @@ export class FakeChatClient implements ChatClient {
     if (buttons) msg.buttons = buttons;
   }
 
+  readonly pinned: string[] = [];
+
+  async pinMessage(_channelId: string, messageId: string): Promise<void> {
+    this.check();
+    this.pinned.push(messageId);
+  }
+
   onMessage(handler: MessageHandler): void {
     this.handlers.push(handler);
   }
