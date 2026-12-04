@@ -543,7 +543,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (opts.json) return json(streams);
       const budget = canOpen(p.ledger, config, "feature").budget;
       const holding = streams.filter((x) => x.status === "open" || x.status === "review").length;
-      deps.out(`Stream slots: ${holding} of ${budget.cap}${budget.cap < config.maxStreams ? ` (your cap ${config.maxStreams}; ${budget.reason})` : ""}.`);
+      deps.out(`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap ${config.maxStreams}; ${budget.reason})` : ""}.`);
       for (const x of streams) {
         const editor = activeEditor(p.ledger, x.id);
         const tasks = p.ledger.listTasks().filter((t) => t.stream_id === x.id);

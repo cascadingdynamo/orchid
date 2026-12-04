@@ -94,7 +94,7 @@ describe("orchid next and the stream cap", () => {
   });
 
   it("lowers the cap past the soft usage limit and opens nothing past the hard one", async () => {
-    const repo = repoWith({ maxStreams: 4, lanes: { fix: { min: 1 }, feature: { min: 1 } } });
+    const repo = repoWith({ maxStreams: 4, lanes: { fix: { min: 1 }, feature: { min: 1 } }, usage: { mode: "fixed" } });
     await orchid(repo, ["task", "add", "F1", "Feature"]);
     await orchid(repo, ["task", "add", "B1", "Bug", "--lane", "fix"]);
     let l = ledgerOf(repo);
@@ -103,13 +103,13 @@ describe("orchid next and the stream cap", () => {
     expect((await orchid(repo, ["next"])).out).toMatch(/Open a fix stream for B1/);
     await orchid(repo, ["stream", "open", "fixes", "--lane", "fix", "--task", "B1"]);
     await orchid(repo, ["agent", "register", "--role", "worker", "--task", "B1", "--status", "running"]);
-    expect((await orchid(repo, ["next"])).out).toContain("usage past the soft limit (80%): half the cap, fix lane only");
+    expect((await orchid(repo, ["next"])).out).toContain("usage past the soft limit (80% of the five-hour window): half the cap, fix lane only");
     expect((await orchid(repo, ["stream", "list"])).out).toContain("Stream slots: 1 of 2 (your cap 4;");
 
     l = ledgerOf(repo);
     l.setSetting("usage.last", JSON.stringify({ status: "allowed", utilization: 0.95 }));
     l.close();
-    expect((await orchid(repo, ["next"])).out).toContain("usage at the hard limit (95%): no new streams");
+    expect((await orchid(repo, ["next"])).out).toContain("usage at the hard limit (95% of the usage window): no new streams");
   });
 
   it("follows softLimit and hardLimit, not Claude Code's own warning, when the reading has a figure", async () => {

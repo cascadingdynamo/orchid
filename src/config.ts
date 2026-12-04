@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { DEFAULT_USAGE, type UsageConfig } from "./streams/usage.js";
 
 /** A kind of test, build or check run through `orchid run`. */
 export interface JobKind {
@@ -39,12 +40,12 @@ export interface OrchidConfig {
    * A single number in the config file sets both.
    */
   compactionsAllowed: CompactionsAllowed;
-  /** How many streams may be open at once: your cap. The usage budget can only lower it. */
+  /** How many streams may be open at once: your cap. The usage budget lowers it when ahead of pace (or raises it near a reset if usage.pace.boostStreams is set). */
   maxStreams: number;
   /** Stream slots each lane is guaranteed. A lane may borrow another's idle slot. */
   lanes: Record<string, { min: number }>;
-  /** Usage budget, as fractions of a 5-hour or 7-day window. */
-  usage: { softLimit: number; hardLimit: number };
+  /** Usage budget: pace against the 5-hour and 7-day windows, with a hard limit. See src/streams/usage.ts. */
+  usage: UsageConfig;
   /** A running stream agent with no tool call for this many minutes counts as stalled. */
   stallMinutes: number;
   /** Fresh agents a task gets after one stalls or fails, before it pauses and asks you. */
@@ -118,7 +119,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   questionReminderMinutes: 30,
   maxStreams: 4,
   lanes: { fix: { min: 1 }, feature: { min: 2 } },
-  usage: { softLimit: 0.75, hardLimit: 0.9 },
+  usage: DEFAULT_USAGE,
   stallMinutes: 20,
   retryBudget: 2,
   repeatFailureLimit: 3,
@@ -167,9 +168,17 @@ export function loadConfig(root: string): OrchidConfig {
     }
     config.github = { label: "orchid", syncMinutes: 5, ...config.github };
   }
-  config.usage = { ...DEFAULT_CONFIG.usage, ...((raw as Partial<OrchidConfig>).usage ?? {}) };
-  if (!(config.usage.softLimit > 0 && config.usage.softLimit <= config.usage.hardLimit && config.usage.hardLimit <= 1)) {
-    throw new Error(`${CONFIG_FILE}: usage needs 0 < softLimit <= hardLimit <= 1`);
+  const rawUsage = ((raw as Partial<OrchidConfig>).usage ?? {}) as Partial<UsageConfig>;
+  config.usage = { ...DEFAULT_USAGE, ...rawUsage, pace: { ...DEFAULT_USAGE.pace, ...(rawUsage.pace ?? {}) } };
+  const u = config.usage;
+  if (u.mode !== "pace" && u.mode !== "fixed") throw new Error(`${CONFIG_FILE}: usage.mode must be "pace" or "fixed"`);
+  if (!(u.hardLimit > 0 && u.hardLimit <= 1)) throw new Error(`${CONFIG_FILE}: usage.hardLimit must be above 0 and at most 1`);
+  if (u.softLimit !== undefined && !(u.softLimit > 0 && u.softLimit <= u.hardLimit)) {
+    throw new Error(`${CONFIG_FILE}: usage needs 0 < softLimit <= hardLimit`);
+  }
+  const pc = u.pace;
+  if (![pc.ignoreBelow, pc.fixOnlyBelow, pc.curve, pc.boostAt, pc.boostWithinHours].every((n) => typeof n === "number" && n >= 0) || !Number.isInteger(pc.boostStreams) || pc.boostStreams < 0) {
+    throw new Error(`${CONFIG_FILE}: usage.pace values must be numbers of 0 or more, and boostStreams a whole number`);
   }
   for (const key of ["maxStreams", "stallMinutes", "retryBudget", "repeatFailureLimit", "followUpCap"] as const) {
     if (!Number.isInteger(config[key]) || config[key] < 0) throw new Error(`${CONFIG_FILE}: ${key} must be a whole number of 0 or more`);

@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
+import { type Budget, usageBudget } from "./usage.js";
 import type { Agent, Ledger, Stream, Task } from "../ledger/ledger.js";
 
 /**
@@ -10,40 +11,7 @@ import type { Agent, Ledger, Stream, Task } from "../ledger/ledger.js";
 /** Streams that hold a slot: open ones, and ones in review (their PR is still running checks). */
 const HOLDS_SLOT = new Set(["open", "review"]);
 
-export type UsageLevel = "ok" | "soft" | "hard" | "limited";
-
-export interface Budget {
-  /** The cap Orchid enforces: the smaller of maxStreams and what usage allows. */
-  cap: number;
-  level: UsageLevel;
-  reason?: string;
-}
-
-/**
- * What the usage budget allows right now, from the latest rate-limit reading the supervisor saved.
- *
- * The thresholds come from `usage.softLimit` and `usage.hardLimit`. Claude Code's own
- * `allowed_warning` status is used only when a reading has no utilization figure: Claude
- * Code warns well before most people's soft limit, and the owner's setting has to win.
- * A reading whose window has already reset no longer counts.
- */
-export function usageBudget(ledger: Ledger, config: OrchidConfig, now = Date.now()): Budget {
-  const max = config.maxStreams;
-  if (ledger.getSetting("usage.limit")) return { cap: 0, level: "limited", reason: "waiting for the usage limit to reset" };
-  const raw = ledger.getSetting("usage.last");
-  if (!raw) return { cap: max, level: "ok" };
-  const last = JSON.parse(raw) as { status?: string; utilization?: number; window?: string; resetsAt?: number };
-  if (last.resetsAt && last.resetsAt <= now) return { cap: max, level: "ok" };
-  const used = typeof last.utilization === "number" ? last.utilization : undefined;
-  const pct = used !== undefined ? ` (${Math.round(used * 100)}%)` : "";
-  const hard = last.status === "rejected" || (used !== undefined && used >= config.usage.hardLimit);
-  if (hard) return { cap: 0, level: "hard", reason: `usage at the hard limit${pct}: no new streams` };
-  const soft = used !== undefined ? used >= config.usage.softLimit : last.status === "allowed_warning";
-  if (soft) {
-    return { cap: Math.max(1, Math.floor(max / 2)), level: "soft", reason: `usage past the soft limit${pct}: half the cap, fix lane only` };
-  }
-  return { cap: max, level: "ok" };
-}
+export { usageBudget, type Budget, type UsageLevel } from "./usage.js";
 
 /**
  * Priority inheritance: a task that other unfinished tasks depend on ranks at least as
@@ -90,9 +58,9 @@ export function canOpen(ledger: Ledger, config: OrchidConfig, lane: string, opti
   // Critical work may open a fix stream even over the cap, if none is open.
   if (options.critical && lane === "fix" && inLane("fix") === 0 && budget.level !== "limited") return { ok: true, budget };
   if (budget.level === "limited" || budget.level === "hard") return { ok: false, reason: budget.reason, budget };
-  if (budget.level === "soft" && lane !== "fix") return { ok: false, reason: budget.reason, budget };
+  if (budget.fixOnly && lane !== "fix") return { ok: false, reason: budget.reason, budget };
   if (streams.length >= budget.cap) {
-    return { ok: false, reason: `${streams.length} of ${budget.cap} stream slots in use${budget.level !== "ok" ? ` (${budget.reason})` : ""}`, budget };
+    return { ok: false, reason: `${streams.length} of ${budget.cap} stream slots in use${budget.reason ? ` (${budget.reason})` : ""}`, budget };
   }
   const min = config.lanes[lane]?.min ?? 0;
   if (inLane(lane) < min) return { ok: true, budget };

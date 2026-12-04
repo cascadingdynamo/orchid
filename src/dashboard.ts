@@ -67,7 +67,7 @@ table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #d
 function renderBoard(board: Board): string {
   const cards = (list: { id: string; title: string; severity: string; status: string }[]) =>
     list.map((c) => `<span class="card${c.severity === "critical" ? " crit" : ""}" title="${escape(c.status)}">${escape(c.id)} ${escape(c.title)}</span>`).join("");
-  const cap = board.budget.cap < board.maxStreams ? ` (your cap ${board.maxStreams}; ${escape(board.budget.reason ?? "")})` : "";
+  const cap = board.budget.cap !== board.maxStreams ? ` (your cap ${board.maxStreams}; ${escape(board.budget.reason ?? "")})` : "";
   const rows = board.rows
     .map(
       (r) =>

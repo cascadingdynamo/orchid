@@ -596,7 +596,7 @@ export class ControlBot {
     const streams = this.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
     const budget = usageBudget(this.ledger, config);
     const holding = streams.filter((x) => x.status === "open" || x.status === "review").length;
-    const lines = [`Stream slots: ${holding} of ${budget.cap}${budget.cap < config.maxStreams ? ` (your cap ${config.maxStreams}; ${budget.reason})` : ""}.`];
+    const lines = [`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap ${config.maxStreams}; ${budget.reason})` : ""}.`];
     for (const x of streams) {
       const editor = activeEditor(this.ledger, x.id);
       const tasks = this.ledger.listTasks().filter((t) => t.stream_id === x.id);

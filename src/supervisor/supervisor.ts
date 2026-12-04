@@ -284,7 +284,12 @@ export class Supervisor {
         break;
       case "rate_limit":
         this.lastLimit = event.limit;
-        this.ledger.setSetting("usage.last", JSON.stringify({ ...event.limit, at: new Date(this.now()).toISOString() }));
+        {
+          const reading = JSON.stringify({ ...event.limit, at: new Date(this.now()).toISOString() });
+          this.ledger.setSetting("usage.last", reading);
+          // One reading per window, so the budget can pace the 5-hour and 7-day windows together.
+          if (event.limit.window) this.ledger.setSetting(`usage.window.${event.limit.window}`, reading);
+        }
         if (event.limit.status === "allowed_warning" && this.warnedLimitWindow !== event.limit.window) {
           this.warnedLimitWindow = event.limit.window;
           const used = event.limit.utilization !== undefined ? ` ${Math.round(event.limit.utilization * 100)}% used.` : "";
