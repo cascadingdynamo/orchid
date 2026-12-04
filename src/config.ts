@@ -22,8 +22,16 @@ export interface OrchidConfig {
   roadmap: string;
   /** Rules files the orchestrator must follow (your existing rules tooling plugs in here). */
   rules: string[];
-  /** Clear the orchestrator once context use passes this fraction of the window. */
+  /**
+   * Clear the orchestrator once context use passes this fraction of the window. Only applies
+   * once the compaction allowance is used up (or when it is 0).
+   */
   contextThreshold: number;
+  /**
+   * Compactions a session may go through before Orchid checkpoints and clears it (the
+   * orchestrator) or hands its work to a fresh agent (stream agents). Default 2.
+   */
+  compactionAllowance: number;
   /**
    * Paths (relative to the root) the orchestrator may edit itself. A path ending in
    * `/` covers everything under it. Everything else must go through a worker.
@@ -74,6 +82,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   roadmap: "ROADMAP.md",
   rules: ["CLAUDE.md"],
   contextThreshold: 0.6,
+  compactionAllowance: 2,
   orchestratorEditable: [".orchid/", "ROADMAP.md", "docs/"],
   requireLedgerEntryForAgents: true,
   hookCommand: "orchid",
@@ -111,6 +120,9 @@ export function loadConfig(root: string): OrchidConfig {
   }
   for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools"] as const) {
     if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
+  }
+  if (!Number.isInteger(config.compactionAllowance) || config.compactionAllowance < 0) {
+    throw new Error(`${CONFIG_FILE}: compactionAllowance must be a whole number of 0 or more, got ${config.compactionAllowance}`);
   }
   if (!["off", "warn", "block"].includes(config.enforcement)) {
     throw new Error(`${CONFIG_FILE}: enforcement must be off, warn or block, got ${String(config.enforcement)}`);

@@ -20,7 +20,8 @@ function setup(script: FakeScript = () => {}, config: Partial<OrchidConfig> = {}
   const runner = new FakeSessionRunner(script);
   const supervisor = new Supervisor({
     project,
-    config: { ...DEFAULT_CONFIG, ...config },
+    // Most tests here exercise the clear triggers, so they start with no compaction allowance.
+    config: { ...DEFAULT_CONFIG, compactionAllowance: 0, ...config },
     runner,
     checkpointTimeoutMs: 500,
     restartDelayMs: 5,
@@ -175,7 +176,51 @@ describe("Supervisor", () => {
     await t.supervisor.stop();
   });
 
-  it("clears when the PreCompact hook asks for it through the ledger", async () => {
+  it("lets a session compact up to the allowance, ignores the context threshold meanwhile, then clears", async () => {
+    let t!: ReturnType<typeof setup>;
+    let turn = 0;
+    t = setup(
+      obedient(() => t.project, (_m, s) => {
+        turn++;
+        s.setUsage(0.9); // over the threshold the whole time
+        if (turn === 2 || turn === 4) s.emit({ type: "compacted", trigger: "auto", preTokens: 900_000 });
+      }),
+      { compactionAllowance: 2 },
+    );
+    await t.supervisor.start();
+    for (let i = 0; i < 4; i++) {
+      await waitFor(() => !t.supervisor.status().turnActive, `turn ${i + 1}`);
+      if (i < 3) t.supervisor.sendFromHuman(`message ${i}`);
+    }
+    await waitFor(() => t.clears.length === 1, "clear after the second compaction");
+    expect(t.clears[0]!.reason).toBe("compaction");
+    expect(turn).toBeGreaterThanOrEqual(4);
+    expect(t.ledger.getSession(t.runner.sessions[0]!.options.sessionId)!.compactions).toBe(2);
+    await t.supervisor.stop();
+  });
+
+  it("does not clear after one compaction while the allowance has room", async () => {
+    let t!: ReturnType<typeof setup>;
+    let compacted = false;
+    t = setup(
+      obedient(() => t.project, (_m, s) => {
+        if (!compacted) {
+          compacted = true;
+          s.emit({ type: "compacted", trigger: "auto", preTokens: 150_000 });
+        }
+      }),
+      { compactionAllowance: 2 },
+    );
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.supervisor.sendFromHuman("carry on");
+    await waitFor(() => t.runner.current!.received.includes("carry on") && !t.supervisor.status().turnActive, "second turn");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.clears).toHaveLength(0);
+    await t.supervisor.stop();
+  });
+
+    it("clears when the PreCompact hook asks for it through the ledger", async () => {
     let t!: ReturnType<typeof setup>;
     let asked = false;
     t = setup(

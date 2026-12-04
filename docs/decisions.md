@@ -330,3 +330,26 @@ gate will look for: exit 0, clean tree, exactly that commit.
   skipped, but the run is still recorded.
 - `orchid run --queue` lists holders and waiters. Refusing unwrapped test commands is part 3,
   with the enforcement modes; `enforcement` (default `warn`) is already in the config.
+
+## 2026-12-04: Compactions are allowed (default 2) before a clear
+
+Marc: one or two compactions are usually fine, and one context window is not enough for real
+progress. Until now the supervisor cleared after the first compaction and at 60 percent context.
+
+- New setting `compactionAllowance` (default 2). It applies to the orchestrator now, and to
+  stream agents when streams land (there, "clear" means hand the task to a fresh agent).
+- While a session has compactions left, Claude Code's own auto compaction handles a full
+  context: the supervised PreCompact hook lets it run (still saving an automatic checkpoint
+  first), and the `contextThreshold` trigger is ignored.
+- Once the session has used the allowance, the supervisor checkpoints and clears at the next
+  turn boundary, before another compaction can happen. If one is attempted anyway, the
+  PreCompact hook blocks it and asks for a clear, as before.
+- The PreCompact recovery caveat (above, "PreCompact can block compaction") still holds:
+  blocking a compaction that recovers from a context-limit error fails that request. The
+  allowance makes this rarer, because the supervisor clears right after the last allowed
+  compaction instead of waiting for the next one.
+- Task-boundary clears and manual `/clear` are unchanged.
+- `compactionAllowance: 0` restores the old behaviour: clear after the first compaction and
+  at `contextThreshold`.
+- Under the supervisor, the PostCompact hook no longer counts compactions. The supervisor
+  already counts them from the SDK's `compact_boundary` messages, so each was counted twice.
