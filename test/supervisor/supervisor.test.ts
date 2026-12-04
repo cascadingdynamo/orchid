@@ -220,6 +220,25 @@ describe("Supervisor", () => {
     await t.supervisor.stop();
   });
 
+    it("takes the threshold in tokens when configured, and says once what the settings mean for the window", async () => {
+    let t!: ReturnType<typeof setup>;
+    // 400k window: 60% would be 240k, but contextThresholdTokens puts the clear at 100k.
+    t = setup(
+      obedient(() => t.project, (m, s) => {
+        s.usage = m.startsWith("Orchid") ? { fraction: 0.1, totalTokens: 40_000, maxTokens: 400_000 } : { fraction: 0.3, totalTokens: 120_000, maxTokens: 400_000 };
+      }),
+      { contextThresholdTokens: 100_000 },
+    );
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.supervisor.sendFromHuman("work");
+    await waitFor(() => t.clears.length === 1, "clear at 100k tokens");
+    expect(t.clears[0]!.reason).toBe("context");
+    const described = t.alerts.filter((a) => a.startsWith("Context window:"));
+    expect(described).toEqual(["Context window: 400k tokens. The orchestrator clears at 100k tokens (25%) and after any compaction, and at a task boundary once it uses 60k (15%). It now uses 40k."]);
+    await t.supervisor.stop();
+  });
+
     it("clears when the PreCompact hook asks for it through the ledger", async () => {
     let t!: ReturnType<typeof setup>;
     let asked = false;

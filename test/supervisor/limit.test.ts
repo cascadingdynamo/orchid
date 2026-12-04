@@ -29,10 +29,11 @@ function setup(script: FakeScript = () => {}, repo = tempRepo()) {
     checkpointTimeoutMs: 500,
     restartDelayMs: 5,
     limitCheckMs: 5,
+    idleCheckMs: 5,
     now: () => clock.now,
   });
   const alerts: string[] = [];
-  supervisor.on({ alert: (t) => alerts.push(t) });
+  supervisor.on({ alert: (t) => !t.startsWith("Context window:") && alerts.push(t) });
   return { repo, project, runner, supervisor, alerts, clock, ledger: project.ledger };
 }
 
@@ -157,6 +158,25 @@ describe("usage limit", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(t.alerts).toEqual(["Usage is close to the 5-hour limit. 80% used."]);
     expect(t.supervisor.state).toBe("running");
+    await t.supervisor.stop();
+  });
+});
+
+describe("open question reminder", () => {
+  it("reminds once when the orchestrator has been idle on a question for 30 minutes", async () => {
+    const t = setup();
+    t.clock.now = Date.now();
+    const q = t.ledger.askQuestion({ text: "Remove worktrees wt-t1 to wt-t7?" });
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "idle");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.alerts.filter((a) => a.startsWith("Question"))).toEqual([]);
+    t.clock.now += 31 * 60_000;
+    await waitFor(() => t.alerts.some((a) => a.startsWith("Question")), "reminder");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.alerts.filter((a) => a.startsWith("Question"))).toEqual([
+      `Question #${q.id} has waited 30+ minutes and the orchestrator is idle: Remove worktrees wt-t1 to wt-t7?`,
+    ]);
     await t.supervisor.stop();
   });
 });

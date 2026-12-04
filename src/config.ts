@@ -39,6 +39,12 @@ export interface OrchidConfig {
    * A single number in the config file sets both.
    */
   compactionsAllowed: CompactionsAllowed;
+  /** Remind the owner once about a question left open this many minutes while the orchestrator is idle. 0 turns it off. */
+  questionReminderMinutes: number;
+  /** If set, overrides contextThreshold with an absolute token count (context windows differ by model and plan). */
+  contextThresholdTokens?: number;
+  /** If set, overrides boundaryMinFraction with an absolute token count. */
+  boundaryMinTokens?: number;
   /**
    * Paths (relative to the root) the orchestrator may edit itself. A path ending in
    * `/` covers everything under it. Everything else must go through a worker.
@@ -90,6 +96,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   rules: ["CLAUDE.md"],
   contextThreshold: 0.6,
   compactionsAllowed: { orchestrator: 1, stream: 2 },
+  questionReminderMinutes: 30,
   orchestratorEditable: [".orchid/", "ROADMAP.md", "docs/"],
   requireLedgerEntryForAgents: true,
   hookCommand: "orchid",
@@ -127,6 +134,10 @@ export function loadConfig(root: string): OrchidConfig {
   }
   for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools"] as const) {
     if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
+  }
+  for (const key of ["contextThresholdTokens", "boundaryMinTokens"] as const) {
+    const v = config[key];
+    if (v !== undefined && !(Number.isInteger(v) && v > 0)) throw new Error(`${CONFIG_FILE}: ${key} must be a whole number of tokens`);
   }
   const allowed = (raw as { compactionsAllowed?: unknown }).compactionsAllowed;
   config.compactionsAllowed =

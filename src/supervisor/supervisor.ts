@@ -44,6 +44,8 @@ export interface SupervisorOptions {
   limitCheckMs?: number;
   /** Added to the reset time before resuming, so the window has really reset. */
   limitMarginMs?: number;
+  /** How often to look for questions the idle orchestrator is waiting on. */
+  idleCheckMs?: number;
   now?: () => number;
 }
 
@@ -115,6 +117,9 @@ export class Supervisor {
   private readonly now: () => number;
   /** The latest usage-limit report from Claude Code in this session. */
   private lastLimit?: UsageLimitInfo;
+  private describedWindow = false;
+  private idleTimer?: ReturnType<typeof setInterval>;
+  private readonly reminded = new Set<number>();
   private warnedLimitWindow?: string;
   private limit?: LimitState;
   private limitTimer?: ReturnType<typeof setInterval>;
@@ -168,6 +173,8 @@ export class Supervisor {
 
   /** Start supervising. Recovers from a previous crash, then launches the orchestrator. */
   async start(): Promise<void> {
+    this.idleTimer = setInterval(() => this.remindOpenQuestions(), this.options.idleCheckMs ?? 60_000);
+    this.idleTimer.unref?.();
     const stale = this.ledger.openSessions();
     for (const s of stale) this.ledger.endSession(s.id, "crash");
     if (stale.length) {
@@ -353,9 +360,10 @@ export class Supervisor {
 
     this.lastUsage = (await this.session?.contextUsage()) ?? this.lastUsage;
     const fraction = this.lastUsage?.fraction ?? 0;
-    const threshold = this.options.config.contextThreshold;
+    const { threshold, boundary } = this.thresholds(this.lastUsage);
+    this.describeThresholds();
 
-    if (this.isTaskBoundary() && fraction >= this.options.config.boundaryMinFraction) return "task_boundary";
+    if (this.isTaskBoundary() && fraction >= boundary) return "task_boundary";
     if (this.pendingClear) return this.pendingClear;
     // While compactions remain, Claude Code's own compaction handles a full context.
     if (this.compactions < this.options.config.compactionsAllowed.orchestrator) return undefined;
@@ -372,6 +380,34 @@ export class Supervisor {
       return "context";
     }
     return undefined;
+  }
+
+  /** The clear thresholds as fractions, from token counts when the config gives them. */
+  private thresholds(usage?: ContextUsage): { threshold: number; boundary: number } {
+    const { config } = this.options;
+    const max = usage?.maxTokens;
+    return {
+      threshold: config.contextThresholdTokens && max ? config.contextThresholdTokens / max : config.contextThreshold,
+      boundary: config.boundaryMinTokens && max ? config.boundaryMinTokens / max : config.boundaryMinFraction,
+    };
+  }
+
+  /** Say once what the clear settings mean for this model's context window. */
+  private describeThresholds(): void {
+    const usage = this.lastUsage;
+    if (this.describedWindow || !usage?.maxTokens) return;
+    this.describedWindow = true;
+    const { threshold, boundary } = this.thresholds(usage);
+    const k = (f: number) => `${Math.round((f * usage.maxTokens) / 1000)}k`;
+    const allowed = this.options.config.compactionsAllowed.orchestrator;
+    const main =
+      allowed > 0
+        ? `may compact ${allowed} time(s), then is checkpointed and cleared`
+        : `clears at ${k(threshold)} tokens (${Math.round(threshold * 100)}%) and after any compaction`;
+    this.emit(
+      "alert",
+      `Context window: ${k(1)} tokens. The orchestrator ${main}, and at a task boundary once it uses ${k(boundary)} (${Math.round(boundary * 100)}%). It now uses ${k(usage.fraction)}.`,
+    );
   }
 
   /**
@@ -618,9 +654,27 @@ export class Supervisor {
     this.emit("alert", `Resumed after the usage limit${why === "manual" ? " (asked to resume now)" : ""}: ${limit.pausedTasks.length} paused task(s) first.`);
   }
 
+  /**
+   * An orchestrator waiting on an answer goes quiet. Once a question has been open for
+   * `questionReminderMinutes` while the orchestrator is idle, remind the owner, once per question.
+   */
+  private remindOpenQuestions(): void {
+    const minutes = this.options.config.questionReminderMinutes;
+    if (!minutes || this._state !== "running" || this.turnActive) return;
+    const cutoff = this.now() - minutes * 60_000;
+    for (const q of this.ledger.listQuestions("open")) {
+      if (this.reminded.has(q.id) || q.agent_id === "supervisor" || Date.parse(q.created_at) > cutoff) continue;
+      this.reminded.add(q.id);
+      this.ledger.logEvent("question.reminded", { id: q.id }, "supervisor");
+      this.emit("alert", `Question #${q.id} has waited ${minutes}+ minutes and the orchestrator is idle: ${q.text}`);
+    }
+  }
+
   async stop(): Promise<void> {
     const session = this.session;
     this.stopLimitTimer();
+    if (this.idleTimer) clearInterval(this.idleTimer);
+    this.idleTimer = undefined;
     this.setState("stopped");
     if (session && this.sessionId) {
       this.intentionalClose.add(session);
