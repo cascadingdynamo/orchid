@@ -38,6 +38,15 @@ Done when: a check anyone can run.
 Done when: \`npm test\` passes and the feature is covered by a test.
 `,
     files: {
+      "package.json": `{
+  "name": "project",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}
+`,
       ".orchid-rules/worker.md": `# Worker rules
 
 - Work only in your own git worktree and branch.

@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { decidePermission } from "./permissions.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner } from "./session.js";
 
 export type ClearReason = "task_boundary" | "compaction" | "context" | "manual";
@@ -37,15 +40,17 @@ export interface SupervisorOptions {
   now?: () => number;
 }
 
-export const CHECKPOINT_INSTRUCTION = [
-  "Orchid supervisor: checkpoint now. Your context is about to be cleared and a fresh orchestrator",
-  "will continue from the ledger.",
-  "",
-  'Run `orchid checkpoint --note "<where things stand>" --decision "<decision>" --next "<next step>"`.',
-  "Repeat --decision and --next as needed, and add --question for anything you need from the human.",
-  "Make sure every agent and task status in the ledger is current first. Do not start new work;",
-  "stop as soon as the checkpoint is saved.",
-].join("\n");
+export function checkpointInstruction(cmd: string): string {
+  return [
+    "Orchid supervisor: checkpoint now. Your context is about to be cleared and a fresh orchestrator",
+    "will continue from the ledger.",
+    "",
+    `Run \`${cmd} checkpoint --note "<where things stand>" --decision "<decision>" --next "<next step>"\`.`,
+    "Repeat --decision and --next as needed, and add --question for anything you need from the human.",
+    "Make sure every agent and task status in the ledger is current first. Do not start new work;",
+    "stop as soon as the checkpoint is saved.",
+  ].join("\n");
+}
 
 const FORCED: ReadonlySet<ClearReason> = new Set(["compaction", "manual"]);
 
@@ -72,6 +77,8 @@ export class Supervisor {
   private crashTimes: number[] = [];
   private deciding = false;
   private readonly listeners: SupervisorListener[] = [];
+  /** Permission denials already alerted, so a retrying agent does not flood #alerts. */
+  private readonly deniedKeys = new Set<string>();
   private readonly now: () => number;
 
   constructor(private readonly options: SupervisorOptions) {
@@ -140,6 +147,7 @@ export class Supervisor {
 
     const id = randomUUID();
     const prompt = buildOrchestratorPrompt(project, config);
+    const binDir = writeOrchidShim(project.paths.dir, config.hookCommand);
     const session = runner.start({
       cwd: project.paths.root,
       sessionId: id,
@@ -155,9 +163,23 @@ export class Supervisor {
         ORCHID_SUPERVISED: "1",
         ORCHID_SESSION_ID: id,
         ORCHID_ROOT: project.paths.root,
+        // A bare `orchid` works in the session even when it is not installed on PATH.
+        PATH: binDir ? `${binDir}${path.delimiter}${process.env.PATH ?? ""}` : process.env.PATH,
       },
       permissionMode: config.permissionMode,
       model: config.model,
+      allowedTools: config.allowedTools,
+      canUseTool: async (tool, input, ctx) => {
+        const d = decidePermission(tool, input, ctx, config);
+        if (d.allow) return { allow: true };
+        this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: ctx.agentId ?? "orchestrator" }, "supervisor");
+        const key = `${ctx.agentId ? "worker" : "orchestrator"}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
+        if (!this.deniedKeys.has(key)) {
+          this.deniedKeys.add(key);
+          this.emit("alert", `${d.reason}`);
+        }
+        return { allow: false, message: d.reason };
+      },
     });
     this.session = session;
     this.sessionId = id;
@@ -235,8 +257,11 @@ export class Supervisor {
   private async decide(): Promise<void> {
     if (this.deciding || this.turnActive || this._state !== "running" || !this.session) return;
     this.deciding = true;
+    const session = this.session;
     try {
       const reason = await this.clearTrigger();
+      // The session may have been stopped, paused or replaced while we waited.
+      if (this.session !== session || this._state !== "running" || this.turnActive) return;
       if (reason) {
         await this.clear(reason);
         return;
@@ -324,10 +349,9 @@ export class Supervisor {
     for (let attempt = 1; attempt <= 2 && !saved; attempt++) {
       if (this.turnActive) await session.interrupt();
       this.turnActive = true;
+      const instruction = checkpointInstruction(this.options.config.hookCommand);
       session.send(
-        attempt === 1
-          ? CHECKPOINT_INSTRUCTION
-          : `${CHECKPOINT_INSTRUCTION}\n\nThe ledger shows no new checkpoint yet. Run the command now.`,
+        attempt === 1 ? instruction : `${instruction}\n\nThe ledger shows no new checkpoint yet. Run the command now.`,
       );
       await this.waitForTurn(timeout);
       saved = (this.ledger.latestCheckpoint({ source: "agent" })?.id ?? 0) > before;
@@ -389,7 +413,7 @@ export class Supervisor {
       return;
     }
     this.setState("running");
-    if (!this.turnActive) this.deliver("Orchid: resumed. Check `orchid status`, then carry on.");
+    if (!this.turnActive) this.deliver(`Orchid: resumed. Check \`${this.options.config.hookCommand} status\`, then carry on.`);
   }
 
   async stop(): Promise<void> {
@@ -398,10 +422,30 @@ export class Supervisor {
     if (session && this.sessionId) {
       this.intentionalClose.add(session);
       session.close();
-      this.ledger.endSession(this.sessionId, "stop");
+      const usage = (await session.contextUsage().catch(() => undefined)) ?? this.lastUsage;
+      this.ledger.endSession(this.sessionId, "stop", usage?.totalTokens);
     }
     this.session = undefined;
   }
+}
+
+/**
+ * Write `.orchid/bin/orchid`, a shell script that runs the configured command,
+ * and return its folder. Skipped on Windows and when the command is plain `orchid`.
+ */
+export function writeOrchidShim(orchidDir: string, command: string): string | undefined {
+  if (process.platform === "win32" || command === "orchid") return undefined;
+  const dir = path.join(orchidDir, "bin");
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "orchid");
+  writeFileSync(file, `#!/bin/sh\nexec ${command} "$@"\n`);
+  chmodSync(file, 0o755);
+  return dir;
+}
+
+function summarizeInput(input: Record<string, unknown>): string {
+  const text = typeof input.command === "string" ? input.command : JSON.stringify(input);
+  return text.slice(0, 300);
 }
 
 function sleep(ms: number): Promise<void> {

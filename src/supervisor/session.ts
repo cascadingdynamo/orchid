@@ -44,7 +44,13 @@ export interface StartOptions {
   env: Record<string, string | undefined>;
   permissionMode?: string;
   model?: string;
+  /** Tools allowed without asking, in Claude Code rule syntax. */
+  allowedTools?: string[];
+  /** Answers every permission request the session would otherwise prompt for. */
+  canUseTool?: (tool: string, input: Record<string, unknown>, context: { agentId?: string }) => Promise<ToolPermission>;
 }
+
+export type ToolPermission = { allow: true } | { allow: false; message: string };
 
 export interface SessionRunner {
   start(options: StartOptions): OrchestratorSession;

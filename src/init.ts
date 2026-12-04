@@ -35,7 +35,7 @@ interface MatcherGroup {
 type HooksConfig = Record<string, MatcherGroup[]>;
 
 function isOrchidHandler(h: HookHandler): boolean {
-  return h.type === "command" && typeof h.command === "string" && / hook (session-start|pre-compact|post-compact|subagent-start|subagent-stop|pre-tool-use)\b/.test(h.command);
+  return h.type === "command" && typeof h.command === "string" && / hook (session-start|session-end|pre-compact|post-compact|subagent-start|subagent-stop|pre-tool-use)\b/.test(h.command);
 }
 
 /**

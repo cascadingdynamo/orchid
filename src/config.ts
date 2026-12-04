@@ -29,6 +29,12 @@ export interface OrchidConfig {
   permissionMode?: string;
   /** Model for the orchestrator session. Default: Claude Code's default. */
   model?: string;
+  /** Programs the supervised orchestrator may run with Bash (besides Orchid itself). */
+  orchestratorBash: string[];
+  /** Programs supervised workers may run with Bash (besides Orchid itself). */
+  workerBash: string[];
+  /** Extra tools allowed without asking in supervised sessions, in Claude Code rule syntax. */
+  allowedTools: string[];
 }
 
 export const CONFIG_FILE = "orchid.config.json";
@@ -41,6 +47,9 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   requireLedgerEntryForAgents: true,
   hookCommand: "orchid",
   boundaryMinFraction: 0.15,
+  orchestratorBash: ["git"],
+  workerBash: ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make", "ls", "cat"],
+  allowedTools: [],
 };
 
 export function loadConfig(root: string): OrchidConfig {
@@ -57,8 +66,8 @@ export function loadConfig(root: string): OrchidConfig {
   if (!(config.contextThreshold > 0 && config.contextThreshold < 1)) {
     throw new Error(`${CONFIG_FILE}: contextThreshold must be between 0 and 1, got ${config.contextThreshold}`);
   }
-  if (!Array.isArray(config.rules) || !Array.isArray(config.orchestratorEditable)) {
-    throw new Error(`${CONFIG_FILE}: rules and orchestratorEditable must be lists`);
+  for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools"] as const) {
+    if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
   }
   return config;
 }

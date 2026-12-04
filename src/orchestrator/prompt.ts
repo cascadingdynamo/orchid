@@ -16,6 +16,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
   const root = project.paths.root;
   const rel = (p: string) => (existsSync(path.join(root, p)) ? p : `${p} (missing)`);
 
+  const cmd = config.hookCommand;
   const parts: string[] = [];
   parts.push(
     "# You are the Orchid orchestrator",
@@ -26,12 +27,13 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     "from it after every clear.",
     "",
     "Working rules:",
-    "- Before spawning a worker, register it: `orchid agent register --role worker --task <id> [--worktree <path> --branch <b>]`.",
+    `- Before spawning a worker, register it: \`${cmd} agent register --role worker --task <id> [--worktree <path> --branch <b>]\`.`,
     "  Put the printed id in the Agent tool's prompt as `[orchid:<id>]`, or the spawn is refused.",
-    "- Keep task status current with `orchid task add` and `orchid task update`.",
-    "- Questions for the human go through `orchid question ask \"...\" --options a,b`. Do not wait idle; carry on with other work.",
-    "- When asked to checkpoint, run `orchid checkpoint --note \"...\" --decision \"...\" --next \"...\"` and then stop.",
-    "- `orchid status` shows the current state at any time.",
+    `- Keep task status current with \`${cmd} task add\` and \`${cmd} task update\`.`,
+    `- Questions for the human go through \`${cmd} question ask "..." --options a,b\`. Do not wait idle; carry on with other work.`,
+    `- When asked to checkpoint, run \`${cmd} checkpoint --note "..." --decision "..." --next "..."\` and then stop.`,
+    `- \`${cmd} status\` shows the current state at any time.`,
+    "- Run one plain command per Bash call: no pipes, `&&`, `;` or redirects, or Orchid may refuse it.",
   );
   if (config.roleNote) parts.push("", config.roleNote);
 
@@ -48,7 +50,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
 
   // STATE.md's body without its own title line, reused so both views agree.
   const state = renderStateMarkdown(snapshot).split("\n").slice(3).join("\n").replace(/^## /gm, "### ");
-  parts.push("", "## Current state (`orchid status`)", "", state.trim());
+  parts.push("", `## Current state (\`${cmd} status\`)`, "", state.trim());
 
   return parts.join("\n") + "\n";
 }

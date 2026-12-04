@@ -33,6 +33,14 @@ class SdkSession implements OrchestratorSession {
     };
     if (options.permissionMode) sdkOptions.permissionMode = options.permissionMode as PermissionMode;
     if (options.model) sdkOptions.model = options.model;
+    if (options.allowedTools?.length) sdkOptions.allowedTools = options.allowedTools;
+    const decide = options.canUseTool;
+    if (decide) {
+      sdkOptions.canUseTool = async (toolName, input, ctx) => {
+        const d = await decide(toolName, input, { agentId: ctx.agentID });
+        return d.allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: d.message };
+      };
+    }
 
     this.q = query({ prompt: this.input, options: sdkOptions });
     this.send(options.firstMessage);

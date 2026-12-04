@@ -37,7 +37,7 @@ describe("orchid init", () => {
 
     const settings = JSON.parse(readFileSync(path.join(repo, ".claude/settings.json"), "utf8"));
     expect(Object.keys(settings.hooks).sort()).toEqual(
-      ["PostCompact", "PreCompact", "PreToolUse", "SessionStart", "SubagentStart", "SubagentStop"].sort(),
+      ["PostCompact", "PreCompact", "PreToolUse", "SessionEnd", "SessionStart", "SubagentStart", "SubagentStop"].sort(),
     );
     expect(settings.hooks.PreToolUse[0]).toEqual({
       matcher: "Edit|Write|MultiEdit|NotebookEdit|Agent|Task",
@@ -45,6 +45,7 @@ describe("orchid init", () => {
     });
     expect(readFileSync(path.join(repo, ".gitignore"), "utf8")).toContain(".orchid/");
     expect(JSON.parse(readFileSync(path.join(repo, "orchid.config.json"), "utf8")).rules).toContain(".orchid-rules/worker.md");
+    expect(JSON.parse(readFileSync(path.join(repo, "package.json"), "utf8")).scripts.test).toBe("node --test");
     expect(readFileSync(path.join(repo, ".orchid/STATE.md"), "utf8")).toContain("# Orchid state");
 
     const second = await orchid(repo, ["init", "--template", "node"]);
@@ -222,6 +223,39 @@ describe("PreCompact hook", () => {
     await hook(repo, "post-compact", { session_id: "s9" });
     const ledger = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     expect(ledger.getSession("s9")!.compactions).toBe(2);
+    ledger.close();
+  });
+});
+
+describe("SessionEnd hook", () => {
+  it("records a normal exit as stop and /clear as clear, so neither looks like a crash", async () => {
+    const repo = tempRepo();
+    await hook(repo, "session-start", { session_id: "a", source: "startup" });
+    await hook(repo, "session-end", { session_id: "a", reason: "prompt_input_exit" });
+    await hook(repo, "session-start", { session_id: "b", source: "startup" });
+    await hook(repo, "session-end", { session_id: "b", reason: "clear" });
+    await hook(repo, "session-start", { session_id: "c", source: "startup" });
+    await hook(repo, "session-end", { session_id: "c", reason: "other" }, { ORCHID_SUPERVISED: "1" });
+    const ledger = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(ledger.getSession("a")!.end_reason).toBe("stop");
+    expect(ledger.getSession("b")!.end_reason).toBe("clear");
+    expect(ledger.getSession("c")!.ended_at).toBeNull(); // the supervisor owns its sessions
+    ledger.close();
+  });
+});
+
+describe("configured command", () => {
+  it("uses hookCommand in the prompt and in refusals, and logs refusals", async () => {
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ hookCommand: "node /opt/orchid/main.js" }));
+    const prompt = (await orchid(repo, ["prompt"])).out;
+    expect(prompt).toContain("`node /opt/orchid/main.js agent register");
+    expect(prompt).not.toMatch(/`orchid /);
+    const r = await hook(repo, "pre-tool-use", { tool_name: "Agent", tool_input: { prompt: "x" } });
+    expect(JSON.parse(r.out).hookSpecificOutput.permissionDecisionReason).toContain("node /opt/orchid/main.js agent register");
+    await hook(repo, "pre-tool-use", { tool_name: "Write", tool_input: { file_path: "src/x.ts" } });
+    const ledger = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(ledger.listEvents({ kind: "guard.denied" }).map((e) => e.payload.tool)).toEqual(["Agent", "Write"]);
     ledger.close();
   });
 });

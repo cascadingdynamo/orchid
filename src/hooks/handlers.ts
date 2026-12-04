@@ -24,6 +24,8 @@ export interface HookPayload {
   source?: string;
   // PreCompact
   trigger?: string;
+  // SessionEnd
+  reason?: string;
   // SubagentStop
   last_assistant_message?: string;
   agent_transcript_path?: string;
@@ -47,6 +49,7 @@ export interface HookContext {
 
 export const HOOK_EVENTS = {
   "session-start": "SessionStart",
+  "session-end": "SessionEnd",
   "pre-compact": "PreCompact",
   "post-compact": "PostCompact",
   "subagent-start": "SubagentStart",
@@ -236,9 +239,10 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
   if (EDIT_TOOLS.has(tool)) {
     const file = String(input.file_path ?? input.notebook_path ?? "");
     if (file && !isEditable(file, ctx.project.paths.root, ctx.config.orchestratorEditable)) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, file }, "hook");
       return deny(
         `Orchid: the orchestrator does not edit source files. Register a worker for this change ` +
-          `(orchid agent register --role worker --task <id>) and delegate it. ` +
+          `(${ctx.config.hookCommand} agent register --role worker --task <id>) and delegate it. ` +
           `You may edit: ${ctx.config.orchestratorEditable.join(", ")}.`,
       );
     }
@@ -250,12 +254,14 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     const match = AGENT_TAG_PATTERN.exec(text);
     const agent = match ? ctx.project.ledger.getAgent(match[1]!) : undefined;
     if (!agent) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, reason: match ? "unknown agent" : "no tag" }, "hook");
       return deny(
-        "Orchid: register the worker first with `orchid agent register --role worker --task <id>`, " +
+        `Orchid: register the worker first with \`${ctx.config.hookCommand} agent register --role worker --task <id>\`, ` +
           "then put `[orchid:<id>]` in the Agent prompt.",
       );
     }
     if (agent.status !== "queued") {
+      ctx.project.ledger.logEvent("guard.denied", { tool, agent: agent.id, reason: `agent is ${agent.status}` }, "hook");
       return deny(`Orchid: agent ${agent.id} is ${agent.status}, not queued. Register a new worker for a new spawn.`);
     }
     ctx.project.ledger.logEvent("agent.spawn_requested", { id: agent.id, tool_use_id: payload.tool_use_id ?? null }, "hook");
@@ -264,8 +270,21 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
   return OK;
 }
 
+/**
+ * A session ended. `reason` is "clear" for /clear; anything else (exit, logout,
+ * Ctrl+C) is a normal stop, so it is not mistaken for a crash later.
+ */
+export function sessionEnd(payload: HookPayload, ctx: HookContext): HookResult {
+  if (hookRole(payload, ctx) !== "orchestrator" || !payload.session_id) return OK;
+  // The supervisor records how its own sessions end; the hook would race it.
+  if (ctx.env.ORCHID_SUPERVISED === "1") return OK;
+  ctx.project.ledger.endSession(payload.session_id, payload.reason === "clear" ? "clear" : "stop");
+  return OK;
+}
+
 export const HANDLERS: Record<HookName, (payload: HookPayload, ctx: HookContext) => HookResult> = {
   "session-start": sessionStart,
+  "session-end": sessionEnd,
   "pre-compact": preCompact,
   "post-compact": postCompact,
   "subagent-start": subagentStart,

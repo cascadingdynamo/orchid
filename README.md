@@ -10,7 +10,7 @@ docs/decisions.md for the reasoning behind each choice.
 ## Install
 
 ```sh
-npm install
+npm install       # .npmrc skips install scripts, so no C compiler is needed
 npm run build
 npm link          # puts `orchid` on your PATH, which the hooks call
 npm test
@@ -60,7 +60,10 @@ orchid supervise --no-discord       # terminal only
 orchid supervise --dashboard 7420   # plus a read-only page on 127.0.0.1:7420
 ```
 
-Run it on a machine that stays awake. In Discord: `/status`, `/agents`, `/pause`,
+Run it on a machine that stays awake. The supervisor answers the orchestrator's permission
+requests itself (see `orchestratorBash`, `workerBash` and `allowedTools` in
+`orchid.config.json`), so the project folder does not need to be trusted first, and every
+refusal shows up in #alerts. In Discord: `/status`, `/agents`, `/pause`,
 `/resume`, `/clear`, `/answer`. Talk to the orchestrator in #orchestrator.
 
 Several projects in one process:

@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
@@ -38,7 +39,7 @@ function setup(script: FakeScript = () => {}, config: Partial<OrchidConfig> = {}
 /** A well-behaved orchestrator: answers checkpoint requests by writing one. */
 function obedient(project: () => Project, extra?: FakeScript): FakeScript {
   return async (message, session) => {
-    if (message.includes("orchid checkpoint")) {
+    if (message.includes("checkpoint now")) {
       project().ledger.addCheckpoint({ note: `Checkpoint from ${session.options.sessionId}`, next_steps: ["keep going"] });
       session.emit({ type: "text", text: "Checkpoint saved." });
       return;
@@ -59,6 +60,37 @@ describe("Supervisor", () => {
     expect(t.ledger.getSession(s.options.sessionId)).toMatchObject({ source: "startup", ended_at: null });
     await t.supervisor.stop();
     expect(t.ledger.getSession(s.options.sessionId)!.end_reason).toBe("stop");
+  });
+
+  it("answers permission requests itself, alerts once per kind of denial, and logs every one", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    expect(s.options.env.PATH).toBe(process.env.PATH); // plain `orchid` needs no shim
+    const ask = s.options.canUseTool!;
+    expect(await ask("Bash", { command: "orchid status" }, {})).toEqual({ allow: true });
+    const denied = await ask("Bash", { command: "npm install left-pad" }, {});
+    expect(denied.allow).toBe(false);
+    await ask("Bash", { command: "npm install left-pad" }, {});
+    expect(t.alerts.filter((a) => a.includes("npm install left-pad"))).toHaveLength(1);
+    expect(t.ledger.listEvents({ kind: "permission.denied" })).toHaveLength(2);
+    await t.supervisor.stop();
+  });
+
+  it("puts a shim for the configured command on PATH and uses it in the checkpoint request", async () => {
+    let t!: ReturnType<typeof setup>;
+    t = setup(obedient(() => t.project, (m, s) => s.setUsage(m.startsWith("Orchid") ? 0.2 : 0.7)), { hookCommand: "node /opt/orchid/main.js" });
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    expect(s.options.env.PATH!.split(path.delimiter)[0]).toBe(path.join(t.project.paths.dir, "bin"));
+    expect(s.options.systemPromptAppend).toContain("`node /opt/orchid/main.js status`");
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.supervisor.sendFromHuman("work");
+    await waitFor(() => t.clears.length === 1, "clear");
+    expect(s.received.find((m) => m.includes("checkpoint now"))).toContain("`node /opt/orchid/main.js checkpoint");
+    expect(t.ledger.getSession(s.options.sessionId)!.tokens_at_end).toBe(140000);
+    await t.supervisor.stop();
+    expect(t.ledger.getSession(t.runner.current!.options.sessionId)!.tokens_at_end).not.toBeNull();
   });
 
   it("clears at the context threshold: checkpoint, verify, close, reload with the checkpoint", async () => {
