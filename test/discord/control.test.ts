@@ -30,7 +30,7 @@ async function setup(options: { supervised?: boolean; forum?: boolean } = {}) {
     else s.emit({ type: "text", text: `heard: ${m.slice(0, 40)}` });
   });
   const supervisor = options.supervised
-    ? new Supervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500 })
+    ? new Supervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10 })
     : undefined;
   const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, notifier, pollMs: 0 });
   await bot.start();

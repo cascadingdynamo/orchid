@@ -150,13 +150,18 @@ describe("usage limit", () => {
 
   it("warns once per window when usage is close to the limit", async () => {
     const t = setup((_m, s) => {
-      s.emit({ type: "rate_limit", limit: { status: "allowed_warning", utilization: 0.8, window: "five_hour" } });
-      s.emit({ type: "rate_limit", limit: { status: "allowed_warning", utilization: 0.9, window: "five_hour" } });
+      const week = T0 + 6 * 24 * 3_600_000;
+      // Claude Code warns, but 20% used with 6 of 7 days left is too early to slow down: no alert.
+      s.emit({ type: "rate_limit", limit: { status: "allowed_warning", utilization: 0.2, window: "seven_day", resetsAt: week } });
+      const soon = T0 + 4 * 3_600_000;
+      s.emit({ type: "rate_limit", limit: { status: "allowed_warning", utilization: 0.8, window: "five_hour", resetsAt: soon } });
+      s.emit({ type: "rate_limit", limit: { status: "allowed_warning", utilization: 0.9, window: "five_hour", resetsAt: soon } });
     });
     await t.supervisor.start();
     await waitFor(() => t.alerts.length > 0, "warning");
     await new Promise((r) => setTimeout(r, 20));
-    expect(t.alerts).toEqual(["Usage is close to the 5-hour limit. 80% used."]);
+    expect(t.alerts).toHaveLength(1);
+    expect(t.alerts[0]).toMatch(/^Usage is close to the 5-hour limit: 80% used with 4\.0 hours left of the five-hour window, ahead of an even pace \(25% of it\): 1 stream, fix lane only\. Resets <t:/);
     expect(t.supervisor.state).toBe("running");
     await t.supervisor.stop();
   });

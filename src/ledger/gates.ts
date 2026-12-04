@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Enforcement } from "../config.js";
 import { gitState, type GitState } from "../git/worktrees.js";
@@ -115,7 +115,17 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       }
       const file = planPath(ctx.orchidDir, task.id);
       if (!existsSync(file)) {
-        return { ok: false, reason: `${task.id} has no plan. Write ${file} with ## Scope, ## Risk, ## Test plan and ## Files (template: ${path.join(ctx.orchidDir, "plans", "TEMPLATE.md")}).` };
+        const template = path.join(ctx.orchidDir, "plans", "TEMPLATE.md");
+        // The refusal points at the template, so make sure it is there (a wiped .orchid loses it).
+        try {
+          if (!existsSync(template)) {
+            mkdirSync(path.dirname(template), { recursive: true });
+            writeFileSync(template, PLAN_TEMPLATE);
+          }
+        } catch {
+          // Read-only checkout: the sections are named in the message anyway.
+        }
+        return { ok: false, reason: `${task.id} has no plan. Write ${file} with ## Scope, ## Risk, ## Test plan and ## Files (template: ${template}).` };
       }
       const plan = checkPlan(readFileSync(file, "utf8"));
       if (!plan.ok) return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.` };

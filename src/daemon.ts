@@ -9,7 +9,7 @@ import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
 import type { SessionRunner } from "./supervisor/session.js";
-import { Supervisor } from "./supervisor/supervisor.js";
+import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import { GhIssueSource, syncIssues, type IssueSource } from "./github/issues.js";
 
 export interface ProjectEntry {
@@ -103,7 +103,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       await bot.start();
     }
     if (supervisor) {
-      supervisor.on({ alert: (t) => log(`[${entry.name}] ${t}`), state: (s) => log(`[${entry.name}] state: ${s}`) });
+      supervisor.on({ alert: (t) => log(`[${entry.name}] ${options.chat ? t : plainTimestamps(t)}`), state: (s) => log(`[${entry.name}] state: ${s}`) });
       // Without Discord the terminal is the only place to see the orchestrator talk.
       if (!options.chat) supervisor.on({ text: (t) => log(`[${entry.name}] orchestrator: ${t}`) });
       await supervisor.start();

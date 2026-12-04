@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -13,7 +13,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, 
   const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
   const code = await runCli(argv, {
     cwd,
-    env,
+    env: { PATH: process.env.PATH, ...env },
     out: (t) => out.push(t),
     err: (t) => err.push(t),
     jobs,
@@ -69,6 +69,7 @@ describe("task gates in block mode", () => {
     const noPlan = await orchid(repo, ["task", "ready", "T1"]);
     expect(noPlan.code).toBe(1);
     expect(noPlan.err).toMatch(/has no plan/);
+    expect(existsSync(path.join(repo, ".orchid", "plans", "TEMPLATE.md"))).toBe(true); // the path it names exists
     writePlan(repo, "T1", PLAN("low"));
     expect((await orchid(repo, ["task", "ready", "T1"])).out).toBe("T1: ready");
     l = ledger();

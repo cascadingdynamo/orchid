@@ -25,7 +25,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, 
   const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
   const code = await runCli(argv, {
     cwd,
-    env,
+    env: { PATH: process.env.PATH, ...env },
     out: (t) => out.push(t),
     err: (t) => err.push(t),
     jobs,

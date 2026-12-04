@@ -10,7 +10,8 @@ import { git, tempDir, tempRepo } from "../helpers.js";
 async function orchid(cwd: string, jobs: JobQueue, env: NodeJS.ProcessEnv, ...argv: string[]) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env, out: (t) => out.push(t), err: (t) => err.push(t), jobs, jobPollMs: 10, echoRuns: false });
+  // Keep PATH: node may live outside /usr/bin (nvm), and the run's shell needs to find it.
+  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t), jobs, jobPollMs: 10, echoRuns: false });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 

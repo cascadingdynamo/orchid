@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
+import { readingBudget } from "../streams/usage.js";
 import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
@@ -85,6 +86,11 @@ interface LimitState {
 }
 
 /** A time for Discord: each reader sees it in their own time zone. Also the UTC time for logs and push. */
+/** Discord renders `<t:…>` as local time; a terminal shows the plain UTC time that follows it. */
+export function plainTimestamps(text: string): string {
+  return text.replace(/<t:\d+:[a-zA-Z]> \(<t:\d+:R>, ([^)]*)\)/g, "$1").replace(/<t:(\d+):[a-zA-Z]>/g, (_, sec: string) => new Date(Number(sec) * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC");
+}
+
 export function formatResetTime(ms: number): string {
   const sec = Math.round(ms / 1000);
   return `<t:${sec}:f> (<t:${sec}:R>, ${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC)`;
@@ -179,6 +185,11 @@ export class Supervisor {
       void this.healStreams();
     }, this.options.idleCheckMs ?? 60_000);
     this.idleTimer.unref?.();
+    // Healing and answer relays look only at events from now on, not at an old ledger's history.
+    if (this.ledger.getSetting("heal.lastEvent") === undefined) {
+      const row = this.ledger.db.prepare("SELECT MAX(id) AS id FROM events").get() as { id: number | null };
+      this.ledger.setSetting("heal.lastEvent", String(row.id ?? 0));
+    }
     const stale = this.ledger.openSessions();
     for (const s of stale) this.ledger.endSession(s.id, "crash");
     if (stale.length) {
@@ -291,10 +302,13 @@ export class Supervisor {
           if (event.limit.window) this.ledger.setSetting(`usage.window.${event.limit.window}`, reading);
         }
         if (event.limit.status === "allowed_warning" && this.warnedLimitWindow !== event.limit.window) {
-          this.warnedLimitWindow = event.limit.window;
-          const used = event.limit.utilization !== undefined ? ` ${Math.round(event.limit.utilization * 100)}% used.` : "";
-          const reset = event.limit.resetsAt ? ` Resets ${formatResetTime(event.limit.resetsAt)}.` : "";
-          this.emit("alert", `Usage is close to the ${windowName(event.limit.window)} limit.${used}${reset}`);
+          // Claude Code warns early; tell the owner only when the budget (pace, limits in the config) actually slows Orchid.
+          const budget = readingBudget(event.limit, this.options.config.usage, this.options.config.maxStreams, this.now());
+          if (budget && (budget.level === "soft" || budget.level === "hard")) {
+            this.warnedLimitWindow = event.limit.window;
+            const reset = event.limit.resetsAt ? ` Resets ${formatResetTime(event.limit.resetsAt)}.` : "";
+            this.emit("alert", `Usage is close to the ${windowName(event.limit.window)} limit: ${budget.reason}.${reset}`);
+          }
         }
         if (event.limit.status === "rejected" && !this.turnActive) void this.enterLimit(event.limit);
         break;
@@ -307,7 +321,9 @@ export class Supervisor {
           break;
         }
         if (event.ok) this.lastLimitAttempts = 0;
-        if (!event.ok) this.emit("alert", `Orchestrator turn failed: ${event.error ?? "unknown error"}`);
+        // A turn Orchid interrupted itself (to get a message through, pause or clear) ends with an error; that is expected.
+        if (!event.ok && !this.interrupting) this.emit("alert", `Orchestrator turn failed: ${event.error ?? "unknown error"}`);
+        this.interrupting = false;
         const waiters = this.turnWaiters.splice(0);
         for (const w of waiters) w(event.ok);
         void this.decide();
@@ -434,6 +450,13 @@ export class Supervisor {
     return !this.ledger.listAgents().some((a) => a.status === "queued" || a.status === "running" || a.status === "blocked");
   }
 
+  private interrupting = false;
+
+  private async interruptTurn(session: NonNullable<typeof this.session>): Promise<void> {
+    this.interrupting = true;
+    await session.interrupt();
+  }
+
   private deliver(text: string): void {
     if (!this.session) return;
     this.turnActive = true;
@@ -467,7 +490,7 @@ export class Supervisor {
 
     let saved = false;
     for (let attempt = 1; attempt <= 2 && !saved; attempt++) {
-      if (this.turnActive) await session.interrupt();
+      if (this.turnActive) await this.interruptTurn(session);
       this.turnActive = true;
       const instruction = checkpointInstruction(this.options.config.hookCommand);
       session.send(
@@ -523,7 +546,7 @@ export class Supervisor {
     this.ledger.setSetting("paused", "1");
     this.stopLimitTimer();
     this.setState("paused");
-    if (this.turnActive) await this.session?.interrupt();
+    if (this.turnActive && this.session) await this.interruptTurn(this.session);
   }
 
   async resume(): Promise<void> {
@@ -724,6 +747,10 @@ export class Supervisor {
           messages.push(`Orchid: ${outcome.taskId} is paused after ${outcome.attempts} failed attempts; the owner is asked (question #${outcome.questionId}). Work on something else.`);
           this.emit("alert", `${outcome.taskId} failed ${outcome.attempts} times and is paused. Question #${outcome.questionId} asks what next.`);
         }
+      } else if (e.kind === "question.answered") {
+        // Answers reach the orchestrator whether they came from Discord, the CLI or the dashboard.
+        const q = ledger.getQuestion(Number(e.payload.id));
+        if (q?.status === "answered" && q.agent_id !== "supervisor") messages.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}`);
       } else if (e.kind === "handoff.requested") {
         messages.push(
           `Orchid: worker ${String(e.payload.agent)} in stream ${String(e.payload.stream ?? "?")} has compacted ${String(e.payload.compactions)} times, past its allowance. ` +
@@ -736,7 +763,7 @@ export class Supervisor {
     if (events.length) ledger.setSetting("heal.lastEvent", String(events.at(-1)!.id));
     if (!messages.length) return;
     // A stalled worker holds the orchestrator's turn; stop it so the message gets through.
-    if (interrupt && this.turnActive) await this.session?.interrupt();
+    if (interrupt && this.turnActive && this.session) await this.interruptTurn(this.session);
     for (const m of messages) this.sendFromHuman(m);
   }
 

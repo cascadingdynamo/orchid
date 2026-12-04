@@ -579,3 +579,21 @@ replaces the fixed soft limit in the design doc's usage section (part 4 above).
   bare `allowed_warning` with no figure still halves the cap.
 - `stream list`, `/streams` and the dashboard show the reason, such as "89% used with 1.0
   days left of the seven-day window, ahead of an even pace (77% of it): 3 streams".
+
+## 2026-12-04: More fixes from the PR 2 test report
+
+- **Answers reach the orchestrator without Discord.** Only the Discord bot relayed
+  `question.answered`, so an answer given with `orchid question answer` (or with Discord
+  off) never reached an idle orchestrator. The supervisor now relays answers itself from
+  its event poll, whatever answered them; the bot no longer does, so nothing is sent twice.
+  The poll starts at the newest event when a supervisor first runs on a ledger, so old
+  answers and stalls are not replayed.
+- **No "turn failed" alert for Orchid's own interrupts.** Interrupting a turn to deliver a
+  stall message (or to pause or clear) ends it with `error_during_execution`; that is now
+  expected and not alerted.
+- **The usage notice follows the budget.** "Usage is close to the … limit" now appears only
+  when the pace budget actually slows Orchid, and says why.
+- **Plain times in the terminal.** With Discord off, `<t:…>` timestamps print as UTC times.
+- **The plan template the gate names exists.** A refusal for a missing plan re-creates
+  `.orchid/plans/TEMPLATE.md` if it was deleted.
+- Tests that run commands keep `PATH`, so they pass where node lives under nvm.

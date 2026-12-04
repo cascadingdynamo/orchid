@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionRunner, type FakeScript, type FakeSession } from "../../src/supervisor/fake.js";
-import { Supervisor, type ClearReason } from "../../src/supervisor/supervisor.js";
+import { plainTimestamps, Supervisor, type ClearReason } from "../../src/supervisor/supervisor.js";
 import { FakeSessionProbe, tempRepo } from "../helpers.js";
 
 async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
@@ -25,6 +25,7 @@ function setup(script: FakeScript = () => {}, config: Partial<OrchidConfig> = {}
     runner,
     checkpointTimeoutMs: 500,
     restartDelayMs: 5,
+    idleCheckMs: 10,
   });
   const alerts: string[] = [];
   const clears: { reason: ClearReason; checkpoint: string }[] = [];
@@ -299,6 +300,24 @@ describe("Supervisor", () => {
     await waitFor(() => t.clears.length === 1, "clear");
     expect(t.clears[0]!.reason).toBe("manual");
     await t.supervisor.stop();
+  });
+
+  it("passes an answer given outside Discord (CLI, dashboard) to the orchestrator, but not an old one", async () => {
+    const t = setup();
+    const old = t.ledger.askQuestion({ text: "Old?" });
+    t.ledger.answerQuestion(old.id, "Long ago");
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "idle");
+    const q = t.ledger.askQuestion({ text: "Remove the worktrees?" });
+    t.ledger.answerQuestion(q.id, "Keep them");
+    await waitFor(() => t.runner.current!.received.some((m) => m.includes("Keep them")), "answer relayed");
+    expect(t.runner.current!.received.join("\n")).not.toContain("Long ago");
+    await t.supervisor.stop();
+  });
+
+  it("shows plain times in the terminal instead of Discord timestamp markup", () => {
+    expect(plainTimestamps("Resets <t:1796497200:f> (<t:1796497200:R>, 2026-12-05 19:00 UTC).")).toBe("Resets 2026-12-05 19:00 UTC.");
+    expect(plainTimestamps("Resuming at <t:1796497200:f>.")).toBe("Resuming at 2026-12-05 19:00 UTC.");
   });
 
   it("queues human messages during a turn and delivers them after", async () => {

@@ -12,7 +12,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, 
   const err: string[] = [];
   const code = await runCli(argv, {
     cwd,
-    env,
+    env: { PATH: process.env.PATH, ...env },
     out: (t) => out.push(t),
     err: (t) => err.push(t),
     stdin: async () => (stdin === undefined ? "" : JSON.stringify(stdin)),

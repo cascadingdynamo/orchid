@@ -375,10 +375,7 @@ export class ControlBot {
   private async closeQuestion(id: number): Promise<void> {
     const q = this.ledger.getQuestion(id);
     if (!q) return;
-    // Questions the supervisor asked itself (such as the usage-limit one) are not the orchestrator's.
-    if (q.status === "answered" && this.options.supervisor && q.agent_id !== "supervisor") {
-      this.options.supervisor.sendFromHuman(`The human answered question #${q.id} ("${q.text}"): ${q.answer}`);
-    }
+    // The supervisor relays the answer to the orchestrator itself (see healStreams).
     if (!q.discord_message_id || q.discord_message_id === "push-fallback") return;
     const result = q.status === "answered" ? `Answered: **${q.answer}**` : "Cancelled.";
     try {
