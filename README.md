@@ -37,8 +37,8 @@ checkpoint from the ledger.
 1. Create a private server with only you in it, and turn on Community mode (Server
    Settings, Enable Community) so forum channels work.
 2. Create text channels `#inbox`, `#orchestrator`, `#alerts`, `#activity`, and a forum
-   channel `tasks`, or let `orchid discord setup` create them once the bot is in the server
-   (step 4). Mute `#activity` and `tasks`.
+   channel `tasks`, or let Orchid create them: `orchid supervise` creates any that are
+   missing when it starts (and `orchid discord setup` does it on its own). Mute `#activity` and `tasks`.
 3. In the Discord developer portal, create an application and a bot. Turn on the Message
    Content intent (needed to read `#orchestrator`). Invite it with the `bot` and
    `applications.commands` scopes and these permissions: View Channels, Read
@@ -153,6 +153,10 @@ Orchid uses the `gh` login on your machine and stores no GitHub token. Every
   epics, each task's status and issue, and each section's text kept. Once generated, edit
   the issues and milestones instead; `next` no longer reads it for gaps.
 - **Stream threads** in Discord get a line with the PR and issue links when they change.
+
+A finished task closes its issue only when a passing `orchid run` is recorded for it, and the
+closing comment names that run. A task marked done without one (imported as done, or moved
+past the gate) leaves its issue open, and the sync says which.
 
 A roadmap section that names its issue, such as `### Task 1: Seam (#113)`, links the task to
 #113 instead of filing a new issue; tasks that share an issue close it with the last of them.

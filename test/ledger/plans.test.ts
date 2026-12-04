@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { checkPlan } from "../../src/ledger/gates.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { roadmapGaps, roadmapSection } from "../../src/ledger/plans.js";
+import { roadmapGaps, roadmapPhase, roadmapSection } from "../../src/ledger/plans.js";
 import { git, tempRepo } from "../helpers.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
@@ -111,6 +111,15 @@ describe("draft plans for roadmap tasks", () => {
     await orchid(repo, ["task", "add", "T", "Text", "--ref", "Text", "--status", "done"]);
     next = await orchid(repo, ["next"], ORCH);
     expect(next.out).toBe("Nothing to start: Nothing is ready. The roadmap may be done.");
+  });
+
+  it("matches headings with backticks and emphasis to references typed either way", () => {
+    const plan = "## Stage 1\n\n### Task 9: Kit look page, then `InlineNumber` upgrade\nBody.\n\n### Task 10: `Scrubber` kit part\nMore.\n";
+    const refs = ["Task 9: Kit look page, then `InlineNumber` upgrade", "task 10: scrubber kit part"];
+    expect(roadmapGaps(plan, refs.map((r) => ({ roadmap_ref: r, title: "x" })))).toEqual([]);
+    expect(roadmapSection(plan, refs[0]!)).toBe("Body.");
+    expect(roadmapSection(plan, refs[1]!)).toBe("More.");
+    expect(roadmapPhase(plan, "Task 9: Kit look page, then `InlineNumber`")).toBe("Stage 1");
   });
 
   it("counts only the headings roadmapTasks names in a plan-shaped roadmap", () => {

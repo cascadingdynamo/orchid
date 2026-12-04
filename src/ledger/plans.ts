@@ -18,12 +18,21 @@ export function isDraft(text: string): boolean {
   return text.includes(DRAFT_MARKER);
 }
 
+/**
+ * Headings and references compared as plain text: Markdown marks (`code`, *em*, **strong**)
+ * and repeated spaces don't count, so a heading with backticks matches its reference typed
+ * either way (kinetic setup: "Task 9: Kit look page, then `InlineNumber` upgrade").
+ */
+export function plainHeading(text: string): string {
+  return text.replace(/[`*_]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
 /** The text under the roadmap heading that names `ref`, up to the next heading of the same or a higher level. */
 export function roadmapSection(roadmap: string, ref: string): string | undefined {
   const lines = roadmap.split(/\r?\n/);
-  const want = ref.trim().toLowerCase();
+  const want = plainHeading(ref);
   if (!want) return undefined;
-  const start = lines.findIndex((l) => /^#{1,6}\s/.test(l) && l.toLowerCase().includes(want));
+  const start = lines.findIndex((l) => /^#{1,6}\s/.test(l) && plainHeading(l).includes(want));
   if (start < 0) return undefined;
   const level = /^(#+)/.exec(lines[start]!)![1]!.length;
   const body: string[] = [];
@@ -117,8 +126,8 @@ const DONE_MARK = /(✅|\[x\]|\(done\)|^status:\s*done\b|^done\.?$)/im;
 export function roadmapGaps(roadmap: string, tasks: Pick<Task, "roadmap_ref" | "title">[], taskHeading?: string): string[] {
   // A plan-shaped roadmap has prose sections too ("How this plan runs"); taskHeading picks the work units.
   const only = taskHeading ? new RegExp(taskHeading, "i") : undefined;
-  const refs = tasks.map((t) => (t.roadmap_ref ?? "").trim().toLowerCase()).filter(Boolean);
-  const norm = (s: string) => s.toLowerCase().replace(/[`*_]/g, "").trim();
+  const refs = tasks.map((t) => plainHeading(t.roadmap_ref ?? "")).filter(Boolean);
+  const norm = plainHeading;
   return roadmapLeaves(roadmap)
     .filter((s) => !only || only.test(s.heading))
     .filter((s) => !DONE_MARK.test(s.heading) && !DONE_MARK.test(s.body.split("\n")[0] ?? ""))
@@ -131,7 +140,7 @@ export function roadmapGaps(roadmap: string, tasks: Pick<Task, "roadmap_ref" | "
 
 /** The phase a roadmap reference belongs to: the level-2 heading above (or at) the heading naming it. */
 export function roadmapPhase(roadmap: string, ref: string): string | undefined {
-  const want = ref.trim().toLowerCase();
+  const want = plainHeading(ref);
   if (!want) return undefined;
   const lines = roadmap.split(/\r?\n/);
   let phase: string | undefined;
@@ -139,7 +148,7 @@ export function roadmapPhase(roadmap: string, ref: string): string | undefined {
     const h = /^(#{2,6})\s+(.+?)\s*#*\s*$/.exec(l);
     if (!h) continue;
     if (h[1]!.length === 2) phase = h[2]!;
-    if (h[2]!.toLowerCase().includes(want)) return phase;
+    if (plainHeading(h[2]!).includes(want)) return phase;
   }
   return undefined;
 }

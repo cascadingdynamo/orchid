@@ -5,7 +5,7 @@ import { recordBug } from "../../src/bugs/bugs.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { FakeIssueSource, syncIssues } from "../../src/github/issues.js";
-import { EPIC_LABEL, FakeProjectBoard, syncGitHub } from "../../src/github/record.js";
+import { EPIC_LABEL, FakeProjectBoard, formatRecordResult, syncGitHub } from "../../src/github/record.js";
 import { renderRoadmap } from "../../src/github/roadmap.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { GENERATED_ROADMAP, roadmapPhase, roadmapSection } from "../../src/ledger/plans.js";
@@ -32,6 +32,13 @@ function setup(over: Partial<NonNullable<OrchidConfig["github"]>> = {}, gates: R
   const config: OrchidConfig = { ...DEFAULT_CONFIG, gates, github: { repo: "me/app", label: "orchid", ...over } };
   const gh = new FakeIssueSource();
   return { ledger, config, gh };
+}
+
+/** A passing `orchid run` for the task, so finishing it may claim its tests passed. */
+function passed(ledger: Ledger, task: string, sha = "abcdef1234567890") {
+  const run = ledger.startRun({ task_id: task, kind: "test", command: "npm test", cwd: "/r", commit_sha: sha, clean: true });
+  ledger.finishRun(run.id, 0, 1000);
+  return run.id;
 }
 
 function seed(ledger: Ledger) {
@@ -72,13 +79,15 @@ describe("GitHub as the record", () => {
     // The stream's PR shows up, missing one of its issues.
     const [n1, n2] = [ledger.getTask("T1")!.issue!, ledger.getTask("T2")!.issue!];
     gh.pulls.set("orchid/parser", { number: 40, url: "https://github.com/me/app/pull/40", body: `Closes #${n1}`, state: "open", merged: false });
+    passed(ledger, "T1");
+    passed(ledger, "T2");
     ledger.updateTask("T1", { status: "done" });
     ledger.updateTask("T2", { status: "done" });
     const done = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
     expect(done.prLinks).toEqual([{ stream: "parser", pr: 40, missing: [n2] }]);
     expect(done.closedIssues.sort()).toEqual(["T1", "T2"]);
     expect(gh.issues.get(n1)).toMatchObject({ state: "closed", stateReason: "completed" });
-    expect(gh.comments).toContainEqual({ number: n1, body: "Done in PR #40; its tests passed on the final commit." });
+    expect(gh.comments).toContainEqual({ number: n1, body: "Done in PR #40. `npm test` passed on abcdef1234 (orchid run #1, test)." });
     // Every task in phase 1 is done, so its epic closes.
     expect(gh.issues.get(epic1)!.state).toBe("closed");
     expect(ledger.listEvents().some((e) => e.kind === "gate.would_block" && (e.payload as { gate: string }).gate === "pr_links")).toBe(true);
@@ -99,12 +108,32 @@ describe("GitHub as the record", () => {
     expect(r.linked.sort()).toEqual(["K1", "K2"]);
     expect(r.created).toEqual([]);
     expect(ledger.getTask("K1")!.issue).toBe(113);
+    passed(ledger, "K1");
+    passed(ledger, "K2");
     ledger.updateTask("K1", { status: "done" });
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(113)!.state).toBe("open");
     expect(gh.comments.at(-1)!.body).toBe("K1 (One file-I/O seam) is done; K2 still open here.");
     ledger.updateTask("K2", { status: "done" });
     await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(113)!.state).toBe("closed");
+  });
+
+  it("leaves the issue of a task marked done without a passing run open, and says so", async () => {
+    const { ledger, config, gh } = setup({ roadmap: false });
+    gh.add({ number: 113, title: "Tests that race real disk work", labels: [] });
+    ledger.addTask({ id: "K1", title: "Seam", status: "done", roadmap_ref: "Task 1: Seam (#113)" });
+    const r = await syncGitHub(ledger, config, gh);
+    expect(r.unverified).toEqual(["K1"]);
+    expect(gh.issues.get(113)!.state).toBe("open");
+    expect(gh.comments).toEqual([]);
+    expect(formatRecordResult(r)).toContain("Left open: the issues of K1, marked done with no passing `orchid run` recorded.");
+    // A failing or dirty run is not evidence either.
+    const dirty = ledger.startRun({ task_id: "K1", kind: "test", command: "npm test", cwd: "/r", commit_sha: "f00", clean: false });
+    ledger.finishRun(dirty.id, 0, 1);
+    expect((await syncGitHub(ledger, config, gh)).unverified).toEqual(["K1"]);
+    passed(ledger, "K1");
+    expect((await syncGitHub(ledger, config, gh)).closedIssues).toEqual(["K1"]);
     expect(gh.issues.get(113)!.state).toBe("closed");
   });
 
@@ -131,6 +160,7 @@ describe("GitHub as the record", () => {
     const n = ledger.getTask(bugTask.id)!.issue!;
     expect(gh.issues.get(n)!.labels).toContain("bug");
 
+    passed(ledger, bugTask.id);
     ledger.updateTask(bugTask.id, { status: "done" });
     await syncGitHub(ledger, cfg, gh);
     expect(gh.issues.get(n)!.state).toBe("closed");

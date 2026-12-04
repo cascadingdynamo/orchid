@@ -1,5 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
 import { gitState, normalizePath, type WorktreeSource } from "../git/worktrees.js";
 import type { AgentPatch } from "../ledger/ledger.js";
@@ -133,6 +135,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   const program = new Command()
     .name("orchid")
+    .version(orchidVersion(), "-V, --version", "print Orchid's version (and its commit, in a git checkout)")
     .description("Supervisor ledger for a long-running Claude Code orchestrator.")
     .exitOverride()
     .configureOutput({ writeOut: (s) => deps.out(s.trimEnd()), writeErr: (s) => deps.err(s.trimEnd()) });
@@ -1310,4 +1313,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   } finally {
     project?.close();
   }
+}
+
+/** The package version, plus the commit when Orchid runs from a git checkout (npm link). */
+export function orchidVersion(): string {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  let version = "unknown";
+  try {
+    version = (JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as { version: string }).version;
+  } catch {
+    // Not next to its package.json.
+  }
+  try {
+    const sha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    if (sha) version += ` (${sha})`;
+  } catch {
+    // Installed from a package, not a checkout.
+  }
+  return version;
 }

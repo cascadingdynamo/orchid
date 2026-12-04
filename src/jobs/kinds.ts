@@ -5,11 +5,19 @@ import type { OrchidConfig } from "../config.js";
  * kind. Commands already wrapped in `orchid run` (or the configured Orchid command) are not.
  */
 export function unwrappedKind(command: string, config: Pick<OrchidConfig, "jobKinds" | "hookCommand">): string | undefined {
-  // Skip leading VAR=value assignments, as in `CI=1 npm test`.
-  const cmd = command.trim().replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, "");
-  if (cmd.startsWith("orchid ") || cmd.startsWith(`${config.hookCommand} `)) return undefined;
-  for (const [kind, def] of Object.entries(config.jobKinds)) {
-    if (def.patterns.some((p) => cmd === p || cmd.startsWith(p + " "))) return kind;
+  const whole = command.trim();
+  if (whole.startsWith("orchid ") || whole.startsWith(`${config.hookCommand} `)) return undefined;
+  // Each part of a compound command counts: `cd app && npm run check:fast` runs the checks too
+  // (kinetic setup: only the first word was looked at). Quoted text is left out of the split.
+  const unquoted = whole.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, (q) => q.replace(/[;&|]/g, " "));
+  const parts = unquoted.split(/&&|\|\||[;|&\n]/).map((p) => p.trim()).filter(Boolean);
+  for (const raw of parts) {
+    // Skip leading VAR=value assignments, as in `CI=1 npm test`, and a subshell's parenthesis.
+    const cmd = raw.replace(/^\(+\s*/, "").replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, "").replace(/\)+$/, "").trim();
+    if (cmd.startsWith("orchid ") || cmd.startsWith(`${config.hookCommand} `)) return undefined;
+    for (const [kind, def] of Object.entries(config.jobKinds)) {
+      if (def.patterns.some((p) => cmd === p || cmd.startsWith(p + " "))) return kind;
+    }
   }
   return undefined;
 }
