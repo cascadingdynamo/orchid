@@ -49,8 +49,16 @@ Done when: \`npm test\` passes and the feature is covered by a test.
 `,
       ".orchid-rules/worker.md": `# Worker rules
 
-- Work only in your own git worktree and branch.
-- Run \`npm test\` before you report done, and report the result.
+- Work only in your own git worktree and branch. You are your stream's only editor.
+- First read your stream's notes (.orchid/streams/<stream>/NOTES.md), its last handoff
+  (HANDOFF.md) and your task's plan (.orchid/plans/<task>.md), and check the worktree for
+  uncommitted work left by an earlier agent.
+- Commit, then run the tests through the queue, in the background:
+  \`orchid run test --task <task> -- npm test\`. Only a pass on your final commit from a
+  clean tree counts; report the run number.
+- Add anything the next agent in this area should know: \`orchid stream note <stream> "..."\`.
+- File work you notice but should not do now as a follow-up, for the owner to decide:
+  \`orchid task add <new id> "<title>" --parent <task>\`.
 - Finish with \`orchid agent update <your id> --status done --summary "..."\`.
 `,
     },
@@ -66,8 +74,16 @@ Done when: \`pytest\` passes and the feature is covered by a test.
     files: {
       ".orchid-rules/worker.md": `# Worker rules
 
-- Work only in your own git worktree and branch.
-- Run \`pytest\` before you report done, and report the result.
+- Work only in your own git worktree and branch. You are your stream's only editor.
+- First read your stream's notes (.orchid/streams/<stream>/NOTES.md), its last handoff
+  (HANDOFF.md) and your task's plan (.orchid/plans/<task>.md), and check the worktree for
+  uncommitted work left by an earlier agent.
+- Commit, then run the tests through the queue, in the background:
+  \`orchid run test --task <task> -- pytest\`. Only a pass on your final commit from a
+  clean tree counts; report the run number.
+- Add anything the next agent in this area should know: \`orchid stream note <stream> "..."\`.
+- File work you notice but should not do now as a follow-up, for the owner to decide:
+  \`orchid task add <new id> "<title>" --parent <task>\`.
 - Finish with \`orchid agent update <your id> --status done --summary "..."\`.
 `,
     },
