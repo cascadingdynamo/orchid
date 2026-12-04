@@ -18,6 +18,7 @@ import { setupChannels } from "../discord/control.js";
 import { addLesson, bugHits, bugReport, formatBugReport, getBug, listBugs, markFixed, recordBug } from "../bugs/bugs.js";
 import { buildCatalog, formatCatalog, saveCatalog } from "../reuse/catalog.js";
 import { currentCatalog, justify } from "../reuse/guard.js";
+import { enforceFindings, formatFindings, PATTERN_PRESETS, runChecks } from "../checks/checks.js";
 import { approvalTag, checkMove, enforce, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath } from "../streams/next.js";
@@ -762,6 +763,62 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const area = opts.area ?? (opts.stream ? p.ledger.getStream(opts.stream)?.owned_paths : undefined);
       if (opts.build) deps.err(`Catalog: ${catalog.entries.length} entries from ${catalog.source === "typescript" ? "the TypeScript parser" : "a scan of export lines"}.`);
       deps.out(formatCatalog(catalog, { area, query: opts.query, max: config.reuse.maxShown }));
+    });
+
+  program
+    .command("check")
+    .description("Check what this branch adds: project pattern rules, module boundaries, and code copied from elsewhere. Records a \"check\" run as evidence.")
+    .option("--task <id>", "the task (default: ORCHID_TASK_ID); runs in its worktree from the main checkout")
+    .option("--stream <id>", "run in this stream's worktree")
+    .option("--base <ref>", "compare with this ref (default: main or master)")
+    .option("--presets", "list the ready-made pattern rules")
+    .option("--json", "print JSON")
+    .action((opts: { task?: string; stream?: string; base?: string; presets?: boolean; json?: boolean }) => {
+      if (opts.presets) {
+        if (opts.json) return json(PATTERN_PRESETS);
+        for (const r of Object.values(PATTERN_PRESETS)) deps.out(`${r.id}: ${r.message}\n    /${r.pattern}/ in ${(r.paths ?? ["every file"]).join(", ")}${r.exclude ? `, not ${r.exclude.join(", ")}` : ""}`);
+        deps.out('Use one with "checks": { "patterns": ["raw-colour"] } in orchid.config.json.');
+        return;
+      }
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
+      const where = runLocation(p, deps.cwd, taskId, opts.stream);
+      if (where.note) deps.err(where.note);
+      const streams = p.ledger
+        .listStreams()
+        .filter((s) => s.status !== "merged" && s.status !== "dropped")
+        .map((s) => ({ id: s.id, owned: s.owned_paths }));
+      const started = Date.now();
+      const state = gitState(where.cwd);
+      const result = runChecks(where.cwd, config, streams, opts.base);
+      const { blocked, modes } = enforceFindings(p.ledger, config, result.findings, deps.env.ORCHID_ROLE ? "agent" : "cli", taskId);
+      const run = p.ledger.startRun({
+        task_id: taskId,
+        stream_id: where.stream,
+        kind: "check",
+        command: `orchid check${opts.base ? ` --base ${opts.base}` : ""}`,
+        cwd: where.cwd,
+        branch: state.branch ?? undefined,
+        commit_sha: state.commit ?? undefined,
+        clean: state.clean ?? undefined,
+      });
+      p.ledger.finishRun(run.id, blocked ? 1 : 0, Date.now() - started);
+      if (opts.json) {
+        json({ ...result, blocked, modes, run: run.id });
+      } else {
+        if (!result.base) deps.err("No main or master branch to compare with; pass --base <ref>.");
+        if (result.findings.length) {
+          deps.out(formatFindings(result.findings));
+          const byGate = [...new Set(result.findings.map((f) => f.gate))].map((g) => `${g} (${modes[g] ?? "warn"})`);
+          deps.out(`${result.findings.length} finding${result.findings.length === 1 ? "" : "s"} in ${byGate.join(", ")}.`);
+        } else {
+          deps.out(`No findings in ${result.files.length} changed file${result.files.length === 1 ? "" : "s"}.`);
+        }
+        if (result.stale.length) deps.out(`Opt-outs that match nothing any more (delete them from orchid.config.json):\n${result.stale.map((s) => `  - ${s}`).join("\n")}`);
+        if (blocked) deps.err("Blocked: fix the findings above, or add an opt-out with a reason to the rule in orchid.config.json.");
+      }
+      if (blocked) taskExit = 1;
     });
 
   program

@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { checkMove, enforce } from "../ledger/gates.js";
-import { searchBeforeCreate } from "../reuse/guard.js";
+import { relPath, searchBeforeCreate } from "../reuse/guard.js";
+import { checkEdit } from "../checks/checks.js";
 import { writeHandoff } from "../streams/heal.js";
 import { activeEditor } from "../streams/next.js";
 import type { OrchidConfig } from "../config.js";
@@ -300,6 +301,14 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
   if (tool === "Write") {
     const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
     const verdict = searchBeforeCreate(ctx.project.ledger, ctx.config, ctx.project.paths, String(input.file_path ?? ""), agent?.id);
+    if (verdict.deny) return deny(verdict.deny);
+    if (verdict.context && hookRole(payload, ctx) !== "orchestrator") return withContext(verdict.context);
+  }
+  // Every role: the project's pattern rules, on the text being written.
+  if (tool === "Write" || tool === "Edit" || tool === "MultiEdit") {
+    const file = String(input.file_path ?? "");
+    const rel = file ? relPath(file, ctx.project.paths.root) : "";
+    const verdict = checkEdit(ctx.project.ledger, ctx.config, rel, tool, input as Record<string, unknown>);
     if (verdict.deny) return deny(verdict.deny);
     if (verdict.context && hookRole(payload, ctx) !== "orchestrator") return withContext(verdict.context);
   }

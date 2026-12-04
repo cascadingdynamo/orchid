@@ -687,10 +687,15 @@ export class Ledger {
   }
 
   /** A passing run of the task on exactly this commit, from a clean tree: the done gate's evidence. */
-  passingRun(taskId: string, commitSha: string): Run | undefined {
-    return this.db
-      .prepare("SELECT * FROM runs WHERE task_id = ? AND commit_sha = ? AND clean = 1 AND exit_code = 0 ORDER BY id DESC LIMIT 1")
-      .get(taskId, commitSha) as Run | undefined;
+  passingRun(taskId: string, commitSha: string, kind?: string): Run | undefined {
+    // Without a kind, any run but a `check` run: checks look at the diff, they don't test it.
+    return (
+      kind
+        ? this.db.prepare("SELECT * FROM runs WHERE task_id = ? AND commit_sha = ? AND clean = 1 AND exit_code = 0 AND kind = ? ORDER BY id DESC LIMIT 1").get(taskId, commitSha, kind)
+        : this.db
+            .prepare("SELECT * FROM runs WHERE task_id = ? AND commit_sha = ? AND clean = 1 AND exit_code = 0 AND kind != 'check' ORDER BY id DESC LIMIT 1")
+            .get(taskId, commitSha)
+    ) as Run | undefined;
   }
 
   // ---- key/value ------------------------------------------------------------

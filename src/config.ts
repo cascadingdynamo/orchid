@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { DEFAULT_BUGS, type BugsConfig } from "./bugs/bugs.js";
 import { DEFAULT_REUSE, type ReuseConfig } from "./reuse/catalog.js";
+import { DEFAULT_CHECKS, PATTERN_PRESETS, type ChecksConfig, type PatternRule } from "./checks/rules.js";
 import { DEFAULT_USAGE, type UsageConfig } from "./streams/usage.js";
 
 /** A kind of test, build or check run through `orchid run`. */
@@ -113,6 +114,12 @@ export interface OrchidConfig {
   /** The reuse catalog and search-before-create. */
   reuse: ReuseConfig;
   /**
+   * Checks on what a branch adds (`orchid check`): pattern rules (a preset name such as
+   * "raw-colour" or a full rule), module boundaries, near-duplicates, and the run kinds the
+   * done gate requires.
+   */
+  checks: ChecksConfig;
+  /**
    * Slots per pool for `orchid run`. Pools are machine-wide: every project on the
    * machine shares them, and the largest count any project sets wins.
    */
@@ -148,6 +155,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   enforcement: "warn",
   gates: {},
   reuse: DEFAULT_REUSE,
+  checks: DEFAULT_CHECKS,
   pools: { test: 2, heavy: 1 },
   jobKinds: {
     commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
@@ -187,6 +195,34 @@ export function loadConfig(root: string): OrchidConfig {
   for (const key of ["catalog", "protected"] as const) {
     if (!Array.isArray(config.reuse[key])) throw new Error(`${CONFIG_FILE}: reuse.${key} must be a list of globs`);
   }
+  const rawChecks = ((raw as Partial<OrchidConfig>).checks ?? {}) as Partial<Omit<ChecksConfig, "patterns">> & { patterns?: (string | PatternRule)[] };
+  config.checks = {
+    ...DEFAULT_CHECKS,
+    ...rawChecks,
+    patterns: (rawChecks.patterns ?? []).map((p) => {
+      if (typeof p === "string") {
+        const preset = PATTERN_PRESETS[p];
+        if (!preset) throw new Error(`${CONFIG_FILE}: checks.patterns: no preset "${p}". Presets: ${Object.keys(PATTERN_PRESETS).join(", ")}`);
+        return preset;
+      }
+      if (!p || typeof p.id !== "string" || typeof p.pattern !== "string" || typeof p.message !== "string") {
+        throw new Error(`${CONFIG_FILE}: each checks.patterns rule needs id, pattern and message`);
+      }
+      try {
+        new RegExp(p.pattern);
+      } catch {
+        throw new Error(`${CONFIG_FILE}: checks.patterns ${p.id}: not a valid regular expression`);
+      }
+      return p;
+    }),
+  };
+  for (const b of config.checks.boundaries) {
+    if (!b || typeof b.id !== "string" || !Array.isArray(b.from) || !Array.isArray(b.to) || typeof b.message !== "string") {
+      throw new Error(`${CONFIG_FILE}: each checks.boundaries rule needs id, from, to and message`);
+    }
+  }
+  if (!Array.isArray(config.checks.requiredKinds)) throw new Error(`${CONFIG_FILE}: checks.requiredKinds must be a list`);
+  if (!Number.isInteger(config.checks.duplicateMinLines) || config.checks.duplicateMinLines < 0) throw new Error(`${CONFIG_FILE}: checks.duplicateMinLines must be a whole number`);
   config.gates = { ...((raw as Partial<OrchidConfig>).gates ?? {}) };
   for (const [gate, mode] of Object.entries(config.gates)) {
     if (!["off", "warn", "block"].includes(mode)) throw new Error(`${CONFIG_FILE}: gates.${gate} must be off, warn or block`);

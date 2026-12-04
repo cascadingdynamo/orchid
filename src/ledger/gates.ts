@@ -171,6 +171,12 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         };
       }
       if (state.clean === false) return { ok: false, reason: `${cwd} has uncommitted changes. Commit them and run the tests again.`, gate: "evidence" };
+      const kinds = ctx.config?.checks?.requiredKinds ?? [];
+      const lacking = kinds.filter((k) => !ctx.ledger.passingRun(task.id, state.commit!, k));
+      if (lacking.length) {
+        const how = lacking.map((k) => (k === "check" ? `orchid check --task ${task.id}` : `orchid run ${k} --task ${task.id} -- <command>`)).join("; ");
+        return { ok: false, reason: `${task.id} also needs a passing ${lacking.join(", ")} run on ${state.commit.slice(0, 10)}: ${how}.`, gate: "evidence" };
+      }
       if (ctx.config) {
         const missing = regressionTestCheck(ctx.ledger, ctx.config, task, cwd);
         if (missing) return { ok: false, reason: missing, gate: "regression" };
