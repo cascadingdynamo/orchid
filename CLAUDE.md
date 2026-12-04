@@ -9,8 +9,8 @@ you change behaviour.
 - Disk is the memory. Every piece of state the orchestrator needs goes in the ledger
   (`.orchid/orchid.db`) and is never held only in a prompt or a process.
 - Anything that talks to the outside world sits behind a small interface with a fake:
-  Discord (`ChatClient`), Claude sessions (`SessionProbe`, and later the session runner),
-  git (`WorktreeSource`). Tests use the fakes or real temporary git repos. No test may
+  Discord (`ChatClient`), Claude sessions (`SessionProbe`, `SessionRunner`),
+  git (`WorktreeSource`), push (`PushNotifier`). Tests use the fakes or real temporary git repos. No test may
   need the network, a Discord token, or a Claude login.
 - Never delete a worktree or a branch automatically. Orphans are reported, not removed.
 - The Discord bot obeys only `DISCORD_OWNER_ID`. Secrets come from the environment and
@@ -33,8 +33,14 @@ you change behaviour.
 
 ## Layout
 
-- `src/discord/` chat interface, discord.js adapter, in-memory fake, hello bot.
+- `src/discord/` chat interface, discord.js adapter, in-memory fake, hello bot (phase 1),
+  control bot (phase 5), ntfy push fallback.
 - `src/ledger/` SQLite schema and migrations, ledger operations, reconcile, STATE.md.
 - `src/git/` worktree listing.
+- `src/hooks/` Claude Code hook handlers; `src/init.ts` and `src/templates.ts` for `orchid init`.
+- `src/orchestrator/` the fresh-orchestrator prompt.
+- `src/supervisor/` session runner interface, Agent SDK adapter, scripted fake, supervisor.
+- `src/daemon.ts` runs supervisors and bots for one or more projects; `src/dashboard.ts`
+  the read-only status page.
 - `src/cli/` the `orchid` command.
 - `test/` vitest suites, mirroring `src/`.
