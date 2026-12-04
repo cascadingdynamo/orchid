@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { roadmapGaps } from "../ledger/plans.js";
+import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { type Budget, usageBudget } from "./usage.js";
@@ -217,7 +217,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     } catch {
       text = undefined;
     }
-    const gaps = text ? roadmapGaps(text, tasks) : [];
+    const gaps = text && !text.includes(GENERATED_ROADMAP) ? roadmapGaps(text, tasks) : [];
     if (gaps.length) return { action: "roadmap", sections: gaps, roadmap: file, waiting: refusals.length ? `ready work is waiting for a slot (${[...new Set(refusals)].join("; ")})` : undefined };
   }
 

@@ -125,3 +125,21 @@ export function roadmapGaps(roadmap: string, tasks: Pick<Task, "roadmap_ref" | "
     })
     .map((s) => s.heading);
 }
+
+/** The phase a roadmap reference belongs to: the level-2 heading above (or at) the heading naming it. */
+export function roadmapPhase(roadmap: string, ref: string): string | undefined {
+  const want = ref.trim().toLowerCase();
+  if (!want) return undefined;
+  const lines = roadmap.split(/\r?\n/);
+  let phase: string | undefined;
+  for (const l of lines) {
+    const h = /^(#{2,6})\s+(.+?)\s*#*\s*$/.exec(l);
+    if (!h) continue;
+    if (h[1]!.length === 2) phase = h[2]!;
+    if (h[2]!.toLowerCase().includes(want)) return phase;
+  }
+  return undefined;
+}
+
+/** A generated ROADMAP.md (from `orchid roadmap render`) is a view; it is never read for gaps. */
+export const GENERATED_ROADMAP = "<!-- orchid: generated roadmap";

@@ -55,6 +55,16 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     "  which waits for a free slot on this machine and records the result as the task's evidence. Tell every",
     "  worker this, and to start it with the Bash tool's background option: a busy queue outlasts a Bash call.",
   );
+  if (config.github) {
+    parts.push(
+      "",
+      `GitHub is the record (${config.github.repo}). Orchid files each task as an issue, keeps each roadmap phase as a milestone`,
+      "with an epic issue, and closes issues when their tasks are done. When you or a worker opens a PR, its description",
+      "must say `Closes #<issue>` for each of the stream's tasks, `Plan: .orchid/plans/<task>.md`, and the decision it follows.",
+      `Record a design decision with \`${cmd} adr add "<title>" --decision "..." --context "..." --task <id>\`, not only in a`,
+      "markdown file. Scope and priority edits made on GitHub win; the ledger follows them on the next sync.",
+    );
+  }
   if (config.roleNote) parts.push("", config.roleNote);
 
   parts.push("", "## Project files", "", `- Roadmap: ${rel(config.roadmap)}`);

@@ -1,4 +1,5 @@
 import { PLAN_TEMPLATE } from "./ledger/gates.js";
+import { PR_TEMPLATE } from "./github/roadmap.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, type OrchidConfig } from "./config.js";
@@ -100,6 +101,9 @@ export function initProject(options: InitOptions): InitReport {
 
   // Plans live next to the ledger, shared by every worktree (see docs/decisions.md, "Task gates").
   writeIfMissing(path.join(root, ".orchid", "plans", "TEMPLATE.md"), PLAN_TEMPLATE, report, root);
+
+  // Pull requests link their issue, plan and decision (the pr_links gate checks the Closes line).
+  writeIfMissing(path.join(root, ".github", "pull_request_template.md"), PR_TEMPLATE, report, root);
 
   // .gitignore: the ledger is local state, never committed.
   const gitignore = path.join(root, ".gitignore");

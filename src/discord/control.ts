@@ -316,6 +316,17 @@ export class ControlBot {
       case "stream.updated":
         await this.onStreamUpdated(String(p.id), (p.to ?? {}) as Partial<Stream>);
         break;
+      case "stream.links": {
+        // GitHub sync found a stream's PR or filed its tasks' issues: the thread links them.
+        const pr = p.pr as { number: number; url: string } | null;
+        const issues = (p.issues ?? []) as { task: string; number: number; url: string }[];
+        const parts = [
+          ...(pr ? [`PR [#${pr.number}](<${pr.url}>)`] : []),
+          ...(issues.length ? [`issues ${issues.map((i) => `[#${i.number}](<${i.url}>) (${i.task})`).join(", ")}`] : []),
+        ];
+        await this.streamLine(String(p.stream), `On GitHub: ${parts.join(" · ")}.`);
+        break;
+      }
       case "inbox.duplicate":
         this.pendingInbox.set(String(p.task), String(p.like));
         break;
