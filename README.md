@@ -121,6 +121,48 @@ orchid supervise --projects projects.json
 Each project then uses prefixed channels (`#app-inbox`, `app-tasks`, and so on) unless
 its entry sets `channels`.
 
+## GitHub as the record
+
+With `github.repo` set, GitHub holds the durable record and markdown files are views of it.
+Orchid uses the `gh` login on your machine and stores no GitHub token. Every
+`syncMinutes` (default 5) the daemon, or `orchid issues sync` by hand, does one pass:
+
+- **In.** Issues labelled `orchid` join the inbox; `orchid:queued` promotes them. Edits on
+  GitHub win: a new title, a new milestone, a `priority:<n>` label, `lane:`/`severity:`
+  labels. Closing an issue finishes (completed) or drops (not planned) its task.
+- **Out.** Every roadmap task and inbox item gets an issue, labelled `lane:<lane>`,
+  `severity:<s>`, `bug` for root-cause bugs, and its phase as the milestone. Inbox items
+  are filed without `orchid:queued`, so promoting stays your call (`fileInbox: false`
+  keeps them off GitHub). Progress is a label and one comment per change.
+- **Roadmap.** Each phase (a `##` heading of ROADMAP.md) is a milestone with an
+  `Epic: <phase>` tracking issue whose sub-issues are its tasks. The epic closes when they
+  are all done and reopens if one comes back. `roadmap: false` turns this off.
+- **Done.** A finished task's issue is closed with its stream's PR linked; a dropped one
+  is closed as not planned. A bug that comes back gets a comment and its issue reopens.
+- **PRs.** A stream's PR must say `Closes #n` for each of its tasks' issues. The
+  `pr_links` gate warns (or, in block mode, refuses `stream update --status merged`
+  without `--force`). `orchid init` writes `.github/pull_request_template.md` asking for
+  the issues, the plan and the decision record.
+- **Projects board (optional).** Set `github.project` to `{"owner": "you", "number": 3}`
+  and give the board fields named Status, Lane, Stream, Target and Priority (single
+  select or text; missing ones are skipped). Needs `gh auth refresh -s project`.
+- **Decisions.** `orchid adr add` files an issue labelled `adr` (Context, Decision,
+  Consequences); link it from the PR as `Decision: #n`. Without GitHub it goes to
+  docs/decisions.md.
+- **ROADMAP.md.** `orchid roadmap render --write` regenerates it from the ledger: phases,
+  epics, each task's status and issue, and each section's text kept. Once generated, edit
+  the issues and milestones instead; `next` no longer reads it for gaps.
+- **Stream threads** in Discord get a line with the PR and issue links when they change.
+
+It degrades step by step. Without write access only the intake runs, and without the
+`project` scope the board is skipped; each is reported once, and `orchid github doctor`
+says what to fix. A step that fails (a 403 on milestones, say) is skipped and the rest
+carries on.
+
+```json
+"github": { "repo": "you/app", "fileInbox": true, "roadmap": true, "project": { "owner": "you", "number": 3 } }
+```
+
 ## CLI
 
 ```sh
@@ -138,7 +180,10 @@ orchid run --queue
 orchid next                # what to work on: continue a stream, open one, or wait
 orchid stream open parser --lane feature --task T1 --owns "src/parser/**" --branch feat/parser --worktree ../wt-parser
 orchid stream list|update|note ...
-orchid issues sync         # GitHub issues labelled "orchid" -> inbox
+orchid issues sync         # GitHub both ways: issues in, tasks, phases and progress out (also: orchid github sync)
+orchid github doctor       # what the gh login may do, and which parts of the sync will run
+orchid roadmap render --write   # ROADMAP.md as a view of the milestones and issues
+orchid adr add "Use SQLite" --decision "..." --context "..." --task T1
 orchid question ask "Merge?" --options yes,no
 orchid question answer 1 yes
 orchid checkpoint --note "..." --decision "..." --next "..."

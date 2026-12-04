@@ -179,10 +179,24 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
       const issue = await source.get(task.issue);
       const where = latest.task_id ? ` in ${latest.task_id}` : latest.stream_id ? ` in stream ${latest.stream_id}` : "";
       await source.comment(task.issue, `Seen again${where} (${hits.length} times in all).${bug.fixed_commit ? ` The fix in ${bug.fixed_commit.slice(0, 10)} did not hold.` : ""}`);
-      if (issue?.state === "closed") {
+      if (issue?.state === "closed" && !ledger.getSetting(`github.closed:${task.id}`)) {
+        // Closed on GitHub, not by Orchid: the bug is back, so the issue is too.
         await source.update(task.issue, { state: "open" });
         r.reopened.push(task.issue);
       }
+    }
+  });
+
+  // A task Orchid closed that is open again (a bug that came back, a reverted task): reopen its issue.
+  await step("reopening", async () => {
+    for (const t of ledger.listTasks()) {
+      if (!t.issue || t.status === "done" || t.status === "dropped" || !ledger.getSetting(`github.closed:${t.id}`)) continue;
+      ledger.setSetting(`github.closed:${t.id}`, "");
+      const issue = await source.get(t.issue);
+      if (issue?.state !== "closed") continue;
+      await source.update(t.issue, { state: "open" });
+      await source.comment(t.issue, `Reopened: ${t.id} is ${t.status} again in Orchid.`);
+      r.reopened.push(t.issue);
     }
   });
 

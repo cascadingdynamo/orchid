@@ -335,6 +335,15 @@ describe("ControlBot", () => {
     expect(t.ledger.listEvents({ kind: "task.promoted" })[0]!.payload).toMatchObject({ task: "T3", via: "discord" });
   });
 
+  it("links a stream's PR and issues in its forum thread when GitHub sync finds them", async () => {
+    const t = await setup();
+    t.ledger.addStream({ id: "parser", display_name: "Parser" });
+    await t.bot.sync();
+    t.ledger.logEvent("stream.links", { stream: "parser", pr: { number: 40, url: "https://github.com/me/app/pull/40" }, issues: [{ task: "T1", number: 3, url: "https://github.com/me/app/issues/3" }] }, "github");
+    await t.bot.sync();
+    expect(t.client.posts[0]!.messages.at(-1)).toBe("On GitHub: PR [#40](<https://github.com/me/app/pull/40>) · issues [#3](<https://github.com/me/app/issues/3>) (T1).");
+  });
+
   it("answers /next, /streams and /priority", async () => {
     const t = await setup();
     t.ledger.addTask({ id: "T1", title: "Tokens" });

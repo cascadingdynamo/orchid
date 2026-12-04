@@ -248,7 +248,8 @@ export class FakeIssueSource implements IssueSource {
   private nextNumber = 1;
 
   add(issue: Partial<Issue> & { title: string }): Issue {
-    const full: Issue = { number: this.nextNumber++, state: "open", labels: [], milestone: null, ...issue };
+    const number = issue.number ?? this.nextNumber;
+    const full: Issue = { number, nodeId: `I_${number}`, state: "open", labels: [], milestone: null, ...issue };
     this.nextNumber = Math.max(this.nextNumber, full.number + 1);
     this.issues.set(full.number, full);
     return full;
@@ -360,7 +361,8 @@ export async function syncIssues(ledger: Ledger, source: IssueSource, label: str
       ledger.logEvent("task.promoted", { task: task.id, via: "github label" }, "github");
       result.promoted.push(task.id);
     }
-    if (issue.state === "closed" && task.status !== "done" && task.status !== "dropped") {
+    // An issue Orchid closed itself stays closed until the task reopens; then the record pass reopens it.
+    if (issue.state === "closed" && task.status !== "done" && task.status !== "dropped" && !ledger.getSetting(`github.closed:${task.id}`)) {
       // A merged PR with "Closes #n" closes the issue as completed.
       const to = issue.stateReason === "not_planned" ? "dropped" : "done";
       task = ledger.updateTask(task.id, { status: to });
