@@ -166,6 +166,14 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
     child.on("close", (code, signal) => done(code ?? (signal ? 128 + signalNumber(signal) : 1)));
   });
   const durationMs = Date.now() - ran;
+  // A commit whose hook ran the checks (kinetic's pre-commit runs check:fast): the evidence is
+  // for the commit it made, not the one before it.
+  if (exitCode === 0 && /^git\s+commit\b/.test(options.command.trim())) {
+    const after = (options.git ?? gitState)(options.cwd);
+    if (after.commit && after.commit !== git.commit) {
+      options.ledger.db.prepare("UPDATE runs SET commit_sha = ?, branch = ?, clean = ? WHERE id = ?").run(after.commit, after.branch ?? null, after.clean === undefined ? null : after.clean ? 1 : 0, run.id);
+    }
+  }
   const finished = options.ledger.finishRun(run.id, exitCode, durationMs);
   if (jobId !== undefined) options.queue.release(jobId, { durationMs });
   const flaky = finished.clean === 1 && isFlaky(options.ledger, finished);

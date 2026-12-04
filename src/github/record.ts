@@ -37,6 +37,8 @@ export interface ProjectBoard {
 
 export interface RecordResult extends SyncResult {
   created: string[];
+  /** Done tasks whose issue stays open: no passing run is recorded for them. */
+  unverified: string[];
   /** Tasks linked to an issue their roadmap section already named. */
   linked: string[];
   closedIssues: string[];
@@ -114,12 +116,20 @@ async function knownAccess(ledger: Ledger, source: IssueSource, now: number): Pr
   }
 }
 
+/** The task's latest passing run from a clean tree (not a diff check): what "tests passed" may claim. */
+function lastPassingRun(ledger: Ledger, taskId: string) {
+  return ledger
+    .listRuns({ task_id: taskId, limit: 500 })
+    .filter((x) => x.exit_code === 0 && x.clean === 1 && x.kind !== "check")
+    .at(-1);
+}
+
 /** One full GitHub pass: pull issues in, then push the ledger out. */
 export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: IssueSource, options: RecordOptions = {}): Promise<RecordResult> {
   const gh = config.github!;
   const label = gh.label ?? "orchid";
   const pulled = await syncIssues(ledger, source, label);
-  const r: RecordResult = { ...pulled, created: [], linked: [], closedIssues: [], reopened: [], milestones: [], epics: [], boardItems: 0, prLinks: [], skipped: [] };
+  const r: RecordResult = { ...pulled, created: [], linked: [], unverified: [], closedIssues: [], reopened: [], milestones: [], epics: [], boardItems: 0, prLinks: [], skipped: [] };
   // Degrade, don't fail: without write access only the intake runs, and without the project
   // scope the board is left alone. Each is reported once per pass.
   const access = await knownAccess(ledger, source, options.now ?? Date.now());
@@ -246,17 +256,25 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
       const sharing = ledger.listTasks().filter((o) => o.issue === t.issue && o.id !== t.id);
       if (sharing.some((o) => o.status !== "done" && o.status !== "dropped")) {
         ledger.setSetting(`github.closed:${t.id}`, "shared");
-        if (t.status === "done") await source.comment(t.issue, `${t.id} (${t.title}) is done; ${sharing.filter((o) => o.status !== "done" && o.status !== "dropped").map((o) => o.id).join(", ")} still open here.`);
+        if (t.status === "done") await source.comment(t.issue, `${t.id} (${t.title}) is ${lastPassingRun(ledger, t.id) ? "done" : "marked done (no passing run recorded)"}; ${sharing.filter((o) => o.status !== "done" && o.status !== "dropped").map((o) => o.id).join(", ")} still open here.`);
+        continue;
+      }
+      // Only a task with a recorded passing run closes its issue, and the comment names that run.
+      // A task marked done without one (imported as done, or forced) leaves the issue open
+      // (kinetic setup: 11 issues would have closed with a "tests passed" note nobody earned).
+      const evidence = t.status === "done" ? lastPassingRun(ledger, t.id) : undefined;
+      if (t.status === "done" && !evidence) {
+        r.unverified.push(t.id);
         continue;
       }
       const issue = await source.get(t.issue);
       ledger.setSetting(`github.closed:${t.id}`, t.status);
       if (!issue || issue.state === "closed") continue;
-      if (t.status === "done") {
+      if (t.status === "done" && evidence) {
         const pr = t.stream_id ? prs.get(t.stream_id) : undefined;
         const stream = t.stream_id ? ledger.getStream(t.stream_id) : undefined;
-        const where = pr ? `in PR #${pr.number}` : stream?.branch ? `on branch \`${stream.branch}\`` : "";
-        await source.comment(t.issue, `Done ${where}; its tests passed on the final commit.`.replace("Done ;", "Done;"));
+        const where = pr ? ` in PR #${pr.number}` : stream?.branch ? ` on branch \`${stream.branch}\`` : "";
+        await source.comment(t.issue, `Done${where}. \`${evidence.command}\` passed on ${evidence.commit_sha?.slice(0, 10) ?? "an unknown commit"} (orchid run #${evidence.id}, ${evidence.kind}).`);
         await source.update(t.issue, { state: "closed", stateReason: "completed" });
       } else {
         await source.update(t.issue, { state: "closed", stateReason: "not_planned" });
@@ -300,7 +318,8 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
           await source.addSubIssue(epic, t.issue!);
           ledger.setSetting(`github.sub:${t.issue}`, String(epic));
         }
-        const open = tasks.some((t) => t.status !== "done");
+        // A task marked done without a passing run keeps its epic open, as it keeps its issue open.
+        const open = tasks.some((t) => t.status !== "done" || !lastPassingRun(ledger, t.id));
         const was = ledger.getSetting(`github.epicstate:${phase}`);
         const now = open ? "open" : "closed";
         if (was !== now && (was || !open)) await source.update(epic, { state: now, ...(open ? {} : { stateReason: "completed" as const }) });
@@ -343,6 +362,7 @@ export function formatRecordResult(r: RecordResult): string {
   ];
   const lines = [`GitHub ${parts.join("; ")}.`];
   for (const p of r.prLinks) lines.push(`PR #${p.pr} (stream ${p.stream}) does not link issue(s) ${p.missing.map((n) => `#${n}`).join(", ")}: add "Closes #n" to its description.`);
+  if (r.unverified.length) lines.push(`Left open: the issues of ${r.unverified.join(", ")}, marked done with no passing \`orchid run\` recorded. Record one, or close them by hand.`);
   for (const s of r.skipped) lines.push(`Skipped ${s}`);
   return lines.join("\n");
 }

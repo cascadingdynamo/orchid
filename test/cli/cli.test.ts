@@ -18,6 +18,12 @@ async function orchid(cwd: string, ...argv: string[]) {
 }
 
 describe("orchid CLI", () => {
+  it("prints its version, with the commit in a git checkout", async () => {
+    const r = await orchid(tempRepo(), "--version");
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/^\d+\.\d+\.\d+( \([0-9a-f]{4,}\))?$/);
+  });
+
   it("registers and updates an agent, and keeps STATE.md current", async () => {
     const repo = tempRepo();
     const wt = addWorktree(repo, "wt-a");

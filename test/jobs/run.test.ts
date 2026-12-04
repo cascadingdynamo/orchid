@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { joinCommand } from "../../src/jobs/run.js";
+import { unwrappedKind } from "../../src/jobs/kinds.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
 
@@ -40,6 +42,20 @@ describe("orchid run", () => {
     expect(ledger.passingRun("T1", head)?.id).toBe(first!.id);
     ledger.close();
     expect(t.jobs.list()).toEqual([]); // the slot was given back
+  });
+
+  it("records a commit whose hook ran the checks against the commit it made", async () => {
+    const t = setup();
+    writeFileSync(path.join(t.repo, "a.txt"), "a\n");
+    git(t.repo, "add", "a.txt");
+    const before = git(t.repo, "rev-parse", "HEAD");
+    const r = await orchid(t.repo, t.jobs, {}, "run", "commit", "--task", "T1", "--", "git", "commit", "-q", "-m", "add a");
+    expect(r.code).toBe(0);
+    const after = git(t.repo, "rev-parse", "HEAD");
+    expect(after).not.toBe(before);
+    const ledger = t.ledger();
+    expect(ledger.listRuns({ task_id: "T1" })[0]).toMatchObject({ kind: "commit", commit_sha: after, clean: 1, exit_code: 0 });
+    ledger.close();
   });
 
   it("does not count a run from a dirty tree as evidence", async () => {
@@ -126,5 +142,19 @@ describe("orchid run", () => {
     ledger.close();
     expect((await orchid(t.repo, t.jobs, {}, "task", "done", "M1")).err).not.toMatch(/Warning/);
     expect((await orchid(t.repo, t.jobs, {}, "run", "test", "--stream", "nope", "--", "true")).err).toContain("No stream nope");
+  });
+});
+
+describe("unwrapped test commands", () => {
+  const config = { ...DEFAULT_CONFIG, jobKinds: { ...DEFAULT_CONFIG.jobKinds, commit: { pool: "test", patterns: ["npm run check:fast", "git commit"] } } };
+  it("are found in every part of a compound command, not only the first", () => {
+    expect(unwrappedKind("npm test", config)).toBe("test");
+    expect(unwrappedKind("cd apps/desktop && npm run check:fast", config)).toBe("commit");
+    expect(unwrappedKind("cd ../wt && git commit -m 'fix: x'", config)).toBe("commit");
+    expect(unwrappedKind("git add -A; CI=1 npm test 2>&1", config)).toBe("test");
+    expect(unwrappedKind("(cd web && npx vitest run)", config)).toBe("test");
+    expect(unwrappedKind("git log | head", config)).toBeUndefined();
+    expect(unwrappedKind('echo "a && npm test"', config)).toBeUndefined();
+    expect(unwrappedKind("orchid run test -- npm test", config)).toBeUndefined();
   });
 });

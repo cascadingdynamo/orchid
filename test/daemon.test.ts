@@ -71,6 +71,15 @@ describe("daemon", () => {
     await daemon.stop();
   });
 
+  it("creates missing Discord channels at startup, so no separate setup step is needed", async () => {
+    const a = tempRepo();
+    const client = new FakeChatClient({ inbox: "i" }, []);
+    const lines: string[] = [];
+    const daemon = await startDaemon({ projects: [{ name: "app", root: a, supervise: false }], runner: new FakeSessionRunner(), chat: { client, ownerId: OWNER }, pollMs: 0, log: (l) => lines.push(l) });
+    expect(lines).toContain("[app] Discord: created #orchestrator, #alerts, #activity, tasks (forum).");
+    await daemon.stop();
+  });
+
   it("serves a read-only dashboard", async () => {
     const a = tempRepo();
     const daemon = await startDaemon({ projects: [{ name: "app", root: a }], runner: new FakeSessionRunner(), log: () => {} });
