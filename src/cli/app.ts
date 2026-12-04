@@ -343,6 +343,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--parent <id>", "the task this one follows up")
     .option("--stream <id>", "stream to work it in")
     .option("--area <path>", "a file or folder it touches; routes it to the stream that owns that area")
+    .option("--issue <n>", "an existing GitHub issue this task works on (the sync files none for it)", parseIntStrict)
+    .option("--milestone <name>", "the roadmap phase or GitHub milestone it belongs to")
     .addOption(new Option("--status <status>", "default: ready when you add it; for an agent, planned with --ref (roadmap work), else inbox").choices(TASK_STATUSES))
     .action((id: string, title: string, opts) => {
       // Work an agent finds goes to the inbox; you decide whether it is worth doing. Roadmap
@@ -369,6 +371,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         severity: opts.severity as Severity | undefined,
         priority: opts.priority,
         parent,
+        issue: opts.issue,
+        milestone: opts.milestone,
       });
       if (dup) {
         open().ledger.logEvent("inbox.duplicate", { task: id, like: dup.id, title: dup.title });
@@ -386,6 +390,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--ref <roadmapRef>")
     .option("--depends <ids>", "comma-separated task ids", list)
     .option("--owner <agentId>")
+    .option("--issue <n>", "link an existing GitHub issue", parseIntStrict)
+    .option("--milestone <name>")
     .addOption(new Option("--status <status>").choices(TASK_STATUSES))
     .option("--force", "owner only: move past a gate anyway (logged)")
     .action((id: string, opts) => {
@@ -394,6 +400,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         roadmap_ref: opts.ref,
         depends_on: opts.depends,
         owner_agent: opts.owner,
+        issue: opts.issue,
+        milestone: opts.milestone,
       });
       if (opts.status) {
         if (!move(id, opts.status as TaskStatus, { force: opts.force })) taskExit = 1;

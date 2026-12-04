@@ -291,6 +291,18 @@ describe("orchid github, roadmap and adr commands", () => {
     expect(gh.issues.size).toBe(2); // the task and its epic
   });
 
+  it("links a task to an existing issue and milestone by hand", async () => {
+    const dir = repo({ github: { repo: "me/app", roadmap: false } });
+    const gh = new FakeIssueSource();
+    gh.add({ number: 126, title: "Value homes", labels: [] });
+    await orchid(dir, ["task", "add", "VH", "Value homes", "--issue", "126", "--milestone", "M3 Editing"], gh);
+    await orchid(dir, ["issues", "sync"], gh);
+    expect(gh.issues.size).toBe(1);
+    const l = new Ledger(path.join(dir, ".orchid", "orchid.db"));
+    expect(l.getTask("VH")).toMatchObject({ issue: 126, milestone: "M3 Editing" });
+    l.close();
+  });
+
   it("init writes a PR template that asks for the issue, plan and decision", async () => {
     const dir = tempRepo();
     await orchid(dir, ["init"]);
