@@ -29,6 +29,11 @@ export type Enforcement = "off" | "warn" | "block";
 export interface OrchidConfig {
   /** Roadmap file the orchestrator works from, relative to the root. */
   roadmap: string;
+  /**
+   * A regular expression for the roadmap headings that are units of work, such as "^Task \\d+:"
+   * for a plan file whose other sections are prose. Default: every leaf heading.
+   */
+  roadmapTasks?: string;
   /** Rules files the orchestrator must follow (your existing rules tooling plugs in here). */
   rules: string[];
   /**
@@ -63,7 +68,22 @@ export interface OrchidConfig {
    * GitHub issues as intake. Off unless `repo` is set. Only issues with `label` sync
    * (default "orchid"). Uses the `gh` CLI's login; Orchid stores no GitHub token.
    */
-  github?: { repo: string; label?: string; syncMinutes?: number };
+  github?: {
+    repo: string;
+    label?: string;
+    syncMinutes?: number;
+    /** File an issue for each inbox item (default true). */
+    fileInbox?: boolean;
+    /** Keep roadmap phases as milestones with epic issues (default true). */
+    roadmap?: boolean;
+    /**
+     * Preview only: `orchid issues sync` prints what it would do and changes nothing (pass
+     * --apply to write), and the daemon does not sync. For a first run on an existing repo.
+     */
+    dryRun?: boolean;
+    /** A GitHub Projects (v2) board to mirror tasks onto. */
+    project?: { owner: string; number: number };
+  };
   /** Remind the owner once about a question left open this many minutes while the orchestrator is idle. 0 turns it off. */
   questionReminderMinutes: number;
   /** If set, overrides contextThreshold with an absolute token count (context windows differ by model and plan). */
@@ -108,7 +128,8 @@ export interface OrchidConfig {
   /**
    * Per-gate modes that override `enforcement`, so each gate can move from warn to block on
    * its own (`orchid gates report` says which are ready). Gates: promote, plan, approval,
-   * order, deps, evidence, regression, unwrapped_run, reuse, patterns, duplicates, boundaries.
+   * order, deps, evidence, regression, unwrapped_run, reuse, patterns, duplicates, boundaries,
+   * pr_links (a stream PR must link its tasks' issues; block holds the merge).
    */
   gates: Record<string, Enforcement>;
   /** The reuse catalog and search-before-create. */
@@ -189,7 +210,18 @@ export function loadConfig(root: string): OrchidConfig {
     if (!config.github || typeof config.github.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(config.github.repo)) {
       throw new Error(`${CONFIG_FILE}: github.repo must look like "owner/name"`);
     }
+    const project = config.github.project;
+    if (project !== undefined && (!project || typeof project.owner !== "string" || !Number.isInteger(project.number) || project.number < 1)) {
+      throw new Error(`${CONFIG_FILE}: github.project must be {"owner": "name", "number": n}`);
+    }
     config.github = { label: "orchid", syncMinutes: 5, ...config.github };
+  }
+  if (config.roadmapTasks !== undefined) {
+    try {
+      new RegExp(config.roadmapTasks);
+    } catch (err) {
+      throw new Error(`${CONFIG_FILE}: roadmapTasks is not a valid regular expression: ${(err as Error).message}`);
+    }
   }
   config.reuse = { ...DEFAULT_REUSE, ...((raw as Partial<OrchidConfig>).reuse ?? {}) };
   for (const key of ["catalog", "protected"] as const) {

@@ -114,10 +114,13 @@ const DONE_MARK = /(✅|\[x\]|\(done\)|^status:\s*done\b|^done\.?$)/im;
  * Roadmap sections that no task refers to and that are not marked done. A fresh ledger with a
  * roadmap is not "done"; it has not been read yet (round 3: `next` said "the roadmap may be done").
  */
-export function roadmapGaps(roadmap: string, tasks: Pick<Task, "roadmap_ref" | "title">[]): string[] {
+export function roadmapGaps(roadmap: string, tasks: Pick<Task, "roadmap_ref" | "title">[], taskHeading?: string): string[] {
+  // A plan-shaped roadmap has prose sections too ("How this plan runs"); taskHeading picks the work units.
+  const only = taskHeading ? new RegExp(taskHeading, "i") : undefined;
   const refs = tasks.map((t) => (t.roadmap_ref ?? "").trim().toLowerCase()).filter(Boolean);
   const norm = (s: string) => s.toLowerCase().replace(/[`*_]/g, "").trim();
   return roadmapLeaves(roadmap)
+    .filter((s) => !only || only.test(s.heading))
     .filter((s) => !DONE_MARK.test(s.heading) && !DONE_MARK.test(s.body.split("\n")[0] ?? ""))
     .filter((s) => {
       const h = norm(s.heading);
@@ -125,3 +128,21 @@ export function roadmapGaps(roadmap: string, tasks: Pick<Task, "roadmap_ref" | "
     })
     .map((s) => s.heading);
 }
+
+/** The phase a roadmap reference belongs to: the level-2 heading above (or at) the heading naming it. */
+export function roadmapPhase(roadmap: string, ref: string): string | undefined {
+  const want = ref.trim().toLowerCase();
+  if (!want) return undefined;
+  const lines = roadmap.split(/\r?\n/);
+  let phase: string | undefined;
+  for (const l of lines) {
+    const h = /^(#{2,6})\s+(.+?)\s*#*\s*$/.exec(l);
+    if (!h) continue;
+    if (h[1]!.length === 2) phase = h[2]!;
+    if (h[2]!.toLowerCase().includes(want)) return phase;
+  }
+  return undefined;
+}
+
+/** A generated ROADMAP.md (from `orchid roadmap render`) is a view; it is never read for gaps. */
+export const GENERATED_ROADMAP = "<!-- orchid: generated roadmap";

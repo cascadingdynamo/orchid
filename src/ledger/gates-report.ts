@@ -21,6 +21,7 @@ export const KNOWN_GATES = [
   "patterns",
   "duplicates",
   "boundaries",
+  "pr_links",
 ] as const;
 
 export interface GateRow {

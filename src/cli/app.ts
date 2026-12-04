@@ -28,7 +28,9 @@ import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, 
 import { joinCommand, runJob } from "../jobs/run.js";
 import { ciVerdict, GhCiSource, type CiSource } from "../github/ci.js";
 import { formatGatesReport, gatesReport } from "../ledger/gates-report.js";
-import { GhIssueSource, publishPromoted, QUEUED_LABEL, syncIssues, type IssueSource } from "../github/issues.js";
+import { GhIssueSource, publishPromoted, QUEUED_LABEL, type IssueSource } from "../github/issues.js";
+import { checkAccess, formatRecordResult, previewGitHub, recordOptions, syncGitHub, type ProjectBoard } from "../github/record.js";
+import { ADR_LABEL, adrBody, renderRoadmap } from "../github/roadmap.js";
 import { findDuplicate, findOpenQuestion } from "../ledger/inbox.js";
 
 export interface CliDeps {
@@ -49,6 +51,8 @@ export interface CliDeps {
   echoRuns?: boolean;
   /** GitHub issues; default: the `gh` CLI for the configured repo. */
   issues?: IssueSource;
+  /** A Projects board, for tests; the real one comes from github.project. */
+  board?: ProjectBoard;
   /** GitHub check runs, for `orchid ci sync` (tests use a fake). */
   ci?: CiSource;
   /** Chat client for `orchid discord setup`; tests pass a fake. */
@@ -313,6 +317,21 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     return { source: deps.issues ?? new GhIssueSource(config.github.repo), label: config.github.label ?? "orchid" };
   };
 
+  const githubSync = async (opts: { dryRun?: boolean; apply?: boolean } = {}) => {
+    const gh = issueSource();
+    if (!gh) throw new Error("GitHub sync is off. Set github.repo in orchid.config.json.");
+    const p = open();
+    const config = loadConfig(p.paths.root);
+    if (opts.dryRun || (config.github?.dryRun && !opts.apply)) {
+      const { result, actions } = await previewGitHub(p.ledger, config, gh.source, recordOptions(p.paths.root, config, deps.board));
+      deps.out([`Dry run: nothing was changed on GitHub or in the ledger.${config.github?.dryRun ? ' (github.dryRun is on; run with --apply to write, or set it to false.)' : ""}`, formatRecordResult(result).replace(/^GitHub /, "GitHub would be: "), ...(actions.length ? [`${actions.length} write(s):`, ...actions.map((a) => `- ${a}`)] : ["No writes."])].join("\n"));
+      return;
+    }
+    const r = await syncGitHub(p.ledger, config, gh.source, recordOptions(p.paths.root, config, deps.board));
+    refresh();
+    deps.out(formatRecordResult(r));
+  };
+
   task
     .command("add <id> <title>")
     .option("--ref <roadmapRef>", "roadmap section this task comes from")
@@ -324,6 +343,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--parent <id>", "the task this one follows up")
     .option("--stream <id>", "stream to work it in")
     .option("--area <path>", "a file or folder it touches; routes it to the stream that owns that area")
+    .option("--issue <n>", "an existing GitHub issue this task works on (the sync files none for it)", parseIntStrict)
+    .option("--milestone <name>", "the roadmap phase or GitHub milestone it belongs to")
     .addOption(new Option("--status <status>", "default: ready when you add it; for an agent, planned with --ref (roadmap work), else inbox").choices(TASK_STATUSES))
     .action((id: string, title: string, opts) => {
       // Work an agent finds goes to the inbox; you decide whether it is worth doing. Roadmap
@@ -350,6 +371,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         severity: opts.severity as Severity | undefined,
         priority: opts.priority,
         parent,
+        issue: opts.issue,
+        milestone: opts.milestone,
       });
       if (dup) {
         open().ledger.logEvent("inbox.duplicate", { task: id, like: dup.id, title: dup.title });
@@ -367,6 +390,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--ref <roadmapRef>")
     .option("--depends <ids>", "comma-separated task ids", list)
     .option("--owner <agentId>")
+    .option("--issue <n>", "link an existing GitHub issue", parseIntStrict)
+    .option("--milestone <name>")
     .addOption(new Option("--status <status>").choices(TASK_STATUSES))
     .option("--force", "owner only: move past a gate anyway (logged)")
     .action((id: string, opts) => {
@@ -375,6 +400,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         roadmap_ref: opts.ref,
         depends_on: opts.depends,
         owner_agent: opts.owner,
+        issue: opts.issue,
+        milestone: opts.milestone,
       });
       if (opts.status) {
         if (!move(id, opts.status as TaskStatus, { force: opts.force })) taskExit = 1;
@@ -456,13 +483,107 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .command("issues")
     .description("GitHub issues as intake (needs github.repo in orchid.config.json and a logged-in gh).")
     .command("sync")
-    .description("Copy issues labelled for Orchid into the inbox, apply orchid:queued and closes, and write progress back.")
+    .description("Pull issues labelled for Orchid in (queued, closes, retitles, milestones, priority:<n>), then file tasks as issues, keep milestones and epics, close finished issues with the PR linked, and update the Projects board.")
+    .option("--dry-run", "show what it would create, change and close, and change nothing")
+    .option("--apply", "write, even with github.dryRun set")
+    .action((opts: { dryRun?: boolean; apply?: boolean }) => githubSync(opts));
+
+  const github = program.command("github").description("GitHub as the record: issues, milestones, epics and the Projects board.");
+
+  github
+    .command("sync")
+    .description("Same as `orchid issues sync`: pull issues in, then push tasks, phases and progress out.")
+    .option("--dry-run", "show what it would create, change and close, and change nothing")
+    .option("--apply", "write, even with github.dryRun set")
+    .action((opts: { dryRun?: boolean; apply?: boolean }) => githubSync(opts));
+
+  github
+    .command("doctor")
+    .description("Check what the gh login may do in the configured repository, and which parts of the sync will run.")
     .action(async () => {
       const gh = issueSource();
       if (!gh) throw new Error("GitHub sync is off. Set github.repo in orchid.config.json.");
-      const r = await syncIssues(open().ledger, gh.source, gh.label);
-      refresh();
-      deps.out(`Added ${r.added.length}, promoted ${r.promoted.length}, closed ${r.closed.length}, updated ${r.wroteBack.length} issue(s).`);
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      const a = await checkAccess(p.ledger, gh.source);
+      const yes = (b: boolean | "unknown") => (b === "unknown" ? "unknown (fine-grained token: check its Projects permission)" : b ? "yes" : "no");
+      deps.out(
+        [
+          `Repository: ${config.github!.repo}`,
+          `Login: ${a.login ?? "none"}${a.scopes.length ? ` (scopes: ${a.scopes.join(", ")})` : ""}`,
+          `Write issues: ${yes(a.canWrite)}. Issues enabled: ${yes(a.hasIssues)}. Projects: ${yes(a.projects)}.`,
+          `Sync: intake ${a.login ? "on" : "off"}; filing, milestones and epics ${a.canWrite && a.hasIssues ? "on" : "off"}${config.github!.roadmap === false ? " (roadmap off in config)" : ""}; board ${config.github!.project ? (a.projects === false ? "off (no project scope)" : `on (project ${config.github!.project.owner}#${config.github!.project.number})`) : "not configured"}.`,
+          ...a.problems.map((x) => `- ${x}`),
+        ].join("\n"),
+      );
+      if (!a.canWrite || !a.hasIssues) taskExit = 1;
+    });
+
+  program
+    .command("roadmap")
+    .description("ROADMAP.md as a view of the ledger and GitHub.")
+    .command("render")
+    .description("Render ROADMAP.md from the tasks, their milestones and issues. Prints it unless --write.")
+    .option("--write", "replace ROADMAP.md (its section text is kept under each heading)")
+    .action((opts: { write?: boolean }) => {
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      const file = path.join(p.paths.root, config.roadmap);
+      const previous = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+      const epics = new Map<string, number>();
+      for (const t of p.ledger.listTasks()) {
+        const n = t.milestone ? Number(p.ledger.getSetting(`github.epic:${t.milestone}`) ?? "0") : 0;
+        if (n) epics.set(t.milestone!, n);
+      }
+      const text = renderRoadmap(p.ledger.listTasks(), { previous, repo: config.github?.repo, epics });
+      if (!opts.write) return deps.out(text.trimEnd());
+      writeFileSync(file, text);
+      p.ledger.logEvent("roadmap.rendered", { file: config.roadmap });
+      deps.out(`Wrote ${config.roadmap}. It is now generated: edit the issues and milestones on GitHub instead.`);
+    });
+
+  const adr = program.command("adr").description("Decision records as GitHub issues (label adr), linked from the PRs that carry them out.");
+
+  adr
+    .command("add <title>")
+    .description("File a decision record. Without GitHub it is appended to docs/decisions.md instead.")
+    .requiredOption("--decision <text>", "what was decided")
+    .option("--context <text>", "why it came up")
+    .option("--consequences <text>", "what changes, and what it rules out")
+    .addOption(new Option("--status <status>").choices(["proposed", "accepted", "superseded"]).default("accepted"))
+    .option("--task <id>", "the task it belongs to")
+    .option("--link <url>", "a related issue, PR or doc (repeatable)", (v: string, prev: string[] = []) => [...prev, v])
+    .action(async (title: string, opts: { decision: string; context?: string; consequences?: string; status: string; task?: string; link?: string[] }) => {
+      const p = open();
+      const links = [...(opts.task ? [`Task ${opts.task}${p.ledger.getTask(opts.task)?.issue ? ` (#${p.ledger.getTask(opts.task)!.issue})` : ""}`] : []), ...(opts.link ?? [])];
+      const body = adrBody({ ...opts, links });
+      const gh = issueSource();
+      if (gh) {
+        try {
+          const issue = await gh.source.create(`ADR: ${title}`, body, [ADR_LABEL, gh.label]);
+          p.ledger.logEvent("adr.filed", { issue: issue.number, title, task: opts.task ?? null });
+          return deps.out(`Filed ADR #${issue.number}${issue.url ? ` (${issue.url})` : ""}. Link it from the PR: "Decision: #${issue.number}".`);
+        } catch (err) {
+          deps.err(`Could not file the ADR on GitHub (${(err as Error).message.split("\n")[0]}); writing it to docs/decisions.md instead.`);
+        }
+      }
+      const file = path.join(p.paths.root, "docs", "decisions.md");
+      mkdirSync(path.dirname(file), { recursive: true });
+      const date = new Date().toISOString().slice(0, 10);
+      appendFileSync(file, `\n## ${date}: ${title}\n\n${body.replace(/^## /gm, "### ")}\n`);
+      p.ledger.logEvent("adr.filed", { file: "docs/decisions.md", title, task: opts.task ?? null });
+      deps.out(`Recorded "${title}" in docs/decisions.md.`);
+    });
+
+  adr
+    .command("list")
+    .description("Decision records on GitHub.")
+    .action(async () => {
+      const gh = issueSource();
+      if (!gh) throw new Error("GitHub sync is off. Set github.repo in orchid.config.json; decisions are in docs/decisions.md.");
+      const issues = await gh.source.list(ADR_LABEL);
+      if (!issues.length) return deps.out("No decision records yet. Add one with: orchid adr add <title> --decision <text>");
+      for (const i of issues) deps.out(`#${i.number} ${i.state === "closed" ? "(closed) " : ""}${i.title}`);
     });
 
   const stream = program.command("stream").description("Streams: one branch in one worktree, one editing agent at a time.");
@@ -531,8 +652,28 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--owns <paths>", "comma-separated path globs", list)
     .option("--branch <branch>")
     .option("--worktree <path>")
+    .option("--force", "mark it merged although its PR does not link every task's issue")
     .action((name: string, opts) => {
       const p = open();
+      if (opts.status === "merged") {
+        // pr_links: the stream's PR should close its tasks' issues ("Closes #n"), so GitHub keeps the record.
+        const sig = p.ledger.getSetting(`github.prlinks:${name}`);
+        const missing = sig?.split(":")[1] ?? "";
+        if (missing) {
+          const mode = gateMode(loadConfig(p.paths.root), "pr_links");
+          const what = `The PR for ${name} does not link issue(s) ${missing.split(",").map((n) => `#${n}`).join(", ")}. Add "Closes #n" lines to its description.`;
+          if (mode === "block" && !opts.force) {
+            p.ledger.logEvent("gate.blocked", { gate: "pr_links", stream: name, missing: missing.split(",").map(Number) });
+            deps.err(`${what} (--force to merge anyway)`);
+            taskExit = 1;
+            return;
+          }
+          if (mode !== "off") {
+            p.ledger.logEvent(opts.force && mode === "block" ? "gate.forced" : "gate.would_block", { gate: "pr_links", stream: name, missing: missing.split(",").map(Number) });
+            deps.err(what);
+          }
+        }
+      }
       const updated = p.ledger.updateStream(name, {
         status: opts.status as StreamStatus | undefined,
         owned_paths: opts.owns,

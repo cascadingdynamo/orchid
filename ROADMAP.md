@@ -13,6 +13,7 @@ covered by tests (or, where it needs real Discord or a real Claude session, list
 | 5 | Discord control | Built and tested with a fake Discord client. Needs a real server. |
 | 6 | Polish | Templates, multi-project, crash recovery and a read-only dashboard built and tested. |
 | 7 | Scheduling design | Built and tested offline (PR 2): usage-limit pause, `orchid run`, task gates (warn mode), streams with self-healing, intake and GitHub issues, stream feed and board. Needs a local test. |
+| 8 | GitHub as the record | Built and tested with fakes (PR 4): tasks and inbox filed as issues, phases as milestones with epic issues, optional Projects board, ADR issues, PR links gate, generated ROADMAP.md. Needs a run against a real repository with `orchid github doctor`. |
 
 ## 1. Hello from Discord
 

@@ -10,7 +10,8 @@ import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
 import type { SessionRunner } from "./supervisor/session.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
-import { GhIssueSource, syncIssues, type IssueSource } from "./github/issues.js";
+import { GhIssueSource, type IssueSource } from "./github/issues.js";
+import { formatRecordResult, recordOptions, syncGitHub, type ProjectBoard } from "./github/record.js";
 
 export interface ProjectEntry {
   name: string;
@@ -56,6 +57,8 @@ export interface DaemonOptions {
   claudeExecutable?: string;
   /** GitHub issues for a project's configured repo. Default: the `gh` CLI. */
   issues?: (repo: string) => IssueSource;
+  /** A Projects board, for tests; the real one comes from github.project. */
+  board?: ProjectBoard;
 }
 
 export interface RunningProject {
@@ -110,18 +113,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       await supervisor.start();
     }
     let sync: (() => Promise<void>) | undefined;
-    if (config.github) {
+    if (config.github?.dryRun) {
+      log(`[${entry.name}] GitHub sync is in dry-run mode (github.dryRun): preview it with orchid issues sync, then set it to false.`);
+    } else if (config.github) {
       const source = (options.issues ?? ((repo: string) => new GhIssueSource(repo)))(config.github.repo);
-      const label = config.github.label ?? "orchid";
+      let lastSkipped = "";
       let busy = false;
       sync = async () => {
         if (busy) return;
         busy = true;
         try {
-          const r = await syncIssues(project.ledger, source, label);
-          if (r.added.length || r.promoted.length || r.closed.length) {
-            log(`[${entry.name}] GitHub: ${r.added.length} new, ${r.promoted.length} promoted, ${r.closed.length} closed`);
-          }
+          // Re-read the config and roadmap each pass, so edits apply without a restart.
+          const cfg = loadConfig(project.paths.root);
+          const r = await syncGitHub(project.ledger, cfg, source, recordOptions(project.paths.root, cfg, options.board));
+          // A step that keeps failing (no project scope, say) is logged once, not every pass.
+          const skipped = r.skipped.join("\n");
+          const changed = r.added.length + r.promoted.length + r.closed.length + r.created.length + r.closedIssues.length + r.reopened.length + r.milestones.length + r.epics.length + r.prLinks.length;
+          if (changed || skipped !== lastSkipped) log(`[${entry.name}] ${formatRecordResult(r)}`);
+          lastSkipped = skipped;
         } catch (err) {
           log(`[${entry.name}] GitHub sync failed: ${(err as Error).message}`);
         } finally {
