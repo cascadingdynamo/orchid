@@ -71,6 +71,11 @@ export interface OrchidConfig {
     fileInbox?: boolean;
     /** Keep roadmap phases as milestones with epic issues (default true). */
     roadmap?: boolean;
+    /**
+     * Preview only: `orchid issues sync` prints what it would do and changes nothing (pass
+     * --apply to write), and the daemon does not sync. For a first run on an existing repo.
+     */
+    dryRun?: boolean;
     /** A GitHub Projects (v2) board to mirror tasks onto. */
     project?: { owner: string; number: number };
   };

@@ -154,6 +154,11 @@ Orchid uses the `gh` login on your machine and stores no GitHub token. Every
   the issues and milestones instead; `next` no longer reads it for gaps.
 - **Stream threads** in Discord get a line with the PR and issue links when they change.
 
+On a repository that already has issues, start with `"dryRun": true` in `github` (or
+`orchid issues sync --dry-run`): the sync prints every issue, milestone, label and comment
+it would write and changes nothing, and the daemon does not sync. Then `--apply` once, or
+set `dryRun` to false.
+
 It degrades step by step. Without write access only the intake runs, and without the
 `project` scope the board is skipped; each is reported once, and `orchid github doctor`
 says what to fix. A step that fails (a 403 on milestones, say) is skipped and the rest

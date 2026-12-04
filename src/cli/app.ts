@@ -29,7 +29,7 @@ import { joinCommand, runJob } from "../jobs/run.js";
 import { ciVerdict, GhCiSource, type CiSource } from "../github/ci.js";
 import { formatGatesReport, gatesReport } from "../ledger/gates-report.js";
 import { GhIssueSource, publishPromoted, QUEUED_LABEL, type IssueSource } from "../github/issues.js";
-import { checkAccess, formatRecordResult, recordOptions, syncGitHub, type ProjectBoard } from "../github/record.js";
+import { checkAccess, formatRecordResult, previewGitHub, recordOptions, syncGitHub, type ProjectBoard } from "../github/record.js";
 import { ADR_LABEL, adrBody, renderRoadmap } from "../github/roadmap.js";
 import { findDuplicate, findOpenQuestion } from "../ledger/inbox.js";
 
@@ -317,11 +317,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     return { source: deps.issues ?? new GhIssueSource(config.github.repo), label: config.github.label ?? "orchid" };
   };
 
-  const githubSync = async () => {
+  const githubSync = async (opts: { dryRun?: boolean; apply?: boolean } = {}) => {
     const gh = issueSource();
     if (!gh) throw new Error("GitHub sync is off. Set github.repo in orchid.config.json.");
     const p = open();
     const config = loadConfig(p.paths.root);
+    if (opts.dryRun || (config.github?.dryRun && !opts.apply)) {
+      const { result, actions } = await previewGitHub(p.ledger, config, gh.source, recordOptions(p.paths.root, config, deps.board));
+      deps.out([`Dry run: nothing was changed on GitHub or in the ledger.${config.github?.dryRun ? ' (github.dryRun is on; run with --apply to write, or set it to false.)' : ""}`, formatRecordResult(result).replace(/^GitHub /, "GitHub would be: "), ...(actions.length ? [`${actions.length} write(s):`, ...actions.map((a) => `- ${a}`)] : ["No writes."])].join("\n"));
+      return;
+    }
     const r = await syncGitHub(p.ledger, config, gh.source, recordOptions(p.paths.root, config, deps.board));
     refresh();
     deps.out(formatRecordResult(r));
@@ -471,14 +476,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("GitHub issues as intake (needs github.repo in orchid.config.json and a logged-in gh).")
     .command("sync")
     .description("Pull issues labelled for Orchid in (queued, closes, retitles, milestones, priority:<n>), then file tasks as issues, keep milestones and epics, close finished issues with the PR linked, and update the Projects board.")
-    .action(() => githubSync());
+    .option("--dry-run", "show what it would create, change and close, and change nothing")
+    .option("--apply", "write, even with github.dryRun set")
+    .action((opts: { dryRun?: boolean; apply?: boolean }) => githubSync(opts));
 
   const github = program.command("github").description("GitHub as the record: issues, milestones, epics and the Projects board.");
 
   github
     .command("sync")
     .description("Same as `orchid issues sync`: pull issues in, then push tasks, phases and progress out.")
-    .action(() => githubSync());
+    .option("--dry-run", "show what it would create, change and close, and change nothing")
+    .option("--apply", "write, even with github.dryRun set")
+    .action((opts: { dryRun?: boolean; apply?: boolean }) => githubSync(opts));
 
   github
     .command("doctor")

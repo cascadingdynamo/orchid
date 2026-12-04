@@ -113,7 +113,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       await supervisor.start();
     }
     let sync: (() => Promise<void>) | undefined;
-    if (config.github) {
+    if (config.github?.dryRun) {
+      log(`[${entry.name}] GitHub sync is in dry-run mode (github.dryRun): preview it with orchid issues sync, then set it to false.`);
+    } else if (config.github) {
       const source = (options.issues ?? ((repo: string) => new GhIssueSource(repo)))(config.github.repo);
       let lastSkipped = "";
       let busy = false;

@@ -255,6 +255,24 @@ describe("orchid github, roadmap and adr commands", () => {
     expect(next.out).not.toContain("Login page");
   });
 
+  it("previews a sync with --dry-run or github.dryRun, changing nothing", async () => {
+    const dir = repo({ github: { repo: "me/app", dryRun: true } });
+    const gh = new FakeIssueSource();
+    await orchid(dir, ["task", "add", "T1", "Tokenizer", "--ref", "Tokenizer", "--status", "planned"], gh);
+    const r = await orchid(dir, ["issues", "sync"], gh);
+    expect(r.out).toContain("Dry run: nothing was changed");
+    expect(r.out).toContain('- create milestone "Phase 1: Parser"');
+    expect(r.out).toContain('- create issue "Tokenizer" [orchid, lane:feature, orchid:queued] in milestone (new)');
+    expect(r.out).toContain('- create issue "Epic: Phase 1: Parser"');
+    expect(gh.issues.size).toBe(0);
+    expect(gh.milestones).toEqual([]);
+    const status = await orchid(dir, ["task", "list", "--json"], gh);
+    expect(status.out).not.toContain('"issue": 9');
+    const applied = await orchid(dir, ["issues", "sync", "--apply"], gh);
+    expect(applied.out).toContain("1 issue(s) filed");
+    expect(gh.issues.size).toBe(2); // the task and its epic
+  });
+
   it("init writes a PR template that asks for the issue, plan and decision", async () => {
     const dir = tempRepo();
     await orchid(dir, ["init"]);

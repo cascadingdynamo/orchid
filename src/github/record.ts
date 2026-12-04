@@ -6,7 +6,10 @@ import { bugHits, listBugs } from "../bugs/bugs.js";
 import { gateMode, type OrchidConfig } from "../config.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { roadmapPhase } from "../ledger/plans.js";
-import { QUEUED_LABEL, syncIssues, type GitHubAccess, type IssueSource, type SyncResult } from "./issues.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { Ledger as LedgerClass } from "../ledger/ledger.js";
+import { QUEUED_LABEL, syncIssues, type GitHubAccess, type Issue, type IssueSource, type Milestone, type PullRequest, type SyncResult } from "./issues.js";
 
 /**
  * GitHub as the durable record (Marc: "encourage proper documentation, and not just rely on
@@ -407,5 +410,94 @@ export class FakeProjectBoard implements ProjectBoard {
   }
   async setFields(itemId: string, values: Record<string, string>): Promise<void> {
     this.items.set(itemId, { ...this.items.get(itemId), ...values });
+  }
+}
+
+/**
+ * Reads from GitHub, but records every write instead of making it. Issues and milestones it
+ * "creates" get numbers from 900000 up, so later steps of the same pass can refer to them.
+ */
+export class DryRunIssueSource implements IssueSource {
+  readonly actions: string[] = [];
+  private readonly made = new Map<number, Issue>();
+  private nextNumber = 900_000;
+  private nextMilestone = 900_000;
+  constructor(private readonly real: IssueSource) {}
+
+  list(label: string): Promise<Issue[]> {
+    return this.real.list(label);
+  }
+  async get(number: number): Promise<Issue | undefined> {
+    return this.made.get(number) ?? this.real.get(number);
+  }
+  listMilestones(): Promise<Milestone[]> {
+    return this.real.listMilestones();
+  }
+  findPullRequest(branch: string): Promise<PullRequest | undefined> {
+    return this.real.findPullRequest(branch);
+  }
+  access(): Promise<GitHubAccess> {
+    return this.real.access();
+  }
+  async addLabels(number: number, labels: string[]): Promise<void> {
+    this.actions.push(`label #${number}: + ${labels.join(", ")}`);
+  }
+  async removeLabel(number: number, label: string): Promise<void> {
+    this.actions.push(`label #${number}: - ${label}`);
+  }
+  async comment(number: number, body: string): Promise<void> {
+    this.actions.push(`comment on #${number}: ${body.split("\n")[0]!.slice(0, 100)}`);
+  }
+  async create(title: string, body: string, labels: string[], milestone?: number): Promise<Issue> {
+    const number = this.nextNumber++;
+    const issue: Issue = { number, nodeId: `dry-${number}`, title, body, state: "open", labels: [...labels], milestone: null };
+    this.made.set(number, issue);
+    this.actions.push(`create issue "${title}" [${labels.join(", ")}]${milestone ? ` in milestone ${milestone >= 900_000 ? "(new)" : milestone}` : ""}`);
+    return issue;
+  }
+  async update(number: number, patch: { state?: "open" | "closed"; stateReason?: "completed" | "not_planned"; title?: string; body?: string; milestone?: number | null }): Promise<void> {
+    this.actions.push(`update #${number >= 900_000 ? "(new)" : number}: ${JSON.stringify(patch)}`);
+  }
+  async createMilestone(title: string, _description: string): Promise<Milestone> {
+    this.actions.push(`create milestone "${title}"`);
+    return { number: this.nextMilestone++, title, state: "open", description: _description };
+  }
+  async addSubIssue(parent: number, child: number): Promise<void> {
+    this.actions.push(`sub-issue: ${child >= 900_000 ? "(new)" : `#${child}`} under ${parent >= 900_000 ? "(new epic)" : `#${parent}`}`);
+  }
+}
+
+/** Records board writes instead of making them. */
+export class DryRunBoard implements ProjectBoard {
+  constructor(private readonly actions: string[]) {}
+  async addItem(issueNodeId: string): Promise<string> {
+    this.actions.push(`board: add ${issueNodeId}`);
+    return `dry-item-${issueNodeId}`;
+  }
+  async setFields(itemId: string, values: Record<string, string>): Promise<void> {
+    this.actions.push(`board: ${itemId.replace("dry-item-", "")} ${Object.entries(values).map(([k, v]) => `${k}=${v}`).join(" ")}`);
+  }
+}
+
+/**
+ * A full pass against a throwaway copy of the ledger with writes recorded, not made: what
+ * `orchid issues sync` would do. The real ledger and GitHub are left as they are.
+ */
+export async function previewGitHub(ledger: Ledger, config: OrchidConfig, source: IssueSource, options: RecordOptions = {}): Promise<{ result: RecordResult; actions: string[] }> {
+  const dir = mkdtempSync(path.join(tmpdir(), "orchid-dry-"));
+  const file = path.join(dir, "orchid.db");
+  try {
+    ledger.db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+    const copy = new LedgerClass(file);
+    try {
+      const dry = new DryRunIssueSource(source);
+      const board = options.board ? new DryRunBoard(dry.actions) : undefined;
+      const result = await syncGitHub(copy, config, dry, { ...options, board });
+      return { result, actions: dry.actions };
+    } finally {
+      copy.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
