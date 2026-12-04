@@ -113,6 +113,18 @@ describe("draft plans for roadmap tasks", () => {
     expect(next.out).toBe("Nothing to start: Nothing is ready. The roadmap may be done.");
   });
 
+  it("lists the roadmap sections without a task in every orchestrator prompt until they are added", async () => {
+    const repo = repoWith("warn");
+    let prompt = (await orchid(repo, ["prompt"])).out;
+    expect(prompt).toContain("## Roadmap sections without a task");
+    expect(prompt).toContain("- M1: sum\n- M2: product\n- Text");
+    await orchid(repo, ["task", "add", "M1", "Add sum.js", "--ref", "M1: sum"], ORCH);
+    await orchid(repo, ["task", "add", "M2", "Add product.js", "--ref", "M2"], ORCH);
+    await orchid(repo, ["task", "add", "T", "Text", "--ref", "Text"], ORCH);
+    prompt = (await orchid(repo, ["prompt"])).out;
+    expect(prompt).not.toContain("## Roadmap sections without a task");
+  });
+
   it("gives an idle stream the ready tasks whose plans name files in its area", async () => {
     const repo = repoWith("off");
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement: "off", maxStreams: 3, lanes: { fix: { min: 0 }, feature: { min: 0 } } }));

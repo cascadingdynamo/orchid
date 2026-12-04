@@ -178,6 +178,8 @@ export class ControlBot {
 
   async start(): Promise<void> {
     await this.client.connect();
+    // Try webhooks again after a restart (the owner may have granted Manage Webhooks since).
+    this.ledger.setSetting("discord.forumWebhooks", undefined);
     for (const key of ["inbox", "orchestrator", "alerts", "activity"] as Channel[]) {
       this.ids[key] = await this.client.resolveChannel(this.names[key]);
     }
@@ -907,7 +909,7 @@ export class ControlBot {
     if (!this.forum || this.ledger.getSetting(`forum:stream:${stream.id}`)) return;
     try {
       const body = [
-        `Stream **${stream.display_name}** (${stream.lane} lane)`,
+        `Stream ${stream.display_name} (${stream.lane} lane)`,
         stream.branch ? `Branch: ${stream.branch}` : "",
         stream.owned_paths.length ? `Owns: ${stream.owned_paths.join(", ")}` : "",
         stream.depends_on.length ? `Waits for: ${stream.depends_on.join(", ")}` : "",
@@ -915,7 +917,19 @@ export class ControlBot {
         .filter(Boolean)
         .join("\n");
       const tag = STREAM_TAG[stream.status];
-      const post = await this.client.createForumPost(this.forum.id, `${stream.display_name}`.slice(0, 100), body, tag && this.forum.tags[tag] ? [this.forum.tags[tag]!] : []);
+      const tags = tag && this.forum.tags[tag] ? [this.forum.tags[tag]!] : [];
+      const title = `${stream.display_name}`.slice(0, 100);
+      // Posted under the stream's name through the forum's webhook (round 4: every thread read "Orchid").
+      let post: { threadId: string } | undefined;
+      if (this.client.createForumPostAs && this.ledger.getSetting("discord.forumWebhooks") !== "off") {
+        try {
+          post = await this.client.createForumPostAs(this.forum.id, stream.display_name, title, body, tags);
+        } catch (err) {
+          this.ledger.setSetting("discord.forumWebhooks", "off");
+          console.error("posting as the stream failed (does the bot have Manage Webhooks?):", (err as Error).message);
+        }
+      }
+      post ??= await this.client.createForumPost(this.forum.id, title, body, tags);
       this.ledger.setSetting(`forum:stream:${stream.id}`, post.threadId);
     } catch (err) {
       console.error("creating stream post failed:", (err as Error).message);
@@ -938,6 +952,17 @@ export class ControlBot {
     const thread = await this.streamThread(streamId);
     if (!thread) return;
     try {
+      const name = this.ledger.getStream(streamId)?.display_name;
+      if (name && this.client.postInThreadAs && this.ledger.getSetting("discord.forumWebhooks") !== "off") {
+        try {
+          await this.client.postInThreadAs(thread, name, text);
+          return;
+        } catch (err) {
+          // Without Manage Webhooks: post as the bot from now on, and say why once.
+          this.ledger.setSetting("discord.forumWebhooks", "off");
+          console.error("posting as the stream failed (does the bot have Manage Webhooks?):", (err as Error).message);
+        }
+      }
       await this.client.postInThread(thread, text);
     } catch (err) {
       console.error("posting in stream thread failed:", (err as Error).message);
