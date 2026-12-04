@@ -1,4 +1,4 @@
-import type { OrchidConfig } from "../config.js";
+import { gateMode, type OrchidConfig } from "../config.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 
 /**
@@ -46,7 +46,7 @@ export function decidePermission(
   if (tool === "Bash") {
     const command = String(input.command ?? "");
     // Same rule as the PreToolUse hook, in case the project's hooks are not installed.
-    const kind = config.enforcement === "block" ? unwrappedKind(command, config) : undefined;
+    const kind = gateMode(config, "unwrapped_run") === "block" ? unwrappedKind(command, config) : undefined;
     if (kind) return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand) };
     const prefixes = [config.hookCommand, "orchid", ...(worker ? config.workerBash : config.orchestratorBash)];
     if (bashAllowed(command, prefixes)) return { allow: true };

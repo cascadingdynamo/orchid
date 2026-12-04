@@ -7,7 +7,7 @@ import { relPath, searchBeforeCreate } from "../reuse/guard.js";
 import { checkEdit } from "../checks/checks.js";
 import { writeHandoff } from "../streams/heal.js";
 import { activeEditor } from "../streams/next.js";
-import type { OrchidConfig } from "../config.js";
+import { gateMode, type OrchidConfig } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
@@ -283,13 +283,13 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
   }
 
   // Every role: tests and builds go through `orchid run`, so their results are evidence.
-  if (tool === "Bash" && ctx.config.enforcement !== "off") {
+  if (tool === "Bash" && gateMode(ctx.config, "unwrapped_run") !== "off") {
     const command = String(input.command ?? "");
     const kind = unwrappedKind(command, ctx.config);
     if (kind) {
       const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
-      const event = { rule: "unwrapped_run", command: command.slice(0, 300), kind, agent: agent?.id ?? null };
-      if (ctx.config.enforcement === "block") {
+      const event = { gate: "unwrapped_run", rule: "unwrapped_run", command: command.slice(0, 300), kind, agent: agent?.id ?? null };
+      if (gateMode(ctx.config, "unwrapped_run") === "block") {
         ctx.project.ledger.logEvent("gate.blocked", event, "hook");
         return deny(wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined));
       }
@@ -345,7 +345,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     }
     // Streams: the stream must be open, and it has at most one editor at a time.
     const stream = agent.stream_id ? ctx.project.ledger.getStream(agent.stream_id) : undefined;
-    if (stream && ctx.config.enforcement !== "off") {
+    if (stream && gateMode(ctx.config, "editor") !== "off") {
       const editor = agent.kind === "implementer" ? activeEditor(ctx.project.ledger, stream.id, agent.id) : undefined;
       const problem =
         stream.status !== "open"
@@ -354,8 +354,8 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
             ? `stream ${stream.id} already has an editor (${editor.id} on ${editor.task_id ?? "?"}); one editing agent per stream`
             : undefined;
       if (problem) {
-        const event = { tool, agent: agent.id, stream: stream.id, reason: problem };
-        if (ctx.config.enforcement === "block") {
+        const event = { gate: "editor", tool, agent: agent.id, stream: stream.id, reason: problem };
+        if (gateMode(ctx.config, "editor") === "block") {
           ctx.project.ledger.logEvent("gate.blocked", event, "hook");
           return deny(`Orchid: not spawning ${agent.id}: ${problem}.`);
         }
@@ -366,7 +366,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     const task = agent.task_id ? ctx.project.ledger.getTask(agent.task_id) : undefined;
     if (task && ctx.config.enforcement !== "off" && task.status !== "running") {
       const gate = checkMove({ ledger: ctx.project.ledger, orchidDir: ctx.project.paths.dir, root: ctx.project.paths.root, config: ctx.config }, task, "running");
-      const outcome = enforce(ctx.project.ledger, ctx.config.enforcement, task, "running", gate, { actor: "hook" });
+      const outcome = enforce(ctx.project.ledger, gateMode(ctx.config, gate.gate), task, "running", gate, { actor: "hook" });
       if (!outcome.applied) return deny(`Orchid: not spawning ${agent.id}. ${gate.reason}`);
       ctx.project.ledger.updateTask(task.id, { status: "running", owner_agent: task.owner_agent ?? agent.id });
     }

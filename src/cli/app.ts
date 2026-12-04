@@ -7,7 +7,7 @@ import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../ledger/reconcile.js";
 import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES, type AgentRole, type AgentStatus, type TaskStatus } from "../ledger/schema.js";
 import { renderStateMarkdown } from "../ledger/state.js";
-import { loadConfig } from "../config.js";
+import { gateMode, loadConfig } from "../config.js";
 import { HANDLERS, type HookName } from "../hooks/handlers.js";
 import { initProject } from "../init.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
@@ -24,6 +24,8 @@ import { approvalTag, checkMove, enforce, taskWorktree } from "../ledger/gates.j
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { joinCommand, runJob } from "../jobs/run.js";
+import { ciVerdict, GhCiSource, type CiSource } from "../github/ci.js";
+import { formatGatesReport, gatesReport } from "../ledger/gates-report.js";
 import { GhIssueSource, publishPromoted, QUEUED_LABEL, syncIssues, type IssueSource } from "../github/issues.js";
 import { findDuplicate } from "../ledger/inbox.js";
 
@@ -45,6 +47,8 @@ export interface CliDeps {
   echoRuns?: boolean;
   /** GitHub issues; default: the `gh` CLI for the configured repo. */
   issues?: IssueSource;
+  /** GitHub check runs, for `orchid ci sync` (tests use a fake). */
+  ci?: CiSource;
   /** Chat client for `orchid discord setup`; tests pass a fake. */
   chat?: ChatClient;
 }
@@ -251,7 +255,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       });
       result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
     }
-    const outcome = enforce(p.ledger, config.enforcement, task, to, result, { force: opts.force, actor: deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? "agent" : "cli") });
+    const outcome = enforce(p.ledger, gateMode(config, result.gate), task, to, result, { force: opts.force, actor: deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? "agent" : "cli") });
     if (!outcome.applied) {
       deps.err(`Refused: ${result.reason}`);
       return false;
@@ -479,14 +483,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const check = canOpen(p.ledger, config, opts.lane, { critical });
         if (!check.ok) {
           if (opts.force && deps.env.ORCHID_ROLE) throw new Error("--force is for the owner, not for agents.");
-          const event = { stream: name, lane: opts.lane, reason: check.reason };
+          const event = { gate: "slots", stream: name, lane: opts.lane, reason: check.reason };
+          const mode = gateMode(config, "slots");
           if (opts.force) p.ledger.logEvent("gate.forced", event);
-          else if (config.enforcement === "block") {
+          else if (mode === "block") {
             p.ledger.logEvent("gate.blocked", event);
             deps.err(`Refused: no stream slot for lane ${opts.lane}: ${check.reason}.`);
             taskExit = 1;
             return;
-          } else if (config.enforcement === "warn") {
+          } else if (mode === "warn") {
             p.ledger.logEvent("gate.would_block", event);
             deps.err(`Warning (block mode would refuse this): no stream slot for lane ${opts.lane}: ${check.reason}.`);
           }
@@ -844,6 +849,62 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (blocked) deps.err("Blocked: fix the findings above, or add an opt-out with a reason to the rule in orchid.config.json.");
       }
       if (blocked) taskExit = 1;
+    });
+
+  program
+    .command("gates")
+    .description("The task and code gates.")
+    .command("report")
+    .description("Per gate: how often block mode would have refused, and which gates are quiet enough to move to block.")
+    .option("--days <n>", "how far back", parseIntStrict, 7)
+    .option("--json", "print JSON")
+    .action((opts: { days: number; json?: boolean }) => {
+      const p = open();
+      const rows = gatesReport(p.ledger, loadConfig(p.paths.root), opts.days);
+      if (opts.json) return json(rows);
+      deps.out(formatGatesReport(rows, opts.days));
+    });
+
+  program
+    .command("ci")
+    .description("GitHub CI as evidence.")
+    .command("sync")
+    .description("Record the GitHub checks on the task's head commit as a \"ci\" run (needs github.repo and a logged-in gh).")
+    .option("--task <id>", "the task (default: ORCHID_TASK_ID)")
+    .option("--stream <id>", "the stream's worktree")
+    .option("--sha <commit>", "this commit instead of the worktree's head")
+    .action(async (opts: { task?: string; stream?: string; sha?: string }) => {
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      if (!config.github && !deps.ci) throw new Error("CI sync needs github.repo in orchid.config.json.");
+      const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
+      const where = runLocation(p, deps.cwd, taskId, opts.stream);
+      const state = gitState(where.cwd);
+      const sha = opts.sha ?? state.commit;
+      if (!sha) throw new Error(`Could not read the head commit in ${where.cwd}.`);
+      const source = deps.ci ?? new GhCiSource(config.github!.repo);
+      const verdict = ciVerdict(await source.checkRuns(sha));
+      const short = sha.slice(0, 10);
+      if (verdict.state === "none") {
+        deps.out(`No checks on ${short} yet. Push the branch, then run this again.`);
+        return;
+      }
+      if (verdict.state === "pending") {
+        deps.out(`CI on ${short} is still running: ${verdict.waiting.join(", ")}.`);
+        return;
+      }
+      const ok = verdict.state === "passed";
+      const last = p.ledger.listRuns({ task_id: taskId, limit: 200 }).filter((r) => r.kind === "ci" && r.commit_sha === sha).at(-1);
+      if (!last || (last.exit_code === 0) !== ok) {
+        const run = p.ledger.startRun({ task_id: taskId, stream_id: where.stream, kind: "ci", command: `github checks on ${short}`, cwd: where.cwd, branch: state.branch ?? undefined, commit_sha: sha, clean: true });
+        p.ledger.finishRun(run.id, ok ? 0 : 1, 0);
+        refresh();
+      }
+      if (ok) deps.out(`CI passed on ${short} (${verdict.names.length} check${verdict.names.length === 1 ? "" : "s"}). Recorded as a ci run.`);
+      else {
+        deps.out(`CI failed on ${short}: ${verdict.failed.map((f) => `${f.name} (${f.conclusion})${f.url ? ` ${f.url}` : ""}`).join("; ")}.`);
+        taskExit = 1;
+      }
     });
 
   program

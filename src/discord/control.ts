@@ -1,5 +1,6 @@
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
+import { eventGate } from "../ledger/gates-report.js";
 import type { Agent, LedgerEvent, Question, Stream, Task } from "../ledger/ledger.js";
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
@@ -811,10 +812,10 @@ export class ControlBot {
     }
     const byRule = new Map<string, number>();
     for (const e of events) {
-      const rule = String(e.payload.rule ?? (e.payload.to ? `to ${String(e.payload.to)}` : e.payload.stream ? "stream slot" : "other"));
+      const rule = eventGate(e);
       byRule.set(rule, (byRule.get(rule) ?? 0) + 1);
     }
-    await this.post("activity", `Warn mode, last 24 hours: block mode would have refused ${events.length} move(s): ${[...byRule].map(([r, n]) => `${r} ${n}`).join(", ")}.`);
+    await this.post("activity", `Warn mode, last 24 hours: block mode would have refused ${events.length} move(s): ${[...byRule].map(([r, n]) => `${r} ${n}`).join(", ")}. \`orchid gates report\` says which gates are ready for block.`);
   }
 
   statusText(): string {

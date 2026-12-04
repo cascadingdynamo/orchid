@@ -201,7 +201,7 @@ export interface GateOutcome extends GateResult {
  */
 export function enforce(ledger: Ledger, mode: Enforcement, task: Task, to: TaskStatus, result: GateResult, options: { force?: boolean; actor?: string } = {}): GateOutcome {
   if (result.ok || mode === "off") return { ...result, applied: true };
-  const payload = { task: task.id, from: task.status, to, reason: result.reason };
+  const payload = { gate: result.gate ?? null, task: task.id, from: task.status, to, reason: result.reason };
   if (options.force) {
     ledger.logEvent("gate.forced", payload, options.actor);
     return { ...result, applied: true, warning: `Forced past the gate: ${result.reason}` };
