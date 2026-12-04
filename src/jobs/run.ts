@@ -1,0 +1,178 @@
+import { spawn } from "node:child_process";
+import { createWriteStream, mkdirSync } from "node:fs";
+import path from "node:path";
+import type { OrchidConfig } from "../config.js";
+import { gitState, type GitState } from "../git/worktrees.js";
+import type { Ledger } from "../ledger/ledger.js";
+import type { JobQueue, JobRank } from "./queue.js";
+
+/** Exit code when no slot came free in time (EX_TEMPFAIL, as kinetic's heavy lock uses). */
+export const EXIT_WAIT_TIMEOUT = 75;
+
+export interface RunJobOptions {
+  kind: string;
+  command: string;
+  cwd: string;
+  /** The project's name in the machine-wide queue (its root path). */
+  project: string;
+  /** Folder for run logs (`.orchid/runs`). */
+  logDir: string;
+  config: OrchidConfig;
+  ledger: Ledger;
+  queue: JobQueue;
+  task_id?: string;
+  stream_id?: string;
+  env?: NodeJS.ProcessEnv;
+  /** How often a waiting job checks for a slot. */
+  pollMs?: number;
+  /** Progress lines for the person or agent running it. */
+  log?: (line: string) => void;
+  /** Where the command's output goes besides the log file. Default: this process's stdout and stderr. */
+  echo?: boolean;
+  git?: (cwd: string) => GitState;
+}
+
+export interface RunJobResult {
+  exitCode: number;
+  runId?: number;
+  waitedMs: number;
+  timedOut?: boolean;
+}
+
+/** Turn `orchid run test -- npm test` arguments back into one shell command. */
+export function joinCommand(args: string[]): string {
+  if (args.length === 1) return args[0]!;
+  return args.map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`)).join(" ");
+}
+
+/** Where the task stands in line, from the ledger. */
+export function rankFor(ledger: Ledger, taskId?: string): JobRank {
+  const task = taskId ? ledger.getTask(taskId) : undefined;
+  if (!task) return { urgency: 2, priority: 0 };
+  const urgency = task.severity === "critical" ? 0 : task.status === "verifying" ? 1 : 2;
+  return { urgency, priority: task.priority };
+}
+
+/**
+ * Wait for a slot in the kind's pool, run the command, record it in the ledger.
+ * Inside another `orchid run` (ORCHID_JOB_HELD) or in CI the queue is skipped, but the
+ * run is still recorded.
+ */
+export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
+  const env = options.env ?? process.env;
+  const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
+  const kind = options.config.jobKinds[options.kind];
+  if (!kind) {
+    throw new Error(`Unknown job kind "${options.kind}". Configured kinds: ${Object.keys(options.config.jobKinds).join(", ")}.`);
+  }
+  const slots = options.config.pools[kind.pool] ?? 1;
+  const skipQueue = env.ORCHID_JOB_HELD === "1" || Boolean(env.CI);
+  const start = Date.now();
+  let jobId: number | undefined;
+
+  if (!skipQueue) {
+    jobId = options.queue.enqueue({
+      pool: kind.pool,
+      slots,
+      kind: options.kind,
+      project: options.project,
+      command: options.command,
+      cwd: options.cwd,
+      task_id: options.task_id,
+      rank: rankFor(options.ledger, options.task_id),
+    });
+    const deadline = start + (kind.maxWaitMinutes ?? 20) * 60_000;
+    let announced = false;
+    try {
+      while (!options.queue.tryAcquire(jobId, { minFreeMb: kind.minFreeMb })) {
+        if (!announced) {
+          announced = true;
+          const ahead = options.queue.list().filter((j) => j.pool === kind.pool && j.id !== jobId);
+          log(`orchid run: waiting for a "${kind.pool}" slot (${ahead.length} job(s) ahead or running). Check with: orchid run --queue`);
+        }
+        if (Date.now() >= deadline) {
+          options.queue.release(jobId);
+          log(`orchid run: no "${kind.pool}" slot after ${kind.maxWaitMinutes ?? 20} minutes; giving up (exit ${EXIT_WAIT_TIMEOUT}). Try again later.`);
+          options.ledger.logEvent("run.wait_timeout", { kind: options.kind, task_id: options.task_id ?? null, command: options.command });
+          return { exitCode: EXIT_WAIT_TIMEOUT, waitedMs: Date.now() - start, timedOut: true };
+        }
+        await sleep(options.pollMs ?? 500);
+      }
+    } catch (err) {
+      options.queue.release(jobId);
+      throw err;
+    }
+  }
+  const waitedMs = Date.now() - start;
+
+  const git = (options.git ?? gitState)(options.cwd);
+  mkdirSync(options.logDir, { recursive: true });
+  const run = options.ledger.startRun({
+    task_id: options.task_id,
+    stream_id: options.stream_id,
+    kind: options.kind,
+    command: options.command,
+    cwd: options.cwd,
+    branch: git.branch,
+    commit_sha: git.commit,
+    clean: git.clean,
+  });
+  const logPath = path.join(options.logDir, `${run.id}.log`);
+  options.ledger.db.prepare("UPDATE runs SET log_path = ? WHERE id = ?").run(logPath, run.id);
+
+  const ran = Date.now();
+  const exitCode = await new Promise<number>((resolve) => {
+    const file = createWriteStream(logPath);
+    const child = spawn(options.command, {
+      cwd: options.cwd,
+      shell: true,
+      detached: process.platform !== "win32",
+      env: { ...env, ORCHID_JOB_HELD: "1", ...(options.task_id ? { ORCHID_TASK_ID: options.task_id } : {}) },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    if (jobId !== undefined && child.pid) options.queue.setChild(jobId, child.pid);
+    const forward = (sig: NodeJS.Signals) => {
+      if (!child.pid) return;
+      try {
+        process.kill(process.platform === "win32" ? child.pid : -child.pid, sig);
+      } catch {
+        // Already gone.
+      }
+    };
+    const onSignal = (sig: NodeJS.Signals) => forward(sig);
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+    child.stdout!.on("data", (d: Buffer) => {
+      file.write(d);
+      if (options.echo !== false) process.stdout.write(d);
+    });
+    child.stderr!.on("data", (d: Buffer) => {
+      file.write(d);
+      if (options.echo !== false) process.stderr.write(d);
+    });
+    const done = (code: number) => {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+      file.end(() => resolve(code));
+    };
+    child.on("error", (err) => {
+      file.write(`orchid run: could not start the command: ${err.message}\n`);
+      done(127);
+    });
+    child.on("close", (code, signal) => done(code ?? (signal ? 128 + signalNumber(signal) : 1)));
+  });
+  const durationMs = Date.now() - ran;
+  options.ledger.finishRun(run.id, exitCode, durationMs);
+  if (jobId !== undefined) options.queue.release(jobId, { durationMs });
+  const where = git.commit ? ` on ${git.commit.slice(0, 10)}${git.clean ? "" : " (uncommitted changes, so it does not count as evidence)"}` : "";
+  log(`orchid run: ${options.kind} ${exitCode === 0 ? "passed" : `failed (exit ${exitCode})`} in ${Math.round(durationMs / 100) / 10}s${where}. Run #${run.id}, log ${logPath}`);
+  return { exitCode, runId: run.id, waitedMs };
+}
+
+function signalNumber(signal: NodeJS.Signals): number {
+  return ({ SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 } as Record<string, number>)[signal] ?? 1;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}

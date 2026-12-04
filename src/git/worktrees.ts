@@ -89,3 +89,27 @@ export function mainRepoRoot(cwd: string): string {
   }).trim();
   return normalizePath(path.dirname(commonDir));
 }
+
+export interface GitState {
+  branch?: string;
+  commit?: string;
+  /** No uncommitted changes to tracked or untracked (not ignored) files, outside `.orchid/`. */
+  clean?: boolean;
+}
+
+/** Branch, head commit and cleanliness of the tree at `cwd`. Fields are missing outside a repository. */
+export function gitState(cwd: string): GitState {
+  const git = (args: string[]) => {
+    try {
+      return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    } catch {
+      return undefined;
+    }
+  };
+  const commit = git(["rev-parse", "HEAD"]);
+  if (commit === undefined) return {};
+  const branch = git(["rev-parse", "--abbrev-ref", "HEAD"]);
+  // Orchid's own folder never makes a tree dirty, even where it is not gitignored.
+  const status = git(["status", "--porcelain", "--", ":(top)", ":(top,exclude).orchid"]);
+  return { commit, branch: branch === "HEAD" ? undefined : branch, clean: status === undefined ? undefined : status === "" };
+}

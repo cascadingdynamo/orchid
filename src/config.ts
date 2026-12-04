@@ -1,6 +1,21 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
+/** A kind of test, build or check run through `orchid run`. */
+export interface JobKind {
+  /** Pool whose slots this kind uses. */
+  pool: string;
+  /** Command prefixes that count as this kind, for spotting runs that skip `orchid run`. */
+  patterns: string[];
+  /** Wait while free memory is below this, in MB. */
+  minFreeMb?: number;
+  /** Give up waiting for a slot after this many minutes (exit 75). Default 20. */
+  maxWaitMinutes?: number;
+}
+
+/** How strictly the gates and the test-scheduling rule are applied. */
+export type Enforcement = "off" | "warn" | "block";
+
 /** Project settings, read from `orchid.config.json` at the repository root. */
 export interface OrchidConfig {
   /** Roadmap file the orchestrator works from, relative to the root. */
@@ -42,6 +57,15 @@ export interface OrchidConfig {
   allowApiBilling: boolean;
   /** Path to the `claude` CLI. Default: the one on PATH. */
   claudePath?: string;
+  /** off, warn (log what would have been refused) or block. Default warn. */
+  enforcement: Enforcement;
+  /**
+   * Slots per pool for `orchid run`. Pools are machine-wide: every project on the
+   * machine shares them, and the largest count any project sets wins.
+   */
+  pools: Record<string, number>;
+  /** Job kinds for `orchid run <kind>`. */
+  jobKinds: Record<string, JobKind>;
 }
 
 export const CONFIG_FILE = "orchid.config.json";
@@ -58,6 +82,17 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   workerBash: ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make", "ls", "cat"],
   allowedTools: [],
   allowApiBilling: false,
+  enforcement: "warn",
+  pools: { test: 2, heavy: 1 },
+  jobKinds: {
+    commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
+    test: {
+      pool: "test",
+      patterns: ["npm test", "npm run test", "npx vitest", "vitest", "pnpm test", "yarn test", "pytest", "python -m pytest", "python3 -m pytest", "make test"],
+      maxWaitMinutes: 20,
+    },
+    build: { pool: "heavy", patterns: ["npm run build", "pnpm build", "yarn build", "make build", "make"], minFreeMb: 2400, maxWaitMinutes: 20 },
+  },
 };
 
 export function loadConfig(root: string): OrchidConfig {
@@ -76,6 +111,23 @@ export function loadConfig(root: string): OrchidConfig {
   }
   for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools"] as const) {
     if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
+  }
+  if (!["off", "warn", "block"].includes(config.enforcement)) {
+    throw new Error(`${CONFIG_FILE}: enforcement must be off, warn or block, got ${String(config.enforcement)}`);
+  }
+  // Pools and kinds merge over the defaults, so a project can add one without restating the rest.
+  const userPools = (raw as Partial<OrchidConfig>).pools ?? {};
+  const userKinds = (raw as Partial<OrchidConfig>).jobKinds ?? {};
+  config.pools = { ...DEFAULT_CONFIG.pools, ...userPools };
+  config.jobKinds = { ...DEFAULT_CONFIG.jobKinds, ...userKinds };
+  for (const [name, slots] of Object.entries(config.pools)) {
+    if (!Number.isInteger(slots) || slots < 1) throw new Error(`${CONFIG_FILE}: pools.${name} must be a whole number of at least 1`);
+  }
+  for (const [name, kind] of Object.entries(config.jobKinds)) {
+    if (!kind || typeof kind.pool !== "string" || !Array.isArray(kind.patterns)) {
+      throw new Error(`${CONFIG_FILE}: jobKinds.${name} needs a pool and a list of patterns`);
+    }
+    if (!(kind.pool in config.pools)) throw new Error(`${CONFIG_FILE}: jobKinds.${name} uses pool "${kind.pool}", which is not in pools`);
   }
   return config;
 }

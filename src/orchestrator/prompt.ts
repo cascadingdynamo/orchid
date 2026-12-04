@@ -34,6 +34,9 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     `- When asked to checkpoint, run \`${cmd} checkpoint --note "..." --decision "..." --next "..."\` and then stop.`,
     `- \`${cmd} status\` shows the current state at any time.`,
     "- Run one plain command per Bash call: no pipes, `&&`, `;` or redirects, or Orchid may refuse it.",
+    `- Tests, builds and checks go through \`${cmd} run <kind> --task <id> -- <command>\` (kinds: ${Object.keys(config.jobKinds).join(", ")}),`,
+    "  which waits for a free slot on this machine and records the result as the task's evidence. Tell every",
+    "  worker this, and to start it with the Bash tool's background option: a busy queue outlasts a Bash call.",
   );
   if (config.roleNote) parts.push("", config.roleNote);
 

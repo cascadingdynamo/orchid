@@ -11,6 +11,8 @@ import { HANDLERS, type HookName } from "../hooks/handlers.js";
 import { initProject } from "../init.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { TEMPLATES, type TemplateName } from "../templates.js";
+import { defaultJobsDbPath, JobQueue } from "../jobs/queue.js";
+import { joinCommand, runJob } from "../jobs/run.js";
 
 export interface CliDeps {
   cwd: string;
@@ -22,6 +24,12 @@ export interface CliDeps {
   now?: () => Date;
   /** Reads all of stdin; used by `orchid hook`. */
   stdin?: () => Promise<string>;
+  /** The machine-wide job queue for `orchid run`. Default: the one at ORCHID_JOBS_DB or ~/.local/state/orchid/jobs.db. */
+  jobs?: JobQueue;
+  /** How often a waiting `orchid run` checks for a slot. */
+  jobPollMs?: number;
+  /** Pass `orchid run` output through to this process (default true). */
+  echoRuns?: boolean;
 }
 
 async function readStdin(): Promise<string> {
@@ -259,6 +267,55 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     });
 
   let hookExit = 0;
+
+  program
+    .command("run [kind] [command...]")
+    .description(
+      "Run a test, build or check through the machine-wide queue and record it as evidence: orchid run test -- npm test. " +
+        "Start it in the background from an agent: a Bash call times out long before a busy queue does.",
+    )
+    .option("--task <id>", "task this run is evidence for (default: ORCHID_TASK_ID)")
+    .option("--stream <id>", "stream this run belongs to")
+    .option("--queue", "show who holds and who waits for each pool, and stop")
+    .option("--json", "with --queue, print JSON")
+    .action(async (kind: string | undefined, command: string[], opts: { task?: string; stream?: string; queue?: boolean; json?: boolean }) => {
+      const queue = deps.jobs ?? new JobQueue(defaultJobsDbPath(deps.env));
+      try {
+        if (opts.queue) {
+          const rows = queue.list();
+          if (opts.json) return json(rows);
+          if (!rows.length) return deps.out("No jobs running or waiting.");
+          deps.out(
+            rows
+              .map((j) => `${j.state === "running" ? "RUNNING" : "waiting"}  ${j.pool}/${j.kind}  ${j.task_id ?? "-"}  ${j.command}  (${j.project}, pid ${j.pid})`)
+              .join("\n"),
+          );
+          return;
+        }
+        if (!kind || !command.length) throw new Error("Usage: orchid run <kind> -- <command>. See orchid run --help.");
+        const p = open("run");
+        const config = loadConfig(p.paths.root);
+        const result = await runJob({
+          kind,
+          command: joinCommand(command),
+          cwd: deps.cwd,
+          project: p.paths.root,
+          logDir: path.join(p.paths.dir, "runs"),
+          config,
+          ledger: p.ledger,
+          queue,
+          task_id: opts.task ?? (deps.env.ORCHID_TASK_ID || undefined),
+          stream_id: opts.stream,
+          env: deps.env,
+          pollMs: deps.jobPollMs,
+          log: deps.err,
+          echo: deps.echoRuns,
+        });
+        hookExit = result.exitCode;
+      } finally {
+        if (!deps.jobs) queue.close();
+      }
+    });
   program
     .command("hook <name>")
     .description(`Run a Claude Code hook (${Object.keys(HANDLERS).join(", ")}). Reads the payload from stdin.`)
