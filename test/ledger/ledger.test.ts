@@ -13,12 +13,12 @@ function clock(start = "2026-12-04T10:00:00.000Z") {
 const memory = () => new Ledger(":memory:", { now: clock() });
 
 describe("Ledger schema", () => {
-  it("creates all five tables and records the schema version", () => {
+  it("creates all tables and records the schema version", () => {
     const ledger = memory();
     const tables = (ledger.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[])
       .map((r) => r.name)
       .filter((n) => !n.startsWith("sqlite_"));
-    expect(tables.sort()).toEqual(["agents", "events", "questions", "sessions", "tasks"]);
+    expect(tables.sort()).toEqual(["agents", "checkpoints", "events", "kv", "questions", "sessions", "tasks"]);
     expect(ledger.db.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
   });
 

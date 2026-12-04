@@ -9,6 +9,7 @@ import {
   type AgentRole,
   type AgentStatus,
   type QuestionStatus,
+  type SessionEndReason,
   type TaskStatus,
 } from "./schema.js";
 
@@ -55,6 +56,26 @@ export interface LedgerEvent {
   actor: string;
   kind: string;
   payload: Record<string, unknown>;
+}
+
+export interface Checkpoint {
+  id: number;
+  ts: string;
+  session_id: string | null;
+  source: "agent" | "auto";
+  note: string;
+  decisions: string[];
+  next_steps: string[];
+}
+
+export interface SessionRow {
+  id: string;
+  started_at: string;
+  ended_at: string | null;
+  end_reason: SessionEndReason | null;
+  tokens_at_end: number | null;
+  compactions: number;
+  source: string | null;
 }
 
 export interface RegisterAgentInput {
@@ -313,6 +334,122 @@ export class Ledger {
     return rows.map((row) => ({ ...row, options: JSON.parse(row.options) }));
   }
 
+  cancelQuestion(id: number): Question {
+    return this.db.transaction(() => {
+      const q = this.getQuestion(id);
+      if (!q) throw new Error(`No question with id ${id}`);
+      if (q.status !== "open") return q;
+      this.db.prepare("UPDATE questions SET status = 'cancelled', answered_at = ? WHERE id = ?").run(this.ts(), id);
+      this.event("question.cancelled", { id });
+      return this.getQuestion(id)!;
+    })();
+  }
+
+  setQuestionMessage(id: number, discordMessageId: string): void {
+    this.db.prepare("UPDATE questions SET discord_message_id = ? WHERE id = ?").run(discordMessageId, id);
+  }
+
+  // ---- checkpoints ----------------------------------------------------------
+
+  addCheckpoint(input: {
+    note: string;
+    decisions?: string[];
+    next_steps?: string[];
+    session_id?: string;
+    source?: "agent" | "auto";
+  }): Checkpoint {
+    if (!input.note.trim()) throw new Error("A checkpoint needs a note");
+    return this.db.transaction(() => {
+      const info = this.db
+        .prepare(
+          "INSERT INTO checkpoints (ts, session_id, source, note, decisions, next_steps) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .run(
+          this.ts(),
+          input.session_id ?? null,
+          input.source ?? "agent",
+          input.note,
+          JSON.stringify(input.decisions ?? []),
+          JSON.stringify(input.next_steps ?? []),
+        );
+      const cp = this.getCheckpoint(Number(info.lastInsertRowid))!;
+      this.event("checkpoint", { id: cp.id, source: cp.source, session_id: cp.session_id });
+      return cp;
+    })();
+  }
+
+  getCheckpoint(id: number): Checkpoint | undefined {
+    const row = this.db.prepare("SELECT * FROM checkpoints WHERE id = ?").get(id) as RawCheckpoint | undefined;
+    return row ? parseCheckpoint(row) : undefined;
+  }
+
+  /** The newest checkpoint, preferring one the agent wrote over an automatic one. */
+  latestCheckpoint(options: { source?: "agent" | "auto" } = {}): Checkpoint | undefined {
+    const row = (
+      options.source
+        ? this.db.prepare("SELECT * FROM checkpoints WHERE source = ? ORDER BY id DESC LIMIT 1").get(options.source)
+        : this.db.prepare("SELECT * FROM checkpoints ORDER BY id DESC LIMIT 1").get()
+    ) as RawCheckpoint | undefined;
+    return row ? parseCheckpoint(row) : undefined;
+  }
+
+  // ---- sessions -----------------------------------------------------------
+
+  /** Record an orchestrator session. Starting a session that exists only updates its source. */
+  startSession(id: string, source: string): SessionRow {
+    return this.db.transaction(() => {
+      if (this.getSession(id)) {
+        this.db.prepare("UPDATE sessions SET source = ?, ended_at = NULL, end_reason = NULL WHERE id = ?").run(source, id);
+      } else {
+        this.db.prepare("INSERT INTO sessions (id, started_at, source) VALUES (?, ?, ?)").run(id, this.ts(), source);
+      }
+      this.event("session.started", { id, source });
+      return this.getSession(id)!;
+    })();
+  }
+
+  endSession(id: string, reason: SessionEndReason, tokensAtEnd?: number): void {
+    this.db.transaction(() => {
+      const row = this.getSession(id);
+      if (!row) this.db.prepare("INSERT INTO sessions (id, started_at) VALUES (?, ?)").run(id, this.ts());
+      if (row?.ended_at) return;
+      this.db
+        .prepare("UPDATE sessions SET ended_at = ?, end_reason = ?, tokens_at_end = ? WHERE id = ?")
+        .run(this.ts(), reason, tokensAtEnd ?? null, id);
+      this.event("session.ended", { id, reason, tokens_at_end: tokensAtEnd ?? null });
+    })();
+  }
+
+  recordCompaction(id: string, preTokens?: number): SessionRow {
+    return this.db.transaction(() => {
+      if (!this.getSession(id)) this.db.prepare("INSERT INTO sessions (id, started_at) VALUES (?, ?)").run(id, this.ts());
+      this.db.prepare("UPDATE sessions SET compactions = compactions + 1 WHERE id = ?").run(id);
+      this.event("session.compacted", { id, pre_tokens: preTokens ?? null });
+      return this.getSession(id)!;
+    })();
+  }
+
+  getSession(id: string): SessionRow | undefined {
+    return this.db.prepare("SELECT * FROM sessions WHERE id = ?").get(id) as SessionRow | undefined;
+  }
+
+  /** Sessions with no end recorded, newest first. */
+  openSessions(): SessionRow[] {
+    return this.db.prepare("SELECT * FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC").all() as SessionRow[];
+  }
+
+  // ---- key/value ------------------------------------------------------------
+
+  getSetting(key: string): string | undefined {
+    const row = this.db.prepare("SELECT value FROM kv WHERE key = ?").get(key) as { value: string } | undefined;
+    return row?.value;
+  }
+
+  setSetting(key: string, value: string | undefined): void {
+    if (value === undefined) this.db.prepare("DELETE FROM kv WHERE key = ?").run(key);
+    else this.db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+  }
+
   // ---- events -------------------------------------------------------------
 
   /** Append a free-form event, for actors outside the typed operations above. */
@@ -330,7 +467,28 @@ export class Ledger {
     return rows.map((row) => ({ ...row, payload: JSON.parse(row.payload) })).reverse();
   }
 
+  /** Events newer than the given id, oldest first. */
+  eventsSince(id: number, kind?: string): LedgerEvent[] {
+    const rows = (
+      kind
+        ? this.db.prepare("SELECT * FROM events WHERE id > ? AND kind = ? ORDER BY id").all(id, kind)
+        : this.db.prepare("SELECT * FROM events WHERE id > ? ORDER BY id").all(id)
+    ) as (Omit<LedgerEvent, "payload"> & { payload: string })[];
+    return rows.map((row) => ({ ...row, payload: JSON.parse(row.payload) }));
+  }
+
+  lastEventId(): number {
+    const row = this.db.prepare("SELECT MAX(id) AS id FROM events").get() as { id: number | null };
+    return row.id ?? 0;
+  }
+
   transaction<T>(fn: () => T): T {
     return this.db.transaction(fn)();
   }
+}
+
+type RawCheckpoint = Omit<Checkpoint, "decisions" | "next_steps"> & { decisions: string; next_steps: string };
+
+function parseCheckpoint(row: RawCheckpoint): Checkpoint {
+  return { ...row, decisions: JSON.parse(row.decisions), next_steps: JSON.parse(row.next_steps) };
 }

@@ -5,6 +5,11 @@ import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../ledger/reconcile.js";
 import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES, type AgentRole, type AgentStatus, type TaskStatus } from "../ledger/schema.js";
 import { renderStateMarkdown } from "../ledger/state.js";
+import { loadConfig } from "../config.js";
+import { HANDLERS, type HookName } from "../hooks/handlers.js";
+import { initProject } from "../init.js";
+import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { TEMPLATES, type TemplateName } from "../templates.js";
 
 export interface CliDeps {
   cwd: string;
@@ -14,6 +19,14 @@ export interface CliDeps {
   sessions?: SessionProbe;
   worktrees?: WorktreeSource;
   now?: () => Date;
+  /** Reads all of stdin; used by `orchid hook`. */
+  stdin?: () => Promise<string>;
+}
+
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 function parseIntStrict(value: string): number {
@@ -22,6 +35,7 @@ function parseIntStrict(value: string): number {
   return n;
 }
 
+const collect = (value: string, previous: string[]) => [...previous, value];
 const list = (value: string) => value.split(",").map((s) => s.trim()).filter(Boolean);
 
 function describeReconcile(r: ReconcileResult): string[] {
@@ -212,9 +226,72 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(`#${id} answered`);
     });
 
+  program
+    .command("checkpoint")
+    .description("Save decisions, next steps and a note to the ledger before a clear.")
+    .requiredOption("--note <text>", "where things stand, in a few sentences")
+    .option("--decision <text>", "a decision made (repeatable)", collect, [])
+    .option("--next <text>", "a next step (repeatable)", collect, [])
+    .option("--question <text>", "an open question for the human (repeatable)", collect, [])
+    .option("--session <id>", "session id, if known")
+    .action((opts: { note: string; decision: string[]; next: string[]; question: string[]; session?: string }) => {
+      const p = open("orchestrator");
+      const cp = p.ledger.transaction(() => {
+        for (const text of opts.question) p.ledger.askQuestion({ text, agent_id: "orchestrator" });
+        return p.ledger.addCheckpoint({
+          note: opts.note,
+          decisions: opts.decision,
+          next_steps: opts.next,
+          session_id: opts.session ?? deps.env.ORCHID_SESSION_ID,
+        });
+      });
+      refresh();
+      deps.out(`Checkpoint ${cp.id} saved. You can stop now.`);
+    });
+
+  program
+    .command("prompt")
+    .description("Print the prompt a fresh orchestrator would get.")
+    .action(() => {
+      const p = open();
+      deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root)));
+    });
+
+  let hookExit = 0;
+  program
+    .command("hook <name>")
+    .description(`Run a Claude Code hook (${Object.keys(HANDLERS).join(", ")}). Reads the payload from stdin.`)
+    .action(async (name: string) => {
+      const handler = HANDLERS[name as HookName];
+      if (!handler) throw new Error(`Unknown hook ${name}`);
+      const raw = await (deps.stdin ?? readStdin)();
+      const payload = raw.trim() ? JSON.parse(raw) : {};
+      const p = open("hook");
+      const result = handler(payload, { project: p, config: loadConfig(p.paths.root), env: deps.env });
+      if (result.stdout) deps.out(result.stdout);
+      if (result.stderr) deps.err(result.stderr);
+      hookExit = result.exitCode;
+    });
+
+  program
+    .command("init")
+    .description("Set up this repository for Orchid: config, roadmap, hooks, .gitignore and the ledger.")
+    .option("--command <cmd>", "how hooks run Orchid", "orchid")
+    .addOption(new Option("--template <name>", "project template").choices(Object.keys(TEMPLATES)).default("default"))
+    .option("--rules <files>", "comma-separated rules files for the orchestrator", list)
+    .action((opts: { command: string; template: TemplateName; rules?: string[] }) => {
+      const root = projectPaths(deps.cwd, deps.env).root;
+      const report = initProject({ root, command: opts.command, template: opts.template, rules: opts.rules });
+      refresh();
+      if (report.created.length) deps.out(`Created: ${report.created.join(", ")}`);
+      if (report.updated.length) deps.out(`Updated: ${report.updated.join(", ")}`);
+      if (report.unchanged.length) deps.out(`Left as is: ${report.unchanged.join(", ")}`);
+      deps.out("Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
+    });
+
   try {
     await program.parseAsync(argv, { from: "user" });
-    return 0;
+    return hookExit;
   } catch (err) {
     if (err instanceof CommanderError) {
       return err.code === "commander.helpDisplayed" || err.code === "commander.version" ? 0 : err.exitCode || 1;

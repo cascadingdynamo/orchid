@@ -8,7 +8,7 @@ covered by tests (or, where it needs real Discord or a real Claude session, list
 |---|-------|--------|
 | 1 | Hello from Discord | Built against a fake. Needs a local test with a real bot. |
 | 2 | Ledger and CLI | Done, tested offline against real temporary git repos. |
-| 3 | Hooks and `orchid init` | Not started |
+| 3 | Hooks and `orchid init` | Built and tested with recorded payloads. Needs a local `/clear` test in real Claude Code. |
 | 4 | Supervisor | Not started |
 | 5 | Discord control | Not started |
 | 6 | Polish | Not started |

@@ -18,6 +18,7 @@
     "bot": "tsx src/discord/run.ts"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.336",
     "better-sqlite3": "^13.2.0",
     "commander": "^15.1.0",
     "discord.js": "^14.28.1"

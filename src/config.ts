@@ -1,0 +1,54 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+
+/** Project settings, read from `orchid.config.json` at the repository root. */
+export interface OrchidConfig {
+  /** Roadmap file the orchestrator works from, relative to the root. */
+  roadmap: string;
+  /** Rules files the orchestrator must follow (your existing rules tooling plugs in here). */
+  rules: string[];
+  /** Clear the orchestrator once context use passes this fraction of the window. */
+  contextThreshold: number;
+  /**
+   * Paths (relative to the root) the orchestrator may edit itself. A path ending in
+   * `/` covers everything under it. Everything else must go through a worker.
+   */
+  orchestratorEditable: string[];
+  /** Deny the Agent tool unless its prompt names a queued ledger agent. */
+  requireLedgerEntryForAgents: boolean;
+  /** Command that runs Orchid, used in the hooks `orchid init` writes. */
+  hookCommand: string;
+  /** Optional extra text for the orchestrator's role statement. */
+  roleNote?: string;
+}
+
+export const CONFIG_FILE = "orchid.config.json";
+
+export const DEFAULT_CONFIG: OrchidConfig = {
+  roadmap: "ROADMAP.md",
+  rules: ["CLAUDE.md"],
+  contextThreshold: 0.6,
+  orchestratorEditable: [".orchid/", "ROADMAP.md", "docs/"],
+  requireLedgerEntryForAgents: true,
+  hookCommand: "orchid",
+};
+
+export function loadConfig(root: string): OrchidConfig {
+  const file = path.join(root, CONFIG_FILE);
+  if (!existsSync(file)) return { ...DEFAULT_CONFIG };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(file, "utf8"));
+  } catch (err) {
+    throw new Error(`${CONFIG_FILE} is not valid JSON: ${(err as Error).message}`);
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${CONFIG_FILE} must hold a JSON object`);
+  const config = { ...DEFAULT_CONFIG, ...(raw as Partial<OrchidConfig>) };
+  if (!(config.contextThreshold > 0 && config.contextThreshold < 1)) {
+    throw new Error(`${CONFIG_FILE}: contextThreshold must be between 0 and 1, got ${config.contextThreshold}`);
+  }
+  if (!Array.isArray(config.rules) || !Array.isArray(config.orchestratorEditable)) {
+    throw new Error(`${CONFIG_FILE}: rules and orchestratorEditable must be lists`);
+  }
+  return config;
+}

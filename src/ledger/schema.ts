@@ -83,6 +83,26 @@ const MIGRATIONS: string[] = [
   CREATE INDEX events_kind ON events (kind, id);
   CREATE INDEX agents_status ON agents (status);
   `,
+  // 2: checkpoints written by `orchid checkpoint`, and small supervisor settings.
+  `
+  CREATE TABLE checkpoints (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          TEXT NOT NULL,
+    session_id  TEXT,
+    source      TEXT NOT NULL CHECK (source IN ('agent', 'auto')),
+    note        TEXT NOT NULL,
+    decisions   TEXT NOT NULL DEFAULT '[]',
+    next_steps  TEXT NOT NULL DEFAULT '[]'
+  );
+
+  CREATE TABLE kv (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
+  ALTER TABLE sessions ADD COLUMN compactions INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE sessions ADD COLUMN source TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
