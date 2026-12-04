@@ -59,6 +59,11 @@ describe("task gates in block mode", () => {
     expect((await orchid(repo, ["task", "update", "T1", "--status", "planned"], { ORCHID_ROLE: "orchestrator" })).err).toMatch(/Only the owner promotes/);
     expect((await orchid(repo, ["task", "promote", "T1"], { ORCHID_ROLE: "orchestrator" })).code).toBe(1);
     expect((await orchid(repo, ["task", "promote", "T1"])).out).toBe("T1: planned");
+    // Roadmap work an agent adds is already approved: it starts planned.
+    await orchid(repo, ["task", "add", "R1", "From the roadmap", "--ref", "Phase 1"], { ORCHID_ROLE: "orchestrator" });
+    const lr = ledger();
+    expect(lr.getTask("R1")!.status).toBe("planned");
+    lr.close();
 
     // planned → ready needs the plan file.
     const noPlan = await orchid(repo, ["task", "ready", "T1"]);

@@ -259,10 +259,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--parent <id>", "the task this one follows up")
     .option("--stream <id>", "stream to work it in")
     .option("--area <path>", "a file or folder it touches; routes it to the stream that owns that area")
-    .addOption(new Option("--status <status>", "default: inbox when an agent adds it, ready when you do").choices(TASK_STATUSES))
+    .addOption(new Option("--status <status>", "default: ready when you add it; for an agent, planned with --ref (roadmap work), else inbox").choices(TASK_STATUSES))
     .action((id: string, title: string, opts) => {
-      // Work an agent finds goes to the inbox; you decide whether it is worth doing.
-      const status = (opts.status as TaskStatus | undefined) ?? (deps.env.ORCHID_ROLE ? "inbox" : "ready");
+      // Work an agent finds goes to the inbox; you decide whether it is worth doing. Roadmap
+      // work (--ref) is already approved, so it starts planned and needs only its plan file.
+      const status = (opts.status as TaskStatus | undefined) ?? (deps.env.ORCHID_ROLE ? (opts.ref ? "planned" : "inbox") : "ready");
       let stream: string | undefined = opts.stream;
       if (!stream && opts.area) {
         const rel = path.relative(open().paths.root, path.resolve(deps.cwd, opts.area)).split(path.sep).join("/");
