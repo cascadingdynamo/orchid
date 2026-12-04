@@ -106,11 +106,14 @@ describe("hooks for stream agents", () => {
     const hook = (name: string, payload: Record<string, unknown>) => orchid(repo, ["hook", name], {}, { cwd: repo, session_id: "s", agent_id: "sub-1", ...payload });
 
     await hook("pre-tool-use", { tool_name: "Read", tool_input: { file_path: "a" } });
+    const peek = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(peek.getSetting(`heartbeat:${id}`)).toMatch(/^\d{4}-/);
+    peek.close();
     for (let i = 0; i < 3; i++) await hook("pre-compact", { trigger: "auto" });
     await hook("subagent-stop", { last_assistant_message: "Form validation done; tests for the date field still fail." });
 
     const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
-    expect(l.getSetting(`heartbeat:${id}`)).toMatch(/^\d{4}-/);
+    expect(l.getSetting(`heartbeat:${id}`)).toBeUndefined(); // dropped once the agent finished
     const handoffs = l.listEvents({ kind: "handoff.requested" });
     expect(handoffs).toHaveLength(1); // the third compaction, past the stream allowance of 2
     expect(handoffs[0]!.payload).toMatchObject({ agent: id, stream: "web", compactions: 3 });

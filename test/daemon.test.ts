@@ -63,7 +63,9 @@ describe("daemon", () => {
     const a = tempRepo();
     const client = new FakeChatClient({ inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" }, ["tasks"]);
     const runner = new FakeSessionRunner();
-    const daemon = await startDaemon({ projects: [{ name: "app", root: a, supervise: false }], runner, chat: { client, ownerId: OWNER }, pollMs: 0, log: () => {} });
+    const lines: string[] = [];
+    const daemon = await startDaemon({ projects: [{ name: "app", root: a, supervise: false }], runner, chat: { client, ownerId: OWNER }, pollMs: 0, log: (l) => lines.push(l) });
+    expect(lines).toContain("[app] Discord bot ready as Orchid#0001.");
     expect(runner.sessions).toHaveLength(0);
     expect(daemon.projects[0]!.bot).toBeDefined();
     await daemon.stop();

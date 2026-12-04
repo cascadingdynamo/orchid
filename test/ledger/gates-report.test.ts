@@ -37,6 +37,16 @@ describe("orchid gates report", () => {
     const r = await orchid(repo, ["gates", "report"]);
     expect(r.out).toMatch(/^Gates, last 7 days:\n- evidence \(warn\): keep warning: block mode would have refused 2 times\./);
     expect(r.out).toContain("2× <task> has no passing run on <sha>");
+    // Ids of any shape group together (round 4: BUG-1 and QE did not).
+    await orchid(repo, ["task", "add", "BUG-1", "a", "--status", "planned"]);
+    await orchid(repo, ["task", "add", "QE", "b", "--status", "planned"]);
+    await orchid(repo, ["task", "update", "BUG-1", "--status", "running"]);
+    await orchid(repo, ["task", "update", "QE", "--status", "running"]);
+    expect((await orchid(repo, ["gates", "report"])).out).toContain("2× <task> is planned. It must be ready");
+    // inbox straight to running is the promote gate's business, not order's.
+    await orchid(repo, ["task", "add", "I1", "c", "--status", "inbox"]);
+    await orchid(repo, ["task", "update", "I1", "--status", "running"]);
+    expect((await orchid(repo, ["gates", "report"])).out).toMatch(/- promote \(warn\): keep warning: block mode would have refused 1 time/);
     expect(r.out).toContain("- deps (block): in block mode. Refused 1.");
     expect(r.out).toContain(`- patterns (warn): ready for block: nothing would have been refused in 7 days (set "gates": { "patterns": "block" })`);
   });

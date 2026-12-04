@@ -50,6 +50,15 @@ describe("decidePermission", () => {
   });
 });
 
+describe("quoting advice", () => {
+  it("explains that backticks inside double quotes run in bash", () => {
+    const d = orch("Bash", { command: 'orchid stream note s "use `name(args)`"' });
+    expect(d).toMatchObject({ allow: false });
+    expect((d as { reason: string }).reason).toContain("put text that holds backticks in single quotes");
+    expect(orch("Bash", { command: "orchid stream note s 'use `name(args)`'" })).toEqual({ allow: true });
+  });
+});
+
 describe("writeOrchidShim", () => {
   it("makes a bare `orchid` run the configured command", () => {
     const dir = tempDir();

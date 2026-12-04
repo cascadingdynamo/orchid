@@ -48,11 +48,20 @@ export function eventGate(e: LedgerEvent): string {
   return "other";
 }
 
-function what(e: LedgerEvent): string {
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** What a gate event was about, with task ids, shas and numbers masked so alike reasons group (round 4: BUG-1 and QE did not). */
+function what(e: LedgerEvent, taskIds: RegExp | undefined): string {
   const p = e.payload as Record<string, unknown>;
   if (typeof p.rule === "string" && p.rule !== p.gate) return p.rule;
-  if (typeof p.reason === "string") return p.reason.replace(/\b[A-Z]+\d+\b/g, "<task>").replace(/[0-9a-f]{10,}/g, "<sha>").slice(0, 80);
-  return "";
+  if (typeof p.reason !== "string") return "";
+  let r = p.reason;
+  if (taskIds) r = r.replace(taskIds, "<task>");
+  return r
+    .replace(/\b[A-Z][A-Z0-9]*-?\d+\b/g, "<task>")
+    .replace(/[0-9a-f]{10,}/g, "<sha>")
+    .replace(/#\d+/g, "#<n>")
+    .slice(0, 80);
 }
 
 export function gatesReport(ledger: Ledger, config: OrchidConfig, days: number, now = Date.now()): GateRow[] {
@@ -63,6 +72,8 @@ export function gatesReport(ledger: Ledger, config: OrchidConfig, days: number, 
   const forced = recent("gate.forced");
   const gates = new Set<string>([...KNOWN_GATES, ...Object.keys(config.gates ?? {})]);
   for (const e of [...would, ...blocked, ...forced]) gates.add(eventGate(e));
+  const ids = ledger.listTasks().map((t) => t.id).sort((a, b) => b.length - a.length);
+  const taskIds = ids.length ? new RegExp(`(?<![\\w-])(${ids.map(escape).join("|")})(?![\\w-])`, "g") : undefined;
   const rows: GateRow[] = [];
   for (const gate of gates) {
     const mine = (list: LedgerEvent[]) => list.filter((e) => eventGate(e) === gate);
@@ -71,7 +82,7 @@ export function gatesReport(ledger: Ledger, config: OrchidConfig, days: number, 
     const f = mine(forced);
     const counts = new Map<string, number>();
     for (const e of [...w, ...b]) {
-      const k = what(e);
+      const k = what(e, taskIds);
       if (k) counts.set(k, (counts.get(k) ?? 0) + 1);
     }
     const top = [...counts].sort((a, c) => c[1] - a[1]).slice(0, 3).map(([k, n]) => ({ what: k, count: n }));

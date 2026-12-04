@@ -71,6 +71,10 @@ export class DiscordJsChatClient implements ChatClient {
   private readonly client: Client;
   private connecting?: Promise<void>;
 
+  botName(): string | undefined {
+    return this.client.user?.tag;
+  }
+
   constructor(
     private readonly token: string,
     private readonly guildId: string,

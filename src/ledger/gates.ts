@@ -146,6 +146,9 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       return { ok: true, patch };
     }
     case "running": {
+      if (from === "inbox" && !options.promoted) {
+        return { ok: false, reason: `${task.id} is in the inbox. Only the owner promotes it: \`orchid task promote ${task.id}\` or the Promote button.`, gate: "promote" };
+      }
       if (fromRank !== undefined && fromRank < ORDER.ready!) {
         return { ok: false, reason: `${task.id} is ${from}. It must be ready (planned, with a plan file) before work starts.`, gate: "order" };
       }

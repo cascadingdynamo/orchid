@@ -545,7 +545,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           if (other.status === "waiting" && other.depends_on.every((d) => p.ledger.getStream(d)?.status === "merged")) {
             p.ledger.updateStream(other.id, { status: "open" });
           }
-          if (other.status === "open") {
+          // Only streams with work left need main now; a finished one gets it when it merges
+          // (round 4: 12 of 23 workers only merged main into finished streams).
+          if (other.status === "open" && holdsSlot(p.ledger, other) && !awaitingMerge(p.ledger, other)) {
             const id = `${other.id}-sync-${name}`;
             if (!p.ledger.getTask(id)) {
               p.ledger.addTask({ id, title: `Merge main into ${other.id} (after ${name} merged)`, status: "ready", lane: other.lane, stream_id: other.id, priority: 1 });
@@ -771,6 +773,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           pollMs: deps.jobPollMs,
           log: deps.err,
           echo: deps.echoRuns,
+          repeating: times > 1,
         });
         codes.push(result.exitCode);
         }
@@ -852,7 +855,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       const p = open();
       const config = loadConfig(p.paths.root);
-      const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
+      // With only --stream, the check counts for the stream's task at hand (round 4: it was recorded with no task).
+      const streamTask = opts.stream
+        ? p.ledger
+            .listTasks()
+            .filter((t) => t.stream_id === opts.stream && ["running", "verifying", "ready", "paused"].includes(t.status))
+            .sort((a, b) => ["running", "verifying", "paused", "ready"].indexOf(a.status) - ["running", "verifying", "paused", "ready"].indexOf(b.status))[0]?.id
+        : undefined;
+      const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || streamTask);
       const where = runLocation(p, deps.cwd, taskId, opts.stream);
       if (where.note) deps.err(where.note);
       const streams = p.ledger
@@ -1018,10 +1028,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--json", "print JSON")
     .action((opts: { status?: "open" | "fixed" | "wontfix"; json?: boolean }) => {
       const p = open();
-      const rows = listBugs(p.ledger, opts.status).map((b) => ({ ...b, hits: bugHits(p.ledger, b.id).length }));
+      const rows = listBugs(p.ledger, opts.status).map((b) => {
+        const all = bugHits(p.ledger, b.id);
+        return { ...b, hits: all.filter((h) => !h.flaky).length, flaky: all.filter((h) => h.flaky).length };
+      });
       if (opts.json) return json(rows);
       if (!rows.length) return deps.out("No bugs recorded.");
-      deps.out(rows.map((b) => `#${b.id} [${b.status}] ${b.hits} hit(s)${b.task_id ? ` ${b.task_id}` : ""}${b.reopened ? `, reopened ${b.reopened}x` : ""}: ${b.title}`).join("\n"));
+      deps.out(rows.map((b) => `#${b.id} [${b.status}] ${b.hits} hit(s)${b.flaky ? ` (+${b.flaky} flaky)` : ""}${b.task_id ? ` ${b.task_id}` : ""}${b.reopened ? `, reopened ${b.reopened}x` : ""}: ${b.title}`).join("\n"));
     });
   bug
     .command("show <id>")

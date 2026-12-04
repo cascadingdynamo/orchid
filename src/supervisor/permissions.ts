@@ -55,7 +55,9 @@ export function decidePermission(
       reason:
         `Orchid denied this command for the ${worker ? "worker" : "orchestrator"}: \`${command.slice(0, 200)}\`. ` +
         "Run one plain command at a time (no pipes, chaining or redirects). Allowed programs: " +
-        `${prefixes.join(", ")}. The human can add more in orchid.config.json (${worker ? "workerBash" : "orchestratorBash"}).`,
+        `${prefixes.join(", ")}. The human can add more in orchid.config.json (${worker ? "workerBash" : "orchestratorBash"}).` +
+        // Round 4: a note with `code` in double quotes. Bash runs backticks there, so it is not a false positive.
+        (/"[^"]*`[^"]*"/.test(command) ? " Backticks inside double quotes run as a command in bash: put text that holds backticks in single quotes." : ""),
     };
   }
 
