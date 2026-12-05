@@ -155,8 +155,9 @@ export const READ_ONLY: Record<string, ArgCheck> = {
   grep: anyArgs,
   egrep: anyArgs,
   fgrep: anyArgs,
-  // --pre runs a program on every file it searches.
-  rg: refuseFlags(["--pre"], "Run rg without --pre."),
+  // --pre runs a program on every file it searches, and --hostname-bin runs a program to
+  // name the host for hyperlinks. rg does not accept abbreviated long options.
+  rg: refuseFlags(["--pre", "--hostname-bin"], "Run rg without --pre or --hostname-bin."),
   find: refuseFlags(["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"], FIND_ADVICE),
   diff: anyArgs,
   cmp: anyArgs,

@@ -43,7 +43,7 @@ describe("bashAllowed", () => {
   });
 
   it("refuses the arguments that make a read-only program write or run something", () => {
-    for (const cmd of ["find . -name x -delete", "find . -exec rm {} ;", "sed -i s/a/b/ f", "sed -ni 1p f", "sed 's/a/b/w out' f", "sed -f script f", "sort -o out f", "uniq a b", "rg --pre cat x", "awk '{print}' f", "xargs rm", "tee f"]) {
+    for (const cmd of ["find . -name x -delete", "find . -exec rm {} ;", "sed -i s/a/b/ f", "sed -ni 1p f", "sed 's/a/b/w out' f", "sed -f script f", "sort -o out f", "uniq a b", "rg --pre cat x", "rg --hostname-bin=./evil.sh --hyperlink-format=default x .", "rg --hostname-bin ./evil.sh x", "awk '{print}' f", "xargs rm", "tee f"]) {
       expect(bashAllowed(cmd, ["git", "orchid"]), cmd).toBe(false);
     }
   });
