@@ -1,3 +1,4 @@
+import type { ReleaseConfig } from "./release/config.js";
 import type { OrchidConfig } from "./config.js";
 import { healthConfig } from "./maintenance/health-config.js";
 
@@ -6,7 +7,7 @@ const HEALTH_START = healthConfig({ metrics: { fileLines: { on: true, budget: 40
 
 export interface Template {
   description: string;
-  config: Partial<OrchidConfig>;
+  config: Omit<Partial<OrchidConfig>, "release"> & { release?: Partial<ReleaseConfig> };
   roadmap: string;
   /** Extra files to create if missing, relative to the root. */
   files?: Record<string, string>;
@@ -36,7 +37,8 @@ Done when: a check anyone can run.
       rules: ["CLAUDE.md", ".orchid-rules/worker.md"],
       orchestratorEditable: [".orchid/", "ROADMAP.md", "docs/", "CHANGELOG.md"],
       health: HEALTH_START,
-      standards: ["risk-review", "conventional-commits", "docs-check"],
+      standards: ["risk-review", "conventional-commits", "docs-check", "versioning"],
+      release: { preset: "semver", checks: ["npm test"] },
     },
     roadmap: `${ROADMAP_HEADER}
 ## 1. First milestone
@@ -83,7 +85,7 @@ Done when: \`npm test\` passes and the feature is covered by a test.
   },
   python: {
     description: "A Python project: rules in CLAUDE.md, pytest must pass before a worker reports done.",
-    config: { rules: ["CLAUDE.md", ".orchid-rules/worker.md"], health: HEALTH_START, standards: ["risk-review", "conventional-commits", "docs-check"] },
+    config: { rules: ["CLAUDE.md", ".orchid-rules/worker.md"], health: HEALTH_START, standards: ["risk-review", "conventional-commits", "docs-check", "versioning"], release: { preset: "semver", checks: ["pytest"] } },
     roadmap: `${ROADMAP_HEADER}
 ## 1. First milestone
 

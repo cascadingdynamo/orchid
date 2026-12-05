@@ -34,6 +34,8 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
 - [Gates, code health and docs](docs/guide/quality.md): gate modes, budgets and ratchets,
   maintenance, standard checks, and docs that stay true.
 - [GitHub as the record](docs/guide/github.md): issues, milestones, epics and PR links.
+- [Versions and releases](docs/guide/releases.md): versions from commits, presets (semver,
+  calver, tags-only, your own template), `orchid release` and milestone releases.
 - [Updating Orchid](docs/guide/updates.md): `orchid update`, rollback, Claude Code versions.
 - [ROADMAP.md](ROADMAP.md): build phases and what still needs a real-machine test.
 - [docs/decisions.md](docs/decisions.md): why each choice was made.

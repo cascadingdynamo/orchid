@@ -13,7 +13,11 @@ import type { SessionRunner } from "./supervisor/session.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import { GhIssueSource, type IssueSource } from "./github/issues.js";
 import { formatRecordResult, recordOptions, syncGitHub, type ProjectBoard } from "./github/record.js";
-import { readUpdateState, writeUpdateState } from "./update/update.js";
+import { readUpdateState, realShell, writeUpdateState, type Shell } from "./update/update.js";
+import { checkDocs } from "./docs/docs.js";
+import { approvedProposals, proposeReleases, settleProposal } from "./release/propose.js";
+import { GhReleasePublisher, type ReleasePublisher } from "./release/publisher.js";
+import { runRelease } from "./release/release.js";
 
 export interface ProjectEntry {
   name: string;
@@ -71,6 +75,10 @@ export interface DaemonOptions {
   env?: NodeJS.ProcessEnv;
   /** How often to look for a pending update. Default 30 seconds. */
   updateCheckMs?: number;
+  /** Where approved milestone releases are published. Default: GitHub through gh. */
+  releases?: (repo: string) => ReleasePublisher;
+  /** git and the release checks, for milestone releases (tests use real temporary repos). */
+  shell?: Shell;
 }
 
 export interface RunningProject {
@@ -88,6 +96,8 @@ export interface Daemon {
   checkUpdate(): Promise<void>;
   /** Run the weekly health sweep where it is due (also checked every hour). */
   sweep(now?: number): void;
+  /** Propose releases for finished milestones, and cut the ones the owner approved (also every hour). */
+  releases(now?: Date): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -237,7 +247,48 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
     }
   };
-  const sweepTimer = setInterval(() => sweep(), 3_600_000);
+  // Milestone releases: a confirm question when a milestone finishes; a release only once approved.
+  const releases = async (now = new Date()) => {
+    const shell = options.shell ?? realShell;
+    for (const r of running) {
+      try {
+        const cfg = loadConfig(r.project.paths.root);
+        const root = r.project.paths.root;
+        for (const p of proposeReleases({ ledger: r.project.ledger, config: cfg.release, root, shell, now })) {
+          log(`[${r.entry.name}] Milestone "${p.milestone}" is complete; asked whether to release ${cfg.release.tagPrefix}${p.version} (question #${p.question}).`);
+        }
+        for (const p of approvedProposals(r.project.ledger)) {
+          const repo = cfg.github?.repo;
+          try {
+            const result = await runRelease({
+              root,
+              config: cfg.release,
+              shell,
+              now,
+              repo,
+              publisher: repo ? (options.releases ?? ((x: string) => new GhReleasePublisher(x)))(repo) : undefined,
+              docs: () => checkDocs(root, cfg.docs).filter((f) => f.check === "stale" || f.check === "reference").map((f) => ({ file: f.file, message: f.message })),
+            });
+            const text = result.released ? `Released ${result.plan.tag} for milestone "${p.milestone}". ${result.url ?? ""}`.trim() : `Release for milestone "${p.milestone}" did not finish: ${result.steps.at(-1) ?? ""}`;
+            settleProposal(r.project.ledger, p.milestone, result.released ? "released" : result.plan.version === "none" ? "nothing" : "failed", text);
+            log(`[${r.entry.name}] ${text}`);
+            void r.bot?.alert(text);
+          } catch (err) {
+            const text = `Release for milestone "${p.milestone}" stopped: ${(err as Error).message}`;
+            settleProposal(r.project.ledger, p.milestone, "failed", text);
+            log(`[${r.entry.name}] ${text}`);
+            void r.bot?.alert(text);
+          }
+        }
+      } catch (err) {
+        log(`[${r.entry.name}] release proposals failed: ${(err as Error).message}`);
+      }
+    }
+  };
+  const sweepTimer = setInterval(() => {
+    sweep();
+    void releases();
+  }, 3_600_000);
   sweepTimer.unref?.();
   timers.push(sweepTimer);
 
@@ -245,6 +296,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     projects: running,
     checkUpdate,
     sweep,
+    releases,
     async stop() {
       for (const t of timers) clearInterval(t);
       for (const r of running) {

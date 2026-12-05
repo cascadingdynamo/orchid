@@ -83,6 +83,10 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid docs size`: Lines, growth on this branch, the largest doc and staleness. Informational.
 - `orchid setup`: Set Orchid up for this project in a few answers: prerequisites, a preset, the Claude Code plugin, and Discord if you want it.
 - `orchid doctor`: Check everything Orchid needs on this machine and in this project, with how to fix each problem.
+- `orchid release`: Versions from Conventional Commits: preview, consistency check, and cutting a release.
+- `orchid release cut`: Release: compute the version, run the checks, write the version files and changelog, tag, push and publish the GitHub release.
+- `orchid release next`: The version this branch would release, and its notes. Changes nothing.
+- `orchid release check`: Do the version files, the latest release tag and the changelog agree?
 - `orchid skills`: Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.
 - `orchid supervise`: Run the supervisor and the Discord bot until stopped (Ctrl+C).
 <!-- /orchid:generated -->

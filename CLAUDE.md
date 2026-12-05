@@ -50,5 +50,5 @@ you change behaviour.
   plugin; `src/skills/` the skills list.
 - `src/maintenance/` code health (budgets, ratchets), the weekly sweep, standard checks;
   `src/docs/` doc staleness and size; `src/setup/` `orchid setup`, `orchid doctor`, the
-  secrets file.
+  secrets file; `src/release/` versions from commits, `orchid release` and milestone releases.
 - `test/` vitest suites, mirroring `src/`.

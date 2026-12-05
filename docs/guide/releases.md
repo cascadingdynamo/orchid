@@ -1,0 +1,75 @@
+# Versions and releases
+
+Version numbers come from Conventional Commits and are never typed by hand. The idea comes from
+kinetic (its decision 0002). Every part of it can be set per project, in the `release` block of
+`orchid.config.json`: you pick a preset and override any key.
+
+```json
+{ "release": { "preset": "semver", "checks": ["npm test"] } }
+```
+
+## Commands
+
+- `orchid release next` prints the version this branch would release and its notes. It changes
+  nothing, and agents can run it.
+- `orchid release check` reports where the version files, the latest release tag and the
+  changelog disagree. Add `--strict` in CI. Turning on the `versioning` standard makes
+  `orchid standards` run the same check.
+- `orchid release` cuts the release. In order, it:
+  1. refuses unless the checkout is on `release.branch`, the tree is clean and the branch is up to date with the remote;
+  2. refuses if the version is already inconsistent;
+  3. computes the version;
+  4. refuses with stale docs (`release.requireFreshDocs`) or a failing `release.checks` command;
+  5. writes the version files and the changelog and makes the release commit;
+  6. tags, pushes the branch and the tag, and creates the GitHub release.
+
+  Only the owner runs it. Agents get a refusal.
+  - `--version 1.4.0` releases exactly that version. It must fit the scheme and be newer than the last release.
+  - `--bump major|minor|patch` overrides what the commits say.
+  - `--pre beta` cuts a prerelease on a channel.
+  - `--dry-run` computes and runs the checks but changes nothing.
+  - `--no-push` commits and tags locally only.
+
+## Presets
+
+| preset | what it does |
+|---|---|
+| `semver` (default) | `{major}.{minor}.{patch}`. The version lives in package.json, pyproject.toml or Cargo.toml (whichever exist) and in the tag `v1.2.3`. |
+| `semver-strict` | Like `semver`, but breaking changes bump the major number even at 0.x. |
+| `tags-only` | kinetic's rules. The tag is the only version and files stay untouched. Prereleases are numbers only (`0.4.0-3`). |
+| `calver` | `{YYYY}.{0M}.{micro}`, such as 2026.12.0 and then 2026.12.1, with no tag prefix. Any releasing commit releases. |
+
+## Settings
+
+| key | default (semver) | meaning |
+|---|---|---|
+| `scheme` | `"semver"` | `"semver"`, `"calver"`, or a template. Semver tokens are `{major}` `{minor}` `{patch}`. Date tokens are `{YYYY}` `{YY}` `{MM}` `{0M}` `{DD}` `{0D}` `{WW}`, and `{micro}` is a counter within the period. Examples: `"{major}.{minor}"`, `"{YY}.{MM}.{micro}"`. |
+| `types` | feat: minor, fix and perf: patch | The bump for each commit type. Types not listed release nothing, so docs, test, chore and refactor alone make no release. |
+| `breaking` | `"major"` | The bump for `feat!:` or a `BREAKING CHANGE:` footer. |
+| `zeroMajor` | `"minor"` | While the major number is 0, a major bump becomes this. |
+| `initial` | `"0.1.0"` | The first version when there is no tag and the files hold none (or hold 0.0.0). |
+| `tagPrefix` | `"v"` | The text before the version in a tag. |
+| `prerelease` | `{"suffix": "-{channel}.{n}", "channels": ["alpha", "beta", "rc"]}` | How `--pre` versions look, and which channels it accepts. An empty list turns prereleases off. |
+| `githubPrerelease` | `"auto"` | Mark GitHub releases as prereleases: `auto` (for a channel or 0.x), `always` or `never`. |
+| `files` | `"auto"` | The files that hold the version. Each is a path (a JSON top-level `version`, or a TOML `version = "..."`) or `{"path": "VERSION", "pattern": "(\\S+)"}` with a capture group. `[]` keeps the version in tags only. |
+| `changelog` | CHANGELOG.md, grouped | `false` turns the changelog off. Otherwise `file`, `format` (`grouped` or `flat`), `heading` (`{version}`, `{tag}`, `{date}`), `sections` (commit type to title, in order, with `breaking` for breaking changes) and `hashes`. Prereleases update no changelog. |
+| `branch`, `remote` | `main`, `origin` | Where releases are cut from and pushed to. |
+| `push`, `publish` | `true` | Push the commit and tag. Create the GitHub release (needs `github.repo` and `gh`). |
+| `checks` | `[]` (node preset: `npm test`) | Commands that must pass first. |
+| `requireFreshDocs` | `true` | No release while `orchid docs check` finds stale docs, broken references or out-of-date generated sections. |
+| `proposeOnMilestone` | `true` | When every task in a milestone is done, ask the owner whether to release. |
+| `commitMessage` | `"chore(release): {tag}"` | The release commit. `chore` releases nothing, so it never triggers another release. |
+
+## Notes and changelog
+
+The release notes hold the changelog section and the closed issues, and with `github.repo` set
+they end with a compare link. Closed issues come from issue numbers named in the commits
+(`#12`, `Closes #12`) and from the issues of tasks finished since the last release.
+
+## Milestones
+
+When the last task of a milestone is done (or dropped), the supervisor computes the next version
+and asks a confirm question: "Milestone "M3" is complete. Release v0.4.0?" Nothing happens until
+the owner approves. On approval the daemon runs the same release, with the same gates, and posts
+the result. A refusal or a failed gate is reported and nothing is published. Turn this off with
+`"proposeOnMilestone": false`.

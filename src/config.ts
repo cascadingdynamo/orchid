@@ -1,3 +1,4 @@
+import { DEFAULT_RELEASE, releaseConfig, type ReleaseConfig } from "./release/config.js";
 import { docsConfig, type DocsConfig } from "./docs/docs.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -190,6 +191,8 @@ export interface OrchidConfig {
   docs: DocsConfig;
   /** Contract test kits: every file in a registry needs its kit's tests ({name} is the file's base name). */
   contracts: { registry: string; tests: string }[];
+  /** Versioning and releases (`orchid release`): scheme, bumps, tags, version files, changelog, gates. A preset plus overrides. */
+  release: ReleaseConfig;
   /** Claude Code plugins every session in this project needs, as "name@marketplace". `orchid init` enables them; `orchid skills` flags missing ones. */
   requiredPlugins: string[];
 }
@@ -231,6 +234,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   maintenance: { share: 0.2, windowDays: 7, sweepDays: 7, pollWinners: 2 },
   standards: ["risk-review"],
   contracts: [],
+  release: DEFAULT_RELEASE,
   jobKinds: {
     commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
     test: {
@@ -258,6 +262,7 @@ export function loadConfig(root: string): OrchidConfig {
   }
   config.health = healthConfig((raw as { health?: Partial<HealthConfig> }).health);
   config.docs = docsConfig((raw as { docs?: Partial<DocsConfig> }).docs);
+  config.release = releaseConfig((raw as { release?: Partial<ReleaseConfig> }).release);
   try {
     new RegExp(config.health.include);
   } catch {

@@ -27,7 +27,7 @@ export function commandPaths(program: Command): { path: string; usage: string; d
 /** Every config key as a dotted path; open records (gates, lanes, ...) as `key.*`. */
 export function configKeys(): Set<string> {
   const keys = new Set<string>();
-  const open = new Set(["gates", "lanes", "pools", "jobKinds", "health.metrics", "maintenance", "github", "claudeCode", "docs.maxLines", "usage"]);
+  const open = new Set(["gates", "lanes", "pools", "jobKinds", "health.metrics", "maintenance", "github", "claudeCode", "docs.maxLines", "usage", "release.types", "release.changelog.sections", "release.files", "release.prerelease"]);
   const walk = (obj: unknown, prefix: string) => {
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) return;
     for (const [k, v] of Object.entries(obj)) {

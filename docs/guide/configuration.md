@@ -44,6 +44,7 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 - `maintenance`: {"share":0.2,"windowDays":7,"sweepDays":7,"pollWinners":2}
 - `standards`: ["risk-review"]
 - `contracts`: []
+- `release`: {"preset":"semver","scheme":"semver","initial":"0.1.0","tagPrefix":...
 - `jobKinds`: {"commit":{"pool":"test","patterns":[],"maxWaitMinutes":20},"test":...
 <!-- /orchid:generated -->
 

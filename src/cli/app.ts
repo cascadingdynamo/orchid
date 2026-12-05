@@ -38,6 +38,8 @@ import { registerUpdateCommand } from "./update.js";
 import { registerMaintenanceCommands } from "./maintain.js";
 import { registerDocsCommands } from "./docs.js";
 import { registerSetupCommands } from "./setup.js";
+import { registerReleaseCommands } from "./release.js";
+import type { ReleasePublisher } from "../release/publisher.js";
 import { withOrchidEnv } from "../setup/env.js";
 import type { Ask } from "../setup/wizard.js";
 import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
@@ -78,6 +80,8 @@ export interface CliDeps {
   keeper?: () => number | undefined;
   /** Questions for `orchid setup`; default the terminal. */
   ask?: Ask;
+  /** Where `orchid release` publishes; default GitHub through gh for github.repo. */
+  releases?: ReleasePublisher;
 }
 
 async function readStdin(): Promise<string> {
@@ -155,6 +159,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const program = new Command()
     .name("orchid")
     .version(orchidVersion(), "-V, --version", "print Orchid's version (and its commit, in a git checkout)")
+    .enablePositionalOptions()
     .description("Supervisor ledger for a long-running Claude Code orchestrator.")
     .exitOverride()
     .configureOutput({ writeOut: (s) => deps.out(s.trimEnd()), writeErr: (s) => deps.err(s.trimEnd()) });
@@ -1406,6 +1411,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   registerMaintenanceCommands(program, { deps, open, json, refresh, setExit: (code) => (hookExit = code) });
   registerDocsCommands(program, deps, (code) => (hookExit = code));
   registerSetupCommands(program, deps, (code) => (hookExit = code));
+  registerReleaseCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
 
   program
     .command("skills")
