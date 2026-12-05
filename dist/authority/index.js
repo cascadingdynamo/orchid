@@ -9,5 +9,5 @@ export { askerTag, isReservedTag, ownerAnswered, RESERVED_TAG_PREFIXES } from ".
 export { contentAfter, editProblem, OWNER_CONFIG_KEYS, PROTECTED, PROTECTED_FILES, protectedChange, shellWriteProblem } from "./paths.js";
 export { shellAuthorityProblem } from "./bash.js";
 export { clearSupervisorLock, ensureSupervisorLock, LOCK_FILE, LOCK_SETTING, makeSupervisorLock, supervision, writeSupervisorLock } from "./supervised.js";
-export { agentPath, insidePlaces, projectPlaces } from "./places.js";
+export { agentPath, insidePlaces, placeProblem, projectPlaces } from "./places.js";
 export { osProcessView, processVerdict } from "./os.js";

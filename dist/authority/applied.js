@@ -19,6 +19,10 @@ export function asAgentCall(run) {
     // Never inside a Discord interaction either: none of the owner's grants carry into it.
     return current.exit(() => agentCall.run(true, run));
 }
+/** Whether the daemon is carrying out an agent's command right now (src/daemon/agent-call.ts). */
+export function inAgentCall() {
+    return agentCall.getStore() === true;
+}
 /** Note an owner-attributed write to `ledger` made in this process. A no-op unless a watch runs for that ledger here. */
 export function noteOwnerWrite(ledger, key) {
     const mine = notes.get(ledger);

@@ -1,4 +1,5 @@
 import { consumeAnswer } from "../ledger/answers.js";
+import { withoutSafeGitEnv } from "../git/safe.js";
 import { learnRatio } from "../streams/ratio.js";
 import { SECRET_VARS } from "../setup/env.js";
 import { randomUUID } from "node:crypto";
@@ -211,7 +212,8 @@ export class Supervisor {
                     ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
                     : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
             env: {
-                ...process.env,
+                // The daemon's git runs no worktree hooks (src/git/safe.ts); agents' own git keeps them.
+                ...withoutSafeGitEnv(process.env),
                 // Only the daemon that serves this session's commands names its socket (options.env).
                 ORCHID_DAEMON_SOCKET: undefined,
                 ...this.options.env,
