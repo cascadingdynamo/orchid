@@ -2,6 +2,7 @@ import type { CheckRun, CiSource } from "../github/ci.js";
 import type { GitHubAccess, Issue, IssueSource, Milestone, PullRequest } from "../github/issues.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { execRunner, firstLine, type CliRunner } from "./cli.js";
+import type { PullRequestInfo, PullRequests } from "./pulls.js";
 
 /**
  * GitLab through `glab api` (REST v4). Issue numbers are a project's iids, milestone numbers
@@ -174,6 +175,66 @@ export class GlabCiSource implements CiSource {
       const conclusion = { success: "success", failed: r.allow_failure ? "neutral" : "failure", canceled: "cancelled", skipped: "skipped", manual: "skipped" }[r.status] ?? null;
       return { name: r.name, status: conclusion ? "completed" : r.status === "running" ? "in_progress" : "queued", conclusion, url: r.target_url ?? undefined };
     });
+  }
+}
+
+interface RawGlMr {
+  iid: number;
+  web_url: string;
+  title: string;
+  description: string | null;
+  state: "opened" | "closed" | "merged" | "locked";
+  source_branch: string;
+  target_branch: string;
+  sha?: string;
+}
+
+const glMr = (r: RawGlMr): PullRequestInfo => ({
+  number: r.iid,
+  url: r.web_url,
+  title: r.title,
+  body: r.description ?? "",
+  state: r.state === "opened" ? "open" : "closed",
+  merged: r.state === "merged",
+  head: r.source_branch,
+  base: r.target_branch,
+  headSha: r.sha,
+});
+
+/** Merge requests. GitLab has no list of required checks to read: the config's list stands in. */
+export class GlabPullRequests implements PullRequests {
+  private readonly gl: Glab;
+  constructor(repo: string, host?: string, run: CliRunner = execRunner, bin = "glab") {
+    this.gl = new Glab(repo, host, run, bin);
+  }
+
+  async find(branch: string): Promise<PullRequestInfo | undefined> {
+    const rows = (await this.gl.api("GET", `${this.gl.project}/merge_requests`, { source_branch: branch, state: "all", order_by: "created_at", per_page: "5" })) as RawGlMr[];
+    return rows[0] ? glMr(rows[0]) : undefined;
+  }
+
+  async get(number: number): Promise<PullRequestInfo | undefined> {
+    try {
+      return glMr((await this.gl.api("GET", `${this.gl.project}/merge_requests/${number}`)) as RawGlMr);
+    } catch {
+      return undefined;
+    }
+  }
+
+  async create(pr: { head: string; base: string; title: string; body: string }): Promise<PullRequestInfo> {
+    return glMr((await this.gl.api("POST", `${this.gl.project}/merge_requests`, { source_branch: pr.head, target_branch: pr.base, title: pr.title, description: pr.body })) as RawGlMr);
+  }
+
+  async update(number: number, patch: { title?: string; body?: string }): Promise<void> {
+    if (patch.title !== undefined || patch.body !== undefined) await this.gl.api("PUT", `${this.gl.project}/merge_requests/${number}`, { title: patch.title, description: patch.body });
+  }
+
+  async merge(number: number, sha: string): Promise<void> {
+    await this.gl.api("PUT", `${this.gl.project}/merge_requests/${number}/merge`, { sha });
+  }
+
+  async requiredChecks(): Promise<string[] | undefined> {
+    return undefined;
   }
 }
 

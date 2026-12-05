@@ -4,8 +4,9 @@ import { GhIssueSource, type IssueSource } from "../github/issues.js";
 import { GhReleasePublisher, type ReleasePublisher } from "../release/publisher.js";
 import { kindOfHost, parseRemote } from "./remote.js";
 import { execRunner, type CliRunner } from "./cli.js";
-import { GlabCiSource, GlabIssueSource, GlabReleasePublisher } from "./gitlab.js";
-import { TeaCiSource, TeaIssueSource, TeaReleasePublisher } from "./gitea.js";
+import { GlabCiSource, GlabIssueSource, GlabPullRequests, GlabReleasePublisher } from "./gitlab.js";
+import { TeaCiSource, TeaIssueSource, TeaPullRequests, TeaReleasePublisher } from "./gitea.js";
+import { GhPullRequests, type PullRequests } from "./pulls.js";
 
 /**
  * Where the project's issues, CI and releases live. GitHub through gh, GitLab through glab,
@@ -51,6 +52,8 @@ export interface Forge {
   issues(): IssueSource;
   ci(): CiSource;
   releases(): ReleasePublisher;
+  /** Pull (merge) requests, for landing streams on main. */
+  pulls(): PullRequests;
 }
 
 const DEFAULT_HOST: Record<ForgeKind, string> = { github: "github.com", gitlab: "gitlab.com", gitea: "codeberg.org" };
@@ -81,6 +84,7 @@ export function makeForge(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kin
       issues: () => new GlabIssueSource(repo, host, run),
       ci: () => new GlabCiSource(repo, host, run),
       releases: () => new GlabReleasePublisher(repo, host, run),
+      pulls: () => new GlabPullRequests(repo, host, run),
     };
   }
   if (kind === "gitea") {
@@ -96,6 +100,7 @@ export function makeForge(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kin
       issues: () => new TeaIssueSource(repo, o),
       ci: () => new TeaCiSource(repo, o),
       releases: () => new TeaReleasePublisher(repo, o),
+      pulls: () => new TeaPullRequests(repo, o),
     };
   }
   return {
@@ -109,6 +114,7 @@ export function makeForge(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kin
     issues: () => new GhIssueSource(repo),
     ci: () => new GhCiSource(repo),
     releases: () => new GhReleasePublisher(repo),
+    pulls: () => new GhPullRequests(repo, run),
   };
 }
 

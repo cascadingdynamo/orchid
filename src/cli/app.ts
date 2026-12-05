@@ -34,6 +34,8 @@ import { QUESTION_KINDS } from "../ledger/questions.js";
 import { approvalTag, checkMove, enforce, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
+import { afterMerged, currentPr, mergeStreamPr, openStreamPr, prLinksVerdict, prRequired, syncBase } from "../streams/merge.js";
+import type { PullRequests } from "../forge/pulls.js";
 import { joinCommand, runJob } from "../jobs/run.js";
 import { ciVerdict, type CiSource } from "../github/ci.js";
 import { formatGatesReport, gatesReport, streamPromotions } from "../ledger/gates-report.js";
@@ -89,6 +91,8 @@ export interface CliDeps {
   ask?: Ask;
   /** Where `orchid release` publishes; default GitHub through gh for github.repo. */
   releases?: ReleasePublisher;
+  /** Pull requests for `orchid stream pr` and `stream merge`; default the project's forge. */
+  pulls?: PullRequests;
 }
 
 async function readStdin(): Promise<string> {
@@ -863,9 +867,27 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--branch <branch>")
     .option("--worktree <path>")
     .option("--force", "mark it merged although its PR does not link every task's issue")
-    .action((name: string, opts) => {
+    .action(async (name: string, opts) => {
       const p = open();
-      if (opts.status === "merged") {
+      const requirePr = opts.status === "merged" ? prRequired(p.paths.root, loadConfig(p.paths.root)) : undefined;
+      if (requirePr?.on) {
+        // Here a stream reaches main only through its PR (#45): it must be merged on the forge.
+        const config = loadConfig(p.paths.root);
+        const pr = await currentPr(p.ledger, deps.pulls ?? requireForge(p.paths.root, config).pulls(), name);
+        if (!pr?.merged) {
+          p.ledger.logEvent("gate.blocked", { gate: "merge_pr", stream: name, pr: pr?.number ?? null, reason: "no merged PR" });
+          deps.err(`Refused: ${name} has ${pr ? `PR #${pr.number}, not merged` : "no PR"}, and streams here reach main only through a merged PR (${requirePr.why}). Run orchid stream pr ${name}, then orchid stream merge ${name} once CI is green.`);
+          taskExit = 1;
+          return;
+        }
+        const links = prLinksVerdict({ ledger: p.ledger, root: p.paths.root, orchidDir: p.paths.dir, config }, name, pr);
+        if (links.block && !opts.force) {
+          deps.err(`${links.block} (--force to record the merge anyway)`);
+          taskExit = 1;
+          return;
+        }
+        if (links.block || links.warn) deps.err(links.block ?? links.warn!);
+      } else if (opts.status === "merged") {
         // pr_links: the stream's PR should close its tasks' issues ("Closes #n"), so GitHub keeps the record.
         const sig = p.ledger.getSetting(`github.prlinks:${name}`);
         const missing = sig?.split(":")[1] ?? "";
@@ -883,53 +905,81 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             deps.err(what);
           }
         }
-        // A spike skips ratchets while it explores, but cannot reach main until they pass.
-        const config = loadConfig(p.paths.root);
-        if (healthOn(config)) {
-          for (const t of p.ledger.listTasks().filter((x) => x.stream_id === name && isSpike(p.ledger, x.id))) {
-            const record = healthRecord(p.ledger, t.id);
-            const open = record?.findings.filter((f) => !f.allowedBy) ?? [];
-            if (record && !open.length) continue;
-            const gate = open.some((f) => f.behavioural) || !record ? "ratchet" : "ratchet_vanity";
-            const mode = effectiveMode(p.ledger, config, gate, t);
-            const what = `${t.id} is a spike and cannot merge until its ratchets pass: ${record ? open.slice(0, 3).map(formatFinding).join("; ") : "it has no health check"}. Run orchid health --task ${t.id}.`;
-            if ((mode === "block" || mode === "strict") && !opts.force) {
-              p.ledger.logEvent("gate.blocked", { gate, stream: name, task: t.id, reason: what });
-              deps.err(what);
-              taskExit = 1;
-              return;
-            }
-            if (mode !== "off") {
-              p.ledger.logEvent(opts.force ? "gate.forced" : "gate.would_block", { gate, stream: name, task: t.id, reason: what });
-              deps.err(what);
-            }
-          }
-        }
       }
+      if (opts.status === "merged" && spikeHeld(name, !!opts.force)) return;
       const updated = p.ledger.updateStream(name, {
         status: opts.status as StreamStatus | undefined,
         owned_paths: opts.owns,
         branch: opts.branch,
         worktree: opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined,
       });
-      if (opts.status === "merged") {
-        for (const other of p.ledger.listStreams()) {
-          if (other.id === name) continue;
-          if (other.status === "waiting" && other.depends_on.every((d) => p.ledger.getStream(d)?.status === "merged")) {
-            p.ledger.updateStream(other.id, { status: "open" });
-          }
-          // Only streams with work left need main now; a finished one gets it when it merges
-          // (round 4: 12 of 23 workers only merged main into finished streams).
-          if (other.status === "open" && holdsSlot(p.ledger, other) && !awaitingMerge(p.ledger, other)) {
-            const id = `${other.id}-sync-${name}`;
-            if (!p.ledger.getTask(id)) {
-              p.ledger.addTask({ id, title: `Merge main into ${other.id} (after ${name} merged)`, status: "ready", lane: other.lane, stream_id: other.id, priority: 1 });
-            }
-          }
-        }
-      }
+      if (opts.status === "merged") afterMerged(p.ledger, name);
       refresh();
       deps.out(`${updated.id}: ${updated.status}`);
+    });
+
+  /** A spike skips ratchets while it explores, but cannot reach main until they pass. True when held. */
+  const spikeHeld = (name: string, force: boolean): boolean => {
+    const p = open();
+    const config = loadConfig(p.paths.root);
+    if (!healthOn(config)) return false;
+    for (const t of p.ledger.listTasks().filter((x) => x.stream_id === name && isSpike(p.ledger, x.id))) {
+      const record = healthRecord(p.ledger, t.id);
+      const findings = record?.findings.filter((f) => !f.allowedBy) ?? [];
+      if (record && !findings.length) continue;
+      const gate = findings.some((f) => f.behavioural) || !record ? "ratchet" : "ratchet_vanity";
+      const mode = effectiveMode(p.ledger, config, gate, t);
+      const what = `${t.id} is a spike and cannot merge until its ratchets pass: ${record ? findings.slice(0, 3).map(formatFinding).join("; ") : "it has no health check"}. Run orchid health --task ${t.id}.`;
+      if ((mode === "block" || mode === "strict") && !force) {
+        p.ledger.logEvent("gate.blocked", { gate, stream: name, task: t.id, reason: what });
+        deps.err(what);
+        taskExit = 1;
+        return true;
+      }
+      if (mode !== "off") {
+        p.ledger.logEvent(force ? "gate.forced" : "gate.would_block", { gate, stream: name, task: t.id, reason: what });
+        deps.err(what);
+      }
+    }
+    return false;
+  };
+
+  const mergeEnv = () => {
+    const p = open();
+    const config = loadConfig(p.paths.root);
+    const forge = deps.pulls && deps.ci ? undefined : requireForge(p.paths.root, config);
+    return { p, env: { ledger: p.ledger, root: p.paths.root, orchidDir: p.paths.dir, config, pulls: deps.pulls ?? forge!.pulls() }, ci: () => deps.ci ?? forge!.ci() };
+  };
+
+  stream
+    .command("pr <name>")
+    .description("Push the stream's branch (never forced) and open its PR, or update it: Closes, Plan and Decision lines for its tasks.")
+    .action(async (name: string) => {
+      const { env } = mergeEnv();
+      const { pr, created } = await openStreamPr(env, name);
+      deps.out(`${created ? "Opened" : "Updated"} PR #${pr.number} for ${name}: ${pr.url}`);
+    });
+
+  stream
+    .command("merge <name>")
+    .description("Merge the stream's PR through the forge, once its tasks are done and the required CI checks on its head are green; then mark the stream merged.")
+    .action(async (name: string) => {
+      const { p, env, ci } = mergeEnv();
+      if (!p.ledger.getStream(name)) throw new Error(`No stream ${name}.`);
+      if (p.ledger.getStream(name)!.status === "merged") return deps.out(`${name}: merged`);
+      if (spikeHeld(name, false)) return;
+      const r = await mergeStreamPr({ ...env, ci: ci() }, name);
+      for (const w of r.warnings) deps.err(w);
+      if (!r.merged) {
+        deps.err(`Refused: ${name} is not merged.\n${r.problems.map((x) => `- ${x}`).join("\n")}`);
+        taskExit = 1;
+        return;
+      }
+      p.ledger.updateStream(name, { status: "merged" });
+      afterMerged(p.ledger, name);
+      refresh();
+      deps.out(`Merged PR #${r.pr!.number} for ${name}. ${syncBase(p.paths.root, env.config)}`);
+      deps.out(`${name}: merged`);
     });
 
   stream

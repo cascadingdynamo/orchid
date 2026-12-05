@@ -16,6 +16,8 @@ import { areasFor, docAreas } from "../docs/docs.js";
 import { checkEdit } from "../checks/checks.js";
 import { writeHandoff } from "../streams/heal.js";
 import { activeEditor } from "../streams/next.js";
+import { landsOnBase } from "../streams/landing.js";
+import { baseOf, prRequired, remoteOf } from "../streams/merge.js";
 import { gateMode, type OrchidConfig } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
 import type { Project } from "../ledger/project.js";
@@ -374,6 +376,21 @@ function deny(reason: string): HookResult {
   };
 }
 
+/** Refuses `git merge` into main and `git push` to main when the repository requires PRs (#45). */
+function mainLandingGuard(payload: HookPayload, ctx: HookContext, command: string): HookResult | undefined {
+  const root = ctx.project.paths.root;
+  const base = baseOf(ctx.config);
+  const hit = landsOnBase(command, payload.cwd ?? root, base, remoteOf(ctx.config));
+  if (!hit || !prRequired(root, ctx.config).on) return undefined;
+  ctx.project.ledger.logEvent("guard.denied", { tool: "Bash", rule: "main_landing", command: hit.slice(0, 300) }, "hook");
+  const cmd = ctx.config.hookCommand;
+  return deny(
+    `Orchid: \`${hit}\` would land work on ${base} without a PR. Here streams reach ${base} only as a PR with green CI ` +
+      `(and ${base} is protected on the forge, so a direct push is refused there too). Push the stream and open or update its PR with ` +
+      `\`${cmd} stream pr <stream>\`; once CI is green and the owner agrees, \`${cmd} stream merge <stream>\` merges it. To bring ${base} up to date, use \`git merge --ff-only ${remoteOf(ctx.config)}/${base}\`.`,
+  );
+}
+
 /** True when `file` (absolute or relative to root) is inside one of the allowed paths. */
 export function isEditable(file: string, root: string, allowed: string[]): boolean {
   const rel = path.relative(root, path.resolve(root, file)).split(path.sep).join("/");
@@ -439,6 +456,12 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
           `\`${ctx.config.hookCommand} question ask "..." --type confirm|choose|text|poll\`; to show a picture, \`${ctx.config.hookCommand} image <file>\`.`,
       );
     }
+  }
+
+  // Every role: where streams land through PRs, nothing merges into or pushes to main locally.
+  if (tool === "Bash" && /\bgit\b[^\n]*\b(merge|push)\b/.test(String(input.command ?? ""))) {
+    const refused = mainLandingGuard(payload, ctx, String(input.command));
+    if (refused) return refused;
   }
 
   const wrapped = tool === "Bash" && payload.agent_id ? sandboxed(payload, ctx, String(input.command ?? "")) : undefined;

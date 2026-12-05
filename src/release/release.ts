@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Shell } from "../update/update.js";
 import type { ChangelogConfig, ReleaseConfig, VersionFile } from "./config.js";
 import type { ReleasePublisher } from "./publisher.js";
+import { protectedRejection } from "../forge/pulls.js";
 import {
   bumpFor,
   compareVersions,
@@ -342,6 +343,11 @@ export interface RunReleaseOptions {
   /** Compute and gate, change nothing. */
   dryRun?: boolean;
   log?: (line: string) => void;
+  /**
+   * CI on the forge for the commit being released: why it is not green, or undefined when the
+   * required checks all passed on it. Nothing is released unless CI is green (ADR #47).
+   */
+  ci?: (sha: string) => Promise<string | undefined>;
 }
 
 export interface ReleaseResult {
@@ -389,6 +395,12 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
     if (r.code !== 0) throw new Error(`\`${command}\` failed, so no release:\n${(r.stderr || r.stdout).trim().split("\n").slice(-15).join("\n")}`);
     step(`\`${command}\` passed.`);
   }
+  if (o.ci) {
+    const head = git(shell, root, ["rev-parse", "HEAD"]).trim();
+    const notGreen = await o.ci(head);
+    if (notGreen) throw new Error(`CI on ${head.slice(0, 7)} is not green on the forge, so no release: ${notGreen}`);
+    step(`CI on ${head.slice(0, 7)} is green on the forge.`);
+  }
   if (o.dryRun) return { plan, released: false, steps };
 
   const changed: string[] = [];
@@ -408,6 +420,10 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
   step(`Tagged ${plan.tag} at ${target.slice(0, 7)}.`);
   if (config.push) {
     const pushed = shell.run("git", ["push", config.remote, `HEAD:${config.branch}`, plan.tag], root);
+    if (pushed.code !== 0 && protectedRejection(pushed.stderr || pushed.stdout)) {
+      step(`${config.branch} is protected on the forge, so the release commit cannot be pushed to it (expected; not retried). The commit and tag ${plan.tag} are local: put the commit on a branch, land it through a PR with green CI, then push the tag with git push ${config.remote} ${plan.tag}.`);
+      return { plan, released: false, steps };
+    }
     if (pushed.code !== 0) {
       step(`Push failed (${(pushed.stderr || pushed.stdout).trim().split("\n")[0]}). The release commit and tag are local: push them with git push ${config.remote} HEAD:${config.branch} ${plan.tag}.`);
       return { plan, released: false, steps };
