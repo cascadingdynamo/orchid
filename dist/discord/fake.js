@@ -354,6 +354,16 @@ export class FakeChatClient {
         this.post(threadId).authors.push(undefined);
         this.post(threadId).files.push(file.name);
     }
+    async postFilesInThread(threadId, content, files, options) {
+        this.check();
+        const post = this.post(threadId);
+        const id = `m${this.nextId++}`;
+        post.messages.push(content);
+        post.authors.push(undefined);
+        post.files.push(...files.map((f) => f.name));
+        (post.uploads ??= []).push({ id, content, files: files.map((f) => f.name), silent: !!options?.silent });
+        return { id };
+    }
     async postInThread(threadId, content) {
         this.check();
         this.post(threadId).messages.push(content);

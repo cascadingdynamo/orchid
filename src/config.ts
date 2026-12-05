@@ -258,6 +258,11 @@ export interface OrchidConfig {
    * a "via Orchid" line on the PRs and releases Orchid creates. Both on by default.
    */
   attribution: AttributionConfig;
+  /**
+   * Discord: `showAgentImages` posts the pictures agents open to check their work (screenshots,
+   * look-check images) in the stream's thread, silently (src/discord/agent-images.ts). On by default.
+   */
+  discord: { showAgentImages: boolean };
 }
 
 export const CONFIG_FILE = "orchid.config.json";
@@ -294,6 +299,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   skillBash: ["node", "npx", "python3", "python", "ls", "cat", "head", "tail", "wc", "jq", "grep", "find"],
   requiredPlugins: [],
   attribution: DEFAULT_ATTRIBUTION,
+  discord: { showAgentImages: true },
   health: healthConfig(undefined),
   docs: docsConfig(undefined),
   intake: { specFiles: 5 },
@@ -360,6 +366,10 @@ export function loadConfig(root: string): OrchidConfig {
   }
   config.modularity = { ...DEFAULT_CONFIG.modularity, ...((raw as Partial<OrchidConfig>).modularity ?? {}) };
   config.comments = { ...DEFAULT_CONFIG.comments, ...((raw as Partial<OrchidConfig>).comments ?? {}) };
+  const discord = (raw as { discord?: unknown }).discord;
+  if (discord !== undefined && (!discord || typeof discord !== "object" || Array.isArray(discord))) throw new Error(`${CONFIG_FILE}: discord must be an object`);
+  config.discord = { ...DEFAULT_CONFIG.discord, ...((discord as Partial<OrchidConfig["discord"]> | undefined) ?? {}) };
+  if (typeof config.discord.showAgentImages !== "boolean") throw new Error(`${CONFIG_FILE}: discord.showAgentImages must be true or false`);
   config.branches = { ...DEFAULT_CONFIG.branches, ...((raw as Partial<OrchidConfig>).branches ?? {}) };
   if (typeof config.branches.cleanup !== "boolean") throw new Error(`${CONFIG_FILE}: branches.cleanup must be true or false`);
   if (!Number.isInteger(config.branches.archiveAfterDays) || config.branches.archiveAfterDays < 1) throw new Error(`${CONFIG_FILE}: branches.archiveAfterDays must be a whole number of days, 1 or more`);

@@ -45,6 +45,8 @@ export interface FakePost {
   files: string[];
   /** The display name each message was posted under (undefined: the bot itself). */
   authors: (string | undefined)[];
+  /** Messages posted with files through `postFilesInThread`, with their ids and whether they were silent. */
+  uploads?: { id: string; content: string; files: string[]; silent: boolean }[];
 }
 
 /**
@@ -424,6 +426,17 @@ export class FakeChatClient implements ChatClient {
     this.post(threadId).messages.push(content);
     this.post(threadId).authors.push(undefined);
     this.post(threadId).files.push(file.name);
+  }
+
+  async postFilesInThread(threadId: string, content: string, files: { path: string; name: string }[], options?: { silent?: boolean }): Promise<{ id: string }> {
+    this.check();
+    const post = this.post(threadId);
+    const id = `m${this.nextId++}`;
+    post.messages.push(content);
+    post.authors.push(undefined);
+    post.files.push(...files.map((f) => f.name));
+    (post.uploads ??= []).push({ id, content, files: files.map((f) => f.name), silent: !!options?.silent });
+    return { id };
   }
 
   async postInThread(threadId: string, content: string): Promise<void> {

@@ -27,6 +27,10 @@ relative to the repository. When an agent's command reads a worktree's config, e
 inside the project and its worktrees, or the command is refused
 ([agents act through the daemon](authority.md#agents-act-through-the-daemon)).
 
+`discord.showAgentImages` (default `true`) posts the pictures agents open to check their work
+in their stream's thread, without a notification; `false` turns it off for the project. See
+[Pictures agents look at](discord.md#pictures-agents-look-at).
+
 `attribution` holds two switches for credit lines, both `true` by default: `claude` (Claude
 Code's lines) and `orchid` (a "via Orchid" line); see [Credit lines](attribution.md).
 
@@ -64,6 +68,7 @@ Code's lines) and `orchid` (a "via Orchid" line); see [Credit lines](attribution
 - `skillBash`: ["node","npx","python3","python","ls","cat","head","tail","wc","jq"...
 - `requiredPlugins`: []
 - `attribution`: {"claude":true,"orchid":true}
+- `discord`: {"showAgentImages":true}
 - `health`: {"baseline":"orchid.health.json","blockVanity":false,"include":"\\....
 - `docs`: {"map":[],"scan":["README.md","CLAUDE.md","AGENTS.md","ROADMAP.md",...
 - `intake`: {"specFiles":5}

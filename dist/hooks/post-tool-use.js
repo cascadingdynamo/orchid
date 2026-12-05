@@ -1,0 +1,51 @@
+import { ownerNotesText, seeAgentImage, takeOwnerNotes } from "../ledger/agent-images.js";
+/**
+ * The agent side of #91, kept apart from handlers.ts so PreToolUse can change freely. PostToolUse,
+ * installed for Read only, records a picture a stream agent (a subagent, named by `agent_id`)
+ * opened, for its stream's thread. The owner's replies there ride on PreToolUse, which already
+ * runs before every tool call, so they never wait for a Read.
+ */
+export function postToolUse(payload, ctx) {
+    const agent = streamAgent(payload, ctx);
+    const file = payload.tool_input?.file_path;
+    if (agent && payload.tool_name === "Read" && typeof file === "string") {
+        try {
+            seeAgentImage(ctx.project.ledger, ctx.project.paths.dir, ctx.config, agent, file);
+        }
+        catch (err) {
+            // Showing a picture is a courtesy: it never gets in the agent's way.
+            ctx.project.ledger.logEvent("image.seen_failed", { agent: agent.id, error: err.message }, "hook");
+        }
+    }
+    return { exitCode: 0 };
+}
+function streamAgent(payload, ctx) {
+    return payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+}
+/**
+ * PreToolUse with the owner's waiting notes for this agent added as context. A refused call, or one
+ * whose output is not Orchid's JSON, keeps them waiting for the next call.
+ */
+export function withOwnerNotes(pre) {
+    return (payload, ctx) => {
+        const result = pre(payload, ctx);
+        const agent = result.exitCode === 0 ? streamAgent(payload, ctx) : undefined;
+        if (!agent)
+            return result;
+        let out = {};
+        try {
+            out = result.stdout ? JSON.parse(result.stdout) : {};
+        }
+        catch {
+            return result;
+        }
+        if (out.hookSpecificOutput?.permissionDecision === "deny")
+            return result;
+        const notes = takeOwnerNotes(ctx.project.ledger, agent.id);
+        if (!notes.length)
+            return result;
+        const spec = out.hookSpecificOutput ?? {};
+        const context = [spec.additionalContext, ownerNotesText(notes)].filter(Boolean).join("\n");
+        return { ...result, stdout: JSON.stringify({ ...out, hookSpecificOutput: { ...spec, hookEventName: "PreToolUse", additionalContext: context } }) };
+    };
+}

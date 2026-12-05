@@ -37,12 +37,14 @@ describe("orchid init", () => {
 
     const settings = JSON.parse(readFileSync(path.join(repo, ".claude/settings.json"), "utf8"));
     expect(Object.keys(settings.hooks).sort()).toEqual(
-      ["PostCompact", "PreCompact", "PreToolUse", "SessionEnd", "SessionStart", "SubagentStart", "SubagentStop"].sort(),
+      ["PostCompact", "PostToolUse", "PreCompact", "PreToolUse", "SessionEnd", "SessionStart", "SubagentStart", "SubagentStop"].sort(),
     );
     expect(settings.hooks.PreToolUse[0]).toEqual({
       matcher: "*",
       hooks: [{ type: "command", command: "orchid hook pre-tool-use" }],
     });
+    expect(settings.hooks.PostToolUse[0].matcher).toBe("Read");
+    expect(settings.hooks.PostToolUse[0].hooks[0]).toEqual({ type: "command", command: "orchid hook post-tool-use", if: "Read(//**/*.png)" });
     expect(readFileSync(path.join(repo, ".gitignore"), "utf8")).toContain(".orchid/");
     expect(JSON.parse(readFileSync(path.join(repo, "orchid.config.json"), "utf8")).rules).toContain(".orchid-rules/worker.md");
     expect(JSON.parse(readFileSync(path.join(repo, "package.json"), "utf8")).scripts.test).toBe("node --test");

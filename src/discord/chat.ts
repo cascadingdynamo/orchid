@@ -188,6 +188,11 @@ export interface ChatClient {
   sendFile?(channelId: string, content: string, file: { path: string; name: string }): Promise<{ id: string }>;
   /** Post in a forum thread with one file attached. */
   postFileInThread?(threadId: string, content: string, file: { path: string; name: string }): Promise<void>;
+  /**
+   * Post in a forum thread with up to 10 files attached. `silent` sends it without a push or a
+   * sound (Discord's suppress-notifications flag): it is there to look at, not to answer.
+   */
+  postFilesInThread?(threadId: string, content: string, files: { path: string; name: string }[], options?: { silent?: boolean }): Promise<{ id: string }>;
   /** Pin a message, so the board stays at hand. Optional, and best effort: it needs Pin Messages. */
   pinMessage?(channelId: string, messageId: string): Promise<void>;
   onButton(handler: ButtonHandler): void;

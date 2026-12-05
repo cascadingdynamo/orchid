@@ -75,7 +75,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid checkpoint`: Save decisions, next steps and a note to the ledger before a clear.
 - `orchid prompt`: Print the prompt a fresh orchestrator would get.
 - `orchid run [kind] [command]`: Run a test, build or check through the machine-wide queue and record it as evidence: orchid run test -- npm test. Start it in the background from an agent: a Bash call times out long before a busy queue does.
-- `orchid hook <name>`: Run a Claude Code hook (session-start, session-end, pre-compact, post-compact, subagent-start, subagent-stop, pre-tool-use). Reads the payload from stdin.
+- `orchid hook <name>`: Run a Claude Code hook (session-start, session-end, pre-compact, post-compact, subagent-start, subagent-stop, pre-tool-use, post-tool-use). Reads the payload from stdin.
 - `orchid init`: Set up this repository for Orchid: config, roadmap, hooks, .gitignore and the ledger.
 - `orchid catalog`: What the project already has (components, icons, images, style tokens, utilities), so you reuse it instead of making your own.
 - `orchid check`: Check what this branch adds: project pattern rules, module boundaries, and code copied from elsewhere. Records a "check" run as evidence.

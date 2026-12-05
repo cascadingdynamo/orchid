@@ -552,6 +552,15 @@ export class DiscordJsChatClient {
     async postFileInThread(threadId, content, file) {
         await (await this.thread(threadId)).send({ content, files: [{ attachment: file.path, name: file.name }], allowedMentions: { parse: [] } });
     }
+    async postFilesInThread(threadId, content, files, options) {
+        const sent = await (await this.thread(threadId)).send({
+            content,
+            files: files.map((f) => ({ attachment: f.path, name: f.name })),
+            allowedMentions: { parse: [] },
+            ...(options?.silent ? { flags: MessageFlags.SuppressNotifications } : {}),
+        });
+        return { id: sent.id };
+    }
     /** The forum's "Orchid" webhook (Manage Webhooks), for posting under a stream's name. */
     async forumHook(forumId) {
         let hook = this.webhooks.get(forumId);
