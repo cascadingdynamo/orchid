@@ -1,4 +1,5 @@
 import { MAINTENANCE_LANE, maintenanceShare } from "../maintenance/sweep.js";
+import { isIdle } from "../actors/index.js";
 import { existsSync, readFileSync } from "node:fs";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import path from "node:path";
@@ -218,6 +219,8 @@ export function suggestName(ledger: Ledger, task: Pick<Task, "title" | "roadmap_
 }
 
 export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string, root?: string): NextResult {
+  // Idle (src/actors/idle.ts): nothing new starts, so there is nothing next until the owner resumes.
+  if (isIdle(ledger)) return { action: "wait", reason: `Orchid is idle: no new development until the owner resumes. File what the owner asks for with \`${config.hookCommand} task add\`; it goes to the inbox.` };
   const tasks = ledger.listTasks();
   const eff = effectivePriorities(tasks);
   const rank = (t: Task) => [

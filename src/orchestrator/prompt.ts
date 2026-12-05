@@ -5,6 +5,7 @@ import type { Project } from "../ledger/project.js";
 import { renderStateMarkdown } from "../ledger/state.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { prRequired } from "../streams/merge.js";
+import { idleState } from "../actors/index.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 
@@ -101,6 +102,17 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     );
   }
   if (config.roleNote) parts.push("", config.roleNote);
+  const idle = idleState(project.ledger);
+  if (idle) {
+    parts.push(
+      "",
+      "## Orchid is idle",
+      "",
+      `Turned on by ${idle.by} at ${idle.since}. Answer the owner as usual; start no development. Orchid refuses new`,
+      "streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs; running work",
+      `finishes. File what the owner asks for with \`${cmd} task add\` (it goes to the inbox) and say it waits for resume.`,
+    );
+  }
 
   parts.push("", "## Project files", "", `- Roadmap: ${rel(config.roadmap)}`);
   for (const rule of config.rules) parts.push(`- Rules: ${rel(rule)}`);

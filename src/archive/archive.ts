@@ -126,8 +126,12 @@ export function moveToArchive(root: string, paths: string[], note: { reason: str
   return base.split(path.sep).join("/");
 }
 
-/** Carry out the archive requests the owner approved; mark refusals. Returns what moved. */
-export function applyApproved(ledger: Ledger, root: string, hooks: { after?: (r: ArchiveRequest) => void } = {}, now = new Date()): ArchiveRequest[] {
+/**
+ * Carry out the archive requests the owner approved; mark refusals. Returns what moved. `by` is
+ * who carries them out (the approvals actor, or whoever ran the command); the owner's part is
+ * the question they answered, recorded with each event.
+ */
+export function applyApproved(ledger: Ledger, root: string, hooks: { after?: (r: ArchiveRequest) => void; by?: string } = {}, now = new Date()): ArchiveRequest[] {
   const done: ArchiveRequest[] = [];
   for (const r of listArchiveRequests(ledger)) {
     if (r.status !== "asked" || r.question === undefined) continue;
@@ -135,14 +139,14 @@ export function applyApproved(ledger: Ledger, root: string, hooks: { after?: (r:
     if (!q || q.status === "open") continue;
     if (!isYes(q)) {
       save(ledger, { ...r, status: "refused" });
-      ledger.logEvent("archive.refused", { id: r.id, paths: r.paths }, "owner");
+      ledger.logEvent("archive.refused", { id: r.id, paths: r.paths, question: q.id }, hooks.by);
       continue;
     }
     const to = moveToArchive(root, r.paths, { reason: r.reason, by: r.by }, now);
     const next = { ...r, status: "archived" as const, archived_to: to };
     save(ledger, next);
     hooks.after?.(next);
-    ledger.logEvent("archive.done", { id: r.id, paths: r.paths, to, kind: r.kind }, "owner");
+    ledger.logEvent("archive.done", { id: r.id, paths: r.paths, to, kind: r.kind, approved: { question: q.id, at: q.answered_at } }, hooks.by);
     done.push(next);
   }
   return done;

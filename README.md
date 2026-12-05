@@ -47,6 +47,8 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
   and comments; read before adding a module.
 - [Building well](docs/guide/building-well.md): specs for features, the warn-mode standard,
   modularity and comment checks, and lean doc retrieval.
+- [What acts on its own](docs/guide/actors.md): every autonomous part, its switch and trace, and Idle
+  (the orchestrator chats, nothing develops).
 - [Running a project day to day](docs/guide/operations.md): scheduled jobs, sandboxed streams,
   skill management, archiving instead of deleting, recall, and decisions as data.
 - [Gates, code health and docs](docs/guide/quality.md): gate modes, budgets and ratchets,

@@ -16,6 +16,7 @@
     { "name": "merging", "code": ["src/streams/merge.ts", "src/streams/land.ts", "src/streams/landed.ts", "src/streams/revert.ts", "src/forge/pulls.ts"], "docs": ["docs/guide/merging.md"] },
     { "name": "release", "code": ["src/release/**", "src/cli/release.ts"], "docs": ["docs/guide/releases.md"] },
     { "name": "setup", "code": ["src/setup/**", "src/init.ts"], "docs": ["README.md", "docs/guide/setup.md"] },
+    { "name": "actors", "code": ["src/actors/**", "src/discord/trace-batch.ts", "src/discord/idle-notice.ts", "src/cli/actors.ts"], "docs": ["docs/guide/actors.md"] },
     { "name": "updates", "code": ["src/update/**"], "docs": ["docs/guide/updates.md"] }
   ]
 }

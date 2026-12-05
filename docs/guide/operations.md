@@ -4,7 +4,7 @@
 
 What Orchid does between tasks: jobs at set times, where stream commands run, which skills
 agents have, what happens to files nobody needs, and how agents find what was already decided.
-The reasons are in [the decisions](../decisions/README.md).
+The reasons are in [the decisions](../decisions/README.md); what runs on its own, [here](actors.md).
 
 ## Scheduled jobs
 

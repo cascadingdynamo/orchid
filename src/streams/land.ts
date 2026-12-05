@@ -1,4 +1,5 @@
 import type { CiSource } from "../github/ci.js";
+import { actorRuns, trace } from "../actors/index.js";
 import { cleanupMerged, ledgerRecorder, type TidyReport } from "../git/branches.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
@@ -68,9 +69,10 @@ export function finishMerge(env: LandEnv, stream: string): string[] {
   ledger.updateStream(stream, { status: "merged" });
   afterMerged(ledger, stream);
   const after = [syncBase(root, config)];
-  if (config.branches.cleanup && s.branch) {
-    const r: TidyReport = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger));
+  if (config.branches.cleanup && actorRuns(ledger, config, "branchCleanup") && s.branch) {
+    const r: TidyReport = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
     if (r.done.length) after.push(`Cleaned up: ${r.done.join("; ")}.${r.removed.length ? ` Undo with orchid branch restore ${s.branch}.` : ""}`);
+    if (r.done.length) trace(ledger, "branchCleanup", r.done.join("; "));
     after.push(...r.left);
     if (r.done.length || r.left.length) ledger.logEvent("branches.cleaned", { stream, branch: s.branch, done: r.done, left: r.left }, "supervisor");
   }

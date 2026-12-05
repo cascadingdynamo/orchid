@@ -115,3 +115,15 @@ describe("scheduled jobs", () => {
     p.close();
   });
 });
+
+describe("held jobs", () => {
+  it("a held job stays due and runs once when the hold ends", () => {
+    const p = project();
+    addSchedule(p.ledger, { when: "every night", what: "sweep", by: "owner", now: new Date("2026-12-04T10:00:00Z") });
+    const ok = () => ({ level: "ok" as const });
+    expect(tick(p.ledger, at("2026-12-05T03:00:00Z"), ok, "UTC", () => true).run).toEqual([]);
+    expect(tick(p.ledger, at("2026-12-05T04:00:00Z"), ok, "UTC").run.map((s) => s.what)).toEqual(["sweep"]);
+    expect(tick(p.ledger, at("2026-12-05T04:01:00Z"), ok, "UTC").run).toEqual([]);
+    p.close();
+  });
+});

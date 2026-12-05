@@ -1,0 +1,70 @@
+# What acts on its own
+
+<!-- orchid:description Every part of Orchid that acts without you or the orchestrator deciding, its switch and trace; and Idle, which stops development while the orchestrator keeps chatting. -->
+
+## Actors and their switches
+
+Some parts of Orchid act without the orchestrator or you deciding in the moment. Each one is
+listed here, in one registry (`src/actors/registry.ts`), with a switch in `orchid.config.json`
+(`"actors": {"autoLand": false}` turns one off; every actor is on by default, as before).
+`orchid actors` shows each one's state now: on, off, or held by Idle.
+
+Every run checks its switch and Idle, and leaves a trace line logged as the actor itself. Lines
+from actors with no other notice go to #activity, batched: at most one post a minute, and
+while that post is still the newest in the channel, later lines are added to it by an edit.
+Actors whose result already has its notice (an alert, a question, the board) record the line
+in the ledger only. An action you approved says so with the time of your yes ("approvals:
+Archived docs/old.md to .archive/2026-12-05, on your yes to #7 at 02:14"); none is logged as
+"owner".
+
+Development actors stop in Idle; plumbing keeps running. The daemon and Discord read the
+switches on each pass; the supervisor's (`supervisorTimer`, `usageLimit`, `crashRestart`,
+`reconcile`) apply from the next start. `branches.cleanup: false` still turns off both branch
+actors.
+
+<!-- orchid:generated actors -->
+- `actors.githubSync` (issue sync; plumbing; every github.syncMinutes (5)): Syncs forge issues, milestones and the Projects board with the ledger. Off: No sync; `orchid issues sync` still runs it by hand.
+- `actors.autoLand` (auto-land; development; 5 minutes): Opens PRs for finished streams and merges them once checks are green and review is clean. Off: Finished streams wait; merge them with `orchid stream merge`.
+- `actors.branchCleanup` (branch cleanup; plumbing; after each merge): Deletes a merged stream's branch, and its worktree if clean (undo: `orchid branch restore`). Off: Merged branches stay.
+- `actors.branchTidy` (branch tidy; plumbing; daily): Deletes merged branches and archives unmerged ones idle for branches.archiveAfterDays. Off: No daily tidy; `orchid branch tidy` still runs it.
+- `actors.releases` (releases; development; hourly): Asks whether to release a finished milestone, and cuts the release once you say yes. Off: No release questions or releases; `orchid release` still works.
+- `actors.updateOffer` (update offer; plumbing; hourly (checks at most daily)): Looks for a new Orchid release and asks whether to update. Off: No update questions; `orchid update` still works.
+- `actors.updateRestart` (update restart; plumbing; 30 seconds): Restarts Orchid onto an approved update at a task boundary, and announces the result. Off: An approved update waits until you restart Orchid yourself.
+- `actors.approvals` (approvals; plumbing; every minute): Carries out what you said yes to: archive moves, plugin disables, skill writes, decision merges. Off: Your yeses wait; `orchid archive apply`, `orchid skill apply` and `orchid decisions apply` carry them out.
+- `actors.skillRetire` (skill retire; plumbing; daily): Asks whether to retire skills unused for skills.retireAfterDays. Off: No retire questions.
+- `actors.schedules` (scheduled jobs; development; every minute): Runs your scheduled jobs when due (summaries also in Idle; sweeps and orchestrator jobs wait). Off: No scheduled job runs.
+- `actors.healthSweep` (health sweep; development; hourly check, weekly run): Files maintenance candidates and posts the ranking poll. Off: No weekly sweep; `orchid sweep` still runs it.
+- `actors.accountClaims` (account claims; plumbing; 5 minutes): Keeps this project's claim on the account's shared stream slots fresh. Off: Other projects on the account may take this project's slots.
+- `actors.supervisorTimer` (supervisor; plumbing; every minute): Marks stalled workers, hands failed work to fresh agents (not in Idle), relays answers, reminds you of questions, reloads the plugin. Off: None of these: answers reach the orchestrator only when it asks.
+- `actors.usageLimit` (usage limit; plumbing; when the limit is hit; then every minute): Pauses work at the usage limit and resumes it after the reset. Off: Work still pauses at the limit, but resumes only on /orchid resume.
+- `actors.crashRestart` (crash restart; plumbing; after a crash): Restarts a crashed orchestrator with backoff, and clears it after repeated crashes. Off: A crash halts the orchestrator until /orchid resume.
+- `actors.reconcile` (reconcile; plumbing; each orchestrator start): Marks agents whose sessions ended as abandoned or stalled, and reports orphans. Off: Agents keep the status they had.
+- `actors.discordSync` (Discord sync; plumbing; 2 seconds): Mirrors the ledger to Discord: questions, polls, tags, archiving, Waiting on you, change windows. Off: Discord shows no new ledger changes; commands and chat still work.
+- `actors.hooks` (hooks; plumbing; each tool call): Claude Code hooks: refusals and guards (landing, delete, skill writes, Discord, source edits), the sandbox rewrite of Bash, agent and task status. Always on: these are safety rules.
+- `actors.usagePacing` (usage pacing; plumbing; 5 minutes): Lowers the stream cap when usage runs ahead of pace. Off: Streams use maxStreams until the hard limit.
+- `actors.idleTrigger` (idle trigger; plumbing; 5 minutes): Turns on Idle once the release in idle.after exists. Off: idle.after is ignored.
+<!-- /orchid:generated -->
+
+## Idle
+
+Idle keeps the orchestrator on as a chatbot, with its context (no clear), and stops
+development. Turn it on with `orchid idle`, `/orchid idle`, or by setting `idle.after` to a
+release tag (such as `"v0.1.0"`): Orchid goes idle once that tag exists, once per tag. Leave it
+with `/orchid resume`, the **Resume work** button on the Idle notice, or `orchid idle off`. Only
+you turn it on or off; the state is kept in the ledger, so it survives a restart.
+
+While idle, Orchid itself refuses new development, whatever the orchestrator tries:
+
+- The supervisor refuses a new worker (the Agent tool), and the CLI refuses an agent's
+  `stream open`, `agent register --role worker` and task starts (`--status running`).
+  `orchid next` says Orchid is idle.
+- Auto-land, releases, the health sweep and scheduled sweeps and orchestrator jobs are held;
+  a held job runs once after Idle ends. Scheduled summaries still post. A failed or stalled
+  worker gets no fresh agent; its task waits for resume.
+- Anything an agent files with `orchid task add` goes to the inbox, so what you ask for while
+  idle is kept for later.
+
+Work already running finishes. Your own commands from a terminal still go through. Discord
+shows one notice in #alerts when Idle begins, edited when it ends, and the bot's status line
+says Idle (beside the Waiting on you count when something waits). Idle is not `/orchid pause`,
+which stops the orchestrator altogether.
