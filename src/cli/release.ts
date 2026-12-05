@@ -79,6 +79,7 @@ export function registerReleaseCommands(program: Command, ctx: Ctx): void {
       if (deps.env.ORCHID_ROLE && !opts.dryRun) throw new Error("Agents do not cut releases. Ask the owner, or preview with orchid release next.");
       const root = gitRoot(deps.cwd);
       const config = loadConfig(root);
+      if (!config.release.enabled) throw new Error("Versioning is off for this project (release.enabled is false). Set it to true in orchid.config.json to cut releases; orchid release next previews what one would be.");
       const rc = { ...config.release, push: config.release.push && opts.push !== false };
       const repo = config.github?.repo;
       const prev = planRelease({ root, config: rc, shell, override: override(opts) }).previous;

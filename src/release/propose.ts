@@ -41,7 +41,7 @@ export function completeMilestones(ledger: Ledger): string[] {
 
 /** Ask about each newly complete milestone. Returns the questions asked. */
 export function proposeReleases(o: { ledger: Ledger; config: ReleaseConfig; root: string; shell: Shell; now?: Date }): Proposal[] {
-  if (!o.config.proposeOnMilestone) return [];
+  if (!o.config.enabled || !o.config.proposeOnMilestone) return [];
   const list = proposals(o.ledger);
   const asked: Proposal[] = [];
   for (const milestone of completeMilestones(o.ledger)) {

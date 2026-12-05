@@ -23,12 +23,14 @@ to review. It looks at:
 It writes `.orchid/adopt/`:
 
 - `PLAN.md`: what it found and why it chose each draft;
-- `orchid.config.json`: warn mode (gates log and warn, nothing is refused), 2 streams, and the
-  GitHub sync on dry run;
+- `orchid.config.json`: warn mode (gates log and warn, nothing is refused), 2 streams, the
+  issue sync on dry run, and versioning off;
 - `ROADMAP.md`: a first phase that adopts Orchid, then one phase per open milestone;
 - `docs/doc-map.json`: areas whose docs match them by name (docs/parser.md for a src/parser folder).
 
-The release preset follows your tags: semver tags give `semver` (or `tags-only` when no file
+Versioning starts off for an adopted project, since it already releases its own way: Orchid
+won't cut or propose releases until you set `release.enabled` to true. The drafted preset is
+ready for that day. It follows your tags: semver tags give `semver` (or `tags-only` when no file
 carries the version), calendar tags give `calver`, and a different prefix such as `release-`
 is kept. Edit the drafts, then run `orchid adopt --apply`. It copies them into place and never
 over a file you already have. Then run `orchid setup`, `orchid health baseline` (so existing

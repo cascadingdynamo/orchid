@@ -21,6 +21,12 @@ export interface ChangelogConfig {
 }
 
 export interface ReleaseConfig {
+  /**
+   * Versioning on or off. On by default for new projects; `orchid adopt` drafts it off, since an
+   * existing project already has its own way to release. Off: no releases, no milestone
+   * proposals, no versioning standard. `release next` and `release check` still answer.
+   */
+  enabled: boolean;
   preset: string;
   /** "semver", "calver", or a template such as "{major}.{minor}" or "{YY}.{MM}.{micro}". */
   scheme: string;
@@ -55,6 +61,7 @@ export interface ReleaseConfig {
 const SEMVER_TYPES: Record<string, Bump> = { feat: "minor", fix: "patch", perf: "patch" };
 
 const BASE: ReleaseConfig = {
+  enabled: true,
   preset: "semver",
   scheme: "semver",
   initial: "0.1.0",
@@ -113,6 +120,7 @@ export function releaseConfig(raw: Partial<ReleaseConfig> | undefined, where = "
   for (const [type, bump] of Object.entries(merged.types)) {
     if (!BUMPS.includes(bump)) throw new Error(`${where}.types.${type} must be one of ${BUMPS.join(", ")}`);
   }
+  if (typeof merged.enabled !== "boolean") throw new Error(`${where}.enabled must be true or false`);
   if (!BUMPS.includes(merged.breaking)) throw new Error(`${where}.breaking must be one of ${BUMPS.join(", ")}`);
   if (!["major", "minor"].includes(merged.zeroMajor)) throw new Error(`${where}.zeroMajor must be major or minor`);
   if (!["auto", "always", "never"].includes(merged.githubPrerelease)) throw new Error(`${where}.githubPrerelease must be auto, always or never`);

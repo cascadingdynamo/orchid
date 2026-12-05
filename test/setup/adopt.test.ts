@@ -71,7 +71,8 @@ describe("orchid adopt", () => {
 
   it("drafts a warn-mode config with the issue sync on dry run, and a roadmap from milestones", () => {
     const s = { ...surveyProject(existing()), milestones: [{ title: "M1", open: 3 }] };
-    expect(draftConfig(s)).toMatchObject({ enforcement: "warn", maxStreams: 2, github: { repo: "acme/widgets", dryRun: true }, release: { preset: "semver", checks: ["npm test"] } });
+    expect(draftConfig(s)).toMatchObject({ enforcement: "warn", maxStreams: 2, github: { repo: "acme/widgets", dryRun: true }, release: { enabled: false, preset: "semver", checks: ["npm test"] } });
+    expect((draftConfig(s).standards as string[])).not.toContain("versioning");
     expect(draftConfig({ ...s, remote: { host: "gitlab.com", repo: "a/b", url: "" } })).toMatchObject({ github: { repo: "a/b", dryRun: true } });
     expect(draftConfig({ ...s, remote: { host: "git.example.com", repo: "a/b", url: "" } })).not.toHaveProperty("github");
     const roadmap = draftRoadmap(s);
@@ -84,7 +85,7 @@ describe("orchid adopt", () => {
     const repo = existing();
     const r = writeAdoptDrafts(repo, surveyProject(repo));
     expect(r.written.sort()).toEqual([".orchid/adopt/PLAN.md", ".orchid/adopt/ROADMAP.md", ".orchid/adopt/docs/doc-map.json", ".orchid/adopt/orchid.config.json"]);
-    expect(readFileSync(path.join(repo, ".orchid/adopt/PLAN.md"), "utf8")).toMatch(/Release preset\*\*: `semver`, because your tags are semver \(v1\.2\.0\)/);
+    expect(readFileSync(path.join(repo, ".orchid/adopt/PLAN.md"), "utf8")).toMatch(/Versioning: off\.\*\*.*The preset is ready: `semver`, because your tags are semver \(v1\.2\.0\)/);
     expect(JSON.parse(readFileSync(path.join(repo, ".orchid/adopt/docs/doc-map.json"), "utf8"))).toEqual({ areas: [{ name: "parser", code: ["src/parser/**"], docs: ["docs/parser.md"] }] });
 
     write(repo, "ROADMAP.md", "# Mine\n");

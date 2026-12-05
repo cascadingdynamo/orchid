@@ -43,6 +43,7 @@ kinetic (its decision 0002). Every part of it can be set per project, in the `re
 
 | key | default (semver) | meaning |
 |---|---|---|
+| `enabled` | `true` | Versioning on or off. New projects start on; `orchid adopt` drafts it off, because an existing project already releases its own way. Off means no `orchid release`, no milestone proposals and no versioning standard; `release next` and `release check` still answer. |
 | `scheme` | `"semver"` | `"semver"`, `"calver"`, or a template. Semver tokens are `{major}` `{minor}` `{patch}`. Date tokens are `{YYYY}` `{YY}` `{MM}` `{0M}` `{DD}` `{0D}` `{WW}`, and `{micro}` is a counter within the period. Examples: `"{major}.{minor}"`, `"{YY}.{MM}.{micro}"`. |
 | `types` | feat: minor, fix and perf: patch | The bump for each commit type. Types not listed release nothing, so docs, test, chore and refactor alone make no release. |
 | `breaking` | `"major"` | The bump for `feat!:` or a `BREAKING CHANGE:` footer. |

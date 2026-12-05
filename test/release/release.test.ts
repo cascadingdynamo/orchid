@@ -175,6 +175,7 @@ describe("milestone proposals", () => {
     expect(proposeReleases(o)).toEqual([]);
     for (const t of p.ledger.listTasks()) p.ledger.updateTask(t.id, { status: t.id === t1.id ? "done" : "dropped" });
     expect(completeMilestones(p.ledger)).toEqual(["M1"]);
+    expect(proposeReleases({ ...o, config: cfg({ enabled: false }) })).toEqual([]);
     const asked = proposeReleases(o);
     expect(asked).toHaveLength(1);
     const q = p.ledger.getQuestion(asked[0]!.question!)!;
@@ -219,5 +220,17 @@ describe("orchid release", () => {
     expect(cut).toMatchObject({ code: 0, err: "" });
     expect(git(r, "tag", "--list")).toBe("v0.2.0");
     expect(existsSync(path.join(r, "CHANGELOG.md"))).toBe(true);
+  });
+
+  it("refuses to cut a release with versioning off, but still previews", async () => {
+    const r = repo();
+    writeFileSync(path.join(r, "orchid.config.json"), JSON.stringify({ release: { enabled: false, push: false } }));
+    git(r, "add", ".");
+    commit(r, "feat: a");
+    const cut = await orchid(r, {}, "release");
+    expect(cut.code).not.toBe(0);
+    expect(cut.err).toMatch(/Versioning is off for this project/);
+    expect(git(r, "tag", "--list")).toBe("");
+    expect((await orchid(r, {}, "release", "next")).out).toMatch(/^v0.1.0/);
   });
 });

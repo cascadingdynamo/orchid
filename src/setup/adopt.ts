@@ -198,7 +198,7 @@ export function draftRoadmap(s: ProjectSurvey): string {
     "",
     "Orchid runs in warn mode: gates warn and log, nothing is refused yet.",
     "",
-    `Done when: \`orchid doctor\` passes, ${s.testCommand ? `\`${s.testCommand}\` passes through \`orchid run test\`, ` : ""}\`orchid docs check\` and \`orchid release check\` are clean, and the first health baseline is committed.`,
+    `Done when: \`orchid doctor\` passes, ${s.testCommand ? `\`${s.testCommand}\` passes through \`orchid run test\`, ` : ""}\`orchid docs check\` is clean, and the first health baseline is committed.`,
     "",
   ];
   let n = 2;
@@ -218,8 +218,9 @@ export function draftConfig(s: ProjectSurvey): Record<string, unknown> {
     enforcement: "warn",
     maxStreams: 2,
     rules: ["CLAUDE.md"],
-    standards: ["risk-review", "conventional-commits", "docs-check", "versioning"],
-    release: { preset: release.preset, ...(release.tagPrefix !== undefined ? { tagPrefix: release.tagPrefix } : {}), ...(s.testCommand ? { checks: [s.testCommand] } : {}) },
+    standards: ["risk-review", "conventional-commits", "docs-check"],
+    // Off: the project already releases its own way. The preset is ready for when the owner turns it on.
+    release: { enabled: false, preset: release.preset, ...(release.tagPrefix !== undefined ? { tagPrefix: release.tagPrefix } : {}), ...(s.testCommand ? { checks: [s.testCommand] } : {}) },
     ...(github ? { github } : {}),
   };
 }
@@ -243,7 +244,7 @@ then run \`orchid adopt --apply\`. Nothing is copied over a file you already hav
 ## Drafts
 
 - **orchid.config.json**: warn mode (gates log and warn, nothing is refused), 2 streams${s.remote && kindOfHost(s.remote.host) ? `, the issue sync with ${s.remote.host} on dry run (preview it with \`orchid issues sync\`, then set github.dryRun to false)` : s.remote ? `. Orchid can't tell what ${s.remote.host} runs: add "forge": {"kind": "gitlab"} (or github, gitea) to turn on issues and releases there` : ""}.
-- **Release preset**: \`${release.preset}\`${release.tagPrefix !== undefined ? ` with tag prefix "${release.tagPrefix}"` : ""}, because ${release.reason}.
+- **Versioning: off.** Orchid won't cut releases or propose them at milestones; your project keeps releasing its own way. To hand releases to Orchid, set \`release.enabled\` to true. The preset is ready: \`${release.preset}\`${release.tagPrefix !== undefined ? ` with tag prefix "${release.tagPrefix}"` : ""}, because ${release.reason}. Preview with \`orchid release next\` first.
 - **ROADMAP.md**: a first phase that adopts Orchid${s.milestones.length ? `, then one phase per open milestone (${s.milestones.map((m) => m.title).join(", ")})` : ", then a placeholder"}.
 - **docs/doc-map.json**: ${docAreas.length ? `${docAreas.length} area(s) matched to docs by name (${docAreas.map((a) => a.name).join(", ")})` : "no doc matched an area by name; add areas as you go"}.
 

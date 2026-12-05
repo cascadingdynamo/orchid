@@ -88,6 +88,6 @@ export function runStandards(cwd: string, config: OrchidConfig, base?: string): 
   }
   if (on.has("docs-check")) out.push(...docsCheck(cwd, config));
   if (on.has("contract-kits")) out.push(...contractKits(cwd, config.contracts));
-  if (on.has("versioning")) out.push(...checkVersioning({ root: cwd, config: config.release, shell: realShell }).map((message) => ({ standard: "versioning", message })));
+  if (on.has("versioning") && config.release.enabled) out.push(...checkVersioning({ root: cwd, config: config.release, shell: realShell }).map((message) => ({ standard: "versioning", message })));
   return out;
 }
