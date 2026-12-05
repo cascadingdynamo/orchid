@@ -109,12 +109,7 @@ const tipsFile = (root: string) => path.join(backupDir(root), "orchid-tips.json"
  */
 export function saveTips(root: string, now = new Date()): number {
   ensureBackup(root);
-  const lines = execFileSync("git", ["-C", root, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"], { encoding: "utf8" }).trim();
-  const current: Record<string, string> = {};
-  for (const l of lines ? lines.split("\n") : []) {
-    const [sha, ref] = l.split(" ");
-    if (sha && ref) current[ref] = sha;
-  }
+  const current = currentTips(root);
   let saved: Record<string, string> = {};
   try {
     saved = JSON.parse(readFileSync(tipsFile(root), "utf8")) as Record<string, string>;
@@ -276,4 +271,42 @@ export function snapshotKeys(root: string): string[] {
     const out = existsSync(backupDir(root)) ? bgit(root, ["for-each-ref", "--format=%(refname)", "refs/snapshots/"]) : "";
     return [...new Set((out ? out.split("\n") : []).map((r) => r.split("/")[2]!))];
   }
+}
+
+/** What a snapshot holds that its HEAD does not: modified (M), deleted (D) and new, never committed (A). */
+export function snapshotChanges(root: string, commit: string): { path: string; status: "M" | "D" | "A" }[] {
+  let parent = "";
+  try {
+    parent = bgit(root, ["rev-parse", "--verify", "-q", `${commit}^`]);
+  } catch {
+    parent = "";
+  }
+  const out = parent
+    ? bgit(root, ["diff-tree", "-r", "--no-renames", "--name-status", parent, commit])
+    : bgit(root, ["ls-tree", "-r", "--name-only", commit])
+        .split("\n")
+        .filter(Boolean)
+        .map((p) => `A\t${p}`)
+        .join("\n");
+  return (out ? out.split("\n") : []).map((l) => {
+    const [s, p] = l.split("\t");
+    return { path: p!, status: (s === "D" ? "D" : s === "A" ? "A" : "M") as "M" | "D" | "A" };
+  });
+}
+
+/** The branch a worktree has checked out, read from its HEAD file. */
+export function worktreeBranch(worktree: string): string | undefined {
+  try {
+    const dot = path.join(worktree, ".git");
+    const gitdir = lstatSync(dot).isDirectory() ? dot : path.resolve(worktree, /^gitdir:\s*(.+)$/m.exec(readFileSync(dot, "utf8"))![1]!.trim());
+    return /^ref:\s*refs\/heads\/(\S+)$/.exec(readFileSync(path.join(gitdir, "HEAD"), "utf8").trim())?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+/** Every branch and tag tip of the main repository now. */
+export function currentTips(root: string): Record<string, string> {
+  const lines = execFileSync("git", ["-C", root, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"], { encoding: "utf8" }).trim();
+  return Object.fromEntries((lines ? lines.split("\n") : []).map((l) => l.split(" ")).map(([sha, ref]) => [ref!, sha!]));
 }

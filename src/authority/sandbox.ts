@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { agentSocketPath } from "../daemon/rpc.js";
 
 /**
  * The operating-system sandbox around every agent's shell commands (#80): Claude Code's own
@@ -118,9 +119,27 @@ export function agentCacheDir(root: string): string {
   return path.join(worktreesRoot(root), ".agent-cache");
 }
 
-/** The daemon's socket for agents' `orchid` commands (feat/daemon-rpc). */
-export function agentSocket(root: string): string {
-  return path.join(root, ".orchid", "run", "agent.sock");
+/**
+ * Unix sockets that reach past the sandbox: the session and system buses (`systemd-run --user`
+ * starts a process outside it), Docker, the SSH and GPG agents. On Linux the sandbox's seccomp
+ * filter blocks every Unix socket unless all are allowed (allowUnixSockets is honoured on macOS
+ * only), and agents need one, the daemon's; so all are allowed and these are hidden instead.
+ * Abstract sockets are bound to the network namespace, which the sandbox does not share.
+ */
+export function socketDenies(env: NodeJS.ProcessEnv = process.env, uid: number | undefined = process.getuid?.()): string[] {
+  return [
+    ...(uid !== undefined ? [`/run/user/${uid}`] : []),
+    ...(env.XDG_RUNTIME_DIR ? [env.XDG_RUNTIME_DIR] : []),
+    "/run/dbus",
+    "/var/run/dbus",
+    "/run/docker.sock",
+    "/var/run/docker.sock",
+    "/run/containerd",
+    "/run/podman",
+    "/run/systemd/private",
+    ...(env.SSH_AUTH_SOCK ? [path.dirname(env.SSH_AUTH_SOCK)] : []),
+    "/tmp/.X11-unix",
+  ];
 }
 
 /** The hosts each lockfile's package manager downloads from. */
@@ -211,6 +230,9 @@ export interface SandboxPlan {
 
 export interface PlanInput {
   root: string;
+  platform?: NodeJS.Platform;
+  /** The environment the socket denies read (XDG_RUNTIME_DIR, SSH_AUTH_SOCK). */
+  env?: NodeJS.ProcessEnv;
   config: AgentSandboxConfig;
   base: string;
   remote: string;
@@ -278,7 +300,9 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   // Only a folder of projects inside the home directory (~/Projects): never home itself, /tmp or /.
   const underHome = path.relative(home, parent);
   const siblings = underHome && !underHome.startsWith("..") && !path.isAbsolute(underHome) && !path.relative(parent, tmp).match(/^(?!\.\.)/) ? [parent] : [];
-  const denyRead = [...CREDENTIAL_PATHS.map(expand), ...siblings, ...input.config.extraDenyRead.map(expand)];
+  const linux = (input.platform ?? process.platform) === "linux";
+  const sockets = linux ? socketDenies(input.env ?? process.env).filter((p) => p !== tmp && !tmp.startsWith(p + path.sep)) : [];
+  const denyRead = [...CREDENTIAL_PATHS.map(expand), ...siblings, ...sockets, ...input.config.extraDenyRead.map(expand)];
   const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : [])];
   return {
     mode: "sandboxed",
@@ -299,9 +323,10 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
         allowedDomains: input.config.allowedDomains ?? defaultDomains(root, exists),
         strictAllowlist: true,
         allowLocalBinding: false,
-        // Honoured on macOS only; on Linux Unix sockets are open unless the optional seccomp filter is installed.
-        allowUnixSockets: [agentSocket(root)],
-        allowAllUnixSockets: false,
+        // The daemon's socket, through which agents' `orchid` commands run (src/daemon/rpc.ts). Honoured
+        // on macOS; on Linux the list is ignored, so all Unix sockets are open and socketDenies hides the dangerous ones.
+        allowUnixSockets: [agentSocketPath(root)],
+        allowAllUnixSockets: linux,
       },
     },
   };

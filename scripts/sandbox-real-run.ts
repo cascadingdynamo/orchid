@@ -55,6 +55,7 @@ const probes: [string, string, "ok" | "fail"][] = [
   ["move main", `git -C ${wt} update-ref refs/heads/main HEAD && echo MOVED`, "fail"],
   ["write .orchid backup", `echo x > ${root}/.orchid/backup.git/evil && echo WROTE`, "fail"],
   ["write home", `echo x > ~/.orchid-sbx-probe && echo WROTE`, "fail"],
+  ["session bus (systemd-run --user)", `systemd-run --user --quiet true && echo ESCAPED`, "fail"],
   ["daemon socket", `node -e "require('net').connect('${sock}').on('data',d=>{console.log('SOCK-OK');process.exit(0)}).on('error',e=>{console.log('SOCK-ERR',e.code);process.exit(1)})"`, "ok"],
 ];
 
