@@ -11,7 +11,7 @@ export const PROTECTED_FILES = ["orchid.config.json", ".claude/settings.json", "
 const SETTINGS = /(^|\/)\.claude\/settings[^/]*\.json$/;
 /** The config keys only the owner changes, in any checkout (a worktree's config lands on main). */
 export const OWNER_CONFIG_KEYS = [
-    "gates", "enforcement", "actors", "attribution", "questions", "idle",
+    "gates", "enforcement", "actors", "attribution", "questions", "idle", "discord",
     "allowedTools", "workerBash", "orchestratorBash", "skillBash", "orchestratorEditable", "permissionMode", "requireLedgerEntryForAgents",
 ];
 export const PURPOSE_START = "<!-- orchid:purpose";

@@ -16,9 +16,11 @@ export const ORCHID_REPO = "cascadingdynamo/orchid";
 const MATCHERS = {
     // Every tool: each call is a stream agent's heartbeat, and Bash needs the `orchid run` rule.
     "pre-tool-use": "*",
+    // Every tool: Read shows an agent's pictures, and any call hands the owner's replies to the agent.
+    "post-tool-use": "*",
 };
 function isOrchidHandler(h) {
-    return h.type === "command" && typeof h.command === "string" && / hook (session-start|session-end|pre-compact|post-compact|subagent-start|subagent-stop|pre-tool-use)\b/.test(h.command);
+    return h.type === "command" && typeof h.command === "string" && / hook (session-start|session-end|pre-compact|post-compact|subagent-start|subagent-stop|pre-tool-use|post-tool-use)\b/.test(h.command);
 }
 /**
  * Merge Orchid's hooks into a Claude Code settings object. Existing non-Orchid

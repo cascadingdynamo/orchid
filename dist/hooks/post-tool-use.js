@@ -1,0 +1,28 @@
+import { ownerNotesText, seeAgentImage, takeOwnerNotes } from "../ledger/agent-images.js";
+/**
+ * PostToolUse, for stream agents (subagents, named by `agent_id`): a picture the agent opened
+ * with Read is recorded for its stream's thread (#91), and the owner's replies there reach the
+ * agent next to this tool's result. Kept apart from handlers.ts so PreToolUse can change freely.
+ */
+export function postToolUse(payload, ctx) {
+    if (!payload.agent_id)
+        return { exitCode: 0 };
+    const { ledger } = ctx.project;
+    const agent = ledger.listAgents().find((a) => a.session_id === payload.agent_id);
+    if (!agent)
+        return { exitCode: 0 };
+    const file = payload.tool_input?.file_path;
+    if (payload.tool_name === "Read" && typeof file === "string") {
+        try {
+            seeAgentImage(ledger, ctx.project.paths.dir, ctx.config, agent, file);
+        }
+        catch (err) {
+            // Showing a picture is a courtesy: it never gets in the agent's way.
+            ledger.logEvent("image.seen_failed", { agent: agent.id, error: err.message }, "hook");
+        }
+    }
+    const notes = takeOwnerNotes(ledger, agent.id);
+    if (!notes.length)
+        return { exitCode: 0 };
+    return { exitCode: 0, stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: ownerNotesText(notes) } }) };
+}

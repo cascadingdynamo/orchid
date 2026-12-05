@@ -43,6 +43,7 @@ export const DEFAULT_CONFIG = {
     skillBash: ["node", "npx", "python3", "python", "ls", "cat", "head", "tail", "wc", "jq", "grep", "find"],
     requiredPlugins: [],
     attribution: DEFAULT_ATTRIBUTION,
+    discord: { showAgentImages: true },
     health: healthConfig(undefined),
     docs: docsConfig(undefined),
     intake: { specFiles: 5 },
@@ -107,6 +108,12 @@ export function loadConfig(root) {
     }
     config.modularity = { ...DEFAULT_CONFIG.modularity, ...(raw.modularity ?? {}) };
     config.comments = { ...DEFAULT_CONFIG.comments, ...(raw.comments ?? {}) };
+    const discord = raw.discord;
+    if (discord !== undefined && (!discord || typeof discord !== "object" || Array.isArray(discord)))
+        throw new Error(`${CONFIG_FILE}: discord must be an object`);
+    config.discord = { ...DEFAULT_CONFIG.discord, ...(discord ?? {}) };
+    if (typeof config.discord.showAgentImages !== "boolean")
+        throw new Error(`${CONFIG_FILE}: discord.showAgentImages must be true or false`);
     config.branches = { ...DEFAULT_CONFIG.branches, ...(raw.branches ?? {}) };
     if (typeof config.branches.cleanup !== "boolean")
         throw new Error(`${CONFIG_FILE}: branches.cleanup must be true or false`);
