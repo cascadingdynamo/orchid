@@ -2,6 +2,7 @@ import type { Enforcement, OrchidConfig } from "../config.js";
 import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { warningLine } from "../ledger/warnings.js";
+import { precision, precisionBadge } from "../direction/record.js";
 import { activeEditor, holdsSlot, usageBudget, type Budget } from "./next.js";
 
 export const BOARD_STAGES = ["ready", "running", "verifying", "done"] as const;
@@ -36,6 +37,8 @@ export interface Board {
   waiting: { inbox: BoardCard[]; planned: BoardCard[]; ready: BoardCard[] };
   /** One line of warning counts per gate on unfinished tasks, or undefined when there are none. */
   warnings?: string;
+  /** Share of Orchid-found tasks that were fixed rather than dropped, as a badge; undefined before any settled. */
+  precision?: string;
 }
 
 /** One row per stream and a column per task stage (design doc, "Names in the feed and board"). */
@@ -62,5 +65,6 @@ export function buildBoard(ledger: Ledger, config: OrchidConfig): Board {
       ready: loose.filter((t) => t.status === "ready" || t.status === "paused").map(card),
     },
     warnings: warningLine(ledger),
+    precision: precisionBadge(precision(ledger)),
   };
 }

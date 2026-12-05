@@ -982,6 +982,15 @@ export class Supervisor {
           `The owner approved merging stream ${String(e.payload.stream)}${stream?.branch ? ` (branch ${stream.branch})` : ""}. Merge it into the main branch, ` +
             `then \`${config.hookCommand} stream update ${String(e.payload.stream)} --status merged\`.`,
         );
+      } else if (e.kind === "stream.not_now") {
+        // Not now (#86): the stream is dropped and its tasks are back in the inbox. Not an interrupt:
+        // that would end every stream's worker in the turn, not just this one.
+        const moved = (e.payload.moved ?? []) as string[];
+        messages.push(
+          `The owner pressed Not now on stream ${String(e.payload.stream)}. Stop its worker and send it no more work; its worktree and branch keep what it did. ` +
+            `${moved.length ? `Its tasks ${moved.join(", ")} are back in the inbox under Next release; ` : ""}do not work on them or reopen the stream until the owner promotes them. ` +
+            `Its branch ${String(e.payload.branch ?? "")} is kept${e.payload.archive ? ` (archived as ${String(e.payload.archive)})` : ""}. Ask \`${config.hookCommand} next\`.`,
+        );
       } else if (e.kind === "task.retry_requested") {
         messages.push(`The owner asked to retry ${String(e.payload.task)}; it is ready again. Ask \`${config.hookCommand} next\`.`);
       } else if (e.kind === "handoff.requested") {

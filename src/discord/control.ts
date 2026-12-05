@@ -24,7 +24,13 @@ import { isFromOwner } from "./hello.js";
 import type { PushNotifier } from "./notify.js";
 import { Links, linkingClient } from "./links.js";
 import { prRequired } from "../streams/merge.js";
+import { notNow, notNowText, type NotNowResult } from "../direction/not-now.js";
+import { precision, precisionBadge } from "../direction/record.js";
+import { markPromoted, whyLine } from "../direction/serves.js";
 import { projectForge, type ForgeLinks } from "../forge/forge.js";
+
+/** The message under a stream's post that carries its Not now button (#86). */
+const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Next release and stops it. Its branch is kept.";
 
 /** How long an archived, locked or forbidden forum post is left before tagging it again. */
 const TAG_BACKOFF_MS = 60 * 60_000;
@@ -760,6 +766,12 @@ export class ControlBot {
       case "checkpoint":
         await this.post("activity", `Checkpoint ${p.id} saved (${p.source === "auto" ? "automatic" : "by the orchestrator"}).`);
         break;
+      case "stream.not_now":
+        await this.onNotNowDone(p as unknown as NotNowResult);
+        break;
+      case "maintenance.report":
+        await this.post("activity", String(p.text ?? ""));
+        break;
     }
   }
 
@@ -856,8 +868,12 @@ export class ControlBot {
       blocked: `Blocked: ${this.taskName(task)}${where}. See #alerts.`,
       paused: `Paused: ${this.taskName(task)}${where}.`,
     };
-    const text = line[status];
-    if (!text) return;
+    const said = line[status];
+    if (!said) return;
+    // A stream's first mention here opens with why it exists (#86), once.
+    const firstMention = task.stream_id && !this.ledger.getSetting(`why:said:${task.stream_id}`);
+    if (firstMention) this.ledger.setSetting(`why:said:${task.stream_id}`, "1");
+    const text = firstMention ? `${whyLine(this.ledger, task.stream_id!)}\n${said}` : said;
     if (status === "blocked" || status === "paused") await this.postWithShortcut(`${text} React 🔁 to retry it.`, "🔁", { action: "retry", task: task.id });
     else await this.post("orchestrator", text);
     if (status === "done" && task.stream_id) {
@@ -996,6 +1012,8 @@ export class ControlBot {
     if (rest.length) lines.push(`${rest.join(", ")}.`.replace(/^./, (c) => c.toUpperCase()));
     const warnings = warningLine(this.ledger);
     if (warnings) lines.push(warnings);
+    const aim = precisionBadge(precision(this.ledger));
+    if (aim) lines.push(`Orchid-found work: ${aim}`);
     return lines.join("\n");
   }
 
@@ -1351,6 +1369,8 @@ export class ControlBot {
     if (userId !== this.options.ownerId) return reply("Orchid only takes answers from its owner.");
     const t = /^t:([^:]+):(promote|drop|merge)$/.exec(customId);
     if (t) return this.onInboxButton(t[1]!, t[2] as "promote" | "drop" | "merge", reply);
+    const s = /^s:([^:]+):notnow$/.exec(customId);
+    if (s) return this.onNotNow(s[1]!, reply);
     const m = /^q:(\d+):(approve|reject|later|run|decline|change|note|form|o\d+)$/.exec(customId);
     if (!m) return;
     const q = this.ledger.getQuestion(Number(m[1]));
@@ -1608,6 +1628,7 @@ export class ControlBot {
     if (!this.forum || this.ledger.getSetting(`forum:stream:${stream.id}`)) return;
     try {
       const body = [
+        whyLine(this.ledger, stream.id),
         `Stream ${stream.display_name} (${stream.lane} lane)`,
         stream.branch ? `Branch: ${stream.branch}` : "",
         stream.owned_paths.length ? `Owns: ${stream.owned_paths.join(", ")}` : "",
@@ -1631,6 +1652,8 @@ export class ControlBot {
       post ??= await this.client.createForumPost(this.forum.id, title, body, tags);
       this.ledger.setSetting(`forum:stream:${stream.id}`, post.threadId);
       this.ledger.setSetting(`forum:stream:tag:${stream.id}`, names.join(","));
+      const offer = await this.client.sendWithButtons(post.threadId, NOT_NOW_OFFER, [{ id: `s:${stream.id}:notnow`, label: "Not now", style: "secondary" }]);
+      this.ledger.setSetting(`notnow:${stream.id}`, JSON.stringify({ channel: post.threadId, message: offer.id }));
     } catch (err) {
       console.error("creating stream post failed:", (err as Error).message);
     }
@@ -1671,7 +1694,9 @@ export class ControlBot {
 
   private async onStreamUpdated(id: string, to: Partial<Stream>): Promise<void> {
     if (!to.status) return;
-    await this.streamLine(id, `Stream is now ${to.status}.`);
+    // After Not now, its badge is the one notice in the thread.
+    const notNowed = to.status === "dropped" && this.ledger.listEvents({ kind: "stream.not_now", limit: 100_000 }).some((e) => e.payload.stream === id);
+    if (!notNowed) await this.streamLine(id, `Stream is now ${to.status}.`);
     const thread = this.ledger.getSetting(`forum:stream:${id}`);
     if (!thread || !this.forum) return;
     const stream = this.ledger.getStream(id);
@@ -1724,6 +1749,35 @@ export class ControlBot {
     }
   }
 
+  /** Not now on a stream's post (#86): its tasks wait in Next release, it stops, its branch is kept. The badge is the confirmation. */
+  private async onNotNow(streamId: string, reply: (t: string) => Promise<void>): Promise<void> {
+    try {
+      notNow(this.ledger, loadConfig(this.options.project.paths.root), this.options.project.paths.root, streamId, "owner");
+    } catch (err) {
+      return reply((err as Error).message);
+    }
+    this.options.project.snapshot();
+    await this.sync();
+  }
+
+  /**
+   * Not now, pressed here or run as `orchid stream not-now`: the offer's button becomes the badge,
+   * and each moved task gets an inbox card again, since promoting it is the way back.
+   */
+  private async onNotNowDone(r: NotNowResult): Promise<void> {
+    for (const id of r.moved) {
+      this.ledger.setSetting(`inbox:${id}`, undefined);
+      this.pendingInbox.set(id, undefined);
+    }
+    const at = JSON.parse(this.ledger.getSetting(`notnow:${r.stream}`) ?? "null") as { channel: string; message: string } | null;
+    if (!at) return;
+    try {
+      await this.client.editMessage(at.channel, at.message, notNowText(r), []);
+    } catch (err) {
+      console.error("updating the Not now message failed:", (err as Error).message);
+    }
+  }
+
   private async onInboxButton(id: string, action: "promote" | "drop" | "merge", reply: (t: string) => Promise<void>): Promise<void> {
     const task = this.ledger.getTask(id);
     if (!task) return reply(`Task ${id} no longer exists.`);
@@ -1733,6 +1787,7 @@ export class ControlBot {
     if (action === "promote") {
       this.ledger.updateTask(id, { status: "planned" });
       this.ledger.logEvent("task.promoted", { task: id, via: "discord" }, "discord");
+      markPromoted(this.ledger, id, "discord");
       badge = "✅ Promoted";
     } else if (action === "merge" && card.like) {
       this.ledger.updateTask(id, { status: "dropped" });

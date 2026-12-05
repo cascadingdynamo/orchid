@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import type { OrchidConfig } from "../config.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
-import { listBugs, bugHits } from "../bugs/bugs.js";
+import { listBugs, bugHits, getBug } from "../bugs/bugs.js";
+import { addFoundTask, notesSince, type FindingNote } from "../direction/record.js";
 import { ownsPath } from "../streams/next.js";
 import { areaOf, measure, projectAreas } from "./health.js";
 import { docAreas, staleDocs } from "../docs/docs.js";
@@ -11,10 +12,11 @@ import { healthConfig } from "./health-config.js";
 
 /**
  * The weekly health sweep (design doc, "Maintenance"): the largest files, hotspots where churn
- * meets size, duplicated code, areas with weak tests, and bug classes that keep coming back.
- * Each finding becomes a maintenance candidate in the inbox, routed to the stream that owns its
- * area, with its cost and benefit. Once a week a poll asks the owner to rank the open ones, and
- * the top picks are promoted into the maintenance lane.
+ * meets size, duplicated code, areas with weak tests, stale docs, and bug classes that keep
+ * coming back. Metric findings are notes in a short weekly report, never inbox tasks or polls
+ * (owner, 2026-12-05: the first self-run filled its queue with "split handlers.ts" from file-size
+ * sweeps). Only a finding tied to a real bug (a bug class with recorded hits) becomes a task, and
+ * it waits in the inbox under Next release until the owner promotes it.
  */
 
 export const MAINTENANCE_LANE = "maintenance";
@@ -99,56 +101,42 @@ export function sweepCandidates(ledger: Ledger, config: OrchidConfig, root: stri
 
 const idFor = (key: string) => `MAINT-${createHash("sha1").update(key).digest("hex").slice(0, 6).toUpperCase()}`;
 
-/** File new candidates in the inbox (one per finding, never twice), routed to the owning stream. */
-export function fileCandidates(ledger: Ledger, candidates: Candidate[]): Task[] {
+/** A finding tied to a real bug: the bug's id, from a `bug:<id>` candidate. */
+const bugOf = (c: Candidate) => (/^bug:(\d+)$/.exec(c.key) ? Number(c.key.slice(4)) : undefined);
+
+/**
+ * File what the sweep found. A recurring bug with no open task becomes one (once), routed to the
+ * stream that owns its area, in the inbox under Next release. Everything else is a note.
+ */
+export function fileFindings(ledger: Ledger, candidates: Candidate[]): { added: Task[]; notes: Candidate[] } {
   const added: Task[] = [];
+  const notes: Candidate[] = [];
   const streams = ledger.listStreams().filter((s) => s.status !== "dropped" && s.status !== "merged");
   for (const c of candidates) {
+    const bugId = bugOf(c);
+    if (bugId === undefined) {
+      notes.push(c);
+      continue;
+    }
     const id = idFor(c.key);
-    if (ledger.getTask(id) || ledger.getSetting(`sweep:${c.key}`)) continue;
+    const existing = getBug(ledger, bugId)?.task_id;
+    if (ledger.getTask(id) || ledger.getSetting(`sweep:${c.key}`) || (existing && ledger.getTask(existing)?.status !== "dropped")) continue;
     const owner = streams.find((s) => s.id === c.area || (s.owned_paths.length && ownsPath(s.owned_paths, `${c.area}/x`)));
-    const task = ledger.addTask({
-      id,
-      title: `${c.title}. Cost: ${c.cost}. Benefit: ${c.benefit} (${c.why}).`.slice(0, 300),
-      status: "inbox",
-      lane: MAINTENANCE_LANE,
-      ...(owner ? { stream_id: owner.id } : {}),
-    });
+    const task = addFoundTask(
+      ledger,
+      { id, title: `${c.title}. Cost: ${c.cost}. Benefit: ${c.benefit} (${c.why}).`.slice(0, 300), lane: MAINTENANCE_LANE, ...(owner ? { stream_id: owner.id } : {}) },
+      { kind: "bug", ref: `bug#${bugId}`, observed: c.why },
+    );
     ledger.setSetting(`sweep:${c.key}`, id);
     added.push(task);
   }
-  return added;
+  return { added, notes };
 }
 
-export const pollTag = (week: string) => `maintenance-poll:${week}`;
-
-/** The ISO date of this week's Monday, naming the week's poll. */
-export function weekOf(now: number): string {
-  const d = new Date(now);
-  const day = (d.getUTCDay() + 6) % 7;
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - day)).toISOString().slice(0, 10);
-}
-
-/** Ask the owner to rank the open candidates (a poll, at most 10). Once a week. */
-export function postPoll(ledger: Ledger, now = Date.now()): number | undefined {
-  const tag = pollTag(weekOf(now));
-  if (ledger.listQuestions().some((q) => q.agent_id === tag)) return undefined;
-  const open = ledger.listTasks().filter((t) => t.lane === MAINTENANCE_LANE && t.status === "inbox").slice(0, 10);
-  if (open.length < 2) return undefined;
-  const options = open.map((t) => `${t.id} ${t.title}`.slice(0, 55));
-  const q = ledger.askQuestion({
-    agent_id: tag,
-    kind: "poll",
-    multi: true,
-    text: "Maintenance this week: vote for what to fix first. Your top picks go into the maintenance lane. With no votes nothing is picked, and this waits for you.",
-    options,
-    expires_hours: 48,
-    unblocks: "this week's maintenance work",
-  });
-  return q.id;
-}
-
-/** Promote the poll's top picks (by votes, from the poll's recorded counts) into the maintenance lane. */
+/**
+ * Promote the most-voted picks of a poll asked before the sweep stopped asking (the owner's votes
+ * still count) into the maintenance lane.
+ */
 export function applyPoll(ledger: Ledger, config: OrchidConfig): string[] {
   const promoted: string[] = [];
   for (const q of ledger.listQuestions().filter((x) => x.agent_id?.startsWith("maintenance-poll:") && x.status === "answered")) {
@@ -194,7 +182,10 @@ export function maintenanceShare(ledger: Ledger, config: OrchidConfig, now = Dat
 export interface SweepResult {
   promoted: string[];
   added: Task[];
-  poll?: number;
+  /** Metric findings: notes for the report. */
+  notes: Candidate[];
+  /** Findings agents recorded as notes since the last sweep (no reproduced failure). */
+  agentNotes: FindingNote[];
   share: { used: number; target: number; hours: number };
 }
 
@@ -205,23 +196,33 @@ export function sweepDue(ledger: Ledger, config: OrchidConfig, now = Date.now())
   return !Number.isFinite(last) || now - last >= config.maintenance.sweepDays * DAY;
 }
 
-/** One sweep: apply last week's poll, file new candidates, post this week's poll. */
-export function runSweep(ledger: Ledger, config: OrchidConfig, root: string, options: { poll?: boolean; now?: number } = {}): SweepResult {
+/** One sweep: apply an old poll's answer, file bug-tied findings, and write the weekly report (event maintenance.report). */
+export function runSweep(ledger: Ledger, config: OrchidConfig, root: string, options: { now?: number } = {}): SweepResult {
   const now = options.now ?? Date.now();
+  const since = ledger.getSetting("sweep.last") ?? new Date(now - config.maintenance.sweepDays * DAY).toISOString();
   const promoted = applyPoll(ledger, config);
-  const added = fileCandidates(ledger, sweepCandidates(ledger, config, root, now));
-  const poll = options.poll === false ? undefined : postPoll(ledger, now);
+  const { added, notes } = fileFindings(ledger, sweepCandidates(ledger, config, root, now));
+  const agentNotes = notesSince(ledger, since);
   ledger.setSetting("sweep.last", new Date(now).toISOString());
-  ledger.logEvent("maintenance.sweep", { promoted, added: added.map((t) => t.id), poll: poll ?? null });
-  return { promoted, added, poll, share: maintenanceShare(ledger, config, now) };
+  const r: SweepResult = { promoted, added, notes, agentNotes, share: maintenanceShare(ledger, config, now) };
+  ledger.logEvent("maintenance.sweep", { promoted, added: added.map((t) => t.id), notes: notes.length, agentNotes: agentNotes.length });
+  ledger.logEvent("maintenance.report", { text: formatSweep(r) }, "orchid");
+  return r;
 }
 
+const REPORT_LINES = 5;
+
+/** The weekly report: short, one line per note, the rest counted. */
 export function formatSweep(r: SweepResult): string {
+  const all = [...r.notes.map((c) => `${c.title} (${c.why})`), ...r.agentNotes.map((n) => `${n.text} (from ${n.by}: ${n.why})`)];
+  const shown = all.slice(0, REPORT_LINES).map((l) => `- ${l.slice(0, 160)}`);
   return [
-    r.promoted.length ? `Promoted from the poll: ${r.promoted.join(", ")}.` : "",
-    `${r.added.length} new candidate(s) in the inbox${r.added.length ? `: ${r.added.map((t) => t.id).join(", ")}` : ""}.`,
-    r.poll ? `Posted the weekly poll (question #${r.poll}).` : "",
-    `Maintenance share: ${Math.round(r.share.used * 100)}% of ${Math.round(r.share.hours)} stream-hour(s) this week; target ${Math.round(r.share.target * 100)}%.`,
+    `Weekly health report: ${all.length} note(s), not tasks.`,
+    ...shown,
+    all.length > REPORT_LINES ? `- and ${all.length - REPORT_LINES} more (orchid sweep --dry-run lists the metric ones).` : "",
+    r.added.length ? `Bugs that keep coming back, in the inbox under Next release: ${r.added.map((t) => t.id).join(", ")}.` : "",
+    r.promoted.length ? `Promoted from your earlier poll: ${r.promoted.join(", ")}.` : "",
+    `Maintenance share: ${Math.round(r.share.used * 100)}% of ${Math.round(r.share.hours)} stream-hour(s); target ${Math.round(r.share.target * 100)}%.`,
   ]
     .filter(Boolean)
     .join("\n");

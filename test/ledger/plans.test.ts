@@ -31,13 +31,19 @@ Add product.
 ## Text
 `;
 
-function repoWith(enforcement: string) {
+async function repoWith(enforcement: string) {
   const repo = tempRepo();
   writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement, maxStreams: 1, lanes: { fix: { min: 0 }, feature: { min: 0 } } }));
   writeFileSync(path.join(repo, "ROADMAP.md"), ROADMAP);
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "roadmap");
+  await goals(repo);
   return repo;
+}
+
+/** The owner makes the roadmap's phases release goals, so roadmap work agents add starts planned. */
+async function goals(repo: string) {
+  for (const phase of ["Math", "Text"]) await orchid(repo, ["goal", "set", phase]);
 }
 
 const ORCH = { ORCHID_ROLE: "orchestrator" };
@@ -51,7 +57,7 @@ describe("draft plans for roadmap tasks", () => {
   });
 
   it("drafts the plan when a roadmap task is added, and next asks for it to be checked", async () => {
-    const repo = repoWith("block");
+    const repo = await repoWith("block");
     await orchid(repo, ["task", "add", "M1", "Add sum.js", "--ref", "M1: sum"], ORCH);
     const file = path.join(repo, ".orchid", "plans", "M1.md");
     const draft = readFileSync(file, "utf8");
@@ -76,7 +82,7 @@ describe("draft plans for roadmap tasks", () => {
   });
 
   it("lets a draft through in warn mode once the agent gives a reason, logged", async () => {
-    const repo = repoWith("warn");
+    const repo = await repoWith("warn");
     await orchid(repo, ["task", "add", "M2", "Add product.js", "--ref", "M2: product"], ORCH);
     const held = await orchid(repo, ["task", "ready", "M2"], ORCH);
     expect(held.err).toMatch(/\[plan\].*a check of Orchid's draft.*warn ack W\w{6}/s);
@@ -89,7 +95,7 @@ describe("draft plans for roadmap tasks", () => {
   });
 
   it("frees a stream's slot once all its tasks are done, before it is merged", async () => {
-    const repo = repoWith("off");
+    const repo = await repoWith("off");
     await orchid(repo, ["task", "add", "A", "First"]);
     await orchid(repo, ["task", "add", "B", "Second"]);
     await orchid(repo, ["stream", "open", "first", "--task", "A"]);
@@ -105,7 +111,7 @@ describe("draft plans for roadmap tasks", () => {
   });
 
   it("tells the orchestrator to add the roadmap's sections when no task covers them, instead of 'the roadmap may be done'", async () => {
-    const repo = repoWith("warn");
+    const repo = await repoWith("warn");
     // A pre-seeded task without a roadmap ref, like round 3's drill task.
     await orchid(repo, ["task", "add", "DR", "Drill", "--status", "done"]);
     let next = await orchid(repo, ["next"], ORCH);
@@ -134,7 +140,7 @@ describe("draft plans for roadmap tasks", () => {
   });
 
   it("lists the roadmap sections without a task in every orchestrator prompt until they are added", async () => {
-    const repo = repoWith("warn");
+    const repo = await repoWith("warn");
     let prompt = (await orchid(repo, ["prompt"])).out;
     expect(prompt).toContain("## Roadmap sections without a task");
     expect(prompt).toContain("- M1: sum\n- M2: product\n- Text");
@@ -146,7 +152,7 @@ describe("draft plans for roadmap tasks", () => {
   });
 
   it("gives an idle stream the ready tasks whose plans name files in its area", async () => {
-    const repo = repoWith("off");
+    const repo = await repoWith("off");
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement: "off", maxStreams: 3, lanes: { fix: { min: 0 }, feature: { min: 0 } } }));
     await orchid(repo, ["task", "add", "M1", "Sum", "--status", "done"]);
     // Opened for the area with no task yet: it takes work there (a finished stream would not).
@@ -161,7 +167,7 @@ describe("draft plans for roadmap tasks", () => {
   });
 
   it("names new streams by folder, and starts a new stream rather than adding work to a finished one", async () => {
-    const repo = repoWith("off");
+    const repo = await repoWith("off");
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement: "off", maxStreams: 3, lanes: { fix: { min: 0 }, feature: { min: 0 } } }));
     const plan = (id: string, file: string) =>
       writeFileSync(path.join(repo, ".orchid", "plans", `${id}.md`), `# ${id}\n\n## Scope\nx\n\n## Risk\nlow\n\n## Test plan\nnode --test\n\n## Files\n- \`${file}\`\n`);
@@ -182,7 +188,7 @@ describe("draft plans for roadmap tasks", () => {
   });
 
   it("adds a merge-main task only to streams with work left, not to finished ones", async () => {
-    const repo = repoWith("off");
+    const repo = await repoWith("off");
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement: "off", maxStreams: 3, lanes: { fix: { min: 0 }, feature: { min: 0 } } }));
     for (const [s, t, status] of [["math", "M1", "done"], ["text", "X1", "running"], ["web", "W1", "done"]] as const) {
       await orchid(repo, ["task", "add", t, t, "--status", status]);
@@ -195,7 +201,7 @@ describe("draft plans for roadmap tasks", () => {
   });
 
   it("does not ask the same open question twice", async () => {
-    const repo = repoWith("off");
+    const repo = await repoWith("off");
     expect((await orchid(repo, ["question", "ask", "Merge drill and contributing into main?"], ORCH)).out).toBe("1");
     const again = await orchid(repo, ["question", "ask", "Merge drill and contributing into main now?"], ORCH);
     expect(again.out).toBe("1");

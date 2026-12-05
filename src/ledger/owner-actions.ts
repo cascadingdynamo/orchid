@@ -45,6 +45,11 @@ export const OWNER_ACTIONS: OwnerAction[] = [
     label: (a) => `Promote ${a[2]}`,
   },
   {
+    id: "goal-set",
+    match: (a) => a[0] === "goal" && a[1] === "set" && !!a[2] && (a.length === 3 || (a.length === 5 && a[3] === "--text")),
+    label: (a) => `Set goal ${a[2]}`,
+  },
+  {
     id: "release",
     match: (a) => a[0] === "release" && (a[1] === undefined || a[1] === "cut" || a[1]!.startsWith("--")) && !has(a, "--dry-run"),
     label: () => "Cut the release",
@@ -67,7 +72,7 @@ export function ownerAction(line: string): { action: OwnerAction; argv: string[]
   const action = OWNER_ACTIONS.find((a) => a.match(argv));
   if (!action) {
     throw new Error(
-      `"orchid ${argv.join(" ")}" is not an owner action. Owner actions: stream open <name> ... --force, stream update <name> --status merged --force, stream merge <name>, task ready|done|update <id> ... --force, task promote <id>, release [cut]. Anything else you can run yourself.`,
+      `"orchid ${argv.join(" ")}" is not an owner action. Owner actions: stream open <name> ... --force, stream update <name> --status merged --force, stream merge <name>, task ready|done|update <id> ... --force, task promote <id>, goal set <name> [--text ...], release [cut]. Anything else you can run yourself.`,
     );
   }
   return { action, argv };

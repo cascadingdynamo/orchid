@@ -113,6 +113,7 @@ describe("specs", () => {
 
   it("makes a roadmap task drafted as a foundation one, and shows kinds on the roadmap", async () => {
     const r = repo();
+    await orchid(r, ["goal", "set", "Foundations"]);
     await orchid(r, ["task", "add", "B2", "Split huge.ts", "--ref", "Foundation: Split huge.ts", "--milestone", "Foundations"], { ORCHID_ROLE: "orchestrator" });
     expect((await orchid(r, ["task", "show", "B2"])).out).toContain("B2: Split huge.ts");
     const l = new Ledger(path.join(r, ".orchid", "orchid.db"));

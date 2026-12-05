@@ -193,7 +193,8 @@ describe("ControlBot", () => {
     expect(t.client.pinned).toContain(board()[0]!.id);
     t.ledger.updateTask("M1", { status: "running" });
     await t.bot.sync();
-    expect(t.client.inChannel("orchestrator").map((m) => m.content)).toContain("Started **Add sum.js** (M1) in math.");
+    // The stream's first mention opens with why it exists; later ones do not repeat it.
+    expect(t.client.inChannel("orchestrator").map((m) => m.content)).toContain("Why this, why now: nothing recorded.\nStarted **Add sum.js** (M1) in math.");
     expect(board()).toHaveLength(1);
     expect(board()[0]!.content).toContain("working on **Add sum.js** (M1)");
     t.ledger.updateTask("M1", { status: "done" });
@@ -361,7 +362,7 @@ describe("ControlBot", () => {
     await t.bot.sync();
     const thread = t.client.posts[0]!;
     expect(thread.authors).toEqual(["Parser", "Parser"]);
-    expect(thread.messages[0]).toBe("Stream Parser (feature lane)");
+    expect(thread.messages[0]).toBe("Why this, why now: nothing recorded.\nStream Parser (feature lane)");
     t.client.failWebhooks = true;
     t.ledger.updateTask("T1", { status: "running" });
     await t.bot.sync();
