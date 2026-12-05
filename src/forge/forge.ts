@@ -49,6 +49,9 @@ export interface Forge {
   notes: string[];
   /** The web page comparing two tags. */
   compareUrl(from: string, to: string): string;
+  /** The web pages of an issue and a pull (merge) request, for links in Discord. */
+  issueUrl(n: number): string;
+  pullUrl(n: number): string;
   issues(): IssueSource;
   ci(): CiSource;
   releases(): ReleasePublisher;
@@ -80,6 +83,8 @@ export function makeForge(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kin
       features: { issues: true, milestones: true, subIssues: "links", board: false, ci: true, releases: true, prereleases: false },
       notes: ["GitLab has no Projects board like GitHub's: the board is off.", "Epics link their tasks as related issues.", "GitLab releases have no prerelease flag: a prerelease is marked in its name."],
       compareUrl: (from, to) => `https://${host}/${repo}/-/compare/${from}...${to}`,
+      issueUrl: (n) => `https://${host}/${repo}/-/issues/${n}`,
+      pullUrl: (n) => `https://${host}/${repo}/-/merge_requests/${n}`,
       issues: () => new GlabIssueSource(repo, host, run),
       ci: () => new GlabCiSource(repo, host, run),
       releases: () => new GlabReleasePublisher(repo, host, run),
@@ -96,6 +101,8 @@ export function makeForge(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kin
       features: { issues: true, milestones: true, subIssues: "comments", board: false, ci: true, releases: true, prereleases: true },
       notes: ["Gitea and Forgejo have no Projects API: the board is off.", "There are no sub-issues: epics list their tasks in comments."],
       compareUrl: (from, to) => `https://${host}/${repo}/compare/${from}...${to}`,
+      issueUrl: (n) => `https://${host}/${repo}/issues/${n}`,
+      pullUrl: (n) => `https://${host}/${repo}/pulls/${n}`,
       issues: () => new TeaIssueSource(repo, o),
       ci: () => new TeaCiSource(repo, o),
       releases: () => new TeaReleasePublisher(repo, o),
@@ -110,6 +117,8 @@ export function makeForge(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kin
     features: { issues: true, milestones: true, subIssues: "native", board: true, ci: true, releases: true, prereleases: true },
     notes: [],
     compareUrl: (from, to) => `https://${host}/${repo}/compare/${from}...${to}`,
+    issueUrl: (n) => `https://${host}/${repo}/issues/${n}`,
+    pullUrl: (n) => `https://${host}/${repo}/pull/${n}`,
     issues: () => new GhIssueSource(repo),
     ci: () => new GhCiSource(repo),
     releases: () => new GhReleasePublisher(repo),

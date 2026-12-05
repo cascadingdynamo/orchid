@@ -175,13 +175,14 @@ describe("open question reminder", () => {
     await t.supervisor.start();
     await waitFor(() => !t.supervisor.status().turnActive, "idle");
     await new Promise((r) => setTimeout(r, 20));
-    expect(t.alerts.filter((a) => a.startsWith("Question"))).toEqual([]);
+    const reminders = () => t.ledger.listEvents({ kind: "question.reminded" });
+    expect(reminders()).toEqual([]);
     t.clock.now += 31 * 60_000;
-    await waitFor(() => t.alerts.some((a) => a.startsWith("Question")), "reminder");
-    await new Promise((r) => setTimeout(r, 20));
-    expect(t.alerts.filter((a) => a.startsWith("Question"))).toEqual([
-      `Question #${q.id} has waited 30+ minutes and the orchestrator is idle: Remove worktrees wt-t1 to wt-t7?`,
-    ]);
+    await waitFor(() => reminders().length > 0, "reminder");
+    await new Promise((r) => setTimeout(r, 40));
+    // One event, once; Discord turns it into an edit of Waiting on you and one ping. No alert.
+    expect(reminders().map((e) => e.payload)).toEqual([{ id: q.id, minutes: 30 }]);
+    expect(t.alerts.filter((a) => a.startsWith("Question"))).toEqual([]);
     await t.supervisor.stop();
   });
 });

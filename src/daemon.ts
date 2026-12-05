@@ -161,6 +161,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         shared: multi ? { registerCommands: i === 0 } : undefined,
         category: entry.category,
         peers: multi ? () => running.flatMap((r) => (r.bot ? [r.bot] : [])) : undefined,
+        runOwnerCommand: (argv) => runAsOwner(project.paths.root, argv),
       });
       await bot.start();
       const setup = bot.setup;
@@ -457,4 +458,22 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (multi) await options.chat?.client.disconnect();
     },
   };
+}
+
+/**
+ * An owner action pressed in Discord: the orchid CLI, in this process, as the owner. Without an
+ * agent's role or session in the environment, its owner-only checks (--force, promote, release)
+ * let it through, as they do for the owner's own terminal.
+ */
+export async function runAsOwner(root: string, argv: string[]): Promise<{ code: number; output: string }> {
+  const { runCli } = await import("./cli/app.js");
+  const env: NodeJS.ProcessEnv = { ...process.env, ORCHID_ACTOR: "owner (Discord)" };
+  for (const k of ["ORCHID_ROLE", "ORCHID_TASK_ID", "ORCHID_SESSION_ID", "ORCHID_JOB_HELD"]) delete env[k];
+  const lines: string[] = [];
+  try {
+    const code = await runCli(argv, { cwd: root, env, out: (l) => lines.push(l), err: (l) => lines.push(l) });
+    return { code, output: lines.join("\n") };
+  } catch (err) {
+    return { code: 1, output: [...lines, (err as Error).message].join("\n") };
+  }
 }

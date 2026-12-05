@@ -1,15 +1,21 @@
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
 import { eventGate, gatesReport } from "../ledger/gates-report.js";
-import { approvalTag } from "../ledger/gates.js";
 import type { ImagePost } from "../ledger/images.js";
 import { pollAnswer, widgetFor } from "../ledger/questions.js";
+import { projectForge } from "../forge/forge.js";
+import type { HumanTicket } from "../supervisor/supervisor.js";
+import { MessageAcks, DONE, FAILED } from "./acks.js";
+import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
+import { Links } from "./links.js";
+import { answerBadge, answerFromReply, questionButtons, questionText } from "./question-view.js";
+import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
 import type { Agent, LedgerEvent, Question, Stream, Task } from "../ledger/ledger.js";
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { activeEditor, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
 import type { SupervisorListener, SupervisorState } from "../supervisor/supervisor.js";
-import { splitMessage, type Button, type ButtonPress, type FormSubmit, type PollVote, type Reaction, type SelectChoice, type ChatClient, type Forum, type ReplyOptions, type SlashCommand } from "./chat.js";
+import { splitMessage, type ChatMessage, type Button, type ButtonPress, type FormSubmit, type PollVote, type Reaction, type SelectChoice, type ChatClient, type Forum, type ReplyOptions, type SlashCommand } from "./chat.js";
 import path from "node:path";
 import { listSkills, skillsEmbeds } from "../skills/skills.js";
 import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
@@ -25,10 +31,12 @@ export interface SupervisorControl {
     context: { fraction: number } | null;
     compactions: number;
     queuedMessages: number;
+    turnActive?: boolean;
     limit?: { resumeAt: string; window: string | null; pausedTasks: string[] } | null;
   };
   on(listener: SupervisorListener): void;
-  sendFromHuman(text: string, owner?: boolean): void;
+  /** The ticket lets Discord acknowledge the message; a supervisor without one gets 👀 only. */
+  sendFromHuman(text: string, owner?: boolean): HumanTicket | void;
   requestClear(): void;
   pause(): Promise<void>;
   resume(): Promise<void>;
@@ -219,6 +227,14 @@ export interface ControlBotOptions {
   peers?: () => ControlBot[];
   /** The category for this project's channels: default "Orchid" ("Orchid · <label>" with a label); false for none. */
   category?: string | false;
+  /**
+   * Run an owner action (an `orchid` command, as words) as the owner, for an action question's
+   * button. The daemon runs the CLI in-process without an agent's role. Without it the button
+   * says the command cannot run from Discord.
+   */
+  runOwnerCommand?: (argv: string[]) => Promise<{ code: number; output: string }>;
+  /** How often to renew "typing…" while the orchestrator works on the owner's message. */
+  typingMs?: number;
 }
 
 export const COMMANDS: SlashCommand[] = [
@@ -256,23 +272,6 @@ export const COMMANDS: SlashCommand[] = [
   },
 ];
 
-const FORUM_TAGS = ["running", "blocked", "done", "in progress", "needs you", "ready to merge"] as const;
-const STREAM_TAG: Record<string, (typeof FORUM_TAGS)[number] | undefined> = {
-  waiting: "blocked",
-  open: "in progress",
-  review: "in progress",
-  merged: "done",
-  dropped: "done",
-};
-const TASK_TAG: Record<string, (typeof FORUM_TAGS)[number] | undefined> = {
-  running: "running",
-  verifying: "running",
-  paused: "blocked",
-  blocked: "blocked",
-  done: "done",
-  dropped: "done",
-};
-
 type Channel = keyof Omit<ChannelNames, "tasks">;
 const URGENT: ReadonlySet<Channel> = new Set(["inbox", "alerts"]);
 
@@ -293,6 +292,8 @@ export class ControlBot {
   private readonly names: ChannelNames;
   /** Inbox items seen in this sync, with a likely duplicate if one was flagged. */
   private readonly pendingInbox = new Map<string, string | undefined>();
+  readonly acks: MessageAcks;
+  private links: Links;
 
   constructor(
     private readonly client: ChatClient,
@@ -300,6 +301,8 @@ export class ControlBot {
   ) {
     if (!options.ownerId) throw new Error("ownerId is required");
     this.names = { ...DEFAULT_CHANNELS, ...options.channels };
+    this.acks = new MessageAcks(client, { typingMs: options.typingMs });
+    this.links = new Links(client);
   }
 
   private get ledger() {
@@ -308,6 +311,11 @@ export class ControlBot {
 
   async start(): Promise<void> {
     await this.client.connect();
+    try {
+      this.links = new Links(this.client, projectForge(this.options.project.paths.root, loadConfig(this.options.project.paths.root)));
+    } catch {
+      // No forge (or no git): issue and PR numbers show without links.
+    }
     // Try webhooks again after a restart (the owner may have granted Manage Webhooks since).
     this.ledger.setSetting("discord.forumWebhooks", undefined);
     // Channels by saved id; names matter only the first time (or for a client that cannot look ids up).
@@ -332,16 +340,7 @@ export class ControlBot {
     for (const f of setup.failed) await this.post("alerts", `Could not set up ${f.name}: ${f.error}`);
     if (this.options.shared?.registerCommands ?? true) await this.client.registerCommands(COMMANDS);
 
-    this.client.onMessage(async (m) => {
-      if (m.channelId !== this.ids.orchestrator || !isFromOwner(m, this.options.ownerId)) return;
-      const text = m.content.trim();
-      if (!text) return;
-      if (!this.options.supervisor) {
-        await this.post("orchestrator", "No supervisor is running, so there is no orchestrator to talk to.");
-        return;
-      }
-      this.options.supervisor.sendFromHuman(text, true);
-    });
+    this.client.onMessage((m) => this.onOwnerMessage(m));
     this.client.onButton((press) => {
       if (this.options.shared && press.channelId !== this.ids.inbox && press.channelId !== this.ids.orchestrator) return;
       return this.onButton(press);
@@ -360,8 +359,6 @@ export class ControlBot {
     });
 
     this.options.supervisor?.on({
-      // Only the orchestrator's answer to the owner; its step-by-step text stays out of Discord.
-      reply: (t) => void this.post("orchestrator", t),
       alert: (t) => void this.post("alerts", t),
       cleared: (c) =>
         void this.post(
@@ -419,6 +416,48 @@ export class ControlBot {
     }
   }
 
+  // ---- the owner's messages ---------------------------------------------------------
+
+  /**
+   * The owner's messages in #orchestrator and #inbox. A Discord reply to a question's card
+   * answers it; anything else goes to the orchestrator, acknowledged at once (src/discord/acks.ts).
+   */
+  private async onOwnerMessage(m: ChatMessage): Promise<void> {
+    if ((m.channelId !== this.ids.orchestrator && m.channelId !== this.ids.inbox) || !isFromOwner(m, this.options.ownerId)) return;
+    const text = m.content.trim();
+    if (!text) return;
+    await this.acks.seen(m);
+    const card = m.replyToId && m.channelId === this.ids.inbox ? this.ledger.listQuestions().find((q) => q.discord_message_id === m.replyToId) : undefined;
+    if (card) {
+      const problem = await this.answerFromReply(card.id, text);
+      if (problem) await this.acks.replyTo(m, problem);
+      await this.acks.settle(m, problem ? FAILED : DONE);
+      return;
+    }
+    const sup = this.options.supervisor;
+    if (!sup) {
+      await this.acks.replyTo(m, "No supervisor is running, so no orchestrator reads this. Start Orchid with `orchid supervise`.");
+      await this.acks.settle(m, FAILED);
+      return;
+    }
+    const ticket = sup.sendFromHuman(text, true);
+    if (ticket) this.acks.follow(m, ticket, this.queuedLine());
+  }
+
+  /** One line saying why a message waits and when the orchestrator reads it. */
+  private queuedLine(): string {
+    const st = this.options.supervisor?.status();
+    if (!st) return "";
+    if (st.limit) return `Queued: the usage limit is reached. The orchestrator reads this when it resets <t:${Math.round(Date.parse(st.limit.resumeAt) / 1000)}:R>.`;
+    if (st.state === "paused") return "Queued: Orchid is paused. The orchestrator reads this after /orchid resume.";
+    if (st.state === "halted" || st.state === "stopped") return "Queued: the orchestrator is stopped. It reads this after /orchid resume.";
+    if (st.state === "clearing") return "Queued: the orchestrator is reloading. It reads this next.";
+    const ahead = st.queuedMessages - 1;
+    return ahead > 0
+      ? `Queued: the orchestrator is mid-turn; it reads this after ${ahead} earlier message${ahead === 1 ? "" : "s"}.`
+      : "Queued: the orchestrator is mid-turn; it reads this next.";
+  }
+
   // ---- ledger -> Discord ------------------------------------------------------
 
   /** Process ledger events since the last sync. Safe to call at any time. */
@@ -448,6 +487,8 @@ export class ControlBot {
       await this.postWeeklyBugReport();
       await this.updateBoard();
       await this.updateStreamTags();
+      await this.updateTaskTags();
+      await this.updateWaiting();
   }
 
   private async handleEvent(e: LedgerEvent): Promise<void> {
@@ -456,6 +497,12 @@ export class ControlBot {
       case "question.answered":
       case "question.cancelled":
         await this.closeQuestion(Number(p.id));
+        break;
+      case "question.updated":
+        await this.refreshQuestion(Number(p.id));
+        break;
+      case "question.reminded":
+        this.reminded.push(Number(p.id));
         break;
       case "agent.registered": {
         const a = p.agent as Agent;
@@ -473,6 +520,7 @@ export class ControlBot {
         // GitHub sync found a stream's PR or filed its tasks' issues: the thread links them.
         const pr = p.pr as { number: number; url: string } | null;
         const issues = (p.issues ?? []) as { task: string; number: number; url: string }[];
+        if (pr) this.ledger.setSetting(`pr:${String(p.stream)}`, JSON.stringify(pr));
         const parts = [
           ...(pr ? [`PR [#${pr.number}](<${pr.url}>)`] : []),
           ...(issues.length ? [`issues ${issues.map((i) => `[#${i.number}](<${i.url}>) (${i.task})`).join(", ")}`] : []),
@@ -593,8 +641,8 @@ export class ControlBot {
   // ---- #orchestrator: the feed and the board --------------------------------------------
 
   /** A task by name, for people: "**Add sum.js** (M1)". */
-  private taskName(t: Pick<Task, "id" | "title">): string {
-    return `**${t.title}** (${t.id})`;
+  private taskName(t: Pick<Task, "id" | "title"> & { issue?: number | null }): string {
+    return `**${t.title}** (${t.issue ? this.links.issue(t.issue, t.id) : t.id})`;
   }
 
   /**
@@ -617,8 +665,10 @@ export class ControlBot {
     if (status === "done" && task.stream_id) {
       const stream = this.ledger.getStream(task.stream_id);
       if (stream && awaitingMerge(this.ledger, stream)) {
+        const pr = JSON.parse(this.ledger.getSetting(`pr:${stream.id}`) ?? "null") as { number: number; url: string } | null;
+        const thread = this.ledger.getSetting(`forum:stream:${stream.id}`);
         await this.postWithShortcut(
-          `Stream ${stream.display_name} has finished all its tasks and waits to be merged (branch ${stream.branch ?? "?"}). Its slot is free. React ✅ to have the orchestrator merge it.`,
+          `Stream ${thread ? this.links.thread(stream.display_name, thread) : stream.display_name} has finished all its tasks and waits to be merged (branch ${stream.branch ?? "?"}${pr ? `, ${this.links.pr(pr.number)}` : ""}). Its slot is free. React ✅ to have the orchestrator merge it.`,
           "✅",
           { action: "merge", stream: stream.id },
         );
@@ -634,7 +684,8 @@ export class ControlBot {
   private async postWithShortcut(text: string, emoji: string, shortcut: { action: "merge"; stream: string } | { action: "retry"; task: string }): Promise<void> {
     try {
       const msg = await this.client.send(this.ids.orchestrator, text);
-      this.ledger.setSetting(`react:${msg.id}`, JSON.stringify({ ...shortcut, emoji }));
+      this.ledger.setSetting(`react:${msg.id}`, JSON.stringify({ ...shortcut, emoji, text }));
+      if (shortcut.action === "merge") this.ledger.setSetting(SETTING_MERGE_POST(shortcut.stream), msg.id);
       await this.client.addReaction?.(this.ids.orchestrator, msg.id, emoji).catch(() => {});
     } catch (err) {
       console.error(`Discord send to #${this.names.orchestrator} failed:`, (err as Error).message);
@@ -645,52 +696,62 @@ export class ControlBot {
     if (r.userId !== this.options.ownerId || r.channelId !== this.ids.orchestrator) return;
     const raw = this.ledger.getSetting(`react:${r.messageId}`);
     if (!raw) return;
-    const shortcut = JSON.parse(raw) as { action: "merge"; stream: string; emoji: string } | { action: "retry"; task: string; emoji: string };
+    const shortcut = JSON.parse(raw) as ({ action: "merge"; stream: string } | { action: "retry"; task: string }) & { emoji: string; text?: string };
     if (r.emoji !== shortcut.emoji) return;
     this.ledger.setSetting(`react:${r.messageId}`, undefined); // one use
+    // The post's own edit is the confirmation; nothing new is posted.
+    let badge: string;
     if (shortcut.action === "merge") {
       this.ledger.logEvent("stream.merge_approved", { stream: shortcut.stream, via: "discord" }, "owner");
-      await this.post("orchestrator", `Merge of ${this.ledger.getStream(shortcut.stream)?.display_name ?? shortcut.stream} approved; the orchestrator will merge it.`);
+      this.ledger.setSetting(SETTING_MERGE_POST(shortcut.stream), undefined);
+      badge = "✅ Merge approved. The orchestrator merges it next.";
     } else {
       const task = this.ledger.getTask(shortcut.task);
       if (!task || (task.status !== "blocked" && task.status !== "paused")) return;
       this.ledger.updateTask(task.id, { status: "ready" });
       this.ledger.logEvent("task.retry_requested", { task: task.id, via: "discord" }, "owner");
       this.options.project.snapshot();
-      await this.post("orchestrator", `Retrying ${this.taskName(task)}: it is ready again.`);
+      badge = "🔁 Ready again.";
     }
+    if (shortcut.text) await this.client.editMessage(this.ids.orchestrator, r.messageId, `${shortcut.text}\n\n${badge}`).catch(() => {});
+    await this.sync();
   }
 
-  /**
-   * A stream's state for its forum tag, so the tasks forum filters at a glance: needs you (an
-   * open question from one of its agents, or a task paused for the owner), blocked, ready to
-   * merge (all tasks done), in progress, or done (merged or dropped).
-   */
-  streamState(stream: Stream): (typeof FORUM_TAGS)[number] {
-    if (stream.status === "merged" || stream.status === "dropped") return "done";
-    const agents = new Set(this.ledger.listAgents().filter((a) => a.stream_id === stream.id).map((a) => a.id));
-    const tasks = this.ledger.listTasks().filter((t) => t.stream_id === stream.id);
-    if (this.ledger.listQuestions("open").some((q) => q.agent_id && (agents.has(q.agent_id) || tasks.some((t) => q.agent_id === approvalTag(t.id))))) return "needs you";
-    if (tasks.some((t) => t.status === "paused")) return "needs you";
-    if (tasks.some((t) => t.status === "blocked") || stream.status === "waiting") return "blocked";
-    if (awaitingMerge(this.ledger, stream)) return "ready to merge";
-    return "in progress";
+  /** A stream's state tag (src/discord/forum-tags.ts). */
+  streamState(stream: Stream): string {
+    return streamState(this.ledger, stream);
   }
 
+  /** Re-tag posts whose tags differ from their state: every sync, and so a backfill on start. */
   private async updateStreamTags(): Promise<void> {
     if (!this.forum) return;
+    const waiting = tasksWaitingOnOwner(this.ledger);
     for (const stream of this.ledger.listStreams()) {
       const thread = this.ledger.getSetting(`forum:stream:${stream.id}`);
       if (!thread) continue;
-      const state = this.streamState(stream);
-      if (this.ledger.getSetting(`forum:stream:tag:${stream.id}`) === state) continue;
-      const tag = this.forum.tags[state];
-      try {
-        await this.client.setPostTags(thread, tag ? [tag] : []);
-        this.ledger.setSetting(`forum:stream:tag:${stream.id}`, state);
-      } catch (err) {
-        console.error("tagging a stream post failed:", (err as Error).message);
-      }
+      await this.retag(thread, `forum:stream:tag:${stream.id}`, streamTags(this.ledger, stream, waiting));
+    }
+  }
+
+  private async updateTaskTags(): Promise<void> {
+    if (!this.forum) return;
+    const waiting = tasksWaitingOnOwner(this.ledger);
+    for (const task of this.ledger.listTasks()) {
+      const thread = this.ledger.getSetting(`forum:${task.id}`);
+      // A task that moved into a stream's thread keeps its archived post untagged.
+      if (!thread || this.ledger.getSetting(`forum:${task.id}:moved`)) continue;
+      await this.retag(thread, `forum:tag:${task.id}`, taskTags(this.ledger, task, waiting));
+    }
+  }
+
+  private async retag(thread: string, key: string, names: string[]): Promise<void> {
+    const want = names.join(",");
+    if (this.ledger.getSetting(key) === want) return;
+    try {
+      await this.client.setPostTags(thread, tagIdsFor(this.forum!.tags, names));
+      this.ledger.setSetting(key, want);
+    } catch (err) {
+      console.error("tagging a forum post failed:", (err as Error).message);
     }
   }
 
@@ -722,7 +783,7 @@ export class ControlBot {
     const planned = loose.filter((t) => t.status === "planned").length;
     const inbox = loose.filter((t) => t.status === "inbox").length;
     const questions = this.ledger.listQuestions("open").length;
-    const rest = [planned ? `${planned} being planned` : "", inbox ? `${inbox} in the inbox` : "", questions ? `${questions} question${questions === 1 ? "" : "s"} for you in #inbox` : ""].filter(Boolean);
+    const rest = [planned ? `${planned} being planned` : "", inbox ? `${inbox} in the inbox` : "", questions ? `${questions} ${this.links.message("waiting on you", this.ids.inbox, this.ledger.getSetting("discord.waitingMessage"))}` : ""].filter(Boolean);
     if (rest.length) lines.push(`${rest.join(", ")}.`.replace(/^./, (c) => c.toUpperCase()));
     return lines.join("\n");
   }
@@ -750,53 +811,58 @@ export class ControlBot {
 
   // ---- questions ----------------------------------------------------------------
 
-  private questionText(q: Question): string {
-    const from = q.agent_id ? ` from ${q.agent_id}` : "";
-    const how: Record<string, string> = {
-      buttons: "",
-      select: "\nPick one from the list.",
-      form: "\nPress Answer to type your reply.",
-      poll: `\nVote in the poll${q.expires_at ? `; it closes <t:${Math.floor(Date.parse(q.expires_at) / 1000)}:R>` : ""} and then counts as **${q.default_answer}** if nobody votes.`,
-    };
-    const opts = q.options.length && widgetFor(q) === "buttons" ? `\nOptions: ${q.options.join(" / ")}` : "";
-    return `**Question #${q.id}**${from}${this.label}\n${q.text}${opts}${how[widgetFor(q)]}\nOr reply with \`/orchid answer id:${q.id} text:...\``;
+  /** Question ids reminded in this sync: one ping for them together, once each. */
+  private reminded: number[] = [];
+
+  /** Where a question comes from, linked: the asking agent's stream thread and task issue. */
+  private questionFrom(q: Question): string | undefined {
+    const agent = q.agent_id ? this.ledger.getAgent(q.agent_id) : undefined;
+    const taskId = agent?.task_id ?? (q.agent_id?.includes(":") ? q.agent_id.slice(q.agent_id.indexOf(":") + 1) : undefined);
+    const task = taskId ? this.ledger.getTask(taskId) : undefined;
+    const streamId = agent?.stream_id ?? task?.stream_id;
+    const stream = streamId ? this.ledger.getStream(streamId) : undefined;
+    const thread = stream ? this.ledger.getSetting(`forum:stream:${stream.id}`) : undefined;
+    const parts = [
+      stream ? (thread ? this.links.thread(stream.display_name, thread) : stream.display_name) : undefined,
+      agent ? agent.id : q.agent_id && !q.agent_id.includes(":") ? q.agent_id : undefined,
+      task ? `on ${this.taskName(task)}` : undefined,
+    ].filter(Boolean);
+    return parts.length ? parts.join(" · ") : undefined;
   }
 
-  private questionButtons(q: Question): Button[] {
-    if (q.kind === "text") {
-      return [
-        { id: `q:${q.id}:form`, label: "Answer", style: "primary" },
-        { id: `q:${q.id}:later`, label: "Answer later", style: "secondary" },
-      ];
-    }
-    if (q.options.length) {
-      return [
-        ...q.options.slice(0, 4).map((label, i) => ({ id: `q:${q.id}:o${i}`, label: label.slice(0, 80), style: "primary" as const })),
-        { id: `q:${q.id}:later`, label: "Answer later", style: "secondary" },
-      ];
-    }
-    return [
-      { id: `q:${q.id}:approve`, label: "Approve", style: "success" },
-      { id: `q:${q.id}:reject`, label: "Reject", style: "danger" },
-      { id: `q:${q.id}:later`, label: "Answer later", style: "secondary" },
-    ];
+  private pollState(id: number): { card: string; poll: string; closed?: boolean } | null {
+    return JSON.parse(this.ledger.getSetting(`poll:${id}`) ?? "null") as { card: string; poll: string; closed?: boolean } | null;
+  }
+
+  private cardText(q: Question): string {
+    const note = [
+      this.pollState(q.id)?.closed ? "The poll closed with no votes, so nothing was picked. Pick below, or answer later." : "",
+      this.ledger.getSetting(`qnote:${q.id}`) ?? "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    return questionText(q, { label: this.label, from: this.questionFrom(q), note: note || undefined });
+  }
+
+  private cardButtons(q: Question) {
+    return questionButtons(q, !!this.pollState(q.id)?.closed);
   }
 
   /** Post a question with the one control its type maps to (src/ledger/questions.ts). */
   private async sendQuestion(q: Question): Promise<{ id: string }> {
     const widget = widgetFor(q);
     if (widget === "select" && this.client.sendWithSelect) {
-      return this.client.sendWithSelect(this.ids.inbox, this.questionText(q), { id: `q:${q.id}:select`, placeholder: "Choose…", options: q.options });
+      return this.client.sendWithSelect(this.ids.inbox, this.cardText(q), { id: `q:${q.id}:select`, placeholder: "Choose…", options: q.options });
     }
     if (widget === "poll" && this.client.sendPoll) {
-      const card = await this.client.send(this.ids.inbox, this.questionText(q));
+      const card = await this.client.send(this.ids.inbox, this.cardText(q));
       const hours = Math.max(1, Math.ceil((Date.parse(q.expires_at ?? "") - Date.now()) / 3_600_000) || 24);
       const poll = await this.client.sendPoll(this.ids.inbox, `#${q.id}: ${q.text}`.slice(0, 300), q.options, hours, q.multi);
       this.ledger.setSetting(`poll:${q.id}`, JSON.stringify({ card: card.id, poll: poll.id }));
       return card;
     }
     // Buttons, and the fallback for a client without dropdowns or polls (first four options; /orchid answer for the rest).
-    return this.client.sendWithButtons(this.ids.inbox, this.questionText(q), this.questionButtons(q));
+    return this.client.sendWithButtons(this.ids.inbox, this.cardText(q), this.cardButtons(q));
   }
 
   private async postUnsentQuestions(): Promise<void> {
@@ -816,16 +882,38 @@ export class ControlBot {
     }
   }
 
-  /** Close polls whose deadline has passed: the top-voted option(s), or the default. */
+  /**
+   * One question per decision: an asker restated or re-asked an open question, and the ledger
+   * updated it. Edit its card in place; a card whose control changed kind (a dropdown or a poll)
+   * is marked replaced and posted again, so one live card remains.
+   */
+  private async refreshQuestion(id: number): Promise<void> {
+    const q = this.ledger.getQuestion(id);
+    if (!q || q.status !== "open" || !q.discord_message_id || q.discord_message_id === "push-fallback") return;
+    const editable = widgetFor(q) === "buttons" || widgetFor(q) === "form";
+    try {
+      if (editable && !this.ledger.getSetting(`poll:${q.id}`)) {
+        await this.client.editMessage(this.ids.inbox, q.discord_message_id, this.cardText(q), this.cardButtons(q));
+        return;
+      }
+      const msg = await this.sendQuestion(q);
+      await this.client.editMessage(this.ids.inbox, q.discord_message_id, `**Question #${q.id}**: ↪️ ${this.links.message("updated below", this.ids.inbox, msg.id)}`, []);
+      this.ledger.setQuestionMessage(q.id, msg.id);
+    } catch (err) {
+      console.error("updating question message failed:", (err as Error).message);
+    }
+  }
+
+  /** Polls past their deadline: the votes settle them; with none, nothing is picked and they stay open. */
   private async closeDuePolls(): Promise<void> {
     for (const q of this.ledger.listQuestions("open")) {
-      if (q.kind !== "poll" || !q.expires_at || Date.parse(q.expires_at) > Date.now()) continue;
+      if (q.kind !== "poll" || !q.expires_at || Date.parse(q.expires_at) > Date.now() || this.pollState(q.id)?.closed) continue;
       await this.resolvePoll(q, "deadline");
     }
   }
 
   private async resolvePoll(q: Question, why: "deadline" | "vote"): Promise<void> {
-    const ids = JSON.parse(this.ledger.getSetting(`poll:${q.id}`) ?? "null") as { card: string; poll: string } | null;
+    const ids = this.pollState(q.id);
     let counts: number[] = [];
     if (ids && this.client.pollResults) {
       try {
@@ -834,18 +922,23 @@ export class ControlBot {
         console.error("reading poll results failed:", (err as Error).message);
       }
     }
-    const { answer, voted } = pollAnswer(q, counts);
+    const answer = pollAnswer(q, counts);
     if (ids && this.client.endPoll) await this.client.endPoll(this.ids.inbox, ids.poll).catch(() => {});
-    this.ledger.answerQuestion(q.id, answer);
-    this.ledger.logEvent("question.poll_closed", { id: q.id, answer, voted, why, counts });
-    this.options.project.snapshot();
+    this.ledger.logEvent("question.poll_closed", { id: q.id, answer: answer ?? null, voted: answer !== undefined, why, counts });
+    if (answer !== undefined) {
+      this.ledger.answerQuestion(q.id, answer);
+      this.options.project.snapshot();
+      return;
+    }
+    // No votes: no default runs. The question stays in #inbox, now with buttons to pick from.
+    this.ledger.setSetting(`poll:${q.id}`, JSON.stringify({ card: ids?.card ?? q.discord_message_id, poll: ids?.poll ?? "", closed: true }));
+    const card = ids?.card ?? q.discord_message_id;
+    if (card && card !== "push-fallback") await this.client.editMessage(this.ids.inbox, card, this.cardText(q), this.cardButtons(q)).catch(() => {});
   }
 
   private async onPollVote(vote: PollVote): Promise<void> {
     if (vote.userId !== this.options.ownerId) return;
-    const q = this.ledger
-      .listQuestions("open")
-      .find((x) => x.kind === "poll" && (JSON.parse(this.ledger.getSetting(`poll:${x.id}`) ?? "null") as { poll: string } | null)?.poll === vote.messageId);
+    const q = this.ledger.listQuestions("open").find((x) => x.kind === "poll" && this.pollState(x.id)?.poll === vote.messageId);
     // A single-choice poll is settled by the owner's vote; a multi-choice one waits for its deadline.
     if (!q || q.multi) return;
     await this.resolvePoll(q, "vote");
@@ -864,17 +957,35 @@ export class ControlBot {
     await this.answerFromDiscord(Number(m[1]), form.userId, form.value.trim(), form.reply);
   }
 
+  /** Why an answer cannot be taken, or undefined when it can. */
+  private answerProblem(q: Question | undefined, id: number): string | undefined {
+    if (!q) return `Question #${id} no longer exists.`;
+    if (q.status !== "open") return `Question #${q.id} is already settled: ${answerBadge(q)}.`;
+    return undefined;
+  }
+
+  /** Record an answer. The card's edit (a ✅ or ❌ badge) is the confirmation; a reply only says what went wrong. */
   private async answerFromDiscord(id: number, userId: string, answer: string | undefined, reply: (t: string) => Promise<void>): Promise<void> {
     if (userId !== this.options.ownerId) return reply("Orchid only takes answers from its owner.");
     const q = this.ledger.getQuestion(id);
-    if (!q) return reply(`Question #${id} no longer exists.`);
-    if (q.status !== "open") return reply(`Question #${q.id} is already ${q.status}.`);
-    if (!answer) return reply("The answer is empty.");
-    if (q.options.length && !q.options.includes(answer)) return reply("That option no longer exists.");
-    this.ledger.answerQuestion(q.id, answer);
+    const problem = this.answerProblem(q, id) ?? (!answer ? "The answer is empty." : q!.options.length && !q!.options.includes(answer) ? "That option no longer exists." : undefined);
+    if (problem) return reply(problem);
+    this.ledger.answerQuestion(id, answer!);
     this.options.project.snapshot();
-    await reply(`Question #${q.id}: ${answer}.`);
     await this.sync();
+  }
+
+  /** A Discord reply to a question's card. Returns what went wrong, if anything. */
+  private async answerFromReply(id: number, text: string): Promise<string | undefined> {
+    const q = this.ledger.getQuestion(id);
+    const problem = this.answerProblem(q, id);
+    if (problem) return problem;
+    const r = answerFromReply(q!, text);
+    if ("problem" in r) return r.problem;
+    this.ledger.answerQuestion(id, r.answer);
+    this.options.project.snapshot();
+    await this.sync();
+    return undefined;
   }
 
   private async closeQuestion(id: number): Promise<void> {
@@ -882,12 +993,31 @@ export class ControlBot {
     if (!q) return;
     // The supervisor relays the answer to the orchestrator itself (see healStreams).
     if (!q.discord_message_id || q.discord_message_id === "push-fallback") return;
-    const result = q.status === "answered" ? `Answered: **${q.answer}**` : "Cancelled.";
     try {
-      await this.client.editMessage(this.ids.inbox, q.discord_message_id, `${this.questionText(q)}\n\n${result}`, []);
+      await this.client.editMessage(this.ids.inbox, q.discord_message_id, this.cardText(q), []);
     } catch (err) {
       console.error("updating question message failed:", (err as Error).message);
     }
+  }
+
+  /** An owner action's button: run the command as the owner, then show the result on the card. */
+  private async runOwnerAction(q: Question, reply: (t: string) => Promise<void>): Promise<void> {
+    if (!q.action) return reply(`Question #${q.id} has no command to run.`);
+    if (!this.options.runOwnerCommand) return reply("This Orchid cannot run commands from Discord. Answer with Decline, or run it where Orchid runs.");
+    const result = await this.options.runOwnerCommand(q.action);
+    const first = result.output.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 300) ?? "";
+    this.ledger.logEvent("owner.action", { question: q.id, argv: q.action, code: result.code }, "owner");
+    if (result.code === 0) {
+      this.ledger.setSetting(`qnote:${q.id}`, undefined);
+      this.ledger.answerQuestion(q.id, `Done${first ? `: ${first}` : ""}`);
+      this.options.project.snapshot();
+      await this.sync();
+      return;
+    }
+    // Failed: the question stays open with the reason on its card, so it can be tried again or declined.
+    this.ledger.setSetting(`qnote:${q.id}`, `⚠️ Last try failed: ${first || `exit ${result.code}`}`);
+    if (q.discord_message_id) await this.client.editMessage(this.ids.inbox, q.discord_message_id, this.cardText(q), this.cardButtons(q)).catch(() => {});
+    await reply(`It did not run: ${first || `exit ${result.code}`}. Press it again once that is fixed, or Decline.`);
   }
 
   private async onButton(press: ButtonPress): Promise<void> {
@@ -898,40 +1028,92 @@ export class ControlBot {
     const f = /^q:(\d+):form$/.exec(customId);
     if (f) {
       const q = this.ledger.getQuestion(Number(f[1]));
-      if (!q || q.status !== "open") return reply(`Question #${f[1]} is no longer open.`);
-      if (!press.showForm) return reply(`Answer with /orchid answer id:${q.id} text:...`);
-      return press.showForm({ id: `q:${q.id}:form`, title: `Question #${q.id}`.slice(0, 45), label: q.text.slice(0, 45) });
+      const problem = this.answerProblem(q, Number(f[1]));
+      if (problem) return reply(problem);
+      if (!press.showForm) return reply(`Answer with /orchid answer id:${q!.id} text:...`);
+      return press.showForm({ id: `q:${q!.id}:form`, title: `Question #${q!.id}`.slice(0, 45), label: q!.text.slice(0, 45) });
     }
-    const m = /^q:(\d+):(approve|reject|later|o\d+)$/.exec(customId);
+    const m = /^q:(\d+):(approve|reject|later|run|decline|o\d+)$/.exec(customId);
     if (!m) return;
     const q = this.ledger.getQuestion(Number(m[1]));
-    if (!q) return reply(`Question #${m[1]} no longer exists.`);
-    if (q.status !== "open") return reply(`Question #${q.id} is already ${q.status}.`);
+    const problem = this.answerProblem(q, Number(m[1]));
+    if (problem) return reply(problem);
     const action = m[2]!;
-    if (action === "later") return reply(`Question #${q.id} stays open.`);
-    const answer = action === "approve" ? "Approved" : action === "reject" ? "Rejected" : q.options[Number(action.slice(1))];
+    // "Answer later" leaves the card as it is; the press itself is the whole interaction.
+    if (action === "later") return;
+    if (action === "run") return this.runOwnerAction(q!, reply);
+    const answer = action === "approve" ? "Approved" : action === "reject" ? "Rejected" : action === "decline" ? "Declined" : q!.options[Number(action.slice(1))];
     if (answer === undefined) return reply("That option no longer exists.");
-    this.ledger.answerQuestion(q.id, answer);
+    this.ledger.answerQuestion(q!.id, answer);
     this.options.project.snapshot();
-    await reply(`Question #${q.id}: ${answer}.`);
     await this.sync();
+  }
+
+  // ---- waiting on you -------------------------------------------------------------
+
+  /** How many things wait on the owner, for the bot's status. */
+  waitingCount(): number {
+    return waitingItems(this.ledger, this.links, this.ids.inbox, this.ids.orchestrator).length;
+  }
+
+  /**
+   * The pinned "Waiting on you" message, edited in place, never reposted while it exists. A
+   * reminder edits it (⏰) and pings the owner once per item; the bot's status shows the count.
+   */
+  private async updateWaiting(): Promise<void> {
+    const due = this.reminded.splice(0).filter((id) => this.ledger.getQuestion(id)?.status === "open" && !this.ledger.getSetting(SETTING_REMINDED(id)));
+    for (const id of due) this.ledger.setSetting(SETTING_REMINDED(id), "1");
+    const items = waitingItems(this.ledger, this.links, this.ids.inbox, this.ids.orchestrator);
+    const text = waitingText(items, this.label);
+    const id = this.ledger.getSetting("discord.waitingMessage");
+    if (this.ledger.getSetting("discord.waitingText") !== text || !id) {
+      try {
+        if (id) await this.client.editMessage(this.ids.inbox, id, text);
+        else {
+          const msg = await this.client.send(this.ids.inbox, text);
+          this.ledger.setSetting("discord.waitingMessage", msg.id);
+          await this.client.pinMessage?.(this.ids.inbox, msg.id).catch(() => {});
+        }
+        this.ledger.setSetting("discord.waitingText", text);
+      } catch (err) {
+        // The message was deleted: post a new one next time.
+        if (id) this.ledger.setSetting("discord.waitingMessage", undefined);
+        console.error("updating Waiting on you failed:", (err as Error).message);
+      }
+    }
+    if (due.length) {
+      const list = due.map((q) => this.links.message(`#${q}`, this.ids.inbox, this.ledger.getQuestion(q)?.discord_message_id)).join(", ");
+      const minutes = loadConfig(this.options.project.paths.root).questionReminderMinutes;
+      const waiting = this.links.message("Waiting on you", this.ids.inbox, this.ledger.getSetting("discord.waitingMessage"));
+      await this.post("inbox", `<@${this.options.ownerId}> ${list} ${due.length === 1 ? "has" : "have"} waited ${minutes}+ minutes and the orchestrator is idle. See ${waiting}.`);
+    }
+    this.updateStatus(items.length);
+  }
+
+  private updateStatus(mine: number): void {
+    if (!this.client.setStatus) return;
+    const peers = this.options.peers?.() ?? [this];
+    const total = peers.reduce((n, b) => n + (b === this ? mine : b.waitingCount()), 0);
+    const sup = this.options.supervisor?.status();
+    const state = sup?.limit ? "waiting for the usage limit" : sup?.state === "paused" ? "paused" : sup && sup.state !== "stopped" && sup.state !== "halted" ? "working" : "idle";
+    this.client.setStatus(total ? `${total} waiting on you` : state);
   }
 
   // ---- forum ----------------------------------------------------------------------
 
-  private tagIds(status: string): string[] {
-    const tag = TASK_TAG[status];
-    return tag && this.forum?.tags[tag] ? [this.forum.tags[tag]!] : [];
+  private taskTagIds(task: Task): string[] {
+    return this.forum ? tagIdsFor(this.forum.tags, taskTags(this.ledger, task)) : [];
   }
 
   private async createTaskPost(task: Task): Promise<void> {
     if (!this.forum || this.ledger.getSetting(`forum:${task.id}`)) return;
     try {
-      const body = [task.title, task.roadmap_ref ? `Roadmap: ${task.roadmap_ref}` : "", task.depends_on.length ? `Depends on: ${task.depends_on.join(", ")}` : ""]
+      const body = [task.title, task.issue ? `Issue: ${this.links.issue(task.issue)}` : "", task.roadmap_ref ? `Roadmap: ${task.roadmap_ref}` : "", task.depends_on.length ? `Depends on: ${task.depends_on.join(", ")}` : ""]
         .filter(Boolean)
         .join("\n");
-      const post = await this.client.createForumPost(this.forum.id, `${task.id}: ${task.title}`.slice(0, 100), body, this.tagIds(task.status));
+      const post = await this.client.createForumPost(this.forum.id, `${task.id}: ${task.title}`.slice(0, 100), body, this.taskTagIds(task));
       this.ledger.setSetting(`forum:${task.id}`, post.threadId);
+      this.ledger.setSetting(`forum:tag:${task.id}`, taskTags(this.ledger, task).join(","));
     } catch (err) {
       console.error("creating task post failed:", (err as Error).message);
     }
@@ -972,7 +1154,8 @@ export class ControlBot {
     if (!to.status) return;
     try {
       await this.client.setPostArchived(threadId, false);
-      await this.client.setPostTags(threadId, this.tagIds(to.status));
+      await this.client.setPostTags(threadId, this.taskTagIds(task));
+      this.ledger.setSetting(`forum:tag:${task.id}`, taskTags(this.ledger, task).join(","));
       await this.client.postInThread(threadId, `Status: ${to.status}${task.owner_agent ? ` (owner ${task.owner_agent})` : ""}`);
       if (to.status === "done" || to.status === "dropped") await this.client.setPostArchived(threadId, true);
     } catch (err) {
@@ -1016,14 +1199,13 @@ export class ControlBot {
         const id = Number(options.id);
         const text = String(options.text ?? "").trim();
         const q = this.ledger.getQuestion(id);
-        if (!q) return reply(`No question #${options.id}.`, { ephemeral: true });
-        if (q.status !== "open") return reply(`Question #${id} is already ${q.status}.`, { ephemeral: true });
-        if (!text) return reply("The answer is empty.", { ephemeral: true });
+        const problem = this.answerProblem(q, id) ?? (!text ? "The answer is empty." : undefined);
+        if (problem) return reply(problem, { ephemeral: true });
         this.ledger.answerQuestion(id, text);
         this.options.project.snapshot();
-        await reply(`Question #${id} answered.`);
         await this.sync();
-        return;
+        // Discord needs a reply to a command: a compact badge that jumps to the card.
+        return reply(`✅ ${this.links.message(`#${id}`, this.ids.inbox, q!.discord_message_id)}`, { ephemeral: true });
       }
       case "next": {
         const next = nextWork(this.ledger, loadConfig(this.options.project.paths.root), this.options.project.paths.dir, this.options.project.paths.root);
@@ -1089,8 +1271,8 @@ export class ControlBot {
       ]
         .filter(Boolean)
         .join("\n");
-      const tag = STREAM_TAG[stream.status];
-      const tags = tag && this.forum.tags[tag] ? [this.forum.tags[tag]!] : [];
+      const names = streamTags(this.ledger, stream);
+      const tags = tagIdsFor(this.forum.tags, names);
       const title = `${stream.display_name}`.slice(0, 100);
       // Posted under the stream's name through the forum's webhook (round 4: every thread read "Orchid").
       let post: { threadId: string } | undefined;
@@ -1104,6 +1286,7 @@ export class ControlBot {
       }
       post ??= await this.client.createForumPost(this.forum.id, title, body, tags);
       this.ledger.setSetting(`forum:stream:${stream.id}`, post.threadId);
+      this.ledger.setSetting(`forum:stream:tag:${stream.id}`, names.join(","));
     } catch (err) {
       console.error("creating stream post failed:", (err as Error).message);
     }
@@ -1147,9 +1330,9 @@ export class ControlBot {
     await this.streamLine(id, `Stream is now ${to.status}.`);
     const thread = this.ledger.getSetting(`forum:stream:${id}`);
     if (!thread || !this.forum) return;
-    const tag = STREAM_TAG[to.status];
+    const stream = this.ledger.getStream(id);
     try {
-      await this.client.setPostTags(thread, tag && this.forum.tags[tag] ? [this.forum.tags[tag]!] : []);
+      if (stream) await this.retag(thread, `forum:stream:tag:${id}`, streamTags(this.ledger, stream));
       if (to.status === "merged" || to.status === "dropped") await this.client.setPostArchived(thread, true);
     } catch (err) {
       console.error("updating stream post failed:", (err as Error).message);
@@ -1180,7 +1363,7 @@ export class ControlBot {
       this.pendingInbox.delete(id);
       const task = this.ledger.getTask(id);
       if (!task || task.status !== "inbox" || this.ledger.getSetting(`inbox:${id}`)) continue;
-      const from = task.parent ? ` (follow-up to ${task.parent})` : task.issue ? ` (issue #${task.issue})` : "";
+      const from = task.parent ? ` (follow-up to ${task.parent})` : task.issue ? ` (issue ${this.links.issue(task.issue)})` : "";
       const dup = like ? `\nLooks like **${like}**: ${this.ledger.getTask(like)?.title ?? ""}` : "";
       const buttons: Button[] = [
         { id: `t:${id}:promote`, label: "Promote", style: "success" },
@@ -1188,8 +1371,9 @@ export class ControlBot {
         { id: `t:${id}:drop`, label: "Drop", style: "danger" },
       ];
       try {
-        const msg = await this.client.sendWithButtons(this.ids.inbox, `**Inbox: ${id}**${from}${this.label}\n${task.title}\nLane ${task.lane}, severity ${task.severity}.${dup}`, buttons);
-        this.ledger.setSetting(`inbox:${id}`, JSON.stringify({ message: msg.id, like: like ?? null }));
+        const text = `**Inbox: ${id}**${from}${this.label}\n${task.title}\nLane ${task.lane}, severity ${task.severity}.${dup}`;
+        const msg = await this.client.sendWithButtons(this.ids.inbox, text, buttons);
+        this.ledger.setSetting(`inbox:${id}`, JSON.stringify({ message: msg.id, like: like ?? null, text }));
       } catch (err) {
         console.error("posting inbox item failed:", (err as Error).message);
       }
@@ -1199,31 +1383,31 @@ export class ControlBot {
   private async onInboxButton(id: string, action: "promote" | "drop" | "merge", reply: (t: string) => Promise<void>): Promise<void> {
     const task = this.ledger.getTask(id);
     if (!task) return reply(`Task ${id} no longer exists.`);
-    if (task.status !== "inbox") return reply(`${id} is already ${task.status}.`);
-    const card = JSON.parse(this.ledger.getSetting(`inbox:${id}`) ?? "{}") as { message?: string; like?: string | null };
-    let result: string;
+    if (task.status !== "inbox") return reply(`${id} is already ${task.status}; nothing changed.`);
+    const card = JSON.parse(this.ledger.getSetting(`inbox:${id}`) ?? "{}") as { message?: string; like?: string | null; text?: string };
+    let badge: string;
     if (action === "promote") {
       this.ledger.updateTask(id, { status: "planned" });
       this.ledger.logEvent("task.promoted", { task: id, via: "discord" }, "discord");
-      result = "Promoted to planned. It needs a plan file before work starts.";
+      badge = "✅ Promoted";
     } else if (action === "merge" && card.like) {
       this.ledger.updateTask(id, { status: "dropped" });
       this.ledger.logEvent("task.merged", { task: id, into: card.like }, "discord");
-      result = `Merged into ${card.like}.`;
+      badge = `↪️ Merged into ${card.like}`;
     } else {
       this.ledger.updateTask(id, { status: "dropped" });
       this.ledger.logEvent("task.dropped", { task: id, reason: "owner pressed Drop" }, "discord");
-      result = "Dropped.";
+      badge = "❌ Dropped";
     }
     this.options.project.snapshot();
+    // The card's badge is the confirmation; a reply would only repeat it.
     if (card.message) {
       try {
-        await this.client.editMessage(this.ids.inbox, card.message, `**Inbox: ${id}**\n${task.title}\n\n${result}`, []);
+        await this.client.editMessage(this.ids.inbox, card.message, `${card.text ?? `**Inbox: ${id}**\n${task.title}`}\n\n${badge}`, []);
       } catch (err) {
         console.error("updating inbox card failed:", (err as Error).message);
       }
     }
-    await reply(`${id}: ${result}`);
     await this.sync();
   }
 
@@ -1311,7 +1495,7 @@ export class ControlBot {
     const open = tasks.filter((t) => t.status !== "done" && t.status !== "dropped");
     lines.push(`Tasks: ${open.length} open of ${tasks.length}.`);
     const questions = this.ledger.listQuestions("open");
-    lines.push(questions.length ? `Open questions: ${questions.map((q) => `#${q.id}`).join(", ")}.` : "No open questions.");
+    lines.push(questions.length ? `Open questions: ${questions.map((q) => this.links.message(`#${q.id}`, this.ids.inbox, q.discord_message_id)).join(", ")}.` : "No open questions.");
     const cp = this.ledger.latestCheckpoint();
     if (cp) lines.push(`Last checkpoint ${cp.ts}: ${cp.note.split("\n")[0]!.slice(0, 200)}`);
     return lines.join("\n");

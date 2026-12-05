@@ -1,0 +1,92 @@
+import type { Question } from "../ledger/ledger.js";
+import { actionLabel } from "../ledger/owner-actions.js";
+import { widgetFor } from "../ledger/questions.js";
+import type { Button } from "./chat.js";
+
+/**
+ * How a question looks in #inbox: one card per decision, edited in place as it changes, and a
+ * state badge once it is settled. The badge is the confirmation; nothing else is posted.
+ */
+
+/** The settled state as a badge: ✅ for yes or done, ❌ for no or declined, 🚫 cancelled. */
+export function answerBadge(q: Pick<Question, "status" | "answer">): string {
+  if (q.status === "cancelled") return "🚫 Cancelled";
+  if (q.status !== "answered") return "";
+  const a = q.answer ?? "";
+  if (/^(rejected|declined)\b/i.test(a)) return `❌ ${a}`;
+  return `✅ ${a}`;
+}
+
+export interface QuestionContext {
+  /** " for <project>" with several projects. */
+  label: string;
+  /** Where it comes from, linked: "parser · T7 [Add sum.js](issue)". */
+  from?: string;
+  /** Notes Orchid adds under the text, such as a poll that closed with no votes. */
+  note?: string;
+}
+
+export function questionText(q: Question, ctx: QuestionContext): string {
+  const widget = widgetFor(q);
+  const how: Record<string, string> = {
+    buttons: "",
+    select: "\nPick one from the list.",
+    form: "\nPress Answer to type your reply.",
+    poll: `\nVote in the poll${q.expires_at ? `; it closes <t:${Math.floor(Date.parse(q.expires_at) / 1000)}:R>` : ""}. With no votes nothing is picked.`,
+  };
+  const opts = q.options.length && widget === "buttons" ? `\nOptions: ${q.options.join(" / ")}` : "";
+  const run = q.action ? `\nPressing the button runs \`orchid ${q.action.join(" ")}\` as you.` : "";
+  const lines = [
+    `**Question #${q.id}**${ctx.from ? ` from ${ctx.from}` : ""}${ctx.label}`,
+    q.text,
+    ...(q.unblocks ? [`Unblocks: ${q.unblocks}`] : []),
+  ];
+  const tail = q.status === "open" ? `${opts}${run}${how[widget]}${ctx.note ? `\n${ctx.note}` : ""}\n-# Or reply to this message with your answer.` : "";
+  const badge = answerBadge(q);
+  return `${lines.join("\n")}${tail}${badge ? `\n\n${badge}` : ""}`;
+}
+
+export function questionButtons(q: Question, pollClosed = false): Button[] {
+  if (q.kind === "action") {
+    return [
+      { id: `q:${q.id}:run`, label: actionLabel(q.action ?? []), style: "success" },
+      { id: `q:${q.id}:decline`, label: "Decline", style: "danger" },
+      { id: `q:${q.id}:later`, label: "Answer later", style: "secondary" },
+    ];
+  }
+  if (q.kind === "text") {
+    return [
+      { id: `q:${q.id}:form`, label: "Answer", style: "primary" },
+      { id: `q:${q.id}:later`, label: "Answer later", style: "secondary" },
+    ];
+  }
+  if (q.options.length && (q.kind !== "poll" || pollClosed)) {
+    return [
+      ...q.options.slice(0, 4).map((label, i) => ({ id: `q:${q.id}:o${i}`, label: label.slice(0, 80), style: "primary" as const })),
+      { id: `q:${q.id}:later`, label: "Answer later", style: "secondary" },
+    ];
+  }
+  if (q.kind === "poll") return [];
+  return [
+    { id: `q:${q.id}:approve`, label: "Approve", style: "success" },
+    { id: `q:${q.id}:reject`, label: "Reject", style: "danger" },
+    { id: `q:${q.id}:later`, label: "Answer later", style: "secondary" },
+  ];
+}
+
+/** The answer a typed reply to the card stands for, or why it does not fit. */
+export function answerFromReply(q: Question, text: string): { answer: string } | { problem: string } {
+  const t = text.trim();
+  if (!t) return { problem: "The reply is empty." };
+  if (q.kind === "action") return { problem: `Question #${q.id} runs a command: press its button, or Decline.` };
+  if (q.kind === "confirm") {
+    if (/^(y|yes|approve|approved|ok|go)\b/i.test(t)) return { answer: "Approved" };
+    if (/^(n|no|reject|rejected)\b/i.test(t)) return { answer: "Rejected" };
+    return { answer: t };
+  }
+  if (q.options.length) {
+    const hit = q.options.find((o) => o.toLowerCase() === t.toLowerCase());
+    return hit ? { answer: hit } : { problem: `Question #${q.id} takes one of: ${q.options.join(" / ")}.` };
+  }
+  return { answer: t };
+}

@@ -9,6 +9,8 @@ export interface ChatMessage {
   authorId: string;
   authorIsBot: boolean;
   content: string;
+  /** The message this one replies to (Discord's Reply), if any. */
+  replyToId?: string;
 }
 
 export type MessageHandler = (message: ChatMessage) => void | Promise<void>;
@@ -25,7 +27,10 @@ export interface ButtonPress {
   userId: string;
   channelId: string;
   messageId: string;
-  /** Reply to the presser only. */
+  /**
+   * Reply to the presser only. Only for a problem or a next step: the pressed message's own edit is
+   * the confirmation. A press with no reply is acknowledged silently by the adapter.
+   */
   reply(text: string): Promise<void>;
   /** Open a one-field form instead of replying; its submission arrives through `onFormSubmit`. */
   showForm?(form: ChatForm): Promise<void>;
@@ -133,13 +138,24 @@ export interface ChatClient {
   resolveChannel(name: string): Promise<string>;
   /** The bot's own name once connected, for the startup log. */
   botName?(): string | undefined;
-  send(channelId: string, content: string): Promise<{ id: string }>;
+  /** `replyTo` sends it as a Discord reply to that message, so it links back to it. */
+  send(channelId: string, content: string, options?: { replyTo?: string }): Promise<{ id: string }>;
+  /** A link that jumps to a message (https://discord.com/channels/<guild>/<channel>/<message>). */
+  messageUrl?(channelId: string, messageId: string): string;
+  /** Remove the bot's own reaction, to swap 👀 for ✅. */
+  removeReaction?(channelId: string, messageId: string, emoji: string): Promise<void>;
+  /** "Orchid is typing…" in a channel; Discord shows it for about 10 seconds. */
+  sendTyping?(channelId: string): Promise<void>;
+  /** The bot's status line under its name in the member list. */
+  setStatus?(text: string): void;
   /**
    * Send under another display name (a stream's), through a channel webhook. Optional:
    * without it, or when it fails, the bot sends as itself with the name in front.
    */
   sendAs?(channelId: string, name: string, content: string): Promise<{ id: string }>;
   onMessage(handler: MessageHandler): void;
+  /** A message's text was edited (not an embed or a link preview appearing). Optional. */
+  onMessageEdit?(handler: MessageHandler): void;
 
   sendWithButtons(channelId: string, content: string, buttons: Button[]): Promise<{ id: string }>;
   /** Replace a message's text; `buttons: []` removes its buttons. */

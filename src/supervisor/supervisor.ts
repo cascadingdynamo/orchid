@@ -36,6 +36,23 @@ export interface SupervisorListener {
   reconciled?(result: ReconcileResult): void;
 }
 
+/** What became of a message sent to the orchestrator, so Discord can acknowledge it. */
+export interface HumanTicket {
+  /** It waits behind a turn under way, a pause, a clear or the usage limit. */
+  queued: boolean;
+  /** The orchestrator started the turn that reads it. */
+  started: Promise<void>;
+  /** That turn ended; `reply` is its last text for an owner message. */
+  done: Promise<{ ok: boolean; reply?: string }>;
+}
+
+interface Pending {
+  text: string;
+  owner: boolean;
+  started(): void;
+  done(r: { ok: boolean; reply?: string }): void;
+}
+
 export interface SupervisorOptions {
   project: Project;
   config: OrchidConfig;
@@ -128,7 +145,9 @@ export class Supervisor {
   private turnActive = false;
   private turnWaiters: ((ok: boolean) => void)[] = [];
   private pendingClear?: ClearReason;
-  private outbox: { text: string; owner: boolean }[] = [];
+  private outbox: Pending[] = [];
+  /** The message the current turn answers, if a human's started it. */
+  private current?: Pending;
   /** The current turn answers the owner, so its last text goes back to them. */
   private replying = false;
   private replyText = "";
@@ -382,7 +401,13 @@ export class Supervisor {
       case "turn_end": {
         this.turnActive = false;
         if (event.tokens) this.ledger.setSetting("tokens.total", String(Number(this.ledger.getSetting("tokens.total") ?? 0) + event.tokens));
-        if (this.replying && this.replyText.trim()) this.emit("reply", this.replyText.trim());
+        const reply = this.replying && this.replyText.trim() ? this.replyText.trim() : undefined;
+        if (reply) this.emit("reply", reply);
+        const answered = this.current;
+        this.current = undefined;
+        // Orchid interrupted the owner's turn itself (to get a message through): it reads it again first.
+        if (answered && !reply && !event.ok && this.interrupting && answered.owner) this.outbox.unshift(answered);
+        else answered?.done({ ok: event.ok, reply });
         this.replying = false;
         this.replyText = "";
         this.turnsThisSession++;
@@ -402,6 +427,8 @@ export class Supervisor {
       }
       case "exit":
         this.turnActive = false;
+        this.current?.done({ ok: false });
+        this.current = undefined;
         for (const w of this.turnWaiters.splice(0)) w(false);
         if (this.intentionalClose.has(session)) break;
         if (this.lastLimit?.status === "rejected") void this.enterLimit(this.lastLimit);
@@ -443,7 +470,7 @@ export class Supervisor {
         return;
       }
       const next = this.outbox.shift();
-      if (next !== undefined) this.deliver(next.text, next.owner);
+      if (next !== undefined) this.deliver(next);
     } finally {
       this.deciding = false;
     }
@@ -528,12 +555,14 @@ export class Supervisor {
     await session.interrupt();
   }
 
-  private deliver(text: string, owner = false): void {
+  private deliver(msg: Pending): void {
     if (!this.session) return;
     this.turnActive = true;
-    this.replying = owner;
+    this.replying = msg.owner;
     this.replyText = "";
-    this.session.send(owner ? `${OWNER_PREFIX}\n\n${text}` : text);
+    this.current = msg;
+    msg.started();
+    this.session.send(msg.owner ? `${OWNER_PREFIX}\n\n${msg.text}` : msg.text);
   }
 
   private waitForTurn(timeoutMs: number): Promise<boolean> {
@@ -687,9 +716,23 @@ export class Supervisor {
    * A message for the orchestrator, delivered at the next turn boundary. `owner` marks one the
    * owner typed (in #orchestrator): only the last text of the turn it starts is posted back.
    */
-  sendFromHuman(text: string, owner = false): void {
-    if (this._state === "running" && !this.turnActive && this.session) this.deliver(text, owner);
-    else this.outbox.push({ text, owner });
+  sendFromHuman(text: string, owner = false): HumanTicket {
+    let started!: () => void;
+    let done!: (r: { ok: boolean; reply?: string }) => void;
+    const ticket = {
+      started: new Promise<void>((r) => (started = r)),
+      done: new Promise<{ ok: boolean; reply?: string }>((r) => (done = r)),
+    };
+    const msg: Pending = { text, owner, started, done };
+    const now = this._state === "running" && !this.turnActive && !!this.session;
+    if (now) this.deliver(msg);
+    else this.outbox.push(msg);
+    return { queued: !now, ...ticket };
+  }
+
+  /** How many messages wait ahead of a new one. */
+  get queueLength(): number {
+    return this.outbox.length;
   }
 
   /** Ask for a clear at the next turn boundary (Discord /clear). */
@@ -717,7 +760,7 @@ export class Supervisor {
       return;
     }
     this.setState("running");
-    if (!this.turnActive) this.deliver(`Orchid: resumed. Check \`${this.options.config.hookCommand} status\`, then carry on.`);
+    if (!this.turnActive) this.sendFromHuman(`Orchid: resumed. Check \`${this.options.config.hookCommand} status\`, then carry on.`);
   }
 
   /**
@@ -854,8 +897,9 @@ export class Supervisor {
     for (const q of this.ledger.listQuestions("open")) {
       if (this.reminded.has(q.id) || q.agent_id === "supervisor" || Date.parse(q.created_at) > cutoff) continue;
       this.reminded.add(q.id);
-      this.ledger.logEvent("question.reminded", { id: q.id }, "supervisor");
-      this.emit("alert", `Question #${q.id} has waited ${minutes}+ minutes and the orchestrator is idle: ${q.text}`);
+      // Once per question across restarts. Discord turns it into an edit of "Waiting on you" and one ping, not an alert.
+      if (this.ledger.listEvents({ kind: "question.reminded", limit: 10_000 }).some((e) => e.payload.id === q.id)) continue;
+      this.ledger.logEvent("question.reminded", { id: q.id, minutes }, "supervisor");
     }
   }
 
@@ -938,6 +982,8 @@ export class Supervisor {
     if (this.idleTimer) clearInterval(this.idleTimer);
     this.idleTimer = undefined;
     this.setState("stopped");
+    this.current?.done({ ok: false });
+    this.current = undefined;
     if (session && this.sessionId) {
       this.intentionalClose.add(session);
       session.close();
