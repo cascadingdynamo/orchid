@@ -12,6 +12,10 @@ import { DiscordProjects } from "./discord/projects.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
+import { clearSupervisorLock, writeSupervisorLock } from "./authority/index.js";
+import { ownerInteraction } from "./authority/applied.js";
+import { OwnerWatch } from "./authority/watch.js";
+import { enterIdle } from "./actors/index.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import { formatRecordResult, recordOptions, syncGitHub } from "./github/record.js";
 import { checkForUpdate, orchidRoot, planInstallUpdate, readUpdateState, realShell, writeUpdateState } from "./update/update.js";
@@ -75,6 +79,7 @@ export async function startDaemon(options) {
     };
     const accountDb = (options.env ?? process.env).ORCHID_ACCOUNT_DB;
     const discordProjects = options.chat ? (options.discordProjects ?? (accountDb ? new DiscordProjects(accountDb) : undefined)) : undefined;
+    const checks = [];
     for (const [i, entry] of options.projects.entries()) {
         const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
         const config = loadConfig(project.paths.root);
@@ -108,6 +113,22 @@ export async function startDaemon(options) {
             for (const f of setup?.failed ?? [])
                 log(`[${entry.name}] Discord: could not set up ${f.name}: ${f.error}`);
             log(`[${entry.name}] Discord bot ready${options.chat.client.botName?.() ? ` as ${options.chat.client.botName()}` : ""}.`);
+        }
+        let watch;
+        if (supervisor) {
+            // While agents run here, owner authority comes from Discord (docs/guide/authority.md): the
+            // lock tells the CLI so, and the watch puts back owner writes the daemon did not make.
+            writeSupervisorLock(project.paths.dir, { discord: !!bot });
+            watch = new OwnerWatch(project.ledger, project.paths.root);
+            watch.start();
+            const w = watch;
+            const check = () => void w.check((found) => forged(project, bot, (t) => log(`[${entry.name}] ${t}`), found));
+            checks.push(check);
+            if ((options.watchMs ?? 3000) > 0) {
+                const timer = setInterval(check, options.watchMs ?? 3000);
+                timer.unref?.();
+                timers.push(timer);
+            }
         }
         if (supervisor) {
             supervisor.on({ alert: (t) => log(`[${entry.name}] ${options.chat ? t : plainTimestamps(t)}`), state: (s) => log(`[${entry.name}] state: ${s}`) });
@@ -158,7 +179,7 @@ export async function startDaemon(options) {
             timers.push(timer);
             void sync();
         }
-        running.push({ entry, project, supervisor, bot, syncIssues: sync });
+        running.push({ entry, project, supervisor, bot, syncIssues: sync, watch });
         log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
     }
     // Live updates: announce what the last update did, and restart for a requested one at a task boundary.
@@ -572,12 +593,16 @@ export async function startDaemon(options) {
         approvals,
         land,
         tidyBranches: tidy,
+        checkOwners: () => checks.forEach((c) => c()),
         async stop() {
             for (const t of timers)
                 clearInterval(t);
             for (const r of running) {
                 await r.supervisor?.stop();
                 await r.bot?.stop();
+                r.watch?.stop();
+                if (r.supervisor)
+                    clearSupervisorLock(r.project.paths.dir);
                 r.project.close();
             }
             if (multi)
@@ -600,12 +625,30 @@ export async function runAsOwner(root, argv) {
         delete env[k];
     const lines = [];
     try {
-        const code = await runCli(argv, { cwd: root, env, out: (l) => lines.push(l), err: (l) => lines.push(l) });
+        // The grant lives only in this process: no shell can claim it, so the command acts as the owner while agents run.
+        const ownerGrant = { interaction: ownerInteraction()?.id ?? "discord" };
+        const code = await runCli(argv, { cwd: root, env, out: (l) => lines.push(l), err: (l) => lines.push(l), ownerGrant });
         return { code, output: lines.join("\n") };
     }
     catch (err) {
         return { code: 1, output: [...lines, err.message].join("\n") };
     }
+}
+/**
+ * Owner writes the daemon did not make were found and put back: record it, turn Idle on so no new
+ * work starts, and tell the owner once, in #alerts, what was changed and when.
+ */
+function forged(project, bot, log, found) {
+    const ledger = project.ledger;
+    const running = ledger.listAgents().filter((a) => a.status === "running").map((a) => a.id);
+    ledger.logEvent("authority.forgery_detected", { found, running }, "supervisor");
+    enterIdle(ledger, "Orchid (a change made as you, not from Discord)");
+    const list = found.map((f) => `${f.what} (${f.at.slice(11, 19)} UTC)`).join("; ");
+    const text = `Something changed your decisions without you, and Orchid put them back: ${list}. ` +
+        `Idle is on, so no new work starts${running.length ? `; running: ${running.join(", ")}` : ""}. ` +
+        "An agent may have written the ledger or the config directly. If it was you, do it again from Discord, or stop Orchid first; then turn Idle off.";
+    log(text);
+    void bot?.alert(text);
 }
 /** The owner's yes behind an action: the question and when they answered it. */
 function yesTo(ledger, question) {

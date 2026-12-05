@@ -46,7 +46,8 @@ import { clearLanding, landingProof, progressLine, statusLabel } from "../stream
 import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
 import { formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
 import { askOwnerOverride } from "../ledger/override.js";
-import { actor, askerTag, isAgentEnv, ownerAnswered, requireOwner } from "../authority/index.js";
+import { actor, askerTag, ConfirmInDiscord, isAgentEnv, ownerAnswered, requireOwner, supervision, UNCONFIRMED_VAR } from "../authority/index.js";
+import { confirmInDiscord } from "./owner-confirm.js";
 import { needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
@@ -145,6 +146,23 @@ export function runLocation(p, cwd, taskId, streamId) {
     return { cwd: dir, stream, note: same(dir, cwd) ? undefined : `Running in ${dir} (${task.id}'s worktree).` };
 }
 export async function runCli(argv, deps) {
+    // While a supervisor runs here, a shell without an agent's variables may be an agent that
+    // dropped them: it gets no owner power, and owner-only commands ask in Discord (src/cli/owner-confirm.ts).
+    let sup = { running: false };
+    if (deps.ownerGrant) {
+        const { [UNCONFIRMED_VAR]: _dropped, ...env } = deps.env;
+        deps = { ...deps, env };
+    }
+    else if (!isAgentEnv(deps.env)) {
+        try {
+            sup = (deps.supervision ?? supervision)(projectPaths(deps.cwd, deps.env).dir);
+        }
+        catch {
+            // Not in a project: nothing supervises it.
+        }
+        if (sup.running)
+            deps = { ...deps, env: { ...deps.env, [UNCONFIRMED_VAR]: "1" } };
+    }
     let project;
     const open = (actor = "cli") => {
         project ??= new Project(projectPaths(deps.cwd, deps.env), deps.sessions ?? new PidSessionProbe(), {
@@ -2131,6 +2149,11 @@ export async function runCli(argv, deps) {
     catch (err) {
         if (err instanceof CommanderError) {
             return err.code === "commander.helpDisplayed" || err.code === "commander.version" ? 0 : err.exitCode || 1;
+        }
+        if (err instanceof ConfirmInDiscord) {
+            const r = confirmInDiscord(open().ledger, argv, err, sup, deps.interactive ?? false);
+            (r.code ? deps.err : deps.out)(r.text);
+            return r.code;
         }
         deps.err(`orchid: ${err.message}`);
         return 1;

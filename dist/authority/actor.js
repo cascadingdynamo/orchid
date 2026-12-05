@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
+/** Set by the CLI for itself while a supervisor runs (src/cli/app.ts): never inherited as power, only as its lack. */
+export const UNCONFIRMED_VAR = "ORCHID_UNCONFIRMED";
 /** The owner, for code that acts for them (a Discord answer, the daemon running an owner action). */
 export const OWNER = Object.freeze({ kind: "owner", id: "owner" });
 /** The variables an agent session always carries. */
@@ -29,7 +31,7 @@ function toplevel(cwd) {
 }
 export function actor(env, where = {}) {
     if (!isAgentEnv(env))
-        return { kind: "owner", id: env.ORCHID_ACTOR || "owner" };
+        return env[UNCONFIRMED_VAR] ? { kind: "unconfirmed", id: "terminal" } : { kind: "owner", id: env.ORCHID_ACTOR || "owner" };
     const session = env.ORCHID_SESSION_ID || undefined;
     const agents = where.agents?.() ?? [];
     const bySession = session ? agents.find((a) => a.role === "worker" && (a.session_id === session || a.id === session)) : undefined;
@@ -49,4 +51,18 @@ export const isOwner = (a) => a.kind === "owner";
  */
 export function discordActor(userId, ownerId) {
     return userId && userId === ownerId ? { kind: "owner", id: "owner (Discord)" } : { kind: "worker", id: `discord:${userId}` };
+}
+const quote = (v) => `'${v.replace(/'/g, "")}'`;
+export function workerTag(ids) {
+    return `export ORCHID_ROLE=worker ORCHID_SESSION_ID=${quote(ids.session)}${ids.agent ? ` ORCHID_AGENT_ID=${quote(ids.agent)}` : ""}\n`;
+}
+/** The command with the worker's identity in front; unchanged when it already has it. */
+export function tagWorkerCommand(command, ids) {
+    const tag = workerTag(ids);
+    return command.startsWith(tag) || command.includes(tag) ? command : tag + command;
+}
+/** The command as the worker wrote it: Orchid's own tag taken off, for judging it. */
+export function untagWorkerCommand(command, ids) {
+    const tag = workerTag(ids);
+    return command.startsWith(tag) ? command.slice(tag.length) : command;
 }

@@ -7,6 +7,7 @@ import { MessageAcks, DONE, FAILED } from "./acks.js";
 import { progressLine, statusLabel } from "../streams/work-state.js";
 import { proveClaims } from "../streams/claims.js";
 import { discordActor, OWNER, ownerOnlyProblem } from "../authority/index.js";
+import { withOwnerInteraction } from "../authority/applied.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
@@ -322,37 +323,21 @@ export class ControlBot {
             await this.client.registerCommands(COMMANDS);
             this.scope?.commandsRegistered(COMMANDS);
         }
-        this.client.onMessage((m) => this.onOwnerMessage(m));
-        this.client.onMessageEdit?.((m) => this.onOwnerEdit(m));
+        // What the owner does here is tied to the Discord interaction that asked for it, so the
+        // daemon's watch can tell their decisions from forged ones (src/authority/applied.ts).
+        const asOwner = (userId, id, via, run) => userId && userId === this.options.ownerId ? withOwnerInteraction({ id, via }, run) : run();
+        this.client.onMessage((m) => asOwner(m.authorId, m.id, "message", () => this.onOwnerMessage(m)));
+        this.client.onMessageEdit?.((m) => asOwner(m.authorId, m.id, "edit", () => this.onOwnerEdit(m)));
         this.client.onButton((press) => {
             if (this.options.shared && press.channelId !== this.ids.inbox && press.channelId !== this.ids.orchestrator)
                 return;
-            return this.onButton(press);
+            return asOwner(press.userId, press.interactionId ?? `button:${press.messageId}:${press.customId}`, "button", () => this.onButton(press));
         });
-        this.client.onSelect?.((choice) => (this.options.shared && choice.channelId !== this.ids.inbox ? undefined : this.onSelect(choice)));
-        this.client.onFormSubmit?.((form) => this.onFormSubmit(form));
-        this.client.onPollVote?.((vote) => (vote.channelId === this.ids.inbox ? this.onPollVote(vote) : undefined));
-        this.client.onReaction?.((r) => this.onReaction(r));
-        this.client.onCommand(async (c) => {
-            if (this.scope) {
-                const where = await this.scope.route(c.channelId);
-                if (where === "mine")
-                    return this.onCommand(c.name, c.userId, c.options, c.reply, true);
-                // Used outside every project's channels: exactly one running Orchid answers.
-                if (where === "other" || !this.scope.answersOutside())
-                    return;
-                if (c.name !== "status" && this.scope.liveProjects().length > 1)
-                    return c.reply(OUTSIDE_REPLY, { ephemeral: true });
-                return this.onCommand(c.name, c.userId, c.options, c.reply, false);
-            }
-            if (this.options.shared && !this.owns(c.channelId)) {
-                // A channel no project owns: the bot that registered the commands answers /orchid status for all.
-                const owned = (this.options.peers?.() ?? []).some((b) => b.owns(c.channelId));
-                if (owned || !this.options.shared.registerCommands || c.name !== "status")
-                    return;
-            }
-            return this.onCommand(c.name, c.userId, c.options, c.reply, this.owns(c.channelId));
-        });
+        this.client.onSelect?.((choice) => this.options.shared && choice.channelId !== this.ids.inbox ? undefined : asOwner(choice.userId, choice.interactionId ?? `select:${choice.messageId}`, "select", () => this.onSelect(choice)));
+        this.client.onFormSubmit?.((form) => asOwner(form.userId, form.interactionId ?? `form:${form.customId}`, "form", () => this.onFormSubmit(form)));
+        this.client.onPollVote?.((vote) => (vote.channelId === this.ids.inbox ? asOwner(vote.userId, `vote:${vote.messageId}:${vote.userId}`, "vote", () => this.onPollVote(vote)) : undefined));
+        this.client.onReaction?.((r) => asOwner(r.userId, `reaction:${r.messageId}:${r.emoji}`, "reaction", () => this.onReaction(r)));
+        this.client.onCommand((c) => asOwner(c.userId, c.interactionId ?? `command:${c.name}`, "command", () => this.routeCommand(c)));
         this.options.supervisor?.on({
             alert: (t) => void this.post("alerts", t),
             cleared: (c) => void this.post("alerts", `Context reset (${c.reason.replace("_", " ")}). Checkpoint: ${c.checkpoint === "agent" ? "written by the orchestrator" : "automatic"}. The fresh orchestrator is running.`),
@@ -1414,6 +1399,27 @@ export class ControlBot {
         this.ledger.setSetting(`qnote:${q.id}`, `⚠️ Last try failed: ${first || `exit ${result.code}`}`);
         await this.redraw(q);
         await reply(`It did not run: ${first || `exit ${result.code}`}. Press it again once that is fixed, or Decline.`);
+    }
+    /** A slash command, routed to the project whose channel it came from. */
+    async routeCommand(c) {
+        if (this.scope) {
+            const where = await this.scope.route(c.channelId);
+            if (where === "mine")
+                return this.onCommand(c.name, c.userId, c.options, c.reply, true);
+            // Used outside every project's channels: exactly one running Orchid answers.
+            if (where === "other" || !this.scope.answersOutside())
+                return;
+            if (c.name !== "status" && this.scope.liveProjects().length > 1)
+                return c.reply(OUTSIDE_REPLY, { ephemeral: true });
+            return this.onCommand(c.name, c.userId, c.options, c.reply, false);
+        }
+        if (this.options.shared && !this.owns(c.channelId)) {
+            // A channel no project owns: the bot that registered the commands answers /orchid status for all.
+            const owned = (this.options.peers?.() ?? []).some((b) => b.owns(c.channelId));
+            if (owned || !this.options.shared.registerCommands || c.name !== "status")
+                return;
+        }
+        return this.onCommand(c.name, c.userId, c.options, c.reply, this.owns(c.channelId));
     }
     async onButton(press) {
         const { customId, userId, reply } = press;

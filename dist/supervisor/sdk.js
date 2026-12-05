@@ -50,7 +50,7 @@ class SdkSession {
         if (decide) {
             opts.canUseTool = async (toolName, input, ctx) => {
                 const d = await decide(toolName, input, { agentId: ctx.agentID });
-                return d.allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: d.message };
+                return d.allow ? { behavior: "allow", updatedInput: d.updatedInput ?? input } : { behavior: "deny", message: d.message };
             };
         }
         this.q = query({ prompt: this.input, options: opts });

@@ -51,6 +51,9 @@ export function needsReproduction(ledger, task) {
  * owner, the agents registered for it, and the implementers of its stream.
  */
 export function independenceProblem(ledger, task, who) {
+    // A worker is judged by the agent the ledger names for its session, never by where it runs: one it cannot name could be anyone.
+    if (who.kind === "worker" && !who.agent)
+        return `Orchid cannot tell which agent you are (no ledger agent has session ${who.session ?? "?"}), so it cannot check you did not work on ${task.id}. Verify from a registered agent spawned with [orchid:<id>].`;
     const workers = ledger
         .listAgents()
         .filter((a) => a.id === task.owner_agent || a.task_id === task.id || (!!task.stream_id && a.stream_id === task.stream_id && a.kind === "implementer"));

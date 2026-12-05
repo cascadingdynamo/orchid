@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { editProblem } from "../authority/index.js";
+import { editProblem, shellAuthorityProblem } from "../authority/index.js";
 import { gateMode } from "../config.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { READ_ONLY_NAMES, readOnlyProblem } from "./readonly.js";
@@ -120,6 +120,9 @@ export function judgeBash(command, scope, worker = true) {
         return { ok: false, problem: PARSE_PROBLEM.group() };
     if (s.background)
         return { ok: false, problem: PARSE_PROBLEM.background() };
+    const authority = scope.root ? shellAuthorityProblem(command, { kind: worker ? "worker" : "orchestrator", root: scope.root, worktree: scope.worktree, cwd: scope.cwd }) : undefined;
+    if (authority)
+        return { ok: false, problem: authority };
     let cwd = scope.cwd;
     for (const pipeline of s.list.pipelines) {
         const commands = pipeline.items;
@@ -168,7 +171,7 @@ export function decidePermission(tool, input, context, config) {
             return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand) };
         const prefixes = [...new Set([config.hookCommand, "orchid", ...(worker ? config.workerBash : config.orchestratorBash), ...(context.skill ? (config.skillBash ?? []) : [])])];
         // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
-        const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd }, worker);
+        const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root }, worker);
         if (verdict.ok)
             return { allow: true };
         return {

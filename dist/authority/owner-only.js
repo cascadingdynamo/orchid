@@ -26,12 +26,26 @@ export const OWNER_ONLY = {
     /** The keys in OWNER_CONFIG_KEYS (paths.ts): gates, actors, attribution, questions, idle, permissions. */
     config: "Changing gates, actors, attribution, questions, idle or permissions in orchid.config.json is for the owner. Ask with `orchid question ask`.",
 };
+/**
+ * An owner-only command from a terminal while a supervisor runs: it does not act, the CLI asks the
+ * owner in Discord instead (src/authority/confirm.ts).
+ */
+export class ConfirmInDiscord extends Error {
+    action;
+    constructor(action) {
+        super(`${OWNER_ONLY[action]} While Orchid runs agents here, a terminal command acts for the owner only once they confirm it in Discord.`);
+        this.action = action;
+        this.name = "ConfirmInDiscord";
+    }
+}
 /** Why `who` may not do `action`, or undefined when they may. */
 export function ownerOnlyProblem(who, action) {
     return who.kind === "owner" ? undefined : OWNER_ONLY[action];
 }
 /** Throw the action's refusal unless `who` is the owner. */
 export function requireOwner(who, action) {
+    if (who.kind === "unconfirmed")
+        throw new ConfirmInDiscord(action);
     const problem = ownerOnlyProblem(who, action);
     if (problem)
         throw new Error(problem);

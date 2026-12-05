@@ -1,0 +1,229 @@
+import { existsSync, realpathSync } from "node:fs";
+import path from "node:path";
+import { expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
+import { AGENT_MARKERS } from "./actor.js";
+import { shellWriteProblem } from "./paths.js";
+/**
+ * Git config keys whose value is a program git runs, or that load more config. Matched in
+ * lower case; `*` is one dotted part. `git -c` with one of these, or `git config` writing one,
+ * runs a program Orchid never saw.
+ */
+const EXEC_KEYS = [
+    /^alias\./,
+    /^core\.(pager|sshcommand|hookspath|fsmonitor|editor|askpass|gitproxy|alternaterefscommand|attributesfile|excludesfile)$/,
+    /^pager\./,
+    /^diff\.(external|[^.]+\.(command|textconv))$/,
+    /\.textconv$/,
+    /^filter\./,
+    /^merge\.[^.]+\.driver$/,
+    /^credential\.(.+\.)?helper$/,
+    /^sequence\.editor$/,
+    /^gpg\.(.+\.)?program$/,
+    /^include\.|^includeif\./,
+    /^remote\.[^.]+\.(uploadpack|receivepack|proxy)$/,
+    /^protocol\./,
+    /^uploadpack\.packobjectshook$/,
+    /\.(program|command|cmd|tool|path)$/,
+    /^(difftool|mergetool|sendemail|web|browser|man)\./,
+];
+const execKey = (key) => EXEC_KEYS.some((re) => re.test(key.toLowerCase()));
+/** Variables that make git run a program, read other config, or work on another repository. */
+const GIT_ENV = /^GIT_/;
+/** `git config` modes that only read. */
+const CONFIG_READS = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list", "--show-origin", "--show-scope", "--name-only", "get", "list"]);
+const real = (p) => {
+    try {
+        return realpathSync(p);
+    }
+    catch {
+        try {
+            return path.join(realpathSync(path.dirname(p)), path.basename(p));
+        }
+        catch {
+            return path.resolve(p);
+        }
+    }
+};
+function insideDir(dir, p) {
+    if (p === UNKNOWN)
+        return false;
+    const rel = path.relative(real(dir), real(p));
+    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+/** The path a word names from `dir`, or the word itself when Orchid cannot tell (judged by name). */
+function resolve(dir, word) {
+    const p = expandPath(dir, word);
+    return p === UNKNOWN ? word : real(p);
+}
+/** Why writing `word` from `dir` is refused: the file itself, or a directory holding a protected file. */
+function writeProblem(word, dir, scope, asTree = false) {
+    const file = resolve(dir, word);
+    const direct = shellWriteProblem(file, scope);
+    if (direct || !asTree || !path.isAbsolute(file) || !existsSync(file))
+        return direct;
+    // A directory (`git checkout -- .`) restores everything under it, the protected files too.
+    for (const name of ["orchid.config.json", "ROADMAP.md", ".claude/settings.json", ".claude/settings.local.json"]) {
+        const under = path.join(file, name);
+        if (existsSync(under)) {
+            const p = shellWriteProblem(under, scope);
+            if (p)
+                return p;
+        }
+    }
+    return undefined;
+}
+const positional = (args) => args.filter((a) => !a.startsWith("-"));
+/** A worker's directory change that leaves its worktree. */
+function leaves(scope, dir, to) {
+    if (scope.kind !== "worker" || !scope.worktree || to === undefined)
+        return undefined;
+    const target = to === "-" ? UNKNOWN : expandPath(dir, to);
+    if (insideDir(scope.worktree, target))
+        return undefined;
+    return `\`${to}\` is outside your worktree (${scope.worktree}). Workers stay in their own worktree: Orchid tells agents apart by it.`;
+}
+function gitProblem(words, at, scope) {
+    let dir = at.dir;
+    let i = 1;
+    for (; i < words.length && words[i].startsWith("-"); i++) {
+        const a = words[i];
+        const [flag, inline] = a.includes("=") ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : [a, undefined];
+        const value = () => inline ?? words[++i] ?? "";
+        if (flag === "-c" || flag === "--config-env") {
+            const v = value();
+            const key = v.split("=")[0];
+            if (execKey(key))
+                return `\`git ${flag} ${key}=...\` makes git run a program Orchid never saw. Run git without it.`;
+        }
+        else if (flag === "-C") {
+            const to = value();
+            const out = leaves(scope, dir, to);
+            if (out)
+                return out;
+            dir = expandPath(dir, to);
+        }
+        else if (flag === "--git-dir" || flag === "--work-tree") {
+            const out = leaves(scope, dir, value());
+            if (out)
+                return out;
+        }
+        else if (flag === "--exec-path" && inline !== undefined) {
+            return "`git --exec-path=<dir>` runs git's programs from another place. Run git without it.";
+        }
+        else if (flag === "--namespace" || flag === "--super-prefix" || flag === "--list-cmds") {
+            if (inline === undefined)
+                i++;
+        }
+    }
+    const sub = words[i];
+    const args = words.slice(i + 1);
+    if (sub === "config") {
+        const reads = args.some((a) => CONFIG_READS.has(a));
+        const key = positional(args).find((a) => !["set", "unset", "get", "list", "edit", "rename-section", "remove-section"].includes(a));
+        if (args.includes("-e") || args.includes("--edit") || args[0] === "edit")
+            return "`git config --edit` opens an editor. Read the config with `git config --get <key>`.";
+        if (!reads && key && execKey(key))
+            return `\`git config ${key}\` sets a program git runs. Only the owner changes it.`;
+        if (args.some((a) => a.startsWith("--file") || a === "-f" || a.startsWith("--blob")) && !reads)
+            return "`git config --file` writes another config file. Only the owner changes git's config.";
+    }
+    if (sub === "checkout" || sub === "restore" || sub === "rm" || sub === "mv" || sub === "checkout-index") {
+        const dash = args.indexOf("--");
+        // Values of options that take one are not paths.
+        const opts = new Set(["-s", "--source", "-b", "-B", "--orphan", "--conflict", "--pathspec-from-file", "--prefix"]);
+        const plain = [];
+        for (let k = 0; k < (dash < 0 ? args.length : dash); k++) {
+            if (opts.has(args[k]))
+                k++;
+            else if (!args[k].startsWith("-"))
+                plain.push(args[k]);
+        }
+        if (args.some((a) => a.startsWith("--pathspec-from-file")))
+            return "`--pathspec-from-file` names paths Orchid cannot read first. Name the paths.";
+        const after = dash < 0 ? [] : args.slice(dash + 1);
+        // `git checkout <rev> <path>` without `--`: everything after the first word is a path, and the first may be one too.
+        const paths = sub === "checkout" && dash < 0 ? plain : [...(sub === "checkout" ? [] : plain), ...after];
+        for (const p of paths) {
+            const problem = writeProblem(p, dir, scope, true);
+            if (problem)
+                return `\`git ${sub} ${p}\` rewrites a protected file: ${problem}`;
+        }
+    }
+    return undefined;
+}
+/** Programs that write the files named in their arguments, and which arguments those are. */
+const WRITERS = {
+    tee: (a) => positional(a),
+    cp: (a) => targetOf(a),
+    install: (a) => targetOf(a),
+    rsync: (a) => targetOf(a),
+    ln: (a) => targetOf(a),
+    mv: (a) => [...positional(a), ...targetOf(a)],
+    rm: (a) => positional(a),
+    unlink: (a) => positional(a),
+    shred: (a) => positional(a),
+    truncate: (a) => positional(a),
+    touch: () => [],
+    dd: (a) => a.filter((x) => x.startsWith("of=")).map((x) => x.slice(3)),
+    sed: (a) => (a.some((x) => /^-[a-zA-Z]*i|^--in-place/.test(x)) ? positional(a).slice(a.some((x) => x === "-e" || x.startsWith("--expression")) ? 0 : 1) : []),
+    perl: (a) => (a.some((x) => /^-[a-zA-Z]*i/.test(x)) ? positional(a) : []),
+};
+/** The destination of cp/mv/ln/install/rsync: `-t dir`, `--target-directory=dir`, or the last operand. */
+function targetOf(args) {
+    const t = args.findIndex((a) => a === "-t" || a.startsWith("--target-directory"));
+    if (t >= 0)
+        return [args[t].includes("=") ? args[t].split("=")[1] : (args[t + 1] ?? "")];
+    const p = positional(args);
+    return p.length ? [p.at(-1)] : [];
+}
+function commandProblem(words, at, scope) {
+    const env = Object.keys(at.env);
+    const marker = env.find((k) => AGENT_MARKERS.includes(k) || k === "ORCHID_ACTOR");
+    if (marker)
+        return `\`${marker}=...\` changes who Orchid thinks is calling. Run the command as it is.`;
+    const gitVar = env.find((k) => GIT_ENV.test(k));
+    if (gitVar)
+        return `\`${gitVar}=...\` can make git run a program or use another repository. Run git without it.`;
+    const name = path.basename(words[0] ?? "");
+    const args = words.slice(1);
+    if (name === "env" && args.some((a) => /^-[a-zA-Z]*[ui]|^--unset|^--ignore-environment|^-$/.test(a))) {
+        return "`env -u` and `env -i` drop the variables that tell Orchid who is calling. Run the command as it is.";
+    }
+    if (name === "env") {
+        const c = args.findIndex((a) => a === "-C" || a.startsWith("--chdir"));
+        if (c >= 0) {
+            const out = leaves(scope, at.dir, args[c].includes("=") ? args[c].split("=")[1] : args[c + 1]);
+            if (out)
+                return out;
+        }
+    }
+    if ((name === "unset" || name === "export") && args.some((a) => /^ORCHID_|^GIT_/.test(a) || (name === "export" && a === "-n"))) {
+        return `\`${name}\` of Orchid's or git's variables changes who Orchid thinks is calling. Leave them as they are.`;
+    }
+    if (name === "cd" || name === "pushd") {
+        const to = positional(args)[0];
+        const out = leaves(scope, at.dir, to ?? (scope.kind === "worker" ? "~" : undefined));
+        if (out)
+            return out;
+    }
+    if (name === "git")
+        return gitProblem(words, at, scope);
+    const writes = Object.hasOwn(WRITERS, name) ? WRITERS[name](args) : [];
+    for (const file of writes) {
+        const problem = writeProblem(file, at.dir, scope, name === "rsync" || name === "cp");
+        if (problem)
+            return `\`${name}\` writes ${file}: ${problem}`;
+    }
+    return undefined;
+}
+const WRITE_OPS = new Set([">", ">>", ">|", "&>", "&>>"]);
+/** Why an agent may not run `command`, or undefined. Shell Orchid cannot read is judged by judgeBash. */
+export function shellAuthorityProblem(command, scope) {
+    const start = scope.cwd ?? (scope.kind === "worker" ? (scope.worktree ?? UNKNOWN) : scope.root);
+    return walkCommands(command, start, (words, at) => commandProblem(words, at, scope), () => undefined, 0, (r, at) => {
+        if (!WRITE_OPS.has(r.op) || /^\/dev\/(null|stdout|stderr)$/.test(r.target.text))
+            return undefined;
+        const problem = writeProblem(r.target.text, at.dir, scope);
+        return problem ? `\`${r.op} ${r.target.text}\` writes a protected file: ${problem}` : undefined;
+    });
+}

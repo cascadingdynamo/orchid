@@ -27,12 +27,13 @@ export const QUESTION_KINDS = ["confirm", "choose", "text", "poll", "action"];
 const MAX_OPTION = 80; // Discord's button label, select option and poll answer limits are 80, 100 and 55.
 export function normalizeQuestion(input, now) {
     const options = (input.options ?? []).map((o) => o.trim()).filter(Boolean);
-    const kind = input.kind ?? (input.run ? "action" : options.length ? "choose" : "confirm");
+    const kind = input.kind ?? (input.run || input.terminal ? "action" : options.length ? "choose" : "confirm");
     if (!QUESTION_KINDS.includes(kind))
         throw new Error(`Question type must be one of ${QUESTION_KINDS.join(", ")}.`);
     if (!input.text.trim())
         throw new Error("The question is empty.");
-    const command = asksToRunCommand(input.text);
+    // A terminal confirm names the command that was run; it asks the owner to run nothing.
+    const command = input.terminal ? undefined : asksToRunCommand(input.text);
     if (command)
         throw new Error(refuseCommand(command));
     if (new Set(options.map((o) => o.toLowerCase())).size !== options.length)
@@ -51,11 +52,11 @@ export function normalizeQuestion(input, now) {
     }
     if (kind !== "poll" && (input.expires_hours !== undefined || input.multi))
         throw new Error("--expires and --multi are for polls only.");
-    if (kind === "action" && !input.run)
+    if (kind === "action" && !input.run && !input.terminal)
         throw new Error("An action question needs --run <the owner-only orchid command the button runs>.");
     if (kind !== "action" && input.run)
         throw new Error("--run is for action questions.");
-    const action = input.run ? ownerAction(input.run).argv : null;
+    const action = input.terminal ? [...input.terminal] : input.run ? ownerAction(input.run).argv : null;
     let expires = null;
     if (kind === "poll") {
         const hours = input.expires_hours ?? 24;

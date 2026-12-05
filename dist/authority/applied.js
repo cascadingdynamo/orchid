@@ -1,0 +1,53 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+const current = new AsyncLocalStorage();
+/** Per ledger file, the owner writes made here and not yet taken by its watch ("question:5", "setting:idle", "event:12"), with the check they belong to. */
+const notes = new Map();
+const rounds = new Map();
+export function withOwnerInteraction(interaction, run) {
+    return current.run(interaction, run);
+}
+export function ownerInteraction() {
+    return current.getStore();
+}
+/** Note an owner-attributed write to `ledger` made in this process. A no-op unless a watch runs for that ledger here. */
+export function noteOwnerWrite(ledger, key) {
+    const mine = notes.get(ledger);
+    if (!mine)
+        return undefined;
+    const by = current.getStore() ?? null;
+    mine.set(key, { by, round: rounds.get(ledger) ?? 0 });
+    return by;
+}
+/** Whether this process made the write at `key`, consuming the note. */
+export function takeOwnerWrite(ledger, key) {
+    return notes.get(ledger)?.delete(key) ?? false;
+}
+/**
+ * A watch's check begins: notes from before the previous check are dropped (one left over would
+ * let a later forged write to the same key through), and later notes belong to the next one.
+ */
+export function nextRound(ledger) {
+    const round = (rounds.get(ledger) ?? 0) + 1;
+    rounds.set(ledger, round);
+    const mine = notes.get(ledger);
+    for (const [k, n] of mine ?? [])
+        if (n.round < round - 1)
+            mine.delete(k);
+}
+/** A watch starts or stops for `ledger` in this process; notes are kept only while one runs. */
+export function watching(ledger, on) {
+    if (on)
+        notes.set(ledger, notes.get(ledger) ?? new Map());
+    else
+        notes.delete(ledger);
+}
+/** Ledger settings only the owner changes: Idle, the purpose and the release goals. */
+export function isOwnerSetting(key) {
+    return key === "idle" || key === "purpose" || key.startsWith("goal:");
+}
+/** The actor label only the daemon writes, for what the owner did in Discord. */
+export const DISCORD_OWNER_LABEL = "owner (Discord)";
+/** Events that claim to be the owner's Discord decisions, or the daemon's record of one. */
+export function isOwnerEvent(kind, actor) {
+    return actor === DISCORD_OWNER_LABEL || kind === "authority.owner_applied";
+}
