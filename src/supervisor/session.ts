@@ -1,3 +1,4 @@
+import type { SandboxSettings, SandboxSupport } from "../authority/sandbox.js";
 /**
  * The slice of a Claude session the supervisor drives. The Agent SDK adapter and
  * the scripted fake both implement it, so the supervisor is tested offline.
@@ -49,10 +50,14 @@ export interface OrchestratorSession {
    * applies nothing (held: true) when the reload would change the tool list and cost the prompt cache.
    */
   reloadPlugins?(options: { refuseIfBusy?: boolean; holdOnCacheImpact?: boolean }): Promise<{ held: boolean }>;
+  /** Replace the running session's sandbox settings (a new stream worktree's pointers to deny). */
+  updateSandbox?(settings: SandboxSettings): Promise<void>;
 }
 
 export interface StartOptions {
   cwd: string;
+  /** The OS sandbox for the session's shell commands (src/authority/sandbox.ts); unset runs them unsandboxed. */
+  sandbox?: SandboxSettings;
   /** Claude session id to use, so hooks and the ledger agree on it. */
   sessionId: string;
   /** Appended to Claude Code's own system prompt. */
@@ -83,6 +88,8 @@ export type ToolPermission = { allow: true; updatedInput?: Record<string, unknow
 
 export interface SessionRunner {
   start(options: StartOptions): OrchestratorSession;
+  /** Whether this backend can sandbox commands here. The SDK asks the machine; the fake says yes. */
+  sandboxSupport?(): SandboxSupport;
 }
 
 /** An async queue: push values in, iterate them out. Used by both runners. */

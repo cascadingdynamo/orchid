@@ -2,6 +2,7 @@ import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { agentSocketPath } from "../daemon/rpc.js";
+import { worktreePointers } from "../git/admin.js";
 
 /**
  * The operating-system sandbox around every agent's shell commands (#80): Claude Code's own
@@ -202,7 +203,8 @@ export function installHelp(support: SandboxSupport): string[] {
 }
 
 /** The SDK's sandbox settings, in the shape `query({ options: { sandbox } })` takes. */
-export interface SandboxSettings {
+// A type, not an interface, so it fits the SDK's index-signature type as it is.
+export type SandboxSettings = {
   enabled: boolean;
   failIfUnavailable: boolean;
   autoAllowBashIfSandboxed: boolean;
@@ -210,7 +212,7 @@ export interface SandboxSettings {
   excludedCommands: string[];
   filesystem: { allowWrite: string[]; denyWrite: string[]; denyRead: string[]; allowRead: string[] };
   network: { allowedDomains: string[]; strictAllowlist: boolean; allowLocalBinding: boolean; allowUnixSockets: string[]; allowAllUnixSockets: boolean };
-}
+};
 
 export type SandboxMode = "sandboxed" | "restricted" | "refused";
 
@@ -244,6 +246,8 @@ export interface PlanInput {
   /** The main checkout's top-level entries; default: read from disk. */
   entries?: string[];
   exists?: (p: string) => boolean;
+  /** The worktrees' pointer files to deny (default: read from disk, src/git/admin.ts). */
+  pointers?: string[];
 }
 
 function list(dir: string): string[] {
@@ -294,7 +298,10 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   const gitDenies = ["config", "config.worktree", "hooks", "info", "modules", "HEAD", "index", "packed-refs", `refs/heads/${input.base}`, `refs/remotes/${input.remote}/${input.base}`, "refs/orchid"]
     .map((p) => path.join(git, ...p.split("/")))
     .filter((p) => exists(p));
-  const denyWrite = [...entries.map((e) => path.join(root, e)), path.join(root, ".orchid"), ...gitDenies];
+  // Each stream worktree's pointers (its .git file, its admin folder's commondir and gitdir): an
+  // agent that rewrote one could make git Orchid runs outside the sandbox read a config it wrote.
+  const pointers = input.pointers ?? worktreePointers(wt);
+  const denyWrite = [...entries.map((e) => path.join(root, e)), path.join(root, ".orchid"), ...gitDenies, ...pointers];
   // Other projects next to this one stay unread; this project, its worktrees and checks do not.
   const parent = path.dirname(root);
   // Only a folder of projects inside the home directory (~/Projects): never home itself, /tmp or /.
@@ -331,3 +338,6 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
     },
   };
 }
+
+/** The lasting label for agents running without the OS sandbox: Discord presence, the board, `orchid status`, doctor. */
+export const UNSANDBOXED_BADGE = "Unsandboxed: restricted";

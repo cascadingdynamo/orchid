@@ -98,3 +98,36 @@ export function unrelocated(root: string): string[] {
   }
   return names.filter((n) => !lstatSync(path.join(common, n)).isSymbolicLink());
 }
+
+/**
+ * The environment for git that Orchid runs outside the sandbox in an agent's worktree. The
+ * worktree's `.git` file and its admin folder's `commondir` are agents' to write: one pointing at
+ * a folder the agent made, with a config of its own (a filter driver, a pager), would run that
+ * program with the owner's logins. GIT_DIR and GIT_COMMON_DIR pinned to the folders Orchid made
+ * mean git reads neither pointer.
+ */
+export function worktreeGitEnv(root: string, worktree: string, adminInto: string): Record<string, string> {
+  const admin = adminOf(worktree);
+  const allowed = [path.join(root, ".git", "worktrees"), adminInto];
+  if (!admin || !allowed.includes(path.dirname(admin))) throw new Error(`${worktree} does not point at an admin folder Orchid made; refusing to run git there.`);
+  return { GIT_DIR: admin, GIT_COMMON_DIR: path.join(root, ".git"), GIT_WORK_TREE: worktree };
+}
+
+/** The pointer files of each linked worktree under `dir`: its `.git` file and its admin folder's commondir and gitdir. */
+export function worktreePointers(dir: string): string[] {
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir).filter((n) => !n.startsWith("."));
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const n of names) {
+    const wt = path.join(dir, n);
+    const admin = adminOf(wt);
+    if (!admin) continue;
+    out.push(path.join(wt, ".git"));
+    for (const f of ["commondir", "gitdir", "config.worktree"]) if (existsSync(path.join(admin, f))) out.push(path.join(admin, f));
+  }
+  return out;
+}

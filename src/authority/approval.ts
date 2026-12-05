@@ -52,7 +52,7 @@ function questionText(a: ApprovalAsk): string {
     `In: ${a.cwd}`,
     `It: ${a.what}`,
     ...(a.lost?.length ? [`Would lose: ${a.lost.slice(0, 15).join(", ")}${a.lost.length > 15 ? `, and ${a.lost.length - 15} more` : ""}`] : []),
-    ...(a.kind === "destructive" ? ["Before it runs, Orchid saves an undo point; the receipt names the `orchid undo` number."] : []),
+    ...(a.kind === "destructive" ? ["On Allow, Orchid saves an undo point before it runs: `orchid undo` with this question's number puts things back."] : []),
     ...(a.snapshot ? [`Latest snapshot: ${a.snapshot}`] : []),
     "Allow covers this one run only.",
   ].join("\n");

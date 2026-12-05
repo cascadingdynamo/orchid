@@ -97,7 +97,8 @@ function deleteVerdict(file: string | undefined, word: string, scope: Destructiv
   if (!within(boundary, file)) return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes ${file}, outside ${scope.worktree ? "your worktree" : "the project"}. Agents delete only inside their own place.` };
   const rel = path.relative(boundary, file).split(path.sep).join("/");
   if (rel === ".git" || rel.startsWith(".git/")) return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes git's own files, which holds the history.` };
-  const under = (p: string) => p === rel || p.startsWith(`${rel}/`);
+  // "*": the state is unknown (no snapshot), so anything may hold work.
+  const under = (p: string) => p === "*" || p === rel || p.startsWith(`${rel}/`);
   const lost = scope.state.changed.filter((c) => c.status !== "D" && under(c.path));
   if (lost.length) {
     const untracked = lost.filter((c) => c.status === "A").map((c) => c.path);

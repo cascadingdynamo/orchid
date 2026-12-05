@@ -33,6 +33,28 @@ const INSTALLS = /^(npm|pnpm|yarn|bun) (i|install|ci|add|update|upgrade)\b|^(pip
 const INLINE = /^(node|deno|bun) (-e|--eval|-p|--print)\b|^(python3?|ruby|perl|php) (-c|-e)\b/;
 const NETWORK = /^(curl|wget|ssh|scp|sftp|nc|ncat|telnet|ftp)\b|^git (fetch|pull|push|clone|ls-remote|remote update|submodule update)\b|^(npm|pnpm|yarn) (view|info|show|publish|login)\b/;
 
+/** git subcommands that only read (with no option that writes a file or runs a program). */
+const GIT_READS = new Set(["status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "blame", "describe", "shortlog", "cat-file", "grep", "rev-list", "merge-base", "for-each-ref", "show-ref", "name-rev", "whatchanged"]);
+const GIT_LISTS: Record<string, (args: string[]) => boolean> = {
+  branch: (a) => a.every((x) => ["-a", "-r", "-v", "-vv", "--list", "--all", "--show-current", "--merged", "--no-merged", "--contains"].includes(x) || !x.startsWith("-")) && a.filter((x) => !x.startsWith("-")).length === 0,
+  tag: (a) => a.length === 0 || a.every((x) => ["-l", "--list", "-n"].includes(x)),
+  remote: (a) => a.length === 0 || (a.length === 1 && a[0] === "-v"),
+  stash: (a) => a[0] === "list" || a[0] === "show",
+  worktree: (a) => a[0] === "list",
+  config: (a) => a.some((x) => ["--get", "--get-all", "--list", "-l", "--get-regexp"].includes(x)),
+};
+
+function gitReads(words: string[]): boolean {
+  if (path.basename(words[0] ?? "") !== "git") return false;
+  let i = 1;
+  while (i < words.length && words[i]!.startsWith("-")) i += words[i] === "-C" || words[i] === "-c" ? 2 : 1;
+  if (words.slice(1, i).some((w) => w === "-c" || w.startsWith("--exec-path") || w.startsWith("--git-dir") || w.startsWith("--work-tree"))) return false;
+  const sub = words[i] ?? "";
+  const args = words.slice(i + 1);
+  if (args.some((a) => /^--(output|ext-diff|textconv|open-files-in-pager)|^-O/.test(a))) return false;
+  return GIT_READS.has(sub) || (GIT_LISTS[sub]?.(args) ?? false);
+}
+
 function risk(text: string): { what: string; risk: string } {
   if (INSTALLS.test(text)) return { what: "installs or runs packages from the registry", risk: "downloads code and may run its install scripts, outside any sandbox" };
   if (INLINE.test(text)) return { what: "runs a program written inline in the command", risk: "can do anything your user can, and Orchid cannot read what it does" };
@@ -69,7 +91,7 @@ export function restrictedTier(command: string, scope: RestrictedScope): Restric
       }
       if (ORCHID.test(words[0] ?? "") || words[0] === scope.hookCommand || name === "orchid") return undefined;
       if (name === "cd") return undefined;
-      if (readOnlyProblem(words) === undefined) return undefined;
+      if (readOnlyProblem(words) === undefined || gitReads(words)) return undefined;
       asks ??= risk(words.join(" "));
       return undefined;
     },

@@ -1,3 +1,4 @@
+import type { SandboxSupport } from "../authority/sandbox.js";
 import {
   AsyncQueue,
   type ContextUsage,
@@ -112,6 +113,13 @@ export class FakeSessionRunner implements SessionRunner {
   readonly sessions: FakeSession[] = [];
 
   constructor(public script: FakeScript = () => {}) {}
+
+  /** Tests run anywhere; a test that needs the sandbox missing sets this. */
+  support: SandboxSupport = { supported: true, missing: [] };
+
+  sandboxSupport(): SandboxSupport {
+    return this.support;
+  }
 
   start(options: StartOptions): FakeSession {
     const session = new FakeSession(options, (m, s) => this.script(m, s));
