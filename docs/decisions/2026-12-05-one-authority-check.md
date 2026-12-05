@@ -1,5 +1,5 @@
 ---
-description: One authority module decides who is calling (owner, orchestrator, worker) and holds the one list of owner-only actions, reserved question tags and protected paths; every CLI, Discord, hook and ledger path asks it.
+description: One authority module decides who is calling (owner, orchestrator, worker, unconfirmed) and holds the one list of owner-only actions, reserved question tags and protected paths; while agents run, owner authority comes from Discord and the daemon puts back forged owner writes.
 topic: authority owner-only checks who is calling
 status: active
 areas: src/authority, src/ledger, src/cli, src/hooks, src/supervisor, src/discord
@@ -18,11 +18,11 @@ none, and the ledger trusted whatever wrote to it.
 
 `src/authority/` is the one place that answers "may this caller do this?":
 
-- **`actor(env, where)`**: owner, orchestrator or worker. Any of ORCHID_ROLE, ORCHID_SESSION_ID or
-  ORCHID_SUPERVISED marks an agent (the supervisor sets them, subagents inherit them, and the Bash
-  policy refuses `env`, `unset` and `VAR=` prefixes). A worker is told apart by its session in the
-  ledger or by running in a linked worktree. `discordActor` maps a Discord user: only
-  DISCORD_OWNER_ID is the owner.
+- **`actor(env, where)`**: owner, orchestrator, worker or unconfirmed. Any of ORCHID_ROLE,
+  ORCHID_SESSION_ID or ORCHID_SUPERVISED marks an agent. A shell with none of them is the owner
+  only when no supervisor runs for the project; while one does it is unconfirmed (see the
+  re-review below). A worker is told apart by its session in the ledger. `discordActor` maps a
+  Discord user: only DISCORD_OWNER_ID is the owner.
 - **`OWNER_ONLY`**: the registry of owner-only actions (answering questions, `--force`, promoting,
   an agent's task status, recording a merge, Not now, Idle, releases, adoption, won't fix,
   archive now, sandboxes, skills, owner config keys). `requireOwner(actor, id)` is the only check.
@@ -49,8 +49,50 @@ the forge's merge commit (also used to tag a squash-merged release); claims get 
 instead of words replaced; the spawn hook refuses in Idle; and close_verify keeps one question per
 issue, updated in place.
 
+## The re-review: agents run as the owner's user
+
+A second independent review broke this layer. `git -c alias.z='!env -u ORCHID_ROLE -u
+ORCHID_SESSION_ID -u ORCHID_SUPERVISED orchid question answer 1 approve' z` answered as the owner
+(as did `node -e` and `python3 -c` dropping the variables); the orchestrator could `git checkout
+HEAD~1 -- orchid.config.json`; a worker could `echo {} > orchid.config.json`; workers inherited the
+orchestrator's variables, so a worker that ran `cd` into the main checkout verified its own task;
+and the claims check missed and invented claims. The root cause: the owner was "a shell without
+an agent's variables", and every agent runs as the owner's Unix user, so any program it may run
+can become that shell. No same-user check is unbreakable.
+
+The threat model we adopt: owner authority must not come from an agent's process by any easy path,
+and any forged owner decision is detected, put back and reported. Keeping agents apart from the
+owner's user is an OS sandbox, #80, out of scope here.
+
+- **Authority is rooted in Discord while a supervisor runs** (`supervised.ts`). The daemon keeps
+  `.orchid/supervisor.json` (pid, start time, whether it has Discord). While it is alive, a shell
+  without agent variables is `unconfirmed`; `requireOwner` throws `ConfirmInDiscord`, and the CLI
+  posts an action question ("You ran `<command>` in a terminal. Apply it?", Run recommended only
+  from an interactive terminal) instead of acting, or refuses without Discord. The owner's Run
+  runs the command in the daemon's process with an in-memory grant no shell can set. With no
+  supervisor there are no agents, and the terminal acts as before.
+- **Forged owner writes are detected** (`applied.ts`, `watch.ts`). Every owner-attributed ledger
+  write (answers, Idle, purpose, goals, owner-labelled events) notes itself in the writing
+  process's memory, tied to the Discord interaction (`authority.owner_applied`). The daemon's
+  watch compares that state, and the config's owner keys, every 3 seconds; what it did not write
+  is put back, logged as `authority.forgery_detected`, alerted once, and Idle goes on. A snapshot
+  diff, not triggers: a forger could drop triggers, not the daemon's memory.
+- **One shell check for both roles** (`bash.ts`), asked by judgeBash and the PreToolUse hook: git
+  options and config keys that run programs, `GIT_*` variables, `env -u`/`-i`, `unset`, and
+  writes to the protected paths through redirects and the usual writers, in any checkout. The
+  protected list is the one `editProblem` uses (`PROTECTED`); through the shell, files an edit may
+  change in part are refused whole.
+- **Each worker carries its own identity.** The Agent SDK has no per-subagent environment
+  (checked in @anthropic-ai/claude-agent-sdk 0.3.336: `canUseTool` gets `agentID`, hooks get
+  `agent_id`, both may return `updatedInput`). So the hook, and `canUseTool` when the hook is not
+  installed, prefix each worker command with `export ORCHID_ROLE=worker ORCHID_SESSION_ID=<agent>
+  ORCHID_AGENT_ID=<ledger id>`, and judge it without the prefix. Workers may not leave their
+  worktree; independence uses the resolved agent and refuses an unnamed worker.
+
 ## Extending it
 
 A new owner-only power: add an entry to `OWNER_ONLY` and call `requireOwner` where the power is
-used. A new Orchid question tag: give it a `:` and it is reserved. A new protected file: add it to
+used; from a terminal while agents run it becomes a Discord confirm with no further work. A new
+owner-only ledger setting: add it to `isOwnerSetting` (src/authority/applied.ts) so the watch
+guards it. A new Orchid question tag: give it a `:` and it is reserved. A new protected file: add it to
 `src/authority/paths.ts`.
