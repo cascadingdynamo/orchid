@@ -33,5 +33,9 @@
       "ubuntu-latest · Node 24",
       "ubuntu-latest · Node 26"
     ]
+  },
+  "attribution": {
+    "claude": false,
+    "orchid": false
   }
 }
