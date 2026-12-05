@@ -2,6 +2,9 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
+import { CONFIG_FILE, laneMinimum, loadConfig } from "../../src/config.js";
+import { initProject } from "../../src/init.js";
+import { TEMPLATES } from "../../src/templates.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { formatChecks, runDoctor } from "../../src/setup/doctor.js";
 import { parseEnv, readEnvFile, withOrchidEnv, writeEnvFile } from "../../src/setup/env.js";
@@ -158,5 +161,18 @@ describe("a folder that is not a git repository yet", () => {
     expect(code).toBe(1);
     expect(err.join("\n")).toMatch(/Run `git init` here/);
     expect(existsSync(path.join(dir, ".git"))).toBe(false);
+  });
+});
+
+describe("configs Orchid writes", () => {
+  it("every init preset writes a config that loadConfig accepts", () => {
+    for (const template of Object.keys(TEMPLATES)) {
+      const repo = tempRepo();
+      initProject({ root: repo, template });
+      expect(existsSync(path.join(repo, CONFIG_FILE)), template).toBe(true);
+      expect(() => loadConfig(repo), template).not.toThrow();
+      const config = loadConfig(repo);
+      expect(config.maxStreams, template).toBeGreaterThanOrEqual(laneMinimum(config.lanes));
+    }
   });
 });

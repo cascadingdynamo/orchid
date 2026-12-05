@@ -278,6 +278,14 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   },
 };
 
+/**
+ * The stream slots the lanes are guaranteed between them. `loadConfig` refuses a `maxStreams`
+ * below it, so anything that drafts a config derives its stream count from here (#19).
+ */
+export function laneMinimum(lanes: OrchidConfig["lanes"]): number {
+  return Object.values(lanes).reduce((n, l) => n + (l?.min ?? 0), 0);
+}
+
 export function loadConfig(root: string): OrchidConfig {
   const file = path.join(root, CONFIG_FILE);
   if (!existsSync(file)) return { ...DEFAULT_CONFIG };
@@ -400,7 +408,7 @@ export function loadConfig(root: string): OrchidConfig {
   for (const key of ["maxStreams", "stallMinutes", "retryBudget", "repeatFailureLimit", "followUpCap"] as const) {
     if (!Number.isInteger(config[key]) || config[key] < 0) throw new Error(`${CONFIG_FILE}: ${key} must be a whole number of 0 or more`);
   }
-  const minTotal = Object.values(config.lanes).reduce((n, l) => n + (l?.min ?? 0), 0);
+  const minTotal = laneMinimum(config.lanes);
   if (minTotal > config.maxStreams) {
     throw new Error(`${CONFIG_FILE}: the lanes' minimum slots (${minTotal}) add up to more than maxStreams (${config.maxStreams})`);
   }

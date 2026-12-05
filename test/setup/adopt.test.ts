@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
+import { CONFIG_FILE, DEFAULT_CONFIG, laneMinimum, loadConfig } from "../../src/config.js";
 import { FakeIssueSource } from "../../src/github/issues.js";
 import { applyAdopt, draftConfig, draftRoadmap, parseRemote, releaseFor, surveyProject, writeAdoptDrafts, type ProjectSurvey } from "../../src/setup/adopt.js";
 import { git, tempRepo } from "../helpers.js";
@@ -71,7 +72,7 @@ describe("orchid adopt", () => {
 
   it("drafts a warn-mode config with the issue sync on dry run, and a roadmap from milestones", () => {
     const s = { ...surveyProject(existing()), milestones: [{ title: "M1", open: 3 }] };
-    expect(draftConfig(s)).toMatchObject({ enforcement: "warn", maxStreams: 2, github: { repo: "acme/widgets", dryRun: true }, release: { enabled: false, preset: "semver", checks: ["npm test"] } });
+    expect(draftConfig(s)).toMatchObject({ enforcement: "warn", maxStreams: laneMinimum(DEFAULT_CONFIG.lanes), github: { repo: "acme/widgets", dryRun: true }, release: { enabled: false, preset: "semver", checks: ["npm test"] } });
     expect((draftConfig(s).standards as string[])).not.toContain("versioning");
     expect(draftConfig({ ...s, remote: { host: "gitlab.com", repo: "a/b", url: "" } })).toMatchObject({ github: { repo: "a/b", dryRun: true } });
     expect(draftConfig({ ...s, remote: { host: "git.example.com", repo: "a/b", url: "" } })).not.toHaveProperty("github");
@@ -79,6 +80,23 @@ describe("orchid adopt", () => {
     expect(roadmap).toContain("## 1. Adopt Orchid");
     expect(roadmap).toContain('## 2. M1\n\nFrom the open milestone "M1" (3 open issue(s)).');
     expect(draftRoadmap({ ...s, milestones: [] })).toContain("What Widgets is: Widgets turns gadgets into widgets.");
+  });
+
+  it("drafts only configs that loadConfig accepts, with or without a remote or a test command", () => {
+    const remotes: ProjectSurvey["remote"][] = [undefined, { host: "github.com", repo: "a/b", url: "" }, { host: "gitlab.com", repo: "g/s/p", url: "" }, { host: "git.example.com", repo: "a/b", url: "" }];
+    const tagSets = [[], ["v1.0.0"], ["release-2.0.0"], ["2026.11.3"], ["alpha"]];
+    for (const remote of remotes) {
+      for (const testCommand of [undefined, "npm test", "pytest"]) {
+        for (const tags of tagSets) {
+          const repo = tempRepo();
+          const draft = draftConfig({ ...base, remote, testCommand, tags });
+          writeFileSync(path.join(repo, CONFIG_FILE), JSON.stringify(draft, null, 2) + "\n");
+          const what = JSON.stringify({ remote: remote?.host, testCommand, tags });
+          expect(() => loadConfig(repo), what).not.toThrow();
+          expect(loadConfig(repo).maxStreams, what).toBeGreaterThanOrEqual(laneMinimum(loadConfig(repo).lanes));
+        }
+      }
+    }
   });
 
   it("writes drafts for review, and applies them without overwriting the owner's files", () => {
@@ -93,6 +111,7 @@ describe("orchid adopt", () => {
     expect(applied.copied.sort()).toEqual(["docs/doc-map.json", "docs/principles.md", "orchid.config.json"]);
     expect(applied.kept).toEqual(["ROADMAP.md"]);
     expect(readFileSync(path.join(repo, "ROADMAP.md"), "utf8")).toBe("# Mine\n");
+    expect(loadConfig(repo)).toMatchObject({ enforcement: "warn", github: { repo: "acme/widgets", dryRun: true } });
     expect(() => applyAdopt(tempRepo())).toThrow(/Run `orchid adopt` first/);
   });
 
@@ -111,6 +130,8 @@ describe("orchid adopt", () => {
     expect(await runCli(["adopt", "--apply"], deps)).toBe(0);
     expect(existsSync(path.join(repo, "orchid.config.json"))).toBe(true);
     expect(out.join("\n")).toContain("Applied: orchid.config.json, ROADMAP.md, docs/doc-map.json, docs/principles.md.");
+    // The applied config is the one every later command loads: it must pass validation.
+    expect(() => loadConfig(repo)).not.toThrow();
   });
 
   it("drafts foundation tasks for the worst spots, with characterization tests first where untested", () => {

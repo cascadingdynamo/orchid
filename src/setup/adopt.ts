@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { CONFIG_FILE } from "../config.js";
+import { CONFIG_FILE, DEFAULT_CONFIG, laneMinimum } from "../config.js";
 import { kindOfHost, parseRemote } from "../forge/remote.js";
 import type { Issue, Milestone } from "../github/issues.js";
 import { RELEASE_PRESETS } from "../release/config.js";
@@ -225,12 +225,18 @@ export function draftRoadmap(s: ProjectSurvey): string {
   return lines.join("\n");
 }
 
+/**
+ * Adopted projects start with as few streams as the default lanes allow: the lanes' guaranteed
+ * slots, never a literal, so the draft can't fall below what `loadConfig` accepts.
+ */
+export const ADOPT_STREAMS = Math.max(1, laneMinimum(DEFAULT_CONFIG.lanes));
+
 export function draftConfig(s: ProjectSurvey): Record<string, unknown> {
   const release = releaseFor(s);
   const github = s.remote && kindOfHost(s.remote.host) ? { repo: s.remote.repo, dryRun: true } : undefined;
   return {
     enforcement: "warn",
-    maxStreams: 2,
+    maxStreams: ADOPT_STREAMS,
     rules: ["CLAUDE.md"],
     standards: ["risk-review", "conventional-commits", "docs-check"],
     // Off: the project already releases its own way. The preset is ready for when the owner turns it on.
@@ -257,7 +263,7 @@ then run \`orchid adopt --apply\`. Nothing is copied over a file you already hav
 
 ## Drafts
 
-- **orchid.config.json**: warn mode (gates log and warn, nothing is refused), 2 streams${s.remote && kindOfHost(s.remote.host) ? `, the issue sync with ${s.remote.host} on dry run (preview it with \`orchid issues sync\`, then set github.dryRun to false)` : s.remote ? `. Orchid can't tell what ${s.remote.host} runs: add "forge": {"kind": "gitlab"} (or github, gitea) to turn on issues and releases there` : ""}.
+- **orchid.config.json**: warn mode (gates log and warn, nothing is refused), ${ADOPT_STREAMS} streams${s.remote && kindOfHost(s.remote.host) ? `, the issue sync with ${s.remote.host} on dry run (preview it with \`orchid issues sync\`, then set github.dryRun to false)` : s.remote ? `. Orchid can't tell what ${s.remote.host} runs: add "forge": {"kind": "gitlab"} (or github, gitea) to turn on issues and releases there` : ""}.
 - **Versioning: off.** Orchid won't cut releases or propose them at milestones; your project keeps releasing its own way. To hand releases to Orchid, set \`release.enabled\` to true. The preset is ready: \`${release.preset}\`${release.tagPrefix !== undefined ? ` with tag prefix "${release.tagPrefix}"` : ""}, because ${release.reason}. Preview with \`orchid release next\` first.
 - **ROADMAP.md**: a first phase that adopts Orchid${s.milestones.length ? `, then one phase per open milestone (${s.milestones.map((m) => m.title).join(", ")})` : ", then a placeholder"}.
 - **docs/principles.md**: "how we build here" (small modules, clear interfaces, comments that say why), tagged for every area. Edit it to fit; the modularity and comment checks follow it.
