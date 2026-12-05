@@ -37,6 +37,8 @@ import { projectForge, type ForgeLinks } from "../forge/forge.js";
 import { actorRuns, enterIdle, idleState, isIdle, leaveIdle } from "../actors/index.js";
 import { TraceBatch } from "./trace-batch.js";
 import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
+import { AgentImagePosts, imagePostRef, type AgentImageOptions } from "./agent-images.js";
+import { IMAGE_SEEN, OWNER_NOTE_DELIVERED, queueOwnerNote, type SeenImage } from "../ledger/agent-images.js";
 
 /** The message under a stream's post that carries its Not now button (#86). */
 const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Next release and stops it. Its branch is kept.";
@@ -300,6 +302,8 @@ export interface ControlBotOptions {
    * "Orchid · <project>", and the bot handles only events from its own channels.
    */
   projects?: DiscordProjects;
+  /** Timing for the pictures agents look at (src/discord/agent-images.ts); tests set the clock. */
+  agentImages?: AgentImageOptions;
 }
 
 export const COMMANDS: SlashCommand[] = [
@@ -372,6 +376,8 @@ export class ControlBot {
     (t) => this.client.send(this.ids.activity, t),
     (id, t) => this.client.editMessage(this.ids.activity, id, t),
   );
+  /** The pictures agents look at, waiting to be posted in their stream's thread. */
+  private readonly agentImages: AgentImagePosts;
   /** When old attachment folders were last archived. */
   private archivedAt = 0;
   /** This project's claims among the projects on the server, when several Orchids may share it. */
@@ -389,6 +395,24 @@ export class ControlBot {
     this.names = { ...DEFAULT_CHANNELS, ...options.channels };
     this.acks = new MessageAcks(client, { typingMs: options.typingMs });
     this.links = new Links(client, web);
+    this.agentImages = new AgentImagePosts(
+      {
+        ledger: this.ledger,
+        client: this.client,
+        thread: (stream) => this.streamThread(stream),
+        enabled: () => this.showAgentImages(),
+        taskName: (task) => this.taskName(task),
+      },
+      options.agentImages,
+    );
+  }
+
+  private showAgentImages(): boolean {
+    try {
+      return loadConfig(this.options.project.paths.root).discord.showAgentImages;
+    } catch {
+      return true;
+    }
   }
 
   /** Whether finished streams land through PRs that Orchid opens and merges itself. */
@@ -486,6 +510,7 @@ export class ControlBot {
     // Let a sync that is under way finish before the daemon closes the ledger (round 3 crash).
     await this.inFlight?.catch(() => {});
     await this.traces.flush(true);
+    await this.agentImages.flush(true);
     this.scope?.leave();
     // A shared client belongs to the daemon, which disconnects it once.
     if (!this.options.shared) await this.client.disconnect();
@@ -541,6 +566,8 @@ export class ControlBot {
       await this.acks.settle(m, problem ? FAILED : DONE);
       return;
     }
+    const streamId = threadOf ? undefined : this.streamOfThread(m.channelId);
+    if (streamId) return this.onStreamThreadMessage(m, streamId);
     if (m.channelId !== this.ids.orchestrator && m.channelId !== this.ids.inbox && !threadOf) return;
     const text = m.content.trim();
     if (!text && !m.attachments?.length) return;
@@ -567,6 +594,38 @@ export class ControlBot {
       return;
     }
     this.relay(m, withAttachments(text, files), "new");
+  }
+
+  /** The stream whose forum thread a channel is. */
+  private streamOfThread(channelId: string): string | undefined {
+    return this.ledger.listStreams().find((x) => this.ledger.getSetting(`forum:stream:${x.id}`) === channelId)?.id;
+  }
+
+  /**
+   * The owner wrote in a stream's thread. A reply to an agent's picture goes to that agent, anything
+   * else to the stream's running agent, as the owner's note on its next tool call (the PostToolUse
+   * hook; ✅ once it has it). With no agent at work there, the orchestrator gets it.
+   */
+  private async onStreamThreadMessage(m: ChatMessage, streamId: string): Promise<void> {
+    const text = m.content.trim();
+    if (!text && !m.attachments?.length) return;
+    await this.acks.seen(m);
+    const words = withAttachments(text, await this.attach(m));
+    const ref = m.replyToId ? imagePostRef(this.ledger, m.replyToId) : undefined;
+    const working = this.ledger.listAgents().filter((a) => a.status === "running" && (ref ? a.id === ref.agent : a.stream_id === streamId));
+    const agent = working.at(-1);
+    if (agent) {
+      queueOwnerNote(this.ledger, { agent: agent.id, text: words, channelId: m.channelId, messageId: m.id, ...(ref ? { about: ref.names.join(", ") } : {}) });
+      return;
+    }
+    if (!this.options.supervisor) {
+      await this.acks.replyTo(m, "No agent is working in this stream now, and no orchestrator is running to pass this on. Start Orchid with `orchid supervise`.");
+      await this.acks.settle(m, FAILED);
+      return;
+    }
+    const name = this.ledger.getStream(streamId)?.display_name ?? streamId;
+    const about = ref ? `, replying to ${ref.agent}'s picture ${ref.names.join(", ")}` : "";
+    this.relay(m, `The owner wrote in stream ${name}'s thread${about}. No agent is working there now. They said: ${words}`, "new", words);
   }
 
   /**
@@ -785,6 +844,7 @@ export class ControlBot {
       await this.closeChangeWindows();
       await this.updateWaiting();
       await this.traces.flush();
+      await this.agentImages.flush();
   }
 
   private async handleEvent(e: LedgerEvent): Promise<void> {
@@ -866,6 +926,13 @@ export class ControlBot {
         break;
       case "image.posted":
         await this.postImage(p as unknown as ImagePost);
+        break;
+      case IMAGE_SEEN:
+        this.agentImages.add(p as unknown as SeenImage);
+        break;
+      case OWNER_NOTE_DELIVERED:
+        // The agent has the owner's words: their message gets ✅.
+        for (const m of (p.messages ?? []) as { channelId: string; messageId: string }[]) await this.acks.settle({ channelId: m.channelId, id: m.messageId }, DONE);
         break;
       case "worktree.orphan":
         await this.post("alerts", `Orphan worktree: ${p.path}${p.branch ? ` (${p.branch})` : ""}. No agent owns it. Orchid will not delete it; decide what to do.`);

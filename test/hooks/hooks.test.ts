@@ -37,7 +37,7 @@ describe("orchid init", () => {
 
     const settings = JSON.parse(readFileSync(path.join(repo, ".claude/settings.json"), "utf8"));
     expect(Object.keys(settings.hooks).sort()).toEqual(
-      ["PostCompact", "PreCompact", "PreToolUse", "SessionEnd", "SessionStart", "SubagentStart", "SubagentStop"].sort(),
+      ["PostCompact", "PostToolUse", "PreCompact", "PreToolUse", "SessionEnd", "SessionStart", "SubagentStart", "SubagentStop"].sort(),
     );
     expect(settings.hooks.PreToolUse[0]).toEqual({
       matcher: "*",

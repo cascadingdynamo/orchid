@@ -1,0 +1,214 @@
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "../../src/config.js";
+import { ControlBot } from "../../src/discord/control.js";
+import { FakeChatClient } from "../../src/discord/fake.js";
+import { HANDLERS, type HookPayload } from "../../src/hooks/handlers.js";
+import { credentialPath, IMAGE_SEEN } from "../../src/ledger/agent-images.js";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { Supervisor } from "../../src/supervisor/supervisor.js";
+import { addWorktree, FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
+
+const OWNER = "owner-1";
+const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity" };
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]);
+
+function png(file: string, salt = ""): string {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, Buffer.concat([PNG, Buffer.from(salt || file)]));
+  return file;
+}
+
+async function setup(options: { config?: OrchidConfig; supervised?: boolean } = {}) {
+  const repo = tempRepo();
+  const wt = addWorktree(repo, "wt-settings");
+  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const ledger = project.ledger;
+  ledger.addStream({ id: "settings", display_name: "Settings", worktree: wt });
+  ledger.addTask({ id: "T3", title: "Settings panel", stream_id: "settings" });
+  const agent = ledger.registerAgent({ role: "worker", id: "a7", task_id: "T3", stream_id: "settings", worktree_path: wt, session_id: "sub-7", status: "running" });
+  const client = new FakeChatClient(CHANNELS, ["tasks"]);
+  let now = 1_000_000;
+  const runner = new FakeSessionRunner((m, s) => s.emit({ type: "text", text: `heard: ${m.slice(0, 60)}` }));
+  const supervisor = options.supervised ? new Supervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10 }) : undefined;
+  const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0, agentImages: { now: () => now } });
+  await bot.start();
+  if (supervisor) await supervisor.start();
+  const config = options.config ?? DEFAULT_CONFIG;
+  const hook = (payload: HookPayload) => HANDLERS["post-tool-use"]({ agent_id: "sub-7", cwd: wt, ...payload }, { project, config, env: {} });
+  const read = (file: string) => hook({ tool_name: "Read", tool_input: { file_path: file } });
+  const thread = () => client.posts.find((p) => p.title === "Settings");
+  const uploads = () => thread()?.uploads ?? [];
+  // The bot sees a picture at its next sync; a minute later its post goes out.
+  const settle = async () => {
+    await bot.sync();
+    now += 61_000;
+    await bot.sync();
+  };
+  return { settle, repo, wt, project, ledger, agent, client, bot, hook, read, thread, uploads, runner, supervisor, tick: (ms: number) => (now += ms) };
+}
+
+describe("an agent's pictures in its stream's thread (#91)", () => {
+  it("posts a PNG the agent reads once, silently, with one line of context; a second read posts nothing", async () => {
+    const t = await setup();
+    const shot = png(path.join(t.wt, "shots", "settings-1280.png"));
+    expect(t.read(shot)).toEqual({ exitCode: 0 });
+    await t.bot.sync();
+    expect(t.uploads()).toEqual([]); // waits a minute for others to join it
+    t.tick(61_000);
+    await t.bot.sync();
+    expect(t.uploads()).toEqual([
+      {
+        id: expect.any(String),
+        content: "a7 looked at `settings-1280.png` while working on **Settings panel** (T3).\nReply to a picture to send a7 a note.",
+        files: ["settings-1280.png"],
+        silent: true,
+      },
+    ]);
+
+    t.read(shot);
+    t.read(png(path.join(t.wt, "copy.png"), path.join(t.wt, "shots", "settings-1280.png"))); // same bytes, another name
+    await t.settle();
+    expect(t.uploads()).toHaveLength(1);
+    expect(t.ledger.listEvents({ kind: IMAGE_SEEN })).toHaveLength(1);
+  });
+
+  it("groups pictures read within a minute into one post of at most 10, and the hint shows once", async () => {
+    const t = await setup();
+    for (let i = 0; i < 12; i++) t.read(png(path.join(t.wt, `s${i}.png`)));
+    await t.bot.sync(); // the first 10 fill a post at once
+    await t.settle();
+    const ups = t.uploads();
+    expect(ups.map((u) => u.files.length)).toEqual([10, 2]);
+    expect(ups[0]!.content.split("\n")[0]).toBe(
+      "a7 looked at 10 pictures while working on **Settings panel** (T3): `s0.png`, `s1.png`, `s2.png`, `s3.png`, `s4.png`, `s5.png`, `s6.png`, `s7.png`, `s8.png`, `s9.png`.",
+    );
+    expect(ups.filter((u) => u.content.includes("Reply to a picture"))).toHaveLength(1);
+    expect(ups.every((u) => u.silent)).toBe(true);
+  });
+
+  it("shows at most 20 pictures a stream an hour, then says so once", async () => {
+    const t = await setup();
+    for (let i = 0; i < 25; i++) t.read(png(path.join(t.wt, `p${i}.png`)));
+    await t.settle();
+    for (let i = 25; i < 28; i++) t.read(png(path.join(t.wt, `p${i}.png`)));
+    await t.settle();
+    const ups = t.uploads();
+    expect(ups.reduce((n, u) => n + u.files.length, 0)).toBe(20);
+    const notes = ups.filter((u) => u.files.length === 0);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.content).toMatch(/^Not showing more pictures from this stream until <t:\d+:t>: the limit is 20 an hour\.$/);
+    t.tick(3_600_000);
+    t.read(png(path.join(t.wt, "later.png")));
+    await t.settle();
+    expect(t.uploads().at(-1)!.files).toEqual(["later.png"]);
+  });
+
+  it("never posts pictures outside the agent's worktree, in credential paths, or that are not images", async () => {
+    const t = await setup();
+    t.read(png(path.join(t.repo, "main-checkout.png")));
+    t.read(png(path.join(tempDir(), "elsewhere.png")));
+    t.read(png(path.join(t.wt, ".ssh", "key.png")));
+    t.read(png(path.join(t.wt, "secrets", "qr.png")));
+    t.read(png(path.join(t.wt, "api-token.png")));
+    writeFileSync(path.join(t.wt, "fake.png"), "not a png");
+    t.read(path.join(t.wt, "fake.png"));
+    const outside = png(path.join(tempDir(), "linked.png"));
+    symlinkSync(outside, path.join(t.wt, "link.png"));
+    t.read(path.join(t.wt, "link.png"));
+    t.hook({ tool_name: "Edit", tool_input: { file_path: png(path.join(t.wt, "edited.png")) } });
+    await t.settle();
+    expect(t.uploads()).toEqual([]);
+    expect(t.ledger.listEvents({ kind: IMAGE_SEEN })).toEqual([]);
+  });
+
+  it("ignores the orchestrator and agents outside streams", async () => {
+    const t = await setup();
+    const shot = png(path.join(t.wt, "a.png"));
+    t.hook({ agent_id: undefined, tool_name: "Read", tool_input: { file_path: shot } });
+    t.hook({ agent_id: "unknown", tool_name: "Read", tool_input: { file_path: shot } });
+    expect(t.ledger.listEvents({ kind: IMAGE_SEEN })).toEqual([]);
+  });
+
+  it("posts nothing when discord.showAgentImages is false", async () => {
+    const t = await setup({ config: { ...DEFAULT_CONFIG, discord: { showAgentImages: false } } });
+    t.read(png(path.join(t.wt, "a.png")));
+    await t.settle();
+    expect(t.uploads()).toEqual([]);
+  });
+
+  it("an owner reply to a picture reaches that agent on its next tool call, and gets ✅", async () => {
+    const t = await setup();
+    t.read(png(path.join(t.wt, "settings-1280.png")));
+    await t.settle();
+    const post = t.uploads()[0]!;
+    const msg = await t.client.deliver({ authorId: OWNER, channelId: t.thread()!.threadId, content: "The labels are cut off.", replyToId: post.id });
+    expect(t.client.reactionsOn.get(msg)).toEqual(["👀"]);
+
+    const r = t.hook({ tool_name: "Bash", tool_input: { command: "ls" } });
+    expect(JSON.parse(r.stdout!)).toEqual({
+      hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: 'The owner replied in Discord to your picture settings-1280.png: "The labels are cut off."' },
+    });
+    expect(t.hook({ tool_name: "Bash", tool_input: { command: "ls" } }).stdout).toBeUndefined(); // once
+    await t.bot.sync();
+    expect(t.client.reactionsOn.get(msg)).toEqual(["✅"]);
+  });
+
+  it("a message in the thread goes to the stream's running agent; with none, to the orchestrator", async () => {
+    const t = await setup({ supervised: true });
+    const thread = async () => {
+      t.ledger.logEvent("stream.links", { stream: "settings", pr: null, issues: [] });
+      await t.bot.sync();
+      return t.thread()!.threadId;
+    };
+    const id = await thread();
+    await t.client.deliver({ authorId: OWNER, channelId: id, content: "Use the wider layout." });
+    expect(JSON.parse(t.hook({ tool_name: "Read", tool_input: { file_path: "x.ts" } }).stdout!).hookSpecificOutput.additionalContext).toBe(
+      'The owner wrote in your stream\'s Discord thread: "Use the wider layout."',
+    );
+    t.ledger.updateAgent("a7", { status: "done" });
+    await t.client.deliver({ authorId: OWNER, channelId: id, content: "Thanks." });
+    await waitFor(() => t.runner.sessions.some((s) => s.received.some((m) => m.includes("No agent is working there now. They said: Thanks."))));
+    await t.supervisor!.stop();
+  });
+
+  it("someone else's message in the thread goes nowhere", async () => {
+    const t = await setup();
+    t.read(png(path.join(t.wt, "a.png")));
+    await t.settle();
+    await t.client.deliver({ authorId: "stranger", channelId: t.thread()!.threadId, content: "hi" });
+    expect(t.hook({ tool_name: "Bash", tool_input: {} }).stdout).toBeUndefined();
+  });
+});
+
+describe("credentialPath", () => {
+  it("flags credential folders and secret-named files, not ordinary screenshots", () => {
+    expect(credentialPath(".ssh/id.png")).toBe(true);
+    expect(credentialPath("config/credentials/badge.png")).toBe(true);
+    expect(credentialPath(".env.local/x.png")).toBe(true);
+    expect(credentialPath("shots/password-reset.png")).toBe(true);
+    expect(credentialPath("shots/settings-1280.png")).toBe(false);
+    expect(credentialPath("src/ui/keyboard.png")).toBe(false);
+  });
+});
+
+describe("discord.showAgentImages", () => {
+  it("defaults to true and must be true or false", () => {
+    const repo = tempRepo();
+    expect(loadConfig(repo).discord.showAgentImages).toBe(true);
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ discord: { showAgentImages: "no" } }));
+    expect(() => loadConfig(repo)).toThrow("discord.showAgentImages must be true or false");
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ discord: { showAgentImages: false } }));
+    expect(loadConfig(repo).discord.showAgentImages).toBe(false);
+  });
+});
+
+async function waitFor(cond: () => boolean, ms = 3000) {
+  const start = Date.now();
+  while (!cond()) {
+    if (Date.now() - start > ms) throw new Error("Timed out");
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}

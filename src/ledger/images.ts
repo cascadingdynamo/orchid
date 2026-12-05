@@ -69,6 +69,18 @@ export function checkImage(file: string, roots: string[]): { real: string; type:
   return { real, type: sig.type };
 }
 
+/** Copy a checked image into `.orchid/images` under the next image number, so it outlives the worktree. */
+export function keepImage(ledger: Ledger, orchidDir: string, real: string): { id: number; name: string; file: string } {
+  const id = Number(ledger.getSetting("images.next") ?? "1");
+  ledger.setSetting("images.next", String(id + 1));
+  const name = path.basename(real).replace(/[^\w.-]+/g, "_");
+  const dir = path.join(orchidDir, "images");
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${id}-${name}`);
+  copyFileSync(real, file);
+  return { id, name, file };
+}
+
 /** Copy the image into `.orchid/images` and log it for the Discord bot. */
 export function postImage(
   ledger: Ledger,
@@ -83,13 +95,7 @@ export function postImage(
     const q = ledger.getQuestion(meta.question);
     if (!q) throw new Error(`No question #${meta.question}.`);
   }
-  const id = Number(ledger.getSetting("images.next") ?? "1");
-  ledger.setSetting("images.next", String(id + 1));
-  const name = path.basename(real).replace(/[^\w.-]+/g, "_");
-  const dir = path.join(orchidDir, "images");
-  mkdirSync(dir, { recursive: true });
-  const copy = path.join(dir, `${id}-${name}`);
-  copyFileSync(real, copy);
+  const { id, name, file: copy } = keepImage(ledger, orchidDir, real);
   const post: ImagePost = {
     id,
     file: copy,

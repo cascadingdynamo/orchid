@@ -25,6 +25,7 @@ import { normalizePath } from "../git/worktrees.js";
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { AGENT_TAG_PATTERN, buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { postToolUse } from "./post-tool-use.js";
 
 /**
  * Claude Code hook handlers. Payload shapes follow code.claude.com/docs/en/hooks as
@@ -74,6 +75,7 @@ export const HOOK_EVENTS = {
   "subagent-start": "SubagentStart",
   "subagent-stop": "SubagentStop",
   "pre-tool-use": "PreToolUse",
+  "post-tool-use": "PostToolUse",
 } as const;
 export type HookName = keyof typeof HOOK_EVENTS;
 
@@ -677,4 +679,5 @@ export const HANDLERS: Record<HookName, (payload: HookPayload, ctx: HookContext)
   "subagent-start": subagentStart,
   "subagent-stop": subagentStop,
   "pre-tool-use": preToolUse,
+  "post-tool-use": postToolUse,
 };

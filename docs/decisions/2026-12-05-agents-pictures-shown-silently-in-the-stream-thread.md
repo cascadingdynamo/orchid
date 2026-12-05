@@ -1,0 +1,42 @@
+---
+description: The pictures agents open to check their work are posted silently in the stream's thread, grouped, deduplicated and capped; replies reach the agent through the PostToolUse hook.
+topic: agent pictures in Discord
+status: active
+areas: src/discord, src/hooks, src/ledger
+---
+# 2026-12-05: Agents' pictures are shown silently in the stream's thread
+
+Issue #91: agents take and read screenshots to check their own work, and the owner never sees
+them. The owner wants to, to see what the agent is working on and to step in with an opinion.
+
+Decided:
+
+- **A new PostToolUse hook** (`orchid hook post-tool-use`, matcher `*`, in settings.json and the
+  plugin) records a picture a stream agent opens with Read. It lives in src/hooks/post-tool-use.ts,
+  apart from PreToolUse. The hook only writes the ledger (`image.seen`, a copy in
+  `.orchid/images`); the daemon's bot posts it, as with `orchid image`. Agents never talk to
+  Discord, and the hook process holds no Discord client.
+- **What is shown**: PNG, JPEG, GIF or WebP up to 8 MB (the `orchid image` check), inside the
+  agent's own worktree (its real path, so a symlink out is refused), not under a credential folder
+  or named like a secret. The main checkout, `.orchid` and anywhere else are never shown.
+- **Quiet by design**: Discord's suppress-notifications flag on every post (a new
+  `ChatClient.postFilesInThread`, up to 10 files), one post per agent per minute, the same bytes
+  once per stream (a sha256 kept in the ledger), at most 20 a stream an hour and then one line
+  saying when more show. The rate window is in the ledger, so a restart does not reset it.
+- **Replies**: before this, the owner's messages in a stream thread went nowhere. Now a reply to a
+  picture goes to the agent that opened it, and any other message to the stream's running agent,
+  as an `agent.owner_note` event. The agent's next PostToolUse hands it over as `additionalContext`
+  (one transaction, so parallel tool calls never deliver a note twice) and logs
+  `agent.owner_note_delivered`, which turns the owner's 👀 into ✅. With no running agent the
+  orchestrator gets the message, like the question-card notes. Subagents cannot be messaged
+  mid-run any other way.
+- **`discord.showAgentImages`** (default true) turns it off per project. It is an owner key: an
+  agent cannot hide what it looks at.
+
+Checked 2026-12-05 against code.claude.com/docs/en/hooks: PostToolUse fires inside subagents with
+`agent_id`, takes the same matchers as PreToolUse, and returns context through
+`hookSpecificOutput.additionalContext`, which Claude Code places next to the tool result. The
+note is written as a plain statement, since imperative text there can read as prompt injection.
+
+Cost: one more hook process per tool call. Owner replies need a hook on every tool, not only
+Read, to arrive while the agent is still working.
