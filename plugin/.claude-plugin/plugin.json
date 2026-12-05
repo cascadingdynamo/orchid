@@ -2,6 +2,6 @@
   "name": "orchid",
   "version": "0.1.0",
   "description": "Orchid's pieces inside every Claude Code session: its hooks, the plan, handoff, stream notes, bug and redo-better skills, and the implementer, reviewer and diagnoser subagents.",
-  "author": { "name": "Marc" },
+  "author": { "name": "cascadingdynamo" },
   "repository": "https://github.com/cascadingdynamo/orchid"
 }
