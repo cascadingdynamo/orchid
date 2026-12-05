@@ -149,13 +149,15 @@ export class FakePullRequests implements PullRequests {
     if (this.fresh(pr).headSha !== sha) throw new Error(`Head of #${number} moved`);
     pr.merged = true;
     pr.state = "closed";
-    this.onMerge?.({ ...pr, headSha: sha });
+    pr.headSha = sha;
+    this.onMerge?.({ ...pr });
   }
   async requiredChecks(branch: string): Promise<string[] | undefined> {
     return this.protection.get(branch);
   }
+  /** An open PR follows its branch; a merged or closed one keeps the head it had. */
   private fresh(pr: PullRequestInfo): PullRequestInfo {
-    return { ...pr, headSha: this.headOf(pr.head) ?? pr.headSha };
+    return { ...pr, headSha: pr.state === "open" ? (this.headOf(pr.head) ?? pr.headSha) : pr.headSha };
   }
 }
 

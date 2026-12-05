@@ -107,6 +107,7 @@ export function registerReleaseCommands(program: Command, ctx: Ctx): void {
         publisher: deps.releases ?? projectForge(root, config)?.releases(),
         docs: () => releaseDocProblems(program, root, config),
         ci: releaseCi(deps, root, config),
+        landsThroughPr: prRequired(root, config).on,
         dryRun: opts.dryRun,
         now: deps.now?.(),
         log: deps.out,

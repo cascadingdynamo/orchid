@@ -34,7 +34,7 @@ import { QUESTION_KINDS } from "../ledger/questions.js";
 import { approvalTag, checkMove, enforce, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
-import { afterMerged, currentPr, mergeStreamPr, openStreamPr, prLinksVerdict, prRequired, syncBase } from "../streams/merge.js";
+import { afterMerged, currentPr, landedProblem, mergeCallerProblem, mergeStreamPr, openStreamPr, prLinksVerdict, prRequired, syncBase } from "../streams/merge.js";
 import type { PullRequests } from "../forge/pulls.js";
 import { joinCommand, runJob } from "../jobs/run.js";
 import { ciVerdict, type CiSource } from "../github/ci.js";
@@ -874,19 +874,21 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // Here a stream reaches main only through its PR (#45): it must be merged on the forge.
         const config = loadConfig(p.paths.root);
         const pr = await currentPr(p.ledger, deps.pulls ?? requireForge(p.paths.root, config).pulls(), name);
-        if (!pr?.merged) {
-          p.ledger.logEvent("gate.blocked", { gate: "merge_pr", stream: name, pr: pr?.number ?? null, reason: "no merged PR" });
-          deps.err(`Refused: ${name} has ${pr ? `PR #${pr.number}, not merged` : "no PR"}, and streams here reach main only through a merged PR (${requirePr.why}). Run orchid stream pr ${name}, then orchid stream merge ${name} once CI is green.`);
+        const branch = p.ledger.getStream(name)?.branch;
+        const problem = !pr ? "it has no PR" : !branch ? "it has no branch" : landedProblem(p.paths.root, config, branch, pr);
+        if (problem) {
+          p.ledger.logEvent("gate.blocked", { gate: "merge_pr", stream: name, pr: pr?.number ?? null, reason: problem });
+          deps.err(`Refused: ${name} is not on main (${problem}), and streams here reach main only through a merged PR (${requirePr.why}). Run orchid stream pr ${name}, then orchid stream merge ${name} once CI is green.`);
           taskExit = 1;
           return;
         }
-        const links = prLinksVerdict({ ledger: p.ledger, root: p.paths.root, orchidDir: p.paths.dir, config }, name, pr);
-        if (links.block && !opts.force) {
+        const links = prLinksVerdict({ ledger: p.ledger, root: p.paths.root, orchidDir: p.paths.dir, config }, name, pr!, !!opts.force);
+        if (links.block) {
           deps.err(`${links.block} (--force to record the merge anyway)`);
           taskExit = 1;
           return;
         }
-        if (links.block || links.warn) deps.err(links.block ?? links.warn!);
+        if (links.warn) deps.err(links.warn);
       } else if (opts.status === "merged") {
         // pr_links: the stream's PR should close its tasks' issues ("Closes #n"), so GitHub keeps the record.
         const sig = p.ledger.getSetting(`github.prlinks:${name}`);
@@ -965,7 +967,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Merge the stream's PR through the forge, once its tasks are done and the required CI checks on its head are green; then mark the stream merged.")
     .action(async (name: string) => {
       // Merging waits for the owner: the orchestrator runs it once they approve, never a worker.
-      if (deps.env.ORCHID_ROLE === "worker") throw new Error("Workers do not merge streams. Open or update the PR with orchid stream pr; the orchestrator merges it once the owner approves.");
+      const caller = mergeCallerProblem(open().ledger, open().paths.root, deps.env, deps.cwd);
+      if (caller) throw new Error(`Refused: ${caller}. Open or update the PR with orchid stream pr ${name}; the orchestrator merges it from the main checkout once the owner approves.`);
       const { p, env, ci } = mergeEnv();
       if (!p.ledger.getStream(name)) throw new Error(`No stream ${name}.`);
       if (p.ledger.getStream(name)!.status === "merged") return deps.out(`${name}: merged`);

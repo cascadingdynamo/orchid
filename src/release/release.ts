@@ -348,6 +348,8 @@ export interface RunReleaseOptions {
    * required checks all passed on it. Nothing is released unless CI is green (ADR #47).
    */
   ci?: (sha: string) => Promise<string | undefined>;
+  /** Everything reaches the release branch through a PR (merge.requirePr): never push a commit to it. */
+  landsThroughPr?: boolean;
 }
 
 export interface ReleaseResult {
@@ -401,6 +403,16 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
     if (notGreen) throw new Error(`CI on ${head.slice(0, 7)} is not green on the forge, so no release: ${notGreen}`);
     step(`CI on ${head.slice(0, 7)} is green on the forge.`);
   }
+  // Where streams land through PRs, a version-bump commit may not be pushed to the release
+  // branch directly: it has no PR and no CI of its own. Only a tag on a green commit is pushed.
+  const bumps = versionFiles(root, config).some((f) => readFileVersion(root, f).version !== plan.version) || !!(config.changelog && plan.changelogSection);
+  if (o.landsThroughPr && config.push && bumps) {
+    throw new Error(
+      `This release would push a version commit straight to ${config.branch}, and here everything reaches ${config.branch} through a PR with green CI. ` +
+        `Cut it with --no-push and land the commit through a PR (push it to a branch; for a stream, orchid stream pr), then push the tag. ` +
+        `Releasing through a PR automatically is follow-up GH-45-release-pr. A release that writes no files (release.files [] and no changelog) tags the green commit and pushes only the tag.`,
+    );
+  }
   if (o.dryRun) return { plan, released: false, steps };
 
   const changed: string[] = [];
@@ -419,16 +431,16 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
   const target = git(shell, root, ["rev-parse", "HEAD"]).trim();
   step(`Tagged ${plan.tag} at ${target.slice(0, 7)}.`);
   if (config.push) {
-    const pushed = shell.run("git", ["push", config.remote, `HEAD:${config.branch}`, plan.tag], root);
+    const pushed = shell.run("git", ["push", config.remote, ...(o.landsThroughPr ? [] : [`HEAD:${config.branch}`]), plan.tag], root);
     if (pushed.code !== 0 && protectedRejection(pushed.stderr || pushed.stdout)) {
-      step(`${config.branch} is protected on the forge, so the release commit cannot be pushed to it (expected; not retried). The commit and tag ${plan.tag} are local: put the commit on a branch, land it through a PR with green CI, then push the tag with git push ${config.remote} ${plan.tag}.`);
+      step(`${config.branch} is protected on the forge, so the release commit cannot be pushed to it (expected; not retried). The commit and tag ${plan.tag} are local: put the commit on a branch and land it through a PR with green CI (for a stream, orchid stream pr), then push the tag with git push ${config.remote} ${plan.tag}.`);
       return { plan, released: false, steps };
     }
     if (pushed.code !== 0) {
       step(`Push failed (${(pushed.stderr || pushed.stdout).trim().split("\n")[0]}). The release commit and tag are local: push them with git push ${config.remote} HEAD:${config.branch} ${plan.tag}.`);
       return { plan, released: false, steps };
     }
-    step(`Pushed ${config.branch} and ${plan.tag} to ${config.remote}.`);
+    step(o.landsThroughPr ? `Pushed ${plan.tag} to ${config.remote}.` : `Pushed ${config.branch} and ${plan.tag} to ${config.remote}.`);
   }
   let url: string | undefined;
   if (config.publish && o.publisher && config.push) {

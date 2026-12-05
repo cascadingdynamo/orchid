@@ -16,7 +16,7 @@ import { areasFor, docAreas } from "../docs/docs.js";
 import { checkEdit } from "../checks/checks.js";
 import { writeHandoff } from "../streams/heal.js";
 import { activeEditor } from "../streams/next.js";
-import { landsOnBase } from "../streams/landing.js";
+import { landsOnBase, runsStreamMerge } from "../streams/landing.js";
 import { baseOf, prRequired, remoteOf } from "../streams/merge.js";
 import { gateMode, type OrchidConfig } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
@@ -379,15 +379,23 @@ function deny(reason: string): HookResult {
 /** Refuses `git merge` into main and `git push` to main when the repository requires PRs (#45). */
 function mainLandingGuard(payload: HookPayload, ctx: HookContext, command: string): HookResult | undefined {
   const root = ctx.project.paths.root;
+  const cmd = ctx.config.hookCommand;
+  // Merging a stream waits for the owner, so a worker never runs it, however it is wrapped.
+  if (/stream/.test(command) && runsStreamMerge(command, payload.cwd ?? root) && hookRole(payload, ctx) === "worker") {
+    ctx.project.ledger.logEvent("guard.denied", { tool: "Bash", rule: "stream_merge", command: command.slice(0, 300) }, "hook");
+    return deny(`Orchid: workers do not merge streams. Open or update the PR with \`${cmd} stream pr <stream>\`; the orchestrator merges it once the owner approves.`);
+  }
+  if (!/git/.test(command)) return undefined;
   const base = baseOf(ctx.config);
-  const hit = landsOnBase(command, payload.cwd ?? root, base, remoteOf(ctx.config));
+  const remote = remoteOf(ctx.config);
+  const hit = landsOnBase(command, payload.cwd ?? root, base, remote);
   if (!hit || !prRequired(root, ctx.config).on) return undefined;
   ctx.project.ledger.logEvent("guard.denied", { tool: "Bash", rule: "main_landing", command: hit.slice(0, 300) }, "hook");
-  const cmd = ctx.config.hookCommand;
   return deny(
     `Orchid: \`${hit}\` would land work on ${base} without a PR. Here streams reach ${base} only as a PR with green CI ` +
-      `(and ${base} is protected on the forge, so a direct push is refused there too). Push the stream and open or update its PR with ` +
-      `\`${cmd} stream pr <stream>\`; once CI is green and the owner agrees, \`${cmd} stream merge <stream>\` merges it. To bring ${base} up to date, use \`git merge --ff-only ${remoteOf(ctx.config)}/${base}\`.`,
+      `(where the forge protects ${base}, a direct push is refused there too). Push the stream and open or update its PR with ` +
+      `\`${cmd} stream pr <stream>\`; once CI is green and the owner agrees, \`${cmd} stream merge <stream>\` merges it. ` +
+      `To bring ${base} up to date, use \`git fetch ${remote} ${base}\` then \`git merge --ff-only ${remote}/${base}\`.`,
   );
 }
 
@@ -458,8 +466,8 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     }
   }
 
-  // Every role: where streams land through PRs, nothing merges into or pushes to main locally.
-  if (tool === "Bash" && /\bgit\b[^\n]*\b(merge|push)\b/.test(String(input.command ?? ""))) {
+  // Every role: where streams land through PRs, nothing lands on main locally; workers never merge streams.
+  if (tool === "Bash" && /git|stream/.test(String(input.command ?? ""))) {
     const refused = mainLandingGuard(payload, ctx, String(input.command));
     if (refused) return refused;
   }

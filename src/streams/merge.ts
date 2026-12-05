@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
-import { gateMode, type OrchidConfig } from "../config.js";
+import type { OrchidConfig } from "../config.js";
+import { effectiveMode } from "../ledger/modes.js";
 import { checksState, describeChecks, type PullRequestInfo, type PullRequests } from "../forge/pulls.js";
 import type { CiSource } from "../github/ci.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
@@ -179,7 +180,10 @@ export async function openStreamPr(env: MergeEnv, stream: string): Promise<{ pr:
   const links = prLinks(ledger, root, env.orchidDir, stream);
   const title = prTitle(s, tasks);
   const existing = await currentPr(ledger, pulls, stream);
-  if (existing?.merged) throw new Error(`PR #${existing.number} for ${stream} is already merged. Record it with orchid stream merge ${stream}.`);
+  if (existing && existing.base !== base && existing.state === "open") throw new Error(`PR #${existing.number} for ${stream} goes into ${existing.base}, not ${base}. Change its base to ${base} on the forge, or close it, then rerun.`);
+  // A merged PR that already holds the branch's head is done; an older one (later commits, or a
+  // reused branch name) leaves work off main, so it gets a new PR.
+  if (existing?.merged && !landedProblem(root, config, s.branch, existing)) throw new Error(`PR #${existing.number} for ${stream} is already merged with this branch's head. Record it with orchid stream merge ${stream}.`);
   let pr: PullRequestInfo;
   let created = false;
   if (existing?.state === "open") {
@@ -194,26 +198,49 @@ export async function openStreamPr(env: MergeEnv, stream: string): Promise<{ pr:
   return { pr, created };
 }
 
-/** The pr_links gate on the real PR body: the refusal, a warning, or nothing. */
-export function prLinksVerdict(env: Omit<MergeEnv, "pulls">, stream: string, pr: PullRequestInfo): { block?: string; warn?: string } {
+/**
+ * Why a PR does not put the stream's branch on main: it goes into another branch, it isn't
+ * merged, or the branch has moved past what was merged (later commits, or an old PR from a
+ * reused branch name). Undefined when the branch's head is on main.
+ */
+export function landedProblem(root: string, config: LandingConfig, branch: string, pr: PullRequestInfo): string | undefined {
+  const base = baseOf(config);
+  if (pr.base !== base) return `PR #${pr.number} goes into ${pr.base}, not ${base}`;
+  if (!pr.merged) return `PR #${pr.number} is not merged`;
+  const head = git(root, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`]);
+  if (!head) return `${branch} does not exist in this checkout`;
+  if (head === pr.headSha) return undefined;
+  const remote = remoteOf(config);
+  git(root, ["fetch", "-q", remote, base]);
+  if (git(root, ["merge-base", "--is-ancestor", head, `refs/remotes/${remote}/${base}`]) !== undefined) return undefined;
+  return `PR #${pr.number} merged ${pr.headSha?.slice(0, 7) ?? "an unknown commit"}, but ${branch} is at ${head.slice(0, 7)}, which is not on ${remote}/${base}`;
+}
+
+/**
+ * The pr_links gate on the real PR body: the refusal, a warning, or nothing. It blocks in block
+ * or strict mode for the project, the stream or any of its tasks; `force` (the owner) lets a
+ * block through as a warning and logs it as forced.
+ */
+export function prLinksVerdict(env: Omit<MergeEnv, "pulls">, stream: string, pr: PullRequestInfo, force = false): { block?: string; warn?: string } {
   const missing = missingLinks(pr.body, prLinks(env.ledger, env.root, env.orchidDir, stream));
-  const mode = gateMode(env.config, "pr_links");
-  if (!missing.length || mode === "off") return {};
+  const modes = [effectiveMode(env.ledger, env.config, "pr_links", undefined, stream), ...streamTasks(env.ledger, stream).map((t) => effectiveMode(env.ledger, env.config, "pr_links", t, stream))];
+  if (!missing.length || modes.every((m) => m === "off")) return {};
+  const blocks = modes.some((m) => m === "block" || m === "strict");
   const what = `PR #${pr.number} for ${stream} lacks: ${missing.join("; ")}. Rerun orchid stream pr ${stream} to write them.`;
-  env.ledger.logEvent(mode === "block" ? "gate.blocked" : "gate.would_block", { gate: "pr_links", stream, pr: pr.number, missing });
-  return mode === "block" ? { block: what } : { warn: what };
+  env.ledger.logEvent(blocks ? (force ? "gate.forced" : "gate.blocked") : "gate.would_block", { gate: "pr_links", stream, pr: pr.number, missing });
+  return blocks && !force ? { block: what } : { warn: what };
 }
 
 /**
  * Why CI on `sha` does not let it into `base`, or undefined when it does. Required checks come
- * from the forge's branch protection, else `merge.requiredChecks`; with neither, every check
- * that ran must pass.
+ * from the forge's branch protection, else `merge.requiredChecks`. With neither it refuses:
+ * "every check that ran passed" can be true before slower workflows have even queued.
  */
 export async function ciNotGreen(o: { pulls: PullRequests; ci: CiSource; config: Config }, base: string, sha: string): Promise<string | undefined> {
   const required = (await o.pulls.requiredChecks(base)) ?? o.config.merge?.requiredChecks;
+  if (!required?.length) return `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass`;
   const state = checksState(await o.ci.checkRuns(sha), required);
-  if (state.green) return undefined;
-  return `${describeChecks(state)}${required?.length ? "" : "; no required checks are known, so every check must pass"}`;
+  return state.green ? undefined : describeChecks(state);
 }
 
 export interface MergeOutcome {
@@ -240,7 +267,13 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
     out.problems.push(`${stream} has no PR. Open it with orchid stream pr ${stream}.`);
     return out;
   }
-  if (pr.merged) return { ...out, merged: true };
+  if (pr.merged) {
+    const problem = s.branch ? landedProblem(root, config, s.branch, pr) : "the stream has no branch";
+    if (!problem) return { ...out, merged: true };
+    out.problems.push(`${problem}. Open a new PR for it with orchid stream pr ${stream}.`);
+    return out;
+  }
+  if (pr.base !== baseOf(config)) out.problems.push(`PR #${pr.number} goes into ${pr.base}, not ${baseOf(config)}. Change its base on the forge.`);
   if (pr.state !== "open") out.problems.push(`PR #${pr.number} is closed without being merged. Reopen it, or open a new one with orchid stream pr ${stream}.`);
   const unfinished = streamTasks(ledger, stream).filter((t) => t.status !== "done");
   if (unfinished.length) out.problems.push(`Tasks not done: ${unfinished.map((t) => `${t.id} (${t.status})`).join(", ")}.`);
@@ -261,6 +294,23 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
   await pulls.merge(pr.number, pr.headSha!);
   ledger.logEvent("stream.pr_merged", { stream, pr: pr.number, sha: pr.headSha });
   return { ...out, merged: true };
+}
+
+/**
+ * Why this caller may not merge a stream, or undefined. Merging waits for the owner, and the
+ * orchestrator runs it from the main checkout. ORCHID_ROLE alone is not enough (a worker can
+ * unset it, and subagents inherit the orchestrator's), so the ledger and the place count too;
+ * the pre-tool-use hook refuses it for subagents as well.
+ */
+export function mergeCallerProblem(ledger: Ledger, root: string, env: NodeJS.ProcessEnv, cwd: string): string | undefined {
+  if (env.ORCHID_ROLE === "worker") return "workers do not merge streams";
+  if (env.ORCHID_JOB_HELD === "1") return "a merge is not a job: run it directly, not inside orchid run";
+  const session = env.ORCHID_SESSION_ID;
+  if (session && ledger.listAgents().some((a) => a.role === "worker" && (a.session_id === session || a.id === session))) return "workers do not merge streams";
+  const top = git(cwd, ["rev-parse", "--show-toplevel"]);
+  const same = (a: string, b: string) => path.resolve(a) === path.resolve(b) || (existsSync(a) && existsSync(b) && realpathSync(a) === realpathSync(b));
+  if (top && !same(top, root)) return `it runs from ${top}, not the main checkout ${root}`;
+  return undefined;
 }
 
 /** After a merge on the forge: fetch main, and fast-forward the main checkout if it is on main and clean. */
