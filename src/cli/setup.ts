@@ -9,7 +9,7 @@ import { runWizard, type Ask } from "../setup/wizard.js";
 import type { TemplateName } from "../templates.js";
 import { orchidRoot, realShell, type Shell } from "../update/update.js";
 import type { CliDeps } from "./app.js";
-import { GhIssueSource } from "../github/issues.js";
+import { kindOfHost, makeForge } from "../forge/forge.js";
 import { applyAdopt, surveyProject, writeAdoptDrafts } from "../setup/adopt.js";
 
 /** A terminal prompt; `secret` answers are not echoed. */
@@ -130,9 +130,10 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
       }
       let milestones;
       const remote = surveyProject(root).remote;
-      if (remote && /github\.com$/.test(remote.host)) {
+      const kind = remote && kindOfHost(remote.host);
+      if (remote && kind) {
         try {
-          milestones = await (deps.issues ?? new GhIssueSource(remote.repo)).listMilestones();
+          milestones = await (deps.issues ?? makeForge(kind, remote.repo, remote.host).issues()).listMilestones();
         } catch {
           milestones = undefined; // gh missing or not logged in: the layout and README still give a draft.
         }

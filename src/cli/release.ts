@@ -1,10 +1,10 @@
+import { projectForge } from "../forge/forge.js";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import type { Command } from "commander";
 import { loadConfig, type OrchidConfig } from "../config.js";
 import { checkDocs } from "../docs/docs.js";
 import type { Project } from "../ledger/project.js";
-import { GhReleasePublisher } from "../release/publisher.js";
 import { checkVersioning, planRelease, runRelease, type IssueRef, type ReleaseOverride } from "../release/release.js";
 import { BUMPS } from "../release/version.js";
 import { loadCatalog } from "../reuse/catalog.js";
@@ -89,7 +89,8 @@ export function registerReleaseCommands(program: Command, ctx: Ctx): void {
         override: override(opts),
         repo,
         issues: finishedIssues(ctx, shell, root, prev?.tag),
-        publisher: deps.releases ?? (repo ? new GhReleasePublisher(repo) : undefined),
+        compare: projectForge(root, config)?.compareUrl,
+        publisher: deps.releases ?? projectForge(root, config)?.releases(),
         docs: () => releaseDocProblems(program, root, config),
         dryRun: opts.dryRun,
         now: deps.now?.(),
@@ -98,7 +99,7 @@ export function registerReleaseCommands(program: Command, ctx: Ctx): void {
       if (r.plan.version === "none") return deps.out(r.steps.join("\n"));
       if (opts.dryRun) deps.out(`\nDry run: would release ${r.plan.tag}${r.plan.prerelease ? " (prerelease)" : ""}. Notes:\n\n${r.plan.notes}`);
       else if (!r.released) ctx.setExit(1);
-      else if (!rc.publish || !repo) deps.out(`Released ${r.plan.tag}.${rc.push && rc.publish && !repo ? " Set github.repo to publish GitHub releases." : ""}`);
+      else if (!rc.publish || !repo) deps.out(`Released ${r.plan.tag}.${rc.push && rc.publish && !repo ? " Set github.repo to publish a release on your forge." : ""}`);
     });
 
   release

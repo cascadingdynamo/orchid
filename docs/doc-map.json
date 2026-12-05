@@ -3,7 +3,7 @@
     { "name": "cli", "code": ["src/cli/**"], "docs": ["README.md", "docs/guide/commands.md"] },
     { "name": "config", "code": ["src/config.ts", "src/templates.ts"], "docs": ["docs/guide/configuration.md"] },
     { "name": "discord", "code": ["src/discord/**"], "docs": ["docs/guide/discord.md"] },
-    { "name": "github", "code": ["src/github/**"], "docs": ["docs/guide/github.md"] },
+    { "name": "github", "code": ["src/github/**", "src/forge/**"], "docs": ["docs/guide/github.md"] },
     { "name": "quality", "code": ["src/maintenance/**", "src/docs/**", "src/ledger/gates.ts", "src/ledger/modes.ts", "src/checks/**"], "docs": ["docs/guide/quality.md"] },
     { "name": "identity", "code": ["src/identity/**", "src/reuse/**"], "docs": ["docs/guide/quality.md"] },
     { "name": "release", "code": ["src/release/**", "src/cli/release.ts"], "docs": ["docs/guide/releases.md"] },

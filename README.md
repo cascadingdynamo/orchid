@@ -35,7 +35,8 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
 - [Configuration](docs/guide/configuration.md): `orchid.config.json` and its defaults.
 - [Gates, code health and docs](docs/guide/quality.md): gate modes, budgets and ratchets,
   maintenance, standard checks, and docs that stay true.
-- [GitHub as the record](docs/guide/github.md): issues, milestones, epics and PR links.
+- [GitHub as the record](docs/guide/github.md): issues, milestones, epics and PR links, on
+  GitHub, GitLab, Gitea or Forgejo.
 - [Versions and releases](docs/guide/releases.md): versions from commits, presets (semver,
   calver, tags-only, your own template), `orchid release` and milestone releases.
 - [Updating Orchid](docs/guide/updates.md): `orchid update`, rollback, Claude Code versions.

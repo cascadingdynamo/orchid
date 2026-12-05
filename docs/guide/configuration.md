@@ -5,7 +5,7 @@
 Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 (`off`, `warn` or `block`; default `warn`), `maxStreams`, `lanes`, `usage`,
 `compactionsAllowed`, `pools`, `jobKinds`, `retryBudget`, `stallMinutes`,
-`followUpCap`, `github`, `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
+`followUpCap`, `github` and `forge` (see the GitHub guide for other hosts), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
 
 ## Defaults
 

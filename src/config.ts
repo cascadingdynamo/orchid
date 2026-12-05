@@ -77,6 +77,7 @@ export interface OrchidConfig {
    * (default "orchid"). Uses the `gh` CLI's login; Orchid stores no GitHub token.
    */
   github?: {
+    /** owner/name on any forge (group/subgroup/name on GitLab). The section keeps its name for every host. */
     repo: string;
     label?: string;
     syncMinutes?: number;
@@ -92,6 +93,12 @@ export interface OrchidConfig {
     /** A GitHub Projects (v2) board to mirror tasks onto. */
     project?: { owner: string; number: number };
   };
+  /**
+   * Which forge hosts the repository: github (gh), gitlab (glab) or gitea (tea, for Gitea and
+   * Forgejo). Read from the origin remote when omitted; set it for a self-hosted server whose
+   * name doesn't say. Each CLI keeps its own login, so Orchid stores no token.
+   */
+  forge?: { kind?: "github" | "gitlab" | "gitea"; host?: string; login?: string };
   /** Remind the owner once about a question left open this many minutes while the orchestrator is idle. 0 turns it off. */
   questionReminderMinutes: number;
   /** If set, overrides contextThreshold with an absolute token count (context windows differ by model and plan). */
@@ -287,9 +294,14 @@ export function loadConfig(root: string): OrchidConfig {
   for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools", "skillBash", "requiredPlugins"] as const) {
     if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
   }
+  if (config.forge !== undefined) {
+    const f = config.forge;
+    if (!f || typeof f !== "object" || (f.kind !== undefined && !["github", "gitlab", "gitea"].includes(f.kind))) throw new Error(`${CONFIG_FILE}: forge.kind must be github, gitlab or gitea`);
+    if (f.host !== undefined && !/^[\w.-]+(:\d+)?$/.test(f.host)) throw new Error(`${CONFIG_FILE}: forge.host must be a hostname such as git.example.com`);
+  }
   if (config.github !== undefined) {
-    if (!config.github || typeof config.github.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(config.github.repo)) {
-      throw new Error(`${CONFIG_FILE}: github.repo must look like "owner/name"`);
+    if (!config.github || typeof config.github.repo !== "string" || !/^[\w.-]+(\/[\w.-]+)+$/.test(config.github.repo)) {
+      throw new Error(`${CONFIG_FILE}: github.repo must look like "owner/name" (or "group/subgroup/name" on GitLab)`);
     }
     const project = config.github.project;
     if (project !== undefined && (!project || typeof project.owner !== "string" || !Number.isInteger(project.number) || project.number < 1)) {

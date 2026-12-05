@@ -190,10 +190,10 @@ export interface IssueRef {
   title?: string;
 }
 
-export function releaseNotes(o: { body: string; issues: IssueRef[]; repo?: string; previous?: string; tag: string; skipped: number }): string {
+export function releaseNotes(o: { body: string; issues: IssueRef[]; repo?: string; compare?: (from: string, to: string) => string; previous?: string; tag: string; skipped: number }): string {
   const parts = [o.body || "Maintenance release: no user-facing changes."];
   if (o.issues.length) parts.push(`### Closed issues\n\n${o.issues.map((i) => `- #${i.number}${i.title ? ` ${i.title}` : ""}`).join("\n")}`);
-  if (o.repo && o.previous) parts.push(`**Full changelog:** https://github.com/${o.repo}/compare/${o.previous}...${o.tag}`);
+  if (o.previous && (o.compare || o.repo)) parts.push(`**Full changelog:** ${o.compare ? o.compare(o.previous, o.tag) : `https://github.com/${o.repo}/compare/${o.previous}...${o.tag}`}`);
   return parts.join("\n\n");
 }
 
@@ -224,7 +224,7 @@ export interface ReleasePlan {
   reason?: string;
 }
 
-export function planRelease(o: { root: string; config: ReleaseConfig; shell: Shell; now?: Date; override?: ReleaseOverride; issues?: IssueRef[]; repo?: string }): ReleasePlan {
+export function planRelease(o: { root: string; config: ReleaseConfig; shell: Shell; now?: Date; override?: ReleaseOverride; issues?: IssueRef[]; repo?: string; compare?: (from: string, to: string) => string }): ReleasePlan {
   const config = o.config;
   const now = o.now ?? new Date();
   const tags = releaseTags(o.shell, o.root, config);
@@ -278,7 +278,7 @@ export function planRelease(o: { root: string; config: ReleaseConfig; shell: She
   const issues = [...(o.issues ?? []), ...[...issueNumbers].map((n) => ({ number: n }))].filter((i, idx, all) => all.findIndex((x) => x.number === i.number) === idx).sort((a, b) => a.number - b.number);
   const major = parseVersion(config.scheme, core)?.major;
   const prerelease = config.githubPrerelease === "always" || (config.githubPrerelease === "auto" && (isPre || major === 0));
-  return { version, tag, previous, bump, commits: parsed, skipped, prerelease, changelogSection, notes: releaseNotes({ body, issues, repo: o.repo, previous: previous?.tag, tag, skipped: skipped.length }) };
+  return { version, tag, previous, bump, commits: parsed, skipped, prerelease, changelogSection, notes: releaseNotes({ body, issues, repo: o.repo, compare: o.compare, previous: previous?.tag, tag, skipped: skipped.length }) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -334,6 +334,8 @@ export interface RunReleaseOptions {
   issues?: IssueRef[];
   /** owner/name, for the compare link and the GitHub release. */
   repo?: string;
+  /** The forge's compare link, when it isn't GitHub. */
+  compare?: (from: string, to: string) => string;
   publisher?: ReleasePublisher;
   /** Stale docs, broken references, out-of-date generated sections. */
   docs?: () => DocProblem[];

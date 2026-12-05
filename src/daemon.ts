@@ -1,3 +1,4 @@
+import { forgeProblem, projectForge } from "./forge/forge.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -11,7 +12,7 @@ import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
 import type { SessionRunner } from "./supervisor/session.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
-import { GhIssueSource, type IssueSource } from "./github/issues.js";
+import type { IssueSource } from "./github/issues.js";
 import { formatRecordResult, recordOptions, syncGitHub, type ProjectBoard } from "./github/record.js";
 import { checkForUpdate, orchidRoot, planInstallUpdate, readUpdateState, realShell, writeUpdateState, type Shell } from "./update/update.js";
 import { approvedUpdate, offerUpdate } from "./update/offer.js";
@@ -19,7 +20,7 @@ import { checkDocs } from "./docs/docs.js";
 import { accountFromEnv } from "./streams/account.js";
 import { reportClaim } from "./streams/next.js";
 import { approvedProposals, proposeReleases, settleProposal } from "./release/propose.js";
-import { GhReleasePublisher, type ReleasePublisher } from "./release/publisher.js";
+import type { ReleasePublisher } from "./release/publisher.js";
 import { runRelease } from "./release/release.js";
 
 export interface ProjectEntry {
@@ -161,8 +162,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     let sync: (() => Promise<void>) | undefined;
     if (config.github?.dryRun) {
       log(`[${entry.name}] GitHub sync is in dry-run mode (github.dryRun): preview it with orchid issues sync, then set it to false.`);
+    } else if (config.github && !options.issues && !projectForge(entry.root, config)) {
+      log(`[${entry.name}] Issue sync is off: ${forgeProblem(entry.root, config)}.`);
     } else if (config.github) {
-      const source = (options.issues ?? ((repo: string) => new GhIssueSource(repo)))(config.github.repo);
+      const source = options.issues ? options.issues(config.github.repo) : projectForge(entry.root, config)!.issues();
       let lastSkipped = "";
       let busy = false;
       sync = async () => {
@@ -275,7 +278,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               shell,
               now,
               repo,
-              publisher: repo ? (options.releases ?? ((x: string) => new GhReleasePublisher(x)))(repo) : undefined,
+              compare: projectForge(root, cfg)?.compareUrl,
+              publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases(),
               docs: () => checkDocs(root, cfg.docs).filter((f) => f.check === "stale" || f.check === "reference").map((f) => ({ file: f.file, message: f.message })),
             });
             const text = result.released ? `Released ${result.plan.tag} for milestone "${p.milestone}". ${result.url ?? ""}`.trim() : `Release for milestone "${p.milestone}" did not finish: ${result.steps.at(-1) ?? ""}`;

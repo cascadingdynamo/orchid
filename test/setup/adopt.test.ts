@@ -69,10 +69,11 @@ describe("orchid adopt", () => {
     expect(releaseFor({ ...base, tags: ["alpha"] }).reason).toMatch(/not semver or calver/);
   });
 
-  it("drafts a warn-mode config with the GitHub sync on dry run, and a roadmap from milestones", () => {
+  it("drafts a warn-mode config with the issue sync on dry run, and a roadmap from milestones", () => {
     const s = { ...surveyProject(existing()), milestones: [{ title: "M1", open: 3 }] };
     expect(draftConfig(s)).toMatchObject({ enforcement: "warn", maxStreams: 2, github: { repo: "acme/widgets", dryRun: true }, release: { preset: "semver", checks: ["npm test"] } });
-    expect(draftConfig({ ...s, remote: { host: "gitlab.com", repo: "a/b", url: "" } })).not.toHaveProperty("github");
+    expect(draftConfig({ ...s, remote: { host: "gitlab.com", repo: "a/b", url: "" } })).toMatchObject({ github: { repo: "a/b", dryRun: true } });
+    expect(draftConfig({ ...s, remote: { host: "git.example.com", repo: "a/b", url: "" } })).not.toHaveProperty("github");
     const roadmap = draftRoadmap(s);
     expect(roadmap).toContain("## 1. Adopt Orchid");
     expect(roadmap).toContain('## 2. M1\n\nFrom the open milestone "M1" (3 open issue(s)).');

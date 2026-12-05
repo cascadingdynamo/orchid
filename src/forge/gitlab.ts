@@ -1,0 +1,191 @@
+import type { CheckRun, CiSource } from "../github/ci.js";
+import type { GitHubAccess, Issue, IssueSource, Milestone, PullRequest } from "../github/issues.js";
+import type { ReleasePublisher } from "../release/publisher.js";
+import { execRunner, firstLine, type CliRunner } from "./cli.js";
+
+/**
+ * GitLab through `glab api` (REST v4). Issue numbers are a project's iids, milestone numbers
+ * are GitLab's milestone ids, and merge requests stand in for pull requests. Sub-issues become
+ * issue links; GitLab has no Projects board, so the board is off.
+ */
+class Glab {
+  constructor(
+    readonly repo: string,
+    readonly host: string | undefined,
+    private readonly run: CliRunner,
+    private readonly bin: string,
+  ) {}
+
+  get project() {
+    return `projects/${encodeURIComponent(this.repo)}`;
+  }
+
+  /** Fields on GET go to the query string; on other methods to the body. */
+  async api(method: string, endpoint: string, fields: Record<string, string | number | undefined> = {}): Promise<unknown> {
+    const args = ["api", "-X", method, endpoint];
+    if (this.host && this.host !== "gitlab.com") args.push("--hostname", this.host);
+    for (const [k, v] of Object.entries(fields)) if (v !== undefined) args.push(typeof v === "number" ? "-F" : "-f", `${k}=${v}`);
+    const out = await this.run(this.bin, args);
+    return out.trim() ? JSON.parse(out) : undefined;
+  }
+}
+
+interface RawGlIssue {
+  iid: number;
+  id: number;
+  title: string;
+  description?: string | null;
+  state: "opened" | "closed";
+  labels: string[];
+  milestone?: { title: string } | null;
+  web_url: string;
+}
+
+const glIssue = (r: RawGlIssue): Issue => ({
+  number: r.iid,
+  id: r.id,
+  title: r.title,
+  body: r.description ?? "",
+  state: r.state === "opened" ? "open" : "closed",
+  labels: r.labels,
+  milestone: r.milestone?.title ?? null,
+  url: r.web_url,
+});
+
+export class GlabIssueSource implements IssueSource {
+  private readonly gl: Glab;
+  constructor(repo: string, host?: string, run: CliRunner = execRunner, bin = "glab") {
+    this.gl = new Glab(repo, host, run, bin);
+  }
+
+  async list(label: string): Promise<Issue[]> {
+    const out: Issue[] = [];
+    for (let page = 1; page <= 10; page++) {
+      const rows = (await this.gl.api("GET", `${this.gl.project}/issues`, { labels: label, state: "all", per_page: "100", page: String(page), order_by: "updated_at" })) as RawGlIssue[];
+      out.push(...rows.map(glIssue));
+      if (rows.length < 100) break;
+    }
+    return out;
+  }
+
+  async addLabels(number: number, labels: string[]): Promise<void> {
+    await this.gl.api("PUT", `${this.gl.project}/issues/${number}`, { add_labels: labels.join(",") });
+  }
+
+  async removeLabel(number: number, label: string): Promise<void> {
+    await this.gl.api("PUT", `${this.gl.project}/issues/${number}`, { remove_labels: label });
+  }
+
+  async comment(number: number, body: string): Promise<void> {
+    await this.gl.api("POST", `${this.gl.project}/issues/${number}/notes`, { body });
+  }
+
+  async create(title: string, body: string, labels: string[], milestone?: number): Promise<Issue> {
+    return glIssue((await this.gl.api("POST", `${this.gl.project}/issues`, { title, description: body, labels: labels.join(","), milestone_id: milestone })) as RawGlIssue);
+  }
+
+  async get(number: number): Promise<Issue | undefined> {
+    try {
+      return glIssue((await this.gl.api("GET", `${this.gl.project}/issues/${number}`)) as RawGlIssue);
+    } catch {
+      return undefined;
+    }
+  }
+
+  async update(number: number, patch: { state?: "open" | "closed"; stateReason?: "completed" | "not_planned"; title?: string; body?: string; milestone?: number | null }): Promise<void> {
+    const fields: Record<string, string | number | undefined> = {
+      state_event: patch.state === "closed" ? "close" : patch.state === "open" ? "reopen" : undefined,
+      title: patch.title,
+      description: patch.body,
+      milestone_id: patch.milestone === null ? 0 : patch.milestone,
+    };
+    if (Object.values(fields).some((v) => v !== undefined)) await this.gl.api("PUT", `${this.gl.project}/issues/${number}`, fields);
+  }
+
+  async listMilestones(): Promise<Milestone[]> {
+    const rows = (await this.gl.api("GET", `${this.gl.project}/milestones`, { per_page: "100" })) as { id: number; title: string; state: string; description?: string | null }[];
+    return rows.map((m) => ({ number: m.id, title: m.title, state: m.state === "active" ? "open" : "closed", description: m.description ?? undefined }));
+  }
+
+  async createMilestone(title: string, description: string): Promise<Milestone> {
+    const m = (await this.gl.api("POST", `${this.gl.project}/milestones`, { title, description })) as { id: number; title: string };
+    return { number: m.id, title: m.title, state: "open" };
+  }
+
+  /** GitLab's child items need GraphQL, so the epic gets a plain issue link instead. */
+  async addSubIssue(parent: number, child: number): Promise<void> {
+    try {
+      await this.gl.api("POST", `${this.gl.project}/issues/${parent}/links`, { target_project_id: this.gl.repo, target_issue_iid: String(child) });
+    } catch (err) {
+      if (!/409|already/i.test(firstLine(err))) throw err;
+    }
+  }
+
+  async findPullRequest(branch: string): Promise<PullRequest | undefined> {
+    const rows = (await this.gl.api("GET", `${this.gl.project}/merge_requests`, { source_branch: branch, state: "all", order_by: "created_at", per_page: "5" })) as {
+      iid: number;
+      web_url: string;
+      description: string | null;
+      state: "opened" | "closed" | "merged" | "locked";
+    }[];
+    const r = rows[0];
+    return r ? { number: r.iid, url: r.web_url, body: r.description ?? "", state: r.state === "opened" ? "open" : "closed", merged: r.state === "merged" } : undefined;
+  }
+
+  async access(): Promise<GitHubAccess> {
+    const problems: string[] = [];
+    let login: string | null = null;
+    try {
+      login = ((await this.gl.api("GET", "user")) as { username: string }).username;
+    } catch (err) {
+      problems.push(`glab is not logged in or not installed (${firstLine(err)}). Run: glab auth login${this.gl.host && this.gl.host !== "gitlab.com" ? ` --hostname ${this.gl.host}` : ""}`);
+      return { login, scopes: [], canWrite: false, hasIssues: false, projects: false, problems };
+    }
+    let canWrite = false;
+    let hasIssues = false;
+    try {
+      const p = (await this.gl.api("GET", this.gl.project)) as { issues_enabled?: boolean; permissions?: { project_access?: { access_level: number } | null; group_access?: { access_level: number } | null } };
+      // Reporter (20) can label and comment; Developer (30) is the usual write level.
+      const level = Math.max(p.permissions?.project_access?.access_level ?? 0, p.permissions?.group_access?.access_level ?? 0);
+      canWrite = level >= 20;
+      hasIssues = p.issues_enabled !== false;
+      if (!canWrite) problems.push(`${login} cannot write issues in ${this.gl.repo}.`);
+      if (!hasIssues) problems.push(`Issues are turned off in ${this.gl.repo}.`);
+    } catch (err) {
+      problems.push(`Cannot read ${this.gl.repo}: ${firstLine(err)}`);
+    }
+    problems.push("GitLab has no Projects board like GitHub's, so the board is off. Epics link their tasks as related issues.");
+    return { login, scopes: [], canWrite, hasIssues, projects: false, problems };
+  }
+}
+
+/** Commit statuses (pipeline jobs report here). Retried jobs keep only their newest status. */
+export class GlabCiSource implements CiSource {
+  private readonly gl: Glab;
+  constructor(repo: string, host?: string, run: CliRunner = execRunner, bin = "glab") {
+    this.gl = new Glab(repo, host, run, bin);
+  }
+
+  async checkRuns(sha: string): Promise<CheckRun[]> {
+    const rows = (await this.gl.api("GET", `${this.gl.project}/repository/commits/${sha}/statuses`, { per_page: "100", all: "true" })) as { id: number; name: string; status: string; allow_failure?: boolean; target_url?: string | null }[];
+    const newest = new Map<string, (typeof rows)[number]>();
+    for (const r of rows) if ((newest.get(r.name)?.id ?? -1) < r.id) newest.set(r.name, r);
+    return [...newest.values()].map((r) => {
+      const conclusion = { success: "success", failed: r.allow_failure ? "neutral" : "failure", canceled: "cancelled", skipped: "skipped", manual: "skipped" }[r.status] ?? null;
+      return { name: r.name, status: conclusion ? "completed" : r.status === "running" ? "in_progress" : "queued", conclusion, url: r.target_url ?? undefined };
+    });
+  }
+}
+
+/** GitLab releases have no prerelease flag; a prerelease is marked in its name. */
+export class GlabReleasePublisher implements ReleasePublisher {
+  private readonly gl: Glab;
+  constructor(repo: string, host?: string, run: CliRunner = execRunner, bin = "glab") {
+    this.gl = new Glab(repo, host, run, bin);
+  }
+
+  async create(r: { tag: string; name: string; notes: string; prerelease: boolean; target: string }): Promise<{ url: string }> {
+    const out = (await this.gl.api("POST", `${this.gl.project}/releases`, { tag_name: r.tag, ref: r.target, name: r.prerelease && !/pre|rc|beta|alpha/i.test(r.name) ? `${r.name} (prerelease)` : r.name, description: r.notes })) as { _links?: { self?: string } };
+    return { url: out?._links?.self ?? `https://${this.gl.host ?? "gitlab.com"}/${this.gl.repo}/-/releases/${encodeURIComponent(r.tag)}` };
+  }
+}

@@ -54,3 +54,31 @@ carries on.
 ```json
 "github": { "repo": "you/app", "fileInbox": true, "roadmap": true, "project": { "owner": "you", "number": 3 } }
 ```
+
+## GitLab, Gitea and Forgejo
+
+The same record works on other hosts. Orchid reads the host from the `origin` remote and
+talks to it through that host's own CLI, which keeps the login, so Orchid stores no token:
+
+| Host | CLI | Log in |
+|------|-----|--------|
+| GitHub | `gh` | `gh auth login` |
+| GitLab (gitlab.com or self-hosted) | `glab` | `glab auth login` (`--hostname` for your server) |
+| Gitea, Forgejo, Codeberg | `tea` | `tea login add --url https://your.host` |
+
+`github.repo` names the repository on any host (`group/subgroup/name` works on GitLab). For a
+self-hosted server whose name doesn't say what it runs, set `"forge": {"kind": "gitlab"}`
+(or `github`, `gitea`); `forge.host` overrides the host, and `forge.login` picks one of
+several tea logins. For GitHub Enterprise, log in with `gh auth login --hostname` and set
+`GH_HOST`.
+
+What a host lacks is turned off, and `orchid github doctor` says so:
+
+- **Board.** The Projects board is GitHub's only.
+- **Epics.** GitHub uses sub-issues, GitLab links the tasks as related issues, and Gitea
+  and Forgejo get a comment on the epic for each task.
+- **Pull requests.** GitLab's merge requests count as pull requests for the PR links gate.
+- **CI.** GitLab pipeline statuses (newest retry per job; allowed failures pass) and Gitea or
+  Forgejo commit statuses become `ci` runs.
+- **Releases.** Published on each host, with its own compare link. GitLab has no prerelease
+  flag, so a prerelease says so in its name.

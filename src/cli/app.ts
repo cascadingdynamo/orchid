@@ -1,3 +1,4 @@
+import { projectForge, requireForge } from "../forge/forge.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -29,9 +30,9 @@ import { approvalTag, checkMove, enforce, regressionTag, taskWorktree } from "..
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { joinCommand, runJob } from "../jobs/run.js";
-import { ciVerdict, GhCiSource, type CiSource } from "../github/ci.js";
+import { ciVerdict, type CiSource } from "../github/ci.js";
 import { formatGatesReport, gatesReport, streamPromotions } from "../ledger/gates-report.js";
-import { GhIssueSource, publishPromoted, QUEUED_LABEL, type IssueSource } from "../github/issues.js";
+import { publishPromoted, QUEUED_LABEL, type IssueSource } from "../github/issues.js";
 import { checkAccess, formatRecordResult, previewGitHub, recordOptions, syncGitHub, type ProjectBoard } from "../github/record.js";
 import { ADR_LABEL, adrBody, renderRoadmap } from "../github/roadmap.js";
 import { findDuplicate, findOpenQuestion } from "../ledger/inbox.js";
@@ -369,7 +370,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const issueSource = (): { source: IssueSource; label: string } | undefined => {
     const config = loadConfig(open().paths.root);
     if (!config.github) return undefined;
-    return { source: deps.issues ?? new GhIssueSource(config.github.repo), label: config.github.label ?? "orchid" };
+    return { source: deps.issues ?? requireForge(open().paths.root, config).issues(), label: config.github.label ?? "orchid" };
   };
 
   const githubSync = async (opts: { dryRun?: boolean; apply?: boolean } = {}) => {
@@ -609,11 +610,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!gh) throw new Error("GitHub sync is off. Set github.repo in orchid.config.json.");
       const p = open();
       const config = loadConfig(p.paths.root);
+      const forge = deps.issues ? undefined : projectForge(p.paths.root, config);
       const a = await checkAccess(p.ledger, gh.source);
       const yes = (b: boolean | "unknown") => (b === "unknown" ? "unknown (fine-grained token: check its Projects permission)" : b ? "yes" : "no");
       deps.out(
         [
-          `Repository: ${config.github!.repo}`,
+          `Repository: ${config.github!.repo}${forge ? ` on ${forge.host} (${forge.kind}, through ${forge.cli.bin})` : ""}`,
           `Login: ${a.login ?? "none"}${a.scopes.length ? ` (scopes: ${a.scopes.join(", ")})` : ""}`,
           `Write issues: ${yes(a.canWrite)}. Issues enabled: ${yes(a.hasIssues)}. Projects: ${yes(a.projects)}.`,
           `Sync: intake ${a.login ? "on" : "off"}; filing, milestones and epics ${a.canWrite && a.hasIssues ? "on" : "off"}${config.github!.roadmap === false ? " (roadmap off in config)" : ""}; board ${config.github!.project ? (a.projects === false ? "off (no project scope)" : `on (project ${config.github!.project.owner}#${config.github!.project.number})`) : "not configured"}.`,
@@ -1276,7 +1278,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const state = gitState(where.cwd);
       const sha = opts.sha ?? state.commit;
       if (!sha) throw new Error(`Could not read the head commit in ${where.cwd}.`);
-      const source = deps.ci ?? new GhCiSource(config.github!.repo);
+      const source = deps.ci ?? requireForge(p.paths.root, config).ci();
       const verdict = ciVerdict(await source.checkRuns(sha));
       const short = sha.slice(0, 10);
       if (verdict.state === "none") {

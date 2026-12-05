@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CONFIG_FILE } from "../config.js";
+import { kindOfHost, parseRemote } from "../forge/remote.js";
 import type { Issue, Milestone } from "../github/issues.js";
 import { RELEASE_PRESETS } from "../release/config.js";
 import { parseVersion, SCHEMES } from "../release/version.js";
@@ -78,11 +79,7 @@ const subdirs = (dir: string) => {
   }
 };
 
-/** The host and owner/name of a remote URL (https or ssh). */
-export function parseRemote(url: string): { host: string; repo: string; url: string } | undefined {
-  const m = /^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|[^@/]+@)([^/:]+)(?::\d+)?[/:](.+?)(?:\.git)?\/?$/.exec(url.trim());
-  return m ? { host: m[1]!, repo: m[2]!, url: url.trim() } : undefined;
-}
+export { parseRemote };
 
 export function surveyProject(root: string, extra: { milestones?: Milestone[]; issues?: Issue[] } = {}): ProjectSurvey {
   const readme = ["README.md", "README", "readme.md"].map((f) => path.join(root, f)).find(existsSync);
@@ -216,7 +213,7 @@ export function draftRoadmap(s: ProjectSurvey): string {
 
 export function draftConfig(s: ProjectSurvey): Record<string, unknown> {
   const release = releaseFor(s);
-  const github = s.remote && /github\.com$/.test(s.remote.host) ? { repo: s.remote.repo, dryRun: true } : undefined;
+  const github = s.remote && kindOfHost(s.remote.host) ? { repo: s.remote.repo, dryRun: true } : undefined;
   return {
     enforcement: "warn",
     maxStreams: 2,
@@ -245,7 +242,7 @@ then run \`orchid adopt --apply\`. Nothing is copied over a file you already hav
 
 ## Drafts
 
-- **orchid.config.json**: warn mode (gates log and warn, nothing is refused), 2 streams${s.remote && /github\.com$/.test(s.remote.host) ? ", the GitHub sync on dry run (preview it with `orchid issues sync`, then set github.dryRun to false)" : ""}.
+- **orchid.config.json**: warn mode (gates log and warn, nothing is refused), 2 streams${s.remote && kindOfHost(s.remote.host) ? `, the issue sync with ${s.remote.host} on dry run (preview it with \`orchid issues sync\`, then set github.dryRun to false)` : s.remote ? `. Orchid can't tell what ${s.remote.host} runs: add "forge": {"kind": "gitlab"} (or github, gitea) to turn on issues and releases there` : ""}.
 - **Release preset**: \`${release.preset}\`${release.tagPrefix !== undefined ? ` with tag prefix "${release.tagPrefix}"` : ""}, because ${release.reason}.
 - **ROADMAP.md**: a first phase that adopts Orchid${s.milestones.length ? `, then one phase per open milestone (${s.milestones.map((m) => m.title).join(", ")})` : ", then a placeholder"}.
 - **docs/doc-map.json**: ${docAreas.length ? `${docAreas.length} area(s) matched to docs by name (${docAreas.map((a) => a.name).join(", ")})` : "no doc matched an area by name; add areas as you go"}.
