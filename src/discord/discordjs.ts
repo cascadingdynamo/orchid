@@ -29,6 +29,7 @@ import type {
   ChannelInfo,
   ChannelKind,
   ChatClient,
+  ChatForm,
   CommandHandler,
   FormSubmit,
   Forum,
@@ -152,6 +153,39 @@ export class DiscordJsChatClient implements ChatClient {
     }
   }
 
+  serverId(): string {
+    return this.guildId;
+  }
+
+  async listChannels(): Promise<ChannelInfo[]> {
+    return [...(await this.guildChannels()).values()].flatMap((c) => (c ? [this.info(c)] : []));
+  }
+
+  private info(channel: { id: string; type: ChannelType; name?: string | null; parentId?: string | null }): ChannelInfo {
+    const kind = channel.type === ChannelType.GuildText ? "text" : channel.type === ChannelType.GuildForum ? "forum" : channel.type === ChannelType.GuildCategory ? "category" : "other";
+    return { id: channel.id, name: channel.name ?? "", kind, parentId: channel.parentId ?? undefined };
+  }
+
+  private readonly scopes: ((channelId: string) => Promise<boolean>)[] = [];
+
+  addScope(accepts: (channelId: string) => Promise<boolean>): void {
+    this.scopes.push(accepts);
+  }
+
+  /** Whether an Orchid in this process owns the interaction's channel; otherwise another process answers it. */
+  private async serves(channelId: string | null): Promise<boolean> {
+    if (!this.scopes.length) return true;
+    if (!channelId) return false;
+    for (const accepts of this.scopes) if (await accepts(channelId).catch(() => false)) return true;
+    return false;
+  }
+
+  /**
+   * One listener per kind of interaction, running every project's handler in turn, so the
+   * interaction is acknowledged once however many projects share this client.
+   */
+  private readonly interactionHandlers = { button: [] as ButtonHandler[], select: [] as ((c: SelectChoice) => void | Promise<void>)[], form: [] as ((f: FormSubmit) => void | Promise<void>)[] };
+
   async resolveChannel(name: string): Promise<string> {
     const wanted = name.replace(/^#/, "");
     const match = (await this.guildChannels()).find((c) => c?.name === wanted && c.type === ChannelType.GuildText);
@@ -267,17 +301,19 @@ export class DiscordJsChatClient implements ChatClient {
   }
 
   onButton(handler: ButtonHandler): void {
-    this.client.on(Events.InteractionCreate, (interaction) => {
+    if (this.interactionHandlers.button.push(handler) > 1) return;
+    this.client.on(Events.InteractionCreate, async (interaction) => {
       if (!interaction.isButton() || interaction.guildId !== this.guildId) return;
+      if (!(await this.serves(interaction.channelId))) return;
       let formShown = false;
-      void handleInteraction(interaction, () => (formShown ? Promise.resolve() : interaction.deferUpdate()), (reply) =>
-        Promise.resolve(handler({
+      void handleInteraction(interaction, () => (formShown ? Promise.resolve() : interaction.deferUpdate()), async (reply) => {
+        const press = {
           customId: interaction.customId,
           userId: interaction.user.id,
           channelId: interaction.channelId,
           messageId: interaction.message.id,
           reply,
-          showForm: async (form) => {
+          showForm: async (form: ChatForm) => {
             formShown = true;
             const input = new TextInputBuilder()
               .setCustomId("answer")
@@ -292,8 +328,9 @@ export class DiscordJsChatClient implements ChatClient {
               .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
             await interaction.showModal(modal);
           },
-        })),
-      ).catch((err) => console.error("button handler failed:", err));
+        };
+        for (const h of this.interactionHandlers.button) await h(press);
+      }).catch((err) => console.error("button handler failed:", err));
     });
   }
 
@@ -307,33 +344,27 @@ export class DiscordJsChatClient implements ChatClient {
   }
 
   onSelect(handler: (choice: SelectChoice) => void | Promise<void>): void {
-    this.client.on(Events.InteractionCreate, (interaction) => {
+    if (this.interactionHandlers.select.push(handler) > 1) return;
+    this.client.on(Events.InteractionCreate, async (interaction) => {
       if (!interaction.isStringSelectMenu() || interaction.guildId !== this.guildId) return;
-      void handleInteraction(interaction, () => interaction.deferUpdate(), (reply) =>
-        Promise.resolve(handler({
-          customId: interaction.customId,
-          userId: interaction.user.id,
-          channelId: interaction.channelId,
-          messageId: interaction.message.id,
-          values: interaction.values,
-          reply,
-        })),
-      ).catch((err) => console.error("select handler failed:", err));
+      if (!(await this.serves(interaction.channelId))) return;
+      void handleInteraction(interaction, () => interaction.deferUpdate(), async (reply) => {
+        const choice = { customId: interaction.customId, userId: interaction.user.id, channelId: interaction.channelId, messageId: interaction.message.id, values: interaction.values, reply };
+        for (const h of this.interactionHandlers.select) await h(choice);
+      }).catch((err) => console.error("select handler failed:", err));
     });
   }
 
   onFormSubmit(handler: (form: FormSubmit) => void | Promise<void>): void {
-    this.client.on(Events.InteractionCreate, (interaction) => {
+    if (this.interactionHandlers.form.push(handler) > 1) return;
+    this.client.on(Events.InteractionCreate, async (interaction) => {
       if (!interaction.isModalSubmit() || interaction.guildId !== this.guildId) return;
+      if (!(await this.serves(interaction.channelId))) return;
       const defer = () => (interaction.isFromMessage() ? interaction.deferUpdate() : interaction.deferReply({ flags: MessageFlags.Ephemeral }));
-      void handleInteraction(interaction, defer, (reply) =>
-        Promise.resolve(handler({
-          customId: interaction.customId,
-          userId: interaction.user.id,
-          value: interaction.fields.getTextInputValue("answer"),
-          reply,
-        })),
-      ).catch((err) => console.error("form handler failed:", err));
+      void handleInteraction(interaction, defer, async (reply) => {
+        const form = { customId: interaction.customId, userId: interaction.user.id, channelId: interaction.channelId ?? undefined, value: interaction.fields.getTextInputValue("answer"), reply };
+        for (const h of this.interactionHandlers.form) await h(form);
+      }).catch((err) => console.error("form handler failed:", err));
     });
   }
 
@@ -486,9 +517,7 @@ export class DiscordJsChatClient implements ChatClient {
       throw err;
     }
     if (!channel || !("guildId" in channel) || channel.guildId !== this.guildId) return undefined;
-    const kind = channel.type === ChannelType.GuildText ? "text" : channel.type === ChannelType.GuildForum ? "forum" : channel.type === ChannelType.GuildCategory ? "category" : "other";
-    const parentId = "parentId" in channel ? (channel.parentId ?? undefined) : undefined;
-    return { id: channel.id, name: "name" in channel ? (channel.name ?? "") : "", kind, parentId };
+    return this.info({ id: channel.id, type: channel.type, name: "name" in channel ? channel.name : "", parentId: "parentId" in channel ? channel.parentId : undefined });
   }
 
   async resolveCategory(name: string): Promise<string> {

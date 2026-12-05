@@ -24,7 +24,9 @@ import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { TEMPLATES, type TemplateName } from "../templates.js";
 import { defaultJobsDbPath, JobQueue, type ProcessProbe } from "../jobs/queue.js";
 import type { ChatClient } from "../discord/chat.js";
-import { DEFAULT_CHANNELS, ledgerChannelStore, setupChannels } from "../discord/control.js";
+import { categoryName, DEFAULT_CHANNELS, ledgerChannelStore, setupChannels } from "../discord/control.js";
+import { DiscordProjects } from "../discord/projects.js";
+import { defaultAccountDbPath } from "../streams/account.js";
 import { writePreview } from "../identity/identity.js";
 import { addLesson, bugHits, bugReport, formatBugReport, getBug, listBugs, markFixed, recordBug } from "../bugs/bugs.js";
 import { buildCatalog, formatCatalog, saveCatalog, similar } from "../reuse/catalog.js";
@@ -1756,10 +1758,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Discord helpers.")
     .command("setup")
     .description("Create the channels Orchid needs that your server lacks (#inbox, #orchestrator, #alerts, #activity and the tasks forum), in an Orchid category, and save their ids. Uses DISCORD_TOKEN and DISCORD_GUILD_ID.")
-    .option("--category <name>", "the category to put them in", "Orchid")
+    .option("--category <name>", "the category to put them in (default: Orchid · <project>)")
     .option("--no-category", "leave them outside any category")
-    .action(async (opts: { category: string | false }) => {
+    .action(async (opts: { category?: string | false }) => {
       let client = deps.chat;
+      // The machine-wide record of each project's channels (issue #22): another project's are never taken.
+      const accountDb = deps.env.ORCHID_ACCOUNT_DB ?? (client ? undefined : defaultAccountDbPath(deps.env));
       if (!client) {
         const env = withOrchidEnv(deps.env);
         for (const k of ["DISCORD_TOKEN", "DISCORD_GUILD_ID"]) if (!env[k]) throw new Error(`Missing ${k}. Run orchid setup --discord.`);
@@ -1769,19 +1773,31 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       await client.connect();
       try {
         let store;
+        let root: string | undefined;
         try {
-          store = ledgerChannelStore(open().ledger);
+          const p = open();
+          store = ledgerChannelStore(p.ledger);
+          root = p.paths.root;
         } catch {
           store = undefined;
         }
-        const r = await setupChannels(client, DEFAULT_CHANNELS, { store, category: opts.category, moveAll: true });
-        if (r.existing.length) deps.out(`Already there: ${r.existing.join(", ")}`);
-        if (r.created.length) deps.out(`Created: ${r.created.join(", ")}`);
-        if (r.recreated.length) deps.out(`Made again (they had been deleted): ${r.recreated.join(", ")}`);
-        if (r.moved.length) deps.out(`Moved into ${opts.category}: ${r.moved.join(", ")}`);
-        for (const f of r.failed) deps.err(`Could not set up ${f.name}: ${f.error}`);
-        if (r.failed.length) hookExit = 1;
-        else deps.out("Discord is ready. Mute #activity and the tasks forum if you like.");
+        const registry = accountDb ? new DiscordProjects(accountDb) : undefined;
+        try {
+          const guild = client.serverId?.() ?? "default";
+          const project = root ?? deps.cwd;
+          const category = opts.category ?? (registry ? categoryName(path.basename(project)) : categoryName());
+          const r = await setupChannels(client, DEFAULT_CHANNELS, { store, category, moveAll: true, others: registry?.claimedByOthers(guild, project) });
+          registry?.claim(guild, project, Object.values(r.ids).filter((x): x is string => Boolean(x)));
+          if (r.existing.length) deps.out(`Already there: ${r.existing.join(", ")}`);
+          if (r.created.length) deps.out(`Created: ${r.created.join(", ")}`);
+          if (r.recreated.length) deps.out(`Made again (they had been deleted): ${r.recreated.join(", ")}`);
+          if (r.moved.length) deps.out(`Moved into ${category}: ${r.moved.join(", ")}`);
+          for (const f of r.failed) deps.err(`Could not set up ${f.name}: ${f.error}`);
+          if (r.failed.length) hookExit = 1;
+          else deps.out("Discord is ready. Mute #activity and the tasks forum if you like.");
+        } finally {
+          registry?.close();
+        }
       } finally {
         await client.disconnect();
       }
@@ -1859,7 +1875,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // One Claude login is shared by every project on the machine: pace and cap across them all.
       // Sessions inherit this, so `orchid stream open` in any project sees the same account.
       if (!deps.env.ORCHID_ACCOUNT_DB) {
-        const { defaultAccountDbPath } = await import("../streams/account.js");
         deps.env.ORCHID_ACCOUNT_DB = defaultAccountDbPath(deps.env);
       }
       process.env.ORCHID_ACCOUNT_DB ??= deps.env.ORCHID_ACCOUNT_DB;

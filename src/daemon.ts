@@ -11,6 +11,7 @@ import path from "node:path";
 import { loadConfig } from "./config.js";
 import type { ChatClient } from "./discord/chat.js";
 import { ControlBot, DEFAULT_CHANNELS, type ChannelNames } from "./discord/control.js";
+import { DiscordProjects } from "./discord/projects.js";
 import type { PushNotifier } from "./discord/notify.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
@@ -94,6 +95,11 @@ export interface DaemonOptions {
   env?: NodeJS.ProcessEnv;
   /** How often to look for a pending update. Default 30 seconds. */
   updateCheckMs?: number;
+  /**
+   * The machine-wide record of which project owns which Discord channels, for several Orchids on
+   * one server. Default: the account database's when ORCHID_ACCOUNT_DB is set (`orchid supervise`).
+   */
+  discordProjects?: DiscordProjects;
   /** Where approved milestone releases are published. Default: GitHub through gh. */
   releases?: (repo: string) => ReleasePublisher;
   /** git and the release checks, for milestone releases (tests use real temporary repos). */
@@ -146,6 +152,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const multi = options.projects.length > 1;
   const running: RunningProject[] = [];
   const timers: ReturnType<typeof setInterval>[] = [];
+  const accountDb = (options.env ?? process.env).ORCHID_ACCOUNT_DB;
+  const discordProjects = options.chat ? (options.discordProjects ?? (accountDb ? new DiscordProjects(accountDb) : undefined)) : undefined;
 
   for (const [i, entry] of options.projects.entries()) {
     const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
@@ -168,6 +176,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         category: entry.category,
         peers: multi ? () => running.flatMap((r) => (r.bot ? [r.bot] : [])) : undefined,
         runOwnerCommand: (argv) => runAsOwner(project.paths.root, argv),
+        projects: discordProjects,
       });
       await bot.start();
       const setup = bot.setup;
@@ -516,6 +525,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         r.project.close();
       }
       if (multi) await options.chat?.client.disconnect();
+      // A record the daemon opened itself is closed with it; one passed in belongs to the caller.
+      if (discordProjects && !options.discordProjects) discordProjects.close();
     },
   };
 }

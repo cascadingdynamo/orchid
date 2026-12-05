@@ -49,6 +49,8 @@ export interface ChatForm {
 export interface FormSubmit {
   customId: string;
   userId: string;
+  /** Where the form was opened (the pressed message's channel), so only that channel's project takes it. */
+  channelId?: string;
   value: string;
   reply(text: string): Promise<void>;
 }
@@ -198,6 +200,16 @@ export interface ChatClient {
   channelInfo?(id: string): Promise<ChannelInfo | undefined>;
   /** Find a category by name and return its id. */
   resolveCategory?(name: string): Promise<string>;
+  /** Every channel and category on the server, to find a project's channels inside its own category only. */
+  listChannels?(): Promise<ChannelInfo[]>;
+  /** The server's id: projects on different servers never share claims. */
+  serverId?(): string;
+  /**
+   * Serve only interactions whose channel one of the added scopes accepts. Others are left
+   * unacknowledged for the Orchid that owns their channel (another process on the same bot token);
+   * Discord takes one acknowledgement per interaction. Without any scope every interaction is served.
+   */
+  addScope?(accepts: (channelId: string) => Promise<boolean>): void;
   /** Put a channel in a category. */
   moveChannel?(id: string, parentId: string): Promise<void>;
   /** A forum by id, creating any of `tagNames` it lacks. */
