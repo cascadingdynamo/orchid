@@ -1,4 +1,6 @@
+import { writeFileSync } from "node:fs";
 import type {
+  ChatAttachment,
   ChannelInfo,
   ChannelKind,
   Button,
@@ -108,7 +110,23 @@ export class FakeChatClient implements ChatClient {
 
   async channelInfo(id: string): Promise<ChannelInfo | undefined> {
     const c = this.info.get(id);
-    return c ? { ...c } : undefined;
+    if (c) return { ...c };
+    // A thread: a forum post's, or one started on a message (Discord gives it the message's id).
+    const post = this.posts.find((p) => p.threadId === id);
+    if (post) return { id, name: post.title, kind: "other", parentId: post.forumId };
+    const started = this.sent.find((m) => m.id === id);
+    return started ? { id, name: "thread", kind: "other", parentId: started.channelId } : undefined;
+  }
+
+  async listChannels(): Promise<ChannelInfo[]> {
+    return [...this.info.values()].map((c) => ({ ...c }));
+  }
+
+  /** The server's id, as `serverId()` reports it. */
+  server = "g-fake";
+
+  serverId(): string {
+    return this.server;
   }
 
   async resolveCategory(name: string): Promise<string> {
@@ -224,6 +242,16 @@ export class FakeChatClient implements ChatClient {
     this.handlers.push(handler);
   }
 
+  /** Attachment contents by url, for `downloadAttachment`; any other url saves a short text. */
+  readonly files = new Map<string, string>();
+  /** Attachment urls downloaded, in order. */
+  readonly downloads: string[] = [];
+
+  async downloadAttachment(attachment: ChatAttachment, file: string): Promise<void> {
+    this.downloads.push(attachment.url);
+    writeFileSync(file, this.files.get(attachment.url) ?? `contents of ${attachment.name}`);
+  }
+
   private readonly editHandlers: MessageHandler[] = [];
 
   onMessageEdit(handler: MessageHandler): void {
@@ -295,9 +323,13 @@ export class FakeChatClient implements ChatClient {
     }
   }
 
+  /** Where each form was opened, by its custom id: a submission comes from the pressed message's channel. */
+  private readonly formChannels = new Map<string, string>();
+
   /** Simulate submitting a form a button opened. */
   async submitForm(customId: string, value: string, userId: string): Promise<void> {
-    for (const h of this.formHandlers) await h({ customId, userId, value, reply: async (text) => void this.replies.push({ text, ephemeral: true }) });
+    const channelId = this.formChannels.get(customId);
+    for (const h of this.formHandlers) await h({ customId, userId, value, ...(channelId ? { channelId } : {}), reply: async (text) => void this.replies.push({ text, ephemeral: true }) });
   }
 
   /** Simulate a poll vote. */
@@ -449,12 +481,13 @@ export class FakeChatClient implements ChatClient {
         },
         showForm: async (form) => {
           this.forms.push(form);
+          if (msg) this.formChannels.set(form.id, msg.channelId);
         },
       });
     }
   }
 
-  /** Simulate a slash command. Returns the replies it produced. */
+  /** Simulate a slash command, in the channel named `channel` (or with that id). Returns the replies it produced. */
   async command(
     name: string,
     userId: string,
@@ -462,11 +495,12 @@ export class FakeChatClient implements ChatClient {
     channel = "inbox",
   ): Promise<string[]> {
     const before = this.replies.length;
+    const channelId = this.channels.get(channel) ?? (this.info.has(channel) ? channel : "");
     for (const handler of this.commandHandlers) {
       await handler({
         name,
         userId,
-        channelId: this.channels.get(channel) ?? "",
+        channelId,
         options,
         reply: async (text, opts) => {
           this.replies.push({ text, ephemeral: Boolean(opts?.ephemeral), ...(opts?.embeds ? { embeds: opts.embeds } : {}) });
