@@ -15,39 +15,59 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    `Closes #n` for each task's issue, `Plan: .orchid/plans/<task>.md` for each plan, and
    `Decision: #n` for each decision filed for its tasks (`orchid adr add --task`) or named in
    its plan as "ADR #n". Text you write outside the markers is kept on every rerun. The PR's
-   number and link are saved on the stream in the ledger.
+   number and link are saved on the stream in the ledger. A PR into another branch is not
+   updated: change its base on the forge. A merged PR that doesn't hold the branch's head
+   (commits added after the merge, or an old PR from a reused branch name) gets a new PR.
 2. **`orchid stream merge <stream>`** merges the PR through the forge, and only when all of
    these hold, naming each that doesn't:
-   - the PR is open and its head is the branch's head (push new commits with `stream pr`, and
-     wait for CI on them);
+   - the PR goes into main, is open, and its head is the branch's head (push new commits with
+     `stream pr`, and wait for CI on them);
    - every task in the stream is done;
-   - the PR body has its links (the `pr_links` gate, read from the PR on the forge);
+   - the PR body has its links (the `pr_links` gate, read from the PR on the forge; it blocks in
+     block or strict mode, including the strict mode of a high-risk task);
    - the required checks passed on that exact commit.
 
-   The forge merges only that commit, so a push after the checks can't slip in. Then the stream
-   is marked merged, waiting streams open, open streams get a "merge main in" task, and a clean
-   main checkout is fast-forwarded to `origin/main`. Merging still waits for your say-so: the
-   orchestrator runs it after you approve, as before, and a worker is refused.
-3. **`orchid stream update <stream> --status merged`** is refused unless the stream's PR is
-   merged on the forge (if you merged it there yourself, this records it). `--force` does not
-   skip that; it only passes a `pr_links` refusal.
-4. **The pre-tool-use hook** refuses, for every session, a `git merge` while main is checked
-   out and a `git push` that updates main (`main`, `HEAD:main`, `x:refs/heads/main`, `--all`,
-   a bare `git push` on main), following `cd` and `git -C`. It points at `orchid stream pr`
-   and `orchid stream merge`. `git merge --ff-only origin/main` (bringing main up to date) and
-   merging main into a stream branch are fine.
+   The forge merges only that commit, so a push after the checks makes the merge fail. Then the
+   stream is marked merged, waiting streams open, open streams get a "merge main in" task, and a
+   clean main checkout is fast-forwarded to `origin/main`. Merging still waits for your say-so:
+   the orchestrator runs it from the main checkout after you approve. It is refused for a worker
+   (`ORCHID_ROLE`, or a worker's session in the ledger), inside `orchid run`, from any other
+   checkout, and, through the hook, from any subagent however the command is wrapped.
+3. **`orchid stream update <stream> --status merged`** is refused unless the stream's PR into
+   main is merged on the forge and holds the branch's head (its merged head is the branch head,
+   or the branch head is on `origin/main`). If you merged it there yourself, this records it.
+   `--force` does not skip that; it only lets a `pr_links` refusal through, logged as forced.
+4. **The pre-tool-use hook** refuses, for every session, what would move main locally: `git
+   merge`, `pull`, `rebase`, `cherry-pick` and `reset --hard <x>` while main is checked out;
+   `branch -f main`, `update-ref refs/heads/main`, `checkout -B main` and `fetch x:main` from
+   anywhere; and a `git push` that updates main (`main`, `HEAD:main`, `@`, `x:refs/heads/main`,
+   `--all`, a bare `git push` on main). It points at `orchid stream pr` and `orchid stream
+   merge`. Bringing main up to date (`git merge --ff-only origin/main`, `git reset --hard
+   origin/main`) and merging main into a stream branch are fine.
+
+   The hook reads the command the way a shell would split it: quotes first (so
+   `git commit -m "wip; git push origin main"` is fine), then `;`, `&&`, `||`, `|`, groups and
+   `$( )`. It looks through `orchid run ... --`, `env`, `command`, `timeout`, `nohup`, `sudo`,
+   `sh -c`, `bash -c` and `eval`, absolute paths to git, `cd`, `git -C`, `--git-dir`,
+   `--work-tree`, `GIT_DIR=`, and git aliases (from `-c alias.x=...` or the repository's config).
+   It is a guardrail, not a sandbox: a determined script can get past it. The hard boundary is
+   branch protection on the forge, so protect main there too.
 5. **`orchid release`** also asks the forge for CI on the commit it cuts from: every required
    check must have passed on it, on top of `release.checks`. The refusal names the failed,
-   running and unreported checks. If the forge refuses the release push because main is
-   protected, that is expected: the commit and tag stay local and Orchid says to land the commit
-   through a PR, without retrying.
+   running and unreported checks. A release here never pushes a commit to main: one that would
+   write a version commit (version files or a changelog) is refused unless cut with `--no-push`,
+   so you can land that commit through a PR (for a stream, `orchid stream pr`) and then push the
+   tag. A release that writes no files tags the green commit and pushes only the tag. Releasing
+   through a PR by itself is a follow-up (GH-45-release-pr). If the forge refuses a push because
+   main is protected, that is expected and not retried.
 
 ## Required checks
 
 The checks that must pass come from the forge's branch protection on main when it can be read
 (GitHub's required status checks, Gitea and Forgejo's status check contexts). Otherwise they
-come from `merge.requiredChecks`. With neither, every check that ran must pass, and at least one
-must have run. A check that failed and then passed on a rerun counts as passed.
+come from `merge.requiredChecks`. With neither, nothing is green: Orchid refuses and asks you to
+set `merge.requiredChecks`, because "every check that ran passed" can be true before slower
+workflows have even started. A check that failed and then passed on a rerun counts as passed.
 
 ```json
 "merge": { "requiredChecks": ["ubuntu-latest · Node 22", "ubuntu-latest · Node 24", "ubuntu-latest · Node 26"] }

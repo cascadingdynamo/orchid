@@ -18,7 +18,10 @@ const UBUNTU = "ubuntu-latest · Node 22";
 
 class FakeCi implements CiSource {
   readonly runs = new Map<string, CheckRun[]>();
+  /** Runs while the checks are read: a push that lands between the check and the merge. */
+  onCheck?: () => void;
   async checkRuns(sha: string): Promise<CheckRun[]> {
+    this.onCheck?.();
     return this.runs.get(sha) ?? [];
   }
   set(sha: string, conclusion: string | null, name = UBUNTU) {
@@ -196,6 +199,51 @@ describe("orchid stream merge", () => {
     expect(r.code).toBe(1);
     expect(r.err).toContain("not reported: test");
   });
+
+  it("AC2: with no required checks known, CI is never green", async () => {
+    const w = await world({ merge: {} });
+    await w.orchid("stream", "pr", "parser");
+    finish(w);
+    w.ci.set(w.head(), "success");
+    const r = await w.orchid("stream", "merge", "parser");
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("no required checks are known: the forge's branch protection for main could not be read and merge.requiredChecks is not set");
+  });
+
+  it("AC2: the merge is pinned to the checked commit, so a push in between makes it fail", async () => {
+    const w = await world();
+    await w.orchid("stream", "pr", "parser");
+    finish(w);
+    w.ci.set(w.head(), "success");
+    w.ci.onCheck = () => {
+      w.ci.onCheck = undefined;
+      w.commitOnBranch("feat: sneaked in");
+      git(w.repo, "push", "-q", "origin", "orchid/parser");
+    };
+    const r = await w.orchid("stream", "merge", "parser");
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("Head of #100 moved");
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+    expect(w.ledger().getStream("parser")!.status).toBe("open");
+  });
+
+  it("AC2: refuses a worker however it is run: env -u ORCHID_ROLE, inside orchid run, from a worktree, or by session", async () => {
+    const w = await world();
+    const merge = async (env: NodeJS.ProcessEnv, cwd = w.repo) => {
+      const err: string[] = [];
+      const code = await runCli(["stream", "merge", "parser"], { cwd, env, out: () => undefined, err: (t) => err.push(t), pulls: w.pulls, ci: w.ci }).catch((e: Error) => (err.push(e.message), 1));
+      return { code, err: err.join("\n") };
+    };
+    expect(await merge({ ORCHID_ROLE: "worker" })).toMatchObject({ code: 1, err: expect.stringContaining("workers do not merge streams") });
+    // What `orchid run x -- env -u ORCHID_ROLE orchid stream merge` leaves: no role, but a held job.
+    expect(await merge({ ORCHID_JOB_HELD: "1" })).toMatchObject({ code: 1, err: expect.stringContaining("not inside orchid run") });
+    const wt = path.join(path.dirname(w.repo), "wt");
+    git(w.repo, "worktree", "add", "-q", "-b", "feat/wt", wt);
+    expect(await merge({}, wt)).toMatchObject({ code: 1, err: expect.stringContaining("not the main checkout") });
+    w.ledger().registerAgent({ id: "w9", role: "worker", session_id: "sess-9" });
+    expect(await merge({ ORCHID_SESSION_ID: "sess-9" })).toMatchObject({ code: 1, err: expect.stringContaining("workers do not merge streams") });
+    expect(w.pulls.calls).toEqual([]);
+  });
 });
 
 describe("marking a stream merged", () => {
@@ -203,17 +251,66 @@ describe("marking a stream merged", () => {
     const w = await world();
     let r = await w.orchid("stream", "update", "parser", "--status", "merged");
     expect(r.code).toBe(1);
-    expect(r.err).toMatch(/Refused: parser has no PR, and streams here reach main only through a merged PR \(the origin remote runs CI/);
+    expect(r.err).toMatch(/Refused: parser is not on main \(it has no PR\), and streams here reach main only through a merged PR \(the origin remote runs CI/);
     await w.orchid("stream", "pr", "parser");
     r = await w.orchid("stream", "update", "parser", "--status", "merged", "--force");
     expect(r.code).toBe(1);
-    expect(r.err).toContain("parser has PR #100, not merged");
+    expect(r.err).toContain("parser is not on main (PR #100 is not merged)");
     expect(w.ledger().getStream("parser")!.status).toBe("open");
 
     // The owner merged it on the forge: recording it is fine.
-    w.pulls.prs[0]!.merged = true;
+    await w.pulls.merge(100, w.head());
     r = await w.orchid("stream", "update", "parser", "--status", "merged");
     expect(r).toMatchObject({ code: 0, out: "parser: merged" });
+  });
+
+  it("AC3: a merged PR does not count once the branch has commits it lacks", async () => {
+    const w = await world();
+    await w.orchid("stream", "pr", "parser");
+    await w.pulls.merge(100, w.head());
+    w.commitOnBranch("feat: after the merge");
+    let r = await w.orchid("stream", "update", "parser", "--status", "merged");
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/PR #100 merged \w{7}, but orchid\/parser is at \w{7}, which is not on origin\/main/);
+    finish(w);
+    r = await w.orchid("stream", "merge", "parser");
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("Open a new PR for it with orchid stream pr parser.");
+    // stream pr opens a new PR for the later commits instead of saying "record it".
+    r = await w.orchid("stream", "pr", "parser");
+    expect(r).toMatchObject({ code: 0, out: "Opened PR #101 for parser: https://forge.test/pr/101" });
+    expect(w.ledger().getStream("parser")!.status).toBe("open");
+  });
+
+  it("AC3: an old merged PR from a reused branch name does not count", async () => {
+    const w = await world();
+    // Long ago a PR from orchid/parser merged an older commit; the branch was then reused.
+    const old = git(w.repo, "rev-parse", "main");
+    w.pulls.prs.push({ number: 7, url: "u7", title: "old", body: "", state: "closed", merged: true, head: "orchid/parser", base: "main", headSha: old });
+    git(w.repo, "push", "-q", "origin", "orchid/parser");
+    let r = await w.orchid("stream", "update", "parser", "--status", "merged");
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("PR #7 merged");
+    r = await w.orchid("stream", "pr", "parser");
+    expect(r.out).toBe("Opened PR #101 for parser: https://forge.test/pr/101");
+  });
+
+  it("AC3: a PR into another branch does not count, and is not updated", async () => {
+    const w = await world();
+    git(w.repo, "push", "-q", "origin", "orchid/parser");
+    w.pulls.prs.push({ number: 9, url: "u9", title: "t", body: "", state: "open", merged: false, head: "orchid/parser", base: "develop" });
+    let r = await w.orchid("stream", "pr", "parser");
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("PR #9 for parser goes into develop, not main");
+    finish(w);
+    w.ci.set(w.head(), "success");
+    r = await w.orchid("stream", "merge", "parser");
+    expect(r.err).toContain("PR #9 goes into develop, not main");
+    expect(w.pulls.calls.some((c) => c.startsWith("merge"))).toBe(false);
+    await w.pulls.merge(9, w.head());
+    r = await w.orchid("stream", "update", "parser", "--status", "merged");
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("PR #9 goes into develop, not main");
   });
 
   it("AC3: is allowed without a PR when merge.requirePr is off", async () => {
@@ -253,6 +350,26 @@ describe("the pr_links gate on the real PR", () => {
     await w.orchid("stream", "pr", "parser");
     r = await w.orchid("stream", "merge", "parser");
     expect(r.code).toBe(0);
+  });
+
+  it("AC5: strict mode (a high-risk task) blocks like block mode, and --force on a merged PR is logged as forced", async () => {
+    const w = await world({ gates: { pr_links: "warn" } });
+    w.ledger().updateTask("T1", { risk: "high" });
+    await w.orchid("stream", "pr", "parser");
+    finish(w);
+    w.ci.set(w.head(), "success");
+    await w.pulls.update(100, { body: "Closes #45" });
+    let r = await w.orchid("stream", "merge", "parser");
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("PR #100 for parser lacks: Plan: .orchid/plans/T1.md; Decision: #46; Decision: #52.");
+
+    await w.pulls.merge(100, w.head());
+    r = await w.orchid("stream", "update", "parser", "--status", "merged");
+    expect(r.code).toBe(1);
+    r = await w.orchid("stream", "update", "parser", "--status", "merged", "--force");
+    expect(r.code).toBe(0);
+    const forced = w.ledger().listEvents({ kind: "gate.forced" }).filter((e) => e.payload.gate === "pr_links");
+    expect(forced).toHaveLength(1);
   });
 
   it("AC5: reads Closes, Plan and Decision lines, and keeps the owner's text around Orchid's", () => {

@@ -94,6 +94,31 @@ describe("orchid release and forge CI", () => {
     };
     const res = await runRelease({ root: r, config: releaseConfig({ checks: [] }), shell, now: NOW, ci: async () => undefined });
     expect(res.released).toBe(false);
-    expect(res.steps.at(-1)).toMatch(/main is protected on the forge.*not retried.*land it through a PR with green CI/);
+    expect(res.steps.at(-1)).toMatch(/main is protected on the forge.*not retried.*land it through a PR with green CI \(for a stream, orchid stream pr\)/);
+  });
+
+  it("AC6: where PRs are required, never pushes a version commit to main; a tag-only release pushes just the tag", async () => {
+    const r = repoWithCi({ push: true });
+    const remote = git(r, "remote", "get-url", "origin");
+    const head = git(r, "rev-parse", "HEAD");
+    const ci = new FakeCi();
+    ci.runs.set(head, [{ name: "ubuntu", status: "completed", conclusion: "success" }]);
+    let res = await release(r, ci);
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain("would push a version commit straight to main");
+    expect(res.err).toContain("GH-45-release-pr");
+    expect(git(r, "tag", "--list")).toBe("");
+    expect(git(r, "rev-parse", "HEAD")).toBe(head);
+
+    writeFileSync(path.join(r, "orchid.config.json"), JSON.stringify({ github: { repo: "me/app" }, merge: { requiredChecks: ["ubuntu"] }, release: { push: true, publish: false, files: [], changelog: false, checks: [], requireFreshDocs: false } }));
+    git(r, "commit", "-q", "-am", "chore: tags only");
+    git(r, "push", "-q", "origin", "main");
+    const tagged = git(r, "rev-parse", "HEAD");
+    ci.runs.set(tagged, [{ name: "ubuntu", status: "completed", conclusion: "success" }]);
+    res = await release(r, ci);
+    expect(res).toMatchObject({ code: 0 });
+    expect(res.out).toContain("Pushed v0.1.0 to origin.");
+    expect(git(remote, "rev-parse", "v0.1.0^{commit}")).toBe(tagged);
+    expect(git(remote, "rev-parse", "main")).toBe(tagged);
   });
 });

@@ -7,14 +7,14 @@ import { addWorktree, git, tempRepo } from "../helpers.js";
 
 /** The pre-tool-use hook refuses local landings on main where streams land through PRs (#45). */
 
-async function bash(repo: string, cwd: string, command: string) {
+async function bash(repo: string, cwd: string, command: string, extra: Record<string, unknown> = {}) {
   const out: string[] = [];
   const code = await runCli(["hook", "pre-tool-use"], {
     cwd: repo,
     env: {},
     out: (t) => out.push(t),
     err: () => undefined,
-    stdin: async () => JSON.stringify({ cwd, session_id: "s1", tool_name: "Bash", tool_input: { command } }),
+    stdin: async () => JSON.stringify({ cwd, session_id: "s1", tool_name: "Bash", tool_input: { command }, ...extra }),
   });
   expect(code).toBe(0);
   const text = out.join("\n");
@@ -89,5 +89,80 @@ describe("refusing local landings on main", () => {
     expect(landsOnBase("git push origin --delete main", wt, "main", "origin")).toBe("git push origin --delete main");
     expect(landsOnBase("git push origin --delete feat/x", wt, "main", "origin")).toBeUndefined();
     expect(landsOnBase("git push origin v1:refs/heads/trunk", wt, "trunk", "origin")).toBe("git push origin v1:refs/heads/trunk");
+  });
+
+  it("AC4: refuses the other ways of moving main: pull, rebase, reset, cherry-pick, ref moves, @", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "x");
+    for (const [cwd, command] of [
+      [repo, "git pull"],
+      [repo, "git pull . feat/x"],
+      [repo, "git pull --ff-only origin feat/x"],
+      [repo, "git rebase feat/x"],
+      [repo, "git reset --hard feat/x"],
+      [repo, "git cherry-pick abc123"],
+      [repo, "git push origin @"],
+      [wt, "git branch -f main feat/x"],
+      [wt, "git update-ref refs/heads/main feat/x"],
+      [wt, "git checkout -B main feat/x"],
+      [wt, "git fetch . feat/x:main"],
+      [wt, "git rebase feat/x main"],
+    ] as const) {
+      expect(landsOnBase(command, cwd, "main", "origin"), command).toBeDefined();
+    }
+    for (const [cwd, command] of [
+      [repo, "git reset --hard origin/main"],
+      [repo, "git reset HEAD README.md"],
+      [repo, "git rebase --abort"],
+      [wt, "git pull"],
+      [wt, "git rebase main"],
+      [wt, "git fetch origin main:main"],
+      [wt, "git branch -f other feat/x"],
+    ] as const) {
+      expect(landsOnBase(command, cwd, "main", "origin"), command).toBeUndefined();
+    }
+  });
+
+  it("AC4: finds git inside wrappers, groups, sh -c, aliases and git's own options", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "x");
+    git(repo, "config", "alias.m", "merge");
+    const refused = [
+      `orchid run build --task X -- git -C ${repo} merge feat/x`,
+      "orchid run build --task X -- git push origin HEAD:main",
+      "npm run orchid -- run build -- git push origin main",
+      `sh -c "git -C ${repo} merge feat/x"`,
+      `bash -lc 'cd ${repo} && git merge feat/x'`,
+      `eval "git push origin main"`,
+      `env git -C ${repo} merge feat/x`,
+      "env -u ORCHID_ROLE FOO=1 git push origin main",
+      "command git push origin main",
+      "timeout 60 git push origin main",
+      "nohup git push origin main",
+      "/usr/bin/git push origin main",
+      `(cd ${repo}; git merge feat/x)`,
+      "{ git push origin main; }",
+      "git \\\npush origin main",
+      "git -c alias.p=push p origin HEAD:main",
+      `GIT_DIR=${repo}/.git git merge feat/x`,
+      `git --git-dir=${repo}/.git --work-tree=${repo} merge feat/x`,
+      `git --work-tree ${repo} --git-dir ${repo}/.git merge feat/x`,
+      `git -C ${repo} m feat/x`,
+      "echo $(git push origin main)",
+    ];
+    for (const command of refused) expect(landsOnBase(command, wt, "main", "origin"), command).toBeDefined();
+    for (const command of [`git commit -m "wip; git push origin main"`, `echo 'git push origin main'`, "git log --merges main", `printf "%s" "git merge x" | cat`]) {
+      expect(landsOnBase(command, repo, "main", "origin"), command).toBeUndefined();
+    }
+  });
+
+  it("AC2: refuses orchid stream merge from a worker however it is wrapped", async () => {
+    const repo = repoWithCi();
+    const worker = await bash(repo, repo, "orchid run build --task X -- env -u ORCHID_ROLE orchid stream merge parser", { agent_id: "sub-1" });
+    expect(worker.decision).toBe("deny");
+    expect(worker.reason).toContain("workers do not merge streams");
+    expect((await bash(repo, repo, `bash -c "npm run orchid -- stream merge parser"`, { agent_id: "sub-1" })).decision).toBe("deny");
+    expect((await bash(repo, repo, `git commit -m "orchid stream merge docs"`, { agent_id: "sub-1" })).decision).toBeUndefined();
+    expect((await bash(repo, repo, "orchid stream merge parser")).decision).toBeUndefined();
   });
 });
