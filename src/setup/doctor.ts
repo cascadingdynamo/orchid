@@ -160,8 +160,8 @@ export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
 
 export function runDoctor(o: DoctorOptions): Check[] {
   const machine = machineChecks(o);
-  // Both halves report a bad config (setup shows them apart); doctor shows it once.
-  const project = o.root ? projectChecks({ ...o, root: o.root }).filter((c) => !machine.some((m) => m.name === c.name && m.detail === c.detail)) : [];
+  // Both halves report a bad config as a "Config" line; doctor shows it once. Setup stops on the machine one.
+  const project = o.root ? projectChecks({ ...o, root: o.root }).filter((c) => !(c.name === "Config" && machine.some((m) => m.name === "Config"))) : [];
   return [...machine, ...project];
 }
 

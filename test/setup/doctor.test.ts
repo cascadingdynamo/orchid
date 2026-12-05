@@ -1,6 +1,7 @@
-import { writeFileSync } from "node:fs";
+import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli/app.js";
 import { machineChecks, runDoctor } from "../../src/setup/doctor.js";
 import type { Shell } from "../../src/update/update.js";
 import { tempDir, tempRepo } from "../helpers.js";
@@ -52,6 +53,20 @@ describe("orchid doctor and the project config", () => {
     expect(checks.find((c) => c.name === "Claude login")).toMatchObject({ level: "fail", detail: "could not read `claude auth status`" });
     expect(checks.find((c) => c.name === "Config")).toBeUndefined();
     expect(checks.find((c) => c.name === "Project")).toMatchObject({ level: "ok" });
+  });
+
+  it("orchid setup stops cleanly on a bad config, before writing anything", async () => {
+    const repo = repoWithConfig({ maxStreams: -1 });
+    const files = () => readdirSync(repo, { recursive: true }).map(String).filter((f) => f !== ".git" && !f.startsWith(`.git${path.sep}`)).sort();
+    const before = files();
+    const out: string[] = [];
+    const code = await runCli(["setup", "--yes", "--no-plugin-install"], { cwd: repo, env: env(), out: (s) => out.push(s), err: (s) => out.push(s), shell: fakeShell(), echoRuns: false });
+    const text = out.join("\n");
+    expect(code).toBe(1);
+    expect(text).toContain("✗ Config: orchid.config.json: maxStreams must be a whole number of 0 or more");
+    expect(text).toContain("✓ Claude login");
+    expect(text).toContain("Fix the items marked ✗");
+    expect(files()).toEqual(before);
   });
 
   it("uses a good config for the login check (allowApiBilling)", () => {
