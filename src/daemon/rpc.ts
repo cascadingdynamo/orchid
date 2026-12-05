@@ -190,6 +190,8 @@ function serveConnection(socket: net.Socket, handler: AgentHandler, o: Required<
     socket,
     MAX_LINE_BYTES,
     (line) => {
+      // Told the client it is over (a refusal, a timeout): nothing it sends after that acts.
+      if (finished) return;
       let msg: unknown;
       try {
         msg = JSON.parse(line);
@@ -352,7 +354,8 @@ export function callDaemon(socketPath: string, request: Omit<CallRequest, "v" | 
         else if (m.type === "exit") end(m.code);
         else if (m.type === "stdin") {
           io.stdin().then(
-            (text) => send(socket, { type: "stdin", text: text.slice(0, MAX_LINE_BYTES / 2) }),
+            // Under the line cap even when every character is escaped: 1 MiB of text is plenty for a log.
+            (text) => send(socket, { type: "stdin", text: text.slice(0, MAX_LINE_BYTES / 8) }),
             () => send(socket, { type: "stdin", text: "" }),
           );
         } else if (m.type === "exec") {

@@ -180,6 +180,39 @@ describe("agents act through the daemon", () => {
     await expect(withProjectExec(remote, () => localExec.run("true", { cwd: t.repo, baseEnv: {}, extraEnv: {}, echo: false, onStdout() {}, onStderr() {} }))).rejects.toThrow(/never runs/);
   });
 
+  it("never runs release checks in the daemon, even for a dry run", async () => {
+    const t = await project();
+    const marker = path.join(t.repo, "ran");
+    writeFileSync(path.join(t.repo, "orchid.config.json"), JSON.stringify({ release: { enabled: true, push: false, checks: [`touch ${marker}`] } }));
+    git(t.repo, "add", ".");
+    git(t.repo, "commit", "-q", "-m", "feat: config");
+    const r = await t.agent(["release", "--dry-run"]);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/never runs in Orchid's daemon/);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("refuses a dangling link an agent names, which a later write would follow", async () => {
+    const t = await project();
+    symlinkSync(path.join(tempDir(), "nowhere"), path.join(t.repo, "dangling"));
+    expect((await t.agent(["bug", "add", "--file", "dangling"])).err).toContain("outside the project");
+  });
+
+  it("ignores what a client sends after it was refused", async () => {
+    const t = await project();
+    const got = await new Promise<string>((resolve) => {
+      const s = net.connect(t.server.path);
+      let text = "";
+      s.on("data", (d) => (text += d));
+      s.on("close", () => resolve(text));
+      s.once("connect", () => s.write("not json\n" + JSON.stringify({ v: 1, type: "call", argv: ["task", "add", "T5", "late"], cwd: t.repo, identity: {} }) + "\n"));
+    });
+    expect(got).toContain("not JSON");
+    const ledger = t.ledger();
+    expect(ledger.getTask("T5")).toBeUndefined();
+    ledger.close();
+  });
+
   it("says the daemon is not running when nothing listens", async () => {
     const dir = tempDir();
     const out: string[] = [];

@@ -112,103 +112,109 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
     }
   }
   const waitedMs = Date.now() - start;
-
-  const git = (options.git ?? gitState)(options.cwd);
-  mkdirSync(options.logDir, { recursive: true });
-  const run = options.ledger.startRun({
-    task_id: options.task_id,
-    stream_id: options.stream_id,
-    kind: options.kind,
-    command: options.command,
-    cwd: options.cwd,
-    branch: git.branch,
-    commit_sha: git.commit,
-    clean: git.clean,
-  });
-  noteRunBase(options.ledger, run.id, git.commit, options.cwd, options.config);
-  const logPath = path.join(options.logDir, `${run.id}.log`);
-  options.ledger.db.prepare("UPDATE runs SET log_path = ? WHERE id = ?").run(logPath, run.id);
-
-  const ran = Date.now();
-  const file = createWriteStream(logPath);
-  const actual = options.sandbox ? wrapCommand(options.sandbox.sandbox, options.command, { cwd: options.cwd, worktree: options.sandbox.worktree, repo: options.sandbox.repo }) : options.command;
-  if (options.sandbox) file.write(`[orchid] in the ${options.sandbox.name} sandbox\n`);
-  let exitCode: number;
+  // Whatever fails between taking the slot and giving it back, the slot is given back: in the
+  // daemon the job's pid is the daemon's, which the queue's reaper never sees die.
   try {
-    // Here, or in the agent's own shell when the daemon carries out an agent's command (src/jobs/exec.ts).
-    exitCode = await projectExec().run(actual, {
-      cwd: options.cwd,
-      baseEnv: env,
-      extraEnv: { ORCHID_JOB_HELD: "1", ...(options.task_id ? { ORCHID_TASK_ID: options.task_id } : {}) },
-      echo: options.echo !== false,
-      onStdout: (d) => file.write(d),
-      onStderr: (d) => file.write(d),
-      onStart: (pid) => {
-        if (jobId !== undefined) options.queue.setChild(jobId, pid);
-      },
-    });
-  } catch (err) {
-    file.write(`orchid run: ${(err as Error).message}\n`);
-    exitCode = 1;
-  }
-  await new Promise<void>((resolve) => file.end(() => resolve()));
-  const durationMs = Date.now() - ran;
-  // A commit whose hook ran the checks (a pre-commit that runs check:fast, say): the evidence is
-  // for the commit it made, not the one before it.
-  if (exitCode === 0 && /^git\s+commit\b/.test(options.command.trim())) {
-    const after = (options.git ?? gitState)(options.cwd);
-    if (after.commit && after.commit !== git.commit) {
-      options.ledger.db.prepare("UPDATE runs SET commit_sha = ?, branch = ?, clean = ? WHERE id = ?").run(after.commit, after.branch ?? null, after.clean === undefined ? null : after.clean ? 1 : 0, run.id);
-    }
-  }
-  const finished = options.ledger.finishRun(run.id, exitCode, durationMs);
-  if (jobId !== undefined) options.queue.release(jobId, { durationMs });
-  const flaky = finished.clean === 1 && isFlaky(options.ledger, finished);
-  if (flaky) {
-    // Passed and failed on the same commit: earlier failures there were the test, not the code.
-    options.ledger.db
-      .prepare("UPDATE bug_hits SET flaky = 1 WHERE run_id IN (SELECT id FROM runs WHERE kind = ? AND command = ? AND commit_sha = ? AND exit_code != 0)")
-      .run(finished.kind, finished.command, finished.commit_sha);
-    options.ledger.logEvent("run.flaky", { run: finished.id, task: options.task_id ?? null, kind: finished.kind, commit: finished.commit_sha }, "orchid-run");
-    // Said once per command and commit, and not inside --repeat, which prints its own tally (round 4).
-    const said = `run.flakysaid:${finished.kind}:${finished.commit_sha}:${finished.command}`;
-    if (!options.repeating && !options.ledger.getSetting(said)) {
-      log(`orchid run: ${options.kind} both passed and failed on this commit: it is flaky. Flaky failures do not count against the task's retries. Confirm with --repeat 5.`);
-    }
-    options.ledger.setSetting(said, "1");
-  }
-  if (exitCode !== 0) {
-    let logText = "";
-    try {
-      logText = readFileSync(logPath, "utf8");
-    } catch {
-      // No log; nothing to fingerprint.
-    }
-    const bug = recordBug(options.ledger, options.config, {
-      text: logText,
-      kind: options.kind,
-      source: "orchid-run",
+
+    const git = (options.git ?? gitState)(options.cwd);
+    mkdirSync(options.logDir, { recursive: true });
+    const run = options.ledger.startRun({
       task_id: options.task_id,
       stream_id: options.stream_id,
-      run_id: finished.id,
-      commit_sha: finished.commit_sha ?? undefined,
-      flaky,
+      kind: options.kind,
+      command: options.command,
+      cwd: options.cwd,
+      branch: git.branch,
+      commit_sha: git.commit,
+      clean: git.clean,
     });
-    if (bug.action === "escalated") log(`orchid run: this failure (bug #${bug.bug.id}) has now shown up in ${bug.cases.join(", ")}. ${bug.taskId} in the inbox is for finding its root cause once.`);
-    else if (bug.action === "reopened") log(`orchid run: bug #${bug.bug.id} was fixed at ${bug.fixedCommit?.slice(0, 10) ?? "an earlier commit"} and is back. It is reopened as ${bug.taskId}.`);
-    else if (bug.action === "recurred" && bug.bug.lesson) log(`orchid run: this looks like bug #${bug.bug.id}. Lesson from its fix: ${bug.bug.lesson}`);
-  }
-  if (exitCode !== 0 && options.task_id) {
-    // A failed run sends a task in verifying back to running.
-    if (options.ledger.getTask(options.task_id)?.status === "verifying") options.ledger.updateTask(options.task_id, { status: "running" });
-    const repeated = flaky ? { escalated: false } : checkRepeatedFailure(options.ledger, options.config, finished);
-    if (repeated.escalated) {
-      log(`orchid run: ${options.task_id} failed the same way ${options.config.repeatFailureLimit} times in a row. It is paused and the owner is asked (question #${repeated.questionId}). Stop working on it.`);
+    noteRunBase(options.ledger, run.id, git.commit, options.cwd, options.config);
+    const logPath = path.join(options.logDir, `${run.id}.log`);
+    options.ledger.db.prepare("UPDATE runs SET log_path = ? WHERE id = ?").run(logPath, run.id);
+
+    const ran = Date.now();
+    const file = createWriteStream(logPath);
+    const actual = options.sandbox ? wrapCommand(options.sandbox.sandbox, options.command, { cwd: options.cwd, worktree: options.sandbox.worktree, repo: options.sandbox.repo }) : options.command;
+    if (options.sandbox) file.write(`[orchid] in the ${options.sandbox.name} sandbox\n`);
+    let exitCode: number;
+    try {
+      // Here, or in the agent's own shell when the daemon carries out an agent's command (src/jobs/exec.ts).
+      exitCode = await projectExec().run(actual, {
+        cwd: options.cwd,
+        baseEnv: env,
+        extraEnv: { ORCHID_JOB_HELD: "1", ...(options.task_id ? { ORCHID_TASK_ID: options.task_id } : {}) },
+        echo: options.echo !== false,
+        onStdout: (d) => file.write(d),
+        onStderr: (d) => file.write(d),
+        onStart: (pid) => {
+          if (jobId !== undefined) options.queue.setChild(jobId, pid);
+        },
+      });
+    } catch (err) {
+      file.write(`orchid run: ${(err as Error).message}\n`);
+      exitCode = 1;
     }
+    await new Promise<void>((resolve) => file.end(() => resolve()));
+    const durationMs = Date.now() - ran;
+    // A commit whose hook ran the checks (a pre-commit that runs check:fast, say): the evidence is
+    // for the commit it made, not the one before it.
+    if (exitCode === 0 && /^git\s+commit\b/.test(options.command.trim())) {
+      const after = (options.git ?? gitState)(options.cwd);
+      if (after.commit && after.commit !== git.commit) {
+        options.ledger.db.prepare("UPDATE runs SET commit_sha = ?, branch = ?, clean = ? WHERE id = ?").run(after.commit, after.branch ?? null, after.clean === undefined ? null : after.clean ? 1 : 0, run.id);
+      }
+    }
+    const finished = options.ledger.finishRun(run.id, exitCode, durationMs);
+    if (jobId !== undefined) options.queue.release(jobId, { durationMs });
+    const flaky = finished.clean === 1 && isFlaky(options.ledger, finished);
+    if (flaky) {
+      // Passed and failed on the same commit: earlier failures there were the test, not the code.
+      options.ledger.db
+        .prepare("UPDATE bug_hits SET flaky = 1 WHERE run_id IN (SELECT id FROM runs WHERE kind = ? AND command = ? AND commit_sha = ? AND exit_code != 0)")
+        .run(finished.kind, finished.command, finished.commit_sha);
+      options.ledger.logEvent("run.flaky", { run: finished.id, task: options.task_id ?? null, kind: finished.kind, commit: finished.commit_sha }, "orchid-run");
+      // Said once per command and commit, and not inside --repeat, which prints its own tally (round 4).
+      const said = `run.flakysaid:${finished.kind}:${finished.commit_sha}:${finished.command}`;
+      if (!options.repeating && !options.ledger.getSetting(said)) {
+        log(`orchid run: ${options.kind} both passed and failed on this commit: it is flaky. Flaky failures do not count against the task's retries. Confirm with --repeat 5.`);
+      }
+      options.ledger.setSetting(said, "1");
+    }
+    if (exitCode !== 0) {
+      let logText = "";
+      try {
+        logText = readFileSync(logPath, "utf8");
+      } catch {
+        // No log; nothing to fingerprint.
+      }
+      const bug = recordBug(options.ledger, options.config, {
+        text: logText,
+        kind: options.kind,
+        source: "orchid-run",
+        task_id: options.task_id,
+        stream_id: options.stream_id,
+        run_id: finished.id,
+        commit_sha: finished.commit_sha ?? undefined,
+        flaky,
+      });
+      if (bug.action === "escalated") log(`orchid run: this failure (bug #${bug.bug.id}) has now shown up in ${bug.cases.join(", ")}. ${bug.taskId} in the inbox is for finding its root cause once.`);
+      else if (bug.action === "reopened") log(`orchid run: bug #${bug.bug.id} was fixed at ${bug.fixedCommit?.slice(0, 10) ?? "an earlier commit"} and is back. It is reopened as ${bug.taskId}.`);
+      else if (bug.action === "recurred" && bug.bug.lesson) log(`orchid run: this looks like bug #${bug.bug.id}. Lesson from its fix: ${bug.bug.lesson}`);
+    }
+    if (exitCode !== 0 && options.task_id) {
+      // A failed run sends a task in verifying back to running.
+      if (options.ledger.getTask(options.task_id)?.status === "verifying") options.ledger.updateTask(options.task_id, { status: "running" });
+      const repeated = flaky ? { escalated: false } : checkRepeatedFailure(options.ledger, options.config, finished);
+      if (repeated.escalated) {
+        log(`orchid run: ${options.task_id} failed the same way ${options.config.repeatFailureLimit} times in a row. It is paused and the owner is asked (question #${repeated.questionId}). Stop working on it.`);
+      }
+    }
+    const where = git.commit ? ` on ${git.commit.slice(0, 10)}${git.clean ? "" : " (uncommitted changes, so it does not count as evidence)"}` : "";
+    log(`orchid run: ${options.kind} ${exitCode === 0 ? "passed" : `failed (exit ${exitCode})`} in ${Math.round(durationMs / 100) / 10}s${where}. Run #${run.id}, log ${logPath}`);
+    return { exitCode, runId: run.id, waitedMs };
+  } finally {
+    if (jobId !== undefined) options.queue.release(jobId);
   }
-  const where = git.commit ? ` on ${git.commit.slice(0, 10)}${git.clean ? "" : " (uncommitted changes, so it does not count as evidence)"}` : "";
-  log(`orchid run: ${options.kind} ${exitCode === 0 ? "passed" : `failed (exit ${exitCode})`} in ${Math.round(durationMs / 100) / 10}s${where}. Run #${run.id}, log ${logPath}`);
-  return { exitCode, runId: run.id, waitedMs };
 }
 
 function sleep(ms: number): Promise<void> {

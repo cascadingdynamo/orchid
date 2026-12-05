@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { isAgentEnv } from "./actor.js";
 
@@ -30,11 +30,23 @@ const real = (p: string): string | undefined => {
 };
 
 /** Whether `file` (an existing file or folder, or a new one in an existing folder) lies inside one of `places`, links followed. */
+/** The real path of `file`, or of its folder for a new file; undefined for a link to nowhere or a missing folder. */
+function realTarget(file: string): string | undefined {
+  const r = real(file);
+  if (r) return r;
+  // A dangling link would be followed by a later write: it is not a new file.
+  try {
+    lstatSync(file);
+    return undefined;
+  } catch {
+    // Truly missing: judge it by its folder.
+  }
+  const dir = real(path.dirname(file));
+  return dir ? path.join(dir, path.basename(file)) : undefined;
+}
+
 export function insidePlaces(file: string, places: string[]): boolean {
-  const target = real(file) ?? (() => {
-    const dir = real(path.dirname(file));
-    return dir ? path.join(dir, path.basename(file)) : undefined;
-  })();
+  const target = realTarget(file);
   if (!target) return false;
   return places.some((p) => {
     const r = real(p);
@@ -48,6 +60,8 @@ export function insidePlaces(file: string, places: string[]): boolean {
  */
 export function agentPath(env: NodeJS.ProcessEnv, root: string, cwd: string, file: string): string {
   const resolved = path.resolve(cwd, file);
-  if (isAgentEnv(env) && !insidePlaces(resolved, projectPlaces(root))) throw new Error(`${file} is outside the project and its worktrees; agents' commands only read and write files there.`);
-  return resolved;
+  if (!isAgentEnv(env)) return resolved;
+  if (!insidePlaces(resolved, projectPlaces(root))) throw new Error(`${file} is outside the project and its worktrees; agents' commands only read and write files there.`);
+  // The path that was checked, links already followed, so a link swapped afterwards is not.
+  return realTarget(resolved)!;
 }
