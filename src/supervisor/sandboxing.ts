@@ -3,7 +3,7 @@ import path from "node:path";
 import { awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type WorkState } from "../authority/index.js";
 import { backupNow, pruneBackups, snapshotChanges, worktreeBranch, worktreeHead } from "../backup/index.js";
 import type { OrchidConfig } from "../config.js";
-import { ADMIN_DIR, prepareRepoForSandbox, relocateAdmin } from "../git/admin.js";
+import { ADMIN_DIR, ensureOrchestratorPlace, prepareRepoForSandbox, relocateAdmin } from "../git/admin.js";
 import { checkWorktreePath } from "../git/check-worktree.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
@@ -45,6 +45,7 @@ export function prepareSandbox(root: string, config: OrchidConfig, support: Sand
   prepareRepoForSandbox(root, baseOf(config), remoteOf(config));
   for (const d of plan.mkdirs) mkdirSync(d, { recursive: true });
   relocateAll(root);
+  ensureOrchestratorPlace(root, baseOf(config), remoteOf(config));
   // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
   return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot() });
 }

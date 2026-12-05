@@ -222,10 +222,12 @@ Snapshots are what save you from a command Orchid did not see as destructive. Fo
   the operating system does not.
 - **The same user.** The sandbox limits what agents' commands can touch. They still run as your
   user.
-- **New files at the top of the main checkout.** The main checkout's folder is the session's working
-  folder, which Claude Code keeps writable. So a command can create a new file or folder directly
-  inside it; existing ones cannot be changed. Before the next command, the new entry is denied too,
-  and Orchid sends one alert naming it.
+- **The orchestrator's own folder.** Claude Code keeps a session's working folder writable. So the
+  orchestrator does not work in the main checkout. It works in `<project>-worktrees/.orchestrator`,
+  a detached worktree of the base branch that Orchid brings up to date after each landing. The
+  main checkout gets no write allowance at all, apart from git's object and ref store under
+  `.git`. If a new entry ever does appear at the top of the main checkout, Orchid denies it from
+  the next command on and sends one alert.
 - **Domain fronting.** The network filter decides by the host name a program asks for. It does not
   look inside TLS. A program could ask for an allowed name and reach another site behind the same
   CDN. Keep `allowedDomains` short.

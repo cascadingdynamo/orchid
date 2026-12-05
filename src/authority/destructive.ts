@@ -1,3 +1,4 @@
+import { worktreesRoot } from "../git/admin.js";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -91,8 +92,10 @@ function deleteVerdict(file: string | undefined, word: string, scope: Destructiv
   if (file === undefined) {
     return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid cannot resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false };
   }
-  // Scratch space is free, unless the agent's place is itself in it (as in tests).
-  if (within(tmp, file) && !within(boundary, file) && !within(file, boundary)) return undefined;
+  // Scratch space is free, unless it touches the project, its worktrees or the agent's place (a
+  // project kept under /tmp, as in tests).
+  const touches = (place: string) => within(place, file) || within(file, place);
+  if (within(tmp, file) && ![boundary, scope.root, worktreesRoot(scope.root)].some(touches)) return undefined;
   if (within(file, boundary)) return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes ${file === boundary ? "" : "the folder holding "}${scope.worktree ? "your worktree" : "the project"} (${boundary}). Orchid never lets an agent do that.` };
   if (!within(boundary, file)) return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes ${file}, outside ${scope.worktree ? "your worktree" : "the project"}. Agents delete only inside their own place.` };
   const rel = path.relative(boundary, file).split(path.sep).join("/");

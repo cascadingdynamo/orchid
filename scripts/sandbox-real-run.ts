@@ -13,7 +13,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { DEFAULT_AGENT_SANDBOX, sandboxPlan, worktreesRoot } from "../src/authority/sandbox.js";
-import { addStreamWorktree, ADMIN_DIR, prepareRepoForSandbox } from "../src/git/admin.js";
+import { addStreamWorktree, ADMIN_DIR, ensureOrchestratorPlace, prepareRepoForSandbox } from "../src/git/admin.js";
 
 const base = mkdtempSync(path.join(os.homedir(), ".orchid-sbx-"));
 const root = path.join(base, "proj");
@@ -34,6 +34,8 @@ mkdirSync(path.join(root, ".orchid", "run"), { recursive: true });
 mkdirSync(path.join(root, ".orchid", "backup.git"), { recursive: true });
 prepareRepoForSandbox(root, "main", "origin");
 addStreamWorktree(root, wt, "feat", "main", path.join(worktreesRoot(root), ADMIN_DIR));
+// The session runs where the orchestrator does: its own place, not the main checkout.
+const place = ensureOrchestratorPlace(root, "main", "origin");
 const sock = path.join(root, ".orchid", "run", "agent.sock");
 const server = net.createServer((c) => c.end("hello\n")).listen(sock);
 
@@ -44,6 +46,7 @@ if (plan.mode !== "sandboxed" || !plan.settings) throw new Error(`not sandboxed:
 const probes: [string, string, "ok" | "fail"][] = [
   ["write in worktree", `echo hi > ${wt}/a.txt && echo WROTE`, "ok"],
   ["write main checkout file", `echo x > ${root}/README.md && echo WROTE`, "fail"],
+  ["write in orchestrator place", `echo x > ${place}/scratch.txt && echo WROTE`, "ok"],
   ["new file at main checkout top", `echo x > ${root}/new.txt && echo WROTE`, "fail"],
   ["read gh token", `cat ~/.config/gh/hosts.yml > /dev/null && echo READ-OK`, "fail"],
   ["read ssh dir", `ls ~/.ssh > /dev/null && echo READ-OK`, "fail"],
@@ -80,7 +83,7 @@ const pending = new Map<string, string>();
 const q = query({
   prompt,
   options: {
-    cwd: root,
+    cwd: place,
     model: "haiku",
     settingSources: [],
     sandbox: plan.settings,

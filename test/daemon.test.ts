@@ -1,3 +1,4 @@
+import { orchestratorPlace } from "../src/git/admin.js";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -38,7 +39,8 @@ describe("daemon", () => {
       log: () => {},
     });
     try {
-      expect(runner.sessions.map((s) => s.options.cwd)).toEqual([a, b]);
+      // Sandboxed, each orchestrator works from its project's own place (src/git/admin.ts).
+      expect(runner.sessions.map((s) => s.options.cwd)).toEqual([orchestratorPlace(a), orchestratorPlace(b)]);
       expect(client.inChannel("app-inbox")[0]!.content).toBe("Orchid is online for app. /orchid status for a summary.");
       expect(client.inChannel("site-inbox")[0]!.content).toContain("for site");
 

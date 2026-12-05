@@ -59,10 +59,13 @@ lost, and getting it back.
 - **All Unix sockets are open on Linux.** Claude Code ignores `allowUnixSockets` on Linux, and the
   daemon socket must work. The session bus, Docker, systemd, ssh-agent and X11 sockets are hidden
   by read denies. A real run showed `systemd-run --user` failing.
-- **New top-level entries in the main checkout are denied after the fact.** The checkout's folder
-  is the session's cwd and stays writable. Before each command the supervisor re-reads the plan and
-  pushes it with `applyFlagSettings`, which a real run showed takes effect on the next command. It
-  also alerts once.
+- **The orchestrator's cwd is its own place, `<project>-worktrees/.orchestrator`.** Claude Code
+  keeps a session's cwd writable. With the main checkout as cwd, an agent could add new files at
+  its top. The place is a detached worktree at `<remote>/<base>`, refreshed by the base sync after
+  each landing, and it counts as the main checkout for who-is-calling (`isMainPlace`). The main
+  checkout's only write allowance is its `.git`, with the control files denied; a real run showed
+  a new top-level file refused first time. As a backstop, the supervisor still re-reads the plan
+  before each command and alerts once on a new top-level entry.
 
 ## Not covered
 

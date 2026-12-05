@@ -2,7 +2,7 @@ import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { agentSocketPath } from "../daemon/rpc.js";
-import { worktreePointers } from "../git/admin.js";
+import { worktreePointers, worktreesRoot } from "../git/admin.js";
 
 /**
  * The operating-system sandbox around every agent's shell commands (#80): Claude Code's own
@@ -107,9 +107,7 @@ export function credentialPath(file: string, extra: string[] = [], home = os.hom
 }
 
 /** Where a project's stream worktrees go: `<project>-worktrees/` next to it, like `<project>-checks/`. */
-export function worktreesRoot(root: string): string {
-  return path.join(path.dirname(root), `${path.basename(root)}-worktrees`);
-}
+export { worktreesRoot };
 
 export function checksRoot(root: string): string {
   return path.join(path.dirname(root), `${path.basename(root)}-checks`);
@@ -292,10 +290,13 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   const entries = (input.entries ?? list(root)).filter((e) => e !== ".git");
   const expand = (p: string) => expandHome(p, home);
   const wt = worktreesRoot(root);
-  const allowWrite = [wt, checksRoot(root), cache, tmp, path.join(home, ".local", "state", "orchid"), ...input.config.extraWrite.map(expand)];
+  // The orchestrator's cwd is its own worktree (orchestratorPlace), not the main checkout, so the
+  // checkout gets no write allowance: only its .git (objects, refs, logs for commits in worktrees),
+  // whose control files are denied below.
+  const allowWrite = [wt, checksRoot(root), ...(exists(git) ? [git] : []), cache, tmp, path.join(home, ".local", "state", "orchid"), ...input.config.extraWrite.map(expand)];
   // Inside .git only paths that exist: a deny on a missing one leaves a placeholder git cannot read
   // (prepareRepoForSandbox in src/git/admin.ts makes the ones that matter real first).
-  const gitDenies = ["config", "config.worktree", "hooks", "info", "modules", "HEAD", "index", "packed-refs", `refs/heads/${input.base}`, `refs/remotes/${input.remote}/${input.base}`, "refs/orchid"]
+  const gitDenies = ["config", "config.worktree", "hooks", "info", "modules", "worktrees", "HEAD", "index", "packed-refs", `refs/heads/${input.base}`, `refs/remotes/${input.remote}/${input.base}`, "refs/orchid"]
     .map((p) => path.join(git, ...p.split("/")))
     .filter((p) => exists(p));
   // Each stream worktree's pointers (its .git file, its admin folder's commondir and gitdir): an
