@@ -20,6 +20,17 @@ const MATCHERS = {
     // owner's replies ride on pre-tool-use, which already runs for every tool.
     "post-tool-use": "Read",
 };
+/** Picture file endings the post-tool-use hook looks at (src/ledger/agent-images.ts). */
+const PICTURES = ["png", "jpg", "jpeg", "gif", "webp"].flatMap((e) => [e, e.toUpperCase()]);
+/**
+ * Claude Code's `if` rules (permission rule syntax, one rule per handler) that keep a hook's
+ * process from starting at all when they do not match: Node would start for every file read
+ * otherwise. `//**` anchors at the filesystem root, so worktrees beside the project match too,
+ * and Claude Code matches Windows paths in the same POSIX form. Exported for the plugin's copy.
+ */
+export const HOOK_CONDITIONS = {
+    "post-tool-use": PICTURES.map((e) => `Read(//**/*.${e})`),
+};
 function isOrchidHandler(h) {
     return h.type === "command" && typeof h.command === "string" && / hook (session-start|session-end|pre-compact|post-compact|subagent-start|subagent-stop|pre-tool-use|post-tool-use)\b/.test(h.command);
 }
@@ -41,7 +52,9 @@ export function mergeHooks(settings, command, add = true) {
     for (const [name, event] of Object.entries(HOOK_EVENTS)) {
         if (!add)
             break;
-        const group = { hooks: [{ type: "command", command: `${command} hook ${name}` }] };
+        const handler = { type: "command", command: `${command} hook ${name}` };
+        const conditions = HOOK_CONDITIONS[name];
+        const group = { hooks: conditions ? conditions.map((c) => ({ ...handler, if: c })) : [handler] };
         if (MATCHERS[name])
             group.matcher = MATCHERS[name];
         hooks[event] = [...(hooks[event] ?? []), group];

@@ -32,7 +32,7 @@ import { actorRuns, enterIdle, idleState, isIdle, leaveIdle } from "../actors/in
 import { TraceBatch } from "./trace-batch.js";
 import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
 import { AgentImagePosts, imagePostRef } from "./agent-images.js";
-import { IMAGE_SEEN, OWNER_NOTE_DELIVERED, queueOwnerNote } from "../ledger/agent-images.js";
+import { IMAGE_SEEN, OWNER_NOTE_DELIVERED, pruneAgentImages, queueOwnerNote, takeOwnerNotes } from "../ledger/agent-images.js";
 /** The message under a stream's post that carries its Not now button (#86). */
 const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Next release and stops it. Its branch is kept.";
 /** How long an archived, locked or forbidden forum post is left before tagging it again. */
@@ -471,13 +471,31 @@ export class ControlBot {
         }
         this.relay(m, withAttachments(text, files), "new");
     }
+    /**
+     * The agent stopped (finished, failed, stalled, paused) before its next tool call took the
+     * owner's notes: they go to the orchestrator instead, each followed to its answer like any
+     * owner message, so 👀 turns ✅ only once someone has read it.
+     */
+    async passOnOwnerNotes(agentId) {
+        const notes = takeOwnerNotes(this.ledger, agentId, "orchestrator");
+        for (const n of notes) {
+            const m = { channelId: n.channelId, id: n.messageId };
+            if (!this.options.supervisor) {
+                await this.acks.replyTo(m, `${agentId} stopped before it read this, and no orchestrator is running to pass it on.`);
+                await this.acks.settle(m, FAILED);
+                continue;
+            }
+            const about = n.about ? `, replying to its picture ${n.about}` : "";
+            this.relay(m, `The owner wrote to ${agentId} in its stream's thread${about}, but ${agentId} stopped before it read it. They said: ${n.text}`, "new", n.text);
+        }
+    }
     /** The stream whose forum thread a channel is. */
     streamOfThread(channelId) {
         return this.ledger.listStreams().find((x) => this.ledger.getSetting(`forum:stream:${x.id}`) === channelId)?.id;
     }
     /**
      * The owner wrote in a stream's thread. A reply to an agent's picture goes to that agent, anything
-     * else to the stream's running agent, as the owner's note on its next tool call (the PostToolUse
+     * else to the stream's editor (its one implementer), as the owner's note on its next tool call (the PostToolUse
      * hook; ✅ once it has it). With no agent at work there, the orchestrator gets it.
      */
     async onStreamThreadMessage(m, streamId) {
@@ -487,8 +505,7 @@ export class ControlBot {
         await this.acks.seen(m);
         const words = withAttachments(text, await this.attach(m));
         const ref = m.replyToId ? imagePostRef(this.ledger, m.replyToId) : undefined;
-        const working = this.ledger.listAgents().filter((a) => a.status === "running" && (ref ? a.id === ref.agent : a.stream_id === streamId));
-        const agent = working.at(-1);
+        const agent = ref ? this.ledger.listAgents().find((a) => a.id === ref.agent && a.status === "running") : activeEditor(this.ledger, streamId);
         if (agent) {
             queueOwnerNote(this.ledger, { agent: agent.id, text: words, channelId: m.channelId, messageId: m.id, ...(ref ? { about: ref.names.join(", ") } : {}) });
             return;
@@ -701,6 +718,7 @@ export class ControlBot {
         if (Date.now() - this.archivedAt > 86_400_000) {
             this.archivedAt = Date.now();
             archiveOldAttachments(this.options.project.paths.dir);
+            pruneAgentImages(this.ledger);
         }
         const run = this.syncOnce();
         this.inFlight = run;
@@ -825,7 +843,9 @@ export class ControlBot {
                 this.agentImages.add(p);
                 break;
             case OWNER_NOTE_DELIVERED:
-                // The agent has the owner's words: their message gets ✅.
+                // The agent has the owner's words: their message gets ✅. Passed on to the orchestrator, the relay settles it.
+                if (p.to === "orchestrator")
+                    break;
                 for (const m of (p.messages ?? []))
                     await this.acks.settle({ channelId: m.channelId, id: m.messageId }, DONE);
                 break;
@@ -846,6 +866,8 @@ export class ControlBot {
     async onAgentUpdated(id, to) {
         if (!to.status)
             return;
+        if (to.status !== "running" && to.status !== "queued")
+            await this.passOnOwnerNotes(id);
         const agent = this.ledger.getAgent(id);
         if (agent?.stream_id) {
             const said = to.last_summary ?? agent.last_summary;

@@ -64,8 +64,10 @@ export class AgentImagePosts {
             const { id } = await client.postFilesInThread(thread, this.text(chunk) + hint, chunk.map((i) => ({ path: i.file, name: i.name })), { silent: true });
             if (hint)
                 ledger.setSetting(hintKey, "1");
-            ledger.setSetting(`image.post:${id}`, JSON.stringify({ agent, stream, names: chunk.map((i) => i.name) }));
+            ledger.setSetting(`image.post:${id}`, JSON.stringify({ agent, stream, names: chunk.map((i) => i.name), at: now }));
             rate.shown += chunk.length;
+            // Counted per post, so a later post failing does not hand back what was already shown.
+            ledger.setSetting(rateKey, JSON.stringify(rate));
         }
         if (shown.length < images.length && !rate.said) {
             rate.said = true;
