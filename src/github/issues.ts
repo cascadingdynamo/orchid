@@ -2,7 +2,6 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import type { Severity } from "../ledger/schema.js";
-import { ADR_LABEL } from "./roadmap.js";
 
 /**
  * GitHub issues as the intake inbox's front door (design doc, "GitHub issues"). The
@@ -74,6 +73,8 @@ export interface IssueSource {
 export const QUEUED_LABEL = "orchid:queued";
 /** On the issue of a task that is done but not on the default branch yet. */
 export const WAITING_LABEL = "orchid:waiting-to-land";
+/** Decision records filed with `orchid adr add`. */
+export const ADR_LABEL = "adr";
 /** The epic tracking issue of a roadmap phase (record.ts files them). */
 export const EPIC_LABEL = "orchid:epic";
 /**

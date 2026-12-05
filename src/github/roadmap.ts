@@ -89,7 +89,7 @@ export function renderRoadmap(allTasks: Task[], options: RoadmapViewOptions = {}
   return out.join("\n") + "\n";
 }
 
-export const ADR_LABEL = "adr";
+export { ADR_LABEL } from "./issues.js";
 
 /** The body of a decision record issue. */
 export function adrBody(input: { context?: string; decision: string; consequences?: string; status?: string; links?: string[] }): string {
