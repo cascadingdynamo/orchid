@@ -94,3 +94,36 @@ export const isOwner = (a: Actor) => a.kind === "owner";
 export function discordActor(userId: string, ownerId: string): Actor {
   return userId && userId === ownerId ? { kind: "owner", id: "owner (Discord)" } : { kind: "worker", id: `discord:${userId}` };
 }
+
+/**
+ * A worker's identity, set on every Bash command it runs. Claude Code runs a subagent's tools in
+ * the orchestrator's process, so a worker inherits the orchestrator's ORCHID_ROLE and session
+ * and the SDK has no per-subagent environment. Orchid prefixes each of a worker's commands with
+ * its own role and ids instead (the PreToolUse hook, and the supervisor's permission callback
+ * when the hook is not installed), so `orchid` run by a worker knows which agent it is from the
+ * ledger, wherever it runs.
+ */
+export interface WorkerIds {
+  /** The SDK's subagent id: the ledger agent's session_id. */
+  session: string;
+  /** The ledger agent, when known. */
+  agent?: string;
+}
+
+const quote = (v: string) => `'${v.replace(/'/g, "")}'`;
+
+export function workerTag(ids: WorkerIds): string {
+  return `export ORCHID_ROLE=worker ORCHID_SESSION_ID=${quote(ids.session)}${ids.agent ? ` ORCHID_AGENT_ID=${quote(ids.agent)}` : ""}\n`;
+}
+
+/** The command with the worker's identity in front; unchanged when it already has it. */
+export function tagWorkerCommand(command: string, ids: WorkerIds): string {
+  const tag = workerTag(ids);
+  return command.startsWith(tag) || command.includes(tag) ? command : tag + command;
+}
+
+/** The command as the worker wrote it: Orchid's own tag taken off, for judging it. */
+export function untagWorkerCommand(command: string, ids: WorkerIds): string {
+  const tag = workerTag(ids);
+  return command.startsWith(tag) ? command.slice(tag.length) : command;
+}

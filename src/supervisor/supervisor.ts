@@ -14,6 +14,7 @@ import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { API_KEY_VARS } from "./auth.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
+import { tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
@@ -346,8 +347,11 @@ export class Supervisor {
         const skill = active && this.now() - active.at < SKILL_WINDOW_MS ? active.name : undefined;
         // A worker may write with redirects inside its own worktree, so the policy needs to know where that is.
         const agent = ctx.agentId ? this.ledger.listAgents().find((a) => a.session_id === ctx.agentId) : undefined;
-        const d = decidePermission(tool, input, { ...ctx, skill, worktree: agent?.worktree_path ?? undefined, cwd: (ctx.agentId ? agent?.worktree_path : undefined) ?? project.paths.root, root: project.paths.root }, config);
-        if (d.allow) return { allow: true };
+        // A worker's command carries its own identity (src/authority/actor.ts); it is judged as the worker wrote it.
+        const ids = ctx.agentId ? { session: ctx.agentId, agent: agent?.id } : undefined;
+        const asked = tool === "Bash" && ids ? { ...input, command: untagWorkerCommand(String(input.command ?? ""), ids) } : input;
+        const d = decidePermission(tool, asked, { ...ctx, skill, worktree: agent?.worktree_path ?? undefined, cwd: (ctx.agentId ? agent?.worktree_path : undefined) ?? project.paths.root, root: project.paths.root }, config);
+        if (d.allow) return tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true };
         this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, ...(skill ? { skill } : {}) }, "supervisor");
         const key = `${ctx.agentId ? "worker" : "orchestrator"}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
         if (!this.deniedKeys.has(key)) {

@@ -105,7 +105,14 @@ describe("Supervisor", () => {
     const ask = t.runner.current!.options.canUseTool!;
     const wt = tempDir();
     t.ledger.registerAgent({ id: "w1", role: "worker", session_id: "sub-1", worktree_path: wt });
-    expect(await ask("Bash", { command: `git log > ${wt}/log.txt` }, { agentId: "sub-1" })).toEqual({ allow: true });
+    // The command runs with the worker's own identity in front (src/authority/actor.ts).
+    expect(await ask("Bash", { command: `git log > ${wt}/log.txt` }, { agentId: "sub-1" })).toEqual({
+      allow: true,
+      updatedInput: { command: `export ORCHID_ROLE=worker ORCHID_SESSION_ID='sub-1' ORCHID_AGENT_ID='w1'\ngit log > ${wt}/log.txt` },
+    });
+    // The hook may have tagged it already: judged as written, tagged once.
+    const tagged = `export ORCHID_ROLE=worker ORCHID_SESSION_ID='sub-1' ORCHID_AGENT_ID='w1'\ngit status`;
+    expect(await ask("Bash", { command: tagged }, { agentId: "sub-1" })).toEqual({ allow: true, updatedInput: { command: tagged } });
     expect((await ask("Bash", { command: `git log > ${wt}/log.txt` }, { agentId: "sub-other" })).allow).toBe(false);
     await t.supervisor.stop();
   });

@@ -78,7 +78,8 @@ export interface StartOptions {
   canUseTool?: (tool: string, input: Record<string, unknown>, context: { agentId?: string }) => Promise<ToolPermission>;
 }
 
-export type ToolPermission = { allow: true } | { allow: false; message: string };
+/** `updatedInput`: run the tool with this input instead (a worker's command carries its identity). */
+export type ToolPermission = { allow: true; updatedInput?: Record<string, unknown> } | { allow: false; message: string };
 
 export interface SessionRunner {
   start(options: StartOptions): OrchestratorSession;

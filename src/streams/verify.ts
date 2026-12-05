@@ -69,7 +69,9 @@ export function needsReproduction(ledger: Ledger, task: Task): boolean {
  * or session of anyone who worked on it is never its verifier. Who worked on it: the task's
  * owner, the agents registered for it, and the implementers of its stream.
  */
-export function independenceProblem(ledger: Ledger, task: Task, who: { id: string; agent?: string; session?: string }): string | undefined {
+export function independenceProblem(ledger: Ledger, task: Task, who: { id: string; agent?: string; session?: string; kind?: string }): string | undefined {
+  // A worker is judged by the agent the ledger names for its session, never by where it runs: one it cannot name could be anyone.
+  if (who.kind === "worker" && !who.agent) return `Orchid cannot tell which agent you are (no ledger agent has session ${who.session ?? "?"}), so it cannot check you did not work on ${task.id}. Verify from a registered agent spawned with [orchid:<id>].`;
   const workers = ledger
     .listAgents()
     .filter((a) => a.id === task.owner_agent || a.task_id === task.id || (!!task.stream_id && a.stream_id === task.stream_id && a.kind === "implementer"));
@@ -82,7 +84,7 @@ export function independenceProblem(ledger: Ledger, task: Task, who: { id: strin
   return undefined;
 }
 
-export function recordReproduction(ledger: Ledger, task: Task, r: Omit<Reproduction, "at">, who: { id: string; agent?: string; session?: string } = { id: r.actor }): Reproduction {
+export function recordReproduction(ledger: Ledger, task: Task, r: Omit<Reproduction, "at">, who: { id: string; agent?: string; session?: string; kind?: string } = { id: r.actor }): Reproduction {
   // The implementer is never the one who proves the problem exists.
   const problem = independenceProblem(ledger, task, who);
   if (problem) throw new Error(problem);
