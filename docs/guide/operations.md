@@ -109,8 +109,10 @@ The supervisor answers each Bash call itself. Allowed, for the orchestrator and 
   a skill runs), with any arguments.
 - Read-only programs, with the arguments that keep them read-only: grep, rg (not `--pre`),
   head, tail, wc, cat, ls, find (not `-exec`, `-ok`, `-delete`, `-fprint`), diff, cmp, comm, jq,
-  sort (not `-o`), uniq (one input), `sed` that only prints (`sed -n '1,80p' f`), cut, tr, nl,
-  column, stat, du, df, realpath, readlink, basename, dirname, pwd, which, echo, printf.
+  sort (ordering options only), uniq (one input), `sed` that only prints (`sed -n '1,80p' f`),
+  cut, tr, nl, column, stat, du, df, realpath, readlink, basename, dirname, pwd, which, echo,
+  printf. sort, uniq and sed take only the options known to be safe, spelled in full: GNU
+  tools accept any abbreviation (`--i` for `--in-place`), so anything unlisted is refused.
 - Chains of those with `&&`, `||` or `;` (`cd <dir> && git status && git log -3`), and pipes
   into read-only programs (`git log | head`, `grep -rn x src | sort | uniq -c`).
 - Output redirects to `/dev/null`, and, for a worker, into its own worktree.

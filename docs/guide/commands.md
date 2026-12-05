@@ -54,7 +54,7 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid stream note <name> <text>`: Add a line to the stream's notes, which every fresh agent in it reads.
 - `orchid stream list`
 - `orchid branch`: Branch upkeep: merged branches are deleted, idle unmerged ones archived, and either can be restored.
-- `orchid branch tidy`: Delete merged branches (with their clean worktrees); archive unmerged ones with no commits for branches.archiveAfterDays as refs/archive/<name>, never deleting them. Live streams' branches are left alone.
+- `orchid branch tidy`: Tidy Orchid's own stream branches: delete merged ones (with their clean worktrees); archive unmerged ones with no commits for branches.archiveAfterDays as refs/archive/<name>, never deleting them. Live streams' branches and branches with an open PR are left alone.
 - `orchid branch restore <name>`: Bring back a branch Orchid removed, at the commit it pointed at (or from refs/archive/<name>), here and on the remote.
 - `orchid next`: What to work on next: continue a stream, open a new one, or wait (and why).
 - `orchid question`: Questions waiting on you.
