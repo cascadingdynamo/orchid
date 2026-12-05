@@ -23,7 +23,7 @@ import {
   type Judgement,
   type MetricName,
 } from "./health.js";
-import { METRICS } from "./health-config.js";
+import { BEHAVIOURAL, METRICS } from "./health-config.js";
 
 /** What `orchid health` recorded for a task: the done gate reads it. */
 export interface HealthRecord {
@@ -89,18 +89,49 @@ interface Touched {
   deletedOnly: Set<string>;
 }
 
-/** Files and areas a branch changed since it left `base` (main or master by default). */
-export function touchedScopes(cwd: string, areas: Record<string, string[]>, base?: string): Touched | undefined {
-  const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
-  let mergeBase: string | undefined;
+const gitIn = (cwd: string) => (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+
+/** Where the branch at `cwd` left `base` (main or master by default). */
+export function branchPoint(cwd: string, base?: string): string | undefined {
+  const git = gitIn(cwd);
   for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
     try {
-      mergeBase = git("merge-base", "HEAD", b).trim();
-      break;
+      return git("merge-base", "HEAD", b).trim();
     } catch {
       // Next.
     }
   }
+  return undefined;
+}
+
+/**
+ * The commit the branch at `cwd` started from: the parent of its oldest own commit on its
+ * first-parent line. Unlike the merge base, it stays put when main is merged into the branch,
+ * which Orchid does to every open stream after each merge. Undefined on main itself or before
+ * the branch has a commit of its own.
+ */
+export function branchStart(cwd: string, base?: string): string | undefined {
+  const git = gitIn(cwd);
+  for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
+    try {
+      git("rev-parse", "--verify", "-q", `${b}^{commit}`);
+    } catch {
+      continue;
+    }
+    try {
+      const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split("\n").filter(Boolean);
+      return own.length ? git("rev-parse", `${own.at(-1)}^1`).trim() : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/** Files and areas a branch changed since it left `base` (main or master by default). */
+export function touchedScopes(cwd: string, areas: Record<string, string[]>, base?: string): Touched | undefined {
+  const git = gitIn(cwd);
+  const mergeBase = branchPoint(cwd, base);
   if (!mergeBase) return undefined;
   const files = new Set<string>();
   const changed = new Map<string, boolean>(); // area → any change other than a deletion
@@ -114,7 +145,7 @@ export function touchedScopes(cwd: string, areas: Record<string, string[]>, base
   return { files, areas: new Set(changed.keys()), deletedOnly: new Set([...changed].filter(([, any]) => !any).map(([a]) => a)) };
 }
 
-/** Exceptions waiting for or granted by the owner. */
+/** Exceptions waiting for or granted by the owner, or recorded for a warn-only metric. */
 interface PendingException {
   metric: MetricName;
   scope: string;
@@ -124,6 +155,13 @@ interface PendingException {
   question?: number;
   by: string;
   until?: string;
+  /** Who approved it, when no question was asked: the owner, or a note that it was only recorded. */
+  approved?: string;
+}
+
+/** Whether a metric can block a merge: type and lint errors, or every metric with health.blockVanity. */
+export function metricBlocks(config: OrchidConfig, metric: MetricName): boolean {
+  return BEHAVIOURAL.has(metric) || config.health.blockVanity;
 }
 
 function pending(ledger: Ledger): PendingException[] {
@@ -132,11 +170,13 @@ function pending(ledger: Ledger): PendingException[] {
 
 /**
  * Ask for an exception: a deliberate step backwards with a reason. The owner's own request
- * applies at once; an agent's becomes a yes/no question. Strict tasks get none.
+ * applies at once. An agent's for a warn-only metric is recorded with its reason and applies at
+ * once too (owner, 2026-12-05: questions should be rare); only a metric that blocks (type and
+ * lint errors) asks the owner. Strict tasks get none.
  */
 export function requestException(
   ledger: Ledger,
-  input: { metric: MetricName; scope: string; task: string; reason: string; until?: string; strict: boolean },
+  input: { metric: MetricName; scope: string; task: string; reason: string; until?: string; strict: boolean; blocks?: boolean },
   who: { owner: boolean; actor: string },
 ): { granted: boolean; question?: number; message: string } {
   if (input.strict) return { granted: false, message: `${input.task} is strict: no ratchet exceptions. Rethink the approach, or ask the owner to change the task.` };
@@ -146,6 +186,14 @@ export function requestException(
   if (!finding) throw new Error(`No ${input.metric} finding for ${input.scope} in ${input.task}'s last health check. Run orchid health --task ${input.task} first.`);
   const list = pending(ledger);
   const entry: PendingException = { metric: input.metric, scope: input.scope, value: finding.value, reason: input.reason, task: input.task, by: who.actor, ...(input.until ? { until: input.until } : {}) };
+  const blocks = input.blocks ?? BEHAVIOURAL.has(input.metric);
+  if (!who.owner && !blocks) {
+    entry.approved = `recorded by ${who.actor} (warn-only metric)`;
+    list.push(entry);
+    ledger.setSetting(EXCEPTIONS, JSON.stringify(list));
+    ledger.logEvent("ratchet.exception", { ...entry, granted: true }, who.actor);
+    return { granted: true, message: `Recorded the exception for ${input.metric} ${input.scope} with its reason (a warn-only metric, so the owner is not asked).` };
+  }
   if (!who.owner) {
     const q = ledger.askQuestion({
       agent_id: exceptionTag(input.task, input.metric, input.scope),
@@ -168,7 +216,7 @@ function grantedNotes(ledger: Ledger): Baseline["notes"] {
   const keep: PendingException[] = [];
   for (const e of pending(ledger)) {
     let approved: string | undefined;
-    if (e.question === undefined) approved = "owner";
+    if (e.question === undefined) approved = e.approved ?? "owner";
     else {
       const q = consumeAnswer(ledger, e.question);
       if (!q || q.status === "open") {
@@ -208,11 +256,35 @@ export interface HealthCheckResult {
   scout: string;
 }
 
+/**
+ * The bars a branch is judged against: the baseline as it was where the branch started (owner,
+ * 2026-12-05). Bars tighten only when work lands on main, so a bar tightened after a branch
+ * started applies to branches started after it, never to work already under way, even once main
+ * is merged into it. On main itself, or before the branch has commits of its own, that is the
+ * checkout's file. Exceptions the branch recorded in its own file still count.
+ */
+export function branchBaseline(cwd: string, file: string, base?: string): Baseline | undefined {
+  const own = readBaseline(file);
+  const point = branchStart(cwd, base);
+  if (!point) return own;
+  let atPoint: Baseline | undefined;
+  try {
+    const rel = path.relative(gitIn(cwd)("rev-parse", "--show-toplevel").trim(), file).split(path.sep).join("/");
+    const raw = JSON.parse(gitIn(cwd)("show", `${point}:${rel}`)) as Partial<Baseline>;
+    atPoint = { version: 1, bars: raw.bars ?? {}, notes: raw.notes ?? [] };
+  } catch {
+    // Main had no baseline when the branch started: the branch's own (a first baseline) applies.
+    return own;
+  }
+  const notes = [...atPoint.notes, ...(own?.notes ?? []).filter((n) => !atPoint!.notes.some((x) => x.metric === n.metric && x.scope === n.scope && x.value === n.value))];
+  return { ...atPoint, notes };
+}
+
 export function runHealthCheck(input: HealthCheckInput): HealthCheckResult {
   const { ledger, config } = input;
   const areas = projectAreas(ledger);
   const file = path.join(input.cwd, config.health.baseline);
-  let baseline = readBaseline(file);
+  let baseline = branchBaseline(input.cwd, file, input.base);
   let createdBaseline = false;
   if (!baseline) {
     // First run: today's main sets the bars for what is already over budget, so nothing is flagged retroactively.
