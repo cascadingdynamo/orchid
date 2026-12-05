@@ -8,7 +8,7 @@ API app.
 
 ## Quickstart (5 minutes)
 
-You need Node.js 20+, git, and Claude Code installed and logged in (`claude`, then `/login`).
+You need Node.js 22.13+ (no compiler or build tools), git, and Claude Code installed and logged in (`claude`, then `/login`).
 
 ```sh
 npm install -g github:cascadingdynamo/orchid   # or: git clone, npm install, npm link

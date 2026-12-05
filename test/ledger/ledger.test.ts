@@ -1,5 +1,5 @@
 import path from "node:path";
-import Database from "better-sqlite3";
+import Database from "../../src/db/sqlite.js";
 import { describe, expect, it } from "vitest";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { migrate, SCHEMA_VERSION } from "../../src/ledger/schema.js";

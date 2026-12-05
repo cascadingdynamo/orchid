@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import Database from "better-sqlite3";
+import Database from "../db/sqlite.js";
 import type { UsageReading } from "./usage.js";
 
 /**
@@ -38,7 +38,7 @@ export interface ProjectClaim {
 export const CLAIM_TTL_MS = 15 * 60_000;
 
 export class Account {
-  readonly db: Database.Database;
+  readonly db: Database;
 
   constructor(file: string) {
     mkdirSync(path.dirname(file), { recursive: true });

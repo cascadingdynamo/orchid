@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import Database from "../db/sqlite.js";
 import { normalizeQuestion, type QuestionInput, type QuestionKind } from "./questions.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -249,7 +249,7 @@ function assertOneOf<T extends string>(value: string, allowed: readonly T[], wha
  * to the events log, so the log always explains the current state.
  */
 export class Ledger {
-  readonly db: Database.Database;
+  readonly db: Database;
   private readonly now: () => Date;
   private readonly actor: string;
 
@@ -778,7 +778,7 @@ function parseCheckpoint(row: RawCheckpoint): Checkpoint {
  * Copy the ledger before a migration, to <ledger dir>/backups/orchid-v<from>-<time>.db. A rolled
  * back update restores the newest one taken after it was applied (src/update/keeper.ts).
  */
-export function backupLedger(db: Database.Database, file: string, from: number): string | undefined {
+export function backupLedger(db: Database, file: string, from: number): string | undefined {
   const dir = path.join(path.dirname(file), "backups");
   mkdirSync(dir, { recursive: true });
   const target = path.join(dir, `orchid-v${from}-${new Date().toISOString().replace(/[:.]/g, "-")}.db`);

@@ -64,6 +64,14 @@ describe("orchid doctor", () => {
     const checks = runDoctor({ env: {}, shell: fakeShell({ "claude auth status": { code: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: "api_key" }) } }) });
     expect(checks.find((c) => c.name === "Claude login")).toMatchObject({ level: "fail", detail: expect.stringContaining("API key") });
   });
+
+  it("needs Node 22.13 or newer for node:sqlite", () => {
+    const node = (nodeVersion: string) => runDoctor({ env: {}, shell: fakeShell(), nodeVersion }).find((c) => c.name === "Node.js")?.level;
+    expect(node("v20.18.0")).toBe("fail");
+    expect(node("v22.12.0")).toBe("fail");
+    expect(node("v22.13.0")).toBe("ok");
+    expect(node("v24.1.0")).toBe("ok");
+  });
 });
 
 describe("orchid setup", () => {

@@ -50,8 +50,10 @@ const which = (shell: Shell, cmd: string) => {
 export function machineChecks(o: DoctorOptions): Check[] {
   const out: Check[] = [];
   const node = o.nodeVersion ?? process.version;
-  const major = Number(/^v?(\d+)/.exec(node)?.[1] ?? 0);
-  out.push(major >= 20 ? { name: "Node.js", level: "ok", detail: node } : { name: "Node.js", level: "fail", detail: `${node}; Orchid needs 20 or newer`, fix: "Install Node.js 20 or newer (https://nodejs.org)." });
+  const [major = 0, minor = 0] = (/^v?(\d+)\.(\d+)/.exec(node)?.slice(1) ?? []).map(Number);
+  // node:sqlite (the ledger and job queue) is unflagged from 22.13.
+  const nodeOk = major > 22 || (major === 22 && minor >= 13);
+  out.push(nodeOk ? { name: "Node.js", level: "ok", detail: node } : { name: "Node.js", level: "fail", detail: `${node}; Orchid needs 22.13 or newer`, fix: "Install Node.js 22.13 or newer, ideally the current LTS (https://nodejs.org)." });
 
   const git = o.shell.run("git", ["--version"], os.tmpdir());
   out.push(git.code === 0 ? { name: "git", level: "ok", detail: git.stdout.trim() } : { name: "git", level: "fail", detail: "not found; Orchid keeps every change on a git branch", fix: GIT_INSTALL });
