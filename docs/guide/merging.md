@@ -83,23 +83,33 @@ rebasing main into a stream branch (`git rebase --onto origin/main main`,
 tags. The values of flags such as `--onto`, `-X`, `-s`, `-m` and `--exec` are not read as
 branches.
 
-The hook reads the command the way a shell would split it: quotes first (so
-`git commit -m "wip; git push origin main"` is fine), then `;`, `&&`, `||`, `|`, groups, and
-`$( )` and backticks, also inside double quotes. Heredoc bodies are data and are skipped, so
-the usual `git commit -m "$(cat <<'EOF' ... EOF)"` passes whatever the message says. It looks through `orchid run ... --`
-(including `node .../cli.js`), `env`, `command`, `timeout`, `nohup`, `sudo`, `sh -c`,
-`bash -c` and `eval`, absolute paths to git, `cd`, `git -C`, `--git-dir`, `--work-tree`,
-`GIT_DIR=`, and git aliases (from `-c alias.x=...` or the repository's config, `!` aliases
-too). Paths with `~`, `$HOME` or `${HOME}` are expanded; a path with any other variable or a
-command substitution (`cd $SOMEWHERE`, `cd "$(git rev-parse --show-toplevel)"`) counts as
-possibly the main checkout, so a merge there is refused with a message asking for a literal path.
+The hook reads the command with Orchid's one shell reader (src/shell, shared with the
+permission policy and the delete guard), the way bash does: quotes and backslashes first (so
+`git commit -m "wip; git push origin main"` is fine, and `gi''t merge` is git), then `;`, `&&`,
+`||`, `|`, `( )` subshells and `{ }` groups, and `$( )`, backticks and expanding heredoc
+bodies, also inside double quotes. Quoted heredoc bodies are data, so the usual
+`git commit -m "$(cat <<'EOF' ... EOF)"` passes whatever the message says; `$(( ))` is
+arithmetic, not a heredoc. It looks through `orchid run ... --` (including `node .../cli.js`),
+`env`, `command`, `timeout`, `nohup`, `sudo`, `xargs`, `flock`, `watch`, `sh -c`, `bash -c`,
+`fish -c` and `eval`, absolute paths to git, `git -C`, `--git-dir`, `--work-tree`, `GIT_DIR=`,
+and git aliases (from `-c alias.x=...` or the repository's config, `!` aliases too).
+
+It follows where each command runs: `cd`, `cd -`, `pushd` and `popd`, and a subshell's or a
+pipeline part's `cd` stays inside it. Paths with `~`, `$HOME` or `${HOME}` are expanded; a path
+with any other variable, a substitution or braces (`cd $SOMEWHERE`,
+`cd "$(git rev-parse --show-toplevel)"`) counts as possibly the main checkout, so a merge there
+is refused with a message asking for a literal path. A branch, ref or command named through an
+expansion (`git push origin HEAD:$B`, `"$(echo main)"`, `ma{in,}`, `xargs git push`,
+`git update-ref --stdin`) is unknown and refused for the commands that can land work, with a
+message asking for it written literally. Shell the reader cannot parse (such as `case`) is
+refused when git may be in it.
 
 ### What it is, and what it is not
 
 Owner's decision (ADR #72, amending #57): the hook is a guardrail against an agent landing on
 main by habit or mistake. It is not a sandbox, and it does not chase arbitrary interpreters.
-Where it cannot be sure (nesting of shells, evals or aliases past its depth limit, or an alias
-that calls itself) it fails closed: it refuses with a message saying the command is too deeply
+Where it cannot be sure (nesting of shells, evals or aliases past its depth limit, an alias
+that calls itself, a value only known when it runs) it fails closed: it refuses with a message saying the command is too deeply
 nested to check, and never lets it through. Out of scope, so not checked: piping a script into
 a shell (`echo ... | bash`) or a heredoc into one, `find -exec`, and `python -c`, `node -e` and
 other interpreters. The hard boundary is branch protection on the forge, so protect main there

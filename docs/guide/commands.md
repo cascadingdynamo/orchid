@@ -30,8 +30,11 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid warn ack <id> <reason>`: Go past a warning with a one-line reason (logged, so the owner sees which rules get overridden).
 - `orchid warn list`: Warnings, newest last: the open ones need a fix or a reason before the task is done.
 - `orchid warn report`: For the owner: which rules get overridden most, with sample reasons.
-- `orchid issues`: GitHub issues as intake (needs github.repo in orchid.config.json and a logged-in gh).
+- `orchid issues`: Issues on the forge: read one, or sync them as intake (needs github.repo in orchid.config.json and a logged-in gh, glab or tea).
+- `orchid issues show <number>`: Print an issue: title, state, labels, body and its last comments (read-only).
 - `orchid issues sync`: Pull issues labelled for Orchid in (queued, closes, retitles, milestones, priority:<n>), then file tasks as issues, keep milestones and epics, close finished issues with the PR linked, and update the Projects board.
+- `orchid pr`: Pull requests (merge requests on GitLab), read-only. Streams open theirs with `orchid stream pr`.
+- `orchid pr show <number>`: Print a pull request: title, state, branches, labels, body and its last comments (read-only).
 - `orchid github`: GitHub as the record: issues, milestones, epics and the Projects board.
 - `orchid github sync`: Same as `orchid issues sync`: pull issues in, then push tasks, phases and progress out.
 - `orchid github doctor`: Check what the gh login may do in the configured repository, and which parts of the sync will run.

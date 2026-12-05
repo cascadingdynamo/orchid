@@ -299,7 +299,9 @@ export class Supervisor {
         if (tool === "Skill") this.activeSkills.set(who, { name: String(input.skill ?? input.command ?? "?"), at: this.now() });
         const active = this.activeSkills.get(who);
         const skill = active && this.now() - active.at < SKILL_WINDOW_MS ? active.name : undefined;
-        const d = decidePermission(tool, input, { ...ctx, skill }, config);
+        // A worker may write with redirects inside its own worktree, so the policy needs to know where that is.
+        const agent = ctx.agentId ? this.ledger.listAgents().find((a) => a.session_id === ctx.agentId) : undefined;
+        const d = decidePermission(tool, input, { ...ctx, skill, worktree: agent?.worktree_path ?? undefined, cwd: project.paths.root }, config);
         if (d.allow) return { allow: true };
         this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, ...(skill ? { skill } : {}) }, "supervisor");
         const key = `${ctx.agentId ? "worker" : "orchestrator"}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;

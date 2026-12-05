@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Ledger } from "../ledger/ledger.js";
+import { UNKNOWN, walkCommands } from "../shell/walk.js";
 
 /**
  * Orchid never deletes a project file. Whatever would be removed (a retired skill, its residue, a
@@ -147,24 +148,35 @@ export function applyApproved(ledger: Ledger, root: string, hooks: { after?: (r:
   return done;
 }
 
-/** Tracked files a shell command would delete, for the hook that turns deletes into archive requests. */
+/**
+ * Tracked files a shell command would delete, for the hook that turns deletes into archive
+ * requests. The shared shell walker reads the command, so quoting, `cd`, wrappers and `sh -c`
+ * count as bash would read them; a name only known when it runs cannot be resolved and is left out.
+ */
 export function deletedByCommand(command: string, cwd: string, root: string): string[] {
   const out: string[] = [];
-  for (const part of command.split(/&&|\|\||;|\n/)) {
-    const words = part.trim().split(/\s+/);
-    let i = 0;
-    while (words[i] && /^(sudo|command|xargs)$/.test(words[i]!)) i++;
-    const cmd = words[i];
-    let args: string[] = [];
-    if (cmd === "rm" || cmd === "unlink" || cmd === "rmdir" || cmd === "shred") args = words.slice(i + 1);
-    else if (cmd === "git" && words[i + 1] === "rm" && !words.includes("--cached")) args = words.slice(i + 2);
-    else if (cmd === "find" && words.includes("-delete")) out.push(...(words[i + 1] && !words[i + 1]!.startsWith("-") ? [words[i + 1]!] : []));
-    for (const a of args) {
-      if (!a || a.startsWith("-") || /[|<>]/.test(a)) continue;
-      out.push(a.replace(/^['"]|['"]$/g, ""));
-    }
-  }
+  walkCommands(
+    command,
+    cwd,
+    (words, at, _depth, dynamic) => {
+      const name = path.basename(words[0]!);
+      let first = -1;
+      if (name === "rm" || name === "unlink" || name === "rmdir" || name === "shred") first = 1;
+      else if (name === "git") {
+        const k = words.indexOf("rm");
+        if (k > 0 && !words.includes("--cached")) first = k + 1;
+      } else if (name === "find" && words.includes("-delete") && words[1] && !words[1].startsWith("-")) first = 1;
+      if (first < 0) return undefined;
+      const c = name === "git" ? words.indexOf("-C") : -1;
+      const base = at.dir === UNKNOWN ? cwd : at.dir;
+      const dir = c > 0 && c < first && words[c + 1] ? path.resolve(base, words[c + 1]!) : base;
+      const files = name === "find" ? [1] : words.map((_, i) => i).slice(first);
+      for (const i of files) if (!dynamic[i] && words[i] && !words[i]!.startsWith("-")) out.push(path.resolve(dir, words[i]!));
+      return undefined;
+    },
+    () => undefined,
+  );
   return [...new Set(out)]
-    .map((p) => path.relative(root, path.resolve(cwd, p)).split(path.sep).join("/"))
+    .map((p) => path.relative(root, p).split(path.sep).join("/"))
     .filter((rel) => rel && !rel.startsWith("../") && !rel.startsWith(`${ARCHIVE_DIR}/`) && tracked(root, rel));
 }

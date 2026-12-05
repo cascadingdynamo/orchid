@@ -75,7 +75,7 @@ describe("GitHub as the record", () => {
     // A second pass changes nothing and does not comment on what it just filed.
     const again = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
     expect([again.created, again.milestones, again.epics, again.closedIssues, again.wroteBack]).toEqual([[], [], [], [], []]);
-    expect(gh.comments).toEqual([]);
+    expect(gh.posted).toEqual([]);
 
     // The stream's PR shows up, missing one of its issues.
     const [n1, n2] = [ledger.getTask("T1")!.issue!, ledger.getTask("T2")!.issue!];
@@ -91,18 +91,18 @@ describe("GitHub as the record", () => {
     expect(done.waiting.map((w) => w.task).sort()).toEqual(["T1", "T2"]);
     expect(gh.issues.get(n1)).toMatchObject({ state: "open" });
     expect(gh.issues.get(n1)!.labels).toContain("orchid:waiting-to-land");
-    expect(gh.comments).toContainEqual({ number: n1, body: "Done on `orchid/parser`, waiting to land on main. PR #40 carries it. This issue closes when the work is on main." });
+    expect(gh.posted).toContainEqual({ number: n1, body: "Done on `orchid/parser`, waiting to land on main. PR #40 carries it. This issue closes when the work is on main." });
     expect(gh.issues.get(epic1)!.state).toBe("open");
     // Said once, not every pass.
     await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
-    expect(gh.comments.filter((c) => c.number === n1)).toHaveLength(1);
+    expect(gh.posted.filter((c) => c.number === n1)).toHaveLength(1);
 
     gh.pulls.set("orchid/parser", { number: 40, url: "https://github.com/me/app/pull/40", body: `Closes #${n1}\nCloses #${n2}`, state: "closed", merged: true });
     const landed = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
     expect(landed.closedIssues.sort()).toEqual(["T1", "T2"]);
     expect(gh.issues.get(n1)!.labels).not.toContain("orchid:waiting-to-land");
     expect(gh.issues.get(n1)).toMatchObject({ state: "closed", stateReason: "completed" });
-    expect(gh.comments).toContainEqual({ number: n1, body: "Done in PR #40. `npm test` passed on abcdef1234 (orchid run #1, test)." });
+    expect(gh.posted).toContainEqual({ number: n1, body: "Done in PR #40. `npm test` passed on abcdef1234 (orchid run #1, test)." });
     // Every task in phase 1 is done, so its epic closes.
     expect(gh.issues.get(epic1)!.state).toBe("closed");
     expect(ledger.listEvents().some((e) => e.kind === "gate.would_block" && (e.payload as { gate: string }).gate === "pr_links")).toBe(true);
@@ -128,7 +128,7 @@ describe("GitHub as the record", () => {
     ledger.updateTask("K1", { status: "done" });
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(113)!.state).toBe("open");
-    expect(gh.comments.at(-1)!.body).toBe("K1 (One file-I/O seam) is done; K2 still open here.");
+    expect(gh.posted.at(-1)!.body).toBe("K1 (One file-I/O seam) is done; K2 still open here.");
     ledger.updateTask("K2", { status: "done" });
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(113)!.state).toBe("closed");
@@ -141,7 +141,7 @@ describe("GitHub as the record", () => {
     const r = await syncGitHub(ledger, config, gh);
     expect(r.unverified).toEqual(["K1"]);
     expect(gh.issues.get(113)!.state).toBe("open");
-    expect(gh.comments).toEqual([]);
+    expect(gh.posted).toEqual([]);
     expect(formatRecordResult(r)).toContain("Left open: the issues of K1, marked done with no passing `orchid run` recorded.");
     // A failing or dirty run is not evidence either.
     const dirty = ledger.startRun({ task_id: "K1", kind: "test", command: "npm test", cwd: "/r", commit_sha: "f00", clean: false });
@@ -166,7 +166,7 @@ describe("GitHub as the record", () => {
     const r = await syncGitHub(ledger, config, gh);
     expect(r.waiting.map((w) => w.task)).toEqual(["K2"]);
     expect(gh.issues.get(113)!.state).toBe("open");
-    expect(gh.comments.map((c) => c.body)).toContain("K1 (Seam) is done; K2 still open here.");
+    expect(gh.posted.map((c) => c.body)).toContain("K1 (Seam) is done; K2 still open here.");
     ledger.updateStream("io", { status: "merged" });
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(113)!.state).toBe("closed");
@@ -215,10 +215,10 @@ describe("GitHub as the record", () => {
     expect(ledger.getTask("T1")).toMatchObject({ status: "planned", stream_id: null });
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(n)!.state).toBe("open");
-    const notes = gh.comments.filter((c) => c.number === n && c.body.includes("reverted"));
+    const notes = gh.posted.filter((c) => c.number === n && c.body.includes("reverted"));
     expect(notes).toEqual([{ number: n, body: "Reopened: the work for T1 was reverted in [PR #101](https://github.com/me/app/pull/101), so it is planned again in Orchid." }]);
     await syncGitHub(ledger, config, gh);
-    expect(gh.comments.filter((c) => c.number === n && c.body.includes("reverted"))).toHaveLength(1);
+    expect(gh.posted.filter((c) => c.number === n && c.body.includes("reverted"))).toHaveLength(1);
   });
 
   it("lets GitHub win on title, milestone and priority", async () => {
@@ -253,7 +253,7 @@ describe("GitHub as the record", () => {
     const r = await syncGitHub(ledger, cfg, gh);
     expect(r.reopened).toEqual([n]);
     expect(gh.issues.get(n)!.state).toBe("open");
-    expect(gh.comments.some((c) => c.number === n && c.body.startsWith("Seen again"))).toBe(true);
+    expect(gh.posted.some((c) => c.number === n && c.body.startsWith("Seen again"))).toBe(true);
   });
 
   it("mirrors tasks onto the Projects board", async () => {
@@ -398,7 +398,7 @@ describe("orchid github, roadmap and adr commands", () => {
     // Amend: a comment on the open ADR, no new issue.
     r = await orchid(dir, ["adr", "amend", "1", "--text", "The hook is a guardrail; the owner may still push."], gh);
     expect(r.code).toBe(0);
-    expect(gh.comments).toEqual([{ number: 1, body: expect.stringMatching(/^\*\*Amendment \(\d{4}-\d{2}-\d{2}\):\*\* The hook is a guardrail; the owner may still push\.$/) }]);
+    expect(gh.posted).toEqual([{ number: 1, body: expect.stringMatching(/^\*\*Amendment \(\d{4}-\d{2}-\d{2}\):\*\* The hook is a guardrail; the owner may still push\.$/) }]);
     expect(gh.issues.size).toBe(1);
     expect((await orchid(dir, ["adr", "amend", "9", "--text", "x"], gh)).err).toContain("No decision record #9");
 
@@ -407,7 +407,7 @@ describe("orchid github, roadmap and adr commands", () => {
     expect(r.out).toContain("Filed ADR #2");
     expect(gh.issues.get(2)!.body).toContain("**Supersedes:** #1");
     expect(gh.issues.get(1)!.state).toBe("closed");
-    expect(gh.comments.at(-1)).toEqual({ number: 1, body: "Superseded by #2." });
+    expect(gh.posted.at(-1)).toEqual({ number: 1, body: "Superseded by #2." });
   });
 
   it("amends and supersedes decision files when GitHub is off", async () => {

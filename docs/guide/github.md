@@ -6,6 +6,10 @@ With `github.repo` set, GitHub holds the durable record and markdown files are v
 Orchid uses the `gh` login on your machine and stores no GitHub token. Every
 `syncMinutes` (default 5) the daemon, or `orchid issues sync` by hand, does one pass:
 
+Anyone, agents included, reads one issue or pull request with `orchid issues show <n>` or
+`orchid pr show <n>` (title, state, labels, body and the last comments; `--comments <n>`). It
+goes through the same forge layer, so agents never run gh, glab or tea themselves.
+
 - **In.** Issues labelled `orchid` join the inbox; `orchid:queued` promotes them. Edits on
   GitHub win: a new title, a new milestone, a `priority:<n>` label, `lane:`/`severity:`
   labels. Closing an issue finishes (completed) or drops (not planned) its task. Issues

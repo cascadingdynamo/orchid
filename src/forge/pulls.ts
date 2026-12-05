@@ -1,4 +1,5 @@
 import type { CheckRun } from "../github/ci.js";
+import { ghComments, type IssueComment } from "../github/issues.js";
 import { execRunner, type CliRunner } from "./cli.js";
 
 /**
@@ -18,6 +19,7 @@ export interface PullRequestInfo {
   base: string;
   /** The commit at the PR's head, whose checks decide whether it may merge. */
   headSha?: string;
+  labels?: string[];
 }
 
 export interface PullRequests {
@@ -32,6 +34,8 @@ export interface PullRequests {
   requiredChecks(branch: string): Promise<string[] | undefined>;
   /** Who has asked for changes on the PR and not since approved: a review that is not clean. */
   changesRequested(number: number): Promise<string[]>;
+  /** The last `limit` comments on the PR's conversation, oldest first. */
+  comments(number: number, limit: number): Promise<IssueComment[]>;
 }
 
 interface RawGhPull {
@@ -43,6 +47,7 @@ interface RawGhPull {
   merged_at: string | null;
   head: { ref: string; sha: string };
   base: { ref: string };
+  labels?: { name: string }[];
 }
 
 const ghPull = (r: RawGhPull): PullRequestInfo => ({
@@ -55,6 +60,7 @@ const ghPull = (r: RawGhPull): PullRequestInfo => ({
   head: r.head.ref,
   base: r.base.ref,
   headSha: r.head.sha,
+  labels: r.labels?.map((l) => l.name),
 });
 
 /** GitHub through `gh api`. */
@@ -114,6 +120,10 @@ export class GhPullRequests implements PullRequests {
       return undefined;
     }
   }
+
+  comments(number: number, limit: number): Promise<IssueComment[]> {
+    return ghComments((args) => this.run(this.bin, ["api", ...args]), this.repo, number, limit);
+  }
 }
 
 /** In-memory PRs for tests. `merge` marks the PR merged and calls `onMerge`, if set. */
@@ -122,6 +132,8 @@ export class FakePullRequests implements PullRequests {
   readonly calls: string[] = [];
   /** What branch protection requires, by branch. */
   readonly protection = new Map<string, string[]>();
+  /** Comments per PR number, oldest first. */
+  readonly conversation = new Map<number, IssueComment[]>();
   /** The head commit each branch's PR reports; default: whatever `headOf` returns. */
   headOf: (branch: string) => string | undefined = () => undefined;
   onMerge?: (pr: PullRequestInfo) => void;
@@ -166,6 +178,9 @@ export class FakePullRequests implements PullRequests {
   readonly reviews = new Map<number, string[]>();
   async changesRequested(number: number): Promise<string[]> {
     return this.reviews.get(number) ?? [];
+  }
+  async comments(number: number, limit: number): Promise<IssueComment[]> {
+    return (this.conversation.get(number) ?? []).slice(-limit);
   }
   /** An open PR follows its branch; a merged or closed one keeps the head it had. */
   private fresh(pr: PullRequestInfo): PullRequestInfo {

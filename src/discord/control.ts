@@ -8,6 +8,7 @@ import type { Agent, LedgerEvent, Question, Stream, Task } from "../ledger/ledge
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { activeEditor, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
+import { warningLine } from "../ledger/warnings.js";
 import type { SupervisorListener, SupervisorState } from "../supervisor/supervisor.js";
 import { splitMessage, type Button, type ButtonPress, type FormSubmit, type PollVote, type Reaction, type SelectChoice, type ChatClient, type Forum, type ReplyOptions, type SlashCommand } from "./chat.js";
 import path from "node:path";
@@ -751,6 +752,8 @@ export class ControlBot {
     const questions = this.ledger.listQuestions("open").length;
     const rest = [planned ? `${planned} being planned` : "", inbox ? `${inbox} in the inbox` : "", questions ? `${questions} question${questions === 1 ? "" : "s"} for you in #inbox` : ""].filter(Boolean);
     if (rest.length) lines.push(`${rest.join(", ")}.`.replace(/^./, (c) => c.toUpperCase()));
+    const warnings = warningLine(this.ledger);
+    if (warnings) lines.push(warnings);
     return lines.join("\n");
   }
 

@@ -1,5 +1,5 @@
 import type { CheckRun, CiSource } from "../github/ci.js";
-import type { GitHubAccess, Issue, IssueSource, Milestone, PullRequest } from "../github/issues.js";
+import { fromRawComment, type GitHubAccess, type Issue, type IssueComment, type IssueSource, type Milestone, type PullRequest, type RawComment } from "../github/issues.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { execRunner, firstLine, type CliRunner } from "./cli.js";
 import { latestReviewers, type PullRequestInfo, type PullRequests } from "./pulls.js";
@@ -35,6 +35,17 @@ class Tea {
 
   r(rest = "") {
     return `repos/${this.repo}${rest}`;
+  }
+
+  /** The last `limit` comments on an issue or pull request (they share the endpoint), oldest first. */
+  async comments(number: number, limit: number): Promise<IssueComment[]> {
+    const all: RawComment[] = [];
+    for (let page = 1; page <= 20; page++) {
+      const rows = (await this.api("GET", this.r(`/issues/${number}/comments?limit=50&page=${page}`))) as RawComment[];
+      all.push(...rows);
+      if (rows.length < 50) break;
+    }
+    return all.slice(-limit).map(fromRawComment);
   }
 
   async labels(names: string[], make: boolean): Promise<number[]> {
@@ -96,6 +107,10 @@ export class TeaIssueSource implements IssueSource {
   private readonly t: Tea;
   constructor(repo: string, options: TeaOptions = {}) {
     this.t = tea(repo, options);
+  }
+
+  comments(number: number, limit: number): Promise<IssueComment[]> {
+    return this.t.comments(number, limit);
   }
 
   async list(label: string): Promise<Issue[]> {
@@ -220,6 +235,7 @@ interface RawTeaPull {
   body: string | null;
   state: "open" | "closed";
   merged: boolean;
+  labels?: { name: string }[] | null;
   head: { ref: string; sha?: string };
   base: { ref: string };
 }
@@ -234,6 +250,7 @@ const teaPull = (r: RawTeaPull): PullRequestInfo => ({
   head: r.head.ref,
   base: r.base.ref,
   headSha: r.head.sha,
+  labels: r.labels?.map((l) => l.name),
 });
 
 export class TeaPullRequests implements PullRequests {
@@ -288,6 +305,10 @@ export class TeaPullRequests implements PullRequests {
     } catch {
       return undefined;
     }
+  }
+
+  comments(number: number, limit: number): Promise<IssueComment[]> {
+    return this.t.comments(number, limit);
   }
 }
 

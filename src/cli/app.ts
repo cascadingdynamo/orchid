@@ -1,6 +1,7 @@
 import { streamSandbox } from "../sandbox/sandbox.js";
+import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
-import { acknowledge, formatWarning, listWarnings, openWarnings, overrideReport } from "../ledger/warnings.js";
+import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
 import { projectForge, requireForge } from "../forge/forge.js";
@@ -33,6 +34,7 @@ import { draftPlan } from "../ledger/plans.js";
 import { postImage } from "../ledger/images.js";
 import { QUESTION_KINDS } from "../ledger/questions.js";
 import { approvalTag, checkMove, enforce, regressionTag, taskWorktree } from "../ledger/gates.js";
+import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
 import { usageLines } from "../streams/usage.js";
@@ -375,10 +377,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     // At done, warnings raised while the task was worked on need a reason too, or a fix.
     if (outcome.applied && to === "done" && !opts.force) {
+      // Findings fixed on a newer commit drop out first, so only what is still there is listed.
+      const cwd = taskWorktree(ctx, task);
+      refreshReview(p.ledger, config, task, cwd, gitState(cwd).commit);
       const open_ = openWarnings(p.ledger, id);
       if (open_.length && opts.reason) for (const w of open_) acknowledge(p.ledger, w.id, opts.reason, actor);
       else if (open_.length && deps.env.ORCHID_ROLE) {
-        deps.err(`${id} has ${open_.length} warning(s) with no reason given:\n${open_.map((w) => `- ${formatWarning(w, config.hookCommand)}`).join("\n")}\nFix them, give each a reason, or rerun with --reason "<reason>".`);
+        // One line of counts per gate, the first few in full: hundreds of warnings in one message are not read.
+        const shown = open_.slice(0, 3);
+        deps.err(
+          `${id} has ${open_.length} warning(s) with no reason given. ${describeWarningCounts(warningCounts(p.ledger, new Set([id])))}\n` +
+            `${shown.map((w) => `- ${formatWarning(w, config.hookCommand)}`).join("\n")}\n` +
+            `${open_.length > shown.length ? `All of them: \`${config.hookCommand} warn list --task ${id} --open\`. ` : ""}Fix them, give each a reason, or rerun with --reason "<reason>".`,
+        );
         return false;
       } else if (open_.length) deps.err(`Note: ${open_.length} warning(s) on ${id} had no reason: ${open_.map((w) => `${w.id} [${w.rule}]`).join(", ")}.`);
     }
@@ -720,9 +731,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(`${id}: ${opts.adversarial ? "adversarial " : ""}review ${opts.verdict} on ${commit?.slice(0, 10) ?? "an unknown commit"}.`);
     });
 
-  program
-    .command("issues")
-    .description("GitHub issues as intake (needs github.repo in orchid.config.json and a logged-in gh).")
+  const issuesCommand = program.command("issues").description("Issues on the forge: read one, or sync them as intake (needs github.repo in orchid.config.json and a logged-in gh, glab or tea).");
+  registerForgeShowCommands(program, issuesCommand, { deps, open });
+  issuesCommand
     .command("sync")
     .description("Pull issues labelled for Orchid in (queued, closes, retitles, milestones, priority:<n>), then file tasks as issues, keep milestones and epics, close finished issues with the PR linked, and update the Projects board.")
     .option("--dry-run", "show what it would create, change and close, and change nothing")

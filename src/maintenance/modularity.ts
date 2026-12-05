@@ -50,7 +50,11 @@ function trackedCode(cwd: string): string[] {
   }
 }
 
-/** Windows of `size` meaningful lines that the branch added and that appear elsewhere. */
+/**
+ * Windows of `size` meaningful lines that the branch added and that appear elsewhere. A window
+ * the same file already had at the merge base is not new duplication (a re-indented or moved
+ * block shows up as added lines), so only copies the branch makes are flagged.
+ */
 export function duplicates(cwd: string, changes: FileChange[], size: number): ModularityFinding[] {
   const index = new Map<string, { file: string; line: number }[]>();
   for (const file of trackedCode(cwd)) {
@@ -68,11 +72,17 @@ export function duplicates(cwd: string, changes: FileChange[], size: number): Mo
   for (const c of changes) {
     if (TEST_FILE.test(c.file) || generated(c.file)) continue;
     const m = meaningful(c.text, c.file);
+    const had = new Set<string>();
+    if (c.before) {
+      const b = meaningful(c.before, c.file);
+      for (let i = 0; i + size <= b.length; i++) had.add(b.slice(i, i + size).map((x) => x.text).join("\n"));
+    }
     let skipUntil = 0;
     for (let i = 0; i + size <= m.length; i++) {
       const win = m.slice(i, i + size);
       if (win[0]!.line < skipUntil || !win.every((x) => c.lines.has(x.line))) continue;
       const key = win.map((x) => x.text).join("\n");
+      if (had.has(key)) continue;
       const others = (index.get(key) ?? []).filter((o) => !(o.file === c.file && o.line === win[0]!.line));
       if (!others.length) continue;
       skipUntil = win.at(-1)!.line + 1;

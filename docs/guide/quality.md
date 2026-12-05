@@ -31,6 +31,10 @@ All are off by default; the node and python presets turn on `fileLines` with a b
 - The first run writes bars for what is over budget today, so nothing is flagged
   retroactively.
 
+`orchid check` judges only what the branch adds: its duplicate scan skips blocks a file
+already had at the merge base, and what warn mode would refuse is logged once per task and
+finding, not on every run.
+
 `orchid health --task <id>` judges what the branch touched and records it for the done gate.
 It never runs per commit. Type and lint errors can block; file size, complexity, duplication,
 coverage and lint warnings warn unless `health.blockVanity` is set.
