@@ -1,3 +1,4 @@
+import { PRINCIPLES_FILE, writePrinciples } from "./principles.js";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { CONFIG_FILE } from "../config.js";
@@ -82,6 +83,10 @@ export async function runWizard(o: WizardOptions): Promise<number> {
   const report = initProject({ root: o.root, template });
   if (report.created.length) o.out(`Created: ${report.created.join(", ")}`);
   if (report.updated.length) o.out(`Updated: ${report.updated.join(", ")}`);
+  if (!existsSync(path.join(o.root, PRINCIPLES_FILE)) && yesNo(await ask(`Add ${PRINCIPLES_FILE}, a short "how we build here" (small modules, clear interfaces, comments that say why) that workers are pointed at? [Y/n] `, { default: "y" }), true)) {
+    writePrinciples(o.root);
+    o.out(`Created: ${PRINCIPLES_FILE}. Edit it to fit the project; the modularity and comment checks follow it.`);
+  }
 
   // Orchid's Claude Code plugin: skills and role subagents in every session.
   const claude = machine.find((c) => c.name === "Claude Code")?.detail.split(" at ").at(-1);

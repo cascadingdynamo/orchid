@@ -81,7 +81,7 @@ describe("orchid setup", () => {
     writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "x", scripts: { test: "node --test" } }));
     const envFile = path.join(tempDir(), "orchid", ".env");
     const shell = fakeShell();
-    const a = answers("", "y", "y", "123456789012345678", "234567890123456789", "345678901234567890", "the-token");
+    const a = answers("", "y", "y", "y", "123456789012345678", "234567890123456789", "345678901234567890", "the-token");
     const chat = new FakeChatClient({}, []);
     const out: string[] = [];
     const code = await runCli(["setup"], { cwd: repo, env: { ORCHID_ENV_FILE: envFile }, out: (s) => out.push(s), err: (s) => out.push(s), shell, ask: a.ask, chat, echoRuns: false });

@@ -31,7 +31,7 @@ function existing() {
   return repo;
 }
 
-const base: ProjectSurvey = { name: "x", template: "default", areas: [], docs: [], ci: [], tags: [], commits: 1, milestones: [] };
+const base: ProjectSurvey = { name: "x", template: "default", areas: [], docs: [], ci: [], tags: [], commits: 1, milestones: [], hotspots: [] };
 
 describe("orchid adopt", () => {
   it("parses https and ssh remotes", () => {
@@ -84,13 +84,13 @@ describe("orchid adopt", () => {
   it("writes drafts for review, and applies them without overwriting the owner's files", () => {
     const repo = existing();
     const r = writeAdoptDrafts(repo, surveyProject(repo));
-    expect(r.written.sort()).toEqual([".orchid/adopt/PLAN.md", ".orchid/adopt/ROADMAP.md", ".orchid/adopt/docs/doc-map.json", ".orchid/adopt/orchid.config.json"]);
+    expect(r.written.sort()).toEqual([".orchid/adopt/PLAN.md", ".orchid/adopt/ROADMAP.md", ".orchid/adopt/docs/doc-map.json", ".orchid/adopt/docs/principles.md", ".orchid/adopt/orchid.config.json"]);
     expect(readFileSync(path.join(repo, ".orchid/adopt/PLAN.md"), "utf8")).toMatch(/Versioning: off\.\*\*.*The preset is ready: `semver`, because your tags are semver \(v1\.2\.0\)/);
     expect(JSON.parse(readFileSync(path.join(repo, ".orchid/adopt/docs/doc-map.json"), "utf8"))).toEqual({ areas: [{ name: "parser", code: ["src/parser/**"], docs: ["docs/parser.md"] }] });
 
     write(repo, "ROADMAP.md", "# Mine\n");
     const applied = applyAdopt(repo);
-    expect(applied.copied.sort()).toEqual(["docs/doc-map.json", "orchid.config.json"]);
+    expect(applied.copied.sort()).toEqual(["docs/doc-map.json", "docs/principles.md", "orchid.config.json"]);
     expect(applied.kept).toEqual(["ROADMAP.md"]);
     expect(readFileSync(path.join(repo, "ROADMAP.md"), "utf8")).toBe("# Mine\n");
     expect(() => applyAdopt(tempRepo())).toThrow(/Run `orchid adopt` first/);
@@ -110,6 +110,21 @@ describe("orchid adopt", () => {
     expect(await runCli(["adopt", "--apply"], { ...deps, env: { ORCHID_ROLE: "stream" } })).not.toBe(0);
     expect(await runCli(["adopt", "--apply"], deps)).toBe(0);
     expect(existsSync(path.join(repo, "orchid.config.json"))).toBe(true);
-    expect(out.join("\n")).toContain("Applied: orchid.config.json, ROADMAP.md, docs/doc-map.json.");
+    expect(out.join("\n")).toContain("Applied: orchid.config.json, ROADMAP.md, docs/doc-map.json, docs/principles.md.");
+  });
+
+  it("drafts foundation tasks for the worst spots, with characterization tests first where untested", () => {
+    const repo = existing();
+    const big = Array.from({ length: 450 }, (_, i) => `export const v${i} = ${i} * 2 + 1;`).join("\n");
+    write(repo, "src/parser/huge.ts", big);
+    write(repo, "src/ui/view.test.ts", "export {};\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "feat: huge");
+    const s = surveyProject(repo);
+    expect(s.hotspots).toEqual([expect.objectContaining({ file: "src/parser/huge.ts", lines: 450, tested: false })]);
+    const roadmap = draftRoadmap(s);
+    expect(roadmap).toContain("## 2. Foundations");
+    expect(roadmap.indexOf("### Characterization tests: src/parser/huge.ts")).toBeLessThan(roadmap.indexOf("### Foundation: Split src/parser/huge.ts"));
+    expect(roadmap).toContain("Depends on the characterization tests for src/parser/huge.ts.");
   });
 });

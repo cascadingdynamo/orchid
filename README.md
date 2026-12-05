@@ -33,6 +33,8 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
 - [Discord](docs/guide/discord.md): the bot, the channels, how you answer questions.
 - [Commands](docs/guide/commands.md): every `orchid` command (generated).
 - [Configuration](docs/guide/configuration.md): `orchid.config.json` and its defaults.
+- [Building well](docs/guide/building-well.md): specs for features, the warn-mode standard,
+  modularity and comment checks, and lean doc retrieval.
 - [Gates, code health and docs](docs/guide/quality.md): gate modes, budgets and ratchets,
   maintenance, standard checks, and docs that stay true.
 - [GitHub as the record](docs/guide/github.md): issues, milestones, epics and PR links, on

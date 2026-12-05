@@ -6,6 +6,8 @@ import { kindOfHost, parseRemote } from "../forge/remote.js";
 import type { Issue, Milestone } from "../github/issues.js";
 import { RELEASE_PRESETS } from "../release/config.js";
 import { parseVersion, SCHEMES } from "../release/version.js";
+import { foundationSections, hotspots, type Hotspot } from "./hotspots.js";
+import { PRINCIPLES, PRINCIPLES_FILE } from "./principles.js";
 import { detectTemplate } from "./wizard.js";
 
 /**
@@ -35,6 +37,8 @@ export interface ProjectSurvey {
   milestones: { title: string; open?: number }[];
   /** Open issues, when they could be read. */
   openIssues?: number;
+  /** The worst spots, ranked by how much they block future work. */
+  hotspots: Hotspot[];
 }
 
 const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", ".orchid", "coverage", ".next", ".turbo", "vendor", "target", ".venv", "venv", "__pycache__"]);
@@ -161,6 +165,7 @@ export function surveyProject(root: string, extra: { milestones?: Milestone[]; i
     commits: Number(git(root, "rev-list", "--count", "HEAD") ?? "0"),
     milestones: (extra.milestones ?? []).filter((m) => m.state === "open").map((m) => ({ title: m.title, ...(extra.issues ? { open: issues.filter((i) => i.state === "open" && i.milestone === m.title).length } : {}) })),
     openIssues: extra.issues ? issues.filter((i) => i.state === "open").length : undefined,
+    hotspots: hotspots(root),
   };
 }
 
@@ -202,6 +207,15 @@ export function draftRoadmap(s: ProjectSurvey): string {
     "",
   ];
   let n = 2;
+  if (s.hotspots.length) {
+    lines.push(
+      `## ${n++}. Foundations`,
+      "",
+      "The spots that would slow every later change the most, worst first. Each is a foundation task (orchid task add --kind foundation); where the code has no tests, characterization tests come first.",
+      "",
+      ...foundationSections(s.hotspots),
+    );
+  }
   for (const m of s.milestones) {
     lines.push(`## ${n++}. ${m.title}`, "", `From the open milestone "${m.title}"${m.open !== undefined ? ` (${m.open} open issue(s))` : ""}.`, "", `Done when: every issue in "${m.title}" is closed.`, "");
   }
@@ -246,7 +260,12 @@ then run \`orchid adopt --apply\`. Nothing is copied over a file you already hav
 - **orchid.config.json**: warn mode (gates log and warn, nothing is refused), 2 streams${s.remote && kindOfHost(s.remote.host) ? `, the issue sync with ${s.remote.host} on dry run (preview it with \`orchid issues sync\`, then set github.dryRun to false)` : s.remote ? `. Orchid can't tell what ${s.remote.host} runs: add "forge": {"kind": "gitlab"} (or github, gitea) to turn on issues and releases there` : ""}.
 - **Versioning: off.** Orchid won't cut releases or propose them at milestones; your project keeps releasing its own way. To hand releases to Orchid, set \`release.enabled\` to true. The preset is ready: \`${release.preset}\`${release.tagPrefix !== undefined ? ` with tag prefix "${release.tagPrefix}"` : ""}, because ${release.reason}. Preview with \`orchid release next\` first.
 - **ROADMAP.md**: a first phase that adopts Orchid${s.milestones.length ? `, then one phase per open milestone (${s.milestones.map((m) => m.title).join(", ")})` : ", then a placeholder"}.
+- **docs/principles.md**: "how we build here" (small modules, clear interfaces, comments that say why), tagged for every area. Edit it to fit; the modularity and comment checks follow it.
 - **docs/doc-map.json**: ${docAreas.length ? `${docAreas.length} area(s) matched to docs by name (${docAreas.map((a) => a.name).join(", ")})` : "no doc matched an area by name; add areas as you go"}.
+
+## Foundations
+
+${s.hotspots.length ? `The worst spots, ranked by how much they would slow later work (size, copies, how often they change), drafted as foundation tasks in ROADMAP.md:\n\n${s.hotspots.map((h) => `- \`${h.file}\`: ${h.why.join(", ")}${h.tested ? "" : " (characterization tests first)"}`).join("\n")}` : "Nothing stands out: no file over 400 lines and little copied code."}
 
 ## Stream areas
 
@@ -280,6 +299,7 @@ export function writeAdoptDrafts(root: string, s: ProjectSurvey): AdoptResult {
   put("PLAN.md", adoptPlan(s));
   put(CONFIG_FILE, JSON.stringify(draftConfig(s), null, 2) + "\n");
   put("ROADMAP.md", draftRoadmap(s));
+  put(PRINCIPLES_FILE, PRINCIPLES);
   const areas = docAreasFor(s);
   if (areas.length) put("docs/doc-map.json", JSON.stringify({ areas }, null, 2) + "\n");
   return { dir, written };
@@ -291,7 +311,7 @@ export function applyAdopt(root: string): { copied: string[]; kept: string[] } {
   if (!existsSync(path.join(dir, CONFIG_FILE))) throw new Error("No drafts yet. Run `orchid adopt` first, review .orchid/adopt/PLAN.md, then apply.");
   const copied: string[] = [];
   const kept: string[] = [];
-  for (const rel of [CONFIG_FILE, "ROADMAP.md", "docs/doc-map.json"]) {
+  for (const rel of [CONFIG_FILE, "ROADMAP.md", "docs/doc-map.json", PRINCIPLES_FILE]) {
     const from = path.join(dir, rel);
     if (!existsSync(from)) continue;
     const to = path.join(root, rel);

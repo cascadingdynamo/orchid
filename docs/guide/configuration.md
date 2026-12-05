@@ -44,6 +44,8 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 - `health`: {"baseline":"orchid.health.json","blockVanity":false,"include":"\\....
 - `docs`: {"map":[],"scan":["README.md","CLAUDE.md","AGENTS.md","ROADMAP.md",...
 - `intake`: {"specFiles":5}
+- `modularity`: {"window":6}
+- `comments`: {"maxRatio":0.35}
 - `maintenance`: {"share":0.2,"windowDays":7,"sweepDays":7,"pollWinners":2}
 - `standards`: ["risk-review"]
 - `contracts`: []

@@ -462,7 +462,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         open().ledger.logEvent("inbox.duplicate", { task: id, like: dup.id, title: dup.title });
         deps.err(`Note: this looks like ${dup.id} ("${dup.title}"). The owner can merge it.`);
       }
-      if (opts.kind) setTaskKind(open().ledger, id, opts.kind as TaskKind);
+      // A roadmap section drafted as "Foundation: ..." (orchid adopt does) is a foundation task.
+      const kind = (opts.kind as TaskKind | undefined) ?? (/^\s*foundation:/i.test(opts.ref ?? "") ? "foundation" : undefined);
+      if (kind) setTaskKind(open().ledger, id, kind);
       if (parent) checkFollowUpCap(parent);
       if (status === "planned") draftFor(id);
       refresh();
@@ -722,7 +724,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const n = t.milestone ? Number(p.ledger.getSetting(`github.epic:${t.milestone}`) ?? "0") : 0;
         if (n) epics.set(t.milestone!, n);
       }
-      const text = renderRoadmap(p.ledger.listTasks(), { previous, repo: config.github?.repo, epics });
+      const text = renderRoadmap(p.ledger.listTasks(), { previous, repo: config.github?.repo, epics, kind: (id) => taskKind(p.ledger, id) });
       if (!opts.write) return deps.out(text.trimEnd());
       writeFileSync(file, text);
       p.ledger.logEvent("roadmap.rendered", { file: config.roadmap });

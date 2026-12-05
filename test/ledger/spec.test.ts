@@ -110,4 +110,14 @@ describe("specs", () => {
     plan(r, "B1", `${BASE}${SPEC}\n## Unblocks\nF1 and later formats.\n`);
     expect((await orchid(r, ["task", "ready", "B1"])).code).toBe(0);
   });
+
+  it("makes a roadmap task drafted as a foundation one, and shows kinds on the roadmap", async () => {
+    const r = repo();
+    await orchid(r, ["task", "add", "B2", "Split huge.ts", "--ref", "Foundation: Split huge.ts", "--milestone", "Foundations"], { ORCHID_ROLE: "orchestrator" });
+    expect((await orchid(r, ["task", "show", "B2"])).out).toContain("B2: Split huge.ts");
+    const l = new Ledger(path.join(r, ".orchid", "orchid.db"));
+    expect(l.getSetting("task.kind:B2")).toBe("foundation");
+    l.close();
+    expect((await orchid(r, ["roadmap", "render"])).out).toMatch(/> B2 · planned · foundation · Split huge.ts/);
+  });
 });
