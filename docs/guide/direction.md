@@ -1,21 +1,44 @@
 # What the work serves
 
-<!-- orchid:description Release goals (owner only), what each task serves, Next release, the evidence rule, Why this why now, Not now, and the precision badge. -->
+<!-- orchid:description The purpose and release goals (owner only), orchid roadmap, what each task serves, Next release, the evidence rule, Why this why now, Not now, and the precision badge. -->
 
 Orchid works only on what you asked for. In its first self-run it filled its queue with work it
 gave itself: hardening for its own sake, "split handlers.ts" from file-size sweeps, follow-ups
 of follow-ups ([the decision](../decisions/2026-12-05-work-serves-an-owner-goal.md)). So every
 task names what it serves, and work that serves nothing waits for you.
 
+## The purpose
+
+The purpose is the long-term goal: one sentence, such as "Make a video editor app anyone can
+script", and an optional short test for whether work belongs. Release goals are the short-term
+goals that serve it ([the decision](../decisions/2026-12-05-a-purpose-above-release-goals.md)).
+
+- `orchid purpose set "<sentence>" [--test "<text>"]` sets or changes it; `orchid purpose`
+  shows it. Only you set it: an agent's attempt becomes a question with a **Set the purpose**
+  button. The ledger keeps who set it, and Orchid writes it in a marked section at the top of
+  ROADMAP.md, so it lives in the repo. Commit that change.
+- `orchid adopt` and `orchid setup` on an existing repo look for a purpose it already states (a
+  "Purpose" heading or a `Purpose:` line in ROADMAP.md, README.md or docs/) and ask you to
+  confirm it. They never set it on their own.
+
+## The roadmap view
+
+`orchid roadmap` prints the direction: the purpose, each release goal with how it serves the
+purpose and its progress (built: done but not on main yet; landed: on main; left), then what
+waits in Next release for you to promote. `orchid roadmap render` still writes ROADMAP.md from
+the ledger and keeps the purpose at its top.
+
 ## Release goals
 
 A goal is a milestone or roadmap phase you have said the work is for.
 
-- `orchid goal set <name> [--text "..."]` sets or changes one. `orchid goal list` shows them,
-  with who set each and when. `orchid goal drop <name>` drops one.
+- `orchid goal set <name> [--text "..."] --serves-purpose "<one line>"` sets or changes one;
+  once a purpose is set, every goal says how it serves it. `orchid goal list` shows them under
+  the purpose, with who set each and when. `orchid goal drop <name>` drops one.
 - Only you set goals. When an agent runs `orchid goal set`, it becomes an action question in
   #inbox with one button, **Set goal &lt;name&gt;**: pressing it sets the goal as you. Every
-  change is in the ledger with who made it.
+  change is in the ledger with who made it. This is also how Orchid proposes the next release
+  goal: a question with its recommendation and one button.
 - Roadmap work an agent adds (`--ref`) starts planned only when its phase is a goal.
 
 ## Every task names what it serves
@@ -41,7 +64,8 @@ Without one it is recorded as a note: it shows in the weekly report and nowhere 
 ## Why this, why now, and Not now
 
 Each stream's forum post, and its first line in #orchestrator, opens with one line: **Why
-this, why now:** and what its tasks serve. Under the post, a **Not now** button:
+this, why now:** and the chain from its tasks to what they serve, and on to the purpose:
+"Parser → release goal M3 → purpose: Make a video editor app anyone can script". Under the post, a **Not now** button:
 
 - moves the stream's open tasks back to the inbox under Next release;
 - stops the stream (the orchestrator is told to stop its worker);

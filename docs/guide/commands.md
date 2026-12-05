@@ -38,8 +38,9 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid github`: GitHub as the record: issues, milestones, epics and the Projects board.
 - `orchid github sync`: Same as `orchid issues sync`: pull issues in, then push tasks, phases and progress out.
 - `orchid github doctor`: Check what the gh login may do in the configured repository, and which parts of the sync will run.
-- `orchid roadmap`: ROADMAP.md as a view of the ledger and GitHub.
+- `orchid roadmap`: The direction: purpose, release goals and their progress, and what waits in Next release; render writes ROADMAP.md from the ledger and GitHub.
 - `orchid roadmap render`: Render ROADMAP.md from the tasks, their milestones and issues. Prints it unless --write.
+- `orchid roadmap show`: The purpose, each release goal with how it serves it and its progress (built, landed, left), and what waits in Next release.
 - `orchid adr`: Decision records as GitHub issues (label adr), linked from the PRs that carry them out.
 - `orchid adr add <title>`: File a decision record. Without GitHub it is written to its own file in docs/decisions/ instead. Refused while one is open for the same task or topic: amend that one, or pass --supersedes.
 - `orchid adr amend <ref>`: Add to an open decision record instead of filing a new one: a comment on ADR issue <ref>, or a dated line in decision file <ref> (by name) without GitHub.
@@ -97,6 +98,9 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid standards`: Run the standard checks this project turned on (conventional-commits, docs-check, contract-kits). Wrap it as evidence: orchid run commit -- orchid standards.
 - `orchid standards run`
 - `orchid standards commit-msg <file>`: Check one commit message file; call it from a commit-msg hook.
+- `orchid purpose`: The project's purpose: the long-term goal its release goals serve. Only the owner sets it; an agent's purpose set asks the owner.
+- `orchid purpose set <sentence>`: Set or change the purpose (one sentence), kept in the ledger and at the top of ROADMAP.md. From an agent, this asks the owner with a button that sets it.
+- `orchid purpose show`: The purpose, its test, and who set it.
 - `orchid goal`: Release goals: the milestones work may serve. Only the owner sets them; an agent's goal set asks the owner. Work that serves none waits in Next release.
 - `orchid goal set <name>`: Set or change a release goal (a milestone or roadmap phase). From an agent, this asks the owner with a button that sets it.
 - `orchid goal list`: The release goals, who set each, and Orchid's precision (how much of what it found itself was worth fixing).
