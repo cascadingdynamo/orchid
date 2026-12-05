@@ -57,4 +57,34 @@ describe("what a branch carries, and what has landed", () => {
     ledger.updateStream("parser", { status: "merged" });
     expect(taskLanding(ledger, t).landed).toBe(true);
   });
+
+  it("a red run before the first commit names the branch point, which is on main already: that does not land the task", () => {
+    const remote = path.join(tempDir(), "remote.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+    const repo = tempRepo();
+    git(repo, "remote", "add", "origin", remote);
+    git(repo, "push", "-q", "origin", "main");
+    git(repo, "checkout", "-q", "-b", "orchid/tdd");
+    const branchPoint = git(repo, "rev-parse", "HEAD");
+    const ledger = new Ledger(":memory:");
+    ledger.addStream({ id: "tdd", branch: "orchid/tdd" });
+    const t = ledger.addTask({ id: "T1", title: "Parser", status: "done", stream_id: "tdd" });
+    const probe = gitWorkProbe(repo, "origin", "main");
+    // TDD: the failing test runs before anything is committed, so HEAD is the branch point.
+    const red = ledger.startRun({ task_id: "T1", kind: "test", command: "npm test", cwd: repo, commit_sha: branchPoint, clean: false });
+    ledger.finishRun(red.id, 1, 1);
+    git(repo, "commit", "-q", "--allow-empty", "-m", "feat: parser");
+    run(ledger, "T1", git(repo, "rev-parse", "HEAD"));
+    expect(taskLanding(ledger, t, { probe })).toEqual({ landed: false, branch: "orchid/tdd", pr: undefined });
+    // Main moves on and the branch takes it in: the start point stays where the branch began.
+    git(repo, "checkout", "-q", "main");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "fix: elsewhere");
+    git(repo, "push", "-q", "origin", "main");
+    git(repo, "checkout", "-q", "orchid/tdd");
+    git(repo, "merge", "-q", "--no-edit", "main");
+    expect(taskLanding(ledger, t, { probe: gitWorkProbe(repo, "origin", "main") }).landed).toBe(false);
+    // Once the branch is on main, the task's own commit is too.
+    git(repo, "push", "-q", "origin", "orchid/tdd:main");
+    expect(taskLanding(ledger, t, { probe: gitWorkProbe(repo, "origin", "main") }).landed).toBe(true);
+  });
 });
