@@ -53,6 +53,7 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid stream revert <name>`: Undo a merged stream: open a PR that reverts what its PR brought into main. It lands like any stream, once its checks are green; nothing is pushed to main.
 - `orchid stream note <name> <text>`: Add a line to the stream's notes, which every fresh agent in it reads.
 - `orchid stream list`
+- `orchid stream not-now <name>`: Owner only: the stream can wait. Its open tasks go back to the inbox under Next release, the stream stops, and its branch is kept and archived as refs/archive/<branch>.
 - `orchid branch`: Branch upkeep: merged branches are deleted, idle unmerged ones archived, and either can be restored.
 - `orchid branch tidy`: Tidy Orchid's own stream branches: delete merged ones (with their clean worktrees); archive unmerged ones with no commits for branches.archiveAfterDays as refs/archive/<name>, never deleting them. Live streams' branches and branches with an open PR are left alone.
 - `orchid branch restore <name>`: Bring back a branch Orchid removed, at the commit it pointed at (or from refs/archive/<name>), here and on the remote.
@@ -90,12 +91,16 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid health check`: Judge what this branch touched against the budgets and the baseline's bars, and record it for the done gate.
 - `orchid health baseline`: Measure this checkout and write the baseline: a bar for everything over budget today.
 - `orchid ratchet`: Ratchet bars and exceptions.
-- `orchid ratchet allow <metric> <scope>`: Ask for an exception: let a metric get worse in one file or area, with a reason. The owner's applies at once; an agent's asks the owner. Strict tasks get none.
+- `orchid ratchet allow <metric> <scope>`: Ask for an exception: let a metric get worse in one file or area, with a reason. The owner's, and an agent's for a warn-only metric, apply at once (recorded with the reason); an agent's for a blocking metric (type or lint errors) asks the owner. Strict tasks get none.
 - `orchid ratchet list`: The baseline's bars and kept exceptions, and a task's last health check.
-- `orchid sweep`: The weekly health sweep: file maintenance candidates (largest files, hotspots, duplicates, untested areas, recurring bugs), apply the last poll, and post this week's.
+- `orchid sweep`: The weekly health sweep: notes on the largest files, hotspots, duplicates, untested areas and stale docs for the weekly report; only bugs that keep coming back go to the inbox (under Next release).
 - `orchid standards`: Run the standard checks this project turned on (conventional-commits, docs-check, contract-kits). Wrap it as evidence: orchid run commit -- orchid standards.
 - `orchid standards run`
 - `orchid standards commit-msg <file>`: Check one commit message file; call it from a commit-msg hook.
+- `orchid goal`: Release goals: the milestones work may serve. Only the owner sets them; an agent's goal set asks the owner. Work that serves none waits in Next release.
+- `orchid goal set <name>`: Set or change a release goal (a milestone or roadmap phase). From an agent, this asks the owner with a button that sets it.
+- `orchid goal list`: The release goals, who set each, and Orchid's precision (how much of what it found itself was worth fixing).
+- `orchid goal drop <name>`: Owner only: drop a release goal. New work for it waits in Next release.
 - `orchid docs`: Doc staleness and size: covered code, references, generated sections, last-verified markers.
 - `orchid docs check`: Flag docs whose code moved on, references to nothing, out-of-date generated sections, orphans and hubs that grew.
 - `orchid docs find <topic>`: Only the doc sections about a topic, with their file and lines; never whole files. For agents: read this instead of a long explainer.

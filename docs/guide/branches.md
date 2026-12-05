@@ -18,6 +18,8 @@ undoing ([the decision](../decisions/2026-12-05-merged-branches-are-cleaned-up-u
   with no commits of its own is left as it is. Live streams' branches, branches with an open
   PR, the main branch and any branch checked out in a worktree are left alone.
   `orchid branch tidy --dry-run` shows what it would do.
+- **Not now.** Pressing Not now on a stream archives its branch as `refs/archive/<name>` at
+  once, here and on the remote, and keeps the branch ([what the work serves](direction.md)).
 - **Undo.** Before a name is removed, its tip commit goes in the ledger and in the report.
   `orchid branch restore <name>` recreates the branch at that commit (or from
   `refs/archive/<name>`, fetched from the remote if need be) and pushes it.

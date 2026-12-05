@@ -12,7 +12,7 @@ import { describeWhen, nextRun, parseWhen, type When } from "./when.js";
  */
 
 export const BUILTIN_JOBS = {
-  sweep: "the health sweep: files maintenance candidates and posts the ranking poll",
+  sweep: "the health sweep: the weekly health report, and inbox tasks for bugs that keep coming back",
   summary: "a summary of the work since the last one, posted to #alerts",
 } as const;
 

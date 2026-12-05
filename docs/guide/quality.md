@@ -30,6 +30,10 @@ All are off by default; the node and python presets turn on `fileLines` with a b
   cannot get worse, and each improvement tightens the bar (`orchid health --write`).
 - The first run writes bars for what is over budget today, so nothing is flagged
   retroactively.
+- Bars tighten only when work lands on main: the tightened file reaches main with the branch.
+  Each branch is judged against the bars where it started (the parent of its first own
+  commit), so a bar tightened later applies only to branches started after it, even once main
+  is merged into an older branch.
 
 `orchid check` judges only what the branch adds: its duplicate scan skips blocks a file
 already had at the merge base, and what warn mode would refuse is logged once per task and
@@ -48,8 +52,10 @@ When getting worse is right:
 
 - **A planned regression** in the plan ("## Planned regressions", with a limit, an end date
   and a reason), approved with the plan.
-- **An exception:** `orchid ratchet allow <metric> <scope> --task <id> --reason "..."`. An
-  agent's request is a yes/no question for you. Strict tasks get none.
+- **An exception:** `orchid ratchet allow <metric> <scope> --task <id> --reason "..."`. For a
+  warn-only metric it is recorded with its reason and applies at once, without asking you;
+  only a blocking metric (type or lint errors, or any metric with `health.blockVanity`) asks
+  you yes or no. Strict tasks get none.
 - **A spike:** `orchid task spike <id>` skips the ratchets, but its stream cannot merge until
   they pass, whether Orchid merges it or someone runs `orchid stream merge`.
 
@@ -58,12 +64,13 @@ reviewer flags gaming (`orchid task review <id> --verdict gaming`), which counts
 
 ## Maintenance
 
-`orchid sweep` (and the daemon, weekly) files maintenance candidates in the inbox: the largest
-files, hotspots, duplicated code, areas without tests, bugs that keep coming back, and stale
-docs. Each has a cost and a benefit, and a weekly poll lets you rank them. Your top picks move
-into the `maintenance` lane, which gets about 20% of stream time (`maintenance.share`); with no
-votes nothing is picked and the poll waits for you. Plans
-and handoffs list "Redo-better candidates".
+`orchid sweep` (and the daemon, weekly) looks at the largest files, hotspots, duplicated code,
+areas without tests, stale docs and bugs that keep coming back. Metric findings are notes in a
+short weekly report in #activity, with the notes agents recorded instead of tasks: never inbox
+tasks, never a poll. Only a bug that keeps coming back becomes a task, in the inbox under Next
+release ([what the work serves](direction.md)). Promoted maintenance work runs in the
+`maintenance` lane, which gets about 20% of stream time (`maintenance.share`). Plans and
+handoffs list "Redo-better candidates".
 
 ## Standard checks
 

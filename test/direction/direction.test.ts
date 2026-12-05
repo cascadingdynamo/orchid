@@ -1,0 +1,240 @@
+import { existsSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli/app.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { getGoal, listGoals, NEXT_RELEASE } from "../../src/direction/goals.js";
+import { foundBy, precision, precisionBadge, servesOf } from "../../src/direction/record.js";
+import { whyLine } from "../../src/direction/serves.js";
+import { ControlBot } from "../../src/discord/control.js";
+import { FakeChatClient } from "../../src/discord/fake.js";
+import { MemoryNotifier } from "../../src/discord/notify.js";
+import { Ledger } from "../../src/ledger/ledger.js";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { buildBoard } from "../../src/streams/board.js";
+import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { Supervisor } from "../../src/supervisor/supervisor.js";
+import { FakeSessionProbe, git, tempRepo } from "../helpers.js";
+
+const OWNER = "owner-1";
+const AGENT = { ORCHID_ROLE: "orchestrator" };
+
+async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t) });
+  return { code, out: out.join("\n"), err: err.join("\n") };
+}
+
+function repoWithRoadmap() {
+  const repo = tempRepo();
+  writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n\n## M3\n\n### Parser\n\nParse it.\n\n## M4\n\n### Export\n\nExport it.\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "roadmap");
+  return repo;
+}
+
+const ledgerOf = (repo: string) => new Ledger(path.join(repo, ".orchid", "orchid.db"));
+
+describe("release goals (#85)", () => {
+  it("only the owner sets a goal; an agent's attempt becomes a question whose button sets it as the owner", async () => {
+    const repo = repoWithRoadmap();
+    const asked = await orchid(repo, ["goal", "set", "M3", "--text", "parser ships"], AGENT);
+    expect(asked.out).toMatch(/Only the owner sets release goals\. Asked them \(question #\d+\)/);
+    let l = ledgerOf(repo);
+    expect(listGoals(l)).toEqual([]);
+    const q = l.listQuestions("open")[0]!;
+    expect(q).toMatchObject({ kind: "action", action: ["goal", "set", "M3", "--text", "parser ships"], subject: "goal:m3" });
+    expect(q).toMatchObject({ recommended: "Run" });
+    expect(q.recommend_why).toBeTruthy();
+    l.close();
+    expect((await orchid(repo, ["goal", "drop", "M3"], AGENT)).code).not.toBe(0);
+
+    // The owner's button runs the command as the owner.
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const client = new FakeChatClient({ inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity" }, ["tasks"]);
+    const bot = new ControlBot(client, {
+      ownerId: OWNER,
+      project,
+      notifier: new MemoryNotifier(),
+      pollMs: 0,
+      runOwnerCommand: async (argv) => {
+        const r = await orchid(repo, argv);
+        return { code: r.code, output: r.out + r.err };
+      },
+    });
+    await bot.start();
+    await bot.sync();
+    const card = client.inChannel("inbox").find((m) => m.content.includes(`Question #${q.id}`))!;
+    expect(card.buttons!.map((b) => b.label)).toContain("⭐ Set goal M3");
+    await client.press(card.id, `q:${q.id}:run`, OWNER);
+    expect(getGoal(project.ledger, "m3")).toMatchObject({ name: "M3", text: "parser ships", set_by: "owner" });
+    expect(project.ledger.listEvents({ kind: "goal.set" }).at(-1)).toMatchObject({ actor: "owner" });
+    await bot.stop();
+    project.close();
+  });
+});
+
+describe("every task names what it serves", () => {
+  it("starts an agent's roadmap work only when its phase is the owner's goal", async () => {
+    const repo = repoWithRoadmap();
+    await orchid(repo, ["goal", "set", "M3"]);
+    const r1 = await orchid(repo, ["task", "add", "P1", "Parser", "--ref", "Parser"], AGENT);
+    const r2 = await orchid(repo, ["task", "add", "E1", "Export", "--ref", "Export"], AGENT);
+    expect(r2.err).toMatch(/E1 waits in Next release until the owner promotes it\. "M4" is not a release goal/);
+    const l = ledgerOf(repo);
+    expect(l.getTask("P1")).toMatchObject({ status: "planned", milestone: "M3" });
+    expect(servesOf(l, "P1")).toEqual({ kind: "goal", ref: "M3" });
+    expect(l.getTask("E1")).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
+    expect(r1.err).not.toMatch(/Next release/);
+    l.close();
+  });
+
+  it("parks agent work that serves nothing, and every follow-up, under Next release; the owner's own task is their request", async () => {
+    const repo = repoWithRoadmap();
+    await orchid(repo, ["goal", "set", "M3"]);
+    await orchid(repo, ["task", "add", "H1", "Harden the config loader", "--status", "ready"], AGENT);
+    await orchid(repo, ["task", "add", "F1", "Follow-up polish", "--serves", "goal:M3"], { ...AGENT, ORCHID_TASK_ID: "P1" });
+    await orchid(repo, ["task", "add", "O1", "Owner's idea"]);
+    const l = ledgerOf(repo);
+    expect(l.getTask("H1")).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
+    expect(l.getTask("F1")).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE, parent: "P1" });
+    expect(l.getTask("O1")!.status).toBe("ready");
+    expect(servesOf(l, "O1")).toEqual({ kind: "request", ref: "added by the owner" });
+    expect([foundBy(l, "H1"), foundBy(l, "O1")]).toEqual(["orchid", "owner"]);
+    l.close();
+    // Promoting it makes it the owner's request.
+    await orchid(repo, ["task", "promote", "H1"]);
+    const l2 = ledgerOf(repo);
+    expect(servesOf(l2, "H1")).toEqual({ kind: "request", ref: "promoted by the owner (cli)" });
+    l2.close();
+  });
+
+  it("files an Orchid-found bug only with a reproduced failure; without one it is a note", async () => {
+    const repo = repoWithRoadmap();
+    const noted = await orchid(repo, ["task", "add", "B1", "Handlers may leak", "--serves", "bug:looks wrong"], AGENT);
+    expect(noted.err).toMatch(/^Recorded as a note, not a task: no reproduced failure attached/);
+    await orchid(repo, ["task", "add", "B2", "Sum is off by one", "--serves", "bug:sum", "--repro", "node -e 'sum(1,1)'", "--observed", "3, expected 2"], AGENT);
+    let l = ledgerOf(repo);
+    expect(l.getTask("B1")).toBeUndefined();
+    expect(l.listEvents({ kind: "finding.noted" }).at(-1)!.payload).toMatchObject({ text: "Handlers may leak", source: "agent" });
+    expect(l.getTask("B2")!.status).toBe("inbox");
+    expect(servesOf(l, "B2")).toMatchObject({ kind: "bug", repro: "node -e 'sum(1,1)'", observed: "3, expected 2" });
+    const failed = l.startRun({ kind: "test", command: "npm test", cwd: repo });
+    l.finishRun(failed.id, 1, 10);
+    const passed = l.startRun({ kind: "test", command: "npm test", cwd: repo });
+    l.finishRun(passed.id, 0, 10);
+    l.close();
+    await orchid(repo, ["task", "add", "B3", "Tests fail on parse", "--serves", `bug:run:${failed.id}`], AGENT);
+    expect((await orchid(repo, ["task", "add", "B4", "Tests pass but", "--serves", `bug:run:${passed.id}`], AGENT)).err).toMatch(/did not fail/);
+    l = ledgerOf(repo);
+    expect(servesOf(l, "B3")).toMatchObject({ kind: "bug", ref: `run:${failed.id}`, repro: "npm test", observed: "exit 1" });
+    expect(l.getTask("B4")).toBeUndefined();
+    l.close();
+  });
+
+  it("shows the share of Orchid-found work that was fixed as a badge on the board", async () => {
+    const repo = repoWithRoadmap();
+    for (const id of ["A", "B", "C", "D"]) await orchid(repo, ["task", "add", id, `found ${id}`], AGENT);
+    await orchid(repo, ["task", "add", "O", "owner work"]);
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const l = project.ledger;
+    expect(buildBoard(l, DEFAULT_CONFIG).precision).toBeUndefined();
+    for (const id of ["A", "B", "C"]) l.updateTask(id, { status: "done" });
+    l.updateTask("D", { status: "dropped" });
+    l.updateTask("O", { status: "dropped" });
+    expect(precision(l)).toEqual({ fixed: 3, dropped: 1, open: 0 });
+    expect(precisionBadge(precision(l))).toBe("🎯 75% (3 fixed, 1 dropped)");
+    expect(buildBoard(l, DEFAULT_CONFIG).precision).toBe("🎯 75% (3 fixed, 1 dropped)");
+    project.close();
+  });
+});
+
+describe("why this, why now, and Not now (#86)", () => {
+  async function bot(repo: string, supervised = false) {
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const client = new FakeChatClient({ inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity" }, ["tasks"]);
+    const runner = new FakeSessionRunner(() => {});
+    const supervisor = supervised ? new Supervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10 }) : undefined;
+    const b = new ControlBot(client, { ownerId: OWNER, project, supervisor, notifier: new MemoryNotifier(), pollMs: 0 });
+    await b.start();
+    return { project, client, bot: b, ledger: project.ledger };
+  }
+
+  it("opens every stream's post and first #orchestrator line with what it serves; Not now moves its tasks and keeps its branch", async () => {
+    const repo = repoWithRoadmap();
+    await orchid(repo, ["goal", "set", "M3"]);
+    await orchid(repo, ["task", "add", "P1", "Parser", "--ref", "Parser"], AGENT);
+    await orchid(repo, ["task", "add", "P2", "Parser errors", "--serves", "request:#12"], AGENT);
+    git(repo, "branch", "feat/parser");
+    const t = await bot(repo);
+    t.ledger.addStream({ id: "parser", display_name: "Parser", branch: "feat/parser" });
+    t.ledger.updateTask("P1", { stream_id: "parser", status: "running" });
+    t.ledger.updateTask("P2", { stream_id: "parser" });
+    await t.bot.sync();
+
+    expect(whyLine(t.ledger, "parser")).toBe("Why this, why now: release goal M3; owner request #12");
+    const post = t.client.posts.find((p) => p.title === "Parser")!;
+    expect(post.messages[0]!.split("\n")[0]).toBe("Why this, why now: release goal M3; owner request #12");
+    const first = t.client.inChannel("orchestrator").find((m) => m.content.includes("Started **Parser**"))!;
+    expect(first.content.split("\n")[0]).toBe("Why this, why now: release goal M3; owner request #12");
+
+    // Git commits on the branch, so there is work to keep.
+    git(repo, "checkout", "-q", "feat/parser");
+    writeFileSync(path.join(repo, "parser.js"), "export {};\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "feat: parser");
+    const tip = git(repo, "rev-parse", "HEAD");
+    git(repo, "checkout", "-q", "main");
+
+    const offer = t.client.sent.find((m) => m.channelId === post.threadId && m.buttons?.some((b) => b.label === "Not now"))!;
+    expect(offer).toBeDefined();
+    await t.client.press(offer.id, "s:parser:notnow", "stranger");
+    expect(t.ledger.getStream("parser")!.status).toBe("open");
+    await t.client.press(offer.id, "s:parser:notnow", OWNER);
+
+    expect(t.ledger.getTask("P1")).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE, stream_id: null });
+    expect(t.ledger.getTask("P2")).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE, stream_id: null });
+    expect(t.ledger.getStream("parser")!.status).toBe("dropped");
+    expect(git(repo, "rev-parse", "feat/parser")).toBe(tip);
+    expect(git(repo, "rev-parse", "refs/archive/feat/parser")).toBe(tip);
+    expect(offer.content).toBe("⏸️ Not now: 2 tasks moved to Next release; branch feat/parser kept and archived as refs/archive/feat/parser.");
+    expect(offer.buttons).toEqual([]);
+    // Each moved task is back in #inbox with a Promote button: the way back.
+    expect(t.client.inChannel("inbox").filter((m) => /^\*\*Inbox: P[12]\*\*/.test(m.content) && m.buttons?.some((b) => b.label === "Promote"))).toHaveLength(2);
+    // The badge is the one notice in the thread.
+    expect(post.messages.some((m) => m.includes("Stream is now dropped"))).toBe(false);
+    // A second press says it is already stopped.
+    await t.client.press(offer.id, "s:parser:notnow", OWNER);
+    expect(t.client.replies.at(-1)!.text).toBe("parser is already stopped.");
+    await t.bot.stop();
+    t.project.close();
+  });
+
+  it("tells the orchestrator to stop the stream's worker", async () => {
+    const repo = repoWithRoadmap();
+    const t = await bot(repo, true);
+    const sup = (t.bot as unknown as { options: { supervisor: Supervisor } }).options.supervisor;
+    await sup.start();
+    t.ledger.addStream({ id: "web", branch: "feat/web" });
+    t.ledger.addTask({ id: "W1", title: "Web", status: "running", stream_id: "web" });
+    expect((await orchid(repo, ["stream", "not-now", "web"], AGENT)).err).toMatch(/Only the owner/);
+    expect((await orchid(repo, ["stream", "not-now", "web"])).out).toMatch(/^⏸️ Not now: 1 task moved to Next release; branch feat\/web kept \(feat\/web does not exist here\)\.$/);
+    const sent: string[] = [];
+    const send = sup.sendFromHuman.bind(sup);
+    sup.sendFromHuman = (text: string, owner?: boolean) => {
+      sent.push(text);
+      return send(text, owner);
+    };
+    await (sup as unknown as { healStreams(): Promise<void> }).healStreams();
+    expect(sent.find((m) => m.includes("Not now on stream web"))).toMatch(/Stop its worker and send it no more work/);
+    // The weekly report reaches #activity as one message.
+    t.ledger.logEvent("maintenance.report", { text: "Weekly health report: 0 note(s), not tasks." }, "orchid");
+    await t.bot.sync();
+    expect(t.client.inChannel("activity").filter((m) => m.content.startsWith("Weekly health report"))).toHaveLength(1);
+    await sup.stop();
+    await t.bot.stop();
+    t.project.close();
+    expect(existsSync(path.join(repo, ".orchid"))).toBe(true);
+  });
+});

@@ -22,15 +22,8 @@ guards are safety rules, so `actors.hooks: false` is refused; what each does and
 
 `questions` sets two windows in minutes after you answer a question in Discord (0 turns each off): `changeWindowMinutes` (5) keeps the Change answer button, and `noteWindowMinutes` (10) lets Note and thread replies attach to the question; see [How you answer questions](questions.md#how-you-answer-questions).
 
-`attribution` holds two switches, both `true` by default. `claude`: Claude Code's credit lines
-(the Co-Authored-By trailer, "Generated with Claude Code" and the session link). Claude Code
-reads these from its own `attribution` setting, so `orchid setup`, `init` and `adopt --apply`
-write it to `.claude/settings.json`: off writes empty strings and `sessionUrl: false`, on
-removes the key so Claude Code's default applies. `orchid doctor` warns when the two disagree.
-`orchid`: a "via Orchid" line at the end of the PRs Orchid opens (`orchid stream pr`, revert
-PRs) and of its release commits and notes. With either off, the done gate warns (gate
-`attribution`) about matching lines in the branch's commit messages, and `orchid stream pr`
-warns about any left in the PR description.
+`attribution` holds two switches for credit lines, both `true` by default: `claude` (Claude
+Code's lines) and `orchid` (a "via Orchid" line); see [Credit lines](attribution.md).
 
 ## Defaults
 

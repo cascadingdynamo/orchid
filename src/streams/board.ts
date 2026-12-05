@@ -3,6 +3,7 @@ import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { recommendationRates, type RecommendationRate } from "../ledger/questions.js";
 import { warningLine } from "../ledger/warnings.js";
+import { precision, precisionBadge } from "../direction/record.js";
 import { activeEditor, holdsSlot, usageBudget, type Budget } from "./next.js";
 
 export const BOARD_STAGES = ["ready", "running", "verifying", "done"] as const;
@@ -39,6 +40,8 @@ export interface Board {
   warnings?: string;
   /** How often the owner took the asker's recommendation, per question kind. */
   recommendations: RecommendationRate[];
+  /** Share of Orchid-found tasks that were fixed rather than dropped, as a badge; undefined before any settled. */
+  precision?: string;
 }
 
 /** One row per stream and a column per task stage (design doc, "Names in the feed and board"). */
@@ -66,5 +69,6 @@ export function buildBoard(ledger: Ledger, config: OrchidConfig): Board {
     },
     warnings: warningLine(ledger),
     recommendations: recommendationRates(ledger.listQuestions("answered")),
+    precision: precisionBadge(precision(ledger)),
   };
 }

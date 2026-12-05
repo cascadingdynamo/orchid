@@ -282,12 +282,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   timers.push(updateTimer);
   void checkUpdate();
 
-  // The weekly health sweep: files maintenance candidates and posts the ranking poll.
+  // The weekly health sweep: notes in a weekly report, and inbox tasks only for bugs that keep coming back.
   const sweep = (now = Date.now()) => {
     for (const r of running) {
       try {
         const cfg = loadConfig(r.project.paths.root);
         if (!actorRuns(r.project.ledger, cfg, "healthSweep") || !sweepDue(r.project.ledger, cfg, now)) continue;
+        // Its trace stays in the ledger: the sweep posts its own weekly report in #activity (maintenance.report).
         act(r, "healthSweep", `Weekly health sweep: ${formatSweep(runSweep(r.project.ledger, cfg, r.project.paths.root, { now })).replace(/\n/g, " ")}`);
       } catch (err) {
         log(`[${r.entry.name}] health sweep failed: ${(err as Error).message}`);
@@ -456,7 +457,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         for (const s of result.skipped) log(`[${r.entry.name}] Scheduled job ${s.id} skipped, as the owner chose.`);
         for (const s of result.deferred) log(`[${r.entry.name}] Scheduled job ${s.id} waits for the usage reset.`);
         for (const s of result.run) {
-          if (s.what === "sweep") act(r, "schedules", `Scheduled sweep: ${formatSweep(runSweep(r.project.ledger, cfg, r.project.paths.root, { now })).replace(/\n/g, " ")}`);
+          if (s.what === "sweep") act(r, "schedules", `Scheduled sweep: ${formatSweep(runSweep(r.project.ledger, cfg, r.project.paths.root, { now })).replace(/\n/g, " ")}`, { to: "ledger" });
           else if (s.what === "summary") {
             const text = takeSummary(r.project.ledger, now);
             log(`[${r.entry.name}] ${text.replace(/\n/g, " ")}`);

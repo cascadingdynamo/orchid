@@ -256,15 +256,12 @@ export function tidyBranches(p: BranchPlace, o: TidyOptions): TidyReport {
       report.done.push(`would archive ${name} (no commits for ${idle} days) as refs/archive/${name}`);
       continue;
     }
-    const archive = `refs/archive/${name}`;
-    if (!git(p.root, ["update-ref", archive, tip]).ok) {
-      report.left.push(`${name}: could not write ${archive}, so kept.`);
+    const archived = writeArchive(p, name, tip, remote);
+    if (!archived.ok) {
+      report.left.push(`${name}: ${archived.problem}, so kept${archived.wrote ? " the branch" : ""}.`);
       continue;
     }
-    if (remote && !git(p.root, ["push", "-q", p.remote, `${tip}:${archive}`]).ok) {
-      report.left.push(`${name}: could not push ${archive} to ${p.remote}, so kept the branch.`);
-      continue;
-    }
+    const archive = archived.ref;
     const removed = { name, tip, archived: archive };
     o.record?.(removed);
     report.removed.push(removed);
@@ -276,6 +273,28 @@ export function tidyBranches(p: BranchPlace, o: TidyOptions): TidyReport {
     report.done.push(`archived ${name} (no commits for ${idle} days) as ${archive}${remote ? ` on ${p.remote}` : ""}`);
   }
   return report;
+}
+
+/** Write refs/archive/<name> at `tip`, here and (with a remote) on the remote. The branch itself is not touched. */
+function writeArchive(p: BranchPlace, name: string, tip: string, remote: boolean): { ok: true; ref: string } | { ok: false; problem: string; wrote: boolean } {
+  const ref = `refs/archive/${name}`;
+  if (!git(p.root, ["update-ref", ref, tip]).ok) return { ok: false, problem: `could not write ${ref}`, wrote: false };
+  if (remote && !git(p.root, ["push", "-q", p.remote, `${tip}:${ref}`]).ok) return { ok: false, problem: `could not push ${ref} to ${p.remote}`, wrote: true };
+  return { ok: true, ref };
+}
+
+/**
+ * Archive a branch now and keep it (Not now, #86): its tip is saved as refs/archive/<name>, here
+ * and on the remote, and the branch stays where it is. Later tidying treats it like any other
+ * idle unmerged branch. Returns the archive ref, or why it could not be written.
+ */
+export function archiveBranch(p: BranchPlace, name: string): { ref?: string; tip?: string; problem?: string } {
+  const local = sha(p.root, `refs/heads/${name}`);
+  const tracked = hasRemote(p) ? sha(p.root, `refs/remotes/${p.remote}/${name}`) : undefined;
+  const tip = local ?? tracked;
+  if (!tip) return { problem: `${name} does not exist here` };
+  const r = writeArchive(p, name, tip, hasRemote(p));
+  return r.ok ? { ref: r.ref, tip } : { tip, problem: r.problem };
 }
 
 /**

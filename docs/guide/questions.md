@@ -60,12 +60,12 @@ flags; a text question may add them. In #inbox the recommended button comes firs
 in that line too). It is never picked for you: `--default` stays refused, and nothing answers
 itself. The ledger records the recommendation and whether your answer took it; the board and the
 status page show the rate per kind ("⭐ Recommendations taken: confirm 95% (19/20)"). Orchid's own
-questions (a release, an update, a landing, the maintenance poll...) recommend too.
+questions (a release, an update, a landing, a scheduled job...) recommend too.
 
 **One question per decision.** A question that restates an open one ("Question #7: ...") or has
 the same `--about` key updates that card instead of adding another. Restating an answered
 question is refused: the asker acts on your answer. Questions never ask you to run a command;
-owner-only commands (`--force` over the stream cap or a gate, promote, release) come
+owner-only commands (`--force` over the stream cap or a gate, promote, setting a release goal, release) come
 as an action question, and pressing its button runs the command as you (only `DISCORD_OWNER_ID`
 can), then shows the result on the card. If it fails, the card says why and stays open. It runs
 once: a second press while it runs, or after it ran, is refused; changing a done action's answer

@@ -17,7 +17,7 @@ Setup asks two questions about credit lines, with yes recommended: keep Claude C
 (Co-Authored-By, "Generated with Claude Code") in commits and PRs, and add a "via Orchid" line
 to the PRs and releases Orchid creates. The answers go to `attribution` in
 `orchid.config.json`, and Claude Code's own setting in `.claude/settings.json` is written to
-match (see [Configuration](configuration.md)).
+match (see [Credit lines](attribution.md)).
 
 ## A project that already exists
 

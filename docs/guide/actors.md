@@ -33,7 +33,7 @@ actors.
 - `actors.approvals` (approvals; plumbing; every minute): Carries out what you said yes to: archive moves, plugin disables, skill writes, decision merges. Off: Your yeses wait; `orchid archive apply`, `orchid skill apply` and `orchid decisions apply` carry them out.
 - `actors.skillRetire` (skill retire; plumbing; daily): Asks whether to retire skills unused for skills.retireAfterDays. Off: No retire questions.
 - `actors.schedules` (scheduled jobs; development; every minute): Runs your scheduled jobs when due (summaries also in Idle; sweeps and orchestrator jobs wait). Off: No scheduled job runs.
-- `actors.healthSweep` (health sweep; development; hourly check, weekly run): Files maintenance candidates and posts the ranking poll. Off: No weekly sweep; `orchid sweep` still runs it.
+- `actors.healthSweep` (health sweep; development; hourly check, weekly run): Writes the weekly health report in #activity; only bugs that keep coming back become inbox tasks. Off: No weekly sweep; `orchid sweep` still runs it.
 - `actors.accountClaims` (account claims; plumbing; 5 minutes): Keeps this project's claim on the account's shared stream slots fresh. Off: Other projects on the account may take this project's slots.
 - `actors.supervisorTimer` (supervisor; plumbing; every minute): Marks stalled workers, hands failed work to fresh agents (not in Idle), relays answers, reminds you of questions, reloads the plugin. Off: None of these: answers reach the orchestrator only when it asks.
 - `actors.usageLimit` (usage limit; plumbing; when the limit is hit; then every minute): Pauses work at the usage limit and resumes it after the reset. Off: Work still pauses at the limit, but resumes only on /orchid resume.
