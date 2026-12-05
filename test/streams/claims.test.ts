@@ -17,10 +17,10 @@ function world() {
 }
 
 describe("claims carry their proof", () => {
-  it("an unproven fixed claim is rewritten as built, not landed, and logged", () => {
+  it("an unproven fixed claim keeps its words and gets a proof note, and is logged", () => {
     const ledger = world();
     const r = proveClaims(ledger, "Issue #12 is fixed. Moving on.");
-    expect(r.text).toBe("Issue #12 is built, not landed (Orchid: T1 is built on `orchid/parser`, not landed). Moving on.");
+    expect(r.text).toBe("Issue #12 is fixed (#12: built on `orchid/parser`, not landed yet). Moving on.");
     expect(ledger.listEvents({ kind: "claim.checked", limit: 5 })).toHaveLength(1);
   });
 
@@ -34,24 +34,48 @@ describe("claims carry their proof", () => {
 
   it("work not built yet gets a note saying where it is", () => {
     const ledger = world();
-    expect(proveClaims(ledger, "T3 is done.").text).toBe("T3 is done (Orchid: T3 is running).");
+    expect(proveClaims(ledger, "T3 is done.").text).toBe("T3 is done (T3: running, not built yet).");
   });
 
-  it("a PR that is not merged is not called merged", () => {
+  it("a PR that is not merged is not called merged, and its words stay", () => {
     const ledger = world();
-    expect(proveClaims(ledger, "PR #40 is merged.").text).toBe("PR #40 is built, not landed (Orchid: PR #40 is not merged).");
-  });
-
-  it("leaves alone what it cannot judge: hedged or future claims, unknown refs, plain talk", () => {
-    const ledger = world();
-    for (const text of ["T1 is not done yet.", "Once PR #40 is merged, #12 closes.", "Issue #99 is fixed.", "Done with the plan for today.", "I fixed the typo in src/lex.ts."]) {
-      expect(proveClaims(ledger, text).text).toBe(text);
-    }
-    expect(ledger.listEvents({ kind: "claim.checked", limit: 5 })).toHaveLength(0);
+    expect(proveClaims(ledger, "PR #40 is merged.").text).toBe("PR #40 is merged (PR #40: not merged yet).");
   });
 
   it("mixed claims keep the landed part and say which is behind", () => {
     const ledger = world();
-    expect(proveClaims(ledger, "T1 and T2 are done.").text).toBe("T1 and T2 are done (Orchid: T1 is built on `orchid/parser`, not landed).");
+    expect(proveClaims(ledger, "T1 and T2 are done.").text).toBe("T1 and T2 are done (T1: built on `orchid/parser`, not landed yet).");
+  });
+
+  // Each sentence is a claim about #12 (built, not landed) or #13 (landed in PR #41), or not a claim.
+  const CLAIMS: [string, string][] = [
+    ["I fixed #12, so you can try it.", "I fixed #12 (#12: built on `orchid/parser`, not landed yet), so you can try it."],
+    ["#12 is complete.", "#12 is complete (#12: built on `orchid/parser`, not landed yet)."],
+    ["Issue #12 is closed.", "Issue #12 is closed (#12: built on `orchid/parser`, not landed yet)."],
+    ["Done with #12 when CI went green.", "Done with #12 (#12: built on `orchid/parser`, not landed yet) when CI went green."],
+    ["#12 has been merged into main.", "#12 has been merged into main (#12: built on `orchid/parser`, not landed yet)."],
+    ["#13 is done.", "#13 is done (PR #41)."],
+  ];
+  it.each(CLAIMS)("true positive: %s", (before, after) => {
+    expect(proveClaims(world(), before).text).toBe(after);
+  });
+
+  const NOT_CLAIMS = [
+    "I'm done reading the docs for #13.",
+    "I'm done reading the docs for #12.",
+    "T1 is not done yet.",
+    "Once PR #40 is merged, #12 closes.",
+    "Issue #99 is fixed.",
+    "Done with the plan for today.",
+    "I fixed the typo in src/lex.ts.",
+    "#12 will be merged after review.",
+    "Is #12 done?",
+    "#12 isn't fixed.",
+    "When #12 is merged, I'll start T3.",
+  ];
+  it.each(NOT_CLAIMS)("leaves alone: %s", (text) => {
+    const ledger = world();
+    expect(proveClaims(ledger, text).text).toBe(text);
+    expect(ledger.listEvents({ kind: "claim.checked", limit: 5 })).toHaveLength(0);
   });
 });

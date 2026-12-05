@@ -183,7 +183,7 @@ describe("ControlBot", () => {
     await t.supervisor!.stop();
   });
 
-  it("rewrites the orchestrator's unproven fixed claim as built, not landed, before it is posted", async () => {
+  it("notes the orchestrator's unproven fixed claim as built, not landed, before it is posted", async () => {
     const t = await setup({ supervised: true });
     t.ledger.addStream({ id: "lex", branch: "orchid/lex" });
     t.ledger.addTask({ id: "L1", title: "Lexer", status: "done", stream_id: "lex" });
@@ -191,7 +191,7 @@ describe("ControlBot", () => {
     await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "L1 is fixed." });
     await waitFor(() => t.client.inChannel("orchestrator").some((m) => m.content.startsWith("heard:")), "reply");
     const reply = t.client.inChannel("orchestrator").find((m) => m.content.startsWith("heard:"))!.content;
-    expect(reply).toBe("heard: L1 is built, not landed (Orchid: L1 is built on `orchid/lex`, not landed).");
+    expect(reply).toBe("heard: L1 is fixed (L1: built on `orchid/lex`, not landed yet).");
     await t.supervisor!.stop();
   });
 
