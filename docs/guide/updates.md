@@ -27,11 +27,10 @@ reinstalls at the tag, smoke-tests it, and reinstalls the old version if that fa
 
 ## One-time manual update to the committed-dist/ release
 
-Orchid commits its built `dist/` and has no `prepare` or `build` script, because npm cannot run
+Orchid commits its built `dist/` and has no prepare or build script, because npm cannot run
 one for `npm install -g github:…` (decision
 [#35](https://github.com/cascadingdynamo/orchid/issues/35)). An Orchid older than
-that change still runs `npm run build` after fast-forwarding, finds no `build` script, and rolls
-back. Update such a git checkout once by hand, with the daemon stopped:
+that change still tries to build after fast-forwarding, finds no build script, and rolls back. Update such a git checkout once by hand, with the daemon stopped:
 
 ```sh
 git pull --ff-only    # or: git fetch --tags && git merge --ff-only <tag>

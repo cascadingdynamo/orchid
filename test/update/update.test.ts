@@ -160,7 +160,7 @@ describe("keeper", () => {
     const from = git(c.root, "rev-parse", "HEAD");
     const to = c.commit("src/a.ts", "x\n", "feature");
     git(c.root, "fetch", "-q", "origin");
-    const { s } = shell({ failBuild: () => git(c.root, "rev-parse", "HEAD") === to });
+    const { s } = shell({ failInstall: () => git(c.root, "rev-parse", "HEAD") === to });
     applyReady({ status: "ready", from, to, allowMigration: false, pluginOnly: false, requestedAt: "" }, { shell: s, root: c.root, env: c.env, log: () => {} });
     expect(readUpdateState(c.env)).toMatchObject({ status: "rolled-back", announced: false });
     expect(existsSync(path.join(c.root, "src", "a.ts"))).toBe(false);
