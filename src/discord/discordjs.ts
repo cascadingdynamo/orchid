@@ -189,7 +189,12 @@ export class DiscordJsChatClient implements ChatClient {
     await (await this.textChannel(channelId)).sendTyping();
   }
 
+  private status?: string;
+
   setStatus(text: string): void {
+    // Called on every sync; Discord rate-limits presence updates, so only changes go out.
+    if (this.status === text) return;
+    this.status = text;
     this.client.user?.setActivity({ name: text.slice(0, 128), type: ActivityType.Custom, state: text.slice(0, 128) });
   }
 
@@ -529,7 +534,12 @@ export class DiscordJsChatClient implements ChatClient {
   }
 
   async setPostTags(threadId: string, tagIds: string[]): Promise<void> {
-    await (await this.thread(threadId)).setAppliedTags(tagIds);
+    const thread = await this.thread(threadId);
+    // Re-tagging a finished post (the backfill) must not leave it open.
+    const archived = thread.archived;
+    if (archived) await thread.setArchived(false);
+    await thread.setAppliedTags(tagIds);
+    if (archived) await thread.setArchived(true);
   }
 
   async sendFile(channelId: string, content: string, file: { path: string; name: string }): Promise<{ id: string }> {
