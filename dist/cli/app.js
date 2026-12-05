@@ -46,12 +46,12 @@ import { clearLanding, landingProof, progressLine, statusLabel } from "../stream
 import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
 import { formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
 import { askOwnerOverride } from "../ledger/override.js";
-import { actor, askerTag, ConfirmInDiscord, isAgentEnv, ownerAnswered, requireOwner, supervision, UNCONFIRMED_VAR } from "../authority/index.js";
+import { actor, askerTag, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireOwner, supervision, UNCONFIRMED_VAR, withOwnerActionLog } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
 import { needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
-import { landStream } from "../streams/land.js";
+import { landStream, protectedHold } from "../streams/land.js";
 import { revertStream } from "../streams/revert.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
 import { ciVerdict } from "../github/ci.js";
@@ -149,6 +149,8 @@ export async function runCli(argv, deps) {
     // While a supervisor runs here, a shell without an agent's variables may be an agent that
     // dropped them: it gets no owner power, and owner-only commands ask in Discord (src/cli/owner-confirm.ts).
     let sup = { running: false };
+    /** The OS's word on this process, while a supervisor runs (src/authority/os.ts). */
+    let verdict;
     if (deps.ownerGrant) {
         const { [UNCONFIRMED_VAR]: _dropped, ...env } = deps.env;
         deps = { ...deps, env };
@@ -161,6 +163,11 @@ export async function runCli(argv, deps) {
             // Not in a project: nothing supervises it.
         }
         if (sup.running)
+            verdict = deps.processCheck?.(sup);
+        // Inside the daemon's process tree or service: an agent, whatever its environment says.
+        if (verdict === "agent")
+            deps = { ...deps, env: { ...deps.env, ORCHID_SUPERVISED: "os" } };
+        else if (sup.running)
             deps = { ...deps, env: { ...deps.env, [UNCONFIRMED_VAR]: "1" } };
     }
     let project;
@@ -1232,6 +1239,12 @@ export async function runCli(argv, deps) {
         const { pr, created, warnings } = await openStreamPr(env, name);
         for (const w of warnings)
             deps.err(w);
+        // Protected files on the branch: the owner is asked now, not only when it would merge.
+        const branch = env.ledger.getStream(name)?.branch;
+        const head = pr.headSha ?? (branch ? `refs/heads/${branch}` : undefined);
+        const guarded = head ? protectedHold(env.ledger, env.root, env.config, name, { number: pr.number, headSha: head }) : {};
+        if (guarded.hold)
+            deps.err(`PR #${pr.number} changes protected files: ${guarded.hold}`);
         deps.out(`${created ? "Opened" : "Updated"} PR #${pr.number} for ${name}: ${pr.url}`);
     });
     stream
@@ -2143,7 +2156,8 @@ export async function runCli(argv, deps) {
         await daemon.stop();
     });
     try {
-        await program.parseAsync(argv, { from: "user" });
+        // Every owner-only action let through is recorded before it acts, for the daemon's watch (src/authority/watch.ts).
+        await withOwnerActionLog((action) => open().ledger.logEvent(OWNER_ACTION_EVENT, { action, argv }, deps.env.ORCHID_ACTOR || "owner"), () => program.parseAsync(argv, { from: "user" }));
         return hookExit || taskExit;
     }
     catch (err) {
@@ -2151,7 +2165,7 @@ export async function runCli(argv, deps) {
             return err.code === "commander.helpDisplayed" || err.code === "commander.version" ? 0 : err.exitCode || 1;
         }
         if (err instanceof ConfirmInDiscord) {
-            const r = confirmInDiscord(open().ledger, argv, err, sup, deps.interactive ?? false);
+            const r = confirmInDiscord(open().ledger, argv, err, sup, verdict === "outside");
             (r.code ? deps.err : deps.out)(r.text);
             return r.code;
         }

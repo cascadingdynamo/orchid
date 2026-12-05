@@ -6,7 +6,7 @@
  * to go on.
  */
 export const TERMINAL_ASKER = "terminal:confirm";
-export function confirmInDiscord(ledger, argv, why, sup, interactive) {
+export function confirmInDiscord(ledger, argv, why, sup, outside) {
     const shown = `orchid ${argv.join(" ")}`;
     if (!sup.running || !sup.discord) {
         return {
@@ -15,17 +15,18 @@ export function confirmInDiscord(ledger, argv, why, sup, interactive) {
                 "Stop Orchid and run it again (agents stop with it), or fix Discord (`orchid doctor`) and run it again to confirm it there.",
         };
     }
-    // An agent's Bash tool has no terminal; the owner's shell does. It is a hint, not proof: the owner decides.
+    // Run is recommended only when the OS places the shell outside the daemon's process tree and
+    // service (src/authority/os.ts); a terminal is no sign, since an agent can open one.
     const { question } = ledger.ask({
         text: `You ran \`${shown}\` in a terminal. Apply it?`,
         agent_id: TERMINAL_ASKER,
         terminal: argv,
         subject: `terminal:${argv.join(" ")}`.slice(0, 200),
-        recommend: interactive ? "run" : "decline",
-        why: interactive
-            ? "It came from an interactive terminal, which agents do not have; decline if you did not type it."
-            : "It came from a shell with no terminal, which is how agents run commands; run it only if you typed it.",
+        recommend: outside ? "run" : "decline",
+        why: outside
+            ? `It came from a shell outside Orchid's agents (not started by the daemon, not in its service), at ${new Date().toISOString().slice(11, 16)} UTC. Run it if you typed it in the last 2 minutes; otherwise decline.`
+            : "Orchid could not place the shell outside its agents, so it may be one of them; run it only if you typed it in the last 2 minutes.",
     });
-    ledger.logEvent("authority.confirm_asked", { question: question.id, argv, interactive }, "terminal");
+    ledger.logEvent("authority.confirm_asked", { question: question.id, argv, outside }, "terminal");
     return { code: 0, question: question.id, text: `Confirm in Discord: question #${question.id} in #inbox asks you to apply \`${shown}\`.` };
 }

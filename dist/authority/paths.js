@@ -101,6 +101,30 @@ export function shellWriteProblem(file, scope) {
     const hit = PROTECTED.find((p) => p.match(rel, scope.kind, mainCheckout));
     return hit ? hit.why(rel) : undefined;
 }
+/**
+ * Why a change to `rel` (relative to the repository) on a branch must wait for the owner before it
+ * lands, or undefined. The same list as for edits, as seen from the main checkout once merged: for
+ * the root orchid.config.json only its owner keys count, and for ROADMAP.md only the purpose.
+ * `before`/`after` are the file's text on the base and the branch (undefined: absent).
+ */
+export function protectedChange(rel, before, after) {
+    const hit = PROTECTED.find((p) => p.match(rel, "orchestrator", true));
+    if (!hit)
+        return undefined;
+    if (hit.partial === "config") {
+        if (rel !== "orchid.config.json")
+            return undefined;
+        const a = ownerKeys(before ?? "{}");
+        const b = ownerKeys(after ?? "{}");
+        return a !== undefined && a === b ? undefined : hit.why(rel);
+    }
+    if (hit.partial === "purpose") {
+        if (rel !== "ROADMAP.md")
+            return undefined;
+        return purposeOf(before ?? "") === purposeOf(after ?? "") ? undefined : "The purpose section of ROADMAP.md is the owner's.";
+    }
+    return hit.why(rel);
+}
 /** Why an agent may not make this edit, or undefined when it may. */
 export function editProblem(req) {
     const file = String(req.input.file_path ?? req.input.notebook_path ?? "");

@@ -488,8 +488,15 @@ export class Ledger {
         const lastEvent = this.lastEventId() ?? 0;
         const questions = this.db.prepare("SELECT id, status, answer, answered_by, answered_at FROM questions").all();
         const settings = this.db.prepare("SELECT key, value FROM kv").all().filter((r) => isOwnerSetting(r.key));
-        const events = this.db.prepare("SELECT id, ts, actor, kind FROM events WHERE id > ? AND id <= ? ORDER BY id").all(afterEvent, lastEvent).filter((e) => isOwnerEvent(e.kind, e.actor));
-        return { questions, settings, events, lastEvent };
+        const all = this.db.prepare("SELECT id, ts, actor, kind, payload FROM events WHERE id > ? AND id <= ? ORDER BY id").all(afterEvent, lastEvent);
+        const events = all.filter((e) => isOwnerEvent(e.kind, e.actor));
+        const tasks = this.db.prepare("SELECT id, status FROM tasks").all();
+        const streams = this.db.prepare("SELECT id, status FROM streams").all();
+        return { questions, settings, events, lastEvent, eventCount: all.length, tasks, streams };
+    }
+    /** Put a task's or stream's status back as it was before a forged owner action. For the watch only. */
+    restoreStatus(table, id, status) {
+        this.db.prepare(`UPDATE ${table} SET status = ? WHERE id = ?`).run(status, id);
     }
     /** Put a question's answer fields back as they were (no row before: open, unanswered). For the watch only. */
     restoreAnswer(id, row) {

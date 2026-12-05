@@ -1,4 +1,5 @@
 import { ownerAnswered } from "../authority/index.js";
+import { ANSWER_USED_EVENT } from "../authority/applied.js";
 /** A yes from the owner: Approve, Approved, yes, y, ok. */
 export const YES = /^(y|yes|approve|approved|ok)$/i;
 /** The owner's yes: an answer from anyone else (or from before answered_by was kept) is no answer. */
@@ -21,6 +22,9 @@ export function consumeAnswer(ledger, ref) {
         return { ...q, status: "open", answer: null };
     if (q?.status === "answered" && !q.acted_at) {
         ledger.markActed(q.id);
+        // The daemon's watch checks the answer was one it applied: a forged answer that is put back
+        // before the watch looks still leaves this record of being acted on (src/authority/watch.ts).
+        ledger.logEvent(ANSWER_USED_EVENT, { question: q.id, answer: q.answer, answered_at: q.answered_at ?? null });
         return ledger.getQuestion(q.id);
     }
     return q;

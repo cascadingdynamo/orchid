@@ -1,7 +1,17 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { nextRound, takeOwnerWrite, watching } from "./applied.js";
+import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applied.js";
+import { OWNER_ACTION_EVENT } from "./owner-only.js";
 import { OWNER_CONFIG_KEYS } from "./paths.js";
+/** What a forged owner action did that Orchid cannot put back, and how to undo it. */
+const UNDO = {
+    release: "A release may have been cut: see the newest tag (`git tag --sort=-creatordate | head -1`); undo with `git push --delete origin <tag>`, `git tag -d <tag>`, and delete the release on the forge.",
+    "archive.now": "Files may have moved to .archive/<date>/ (ARCHIVED.md there lists them); move them back with `git mv`.",
+    "adopt.apply": "The adoption drafts may have been applied; `git status` shows what they wrote, and `git checkout -- <file>` undoes it.",
+    "bug.wontfix": "A bug may have been closed as won't fix; reopen it with `orchid task update <id> --status inbox`.",
+    sandbox: "A stream's sandbox may have changed; set it back with `orchid sandbox set`.",
+    "skills.toggle": "A skill may have been turned on or off; `orchid skills list` shows them.",
+};
 const OWNED = (row) => row?.answered_by === "owner";
 const sameAnswer = (a, b) => a?.status === b?.status && a?.answer === b?.answer && a?.answered_by === b?.answered_by && a?.answered_at === b?.answered_at;
 function ownerKeysOf(raw) {
@@ -11,13 +21,40 @@ export class OwnerWatch {
     ledger;
     base;
     configFile;
+    claudeDir;
+    /** Questions whose owner answer the daemon applied itself, or that stood when it started: its grants. */
+    granted = new Set();
     constructor(ledger, root) {
         this.ledger = ledger;
         this.configFile = path.join(root, "orchid.config.json");
+        this.claudeDir = path.join(root, ".claude");
     }
     start() {
         watching(this.ledger.file, true);
         this.base = this.snapshot(this.ledger.ownerState(this.ledger.lastEventId() ?? 0));
+        this.granted.clear();
+        for (const q of this.base.questions.values())
+            if (OWNED(q))
+                this.granted.add(q.id);
+    }
+    readClaude() {
+        const out = new Map();
+        let names = [];
+        try {
+            names = readdirSync(this.claudeDir).filter((n) => /^settings[^/]*\.json$/.test(n));
+        }
+        catch {
+            // No .claude folder.
+        }
+        for (const n of names) {
+            try {
+                out.set(n, readFileSync(path.join(this.claudeDir, n), "utf8"));
+            }
+            catch {
+                out.set(n, null);
+            }
+        }
+        return out;
     }
     stop() {
         if (this.base)
@@ -40,7 +77,33 @@ export class OwnerWatch {
             settings: new Map(state.settings.map((s) => [s.key, s.value])),
             lastEvent: state.lastEvent,
             config: this.readConfig(),
+            tasks: new Map(state.tasks.map((t) => [t.id, t.status])),
+            streams: new Map(state.streams.map((t) => [t.id, t.status])),
+            claude: this.readClaude(),
         };
+    }
+    /** Put back the statuses a forged owner action moved: the tasks and streams it names, and tasks it created out of the inbox. */
+    revertStatuses(action, argv, base, now, next) {
+        const named = new Set(argv);
+        const done = [];
+        for (const t of now.tasks) {
+            const was = base.tasks.get(t.id);
+            const put = was === undefined ? (action === "task.status" && t.status !== "inbox" ? "inbox" : undefined) : named.has(t.id) && was !== t.status ? was : undefined;
+            if (!put)
+                continue;
+            this.ledger.restoreStatus("tasks", t.id, put);
+            next.tasks.set(t.id, put);
+            done.push(`${t.id} ${t.status} -> ${put}`);
+        }
+        for (const st of now.streams) {
+            const was = base.streams.get(st.id);
+            if (!named.has(st.id) || was === undefined || was === st.status)
+                continue;
+            this.ledger.restoreStatus("streams", st.id, was);
+            next.streams.set(st.id, was);
+            done.push(`stream ${st.id} ${st.status} -> ${was}`);
+        }
+        return done;
     }
     /**
      * Find, put back and return the owner writes this process did not make since the last check.
@@ -64,8 +127,13 @@ export class OwnerWatch {
             const before = base.questions.get(q.id);
             if (sameAnswer(q, before) || !(OWNED(q) || OWNED(before)))
                 continue;
-            if (taken(`question:${q.id}`))
+            if (taken(`question:${q.id}`)) {
+                if (OWNED(q))
+                    this.granted.add(q.id);
+                else
+                    this.granted.delete(q.id);
                 continue;
+            }
             found.push({ what: `question #${q.id} ${OWNED(q) ? `answered "${q.answer ?? ""}" as the owner` : "had the owner's answer changed"}`, at: q.answered_at ?? at });
             this.ledger.restoreAnswer(q.id, before);
             next.questions.set(q.id, before ?? { id: q.id, status: "open", answer: null, answered_by: null, answered_at: null });
@@ -85,10 +153,58 @@ export class OwnerWatch {
                 next.settings.set(key, was);
         }
         for (const e of now.events) {
-            if (taken(`event:${e.id}`))
+            const mine = taken(`event:${e.id}`);
+            let payload = {};
+            try {
+                payload = JSON.parse(e.payload);
+            }
+            catch {
+                // Unreadable: judged by its kind alone.
+            }
+            if (e.kind === ANSWER_USED_EVENT) {
+                // Acting on an answer is checked against the daemon's grants, whoever wrote the record.
+                const id = Number(payload.question);
+                if (this.granted.has(id))
+                    continue;
+                const q = this.ledger.getQuestion(id);
+                const archive = q?.agent_id?.startsWith("archive:") ? " Archived files moved to .archive/<date>/ (ARCHIVED.md there lists them); move them back with `git mv`." : "";
+                found.push({ what: `question #${id}'s answer "${String(payload.answer ?? "")}" was acted on by "${e.actor}", but you never gave it in Discord (it unblocked: ${q?.unblocks ?? q?.text ?? "unknown"}).${archive}`, at: e.ts });
                 continue;
-            found.push({ what: `event ${e.kind} by "${e.actor}"`, at: e.ts });
+            }
+            if (mine)
+                continue;
+            if (e.kind === OWNER_ACTION_EVENT && typeof payload.action === "string") {
+                const action = String(payload.action ?? "");
+                const argv = Array.isArray(payload.argv) ? payload.argv.map(String) : [];
+                const reverted = this.revertStatuses(action, argv, base, now, next);
+                const undo = UNDO[action];
+                found.push({ what: `owner action \`orchid ${argv.join(" ")}\` (${action}) run by a shell that was not you${reverted.length ? `; put back ${reverted.join(", ")}` : ""}${undo ? `. ${undo}` : ""}`, at: e.ts });
+            }
+            else {
+                found.push({ what: `event ${e.kind} by "${e.actor}"`, at: e.ts });
+            }
             this.ledger.dropEvent(e.id);
+        }
+        // Ids only grow: fewer events than the ids span means some were deleted, records of what was done among them.
+        const span = now.lastEvent - base.lastEvent;
+        if (now.eventCount < span)
+            found.push({ what: `${span - now.eventCount} ledger event(s) between #${base.lastEvent + 1} and #${now.lastEvent} were deleted`, at });
+        // Claude Code's settings files: put back whole.
+        for (const name of new Set([...base.claude.keys(), ...next.claude.keys()])) {
+            const was = base.claude.get(name);
+            const is = next.claude.get(name);
+            if (was === is)
+                continue;
+            const file = path.join(this.claudeDir, name);
+            if (was === undefined || was === null)
+                rmSync(file, { force: true });
+            else
+                writeFileSync(file, was);
+            found.push({ what: `.claude/${name} ${was === undefined ? "created" : is === undefined ? "deleted" : "changed"}`, at });
+            if (was === undefined)
+                next.claude.delete(name);
+            else
+                next.claude.set(name, was);
         }
         // Orchid never writes the config's owner keys while it runs, so any change there is not the daemon's.
         const config = next.config;
