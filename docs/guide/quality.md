@@ -90,7 +90,8 @@ handoffs list "Redo-better candidates".
 
 - **Covered code.** A doc says what it covers with `<!-- orchid:covers src/parser/** -->`, or
   in `docs.map`, or in `docs/doc-map.json`. A branch that changes covered code without
-  touching its doc is flagged, unless a commit says `Docs: unaffected — <reason>`. Workers get
+  touching its doc is flagged, unless the commit that changed it says `Docs: unaffected — <reason>`
+  (the note covers that commit's files only, not the rest of the branch). Workers get
   a nudge before they edit covered code, and the done gate warns.
 - **Staleness.** After `docs.staleAfterCommits` (10) commits to its code, a doc is stale until
   it changes or `orchid docs verify <doc>` marks it checked. Stale docs become maintenance

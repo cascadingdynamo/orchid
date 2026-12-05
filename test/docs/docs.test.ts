@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { checkGenerated, checkSizes, docAreas, docsConfig, markVerified, regenerate, sizeReport, staleDocs, touchedWithoutDocs } from "../../src/docs/docs.js";
+import { checkGenerated, checkSizes, docAreas, docsConfig, markVerified, mergeBase, regenerate, sizeReport, staleDocs, touchedWithoutDocs } from "../../src/docs/docs.js";
 import { preToolUse } from "../../src/hooks/handlers.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
@@ -37,8 +37,37 @@ describe("doc staleness", () => {
     const areas = docAreas(repo, config);
     expect(areas).toEqual([{ name: "docs/parser.md", code: ["src/parser/**"], docs: ["docs/parser.md"] }]);
     expect(touchedWithoutDocs(repo, areas)[0]!.message).toContain("src/parser/index.ts");
+    // An empty commit's trailer covers no files, so it can't excuse the branch (#78).
     git(repo, "commit", "-q", "--allow-empty", "-m", "chore: y\n\nDocs: unaffected — internal rename");
+    expect(touchedWithoutDocs(repo, areas)[0]!.message).toContain("src/parser/index.ts");
+  });
+
+  it("a trailer excuses only the files its own commit changed (#78)", () => {
+    const repo = repoWithDocs();
+    git(repo, "checkout", "-q", "-b", "feat/x");
+    write(repo, "src/parser/rename.ts", "export const b = 1;\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "refactor: rename\n\nDocs: unaffected — internal rename");
+    const areas = docAreas(repo, docsConfig(undefined));
     expect(touchedWithoutDocs(repo, areas)).toEqual([]);
+    write(repo, "src/parser/index.ts", "export const a = 3;\n");
+    commit(repo);
+    const found = touchedWithoutDocs(repo, areas);
+    expect(found).toHaveLength(1);
+    expect(found[0]!.message).toContain("src/parser/index.ts");
+    expect(found[0]!.message).not.toContain("rename.ts");
+  });
+
+  it("the base prefers the remote default branch over a stale local copy", () => {
+    const repo = repoWithDocs();
+    const stale = git(repo, "rev-parse", "HEAD").trim();
+    write(repo, "src/parser/index.ts", "export const a = 5;\n");
+    commit(repo);
+    const fresh = git(repo, "rev-parse", "HEAD").trim();
+    git(repo, "update-ref", "refs/remotes/origin/main", fresh);
+    git(repo, "checkout", "-q", "-b", "feat/y", fresh);
+    git(repo, "branch", "-f", "main", stale);
+    expect(mergeBase(repo)).toBe(fresh);
   });
 
   it("a doc goes stale after enough commits to its code, and verifying it resets the count", () => {

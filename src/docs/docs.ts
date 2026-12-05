@@ -138,9 +138,13 @@ export function docAreas(root: string, config: DocsConfig): DocArea[] {
   return areas;
 }
 
-/** The base a branch left from: main or master by default. */
+/**
+ * The base a branch left from: the remote's main or master by default, then the local copy.
+ * The remote comes first because a local main can lag behind it, and a base that lags pulls
+ * other people's commits (and their trailers) into the branch, so the check here would differ from CI.
+ */
 export function mergeBase(root: string, base?: string): string | undefined {
-  for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
+  for (const b of base ? [base] : ["origin/main", "origin/master", "main", "master"]) {
     const sha = git(root, "merge-base", "HEAD", b).trim();
     if (sha) return sha;
   }
@@ -149,15 +153,31 @@ export function mergeBase(root: string, base?: string): string | undefined {
 
 const TEST_FILE = /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
 
+/**
+ * Files changed by at least one commit on the branch that has no `Docs: unaffected` trailer.
+ * A trailer speaks for the commit that carries it, so it excuses only that commit's files,
+ * never the rest of the branch (#78).
+ */
+function unexcusedFiles(root: string, base: string): Set<string> {
+  const out = new Set<string>();
+  const log = git(root, "log", "--no-merges", "--name-only", "--format=%x01%B%x02", `${base}..HEAD`);
+  for (const entry of log.split("\x01").slice(1)) {
+    const [message = "", files = ""] = entry.split("\x02");
+    if (TRAILER.test(message)) continue;
+    for (const f of files.split("\n").map((l) => l.trim()).filter(Boolean)) out.add(f);
+  }
+  return out;
+}
+
 /** Areas whose code the branch changed while none of their docs changed (a check-docs-touched rule). */
 export function touchedWithoutDocs(root: string, areas: DocArea[], base?: string): DocFinding[] {
   const b = mergeBase(root, base);
   if (!b) return [];
   const changed = git(root, "diff", "--name-only", `${b}...HEAD`).split("\n").filter(Boolean);
-  if (git(root, "log", "--format=%B%x00", `${b}..HEAD`).split("\0").some((m) => TRAILER.test(m))) return [];
+  const unexcused = unexcusedFiles(root, b);
   const out: DocFinding[] = [];
   for (const area of areas) {
-    const code = changed.filter((f) => !TEST_FILE.test(f) && ownsPath(area.code, f));
+    const code = changed.filter((f) => !TEST_FILE.test(f) && unexcused.has(f) && ownsPath(area.code, f));
     if (!code.length || changed.some((f) => ownsPath(area.docs, f))) continue;
     out.push({
       check: "touched",
