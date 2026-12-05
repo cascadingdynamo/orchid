@@ -151,6 +151,10 @@ describe("shell authority: the same refusals for both roles", () => {
     ]) {
       expect(orch(c), c).toMatch(/main checkout/);
     }
+    for (const c of ["git merge --ff-only evil", "git merge origin/main", "git pull", "git pull --rebase", "git pull --ff-only evil main", "git merge --ff-only --no-verify origin/main"]) expect(orch(c), c).toMatch(/main checkout/);
+    // Bringing it up to date with landed work, fast-forward only, is fine.
+    for (const c of ["git merge --ff-only origin/main", "git merge -q --ff-only origin/main", "git pull --ff-only", "git pull --ff-only origin main", "git fetch origin main"]) expect(orch(c), c).toBeUndefined();
+    expect(shellAuthorityProblem("git merge --ff-only upstream/trunk", { kind: "orchestrator", root: repo, cwd: repo, remote: "upstream", base: "trunk" })).toBeUndefined();
     // In a worktree it may, and a worker in its own may too.
     expect(orch(`git -C ${wt} checkout -b feature`)).toBeUndefined();
     for (const c of ["git checkout -b feature", "git restore src/a.ts", "git checkout HEAD~1 -- src/a.ts", "git merge main", "git stash"]) expect(work(c), c).toBeUndefined();
@@ -174,6 +178,22 @@ describe("shell authority: the same refusals for both roles", () => {
     expect(w).toMatchObject({ allow: false });
     const c = decidePermission("Bash", { command: "git checkout HEAD~1 -- orchid.config.json" }, { root: repo, cwd: repo }, DEFAULT_CONFIG);
     expect(c).toMatchObject({ allow: false });
+  });
+
+  it("every git command the main-landing advice quotes passes the orchestrator's shell policy", async () => {
+    const env = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s1", ORCHID_SUPERVISED: "1" };
+    const refusal = await hook(repo, { tool_name: "Bash", tool_input: { command: "git merge feature" } }, env);
+    expect(refusal?.permissionDecision).toBe("deny");
+    const quoted = [...String(refusal.permissionDecisionReason).matchAll(/`(git [^`]+)`/g)].map((m) => m[1]!).slice(1).filter((c) => !c.includes("<"));
+    // The first quote is the refused command itself; the rest is advice.
+    expect(quoted).toEqual(["git fetch origin main", "git merge --ff-only origin/main"]);
+    for (const c of quoted) {
+      expect(orch(c), c).toBeUndefined();
+      expect(decidePermission("Bash", { command: c }, { root: repo, cwd: repo }, { ...DEFAULT_CONFIG, orchestratorBash: ["git"] }), c).toMatchObject({ allow: true });
+    }
+    // The refusal of a tree-writing command says how to update too, with a command that passes.
+    const advice = orch("git reset --hard origin/main")!;
+    for (const m of advice.matchAll(/`(git [^`]+)`/g)) if (!m[1]!.includes("reset")) expect(orch(m[1]!), m[1]).toBeUndefined();
   });
 
   it("the PreToolUse hook refuses them too", async () => {

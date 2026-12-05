@@ -1,9 +1,11 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Ledger, OwnerQuestionRow, OwnerState } from "../ledger/ledger.js";
 import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applied.js";
 import { OWNER_ACTION_EVENT, type OwnerOnlyAction } from "./owner-only.js";
 import { OWNER_CONFIG_KEYS } from "./paths.js";
+import { takeProtectedWrite } from "./protected-write.js";
 
 /**
  * The daemon's watch over the owner's decisions. Agents run as the owner's Unix user, so a
@@ -72,16 +74,63 @@ export class OwnerWatch {
   /** Questions whose owner answer the daemon applied itself, or that stood when it started: its grants. */
   private readonly granted = new Set<number>();
 
+  /** The main checkout's HEAD when last looked at. */
+  private head?: string;
+
   constructor(
     private readonly ledger: Ledger,
-    root: string,
+    private readonly root: string,
+    /** The base branch on its remote: when HEAD moves to a commit on it, its protected files are the new baseline. */
+    private readonly landedOn: { remote: string; base: string } = { remote: "origin", base: "main" },
   ) {
     this.configFile = path.join(root, "orchid.config.json");
     this.claudeDir = path.join(root, ".claude");
   }
 
+  private git(args: string[]): string | undefined {
+    try {
+      return execFileSync("git", ["-C", this.root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * When the main checkout's HEAD moved to a commit on <remote>/<base> (landed work, whose
+   * protected changes waited for the owner's yes), the protected files in that commit become the
+   * baseline: a fast-forward of main is not a forgery, and what is put back is that tree's text.
+   */
+  private followLanded(base: Snapshot): void {
+    const head = this.git(["rev-parse", "-q", "--verify", "HEAD"])?.trim();
+    if (!head || head === this.head) return;
+    this.head = head;
+    const landed = `refs/remotes/${this.landedOn.remote}/${this.landedOn.base}`;
+    if (this.git(["merge-base", "--is-ancestor", head, landed]) === undefined) return;
+    const config = this.git(["show", `${head}:orchid.config.json`]);
+    if (config !== undefined) {
+      try {
+        base.config = JSON.parse(config) as Record<string, unknown>;
+      } catch {
+        // An unreadable config in the tree: keep the old baseline.
+      }
+    }
+    const names = (this.git(["ls-tree", "--name-only", head, ".claude/"]) ?? "").split("\n").map((n) => path.posix.basename(n)).filter((n) => /^settings[^/]*\.json$/.test(n));
+    for (const n of names) {
+      const text = this.git(["show", `${head}:.claude/${n}`]);
+      if (text !== undefined) base.claude.set(n, text);
+    }
+  }
+
+  /** A change Orchid itself made through writeProtected: accepted, and recorded in the ledger. */
+  private ownWrite(file: string, text: string | null | undefined): boolean {
+    if (typeof text !== "string" || !takeProtectedWrite(file, text)) return false;
+    this.ledger.logEvent("authority.protected_written", { file: path.relative(this.root, file) }, "supervisor");
+    return true;
+  }
+
   start(): void {
     watching(this.ledger.file, true);
+    this.head = this.git(["rev-parse", "-q", "--verify", "HEAD"])?.trim();
     this.base = this.snapshot(this.ledger.ownerState(this.ledger.lastEventId() ?? 0));
     this.granted.clear();
     for (const q of this.base.questions.values()) if (OWNED(q)) this.granted.add(q.id);
@@ -164,6 +213,7 @@ export class OwnerWatch {
     const ledgerFile = this.ledger.file;
     const taken = (key: string) => takeOwnerWrite(ledgerFile, key);
     nextRound(ledgerFile);
+    this.followLanded(base);
     const now = this.ledger.ownerState(base.lastEvent);
     // The next baseline is what was read, with every revert applied: re-reading would take in a
     // write another process made in between, unchecked.
@@ -234,6 +284,7 @@ export class OwnerWatch {
     for (const name of new Set([...base.claude.keys(), ...next.claude.keys()])) {
       const was = base.claude.get(name);
       const is = next.claude.get(name);
+      if (was !== is && this.ownWrite(path.join(this.claudeDir, name), is)) continue;
       if (was === is) continue;
       const file = path.join(this.claudeDir, name);
       if (was === undefined || was === null) rmSync(file, { force: true });
@@ -245,7 +296,8 @@ export class OwnerWatch {
 
     // Orchid never writes the config's owner keys while it runs, so any change there is not the daemon's.
     const config = next.config;
-    if (JSON.stringify(ownerKeysOf(config)) !== JSON.stringify(ownerKeysOf(base.config))) {
+    const configText = existsSync(this.configFile) ? readFileSync(this.configFile, "utf8") : undefined;
+    if (JSON.stringify(ownerKeysOf(config)) !== JSON.stringify(ownerKeysOf(base.config)) && !this.ownWrite(this.configFile, configText)) {
       const changed = OWNER_CONFIG_KEYS.filter((k) => JSON.stringify(config?.[k] ?? null) !== JSON.stringify(base.config?.[k] ?? null));
       let when = at;
       try {

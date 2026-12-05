@@ -184,3 +184,67 @@ describe("1c/3: the watch also sees deleted events and Claude Code's settings", 
     }
   });
 });
+
+describe("Orchid's own writes to protected files are not forgeries", () => {
+  it("the owner turning a skill off from Discord, and the daemon disabling a retired plugin, pass quietly", async () => {
+    const repo = tempRepo();
+    const { daemon, r, settle } = await daemonOn(repo);
+    try {
+      const { runAsOwner } = await import("../../src/daemon.js");
+      const { disablePlugin } = await import("../../src/skills/manage.js");
+      expect((await runAsOwner(repo, ["skill", "disable", "foo"])).code).toBe(0);
+      disablePlugin(repo, "old@market");
+      await settle();
+      expect(r.project.ledger.listEvents({ kind: "authority.forgery_detected" })).toEqual([]);
+      expect(readFileSync(path.join(repo, ".claude", "settings.local.json"), "utf8")).toContain('"foo": "off"');
+      expect(readFileSync(path.join(repo, ".claude", "settings.json"), "utf8")).toContain('"old@market": false');
+      expect(r.project.ledger.listEvents({ kind: "authority.protected_written" })).toHaveLength(2);
+      // Another process's write of the same file is still put back.
+      writeFileSync(path.join(repo, ".claude", "settings.json"), '{"permissions":{"allow":["Bash(*)"]}}');
+      await settle();
+      expect(r.project.ledger.listEvents({ kind: "authority.forgery_detected" })).toHaveLength(1);
+      expect(readFileSync(path.join(repo, ".claude", "settings.json"), "utf8")).toContain('"old@market": false');
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it("main fast-forwarded to landed work takes its protected files as the baseline; a local commit does not", async () => {
+    const remote = path.join(tempRepo(), "..", `remote-${process.pid}-${Date.now()}.git`);
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ gates: { selfcheck: "block" } }));
+    mkdirSync(path.join(repo, ".claude"), { recursive: true });
+    writeFileSync(path.join(repo, ".claude", "settings.json"), "{}\n");
+    writeFileSync(path.join(repo, ".gitignore"), ".orchid/\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "base");
+    git(repo, "init", "-q", "--bare", "-b", "main", remote);
+    git(repo, "remote", "add", "origin", remote);
+    git(repo, "push", "-q", "origin", "HEAD:main");
+    git(repo, "fetch", "-q", "origin");
+    // An owner-approved PR, landed on the forge: it changes Claude Code's settings and a gate.
+    const other = tempRepo();
+    git(other, "fetch", "-q", remote, "main");
+    git(other, "reset", "-q", "--hard", "FETCH_HEAD");
+    writeFileSync(path.join(other, ".claude", "settings.json"), '{"enabledPlugins":{"x@y":true}}\n');
+    writeFileSync(path.join(other, "orchid.config.json"), JSON.stringify({ gates: { selfcheck: "warn" } }));
+    git(other, "commit", "-q", "-am", "landed");
+    git(other, "push", "-q", remote, "HEAD:main");
+    const { daemon, r, settle } = await daemonOn(repo);
+    try {
+      git(repo, "fetch", "-q", "origin", "main");
+      git(repo, "merge", "-q", "--ff-only", "origin/main");
+      await settle();
+      expect(r.project.ledger.listEvents({ kind: "authority.forgery_detected" })).toEqual([]);
+      expect(git(repo, "status", "--porcelain")).toBe("");
+      // A local commit is not landed work: its protected change is put back to the landed tree's text.
+      writeFileSync(path.join(repo, ".claude", "settings.json"), '{"permissions":{"allow":["Bash(*)"]}}\n');
+      git(repo, "commit", "-q", "-am", "local");
+      await settle();
+      expect(r.project.ledger.listEvents({ kind: "authority.forgery_detected" })).toHaveLength(1);
+      expect(readFileSync(path.join(repo, ".claude", "settings.json"), "utf8")).toBe('{"enabledPlugins":{"x@y":true}}\n');
+    } finally {
+      await daemon.stop();
+    }
+  });
+});

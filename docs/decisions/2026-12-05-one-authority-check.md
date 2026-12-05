@@ -120,6 +120,14 @@ changes on a branch landing unchecked.
 - **The Run recommendation** for a terminal command comes from the OS check, not from whether a
   terminal is attached (a pseudo-terminal is easy to open).
 
+- **Orchid's own protected writes** go through one writer, `writeProtected`, which notes the text
+  for the watch (a final review found the watch flagging a skill turned off from Discord, a
+  plugin disabled after a retire, and an owner-approved PR fast-forwarded onto main, each of
+  which would have turned Idle on). The baseline follows HEAD when it moves to a commit on
+  origin/<base>; that is also why the orchestrator may run exactly `git merge --ff-only
+  origin/<base>` and `git pull --ff-only` in the main checkout, and the hook's advice quotes only
+  commands the shell policy allows (a test checks it).
+
 Limits, stated plainly: an agent runs as the owner's user. It can leave the process tree (double
 fork) and the service (`systemd-run --user`), and it can rewrite or delete the ledger rows and
 events the watch reads, so a careful forger can leave no trace. These checks close the easy paths

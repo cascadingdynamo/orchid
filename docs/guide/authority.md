@@ -92,7 +92,9 @@ These are refused before they run, for the orchestrator and workers alike:
 - The orchestrator's git writing the main checkout's files at all: checkout, switch, restore,
   reset, merge, rebase, cherry-pick, revert, read-tree, stash, am, apply, pull, clean, rm, mv,
   update-index and checkout-index (their read-only forms, like `stash list` and `apply --check`,
-  are fine). Its work lands through PRs, from a stream's worktree.
+  are fine). Its work lands through PRs, from a stream's worktree. The one exception brings the
+  checkout up to date with landed work: `git merge --ff-only origin/<base>` and
+  `git pull --ff-only`.
 - A PR that changes a protected file landing without you: auto-land, `orchid stream merge` and
   `orchid stream pr` look at the branch's diff, and a change to `.claude/settings*.json`, the owner
   keys of orchid.config.json, the purpose, git's config or the ledger asks you once per PR (again
@@ -124,6 +126,15 @@ between two checks is still seen:
   was put back before the watch looked; the alert says what the question unblocked.
 - Deleted ledger events (a gap in their ids), and `.claude/settings*.json` in the main checkout,
   which are put back whole.
+
+Orchid's own writes to these files are not forgeries. Every writer of `.claude/settings*.json`
+and orchid.config.json in Orchid (a skill turned off or on, a plugin disabled after an approved
+retire, attribution, init, adopt) goes through one function, `writeProtected`
+(src/authority/protected-write.ts), which notes the exact text in the daemon's memory; the watch
+accepts that text and records `authority.protected_written`. When the main checkout's HEAD moves
+to a commit on origin/<base> (landed work, whose protected changes waited for your yes), that
+commit's protected files become the baseline, so fast-forwarding main is not a forgery and what is
+put back afterwards is that tree's text.
 
 This also catches you: if you edit the owner keys of orchid.config.json or Claude Code's settings
 by hand while Orchid runs, they are put back. Stop Orchid first, or ask for the change in Discord.

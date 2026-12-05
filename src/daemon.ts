@@ -210,7 +210,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       // While agents run here, owner authority comes from Discord (docs/guide/authority.md): the
       // lock tells the CLI so, and the watch puts back owner writes the daemon did not make.
       const lock = writeSupervisorLock(project.paths.dir, { discord: !!bot });
-      watch = new OwnerWatch(project.ledger, project.paths.root);
+      watch = new OwnerWatch(project.ledger, project.paths.root, { remote: remoteOf(config), base: baseOf(config) });
       watch.start();
       const w = watch;
       const say = (t: string) => log(`[${entry.name}] ${t}`);

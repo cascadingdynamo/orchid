@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { writeProtected } from "../authority/protected-write.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -68,8 +69,7 @@ export function syncClaudeAttribution(root: string, a: Pick<AttributionConfig, "
   const before = readJson(file);
   const after = applyClaudeAttribution(before, a);
   if (JSON.stringify(after) === JSON.stringify(before)) return false;
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(after, null, 2) + "\n");
+  writeProtected(file, JSON.stringify(after, null, 2) + "\n");
   return true;
 }
 

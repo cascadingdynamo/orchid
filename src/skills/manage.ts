@@ -1,4 +1,5 @@
 import { consumeAnswer, isYes } from "../ledger/answers.js";
+import { writeProtected } from "../authority/protected-write.js";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -280,8 +281,7 @@ export function disablePlugin(root: string, id: string): void {
   const file = path.join(root, ".claude", "settings.json");
   const data = readJson(file);
   data.enabledPlugins = { ...((data.enabledPlugins as Record<string, boolean>) ?? {}), [id]: false };
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(data, null, 2) + "\n");
+  writeProtected(file, JSON.stringify(data, null, 2) + "\n");
 }
 
 /** Turn one skill off or on for this project, in .claude/settings.local.json (`skillOverrides`). */
@@ -292,8 +292,7 @@ export function setSkillOverride(root: string, name: string, value: "off" | "on"
   if (value === "on") delete overrides[name];
   else overrides[name] = "off";
   data.skillOverrides = overrides;
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(data, null, 2) + "\n");
+  writeProtected(file, JSON.stringify(data, null, 2) + "\n");
 }
 
 /** After an approved retire: turn the plugin off, file the cleanup task for mentions, remember it. */

@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { editProblem, shellAuthorityProblem } from "../authority/index.js";
 import { gateMode, type OrchidConfig } from "../config.js";
+import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { READ_ONLY_NAMES, readOnlyProblem } from "./readonly.js";
 import { parseShell, type Command, type Redirect } from "../shell/shell.js";
@@ -35,6 +36,9 @@ export interface BashScope {
   cwd?: string;
   /** The main checkout: with it, the protected paths and who-is-calling hold for the shell too (src/authority/bash.ts). */
   root?: string;
+  /** The base branch and its remote, which the orchestrator may fast-forward the main checkout to. */
+  base?: string;
+  remote?: string;
 }
 
 export type BashVerdict = { ok: true } | { ok: false; problem: string };
@@ -138,7 +142,7 @@ export function judgeBash(command: string, scope: BashScope, worker = true): Bas
   if (s.subshells.length) return { ok: false, problem: PARSE_PROBLEM.subshell(s.subshells[0]!) };
   if (s.groups) return { ok: false, problem: PARSE_PROBLEM.group() };
   if (s.background) return { ok: false, problem: PARSE_PROBLEM.background() };
-  const authority = scope.root ? shellAuthorityProblem(command, { kind: worker ? "worker" : "orchestrator", root: scope.root, worktree: scope.worktree, cwd: scope.cwd }) : undefined;
+  const authority = scope.root ? shellAuthorityProblem(command, { kind: worker ? "worker" : "orchestrator", root: scope.root, worktree: scope.worktree, cwd: scope.cwd, base: scope.base, remote: scope.remote }) : undefined;
   if (authority) return { ok: false, problem: authority };
   let cwd = scope.cwd;
   for (const pipeline of s.list.pipelines) {
@@ -193,7 +197,7 @@ export function decidePermission(
     if (kind) return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand) };
     const prefixes = [...new Set([config.hookCommand, "orchid", ...(worker ? config.workerBash : config.orchestratorBash), ...(context.skill ? (config.skillBash ?? []) : [])])];
     // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
-    const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root }, worker);
+    const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config) }, worker);
     if (verdict.ok) return { allow: true };
     return {
       allow: false,
