@@ -89,12 +89,15 @@ export function renderRoadmap(allTasks: Task[], options: RoadmapViewOptions = {}
   return out.join("\n") + "\n";
 }
 
-export const ADR_LABEL = "adr";
+export { ADR_LABEL } from "./issues.js";
 
 /** The body of a decision record issue. */
-export function adrBody(input: { context?: string; decision: string; consequences?: string; status?: string; links?: string[] }): string {
+export function adrBody(input: { context?: string; decision: string; consequences?: string; status?: string; links?: string[]; topic?: string; supersedes?: number[] }): string {
   return [
     `**Status:** ${input.status ?? "accepted"}`,
+    // Read back by `orchid adr add` to refuse a second open record on the same topic.
+    ...(input.topic ? [`**Topic:** ${input.topic}`] : []),
+    ...(input.supersedes?.length ? [`**Supersedes:** ${input.supersedes.map((n) => `#${n}`).join(", ")}`] : []),
     "",
     "## Context",
     input.context?.trim() || "_Why this came up._",
@@ -106,7 +109,7 @@ export function adrBody(input: { context?: string; decision: string; consequence
     input.consequences?.trim() || "_What changes because of it, and what it rules out._",
     ...(input.links?.length ? ["", "## Links", ...input.links.map((l) => `- ${l}`)] : []),
     "",
-    "_Recorded with `orchid adr add`. Link it from the PR that carries it out._",
+    "_Recorded with `orchid adr add`. Link it from the PR that carries it out; change it with `orchid adr amend`._",
   ].join("\n");
 }
 

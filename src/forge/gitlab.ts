@@ -1,5 +1,5 @@
 import type { CheckRun, CiSource } from "../github/ci.js";
-import type { GitHubAccess, Issue, IssueSource, Milestone, PullRequest } from "../github/issues.js";
+import type { GitHubAccess, Issue, IssueComment, IssueSource, Milestone, PullRequest } from "../github/issues.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { execRunner, firstLine, type CliRunner } from "./cli.js";
 import type { PullRequestInfo, PullRequests } from "./pulls.js";
@@ -42,6 +42,24 @@ interface RawGlIssue {
   web_url: string;
 }
 
+interface RawGlNote {
+  author?: { username?: string } | null;
+  created_at: string;
+  body: string;
+  /** GitLab's own notes ("changed the label"), not comments people wrote. */
+  system?: boolean;
+}
+
+/** The last `limit` comments on an issue or merge request (`kind`), oldest first, without GitLab's system notes. */
+async function glNotes(gl: Glab, kind: "issues" | "merge_requests", number: number, limit: number): Promise<IssueComment[]> {
+  const rows = (await gl.api("GET", `${gl.project}/${kind}/${number}/notes`, { sort: "desc", order_by: "created_at", per_page: "100" })) as RawGlNote[];
+  return rows
+    .filter((n) => !n.system)
+    .slice(0, limit)
+    .reverse()
+    .map((n) => ({ author: n.author?.username ?? "unknown", at: n.created_at, body: n.body }));
+}
+
 const glIssue = (r: RawGlIssue): Issue => ({
   number: r.iid,
   id: r.id,
@@ -57,6 +75,10 @@ export class GlabIssueSource implements IssueSource {
   private readonly gl: Glab;
   constructor(repo: string, host?: string, run: CliRunner = execRunner, bin = "glab") {
     this.gl = new Glab(repo, host, run, bin);
+  }
+
+  comments(number: number, limit: number): Promise<IssueComment[]> {
+    return glNotes(this.gl, "issues", number, limit);
   }
 
   async list(label: string): Promise<Issue[]> {
@@ -184,6 +206,7 @@ interface RawGlMr {
   title: string;
   description: string | null;
   state: "opened" | "closed" | "merged" | "locked";
+  labels?: string[];
   source_branch: string;
   target_branch: string;
   sha?: string;
@@ -199,6 +222,7 @@ const glMr = (r: RawGlMr): PullRequestInfo => ({
   head: r.source_branch,
   base: r.target_branch,
   headSha: r.sha,
+  labels: r.labels,
 });
 
 export class GlabPullRequests implements PullRequests {
@@ -234,6 +258,16 @@ export class GlabPullRequests implements PullRequests {
 
   async requiredChecks(): Promise<string[] | undefined> {
     return undefined;
+  }
+
+  /** GitLab reports a reviewer's "request changes" only as the MR's merge status. */
+  async changesRequested(number: number): Promise<string[]> {
+    const mr = (await this.gl.api("GET", `${this.gl.project}/merge_requests/${number}`)) as { detailed_merge_status?: string };
+    return mr.detailed_merge_status === "requested_changes" ? ["a reviewer"] : [];
+  }
+
+  comments(number: number, limit: number): Promise<IssueComment[]> {
+    return glNotes(this.gl, "merge_requests", number, limit);
   }
 }
 

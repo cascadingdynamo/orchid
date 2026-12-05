@@ -1,4 +1,6 @@
+import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { taskKind } from "../ledger/spec.js";
+import { effectiveMode } from "../ledger/modes.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -52,6 +54,33 @@ export function healthRecord(ledger: Ledger, taskId: string): HealthRecord | und
 
 export function healthOn(config: OrchidConfig): boolean {
   return METRICS.some((m) => config.health.metrics[m].on);
+}
+
+/**
+ * A spike skips ratchets while it explores, but cannot reach main until they pass. `block` is
+ * the refusal when a spike in the stream holds the merge; `notes` are warnings to show. Both
+ * `orchid stream merge` and Orchid's own landing pass ask here.
+ */
+export function spikeHold(ledger: Ledger, config: OrchidConfig, stream: string, force = false): { block?: string; notes: string[] } {
+  const notes: string[] = [];
+  if (!healthOn(config)) return { notes };
+  for (const t of ledger.listTasks().filter((x) => x.stream_id === stream && isSpike(ledger, x.id))) {
+    const record = healthRecord(ledger, t.id);
+    const findings = record?.findings.filter((f) => !f.allowedBy) ?? [];
+    if (record && !findings.length) continue;
+    const gate = findings.some((f) => f.behavioural) || !record ? "ratchet" : "ratchet_vanity";
+    const mode = effectiveMode(ledger, config, gate, t);
+    const what = `${t.id} is a spike and cannot merge until its ratchets pass: ${record ? findings.slice(0, 3).map(formatFinding).join("; ") : "it has no health check"}. Run orchid health --task ${t.id}.`;
+    if ((mode === "block" || mode === "strict") && !force) {
+      ledger.logEvent("gate.blocked", { gate, stream, task: t.id, reason: what });
+      return { block: what, notes };
+    }
+    if (mode !== "off") {
+      ledger.logEvent(force ? "gate.forced" : "gate.would_block", { gate, stream, task: t.id, reason: what });
+      notes.push(what);
+    }
+  }
+  return { notes };
 }
 
 interface Touched {
@@ -141,12 +170,12 @@ function grantedNotes(ledger: Ledger): Baseline["notes"] {
     let approved: string | undefined;
     if (e.question === undefined) approved = "owner";
     else {
-      const q = ledger.getQuestion(e.question);
+      const q = consumeAnswer(ledger, e.question);
       if (!q || q.status === "open") {
         keep.push(e);
         continue;
       }
-      if (q.status === "answered" && /^(y|yes|approve|approved|ok)$/i.test((q.answer ?? "").trim())) approved = `owner, question #${e.question}`;
+      if (isYes(q)) approved = `owner, question #${e.question}`;
     }
     keep.push(e);
     if (approved) out.push({ metric: e.metric, scope: e.scope, value: e.value, reason: e.reason, ...(e.until ? { until: e.until } : {}), approved, at: new Date().toISOString() });
@@ -223,8 +252,7 @@ export function runHealthCheck(input: HealthCheckInput): HealthCheckResult {
 
 /** A plan's planned regressions count only once the owner approved them at planning (question tagged regression:<task>). */
 export function plannedApproved(ledger: Ledger, task: Task): boolean {
-  const q = ledger.listQuestions().filter((x) => x.agent_id === `regression:${task.id}`).at(-1);
-  return Boolean(q && q.status === "answered" && /^(y|yes|approve|approved|ok)$/i.test((q.answer ?? "").trim()));
+  return isYes(consumeAnswer(ledger, ledger.listQuestions().filter((x) => x.agent_id === `regression:${task.id}`).at(-1)));
 }
 
 /** Failed ratchet checks and flagged gaming for a task: they share the task's retry budget. A missing health check is not a failure. */

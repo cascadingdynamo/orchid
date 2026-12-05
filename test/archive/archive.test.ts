@@ -47,6 +47,10 @@ describe("archive, never delete", () => {
     writeFileSync(path.join(repo, "scratch.log"), "x");
     expect(deletedByCommand("rm -f src/a.ts scratch.log && git rm src/a.ts", repo, repo)).toEqual(["src/a.ts"]);
     expect(deletedByCommand("git rm --cached src/a.ts", repo, repo)).toEqual([]);
+    // Read as bash reads it: quotes, cd, subshells and sh -c.
+    expect(deletedByCommand("cd src && rm 'a.ts'", repo, repo)).toEqual(["src/a.ts"]);
+    expect(deletedByCommand("(cd src) && rm a.ts", repo, repo)).toEqual([]);
+    expect(deletedByCommand(`sh -c "git -C ${repo} rm src/a.ts"`, "/", repo)).toEqual(["src/a.ts"]);
     expect(gateMode({ ...DEFAULT_CONFIG, enforcement: "warn" }, "delete")).toBe("block");
 
     const p = new Project(projectPaths(repo, {}), new FakeSessionProbe());

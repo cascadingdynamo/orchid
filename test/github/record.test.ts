@@ -10,6 +10,7 @@ import { renderRoadmap } from "../../src/github/roadmap.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { GENERATED_ROADMAP, roadmapPhase, roadmapSection } from "../../src/ledger/plans.js";
 import { git, tempRepo } from "../helpers.js";
+import { afterMerged } from "../../src/streams/merge.js";
 
 const ROADMAP = `# Roadmap
 
@@ -74,7 +75,7 @@ describe("GitHub as the record", () => {
     // A second pass changes nothing and does not comment on what it just filed.
     const again = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
     expect([again.created, again.milestones, again.epics, again.closedIssues, again.wroteBack]).toEqual([[], [], [], [], []]);
-    expect(gh.comments).toEqual([]);
+    expect(gh.posted).toEqual([]);
 
     // The stream's PR shows up, missing one of its issues.
     const [n1, n2] = [ledger.getTask("T1")!.issue!, ledger.getTask("T2")!.issue!];
@@ -85,9 +86,23 @@ describe("GitHub as the record", () => {
     ledger.updateTask("T2", { status: "done" });
     const done = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
     expect(done.prLinks).toEqual([{ stream: "parser", pr: 40, missing: [n2] }]);
-    expect(done.closedIssues.sort()).toEqual(["T1", "T2"]);
+    // Done, but the PR is not merged: the work is not on main, so the issues stay open.
+    expect(done.closedIssues).toEqual([]);
+    expect(done.waiting.map((w) => w.task).sort()).toEqual(["T1", "T2"]);
+    expect(gh.issues.get(n1)).toMatchObject({ state: "open" });
+    expect(gh.issues.get(n1)!.labels).toContain("orchid:waiting-to-land");
+    expect(gh.posted).toContainEqual({ number: n1, body: "Done on `orchid/parser`, waiting to land on main. PR #40 carries it. This issue closes when the work is on main." });
+    expect(gh.issues.get(epic1)!.state).toBe("open");
+    // Said once, not every pass.
+    await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
+    expect(gh.posted.filter((c) => c.number === n1)).toHaveLength(1);
+
+    gh.pulls.set("orchid/parser", { number: 40, url: "https://github.com/me/app/pull/40", body: `Closes #${n1}\nCloses #${n2}`, state: "closed", merged: true });
+    const landed = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
+    expect(landed.closedIssues.sort()).toEqual(["T1", "T2"]);
+    expect(gh.issues.get(n1)!.labels).not.toContain("orchid:waiting-to-land");
     expect(gh.issues.get(n1)).toMatchObject({ state: "closed", stateReason: "completed" });
-    expect(gh.comments).toContainEqual({ number: n1, body: "Done in PR #40. `npm test` passed on abcdef1234 (orchid run #1, test)." });
+    expect(gh.posted).toContainEqual({ number: n1, body: "Done in PR #40. `npm test` passed on abcdef1234 (orchid run #1, test)." });
     // Every task in phase 1 is done, so its epic closes.
     expect(gh.issues.get(epic1)!.state).toBe("closed");
     expect(ledger.listEvents().some((e) => e.kind === "gate.would_block" && (e.payload as { gate: string }).gate === "pr_links")).toBe(true);
@@ -113,7 +128,7 @@ describe("GitHub as the record", () => {
     ledger.updateTask("K1", { status: "done" });
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(113)!.state).toBe("open");
-    expect(gh.comments.at(-1)!.body).toBe("K1 (One file-I/O seam) is done; K2 still open here.");
+    expect(gh.posted.at(-1)!.body).toBe("K1 (One file-I/O seam) is done; K2 still open here.");
     ledger.updateTask("K2", { status: "done" });
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(113)!.state).toBe("closed");
@@ -126,7 +141,7 @@ describe("GitHub as the record", () => {
     const r = await syncGitHub(ledger, config, gh);
     expect(r.unverified).toEqual(["K1"]);
     expect(gh.issues.get(113)!.state).toBe("open");
-    expect(gh.comments).toEqual([]);
+    expect(gh.posted).toEqual([]);
     expect(formatRecordResult(r)).toContain("Left open: the issues of K1, marked done with no passing `orchid run` recorded.");
     // A failing or dirty run is not evidence either.
     const dirty = ledger.startRun({ task_id: "K1", kind: "test", command: "npm test", cwd: "/r", commit_sha: "f00", clean: false });
@@ -135,6 +150,75 @@ describe("GitHub as the record", () => {
     passed(ledger, "K1");
     expect((await syncGitHub(ledger, config, gh)).closedIssues).toEqual(["K1"]);
     expect(gh.issues.get(113)!.state).toBe("closed");
+  });
+
+  it("keeps a shared issue open until every task on it has landed", async () => {
+    const { ledger, config, gh } = setup({ roadmap: false });
+    gh.add({ number: 113, title: "Tests that race real disk work", labels: [] });
+    ledger.addStream({ id: "io", branch: "orchid/io" });
+    ledger.addTask({ id: "K1", title: "Seam", status: "planned", roadmap_ref: "Task 1: Seam (#113)" });
+    ledger.addTask({ id: "K2", title: "Helpers", status: "planned", roadmap_ref: "Task 2: Helpers (#113)", stream_id: "io" });
+    await syncGitHub(ledger, config, gh);
+    passed(ledger, "K1");
+    passed(ledger, "K2");
+    ledger.updateTask("K2", { status: "done" });
+    ledger.updateTask("K1", { status: "done" });
+    const r = await syncGitHub(ledger, config, gh);
+    expect(r.waiting.map((w) => w.task)).toEqual(["K2"]);
+    expect(gh.issues.get(113)!.state).toBe("open");
+    expect(gh.posted.map((c) => c.body)).toContain("K1 (Seam) is done; K2 still open here.");
+    ledger.updateStream("io", { status: "merged" });
+    await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(113)!.state).toBe("closed");
+  });
+
+  it("asks git whether the work is on main: a commit on the remote main lands the task", async () => {
+    const { ledger, config, gh } = setup({ roadmap: false });
+    ledger.addStream({ id: "parser", branch: "orchid/parser" });
+    ledger.addTask({ id: "T1", title: "Tokenizer", status: "ready", stream_id: "parser" });
+    await syncGitHub(ledger, config, gh);
+    passed(ledger, "T1", "c0ffee");
+    ledger.updateTask("T1", { status: "done" });
+    const onMain = new Set<string>();
+    const probe = { onBranch: () => true, onBase: (sha: string) => onMain.has(sha) };
+    expect((await syncGitHub(ledger, config, gh, { probe })).waiting).toEqual([{ task: "T1", branch: "orchid/parser", pr: undefined }]);
+    onMain.add("c0ffee");
+    expect((await syncGitHub(ledger, config, gh, { probe })).closedIssues).toEqual(["T1"]);
+  });
+
+  it("links issues with the forge's own web links", async () => {
+    const { ledger, config, gh } = setup({ roadmap: false });
+    ledger.addStream({ id: "parser", branch: "orchid/parser" });
+    ledger.addTask({ id: "T1", title: "Tokenizer", status: "ready", stream_id: "parser" });
+    const { forgeLinks } = await import("../../src/forge/forge.js");
+    await syncGitHub(ledger, config, gh, { links: forgeLinks("gitlab", "me/app") });
+    const links = ledger.listEvents().filter((e) => e.kind === "stream.links").at(-1)!.payload as { issues: { url: string }[] };
+    expect(links.issues[0]!.url).toBe("https://gitlab.com/me/app/-/issues/1");
+  });
+
+  it("reopens the issues of reverted work once, linking the revert PR", async () => {
+    const { ledger, config, gh } = setup({ roadmap: false });
+    ledger.addStream({ id: "parser", branch: "orchid/parser" });
+    ledger.addTask({ id: "T1", title: "Tokenizer", status: "ready", stream_id: "parser" });
+    await syncGitHub(ledger, config, gh);
+    passed(ledger, "T1");
+    ledger.updateTask("T1", { status: "done" });
+    ledger.updateStream("parser", { status: "merged" });
+    await syncGitHub(ledger, config, gh);
+    const n = ledger.getTask("T1")!.issue!;
+    expect(gh.issues.get(n)!.state).toBe("closed");
+    // The revert of parser lands.
+    ledger.addStream({ id: "parser-revert", branch: "revert/parser" });
+    ledger.setSetting("revert.of:parser-revert", JSON.stringify({ of: "parser", pr: 101, url: "https://github.com/me/app/pull/101" }));
+    ledger.updateStream("parser-revert", { status: "merged" });
+    afterMerged(ledger, "parser-revert");
+    expect(ledger.getTask("T1")).toMatchObject({ status: "planned", stream_id: null });
+    await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(n)!.state).toBe("open");
+    const notes = gh.posted.filter((c) => c.number === n && c.body.includes("reverted"));
+    expect(notes).toEqual([{ number: n, body: "Reopened: the work for T1 was reverted in [PR #101](https://github.com/me/app/pull/101), so it is planned again in Orchid." }]);
+    await syncGitHub(ledger, config, gh);
+    expect(gh.posted.filter((c) => c.number === n && c.body.includes("reverted"))).toHaveLength(1);
   });
 
   it("lets GitHub win on title, milestone and priority", async () => {
@@ -169,7 +253,7 @@ describe("GitHub as the record", () => {
     const r = await syncGitHub(ledger, cfg, gh);
     expect(r.reopened).toEqual([n]);
     expect(gh.issues.get(n)!.state).toBe("open");
-    expect(gh.comments.some((c) => c.number === n && c.body.startsWith("Seen again"))).toBe(true);
+    expect(gh.posted.some((c) => c.number === n && c.body.startsWith("Seen again"))).toBe(true);
   });
 
   it("mirrors tasks onto the Projects board", async () => {
@@ -292,6 +376,61 @@ describe("orchid github, roadmap and adr commands", () => {
     expect(note).toContain("## Decision\nOne file, no server.");
   });
 
+  it("refuses a second open ADR for the same task or topic unless it supersedes, and amends instead", async () => {
+    const dir = repo({ github: { repo: "me/app" } });
+    const gh = new FakeIssueSource();
+    await orchid(dir, ["task", "add", "T1", "Landing"], gh);
+    expect((await orchid(dir, ["adr", "add", "PR-only landing", "--decision", "Streams land through PRs.", "--task", "T1", "--topic", "stream landing"], gh)).out).toContain("Filed ADR #1");
+    expect(gh.issues.get(1)!.body).toContain("**Topic:** stream landing");
+
+    // Same task: refused, and told how to amend.
+    let r = await orchid(dir, ["adr", "add", "Landing hook", "--decision", "A hook blocks direct pushes.", "--task", "T1"], gh);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('ADR #1 "ADR: PR-only landing" is already open for task T1');
+    expect(r.err).toContain('orchid adr amend 1 --text "..."');
+    expect(r.err).toContain("--supersedes 1");
+    // Same topic, filed by anyone (read from the issue body): refused too.
+    r = await orchid(dir, ["adr", "add", "Landing again", "--decision", "PRs only.", "--topic", "Stream landing"], gh);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('for topic "stream landing"');
+    expect(gh.issues.size).toBe(1);
+
+    // Amend: a comment on the open ADR, no new issue.
+    r = await orchid(dir, ["adr", "amend", "1", "--text", "The hook is a guardrail; the owner may still push."], gh);
+    expect(r.code).toBe(0);
+    expect(gh.posted).toEqual([{ number: 1, body: expect.stringMatching(/^\*\*Amendment \(\d{4}-\d{2}-\d{2}\):\*\* The hook is a guardrail; the owner may still push\.$/) }]);
+    expect(gh.issues.size).toBe(1);
+    expect((await orchid(dir, ["adr", "amend", "9", "--text", "x"], gh)).err).toContain("No decision record #9");
+
+    // Superseding: the new one files, and the old one is closed with a pointer.
+    r = await orchid(dir, ["adr", "add", "Landing v2", "--decision", "Merge queue.", "--task", "T1", "--supersedes", "1"], gh);
+    expect(r.out).toContain("Filed ADR #2");
+    expect(gh.issues.get(2)!.body).toContain("**Supersedes:** #1");
+    expect(gh.issues.get(1)!.state).toBe("closed");
+    expect(gh.posted.at(-1)).toEqual({ number: 1, body: "Superseded by #2." });
+  });
+
+  it("amends and supersedes decision files when GitHub is off", async () => {
+    const plain = repo({});
+    const date = new Date().toISOString().slice(0, 10);
+    await orchid(plain, ["adr", "add", "Use SQLite", "--decision", "One file, no server.", "--topic", "storage"]);
+    const file = path.join(plain, "docs", "decisions", `${date}-use-sqlite.md`);
+    let r = await orchid(plain, ["adr", "add", "Use Postgres", "--decision", "A server.", "--topic", "storage", "--reason", "different"]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`${date}-use-sqlite "Use SQLite" is already open for topic "storage"`);
+    expect(r.err).toContain(`orchid adr amend ${date}-use-sqlite --text "..."`);
+
+    r = await orchid(plain, ["adr", "amend", `${date}-use-sqlite`, "--text", "WAL mode on."]);
+    expect(r.out).toBe(`Amended ${date}-use-sqlite in docs/decisions/${date}-use-sqlite.md.`);
+    await orchid(plain, ["adr", "amend", `${date}-use-sqlite`, "--text", "Busy timeout 5s."]);
+    expect(readFileSync(file, "utf8")).toContain(`## Amendments\n\n- ${date}: WAL mode on.\n- ${date}: Busy timeout 5s.\n`);
+
+    r = await orchid(plain, ["adr", "add", "Use Postgres", "--decision", "A server.", "--topic", "storage", "--supersedes", `${date}-use-sqlite`]);
+    expect(r.out).toBe(`Recorded "Use Postgres" in docs/decisions/${date}-use-postgres.md.`);
+    expect(readFileSync(file, "utf8")).toMatch(/status: superseded\nsuperseded-by: \d{4}-\d{2}-\d{2}-use-postgres/);
+    expect(readFileSync(path.join(plain, "docs", "decisions", `${date}-use-postgres.md`), "utf8")).toMatch(/status: active\nsupersedes: \d{4}-\d{2}-\d{2}-use-sqlite/);
+  });
+
   it("renders ROADMAP.md, and next stops reading it for gaps", async () => {
     const dir = repo({ github: { repo: "me/app" } });
     const gh = new FakeIssueSource();
@@ -350,8 +489,12 @@ describe("orchid github, roadmap and adr commands", () => {
     const gh = new FakeIssueSource();
     await orchid(dir, ["stream", "open", "parser", "--branch", "orchid/parser"], gh);
     await orchid(dir, ["task", "add", "T1", "Tokenizer", "--ref", "Tokenizer", "--stream", "parser", "--status", "planned"], gh);
+    await orchid(dir, ["task", "add", "T2", "Split the parser", "--ref", "Split", "--stream", "parser", "--status", "planned"], gh);
     await orchid(dir, ["issues", "sync"], gh);
     gh.pulls.set("orchid/parser", { number: 7, url: "u", body: "No links", state: "open", merged: false });
+    // Planned work merely routed to the stream is not in its PR: nothing to link yet.
+    expect((await orchid(dir, ["issues", "sync"], gh)).out).not.toContain("does not link");
+    new Ledger(path.join(dir, ".orchid", "orchid.db")).updateTask("T1", { status: "done" });
     const sync = await orchid(dir, ["issues", "sync"], gh);
     expect(sync.out).toContain('PR #7 (stream parser) does not link issue(s) #1');
     let r = await orchid(dir, ["stream", "update", "parser", "--status", "merged"], gh);

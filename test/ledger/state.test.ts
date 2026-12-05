@@ -47,6 +47,11 @@ describe("renderStateMarkdown", () => {
           default_answer: null,
           expires_at: null,
           multi: false,
+          subject: null,
+          action: null,
+          unblocks: null,
+          acted_at: null,
+          notes: [],
         },
       ],
       worktrees: [

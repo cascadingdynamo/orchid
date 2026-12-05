@@ -31,6 +31,10 @@ All are off by default; the node and python presets turn on `fileLines` with a b
 - The first run writes bars for what is over budget today, so nothing is flagged
   retroactively.
 
+`orchid check` judges only what the branch adds: its duplicate scan skips blocks a file
+already had at the merge base, and what warn mode would refuse is logged once per task and
+finding, not on every run.
+
 `orchid health --task <id>` judges what the branch touched and records it for the done gate.
 It never runs per commit. Type and lint errors can block; file size, complexity, duplication,
 coverage and lint warnings warn unless `health.blockVanity` is set.
@@ -47,7 +51,7 @@ When getting worse is right:
 - **An exception:** `orchid ratchet allow <metric> <scope> --task <id> --reason "..."`. An
   agent's request is a yes/no question for you. Strict tasks get none.
 - **A spike:** `orchid task spike <id>` skips the ratchets, but its stream cannot merge until
-  they pass.
+  they pass, whether Orchid merges it or someone runs `orchid stream merge`.
 
 A refused ratchet counts toward the task's retry budget, and then the task comes to you. The
 reviewer flags gaming (`orchid task review <id> --verdict gaming`), which counts the same.
@@ -56,8 +60,9 @@ reviewer flags gaming (`orchid task review <id> --verdict gaming`), which counts
 
 `orchid sweep` (and the daemon, weekly) files maintenance candidates in the inbox: the largest
 files, hotspots, duplicated code, areas without tests, bugs that keep coming back, and stale
-docs. Each has a cost and a benefit, and a weekly poll lets you rank them. The top picks move
-into the `maintenance` lane, which gets about 20% of stream time (`maintenance.share`). Plans
+docs. Each has a cost and a benefit, and a weekly poll lets you rank them. Your top picks move
+into the `maintenance` lane, which gets about 20% of stream time (`maintenance.share`); with no
+votes nothing is picked and the poll waits for you. Plans
 and handoffs list "Redo-better candidates".
 
 ## Standard checks
@@ -83,6 +88,8 @@ and handoffs list "Redo-better candidates".
   example.
 - **Decisions.** Each decision needs a `topic:`; two active decisions on one topic are flagged
   until they are merged or marked distinct ([decisions as data](operations.md#decisions-as-data)).
+  New ones cannot get there through `orchid adr add`: it refuses while one is open for the same
+  task or topic, and points at `orchid adr amend`.
 - **Generated sections.** `<!-- orchid:generated commands|config|skills -->` blocks are
   rewritten by `orchid docs gen` and compared by the check.
 - **Size, without fixed limits.** Hubs (README, CLAUDE.md, docs/README.md) link to topic

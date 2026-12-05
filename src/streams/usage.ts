@@ -23,6 +23,8 @@ export interface Budget {
   reason?: string;
   /** Remaining quota share over remaining time share, for the window that decided: 1 is even pace. */
   pace?: number;
+  /** Saved readings left out because they are too old to trust, one line each. */
+  stale?: string[];
 }
 
 export interface UsageConfig {
@@ -53,6 +55,11 @@ export interface UsageConfig {
   share: number;
   /** Higher goes first for slots other projects leave free (default 0). */
   priority: number;
+  /**
+   * Optional. A saved reading older than this many hours no longer counts. Default: the
+   * window's length (5 hours, 7 days), or 6 hours for a reading without a known window.
+   */
+  maxReadingAgeHours?: number;
   /** Streams across every project on this account. Default: the largest maxStreams of the running projects. */
   accountStreams?: number;
 }
@@ -82,6 +89,22 @@ export interface UsageReading {
   resetsAt?: number;
 }
 
+/** A reading as the supervisor saves it: when it was taken and by which project. */
+export interface SavedReading extends UsageReading {
+  /** ISO time the reading arrived. */
+  at?: string;
+  /** The project whose session reported it. */
+  from?: string;
+}
+
+/**
+ * How long a refusal without a reset time holds new streams before one probe session may try.
+ * The supervisor's first back-off step uses the same wait.
+ */
+export const LIMIT_RETRY_MS = 15 * 60_000;
+/** Allowed clock skew before a reading counts as dated in the future. */
+const SKEW_MS = 5 * 60_000;
+
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 function timeLeft(ms: number): string {
   if (ms >= 24 * HOUR) return `${(ms / (24 * HOUR)).toFixed(1)} days`;
@@ -89,12 +112,45 @@ function timeLeft(ms: number): string {
   return `${Math.max(1, Math.round(ms / 60_000))} minutes`;
 }
 
-/** The budget one reading allows, or undefined when it says nothing (stale, or no figure and no warning). */
-export function readingBudget(r: UsageReading, usage: UsageConfig, maxStreams: number, now: number): Budget | undefined {
+const windowName = (r: UsageReading) => (r.window ? r.window.replace(/_/g, "-") : "usage");
+const takenAt = (r: SavedReading) => (r.at ? Date.parse(r.at) : NaN);
+const ageText = (ms: number) => (ms < 60_000 ? "under a minute" : timeLeft(ms));
+const sourceText = (r: SavedReading) => (r.from ? `from ${r.from}` : "source not recorded");
+
+/** How old a saved reading may be and still count. */
+export function maxReadingAge(r: UsageReading, usage: UsageConfig): number {
+  if (usage.maxReadingAgeHours !== undefined) return usage.maxReadingAgeHours * HOUR;
+  return (r.window ? WINDOW_MS[r.window] : undefined) ?? 6 * HOUR;
+}
+
+/**
+ * Why a saved reading is too old to trust, or undefined when it still counts. A reading
+ * without a time is judged by its reset time alone, as before readings carried one.
+ * Old readings must not block: while nothing runs, no session reports a newer one.
+ */
+export function staleReading(r: SavedReading, usage: UsageConfig, now: number): string | undefined {
+  const t = takenAt(r);
+  if (!Number.isFinite(t)) return undefined;
+  if (t > now + SKEW_MS) return `${windowName(r)} reading dated ${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC, in the future (${sourceText(r)}): ignored`;
+  if (now - t > maxReadingAge(r, usage)) return `${windowName(r)} reading ${ageText(now - t)} old (${sourceText(r)}): stale, ignored`;
+  return undefined;
+}
+
+/** The budget one reading allows, or undefined when it says nothing (its window reset, or no figure and no warning). */
+export function readingBudget(r: SavedReading, usage: UsageConfig, maxStreams: number, now: number): Budget | undefined {
+  // Past its reset time the window has started over: nothing of it is used.
   if (r.resetsAt && r.resetsAt <= now) return undefined;
   const halfCap = Math.max(1, Math.floor(maxStreams / 2));
-  const name = r.window ? r.window.replace(/_/g, "-") : "usage";
+  const name = windowName(r);
   const used = typeof r.utilization === "number" ? r.utilization : undefined;
+  if (r.status === "rejected" && !r.resetsAt) {
+    // No reset time to wait for: hold briefly, then let one session try, so a fresh reading replaces this one.
+    const ago = now - takenAt(r);
+    if (ago < LIMIT_RETRY_MS) {
+      return { cap: 0, level: "hard", reason: `Claude Code refused a session and gave no reset time: no new streams for ${timeLeft(LIMIT_RETRY_MS - ago)}` };
+    }
+    return { cap: 1, level: "soft", reason: `Claude Code refused a session${Number.isFinite(ago) ? ` ${ageText(ago)} ago` : ""} and gave no reset time: one probe session to get a fresh reading` };
+  }
   if (r.status === "rejected" || (used !== undefined && used >= usage.hardLimit)) {
     return { cap: 0, level: "hard", reason: `usage at the hard limit${used !== undefined ? ` (${pct(used)} of the ${name} window)` : ""}: no new streams` };
   }
@@ -128,22 +184,24 @@ const RANK: Record<UsageLevel, number> = { limited: 0, hard: 1, soft: 2, ok: 3, 
  * The latest reading for each window, saved by the supervisor. Falls back to the single
  * `usage.last`. With an account (several projects on one login), the newest reading of each
  * window from any project counts, so a quiet project paces by its busy neighbour's readings.
+ * Readings `unusable` flags (stale, future-dated) lose to any usable one of their window, so a bad
+ * reading never hides a good one; a window with only unusable readings keeps its newest, to be reported.
  */
-export function usageReadings(ledger: Ledger, account?: Pick<Account, "readings">): UsageReading[] {
+export function usageReadings(ledger: Ledger, account?: Pick<Account, "readings">, unusable: (r: SavedReading) => boolean = () => false): SavedReading[] {
   const rows = ledger.db.prepare("SELECT value FROM kv WHERE key LIKE 'usage.window.%'").all() as { value: string }[];
-  const out = rows.map((r) => JSON.parse(r.value) as UsageReading & { at?: string });
+  const out = rows.map((r) => JSON.parse(r.value) as SavedReading);
   if (!out.length) {
     const last = ledger.getSetting("usage.last");
-    if (last) out.push(JSON.parse(last) as UsageReading);
+    if (last) out.push(JSON.parse(last) as SavedReading);
   }
-  if (!account) return out;
-  const by = new Map<string, UsageReading & { at?: string }>();
-  for (const r of [...out, ...(account.readings() as (UsageReading & { at?: string })[])]) {
+  const by = new Map<string, { r: SavedReading; ok: boolean }>();
+  for (const r of [...out, ...((account?.readings() ?? []) as SavedReading[])]) {
     const key = r.window ?? "usage";
+    const ok = !unusable(r);
     const had = by.get(key);
-    if (!had || (r.at ?? "") > (had.at ?? "")) by.set(key, r);
+    if (!had || (ok && !had.ok) || (ok === had.ok && (r.at ?? "") > (had.r.at ?? ""))) by.set(key, { r, ok });
   }
-  return [...by.values()];
+  return [...by.values()].map((x) => x.r);
 }
 
 /** Usage reserved for scheduled jobs (`orchid schedule`): a share of the limit, until the job runs. */
@@ -162,13 +220,22 @@ export function usageBudget(ledger: Ledger, config: OrchidConfig, now = Date.now
   if (until) return { cap: 0, level: "limited", reason: `the account reached its usage limit (another project hit it); it resets ${new Date(until).toISOString().slice(0, 16).replace("T", " ")} UTC` };
   let best: Budget = { cap: max, level: "ok" };
   let boost: Budget | undefined;
+  const stale: string[] = [];
   const reserved = reservations(ledger, now);
-  for (const raw of usageReadings(ledger, account)) {
+  for (const raw of usageReadings(ledger, account, (r) => staleReading(r, config.usage, now) !== undefined)) {
+    const old = staleReading(raw, config.usage, now);
+    if (old) {
+      stale.push(old);
+      continue;
+    }
     // Usage the owner reserved for a scheduled job counts as used, so streams leave room for it.
     const held = reserved.filter((x) => !raw.resetsAt || x.until < raw.resetsAt).reduce((n, x) => n + x.share, 0);
     const r = held && typeof raw.utilization === "number" ? { ...raw, utilization: raw.utilization + held } : raw;
-    const b = readingBudget(r, config.usage, max, now);
-    if (!b) continue;
+    const found = readingBudget(r, config.usage, max, now);
+    if (!found) continue;
+    // Name the reading behind a slowdown, so the owner can tell a real reading from a leftover one.
+    const t = takenAt(raw);
+    const b = found.reason && found.level !== "boost" ? { ...found, reason: `${found.reason} (reading ${Number.isFinite(t) ? `${ageText(now - t)} old` : "time not recorded"}, ${sourceText(raw)})` } : found;
     if (b.level === "boost") {
       boost ??= b;
       continue;
@@ -177,5 +244,12 @@ export function usageBudget(ledger: Ledger, config: OrchidConfig, now = Date.now
     else if (b.fixOnly && best.level === "soft") best = { ...best, fixOnly: true };
   }
   // A boost needs every other window to be on pace.
-  return best.level === "ok" && boost ? boost : best;
+  const out = best.level === "ok" && boost ? boost : best;
+  return stale.length ? { ...out, stale } : out;
+}
+
+/** What the usage budget says, for `orchid status` and `orchid stream list`: nothing when all is well. */
+export function usageLines(b: Budget): string[] {
+  const lines = b.level !== "ok" && b.reason ? [`Usage: ${b.reason}.`] : [];
+  return [...lines, ...(b.stale ?? []).map((x) => `Usage: ${x}.`)];
 }

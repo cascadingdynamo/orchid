@@ -46,3 +46,25 @@ describe("the warn-mode standard", () => {
     expect(err.join("\n")).toMatch(/Warning \(block mode would refuse this\): Orchid warning W\w{6} \[evidence\]/);
   });
 });
+
+describe("warnings settle when their check runs again", () => {
+  it("resolves a gate warning when the same move passes, keeps one per problem across commits, and counts per gate", async () => {
+    const { enforce } = await import("../../src/ledger/gates.js");
+    const { describeWarningCounts, warningCounts, settleWarnings } = await import("../../src/ledger/warnings.js");
+    const l = new Ledger(path.join(tempDir(), "orchid.db"));
+    const task = l.addTask({ id: "T1", title: "t" });
+    const fail = (sha: string) => ({ ok: false as const, gate: "evidence", reason: `T1 has no passing run on ${sha} from a clean tree.` });
+    enforce(l, "warn", task, "done", fail("abcdef1234"));
+    enforce(l, "warn", task, "done", fail("0123456789"));
+    expect(openWarnings(l, "T1")).toHaveLength(1);
+    raiseWarning(l, W);
+    expect(describeWarningCounts(warningCounts(l))).toBe("Warnings: 2 open (evidence 1, comments 1).");
+    enforce(l, "warn", task, "done", { ok: true });
+    expect(openWarnings(l, "T1").map((w) => w.rule)).toEqual(["comments"]);
+    // A finding that comes back after it was resolved is a new warning.
+    expect(settleWarnings(l, "T1", (w) => w.rule === "comments", [])).toHaveLength(1);
+    expect(raiseWarning(l, W).show).toBeTruthy();
+    expect(openWarnings(l, "T1")).toHaveLength(1);
+    l.close();
+  });
+});

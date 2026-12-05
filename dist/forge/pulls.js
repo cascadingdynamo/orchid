@@ -1,3 +1,4 @@
+import { ghComments } from "../github/issues.js";
 import { execRunner } from "./cli.js";
 const ghPull = (r) => ({
     number: r.number,
@@ -9,6 +10,7 @@ const ghPull = (r) => ({
     head: r.head.ref,
     base: r.base.ref,
     headSha: r.head.sha,
+    labels: r.labels?.map((l) => l.name),
 });
 /** GitHub through `gh api`. */
 export class GhPullRequests {
@@ -52,6 +54,10 @@ export class GhPullRequests {
     async merge(number, sha) {
         await this.api(["-X", "PUT", `repos/${this.repo}/pulls/${number}/merge`, "-f", `sha=${sha}`, "-f", "merge_method=merge"]);
     }
+    async changesRequested(number) {
+        const rows = (await this.api(["-X", "GET", `repos/${this.repo}/pulls/${number}/reviews`, "-f", "per_page=100"]));
+        return latestReviewers(rows.map((r) => ({ who: r.user?.login ?? "someone", state: r.state })), "CHANGES_REQUESTED", ["COMMENTED", "PENDING"]);
+    }
     async requiredChecks(branch) {
         try {
             const r = (await this.api(["-X", "GET", `repos/${this.repo}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`]));
@@ -63,6 +69,9 @@ export class GhPullRequests {
             return undefined;
         }
     }
+    comments(number, limit) {
+        return ghComments((args) => this.run(this.bin, ["api", ...args]), this.repo, number, limit);
+    }
 }
 /** In-memory PRs for tests. `merge` marks the PR merged and calls `onMerge`, if set. */
 export class FakePullRequests {
@@ -70,6 +79,8 @@ export class FakePullRequests {
     calls = [];
     /** What branch protection requires, by branch. */
     protection = new Map();
+    /** Comments per PR number, oldest first. */
+    conversation = new Map();
     /** The head commit each branch's PR reports; default: whatever `headOf` returns. */
     headOf = () => undefined;
     onMerge;
@@ -112,10 +123,29 @@ export class FakePullRequests {
     async requiredChecks(branch) {
         return this.protection.get(branch);
     }
+    /** Reviewers asking for changes, by PR number. */
+    reviews = new Map();
+    async changesRequested(number) {
+        return this.reviews.get(number) ?? [];
+    }
+    async comments(number, limit) {
+        return (this.conversation.get(number) ?? []).slice(-limit);
+    }
     /** An open PR follows its branch; a merged or closed one keeps the head it had. */
     fresh(pr) {
         return { ...pr, headSha: pr.state === "open" ? (this.headOf(pr.head) ?? pr.headSha) : pr.headSha };
     }
+}
+/**
+ * The reviewers whose latest say is `blocking`. Only a review that decides (approve, request
+ * changes, dismiss) replaces an earlier one; a comment does not.
+ */
+export function latestReviewers(reviews, blocking, ignore) {
+    const last = new Map();
+    for (const r of reviews)
+        if (!ignore.includes(r.state))
+            last.set(r.who, r.state);
+    return [...last].filter(([, state]) => state === blocking).map(([who]) => who);
 }
 /** A push the forge refused because the branch is protected: expected for main, never retried. */
 export function protectedRejection(text) {

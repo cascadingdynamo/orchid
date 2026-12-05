@@ -1,3 +1,4 @@
+import { consumeAnswer, isYes } from "../ledger/answers.js";
 import type { Ledger } from "../ledger/ledger.js";
 import type { UpdateCheck } from "./update.js";
 
@@ -9,7 +10,6 @@ import type { UpdateCheck } from "./update.js";
 
 export const updateTag = (tag: string) => `orchid-update:${tag}`;
 const HANDLED = (tag: string) => `update.offer.handled:${tag}`;
-const YES = /^(y|yes|approve|approved|ok)$/i;
 
 /** Ask about a newer release, once. Returns the question id when one was asked. */
 export function offerUpdate(ledger: Ledger, check: UpdateCheck): number | undefined {
@@ -32,7 +32,7 @@ export function approvedUpdate(ledger: Ledger): string | undefined {
     const tag = q.agent_id.slice("orchid-update:".length);
     if (ledger.getSetting(HANDLED(tag))) continue;
     ledger.setSetting(HANDLED(tag), new Date().toISOString());
-    if (q.status === "answered" && YES.test((q.answer ?? "").trim())) return tag;
+    if (isYes(consumeAnswer(ledger, q))) return tag;
   }
   return undefined;
 }

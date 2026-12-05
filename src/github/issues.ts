@@ -24,6 +24,13 @@ export interface Issue {
   nodeId?: string;
 }
 
+/** One comment on an issue or pull request. */
+export interface IssueComment {
+  author: string;
+  at: string;
+  body: string;
+}
+
 export interface Milestone {
   number: number;
   title: string;
@@ -67,10 +74,47 @@ export interface IssueSource {
   addSubIssue(parent: number, child: number): Promise<void>;
   /** The newest pull request from `branch`, if any. */
   findPullRequest(branch: string): Promise<PullRequest | undefined>;
+  /** The last `limit` comments on an issue, oldest first. */
+  comments(number: number, limit: number): Promise<IssueComment[]>;
   access(): Promise<GitHubAccess>;
 }
 
+/** GitHub and Gitea comment rows (Gitea copies GitHub's shape). */
+export interface RawComment {
+  user?: { login?: string } | null;
+  created_at: string;
+  body?: string | null;
+}
+
+export const fromRawComment = (c: RawComment): IssueComment => ({ author: c.user?.login ?? "unknown", at: c.created_at, body: c.body ?? "" });
+
+/**
+ * The last `limit` comments on GitHub issue or pull request `number` (they share the issues
+ * endpoint), read page by page because GitHub lists them oldest first.
+ */
+export async function ghComments(api: (args: string[]) => Promise<string>, repo: string, number: number, limit: number): Promise<IssueComment[]> {
+  const all: RawComment[] = [];
+  for (let page = 1; page <= 10; page++) {
+    const rows = JSON.parse(await api(["-X", "GET", `repos/${repo}/issues/${number}/comments`, "-f", "per_page=100", "-f", `page=${page}`])) as RawComment[];
+    all.push(...rows);
+    if (rows.length < 100) break;
+  }
+  return all.slice(-limit).map(fromRawComment);
+}
+
 export const QUEUED_LABEL = "orchid:queued";
+/** On the issue of a task that is done but not on the default branch yet. */
+export const WAITING_LABEL = "orchid:waiting-to-land";
+/** Decision records filed with `orchid adr add`. */
+export const ADR_LABEL = "adr";
+/** The epic tracking issue of a roadmap phase (record.ts files them). */
+export const EPIC_LABEL = "orchid:epic";
+/**
+ * Issues that record or group work rather than being work: decision records (`orchid adr add`
+ * files them with the project's label too) and epics. The intake never makes tasks of them
+ * (first self-run: ADR issues came back as tasks).
+ */
+export const NOT_TASK_LABELS: ReadonlySet<string> = new Set([ADR_LABEL, EPIC_LABEL, "epic"]);
 const STATUS_LABELS: Partial<Record<Task["status"], string>> = { running: "orchid:running", blocked: "orchid:blocked" };
 
 /** The `gh` CLI's REST access. `gh` handles the login, so Orchid stores no GitHub token. */
@@ -182,6 +226,10 @@ export class GhIssueSource implements IssueSource {
     return r ? { number: r.number, url: r.html_url, body: r.body ?? "", state: r.state, merged: !!r.merged_at } : undefined;
   }
 
+  comments(number: number, limit: number): Promise<IssueComment[]> {
+    return ghComments((args) => this.api(args), this.repo, number, limit);
+  }
+
   async access(): Promise<GitHubAccess> {
     const problems: string[] = [];
     let login: string | null = null;
@@ -244,7 +292,8 @@ function fromRaw(r: RawIssue): Issue {
 /** In-memory issues for tests. */
 export class FakeIssueSource implements IssueSource {
   readonly issues = new Map<number, Issue>();
-  readonly comments: { number: number; body: string }[] = [];
+  /** Comments Orchid wrote, and any a test adds with an author. */
+  readonly posted: { number: number; body: string; author?: string; at?: string }[] = [];
   private nextNumber = 1;
 
   add(issue: Partial<Issue> & { title: string }): Issue {
@@ -266,7 +315,13 @@ export class FakeIssueSource implements IssueSource {
     i.labels = i.labels.filter((l) => l !== label);
   }
   async comment(number: number, body: string): Promise<void> {
-    this.comments.push({ number, body });
+    this.posted.push({ number, body });
+  }
+  async comments(number: number, limit: number): Promise<IssueComment[]> {
+    return this.posted
+      .filter((c) => c.number === number)
+      .slice(-limit)
+      .map((c) => ({ author: c.author ?? "orchid", at: c.at ?? "", body: c.body }));
   }
   async create(title: string, body: string, labels: string[], milestone?: number): Promise<Issue> {
     const m = milestone ? this.milestones.find((x) => x.number === milestone)?.title : undefined;
@@ -312,6 +367,8 @@ export class FakeIssueSource implements IssueSource {
 
 export interface SyncResult {
   added: string[];
+  /** Tasks made from a decision record or an epic, dropped. */
+  dropped: string[];
   promoted: string[];
   closed: string[];
   wroteBack: string[];
@@ -330,11 +387,22 @@ function laneAndSeverity(labels: string[]): { lane?: string; severity?: Severity
  * closed issues finish or drop their task; task progress goes back as a label and a comment.
  */
 export async function syncIssues(ledger: Ledger, source: IssueSource, label: string): Promise<SyncResult> {
-  const result: SyncResult = { added: [], promoted: [], closed: [], wroteBack: [] };
+  const result: SyncResult = { added: [], dropped: [], promoted: [], closed: [], wroteBack: [] };
   const issues = await source.list(label);
   for (const issue of issues) {
     const id = issueTaskId(issue.number);
     let task = ledger.getTask(id) ?? ledger.listTasks().find((t) => t.issue === issue.number);
+    if (issue.labels.some((l) => NOT_TASK_LABELS.has(l))) {
+      // One imported before this rule, not yet started: drop it, and mark the issue as Orchid's
+      // to leave alone, so the record pass does not close a decision record as not planned.
+      if (task && ["inbox", "planned", "ready"].includes(task.status)) {
+        ledger.setSetting(`github.closed:${task.id}`, "not a task");
+        ledger.updateTask(task.id, { status: "dropped" });
+        ledger.logEvent("task.dropped_not_work", { task: task.id, issue: issue.number, labels: issue.labels }, "github");
+        result.dropped.push(task.id);
+      }
+      continue;
+    }
     const { lane, severity } = laneAndSeverity(issue.labels);
     if (!task) {
       if (issue.state === "closed") continue;

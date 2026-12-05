@@ -1,7 +1,9 @@
 import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
 import type { PullRequests } from "./forge/pulls.js";
 import type { CiSource } from "./github/ci.js";
-import { releaseGates } from "./streams/merge.js";
+import { baseOf, releaseGates, remoteOf } from "./streams/merge.js";
+import { landReady } from "./streams/land.js";
+import { ledgerRecorder, liveBranches, openPrBranches, orchidBranches, tidyBranches } from "./git/branches.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -31,7 +33,7 @@ import { recordJobUsage, SIZES, tick, type UsageView } from "./schedule/schedule
 import { takeSummary } from "./schedule/summary.js";
 import { afterRetire, applyProposals, suggestRetirements } from "./skills/manage.js";
 import { listSkills } from "./skills/skills.js";
-import { usageBudget, usageReadings, WINDOW_MS } from "./streams/usage.js";
+import { staleReading, usageBudget, usageReadings, WINDOW_MS } from "./streams/usage.js";
 import { warnAhead } from "./schedule/forecast.js";
 import { weekPerSession } from "./streams/ratio.js";
 
@@ -125,6 +127,10 @@ export interface Daemon {
   schedules(now?: number): void;
   /** Act on what the owner approved: archive requests, skill proposals, decision merges; ask about unused skills (also every hour). */
   approvals(now?: Date): void;
+  /** Merge finished streams whose PRs may land (also every 5 minutes). */
+  land(): Promise<void>;
+  /** Delete merged branches and archive idle unmerged ones, at most once a day (checked every hour). */
+  tidyBranches(now?: number): Promise<void>;
   /** Look for a new Orchid release (at most daily) and offer it; request the update once approved (also every hour). */
   offerUpdates(now?: number): void;
   stop(): Promise<void>;
@@ -161,6 +167,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         shared: multi ? { registerCommands: i === 0 } : undefined,
         category: entry.category,
         peers: multi ? () => running.flatMap((r) => (r.bot ? [r.bot] : [])) : undefined,
+        runOwnerCommand: (argv) => runAsOwner(project.paths.root, argv),
       });
       await bot.start();
       const setup = bot.setup;
@@ -194,7 +201,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const r = await syncGitHub(project.ledger, cfg, source, recordOptions(project.paths.root, cfg, options.board));
           // A step that keeps failing (no project scope, say) is logged once, not every pass.
           const skipped = r.skipped.join("\n");
-          const changed = r.added.length + r.promoted.length + r.closed.length + r.created.length + r.closedIssues.length + r.reopened.length + r.milestones.length + r.epics.length + r.prLinks.length;
+          const changed = r.added.length + r.dropped.length + r.promoted.length + r.closed.length + r.created.length + r.closedIssues.length + r.reopened.length + r.milestones.length + r.epics.length + r.prLinks.length;
           if (changed || skipped !== lastSkipped) log(`[${entry.name}] ${formatRecordResult(r)}`);
           lastSkipped = skipped;
         } catch (err) {
@@ -363,7 +370,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   // Scheduled jobs: the owner's plain-English times. Jobs that use Claude check usage first.
   const usageView = (r: RunningProject, cfg: ReturnType<typeof loadConfig>, now: number): UsageView => {
     const b = usageBudget(r.project.ledger, cfg, now, accountFromEnv(env));
-    const readings = usageReadings(r.project.ledger).filter((x) => !x.resetsAt || x.resetsAt > now);
+    // Reset and stale readings say nothing about what a job would cost now.
+    const readings = usageReadings(r.project.ledger).filter((x) => (!x.resetsAt || x.resetsAt > now) && !staleReading(x, cfg.usage, now));
     const windows = readings.flatMap((x) => (typeof x.utilization === "number" && x.resetsAt && x.window && WINDOW_MS[x.window] ? [{ window: x.window, used: x.utilization, resetsAt: x.resetsAt, length: WINDOW_MS[x.window]! }] : []));
     const top = [...windows].sort((a, c) => c.used - a.used)[0];
     return { level: b.level, reason: b.reason, used: top?.used, resetsAt: top?.resetsAt, windows };
@@ -423,6 +431,56 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
     }
   };
+  // Orchid lands its own work: finished streams' PRs merge once checks are green and review is clean.
+  let landing = false;
+  const land = async () => {
+    if (landing) return;
+    landing = true;
+    try {
+      for (const r of running) {
+        try {
+          const cfg = loadConfig(r.project.paths.root);
+          const root = r.project.paths.root;
+          const forge = options.forge ? options.forge(root) : projectForge(root, cfg);
+          if (!forge) continue;
+          const reports = await landReady({ ledger: r.project.ledger, root, orchidDir: r.project.paths.dir, config: cfg, pulls: forge.pulls(), ci: forge.ci() });
+          for (const x of reports) log(`[${r.entry.name}] ${x.action === "waiting" ? `${x.stream} waits to merge: ` : ""}${x.lines.join(" ")}`);
+        } catch (err) {
+          log(`[${r.entry.name}] landing pass failed: ${(err as Error).message}`);
+        }
+      }
+    } finally {
+      landing = false;
+    }
+  };
+  const landTimer = setInterval(() => void land(), 5 * 60_000);
+  landTimer.unref?.();
+  timers.push(landTimer);
+
+  // Branch upkeep, once a day where branches.cleanup is on.
+  const tidy = async (now = Date.now()) => {
+    for (const r of running) {
+      try {
+        const cfg = loadConfig(r.project.paths.root);
+        if (!cfg.branches.cleanup) continue;
+        const last = r.project.ledger.getSetting("branches.tidied");
+        if (last && now - Date.parse(last) < 86_400_000) continue;
+        r.project.ledger.setSetting("branches.tidied", new Date(now).toISOString());
+        const root = r.project.paths.root;
+        const owned = orchidBranches(r.project.ledger);
+        const forge = options.forge ? options.forge(root) : projectForge(root, cfg);
+        const openPr = forge ? await openPrBranches(forge.pulls(), owned.keys()) : undefined;
+        const report = tidyBranches({ root, remote: remoteOf(cfg), base: baseOf(cfg) }, { days: cfg.branches.archiveAfterDays, owned, openPr, keep: liveBranches(r.project.ledger), now, record: ledgerRecorder(r.project.ledger) });
+        if (report.done.length || report.left.length) {
+          r.project.ledger.logEvent("branches.tidied", { done: report.done, left: report.left }, "supervisor");
+          log(`[${r.entry.name}] Branches: ${[...report.done, ...report.left].join("; ")}.`);
+        }
+      } catch (err) {
+        log(`[${r.entry.name}] branch tidy failed: ${(err as Error).message}`);
+      }
+    }
+  };
+
   const scheduleTimer = setInterval(() => {
     schedules();
     approvals();
@@ -434,6 +492,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const sweepTimer = setInterval(() => {
     if (options.checkUpdates) offerUpdates();
     sweep();
+    void tidy();
     void releases();
   }, 3_600_000);
   sweepTimer.unref?.();
@@ -447,6 +506,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     offerUpdates,
     schedules,
     approvals,
+    land,
+    tidyBranches: tidy,
     async stop() {
       for (const t of timers) clearInterval(t);
       for (const r of running) {
@@ -457,4 +518,22 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (multi) await options.chat?.client.disconnect();
     },
   };
+}
+
+/**
+ * An owner action pressed in Discord: the orchid CLI, in this process, as the owner. Without an
+ * agent's role or session in the environment, its owner-only checks (--force, promote, release)
+ * let it through, as they do for the owner's own terminal.
+ */
+export async function runAsOwner(root: string, argv: string[]): Promise<{ code: number; output: string }> {
+  const { runCli } = await import("./cli/app.js");
+  const env: NodeJS.ProcessEnv = { ...process.env, ORCHID_ACTOR: "owner (Discord)" };
+  for (const k of ["ORCHID_ROLE", "ORCHID_TASK_ID", "ORCHID_SESSION_ID", "ORCHID_JOB_HELD"]) delete env[k];
+  const lines: string[] = [];
+  try {
+    const code = await runCli(argv, { cwd: root, env, out: (l) => lines.push(l), err: (l) => lines.push(l) });
+    return { code, output: lines.join("\n") };
+  } catch (err) {
+    return { code: 1, output: [...lines, (err as Error).message].join("\n") };
+  }
 }

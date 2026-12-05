@@ -30,27 +30,35 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid warn ack <id> <reason>`: Go past a warning with a one-line reason (logged, so the owner sees which rules get overridden).
 - `orchid warn list`: Warnings, newest last: the open ones need a fix or a reason before the task is done.
 - `orchid warn report`: For the owner: which rules get overridden most, with sample reasons.
-- `orchid issues`: GitHub issues as intake (needs github.repo in orchid.config.json and a logged-in gh).
+- `orchid issues`: Issues on the forge: read one, or sync them as intake (needs github.repo in orchid.config.json and a logged-in gh, glab or tea).
+- `orchid issues show <number>`: Print an issue: title, state, labels, body and its last comments (read-only).
 - `orchid issues sync`: Pull issues labelled for Orchid in (queued, closes, retitles, milestones, priority:<n>), then file tasks as issues, keep milestones and epics, close finished issues with the PR linked, and update the Projects board.
+- `orchid pr`: Pull requests (merge requests on GitLab), read-only. Streams open theirs with `orchid stream pr`.
+- `orchid pr show <number>`: Print a pull request: title, state, branches, labels, body and its last comments (read-only).
 - `orchid github`: GitHub as the record: issues, milestones, epics and the Projects board.
 - `orchid github sync`: Same as `orchid issues sync`: pull issues in, then push tasks, phases and progress out.
 - `orchid github doctor`: Check what the gh login may do in the configured repository, and which parts of the sync will run.
 - `orchid roadmap`: ROADMAP.md as a view of the ledger and GitHub.
 - `orchid roadmap render`: Render ROADMAP.md from the tasks, their milestones and issues. Prints it unless --write.
 - `orchid adr`: Decision records as GitHub issues (label adr), linked from the PRs that carry them out.
-- `orchid adr add <title>`: File a decision record. Without GitHub it is written to its own file in docs/decisions/ instead.
+- `orchid adr add <title>`: File a decision record. Without GitHub it is written to its own file in docs/decisions/ instead. Refused while one is open for the same task or topic: amend that one, or pass --supersedes.
+- `orchid adr amend <ref>`: Add to an open decision record instead of filing a new one: a comment on ADR issue <ref>, or a dated line in decision file <ref> (by name) without GitHub.
 - `orchid adr list`: Decision records on GitHub.
 - `orchid stream`: Streams: one branch in one worktree, one editing agent at a time.
 - `orchid stream open <name>`: Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode.
 - `orchid stream setup <name>`: Run the project's worktreeSetup commands (such as npm ci) in the stream's worktree again, after a failure or a change.
 - `orchid stream update <name>`: Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream.
 - `orchid stream pr <name>`: Push the stream's branch (never forced) and open its PR, or update it: Closes, Plan and Decision lines for its tasks.
-- `orchid stream merge <name>`: Merge the stream's PR through the forge, once its tasks are done and the required CI checks on its head are green; then mark the stream merged.
+- `orchid stream merge <name>`: Merge the stream's PR through the forge now, once its tasks are done, its review is clean and the required CI checks on its head are green; then mark the stream merged and clean up its branch. Orchid also does this by itself.
+- `orchid stream revert <name>`: Undo a merged stream: open a PR that reverts what its PR brought into main. It lands like any stream, once its checks are green; nothing is pushed to main.
 - `orchid stream note <name> <text>`: Add a line to the stream's notes, which every fresh agent in it reads.
 - `orchid stream list`
+- `orchid branch`: Branch upkeep: merged branches are deleted, idle unmerged ones archived, and either can be restored.
+- `orchid branch tidy`: Tidy Orchid's own stream branches: delete merged ones (with their clean worktrees); archive unmerged ones with no commits for branches.archiveAfterDays as refs/archive/<name>, never deleting them. Live streams' branches and branches with an open PR are left alone.
+- `orchid branch restore <name>`: Bring back a branch Orchid removed, at the commit it pointed at (or from refs/archive/<name>), here and on the remote.
 - `orchid next`: What to work on next: continue a stream, open a new one, or wait (and why).
 - `orchid question`: Questions waiting on you.
-- `orchid question ask <text>`: Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README).
+- `orchid question ask <text>`: Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README). One question per decision: restating an open one, or reusing its --about, updates it.
 - `orchid question answer <id> <answer>`
 - `orchid checkpoint`: Save decisions, next steps and a note to the ledger before a clear.
 - `orchid prompt`: Print the prompt a fresh orchestrator would get.

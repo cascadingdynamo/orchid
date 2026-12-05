@@ -18,10 +18,77 @@ describe("bashAllowed", () => {
     expect(bashAllowed("orchid checkpoint --note 'cost $5 > budget'", ["orchid"])).toBe(true);
   });
 
-  it("refuses chaining, pipes, redirects, substitution and look-alike programs", () => {
-    for (const cmd of ["git status && rm -rf /", "git log | head", "git log > x", "git $(whoami)", "git `id`", 'orchid x "$(id)"', "gitk", "rm -rf /", "git status\nrm x", ""]) {
+  it("refuses chains with a part that is not allowed, writes, substitution and look-alike programs", () => {
+    for (const cmd of ["git status && rm -rf /", "git log > x", "git $(whoami)", "git `id`", 'orchid x "$(id)"', "gitk", "rm -rf /", "git status\nrm x", "", "git log | sh", "cat a | git apply"]) {
       expect(bashAllowed(cmd, ["git", "orchid"]), cmd).toBe(false);
     }
+  });
+
+  it("allows read-only programs, chains of allowed parts, and pipes into read-only programs", () => {
+    for (const cmd of [
+      "ls -la /home/x/.local/state/orchid/",
+      "git log | head",
+      "cd /w && git status --short && git log --oneline -3",
+      `grep -rn "a\\|b" src/ | grep -v "^src/x.ts" | head -40`,
+      "sed -n 1,80p test/x.test.ts",
+      "sed -n '/^export/,/^}/p' a.ts",
+      "wc -l a.ts b.ts",
+      "find src -name '*.ts' -newer x",
+      "rg -n foo src | sort | uniq -c",
+      "jq '.a' f.json; diff a b",
+      "git diff 2>/dev/null | tail -5",
+    ]) {
+      expect(bashAllowed(cmd, ["git", "orchid"]), cmd).toBe(true);
+    }
+  });
+
+  it("refuses the arguments that make a read-only program write or run something", () => {
+    for (const cmd of ["find . -name x -delete", "find . -exec rm {} ;", "sed -i s/a/b/ f", "sed -ni 1p f", "sed 's/a/b/w out' f", "sed -f script f", "sort -o out f", "uniq a b", "rg --pre cat x", "rg --hostname-bin=./evil.sh --hyperlink-format=default x .", "rg --hostname-bin ./evil.sh x", "awk '{print}' f", "xargs rm", "tee f"]) {
+      expect(bashAllowed(cmd, ["git", "orchid"]), cmd).toBe(false);
+    }
+  });
+
+  it("refuses GNU abbreviations and unknown options for programs with a writing or running option", () => {
+    for (const cmd of [
+      "sed --i 's/a/Z/' f",
+      "sed --in-pl 's/a/Z/' f",
+      "sed -n --expr='w /tmp/out' p",
+      "sed -n --expr 'w /tmp/out' p",
+      "sed -n -e p --fil=script f",
+      "sed -n --sandbo p f",
+      "sort --o=/any/path x",
+      "sort --outp=/tmp/x x",
+      "sort --compress-prog=./evil.sh -S 1k big",
+      "sort -T /tmp x",
+      "sort --unknown x",
+      "uniq --sk=1 a b",
+      "uniq -X a",
+    ]) {
+      expect(bashAllowed(cmd, ["git", "orchid"]), cmd).toBe(false);
+    }
+    for (const cmd of [
+      "sed -n -e 1p -e 2p f",
+      "sed -n --expression=1p f",
+      "sed -nE 's/(a)/\\1/p' f",
+      "sed -n --quiet 1p f",
+      "sort -k2,2 -t, -rn x",
+      "sort --key=2 --numeric-sort -S 1k x",
+      "uniq -f 1 -c a",
+      "uniq --skip-fields=1 --count a",
+    ]) {
+      expect(bashAllowed(cmd, ["git", "orchid"]), cmd).toBe(true);
+    }
+  });
+
+  it("lets a worker redirect output into its worktree only", () => {
+    const wt = tempDir();
+    expect(bashAllowed(`git log > ${wt}/log.txt`, ["git"], { worktree: wt })).toBe(true);
+    expect(bashAllowed(`cd ${wt} && git log > log.txt`, ["git"], { worktree: wt })).toBe(true);
+    expect(bashAllowed("git log > log.txt", ["git"], { worktree: wt })).toBe(false);
+    expect(bashAllowed(`git log > ${wt}/../x`, ["git"], { worktree: wt })).toBe(false);
+    expect(bashAllowed(`git log > ${wt}/.git/hooks/pre-commit`, ["git"], { worktree: wt })).toBe(false);
+    expect(bashAllowed("git log > /tmp/x", ["git"], { worktree: wt })).toBe(false);
+    expect(bashAllowed("git log > /dev/null", ["git"])).toBe(true);
   });
 });
 
@@ -47,6 +114,19 @@ describe("decidePermission", () => {
     expect(worker("Bash", { command: "pytest -q" })).toEqual({ allow: true });
     expect(worker("Bash", { command: "curl https://example.com" }).allow).toBe(false);
     expect(worker("Agent").allow).toBe(false);
+  });
+
+  it("names the allowed alternative in every refusal", () => {
+    const reason = (d: ReturnType<typeof orch>) => (d.allow ? "" : d.reason);
+    expect(reason(orch("Bash", { command: "gh issue view 17 --repo o/r" }))).toContain("orchid issues show <n>");
+    expect(reason(worker("Bash", { command: "gh pr list --head x" }))).toContain("orchid pr show <n>");
+    expect(reason(worker("Bash", { command: "rm src/a.ts" }))).toContain("orchid archive");
+    expect(reason(worker("Bash", { command: "curl https://x" }))).toContain("WebFetch");
+    expect(reason(worker("Bash", { command: "sed -i s/a/b/ f" }))).toContain("Edit tool");
+    expect(reason(worker("Bash", { command: "mkdir -p /tmp/x && cd /w && ls" }))).toContain("Write and Edit tools");
+    expect(reason(worker("Bash", { command: `node -e "x(String.raw\`a\`)"` }))).toContain("single quotes");
+    expect(reason(worker("Bash", { command: "until grep -q x f; do sleep 2; done" }))).toContain("one command per step");
+    expect(reason(worker("Bash", { command: "git log | python3" }))).toContain("Run it on its own");
   });
 });
 

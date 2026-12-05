@@ -1,0 +1,315 @@
+import { spawnSync } from "node:child_process";
+import type { PullRequests } from "../forge/pulls.js";
+import type { Ledger } from "../ledger/ledger.js";
+import { GitWorktreeSource, gitState, normalizePath } from "./worktrees.js";
+
+/**
+ * Branch upkeep (owner, 2026-12-04: merged branches piled up). A branch whose work is on the
+ * base branch is deleted, locally and on the remote, with its worktree when that is clean. A
+ * branch that is not on the base is never deleted: after `days` with no commit it is archived
+ * as `refs/archive/<name>` (pushed to the remote and kept locally), and only then is the name
+ * removed. Every step reports what it did and what it left, and why. Nothing is beyond undoing:
+ * each removed name is recorded with its tip first, and `orchid branch restore` brings it back.
+ */
+
+export interface BranchPlace {
+  root: string;
+  remote: string;
+  base: string;
+}
+
+export interface TidyReport {
+  /** One line per thing done: "deleted ...", "archived ...", "removed worktree ...". */
+  done: string[];
+  /** One line per thing left alone, with the reason. */
+  left: string[];
+  /** Each branch name removed, with the commit it pointed at: what a restore needs. */
+  removed: RemovedBranch[];
+}
+
+export interface RemovedBranch {
+  name: string;
+  tip: string;
+  /** Set when the work was kept under refs/archive/ rather than being on the base. */
+  archived?: string;
+}
+
+/** Called with each branch before its name is removed, so the record exists before the deletion. */
+export type RecordRemoval = (b: RemovedBranch) => void;
+
+const short = (tip: string) => tip.slice(0, 7);
+
+function git(root: string, args: string[]): { ok: boolean; out: string; status: number | null } {
+  const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 120_000 });
+  return { ok: r.status === 0, out: (r.stdout ?? "").trim(), status: r.status };
+}
+
+const sha = (root: string, ref: string) => {
+  const r = git(root, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
+  return r.ok ? r.out : undefined;
+};
+
+/** The base the remote holds (after a fetch), else the local one. */
+function baseRef(p: BranchPlace): string | undefined {
+  const remote = `refs/remotes/${p.remote}/${p.base}`;
+  if (sha(p.root, remote)) return remote;
+  return sha(p.root, `refs/heads/${p.base}`) ? `refs/heads/${p.base}` : undefined;
+}
+
+/** Whether `commit` is in `ref`'s history. */
+const contains = (p: BranchPlace, ref: string, commit: string) => git(p.root, ["merge-base", "--is-ancestor", commit, ref]).status === 0;
+
+const hasRemote = (p: BranchPlace) => git(p.root, ["remote", "get-url", p.remote]).ok;
+
+/** The branch's tip on the remote, from `ls-remote` (fresh, unlike the remote-tracking ref). */
+function remoteTip(p: BranchPlace, branch: string): string | undefined {
+  if (!hasRemote(p)) return undefined;
+  const r = git(p.root, ["ls-remote", "--heads", p.remote, `refs/heads/${branch}`]);
+  return r.ok && r.out ? r.out.split(/\s+/)[0] : undefined;
+}
+
+function worktreeOf(root: string, branch: string) {
+  try {
+    return new GitWorktreeSource(root).list().find((w) => w.branch === branch);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * After a stream's PR merged: delete its worktree (only if clean), its local branch and its
+ * remote branch, each only if its tip is on the base. Anything else is left and reported.
+ */
+export function cleanupMerged(p: BranchPlace, branch: string, record?: RecordRemoval): TidyReport {
+  const report: TidyReport = { done: [], left: [], removed: [] };
+  if (branch === p.base) return report;
+  const local = sha(p.root, `refs/heads/${branch}`);
+  const tip = remoteTip(p, branch);
+  if (!local && !tip) return report;
+  if (hasRemote(p)) git(p.root, ["fetch", "-q", p.remote, p.base]);
+  const base = baseRef(p);
+  if (!base) {
+    report.left.push(`${branch}: kept, because ${p.base} could not be read to check the branch is on it.`);
+    return report;
+  }
+  if (local && !contains(p, base, local)) {
+    report.left.push(`${branch}: kept, because it has commits that are not on ${p.base}.`);
+    return report;
+  }
+  let localGone = !local;
+  let noted = false;
+  const note = (tip: string) => {
+    if (noted) return;
+    noted = true;
+    const b = { name: branch, tip };
+    record?.(b);
+    report.removed.push(b);
+  };
+  const wt = local ? worktreeOf(p.root, branch) : undefined;
+  if (wt && (wt.main || normalizePath(wt.path) === normalizePath(p.root))) {
+    report.left.push(`${branch}: kept the local branch, because the main checkout has it checked out.`);
+  } else if (wt && gitState(wt.path).clean === false) {
+    report.left.push(`${branch}: kept its worktree ${wt.path} and the local branch, because the worktree has uncommitted changes. Commit or move them, then remove it.`);
+  } else {
+    if (wt) {
+      const removed = git(p.root, ["worktree", "remove", wt.path]);
+      if (removed.ok) report.done.push(`removed worktree ${wt.path}`);
+      else report.left.push(`${branch}: could not remove worktree ${wt.path}.`);
+    }
+    if (local && (!wt || !worktreeOf(p.root, branch))) {
+      note(local);
+      localGone = git(p.root, ["branch", "-D", branch]).ok;
+      (localGone ? report.done : report.left).push(localGone ? `deleted local branch ${branch} (was at ${short(local)})` : `${branch}: could not delete the local branch.`);
+    }
+  }
+  if (tip) {
+    if (!sha(p.root, tip) || !contains(p, base, tip)) report.left.push(`${branch}: kept the branch on ${p.remote}, because it has commits that are not on ${p.base}.`);
+    else {
+      note(local ?? tip);
+      if (git(p.root, ["push", "-q", p.remote, "--delete", branch]).ok) report.done.push(`deleted ${p.remote}/${branch} (was at ${short(tip)})`);
+      else report.left.push(`${branch}: could not delete it on ${p.remote}.`);
+    }
+  }
+  if (localGone && !tip) git(p.root, ["update-ref", "-d", `refs/remotes/${p.remote}/${branch}`]);
+  return report;
+}
+
+/** The branches of streams that are not merged or dropped: tidying never touches them. */
+export function liveBranches(ledger: Ledger): Set<string> {
+  return new Set(ledger.listStreams().flatMap((s) => (s.branch && s.status !== "merged" && s.status !== "dropped" ? [s.branch] : [])));
+}
+
+/**
+ * The branches Orchid made: every stream's branch the ledger knows (revert branches are streams
+ * too), with whether its stream merged. Tidying touches no other branch: gh-pages, release
+ * branches and other people's PR heads are not Orchid's to remove.
+ */
+export function orchidBranches(ledger: Ledger): Map<string, { merged: boolean }> {
+  const out = new Map<string, { merged: boolean }>();
+  for (const s of ledger.listStreams()) {
+    if (!s.branch) continue;
+    out.set(s.branch, { merged: (out.get(s.branch)?.merged ?? false) || s.status === "merged" });
+  }
+  return out;
+}
+
+/** Of `names`, those with an open pull request on the forge, or whose lookup failed (unknown is kept). */
+export async function openPrBranches(pulls: PullRequests, names: Iterable<string>): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (const name of names) {
+    try {
+      if ((await pulls.find(name))?.state === "open") out.add(name);
+    } catch {
+      out.add(name);
+    }
+  }
+  return out;
+}
+
+export interface TidyOptions {
+  record?: RecordRemoval;
+  /** The branches Orchid made (`orchidBranches`); no other branch is touched. */
+  owned: ReadonlyMap<string, { merged: boolean }>;
+  /** Branches with an open pull request (`openPrBranches`): left alone. */
+  openPr?: ReadonlySet<string>;
+  /** Archive unmerged branches with no commit for this many days. */
+  days: number;
+  now?: number;
+  /** Branches never touched: the ones live streams use. */
+  keep?: ReadonlySet<string>;
+  /** Say what would be done, change nothing. */
+  dryRun?: boolean;
+}
+
+/**
+ * The daily pass and `orchid branches tidy`, over Orchid's own branches only: a stream's branch
+ * whose stream merged and whose tip is on the base is deleted (as after a merge); any other idle
+ * for `days` is archived as refs/archive/<name>, then its name removed. A branch with no commits
+ * of its own is on the base too, so being on the base alone never counts as merged. Branches
+ * checked out in a worktree, with an open PR, of live streams, and the base are left alone.
+ */
+export function tidyBranches(p: BranchPlace, o: TidyOptions): TidyReport {
+  const report: TidyReport = { done: [], left: [], removed: [] };
+  const remote = hasRemote(p);
+  if (remote) git(p.root, ["fetch", "-q", "--prune", p.remote]);
+  const base = baseRef(p);
+  if (!base) return { done: [], left: [`Nothing tidied: ${p.base} could not be read.`], removed: [] };
+  const list = (prefix: string) =>
+    git(p.root, ["for-each-ref", "--format=%(refname)", prefix])
+      .out.split("\n")
+      .filter(Boolean)
+      .map((r) => r.slice(prefix.length))
+      .filter((n) => n && n !== "HEAD");
+  const names = new Set([...list("refs/heads/"), ...(remote ? list(`refs/remotes/${p.remote}/`) : [])]);
+  let checkedOut: Set<string>;
+  try {
+    checkedOut = new Set(new GitWorktreeSource(p.root).list().flatMap((w) => (w.branch ? [w.branch] : [])));
+  } catch {
+    checkedOut = new Set();
+  }
+  const cutoff = (o.now ?? Date.now()) - o.days * 24 * 60 * 60 * 1000;
+  for (const name of [...names].sort()) {
+    if (name === p.base || o.keep?.has(name) || !o.owned.has(name)) continue;
+    if (o.openPr?.has(name)) {
+      report.left.push(`${name}: has an open pull request, so kept.`);
+      continue;
+    }
+    const local = sha(p.root, `refs/heads/${name}`);
+    const tracked = remote ? sha(p.root, `refs/remotes/${p.remote}/${name}`) : undefined;
+    const tips = [local, tracked].filter((x): x is string => !!x);
+    const onBase = tips.every((t) => contains(p, base, t));
+    // No commits of its own (just made, or never worked on): nothing to delete as merged or to archive.
+    if (onBase && !o.owned.get(name)!.merged) continue;
+    if (onBase) {
+      if (checkedOut.has(name)) {
+        report.left.push(`${name}: merged, but checked out in a worktree, so kept.`);
+        continue;
+      }
+      if (o.dryRun) {
+        report.done.push(`would delete merged branch ${name}`);
+        continue;
+      }
+      const r = cleanupMerged(p, name, o.record);
+      report.done.push(...r.done);
+      report.left.push(...r.left);
+      report.removed.push(...r.removed);
+      continue;
+    }
+    // Unmerged: archive once idle, never delete.
+    let tip = local ?? tracked!;
+    if (local && tracked && local !== tracked) {
+      if (contains(p, local, tracked)) tip = local;
+      else if (contains(p, tracked, local)) tip = tracked;
+      else {
+        report.left.push(`${name}: the local branch and ${p.remote}/${name} have each moved on, so left as is.`);
+        continue;
+      }
+    }
+    const when = Number(git(p.root, ["log", "-1", "--format=%ct", tip]).out) * 1000;
+    if (!(when < cutoff)) continue;
+    const idle = Math.floor(((o.now ?? Date.now()) - when) / 86_400_000);
+    if (checkedOut.has(name)) {
+      report.left.push(`${name}: no commits for ${idle} days, but checked out in a worktree, so kept.`);
+      continue;
+    }
+    if (o.dryRun) {
+      report.done.push(`would archive ${name} (no commits for ${idle} days) as refs/archive/${name}`);
+      continue;
+    }
+    const archive = `refs/archive/${name}`;
+    if (!git(p.root, ["update-ref", archive, tip]).ok) {
+      report.left.push(`${name}: could not write ${archive}, so kept.`);
+      continue;
+    }
+    if (remote && !git(p.root, ["push", "-q", p.remote, `${tip}:${archive}`]).ok) {
+      report.left.push(`${name}: could not push ${archive} to ${p.remote}, so kept the branch.`);
+      continue;
+    }
+    const removed = { name, tip, archived: archive };
+    o.record?.(removed);
+    report.removed.push(removed);
+    if (local) git(p.root, ["branch", "-D", name]);
+    if (tracked) {
+      if (git(p.root, ["push", "-q", p.remote, "--delete", name]).ok) git(p.root, ["update-ref", "-d", `refs/remotes/${p.remote}/${name}`]);
+      else report.left.push(`${name}: archived, but could not delete it on ${p.remote}.`);
+    }
+    report.done.push(`archived ${name} (no commits for ${idle} days) as ${archive}${remote ? ` on ${p.remote}` : ""}`);
+  }
+  return report;
+}
+
+/**
+ * Bring a removed branch back at `tip` (from the ledger's record), else at refs/archive/<name>
+ * (here, or fetched from the remote), and push it. Refuses to move a branch that exists.
+ */
+export function restoreBranch(p: BranchPlace, name: string, tip?: string): string {
+  if (sha(p.root, `refs/heads/${name}`)) throw new Error(`${name} already exists here; nothing to restore.`);
+  const archive = `refs/archive/${name}`;
+  if (!tip && !sha(p.root, archive) && hasRemote(p)) git(p.root, ["fetch", "-q", p.remote, `${archive}:${archive}`]);
+  const at = tip ?? sha(p.root, archive);
+  if (!at) throw new Error(`No record of ${name}: it was not removed by Orchid, and there is no ${archive} here or on ${p.remote}.`);
+  if (!sha(p.root, at) && hasRemote(p)) git(p.root, ["fetch", "-q", p.remote, at]);
+  if (!sha(p.root, at)) throw new Error(`Commit ${short(at)} for ${name} is not in this checkout or on ${p.remote}.`);
+  if (!git(p.root, ["branch", name, at]).ok) throw new Error(`Could not create ${name} at ${short(at)}.`);
+  if (hasRemote(p) && !git(p.root, ["push", "-q", p.remote, `refs/heads/${name}:refs/heads/${name}`]).ok) return `Restored ${name} at ${short(at)} here; pushing it to ${p.remote} failed, so push it by hand.`;
+  return `Restored ${name} at ${short(at)}${hasRemote(p) ? `, here and on ${p.remote}` : ""}.`;
+}
+
+const removedKey = (name: string) => `branch.removed:${name}`;
+
+/** Record removals in the ledger (before each deletion), for restore and for the record. */
+export function ledgerRecorder(ledger: Ledger, by = "supervisor"): RecordRemoval {
+  return (b) => {
+    ledger.setSetting(removedKey(b.name), JSON.stringify({ tip: b.tip, archived: b.archived ?? null, at: new Date().toISOString() }));
+    ledger.logEvent("branch.removed", { branch: b.name, tip: b.tip, archived: b.archived ?? null }, by);
+  };
+}
+
+/** The tip a removed branch had, from the ledger. */
+export function removedTip(ledger: Ledger, name: string): string | undefined {
+  try {
+    return (JSON.parse(ledger.getSetting(removedKey(name)) ?? "null") as { tip?: string } | null)?.tip ?? undefined;
+  } catch {
+    return undefined;
+  }
+}

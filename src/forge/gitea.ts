@@ -1,8 +1,8 @@
 import type { CheckRun, CiSource } from "../github/ci.js";
-import type { GitHubAccess, Issue, IssueSource, Milestone, PullRequest } from "../github/issues.js";
+import { fromRawComment, type GitHubAccess, type Issue, type IssueComment, type IssueSource, type Milestone, type PullRequest, type RawComment } from "../github/issues.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { execRunner, firstLine, type CliRunner } from "./cli.js";
-import type { PullRequestInfo, PullRequests } from "./pulls.js";
+import { latestReviewers, type PullRequestInfo, type PullRequests } from "./pulls.js";
 
 /**
  * Gitea and Forgejo (Codeberg included) through `tea api`. tea prefixes /api/v1/ and sends
@@ -35,6 +35,17 @@ class Tea {
 
   r(rest = "") {
     return `repos/${this.repo}${rest}`;
+  }
+
+  /** The last `limit` comments on an issue or pull request (they share the endpoint), oldest first. */
+  async comments(number: number, limit: number): Promise<IssueComment[]> {
+    const all: RawComment[] = [];
+    for (let page = 1; page <= 20; page++) {
+      const rows = (await this.api("GET", this.r(`/issues/${number}/comments?limit=50&page=${page}`))) as RawComment[];
+      all.push(...rows);
+      if (rows.length < 50) break;
+    }
+    return all.slice(-limit).map(fromRawComment);
   }
 
   async labels(names: string[], make: boolean): Promise<number[]> {
@@ -96,6 +107,10 @@ export class TeaIssueSource implements IssueSource {
   private readonly t: Tea;
   constructor(repo: string, options: TeaOptions = {}) {
     this.t = tea(repo, options);
+  }
+
+  comments(number: number, limit: number): Promise<IssueComment[]> {
+    return this.t.comments(number, limit);
   }
 
   async list(label: string): Promise<Issue[]> {
@@ -220,6 +235,7 @@ interface RawTeaPull {
   body: string | null;
   state: "open" | "closed";
   merged: boolean;
+  labels?: { name: string }[] | null;
   head: { ref: string; sha?: string };
   base: { ref: string };
 }
@@ -234,6 +250,7 @@ const teaPull = (r: RawTeaPull): PullRequestInfo => ({
   head: r.head.ref,
   base: r.base.ref,
   headSha: r.head.sha,
+  labels: r.labels?.map((l) => l.name),
 });
 
 export class TeaPullRequests implements PullRequests {
@@ -242,10 +259,18 @@ export class TeaPullRequests implements PullRequests {
     this.t = tea(repo, options);
   }
 
+  /**
+   * The list API cannot filter by head branch, so it pages through, newest first, until it finds
+   * one (only the first page missed an older open PR, and `stream pr` opened a duplicate).
+   */
   async find(branch: string): Promise<PullRequestInfo | undefined> {
-    const rows = (await this.t.api("GET", this.t.r("/pulls?state=all&sort=recentupdate&limit=50"))) as RawTeaPull[];
-    const r = rows.find((p) => p.head?.ref === branch);
-    return r ? teaPull(r) : undefined;
+    for (let page = 1; page <= 40; page++) {
+      const rows = (await this.t.api("GET", this.t.r(`/pulls?state=all&sort=recentupdate&limit=50&page=${page}`))) as RawTeaPull[];
+      const r = rows.find((p) => p.head?.ref === branch);
+      if (r) return teaPull(r);
+      if (rows.length < 50) break;
+    }
+    return undefined;
   }
 
   async get(number: number): Promise<PullRequestInfo | undefined> {
@@ -268,6 +293,11 @@ export class TeaPullRequests implements PullRequests {
     await this.t.api("POST", this.t.r(`/pulls/${number}/merge`), { Do: "merge", head_commit_id: sha });
   }
 
+  async changesRequested(number: number): Promise<string[]> {
+    const rows = (await this.t.api("GET", this.t.r(`/pulls/${number}/reviews`))) as { user?: { login: string } | null; state: string; dismissed?: boolean; stale?: boolean }[];
+    return latestReviewers(rows.filter((r) => !r.dismissed).map((r) => ({ who: r.user?.login ?? "someone", state: r.state })), "REQUEST_CHANGES", ["COMMENT", "PENDING", "REQUEST_REVIEW"]);
+  }
+
   async requiredChecks(branch: string): Promise<string[] | undefined> {
     try {
       const p = (await this.t.api("GET", this.t.r(`/branch_protections/${encodeURIComponent(branch)}`))) as { enable_status_check?: boolean; status_check_contexts?: string[] | null };
@@ -275,6 +305,10 @@ export class TeaPullRequests implements PullRequests {
     } catch {
       return undefined;
     }
+  }
+
+  comments(number: number, limit: number): Promise<IssueComment[]> {
+    return this.t.comments(number, limit);
   }
 }
 

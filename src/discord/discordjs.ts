@@ -15,6 +15,7 @@ import {
   TextInputStyle,
   type Webhook,
   MessageFlags,
+  ActivityType,
   REST,
   Routes,
   SlashCommandBuilder,
@@ -61,6 +62,36 @@ function rows(buttons: Button[]) {
     );
   }
   return out;
+}
+
+type Ackable = {
+  replied: boolean;
+  deferred: boolean;
+  reply(o: { content: string; flags?: MessageFlags.Ephemeral }): Promise<unknown>;
+  followUp(o: { content: string; flags?: MessageFlags.Ephemeral }): Promise<unknown>;
+};
+
+/**
+ * Discord fails an interaction nobody answers within 3 seconds. Orchid answers a press only when
+ * something went wrong or the owner must act (the pressed message's edit is the confirmation),
+ * and some presses run a command that takes longer. So: acknowledge silently after 2 seconds, or
+ * when the handler ends without a reply, and send a later reply as a follow-up.
+ */
+async function handleInteraction(i: Ackable, defer: () => Promise<unknown>, run: (reply: (text: string) => Promise<void>) => Promise<void>): Promise<void> {
+  let acked: Promise<unknown> | undefined;
+  const ack = () => (acked ??= i.replied || i.deferred ? Promise.resolve() : defer().catch(() => {}));
+  const timer = setTimeout(() => void ack(), 2000);
+  const reply = async (text: string) => {
+    if (acked) await acked;
+    if (i.replied || i.deferred) await i.followUp({ content: text, flags: MessageFlags.Ephemeral });
+    else await i.reply({ content: text, flags: MessageFlags.Ephemeral });
+  };
+  try {
+    await run(reply);
+  } finally {
+    clearTimeout(timer);
+    await ack();
+  }
 }
 
 /**
@@ -136,9 +167,35 @@ export class DiscordJsChatClient implements ChatClient {
     return channel;
   }
 
-  async send(channelId: string, content: string): Promise<{ id: string }> {
-    const sent = await (await this.textChannel(channelId)).send(content);
+  async send(channelId: string, content: string, options?: { replyTo?: string }): Promise<{ id: string }> {
+    const channel = await this.textChannel(channelId);
+    const sent = await channel.send(
+      options?.replyTo ? { content, reply: { messageReference: options.replyTo, failIfNotExists: false }, allowedMentions: { repliedUser: false } } : content,
+    );
     return { id: sent.id };
+  }
+
+  messageUrl(channelId: string, messageId: string): string {
+    return `https://discord.com/channels/${this.guildId}/${channelId}/${messageId}`;
+  }
+
+  async removeReaction(channelId: string, messageId: string, emoji: string): Promise<void> {
+    const me = this.client.user?.id;
+    if (!me) return;
+    await (await this.message(channelId, messageId)).reactions.cache.get(emoji)?.users.remove(me);
+  }
+
+  async sendTyping(channelId: string): Promise<void> {
+    await (await this.textChannel(channelId)).sendTyping();
+  }
+
+  private status?: string;
+
+  setStatus(text: string): void {
+    // Called on every sync; Discord rate-limits presence updates, so only changes go out.
+    if (this.status === text) return;
+    this.status = text;
+    this.client.user?.setActivity({ name: text.slice(0, 128), type: ActivityType.Custom, state: text.slice(0, 128) });
   }
 
   private readonly webhooks = new Map<string, Webhook>();
@@ -185,24 +242,43 @@ export class DiscordJsChatClient implements ChatClient {
           authorId: message.author.id,
           authorIsBot: message.author.bot,
           content: message.content,
+          ...(message.reference?.messageId ? { replyToId: message.reference.messageId } : {}),
         }),
       ).catch((err) => console.error("message handler failed:", err));
+    });
+  }
+
+  onMessageEdit(handler: MessageHandler): void {
+    this.client.on(Events.MessageUpdate, (before, after) => {
+      if (after.guildId !== this.guildId || !after.author) return;
+      // A link preview or embed arriving is an update too; only a change of text counts.
+      if (before.content !== null && before.content === after.content) return;
+      void Promise.resolve(
+        handler({
+          id: after.id,
+          channelId: after.channelId,
+          authorId: after.author.id,
+          authorIsBot: after.author.bot,
+          content: after.content ?? "",
+          ...(after.reference?.messageId ? { replyToId: after.reference.messageId } : {}),
+        }),
+      ).catch((err) => console.error("message edit handler failed:", err));
     });
   }
 
   onButton(handler: ButtonHandler): void {
     this.client.on(Events.InteractionCreate, (interaction) => {
       if (!interaction.isButton() || interaction.guildId !== this.guildId) return;
-      void Promise.resolve(
-        handler({
+      let formShown = false;
+      void handleInteraction(interaction, () => (formShown ? Promise.resolve() : interaction.deferUpdate()), (reply) =>
+        Promise.resolve(handler({
           customId: interaction.customId,
           userId: interaction.user.id,
           channelId: interaction.channelId,
           messageId: interaction.message.id,
-          reply: async (text) => {
-            await interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
-          },
+          reply,
           showForm: async (form) => {
+            formShown = true;
             const input = new TextInputBuilder()
               .setCustomId("answer")
               .setLabel(form.label.slice(0, 45))
@@ -216,7 +292,7 @@ export class DiscordJsChatClient implements ChatClient {
               .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
             await interaction.showModal(modal);
           },
-        }),
+        })),
       ).catch((err) => console.error("button handler failed:", err));
     });
   }
@@ -233,17 +309,15 @@ export class DiscordJsChatClient implements ChatClient {
   onSelect(handler: (choice: SelectChoice) => void | Promise<void>): void {
     this.client.on(Events.InteractionCreate, (interaction) => {
       if (!interaction.isStringSelectMenu() || interaction.guildId !== this.guildId) return;
-      void Promise.resolve(
-        handler({
+      void handleInteraction(interaction, () => interaction.deferUpdate(), (reply) =>
+        Promise.resolve(handler({
           customId: interaction.customId,
           userId: interaction.user.id,
           channelId: interaction.channelId,
           messageId: interaction.message.id,
           values: interaction.values,
-          reply: async (text) => {
-            await interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
-          },
-        }),
+          reply,
+        })),
       ).catch((err) => console.error("select handler failed:", err));
     });
   }
@@ -251,15 +325,14 @@ export class DiscordJsChatClient implements ChatClient {
   onFormSubmit(handler: (form: FormSubmit) => void | Promise<void>): void {
     this.client.on(Events.InteractionCreate, (interaction) => {
       if (!interaction.isModalSubmit() || interaction.guildId !== this.guildId) return;
-      void Promise.resolve(
-        handler({
+      const defer = () => (interaction.isFromMessage() ? interaction.deferUpdate() : interaction.deferReply({ flags: MessageFlags.Ephemeral }));
+      void handleInteraction(interaction, defer, (reply) =>
+        Promise.resolve(handler({
           customId: interaction.customId,
           userId: interaction.user.id,
           value: interaction.fields.getTextInputValue("answer"),
-          reply: async (text) => {
-            await interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
-          },
-        }),
+          reply,
+        })),
       ).catch((err) => console.error("form handler failed:", err));
     });
   }
@@ -353,6 +426,9 @@ export class DiscordJsChatClient implements ChatClient {
       const sub = interaction.options.data[0];
       const options: Record<string, string | number | undefined> = {};
       for (const o of sub?.options ?? []) options[o.name] = o.value as string | number | undefined;
+      // A command that takes over 2 seconds shows "Orchid is thinking…" at once, then its reply.
+      let deferred: Promise<unknown> | undefined;
+      const timer = setTimeout(() => (deferred = interaction.deferReply().catch(() => {})), 2000);
       void Promise.resolve(
         handler({
           name: interaction.options.getSubcommand(),
@@ -360,17 +436,24 @@ export class DiscordJsChatClient implements ChatClient {
           channelId: interaction.channelId,
           options,
           reply: async (text, opts) => {
+            clearTimeout(timer);
             const flags = opts?.ephemeral ? MessageFlags.Ephemeral : undefined;
             const pages = (opts?.embeds ?? []).map((e) => {
               const b = new EmbedBuilder().setTitle(e.title.slice(0, 256)).addFields(e.fields.slice(0, 25).map((f) => ({ name: f.name.slice(0, 256), value: f.value.slice(0, 1024) || "-" })));
               if (e.footer) b.setFooter({ text: e.footer.slice(0, 2048) });
               return b;
             });
-            await interaction.reply({ content: text ? text.slice(0, 2000) : undefined, embeds: pages.slice(0, 1), flags });
+            const body = { content: text ? text.slice(0, 2000) : undefined, embeds: pages.slice(0, 1) };
+            if (deferred) {
+              await deferred;
+              await interaction.editReply(body);
+            } else await interaction.reply({ ...body, flags });
             for (const page of pages.slice(1)) await interaction.followUp({ embeds: [page], flags });
           },
         }),
-      ).catch((err) => console.error("command handler failed:", err));
+      )
+        .catch((err) => console.error("command handler failed:", err))
+        .finally(() => clearTimeout(timer));
     });
   }
 
@@ -451,7 +534,12 @@ export class DiscordJsChatClient implements ChatClient {
   }
 
   async setPostTags(threadId: string, tagIds: string[]): Promise<void> {
-    await (await this.thread(threadId)).setAppliedTags(tagIds);
+    const thread = await this.thread(threadId);
+    // Re-tagging a finished post (the backfill) must not leave it open.
+    const archived = thread.archived;
+    if (archived) await thread.setArchived(false);
+    await thread.setAppliedTags(tagIds);
+    if (archived) await thread.setArchived(true);
   }
 
   async sendFile(channelId: string, content: string, file: { path: string; name: string }): Promise<{ id: string }> {

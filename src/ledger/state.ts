@@ -13,6 +13,8 @@ export interface Snapshot {
   worktrees?: WorktreeView[];
   /** Include done, failed, and abandoned agents in the table. */
   showAll?: boolean;
+  /** Warning counts per gate on unfinished tasks, in one line. */
+  warnings?: string;
 }
 
 const cell = (value: unknown) =>
@@ -65,6 +67,8 @@ export function renderStateMarkdown(s: Snapshot): string {
     );
   }
   out.push("");
+
+  if (s.warnings) out.push(`${s.warnings} \`orchid warn list --open\` lists them.`, "");
 
   out.push("## Open questions", "");
   if (s.openQuestions.length === 0) {

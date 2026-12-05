@@ -28,6 +28,8 @@ export interface SentMessage {
   select?: { id: string; placeholder: string; options: string[] };
   poll?: { question: string; answers: string[]; hours: number; multi: boolean; ended: boolean; votes: number[] };
   reactions?: string[];
+  /** The message it replies to. */
+  replyTo?: string;
 }
 
 export interface FakePost {
@@ -152,11 +154,41 @@ export class FakeChatClient implements ChatClient {
     if (this.failSends) throw new Error("Discord is unavailable");
   }
 
-  async send(channelId: string, content: string): Promise<{ id: string }> {
+  /** When set, a send whose text matches waits for this promise first, as a slow Discord would. */
+  sendGate?: { match: RegExp; until: Promise<void> };
+
+  async send(channelId: string, content: string, options?: { replyTo?: string }): Promise<{ id: string }> {
     this.check();
+    if (this.sendGate?.match.test(content)) await this.sendGate.until;
     const id = `m${this.nextId++}`;
-    this.sent.push({ id, channelId, content });
+    this.sent.push({ id, channelId, content, ...(options?.replyTo ? { replyTo: options.replyTo } : {}) });
     return { id };
+  }
+
+  messageUrl(channelId: string, messageId: string): string {
+    return `https://discord.com/channels/g-fake/${channelId}/${messageId}`;
+  }
+
+  /** Reactions the bot put on messages it did not send (the owner's), by message id. */
+  readonly reactionsOn = new Map<string, string[]>();
+  /** Typing indicators shown, by channel id. */
+  readonly typing: string[] = [];
+  /** The bot's status line, latest last. */
+  readonly statuses: string[] = [];
+
+  async removeReaction(_channelId: string, messageId: string, emoji: string): Promise<void> {
+    const m = this.sent.find((x) => x.id === messageId);
+    const list = m ? (m.reactions ??= []) : (this.reactionsOn.get(messageId) ?? []);
+    const i = list.indexOf(emoji);
+    if (i >= 0) list.splice(i, 1);
+  }
+
+  async sendTyping(channelId: string): Promise<void> {
+    this.typing.push(channelId);
+  }
+
+  setStatus(text: string): void {
+    if (this.statuses.at(-1) !== text) this.statuses.push(text);
   }
 
   async sendAs(channelId: string, name: string, content: string): Promise<{ id: string }> {
@@ -174,6 +206,7 @@ export class FakeChatClient implements ChatClient {
 
   async editMessage(channelId: string, messageId: string, content: string, buttons?: Button[]): Promise<void> {
     this.check();
+    this.apiError(messageId);
     const msg = this.sent.find((m) => m.id === messageId && m.channelId === channelId);
     if (!msg) throw new Error(`No message ${messageId}`);
     msg.content = content;
@@ -189,6 +222,17 @@ export class FakeChatClient implements ChatClient {
 
   onMessage(handler: MessageHandler): void {
     this.handlers.push(handler);
+  }
+
+  private readonly editHandlers: MessageHandler[] = [];
+
+  onMessageEdit(handler: MessageHandler): void {
+    this.editHandlers.push(handler);
+  }
+
+  /** Simulate the owner editing a message they sent. */
+  async editIncoming(message: ChatMessage): Promise<void> {
+    for (const handler of this.editHandlers) await handler(message);
   }
 
   onButton(handler: ButtonHandler): void {
@@ -231,6 +275,7 @@ export class FakeChatClient implements ChatClient {
   async addReaction(_channelId: string, messageId: string, emoji: string): Promise<void> {
     const m = this.sent.find((x) => x.id === messageId);
     if (m) (m.reactions ??= []).push(emoji);
+    else this.reactionsOn.set(messageId, [...(this.reactionsOn.get(messageId) ?? []), emoji]);
   }
 
   onReaction(handler: (r: Reaction) => void | Promise<void>): void {
@@ -319,8 +364,20 @@ export class FakeChatClient implements ChatClient {
     return p;
   }
 
+  /** Discord API errors to throw for a message or thread id, as discord.js does (code, HTTP status). */
+  readonly apiErrors = new Map<string, { code?: number; status?: number; message?: string }>();
+  /** Every setPostTags call, by thread id. */
+  readonly tagCalls: string[] = [];
+
+  private apiError(id: string): void {
+    const e = this.apiErrors.get(id);
+    if (e) throw Object.assign(new Error(e.message ?? `Discord API error ${e.code ?? e.status}`), { code: e.code, status: e.status });
+  }
+
   async setPostTags(threadId: string, tagIds: string[]): Promise<void> {
     this.check();
+    this.tagCalls.push(threadId);
+    this.apiError(threadId);
     this.post(threadId).tagIds = tagIds;
   }
 
@@ -366,8 +423,8 @@ export class FakeChatClient implements ChatClient {
     this.post(threadId).archived = archived;
   }
 
-  /** Simulate a message arriving from Discord. Resolves after all handlers finish. */
-  async deliver(message: Partial<ChatMessage> & Pick<ChatMessage, "authorId" | "content">): Promise<void> {
+  /** Simulate a message arriving from Discord. Resolves after all handlers finish; returns its id. */
+  async deliver(message: Partial<ChatMessage> & Pick<ChatMessage, "authorId" | "content">): Promise<string> {
     const full: ChatMessage = {
       id: `in${this.nextId++}`,
       channelId: this.channels.get("inbox") ?? "",
@@ -375,6 +432,7 @@ export class FakeChatClient implements ChatClient {
       ...message,
     };
     for (const handler of this.handlers) await handler(full);
+    return full.id;
   }
 
   /** Simulate a button press on a message the bot sent. */

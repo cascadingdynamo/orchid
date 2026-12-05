@@ -34,7 +34,7 @@ export interface SetupRecord {
   pidToken?: string | null;
   /** A running claim's own id: after a takeover the old holder must not write over the new claim. */
   claim?: string;
-  /** When the running claim was taken; `at` is its latest heartbeat, renewed as each command starts. */
+  /** When the running claim was taken; `at` is its latest heartbeat, renewed as each command starts and every minute while it runs. */
   since?: string;
   at: string;
 }
@@ -84,9 +84,21 @@ export function worktreeIdentity(worktree: string): string {
   }
 }
 
-function readRecord(ledger: Ledger, worktree: string): SetupRecord | undefined {
+/**
+ * The ledger's setup record for this path. A record that does not parse counts as absent, so the
+ * setup runs again and rewrites it, rather than every run in the worktree failing on it.
+ */
+function readRecord(ledger: Ledger, worktree: string, onCorrupt?: (why: string) => void): SetupRecord | undefined {
   const raw = ledger.getSetting(settingKey(worktree));
-  return raw ? (JSON.parse(raw) as SetupRecord) : undefined;
+  if (!raw) return undefined;
+  try {
+    const r = JSON.parse(raw) as SetupRecord;
+    if (r && typeof r === "object" && typeof r.status === "string") return r;
+    onCorrupt?.("it has no status");
+  } catch (err) {
+    onCorrupt?.((err as Error).message);
+  }
+  return undefined;
 }
 
 /** This worktree's finished setup, if it ran here (not in an earlier worktree at the same path). */
@@ -103,6 +115,8 @@ export interface PrepareOptions extends Omit<RunJobOptions, "kind" | "command" |
   probe?: ProcessProbe;
   /** The clock claims are dated and aged by (tests move it). */
   now?: () => Date;
+  /** How often a running setup renews its claim while a command runs (default one minute). */
+  heartbeatMs?: number;
 }
 
 /**
@@ -130,10 +144,18 @@ export async function prepareWorktree(o: PrepareOptions): Promise<PrepareOutcome
     return { pid: r.pid, claim: r.claim, at: r.since ?? r.at, staleAt: new Date((Number.isNaN(at) ? 0 : at) + staleMs).toISOString() };
   };
   const tx = <T>(fn: () => T): T => o.ledger.db.transaction(fn).immediate();
+  let reported = false;
+  const read = () =>
+    readRecord(o.ledger, o.worktree, (why) => {
+      if (reported) return;
+      reported = true;
+      o.log?.(`Ignoring an unreadable setup record for ${o.worktree} (${why}); setting the worktree up again.`);
+      o.ledger.logEvent("worktree.setup_unreadable", { worktree: normalizePath(o.worktree), why });
+    });
   type Claim = { take: true; before?: SetupRecord; over?: { record: SetupRecord; why: string } } | { take: false; done?: FinishedRecord; holder?: Holder };
   const claim = (force: boolean): Claim =>
     tx((): Claim => {
-      const r = readRecord(o.ledger, o.worktree);
+      const r = read();
       const mine = r?.identity === identity;
       let over: { record: SetupRecord; why: string } | undefined;
       if (mine && r!.status === "running") {
@@ -152,7 +174,7 @@ export async function prepareWorktree(o: PrepareOptions): Promise<PrepareOutcome
   /** Write only while the record is still this process's claim; another may have taken it over. */
   const whileMine = (write: (r: SetupRecord) => void): boolean =>
     tx(() => {
-      const r = readRecord(o.ledger, o.worktree);
+      const r = read();
       if (r?.status !== "running" || r.claim !== myClaim) return false;
       write(r);
       return true;
@@ -163,8 +185,17 @@ export async function prepareWorktree(o: PrepareOptions): Promise<PrepareOutcome
     let failed: SetupRecord["failed"];
     for (const command of commands) {
       // A heartbeat: each command may wait maxWaitMinutes for its slot, so the age counts from the latest one.
-      if (!whileMine((r) => o.ledger.setSetting(key, JSON.stringify({ ...r, at: stamp() })))) return undefined;
-      const result = await runJob({ ...o, kind: SETUP_KIND, command, cwd: o.worktree });
+      const beat = () => whileMine((r) => o.ledger.setSetting(key, JSON.stringify({ ...r, at: stamp() })));
+      if (!beat()) return undefined;
+      // And while it runs: one `npm ci` can outlast the stale age by itself.
+      const timer = setInterval(beat, o.heartbeatMs ?? 60_000);
+      timer.unref();
+      let result: Awaited<ReturnType<typeof runJob>>;
+      try {
+        result = await runJob({ ...o, kind: SETUP_KIND, command, cwd: o.worktree });
+      } finally {
+        clearInterval(timer);
+      }
       if (result.timedOut) {
         // No slot in time is not a failed install: put back what was there, so the next open or run tries again.
         whileMine(() => o.ledger.setSetting(key, before ? JSON.stringify(before) : undefined));

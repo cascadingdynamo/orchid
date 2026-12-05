@@ -1,0 +1,68 @@
+/**
+ * Owner actions: the owner-only `orchid` commands an agent may ask the owner to run. The owner
+ * is remote and avoids the terminal (first real run: two questions asked them to type a
+ * `--force` command), so a question never names a command. An agent asks for one of these
+ * instead; #inbox shows it as a button, and pressing it runs the command as the owner.
+ *
+ * To add one: append an entry. `match` gets the command's words without the leading `orchid`;
+ * keep it narrow, since the button runs it with the owner's rights.
+ */
+const has = (argv, flag) => argv.includes(flag);
+const TASK_MOVES = ["ready", "done", "update"];
+export const OWNER_ACTIONS = [
+    {
+        id: "stream-open-over-cap",
+        match: (a) => a[0] === "stream" && a[1] === "open" && !!a[2] && has(a, "--force"),
+        label: (a) => `Open ${a[2]} over the cap`,
+    },
+    {
+        id: "stream-record-merge",
+        match: (a) => a[0] === "stream" && a[1] === "update" && !!a[2] && has(a, "--force") && a[a.indexOf("--status") + 1] === "merged",
+        label: (a) => `Record ${a[2]} as merged`,
+    },
+    {
+        id: "stream-merge",
+        match: (a) => a[0] === "stream" && a[1] === "merge" && !!a[2] && a.length === 3,
+        label: (a) => `Merge ${a[2]}`,
+    },
+    {
+        id: "task-past-gate",
+        match: (a) => a[0] === "task" && TASK_MOVES.includes(a[1] ?? "") && !!a[2] && has(a, "--force"),
+        label: (a) => `Move ${a[2]} past the gate`,
+    },
+    {
+        id: "task-promote",
+        match: (a) => a[0] === "task" && a[1] === "promote" && !!a[2] && a.length === 3,
+        label: (a) => `Promote ${a[2]}`,
+    },
+    {
+        id: "release",
+        match: (a) => a[0] === "release" && (a[1] === undefined || a[1] === "cut" || a[1].startsWith("--")) && !has(a, "--dry-run"),
+        label: () => "Cut the release",
+    },
+];
+/** Split a command line into words, honouring single and double quotes. Refuses shell syntax. */
+export function splitCommand(line) {
+    if (/[;&|<>`$\\]/.test(line))
+        throw new Error("An owner action is one plain orchid command: no pipes, redirects, `$` or `;`.");
+    const words = [];
+    const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+    for (let m = re.exec(line); m; m = re.exec(line))
+        words.push(m[1] ?? m[2] ?? m[3]);
+    if (words[0] === "orchid")
+        words.shift();
+    return words;
+}
+/** The owner action a command is, or an error that lists the ones there are. */
+export function ownerAction(line) {
+    const argv = splitCommand(line);
+    const action = OWNER_ACTIONS.find((a) => a.match(argv));
+    if (!action) {
+        throw new Error(`"orchid ${argv.join(" ")}" is not an owner action. Owner actions: stream open <name> ... --force, stream update <name> --status merged --force, stream merge <name>, task ready|done|update <id> ... --force, task promote <id>, release [cut]. Anything else you can run yourself.`);
+    }
+    return { action, argv };
+}
+export function actionLabel(argv) {
+    const action = OWNER_ACTIONS.find((a) => a.match(argv));
+    return (action ? action.label(argv) : `Run orchid ${argv[0] ?? ""}`).slice(0, 80);
+}

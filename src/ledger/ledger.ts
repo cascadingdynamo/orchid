@@ -1,5 +1,5 @@
 import Database from "../db/sqlite.js";
-import { normalizeQuestion, type QuestionInput, type QuestionKind } from "./questions.js";
+import { changeable, normalizeQuestion, noteable, planAsk, type QuestionInput, type QuestionKind } from "./questions.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import {
@@ -80,7 +80,19 @@ export interface Question {
   expires_at: string | null;
   /** For a poll: more than one option may be picked. */
   multi: boolean;
+  /** The decision's key: a new question with the same one updates this one. */
+  subject: string | null;
+  /** For an owner action: the orchid command its button runs, as words. */
+  action: string[] | null;
+  /** What the answer lets go ahead. */
+  unblocks: string | null;
+  /** When the answer was acted on (relayed to the orchestrator, or applied); until then it can be replaced. */
+  acted_at: string | null;
+  /** The owner's notes on it, oldest first. */
+  notes: string[];
 }
+
+export type AskOutcome = "new" | "updated" | "same";
 
 /** One branch in one worktree, working through its tasks with at most one editing agent. */
 export interface Stream {
@@ -436,16 +448,37 @@ export class Ledger {
   // ---- questions ----------------------------------------------------------
 
   askQuestion(input: QuestionInput): Question {
+    return this.ask(input).question;
+  }
+
+  /**
+   * Ask the owner, one question per decision (planAsk in src/ledger/questions.ts): a question that
+   * restates or shares a subject with an open one updates it in place, so #inbox keeps one
+   * message per decision.
+   */
+  ask(input: QuestionInput): { question: Question; outcome: AskOutcome; why?: string } {
     const q = normalizeQuestion(input, Date.parse(this.ts()));
     return this.db.transaction(() => {
+      const plan = planAsk(q, this.listQuestions(), input.text);
+      if (plan.do === "same") return { question: this.getQuestion(plan.id)!, outcome: "same" as const };
+      const action = q.action ? JSON.stringify(q.action) : null;
+      if (plan.do === "update") {
+        const before = this.getQuestion(plan.id)!;
+        this.db
+          .prepare("UPDATE questions SET text = ?, options = ?, kind = ?, expires_at = ?, multi = ?, subject = COALESCE(?, subject), action = ?, unblocks = COALESCE(?, unblocks) WHERE id = ?")
+          .run(q.text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, plan.id);
+        const question = this.getQuestion(plan.id)!;
+        this.event("question.updated", { id: plan.id, from: before.text, why: plan.why });
+        return { question, outcome: "updated" as const, why: plan.why };
+      }
       const info = this.db
         .prepare(
-          "INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?)",
+          "INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi, subject, action, unblocks) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0);
+        .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks);
       const question = this.getQuestion(Number(info.lastInsertRowid))!;
       this.event("question.asked", { question });
-      return question;
+      return { question, outcome: "new" as const };
     })();
   }
 
@@ -458,6 +491,47 @@ export class Ledger {
         .prepare("UPDATE questions SET status = 'answered', answer = ?, answered_at = ? WHERE id = ?")
         .run(answer, this.ts(), id);
       this.event("question.answered", { id, answer });
+      return this.getQuestion(id)!;
+    })();
+  }
+
+  /**
+   * The owner changes their answer within `windowMs` of first answering (questions.changeWindowMinutes).
+   * The new answer replaces the old one. If the old one was already acted on, the outcome is
+   * "relay": the orchestrator undoes it the git way (a revert PR, a restored branch, a superseding
+   * release). Reverting an older decision is a new request, not a change.
+   */
+  changeAnswer(id: number, answer: string, windowMs: number): { question: Question; outcome: "replaced" | "relay"; from: string } {
+    return this.db.transaction(() => {
+      const q = this.getQuestion(id);
+      if (!q) throw new Error(`No question with id ${id}`);
+      if (q.status !== "answered") throw new Error(`Question ${id} is ${q.status}, not answered`);
+      if (!changeable(q, windowMs, Date.parse(this.ts()))) {
+        throw new Error(`Question #${id} was answered too long ago to change. To revert that decision, ask for it in #orchestrator as a new request.`);
+      }
+      const from = q.answer ?? "";
+      const outcome = q.acted_at ? ("relay" as const) : ("replaced" as const);
+      this.db.prepare("UPDATE questions SET answer = ? WHERE id = ?").run(answer, id);
+      this.event("question.answer_changed", { id, from, to: answer, outcome });
+      return { question: this.getQuestion(id)!, outcome, from };
+    })();
+  }
+
+  /** The answer was acted on: from now on a change goes to the orchestrator instead of replacing it. */
+  markActed(id: number): void {
+    this.db.prepare("UPDATE questions SET acted_at = COALESCE(acted_at, ?) WHERE id = ?").run(this.ts(), id);
+  }
+
+  /** The owner's note on a question, passed to the orchestrator with the answer. */
+  addQuestionNote(id: number, note: string, windowMs: number): Question {
+    return this.db.transaction(() => {
+      const q = this.getQuestion(id);
+      if (!q) throw new Error(`No question with id ${id}`);
+      if (!note.trim()) throw new Error("The note is empty.");
+      // A later word on an old decision is new input for the orchestrator, not part of the decision.
+      if (!noteable(q, windowMs, Date.parse(this.ts()))) throw new Error(`Question #${id} was answered too long ago for notes. Say it in #orchestrator instead.`);
+      this.db.prepare("UPDATE questions SET notes = ? WHERE id = ?").run(JSON.stringify([...q.notes, note.trim()]), id);
+      this.event("question.noted", { id, note: note.trim() });
       return this.getQuestion(id)!;
     })();
   }
@@ -758,10 +832,10 @@ export class Ledger {
 
 type RawStream = Omit<Stream, "owned_paths" | "depends_on"> & { owned_paths: string; depends_on: string };
 
-type RawQuestion = Omit<Question, "options" | "multi"> & { options: string; multi: number };
+type RawQuestion = Omit<Question, "options" | "multi" | "action" | "notes"> & { options: string; multi: number; action: string | null; notes: string };
 
 function parseQuestion(row: RawQuestion): Question {
-  return { ...row, options: JSON.parse(row.options), multi: !!row.multi };
+  return { ...row, options: JSON.parse(row.options), multi: !!row.multi, action: row.action ? (JSON.parse(row.action) as string[]) : null, notes: JSON.parse(row.notes ?? "[]") as string[] };
 }
 
 function parseStream(row: RawStream): Stream {

@@ -55,7 +55,8 @@ export function machineChecks(o) {
         const env = { ...o.env };
         delete env.ANTHROPIC_API_KEY;
         delete env.ANTHROPIC_AUTH_TOKEN;
-        const auth = o.shell.run(claude, ["auth", "status"], os.tmpdir());
+        // Without the API variables, so the status shows the subscription login sessions will use (#20).
+        const auth = o.shell.run(claude, ["auth", "status"], os.tmpdir(), env);
         let status;
         try {
             status = parseAuthStatus(auth.stdout);

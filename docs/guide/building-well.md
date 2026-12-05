@@ -52,10 +52,18 @@ A warning shows once per task, rule and spot, and comes back when that code chan
 agent on the same task sees the earlier reason instead. `orchid warn report` shows which
 rules get overridden most.
 
+Warnings follow the code. Each time a check runs again (the done move on a new head commit,
+or a move tried again), its warnings whose finding is gone are resolved and drop out of
+`orchid warn list` and the done move's list; a finding that comes back is a new warning. A
+gate's warning keeps one id across commits (commit hashes are left out of its spot). The done
+move, the board, the status page and STATE.md show one line of counts per gate ("Warnings: 3
+open (modularity 2, comments 1)"); `orchid warn list --task <id> --open` lists them in full.
+
 ## Modularity checks
 
 At done, on what the branch adds (gate `modularity`): runs of `modularity.window` (6) lines
-copied from elsewhere, and a third copy of a pattern, which should be extracted; imports of
+copied from elsewhere, and a third copy of a pattern, which should be extracted (a run the
+same file already had at the merge base, such as re-indented or moved code, is not a copy); imports of
 another area's internal files when that area has an entry file; and new interfaces with
 methods that no decision note names. Build output and generated files (the health exclude
 defaults, such as `dist/`) are skipped, so Orchid's committed `dist/` does not mirror every finding.
@@ -81,6 +89,8 @@ Agents should find what they need without loading whole explainers.
   area's code.
 - One decision per file in docs/decisions/; `orchid adr add` writes them that way, and the
   index there is generated. Each has a `topic` and `status`, so duplicates and conflicts are
-  found in code ([decisions as data](operations.md#decisions-as-data)).
+  found in code ([decisions as data](operations.md#decisions-as-data)). Topics compare in lower
+  case, words only; `adr add` refuses a second open one on a topic, so changes go through
+  `orchid adr amend` or `--supersedes`.
 - `orchid docs check` flags a missing description, a section over `docs.sectionLines` (80)
   lines with no subheading, and several decisions in one file. There are no size caps.

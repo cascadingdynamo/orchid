@@ -1,3 +1,4 @@
+import { consumeAnswer } from "../ledger/answers.js";
 import { DEFAULT_RATIO, translate } from "../streams/ratio.js";
 import { describeWhen, nextRun, parseWhen } from "./when.js";
 /**
@@ -158,7 +159,7 @@ export function tick(ledger, now, usage, timeZone) {
             occ = null;
         // An answer to the question for this occurrence decides it.
         if (occ?.question !== undefined) {
-            const q = ledger.getQuestion(occ.question);
+            const q = consumeAnswer(ledger, occ.question);
             if (q && q.status !== "open") {
                 const answer = (q.answer ?? "").toLowerCase();
                 if (answer.startsWith("skip") || q.status !== "answered") {

@@ -1,3 +1,4 @@
+import { consumeAnswer, isYes } from "../ledger/answers.js";
 import "../config.js";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -147,7 +148,6 @@ export function markDistinct(root, config, a, b) {
 }
 // ---- merges ------------------------------------------------------------------
 export const MERGE_DRAFTS = ".orchid/decisions/drafts";
-const YES = /^(y|yes|approve|approved|ok)$/i;
 const mergeKey = (id) => `decision.merge:${id}`;
 /** Ask the owner to replace `supersedes` with the drafted decision. Nothing changes until yes. */
 export function requestMerge(ledger, root, config, input) {
@@ -186,7 +186,8 @@ export function applyMerges(ledger, root, config, now = new Date()) {
         const r = raw ? JSON.parse(raw) : undefined;
         if (!r || r.status !== "asked" || r.question !== q.id)
             continue;
-        if (q.status !== "answered" || !YES.test((q.answer ?? "").trim())) {
+        consumeAnswer(ledger, q);
+        if (!isYes(q)) {
             ledger.setSetting(mergeKey(r.id), JSON.stringify({ ...r, status: "refused" }));
             continue;
         }

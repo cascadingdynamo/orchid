@@ -1,4 +1,6 @@
+import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { taskKind } from "../ledger/spec.js";
+import { effectiveMode } from "../ledger/modes.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -22,6 +24,34 @@ export function healthRecord(ledger, taskId) {
 }
 export function healthOn(config) {
     return METRICS.some((m) => config.health.metrics[m].on);
+}
+/**
+ * A spike skips ratchets while it explores, but cannot reach main until they pass. `block` is
+ * the refusal when a spike in the stream holds the merge; `notes` are warnings to show. Both
+ * `orchid stream merge` and Orchid's own landing pass ask here.
+ */
+export function spikeHold(ledger, config, stream, force = false) {
+    const notes = [];
+    if (!healthOn(config))
+        return { notes };
+    for (const t of ledger.listTasks().filter((x) => x.stream_id === stream && isSpike(ledger, x.id))) {
+        const record = healthRecord(ledger, t.id);
+        const findings = record?.findings.filter((f) => !f.allowedBy) ?? [];
+        if (record && !findings.length)
+            continue;
+        const gate = findings.some((f) => f.behavioural) || !record ? "ratchet" : "ratchet_vanity";
+        const mode = effectiveMode(ledger, config, gate, t);
+        const what = `${t.id} is a spike and cannot merge until its ratchets pass: ${record ? findings.slice(0, 3).map(formatFinding).join("; ") : "it has no health check"}. Run orchid health --task ${t.id}.`;
+        if ((mode === "block" || mode === "strict") && !force) {
+            ledger.logEvent("gate.blocked", { gate, stream, task: t.id, reason: what });
+            return { block: what, notes };
+        }
+        if (mode !== "off") {
+            ledger.logEvent(force ? "gate.forced" : "gate.would_block", { gate, stream, task: t.id, reason: what });
+            notes.push(what);
+        }
+    }
+    return { notes };
 }
 /** Files and areas a branch changed since it left `base` (main or master by default). */
 export function touchedScopes(cwd, areas, base) {
@@ -93,12 +123,12 @@ function grantedNotes(ledger) {
         if (e.question === undefined)
             approved = "owner";
         else {
-            const q = ledger.getQuestion(e.question);
+            const q = consumeAnswer(ledger, e.question);
             if (!q || q.status === "open") {
                 keep.push(e);
                 continue;
             }
-            if (q.status === "answered" && /^(y|yes|approve|approved|ok)$/i.test((q.answer ?? "").trim()))
+            if (isYes(q))
                 approved = `owner, question #${e.question}`;
         }
         keep.push(e);
@@ -152,8 +182,7 @@ export function runHealthCheck(input) {
 }
 /** A plan's planned regressions count only once the owner approved them at planning (question tagged regression:<task>). */
 export function plannedApproved(ledger, task) {
-    const q = ledger.listQuestions().filter((x) => x.agent_id === `regression:${task.id}`).at(-1);
-    return Boolean(q && q.status === "answered" && /^(y|yes|approve|approved|ok)$/i.test((q.answer ?? "").trim()));
+    return isYes(consumeAnswer(ledger, ledger.listQuestions().filter((x) => x.agent_id === `regression:${task.id}`).at(-1)));
 }
 /** Failed ratchet checks and flagged gaming for a task: they share the task's retry budget. A missing health check is not a failure. */
 export function ratchetFailures(ledger, taskId) {

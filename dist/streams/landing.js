@@ -1,285 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import path from "node:path";
-/**
- * Reads a shell command for git calls that would land work on main without a PR: merging,
- * pulling another branch, rebasing, cherry-picking or resetting main onto other work, moving
- * main's ref (`branch -f main`, `update-ref`, `checkout -B`, `fetch x:main`), and pushes that
- * update main. The pre-tool-use hook refuses them where streams land through `orchid stream pr`.
- *
- * It is a guardrail against landing on main by habit or mistake, not a sandbox (owner,
- * 2026-12-05, ADR #72). It reads quotes, `$( )`, `cd`, `git -C`, `--git-dir`, aliases, push config and
- * the usual wrappers, and where it cannot be sure (nesting too deep, a path it can't expand) it
- * refuses rather than lets the command through. Branch protection on the forge is the hard boundary.
- */
-/** Nesting (sh -c, eval, aliases) deeper than this is refused, not guessed at. */
-const LIMIT = 6;
-/** A directory the walker cannot know (`cd $SOMEWHERE`): treated as possibly the main checkout. */
-const UNKNOWN = "\0unknown";
-function matching(text, open) {
-    let depth = 0;
-    for (let i = open; i < text.length; i++) {
-        if (text[i] === "(")
-            depth++;
-        else if (text[i] === ")" && --depth === 0)
-            return i;
-    }
-    return text.length;
-}
-/**
- * `command` with the bodies of its heredocs (`<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"EOF"`) removed,
- * up to and including each closing delimiter line, at the top level and inside `$( )`, also
- * within double quotes. A body is data (a commit message, a file), never commands Orchid checks;
- * a heredoc fed to a shell is out of scope (ADR #72).
- */
-export function stripHeredocs(command) {
-    let out = "";
-    // Contexts: "code" (top level or inside $( ), with its paren depth) and "dq" (double quotes).
-    const stack = [{ kind: "code", parens: 0 }];
-    const pending = [];
-    let i = 0;
-    while (i < command.length) {
-        const top = stack.at(-1);
-        const c = command[i];
-        if (c === "\\") {
-            out += command.slice(i, i + 2);
-            i += 2;
-            continue;
-        }
-        if (top.kind === "dq") {
-            if (c === '"')
-                stack.pop();
-            else if (c === "$" && command[i + 1] === "(") {
-                stack.push({ kind: "code", parens: 1 });
-                out += "$(";
-                i += 2;
-                continue;
-            }
-            out += c;
-            i++;
-            continue;
-        }
-        if (c === "'") {
-            const end = command.indexOf("'", i + 1);
-            const stop = end < 0 ? command.length : end + 1;
-            out += command.slice(i, stop);
-            i = stop;
-            continue;
-        }
-        if (c === '"')
-            stack.push({ kind: "dq", parens: 0 });
-        else if (c === "(")
-            top.parens++;
-        else if (c === ")" && --top.parens === 0 && stack.length > 1)
-            stack.pop();
-        else if (c === "<" && command[i + 1] === "<" && command[i + 2] !== "<") {
-            let j = i + 2;
-            const dash = command[j] === "-";
-            if (dash)
-                j++;
-            while (command[j] === " " || command[j] === "\t")
-                j++;
-            let delim = "";
-            for (; j < command.length && !/[\s;&|()<>]/.test(command[j]); j++)
-                if (!/['"\\]/.test(command[j]))
-                    delim += command[j];
-            if (delim)
-                pending.push({ delim, dash });
-            out += command.slice(i, j);
-            i = j;
-            continue;
-        }
-        else if (c === "\n" && pending.length) {
-            out += "\n";
-            i++;
-            for (const h of pending.splice(0)) {
-                while (i < command.length) {
-                    const nl = command.indexOf("\n", i);
-                    const line = command.slice(i, nl < 0 ? undefined : nl);
-                    i = nl < 0 ? command.length : nl + 1;
-                    if ((h.dash ? line.replace(/^\t+/, "") : line) === h.delim)
-                        break;
-                }
-            }
-            continue;
-        }
-        out += c;
-        i++;
-    }
-    return out;
-}
-/**
- * The words of each simple command, split at ; && || | & newline ( ) and backticks outside
- * quotes. Commands substituted inside double quotes (`"$(...)"`, "`...`") come out as commands
- * too. Heredoc bodies are skipped.
- */
-export function lex(command) {
-    return lexWords(stripHeredocs(command));
-}
-function lexWords(command) {
-    const segments = [];
-    const nested = [];
-    let words = [];
-    let word = "";
-    let inWord = false;
-    const endWord = () => {
-        if (inWord)
-            words.push(word);
-        word = "";
-        inWord = false;
-    };
-    const endSegment = () => {
-        endWord();
-        if (words.length)
-            segments.push(words);
-        words = [];
-    };
-    for (let i = 0; i < command.length; i++) {
-        const c = command[i];
-        if (c === "\\") {
-            const next = command[++i];
-            if (next === undefined || next === "\n")
-                continue;
-            word += next;
-            inWord = true;
-        }
-        else if (c === "'") {
-            const end = command.indexOf("'", i + 1);
-            word += command.slice(i + 1, end < 0 ? undefined : end);
-            inWord = true;
-            i = end < 0 ? command.length : end;
-        }
-        else if (c === '"') {
-            inWord = true;
-            for (i++; i < command.length && command[i] !== '"'; i++) {
-                const d = command[i];
-                if (d === "\\" && /["\\$`\n]/.test(command[i + 1] ?? "")) {
-                    i++;
-                    if (command[i] !== "\n")
-                        word += command[i];
-                }
-                else if (d === "$" && command[i + 1] === "(") {
-                    const end = matching(command, i + 1);
-                    nested.push(...lexWords(command.slice(i + 2, end)));
-                    word += command.slice(i, end + 1);
-                    i = end;
-                }
-                else if (d === "`") {
-                    const end = command.indexOf("`", i + 1);
-                    nested.push(...lexWords(command.slice(i + 1, end < 0 ? undefined : end)));
-                    i = end < 0 ? command.length : end;
-                }
-                else
-                    word += d;
-            }
-        }
-        else if (/[;&|\n()`]/.test(c))
-            endSegment();
-        else if (/\s/.test(c))
-            endWord();
-        else {
-            word += c;
-            inWord = true;
-        }
-    }
-    endSegment();
-    return [...segments, ...nested];
-}
-/** `~`, `~/x`, `$HOME` and `${HOME}` expanded; a path with any other variable is UNKNOWN. */
-export function expandPath(from, p) {
-    const home = homedir();
-    const q = p.replace(/^~(?=\/|$)/, home).replace(/\$\{HOME\}|\$HOME\b/g, home);
-    if (q.includes("$"))
-        return UNKNOWN;
-    if (path.isAbsolute(q))
-        return path.resolve(q);
-    return from === UNKNOWN ? UNKNOWN : path.resolve(from, q);
-}
-const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
-const KEYWORDS = new Set(["{", "!", "if", "then", "else", "elif", "do", "while", "until", "time"]);
-const WRAPPERS = new Set(["command", "exec", "nohup", "builtin", "noglob", "stdbuf", "ionice", "sudo", "doas", "xargs", "nice", "timeout"]);
-/** Orchid itself: `orchid`, its source entry, or its built CLI run with node. */
-const ORCHID = /(^|\/)orchid$|main\.[jt]s$|(^|\/)cli\.js$/;
-/**
- * Calls `visit` on every view of every simple command in `command`: as written, then with each
- * wrapper peeled off (`env`, `timeout 60`, `orchid run ... --`), and inside `sh -c` and `eval`
- * scripts. A `cd` moves where later commands run. Returns the first answer `visit` gives; where
- * nesting goes past the limit it returns `tooDeep()`, so callers fail closed.
- */
-export function walkCommands(command, cwd, visit, tooDeep, depth = 0) {
-    if (depth >= LIMIT)
-        return tooDeep();
-    const at = { dir: cwd, env: {} };
-    for (const segment of lex(command)) {
-        let w = segment.filter((x, i) => x !== "}" && !(i === 0 && KEYWORDS.has(x)));
-        while (w.length && KEYWORDS.has(w[0]))
-            w = w.slice(1);
-        const local = { dir: at.dir, env: { ...at.env } };
-        let guard = 0;
-        for (; w.length && guard < 20; guard++) {
-            while (w.length && /^[A-Za-z_]\w*=/.test(w[0])) {
-                const [k, ...v] = w.shift().split("=");
-                local.env[k] = v.join("=");
-            }
-            if (!w.length)
-                break;
-            const found = visit(w, local, depth);
-            if (found)
-                return found;
-            const name = path.basename(w[0]);
-            if ((name === "cd" || name === "pushd") && w[1]) {
-                at.dir = expandPath(at.dir, w[1]);
-                break;
-            }
-            if (name === "env") {
-                let i = 1;
-                for (; i < w.length; i++) {
-                    const a = w[i];
-                    if (a === "-S" || a === "--split-string")
-                        return walkCommands(w.slice(i + 1).join(" "), local.dir, visit, tooDeep, depth + 1);
-                    if (a === "-C" || a === "--chdir")
-                        local.dir = expandPath(local.dir, w[++i] ?? "");
-                    else if (a === "-u" || a === "--unset")
-                        i++;
-                    else if (!a.startsWith("-"))
-                        break;
-                }
-                w = w.slice(i);
-                continue;
-            }
-            if (WRAPPERS.has(name)) {
-                let i = 1;
-                while (i < w.length && w[i].startsWith("-"))
-                    i += /^-(n|s|k|u|g|o|e|signal|kill-after)$/.test(w[i]) ? 2 : 1;
-                // timeout and nice take a duration or a number before the command.
-                if ((name === "timeout" || name === "nice") && /^\d/.test(w[i] ?? ""))
-                    i++;
-                w = w.slice(i);
-                continue;
-            }
-            if (SHELLS.has(name) || name === "eval") {
-                const c = w.findIndex((x, i) => i > 0 && /^-[a-z]*c[a-z]*$/.test(x));
-                const after = c > 0 && w[c + 1] === "--" ? c + 2 : c + 1;
-                const script = name === "eval" ? w.slice(1).join(" ") : c > 0 ? w[after] : undefined;
-                const inner = script === undefined ? undefined : walkCommands(script, local.dir, visit, tooDeep, depth + 1);
-                if (inner)
-                    return inner;
-                break;
-            }
-            // orchid run <kind> ... -- <command>, also through npm run orchid, npx, tsx or node.
-            const dashes = w.lastIndexOf("--");
-            if (dashes > 0 && w.slice(0, dashes).some((x) => ORCHID.test(x))) {
-                w = w.slice(dashes + 1);
-                continue;
-            }
-            break;
-        }
-        if (guard >= 20)
-            return tooDeep();
-    }
-    return undefined;
-}
+import { parseShell } from "../shell/shell.js";
+import { expandPath, LIMIT, ORCHID, UNKNOWN, walkCommands } from "../shell/walk.js";
 function gitOut(g, args) {
     if (g.dir === UNKNOWN || g.unknown)
         return undefined;
@@ -336,6 +59,14 @@ export const TOO_DEEP = "(nested too deep for Orchid to check)";
 const tooDeep = (command) => `${command.slice(0, 120)} ${TOO_DEEP}`;
 /** Ends the answer when the git call runs in a directory the walker could not resolve. */
 export const UNRESOLVED = "(in a directory Orchid could not resolve)";
+/** Ends the answer when a ref, a branch or the git subcommand is only known when it runs ($VAR, $( ), {a,b}, xargs). */
+export const UNKNOWN_VALUE = "(with a value Orchid could not resolve)";
+/** Ends the answer when the command is shell Orchid cannot read. */
+export const UNREADABLE = "(written in a way Orchid cannot read)";
+/** Subcommands that can land work whatever their flags, so an unknown argument makes them unknown. */
+const LANDING = new Set(["merge", "pull", "rebase", "cherry-pick", "reset", "update-ref", "fetch", "push", "am"]);
+/** Flags that make these subcommands move a branch; without one an unknown argument is harmless. */
+const MOVING = { branch: ["-f", "--force", "-M", "-C"], checkout: ["-B", "-C", "--force-create"], switch: ["-C", "--force-create"] };
 function commonDir(g) {
     const out = gitOut(g, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
     return out ? path.resolve(out) : undefined;
@@ -363,7 +94,7 @@ function fetchHeadIsUpstream(g, base, remote) {
         }));
 }
 /** Whether one git call (the words after `git`) would land work on `base`; a string is the reason when it can't tell. */
-function gitLanding(words, where, base, remote, depth, walk) {
+function gitLanding(words, where, base, remote, depth, walk, dynamic = []) {
     if (depth >= LIMIT)
         return tooDeep(`git ${words.join(" ")}`);
     const g = { dir: where.dir, options: [], env: Object.fromEntries(Object.entries(where.env).filter(([k]) => k.startsWith("GIT_"))), unknown: false };
@@ -378,6 +109,8 @@ function gitLanding(words, where, base, remote, depth, walk) {
         if (flag === "-C")
             g.dir = expandPath(g.dir, words[++i] ?? "");
         else if (flag === "-c") {
+            if (dynamic[i + 1])
+                g.unknown = true;
             const kv = words[++i] ?? "";
             const m = /^alias\.([^=]+)=(.*)$/s.exec(kv);
             if (m)
@@ -404,12 +137,26 @@ function gitLanding(words, where, base, remote, depth, walk) {
     if (walk.repo && resolved && commonDir(g) !== walk.repo)
         return false;
     const args = words.slice(i + 1);
+    const argsDynamic = dynamic.slice(i + 1);
+    const unknownValue = `git ${words.join(" ")} ${UNKNOWN_VALUE}`;
+    if (dynamic[i])
+        return unknownValue;
     const alias = aliases.get(sub) ?? (BUILTIN.has(sub) ? undefined : gitOut(g, ["config", "--get", `alias.${sub}`]));
     if (alias !== undefined) {
+        // Re-read as shell, an argument that held an expansion still does (its text keeps the $ or the braces).
         if (alias.startsWith("!"))
             return landing(`${alias.slice(1)} ${args.join(" ")}`, g.dir === UNKNOWN ? where.dir : g.dir, base, remote, depth + 1, walk) ?? false;
-        return gitLanding([...g.options, ...(lex(alias)[0] ?? []), ...args], { dir: g.dir, env: where.env }, base, remote, depth + 1, walk);
+        const parsed = parseShell(alias);
+        const aliasWords = parsed.ok ? parsed.script.list.pipelines[0]?.items[0]?.words : undefined;
+        if (!aliasWords)
+            return tooDeep(`git ${words.join(" ")}`);
+        return gitLanding([...g.options, ...aliasWords.map((w) => w.text), ...args], { ...where, dir: g.dir }, base, remote, depth + 1, walk, [...g.options.map(() => false), ...aliasWords.map((w) => w.expands || w.braces), ...argsDynamic]);
     }
+    // A ref only known when it runs could be main: fail closed (`git push origin HEAD:$B`, `xargs git push`).
+    if (argsDynamic.some(Boolean) && (LANDING.has(sub) || (MOVING[sub] ?? []).some((f) => args.includes(f))))
+        return unknownValue;
+    if (sub === "update-ref" && args.includes("--stdin"))
+        return unknownValue;
     const verdict = decide(g, sub, args, base, remote, walk);
     return verdict && !resolved ? `git ${words.join(" ")} ${UNRESOLVED}` : verdict;
 }
@@ -507,18 +254,31 @@ export function landsOnBase(command, cwd, base, remote, opts = {}) {
     const repo = opts.repo ? commonDir({ dir: opts.repo, options: [], env: {}, unknown: false }) : undefined;
     return landing(command, cwd, base, remote, 0, { repo });
 }
+/** The text with quotes and backslashes taken out, for a last look at shell the reader could not parse. */
+const flat = (command) => command.replace(/[\\'"]/g, "");
 function landing(command, cwd, base, remote, depth, walk) {
-    return walkCommands(command, cwd, (words, at, d) => {
+    const unsure = (why) => {
+        if (why === "deep")
+            return tooDeep(command);
+        if (why === "unknown")
+            return `${command.slice(0, 120)} ${UNKNOWN_VALUE}`;
+        // Shell the reader cannot parse (case, an unclosed quote) is refused only where git may be in it.
+        return /git/.test(flat(command)) ? `${command.slice(0, 120)} ${UNREADABLE}` : undefined;
+    };
+    return walkCommands(command, cwd, (words, at, d, dynamic) => {
+        // A command whose name is only known when it runs could be git.
+        if (dynamic[0])
+            return words.slice(1).some((x) => LANDING.has(x) || x in MOVING) ? `${words.join(" ")} ${UNKNOWN_VALUE}` : undefined;
         if (path.basename(words[0]) !== "git")
             return undefined;
-        const r = gitLanding(words.slice(1), at, base, remote, d, walk);
+        const r = gitLanding(words.slice(1), at, base, remote, d, walk, dynamic.slice(1));
         return r === true ? words.join(" ") : r || undefined;
-    }, () => tooDeep(command), depth);
+    }, unsure, depth);
 }
-/** True when `command` runs `orchid stream merge`, directly or through a wrapper; true when too nested to tell. */
+/** True when `command` runs `orchid stream merge`, directly or through a wrapper; true when it cannot tell. */
 export function runsStreamMerge(command, cwd) {
     return !!walkCommands(command, cwd, (words) => {
         const k = words.findIndex((x, i) => x === "stream" && words[i + 1] === "merge");
         return k > 0 && words.slice(0, k).some((x) => ORCHID.test(x)) ? true : undefined;
-    }, () => true);
+    }, (why) => why === "deep" || /stream/.test(flat(command)));
 }

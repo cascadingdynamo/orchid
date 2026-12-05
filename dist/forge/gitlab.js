@@ -30,6 +30,15 @@ class Glab {
         return out.trim() ? JSON.parse(out) : undefined;
     }
 }
+/** The last `limit` comments on an issue or merge request (`kind`), oldest first, without GitLab's system notes. */
+async function glNotes(gl, kind, number, limit) {
+    const rows = (await gl.api("GET", `${gl.project}/${kind}/${number}/notes`, { sort: "desc", order_by: "created_at", per_page: "100" }));
+    return rows
+        .filter((n) => !n.system)
+        .slice(0, limit)
+        .reverse()
+        .map((n) => ({ author: n.author?.username ?? "unknown", at: n.created_at, body: n.body }));
+}
 const glIssue = (r) => ({
     number: r.iid,
     id: r.id,
@@ -44,6 +53,9 @@ export class GlabIssueSource {
     gl;
     constructor(repo, host, run = execRunner, bin = "glab") {
         this.gl = new Glab(repo, host, run, bin);
+    }
+    comments(number, limit) {
+        return glNotes(this.gl, "issues", number, limit);
     }
     async list(label) {
         const out = [];
@@ -166,6 +178,7 @@ const glMr = (r) => ({
     head: r.source_branch,
     base: r.target_branch,
     headSha: r.sha,
+    labels: r.labels,
 });
 export class GlabPullRequests {
     gl;
@@ -196,6 +209,14 @@ export class GlabPullRequests {
     }
     async requiredChecks() {
         return undefined;
+    }
+    /** GitLab reports a reviewer's "request changes" only as the MR's merge status. */
+    async changesRequested(number) {
+        const mr = (await this.gl.api("GET", `${this.gl.project}/merge_requests/${number}`));
+        return mr.detailed_merge_status === "requested_changes" ? ["a reviewer"] : [];
+    }
+    comments(number, limit) {
+        return glNotes(this.gl, "merge_requests", number, limit);
     }
 }
 /** GitLab releases have no prerelease flag; a prerelease is marked in its name. */

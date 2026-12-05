@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
@@ -167,6 +168,16 @@ describe("usage limit", () => {
   });
 });
 
+describe("saved usage readings", () => {
+  it("record when they were taken and which project reported them", async () => {
+    const t = setup((_m, s) => s.emit({ type: "rate_limit", limit: { status: "allowed", utilization: 0.3, window: "five_hour", resetsAt: T0 + HOUR } }));
+    await t.supervisor.start();
+    await waitFor(() => t.ledger.getSetting("usage.window.five_hour") !== undefined, "reading");
+    expect(JSON.parse(t.ledger.getSetting("usage.window.five_hour")!)).toMatchObject({ at: "2026-12-04T19:00:00.000Z", from: path.basename(t.repo) });
+    await t.supervisor.stop();
+  });
+});
+
 describe("open question reminder", () => {
   it("reminds once when the orchestrator has been idle on a question for 30 minutes", async () => {
     const t = setup();
@@ -175,13 +186,14 @@ describe("open question reminder", () => {
     await t.supervisor.start();
     await waitFor(() => !t.supervisor.status().turnActive, "idle");
     await new Promise((r) => setTimeout(r, 20));
-    expect(t.alerts.filter((a) => a.startsWith("Question"))).toEqual([]);
+    const reminders = () => t.ledger.listEvents({ kind: "question.reminded" });
+    expect(reminders()).toEqual([]);
     t.clock.now += 31 * 60_000;
-    await waitFor(() => t.alerts.some((a) => a.startsWith("Question")), "reminder");
-    await new Promise((r) => setTimeout(r, 20));
-    expect(t.alerts.filter((a) => a.startsWith("Question"))).toEqual([
-      `Question #${q.id} has waited 30+ minutes and the orchestrator is idle: Remove worktrees wt-t1 to wt-t7?`,
-    ]);
+    await waitFor(() => reminders().length > 0, "reminder");
+    await new Promise((r) => setTimeout(r, 40));
+    // One event, once; Discord turns it into an edit of Waiting on you and one ping. No alert.
+    expect(reminders().map((e) => e.payload)).toEqual([{ id: q.id, minutes: 30 }]);
+    expect(t.alerts.filter((a) => a.startsWith("Question"))).toEqual([]);
     await t.supervisor.stop();
   });
 });

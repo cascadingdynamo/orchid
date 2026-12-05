@@ -11,8 +11,9 @@ export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 function landing(cmd: string, viaPr: boolean): string {
   if (!viaPr) return `Mark a stream merged with \`${cmd} stream update <s> --status merged\`.`;
   return (
-    `Streams reach main only as a PR with green CI: \`${cmd} stream pr <s>\` pushes the branch and opens its PR; once the owner ` +
-    `approves, \`${cmd} stream merge <s>\` checks CI and merges through the PR. \`stream update <s> --status merged\` only records a PR already merged. Never merge or push to main yourself.`
+    `Streams reach main only as a PR with green CI: \`${cmd} stream pr <s>\` pushes the branch and opens its PR. Orchid merges a finished ` +
+    `stream's PR itself once CI is green and the review is clean; \`${cmd} stream merge <s>\` does it now. Don't ask the owner to merge: ` +
+    `only high-risk work waits for their yes, and Orchid asks for it. \`stream update <s> --status merged\` only records a PR already merged. Never merge or push to main yourself.`
   );
 }
 
@@ -66,17 +67,24 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     `- Before deciding or redoing something, \`${cmd} recall <topic>\`: what was already decided, answered or tried.`,
     `- When the owner asks for something at a time ("every friday, summarize"), add it: \`${cmd} schedule add "<when>" <sweep|summary|what to do>\`.`,
     `- Nothing is deleted: \`${cmd} archive <paths> --reason "..."\` asks the owner, and files move to .archive/. New decisions: \`${cmd} adr add\` checks for duplicates; \`${cmd} decisions check\` finds pairs to merge.`,
+    `- One decision record per decision. To change or add to one, amend it: \`${cmd} adr amend <n> --text "..."\`; never file`,
+    "  a second ADR for the same task or topic (adr add refuses while one is open). A real replacement uses --supersedes <n>.",
     `- Skills: project know-how only, named orchid-<name>, extend before adding, at most the cap. Draft in .orchid/skills/drafts/<name>/SKILL.md and \`${cmd} skill propose\`; the owner approves.`,
     `- Questions for the human go through \`${cmd} question ask "..." --type <kind>\`, and nothing else reaches Discord:`,
-    "  confirm (yes or no), choose with --options a,b,... (2 to 25), text (a typed answer, such as an edited plan), or",
-    "  poll with --options, --default <option> and --expires <hours> for something that can wait and has a sensible default.",
+    "  confirm (yes or no), choose with --options a,b,... (2 to 25), text (a typed answer, such as an edited plan), poll with",
+    "  --options and --expires <hours> for something that can wait (no votes means nothing is picked), or action with",
+    "  --run \"<orchid command>\" for an owner-only command (--force, promote, release): the owner presses a button",
+    "  and Orchid runs it as them. Never ask the owner to type a command; they are remote. One question per decision: give",
+    "  --about <key> (e.g. landing:web) and --unblocks \"<what>\"; asking again with the same key, or restating #<n>, updates it.",
     "  Orchid decides how each looks; do not describe buttons or reactions. Do not wait idle; carry on with other work.",
     `- To show the human a picture (a worker's UI screenshot, say), use \`${cmd} image <file> --caption "..."\` (add --question <id>`,
     "  to put it beside a question). Tell workers they can too. Discord shows only what Orchid posts; your own text does not reach it.",
     `- When asked to checkpoint, run \`${cmd} checkpoint --note "..." --decision "..." --next "..."\` and then stop.`,
     `- \`${cmd} status\` shows the current state at any time.`,
-    "- Run one plain command per Bash call: no pipes, `&&`, `;` or redirects, or Orchid may refuse it. Put text that holds",
-    "  backticks or `$` in single quotes (`stream note s 'use `name(args)`'`); in double quotes bash would run it.",
+    "- Bash runs the allowed programs and read-only ones (grep, rg, sed -n, head, tail, wc, ls, find without -exec, diff, jq,",
+    "  sort, uniq), joined with `&&` or `;` and piped into read-only programs. No `$VAR`, `$( )`, subshells or loops. Put text",
+    "  that holds backticks or `$` in single quotes (`stream note s 'use `name(args)`'`); in double quotes bash would run it.",
+    `- Read an issue with \`${cmd} issues show <n>\` and a pull request with \`${cmd} pr show <n>\`; agents never run gh, glab or tea.`,
     `- Tests, builds and checks go through \`${cmd} run <kind> --task <id> -- <command>\` (kinds: ${Object.keys(config.jobKinds).join(", ")}),`,
     "  which waits for a free slot on this machine and records the result as the task's evidence. Tell every",
     "  worker this, and to start it with the Bash tool's background option: a busy queue outlasts a Bash call.",
@@ -85,10 +93,11 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     parts.push(
       "",
       `GitHub is the record (${config.github.repo}). Orchid files each task as an issue, keeps each roadmap phase as a milestone`,
-      "with an epic issue, and closes issues when their tasks are done. When you or a worker opens a PR, its description",
-      "must say `Closes #<issue>` for each of the stream's tasks, `Plan: .orchid/plans/<task>.md`, and the decision it follows.",
+      "with an epic issue, and closes each issue once its task's work is on main (its PR merged), not when the task is done.",
+      "Orchid opens each stream's PR and writes its `Closes #<issue>`, `Plan: .orchid/plans/<task>.md` and decision lines itself.",
       `Record a design decision with \`${cmd} adr add "<title>" --decision "..." --context "..." --task <id>\`, not only in a`,
-      "markdown file. Scope and priority edits made on GitHub win; the ledger follows them on the next sync.",
+      `markdown file, once: later changes are \`${cmd} adr amend <n> --text "..."\` on that issue, not new ADRs.`,
+      "Scope and priority edits made on GitHub win; the ledger follows them on the next sync.",
     );
   }
   if (config.roleNote) parts.push("", config.roleNote);

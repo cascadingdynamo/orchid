@@ -15,6 +15,7 @@ export const DEFAULT_CONFIG = {
     contextThreshold: 0.6,
     compactionsAllowed: { orchestrator: 1, stream: 2 },
     questionReminderMinutes: 30,
+    questions: { changeWindowMinutes: 5, noteWindowMinutes: 10 },
     maxStreams: 4,
     lanes: { fix: { min: 1 }, feature: { min: 2 } },
     usage: DEFAULT_USAGE,
@@ -44,6 +45,7 @@ export const DEFAULT_CONFIG = {
     intake: { specFiles: 5 },
     skills: { cap: 10, retireAfterDays: 30 },
     modularity: { window: 6 },
+    branches: { cleanup: true, archiveAfterDays: 14 },
     comments: { maxRatio: 0.35 },
     maintenance: { share: 0.2, windowDays: 7, sweepDays: 7, pollWinners: 2 },
     standards: ["risk-review"],
@@ -99,8 +101,19 @@ export function loadConfig(root) {
     }
     config.modularity = { ...DEFAULT_CONFIG.modularity, ...(raw.modularity ?? {}) };
     config.comments = { ...DEFAULT_CONFIG.comments, ...(raw.comments ?? {}) };
+    config.branches = { ...DEFAULT_CONFIG.branches, ...(raw.branches ?? {}) };
+    if (typeof config.branches.cleanup !== "boolean")
+        throw new Error(`${CONFIG_FILE}: branches.cleanup must be true or false`);
+    if (!Number.isInteger(config.branches.archiveAfterDays) || config.branches.archiveAfterDays < 1)
+        throw new Error(`${CONFIG_FILE}: branches.archiveAfterDays must be a whole number of days, 1 or more`);
     config.skills = { ...DEFAULT_CONFIG.skills, ...(raw.skills ?? {}) };
     config.intake = { ...DEFAULT_CONFIG.intake, ...(raw.intake ?? {}) };
+    config.questions = { ...DEFAULT_CONFIG.questions, ...(raw.questions ?? {}) };
+    for (const key of ["changeWindowMinutes", "noteWindowMinutes"]) {
+        const v = config.questions[key];
+        if (!(typeof v === "number" && v >= 0))
+            throw new Error(`${CONFIG_FILE}: questions.${key} must be a number of minutes, 0 or more`);
+    }
     config.maintenance = { ...DEFAULT_CONFIG.maintenance, ...(raw.maintenance ?? {}) };
     if (!(config.maintenance.share >= 0 && config.maintenance.share < 1))
         throw new Error(`${CONFIG_FILE}: maintenance.share must be at least 0 and below 1`);
@@ -222,6 +235,8 @@ export function loadConfig(root) {
         throw new Error(`${CONFIG_FILE}: usage.priority must be a whole number`);
     if (u.accountStreams !== undefined && !(Number.isInteger(u.accountStreams) && u.accountStreams >= 1))
         throw new Error(`${CONFIG_FILE}: usage.accountStreams must be a whole number of at least 1`);
+    if (u.maxReadingAgeHours !== undefined && !(typeof u.maxReadingAgeHours === "number" && u.maxReadingAgeHours > 0))
+        throw new Error(`${CONFIG_FILE}: usage.maxReadingAgeHours must be a number above 0`);
     if (u.softLimit !== undefined && !(u.softLimit > 0 && u.softLimit <= u.hardLimit)) {
         throw new Error(`${CONFIG_FILE}: usage needs 0 < softLimit <= hardLimit`);
     }

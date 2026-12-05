@@ -1,6 +1,6 @@
 # Discord
 
-<!-- orchid:description The Discord bot: setup, channels and the category, slash commands, and how you answer questions. -->
+<!-- orchid:description The Discord bot: setup, channels and the category, and slash commands. -->
 
 Optional: without it Orchid runs in the terminal (`orchid supervise --no-discord`). `orchid setup --discord` walks through these steps, prints the invite link and saves the token outside every repository.
 
@@ -43,35 +43,24 @@ orchid supervise --dashboard 7420   # plus a read-only page on 127.0.0.1:7420
 
 Run it on a machine that stays awake. The supervisor answers the orchestrator's permission
 requests itself (see `orchestratorBash`, `workerBash` and `allowedTools` in
-`orchid.config.json`), so the project folder does not need to be trusted first, and every
-refusal shows up in #alerts. In Discord, every command is under `/orchid`, so
+`orchid.config.json`, and [Agent commands](operations.md#agent-commands)), so the project
+folder does not need to be trusted first, and every refusal shows up in #alerts. The board
+there ends with one line of warning counts per gate. In Discord, every command is under `/orchid`, so
 it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resume`, `clear`,
 `answer`, `next`, `streams`, `priority`. Talk to the orchestrator
 in #orchestrator. Inbox items get Promote, Merge and Drop buttons in #inbox. Each stream gets
 one thread in the `tasks` forum, and its agents post in #activity under the stream's name.
+The thread also says when Orchid merges the stream's PR, or what the PR still waits for.
 
-## How you answer questions
+Issue and PR numbers in any post (task cards, stream threads, questions, alerts) are links
+to their pages on your forge, so `PR #40` or `issue #62` opens on GitHub, GitLab or Gitea in
+one tap. Only numbers marked as an issue or PR are linked; question and run numbers are
+Orchid's own and stay plain.
 
-Agents choose only the kind of question; Orchid alone decides how it looks in #inbox, the
-same way every time (the mapping is in `src/ledger/questions.ts`):
+## Questions and messages
 
-| Kind (`orchid question ask --type`) | Options | In #inbox | Answer |
-|---|---|---|---|
-| `confirm` (default without options) | none | Approve, Reject, Answer later buttons | Approved or Rejected |
-| `choose` (default with options) | 1 to 4 | a button per option, and Answer later | the option |
-| `choose` | 5 to 25 | a dropdown | the option |
-| `text` | none | an Answer button that opens a form | what you type |
-| `poll` (with `--default`, `--expires <hours>`, optional `--multi`) | 2 to 10 | a Discord poll | your vote; when it closes with no vote, the default |
-
-`/orchid answer id:<n> text:...` answers any of them. A single-choice poll is settled by
-your vote; a `--multi` one when it closes.
-
-Reactions never answer questions. They are two fixed shortcuts on Orchid's own posts in
-#orchestrator, where Orchid adds the emoji for you: ✅ on "waits to be merged" tells the
-orchestrator to merge that stream, and 🔁 on "Blocked" or "Paused" puts the task back to
-ready. Stream threads in the tasks forum are tagged in progress, needs you, blocked, ready
-to merge or done. Each week, with the bug report, Orchid creates a "weekly review" server
-event with the week's reports in it.
+How Orchid acknowledges what you write, the Waiting on you message, question types, owner
+actions, changing an answer, links and forum tags are in [Questions and messages](questions.md).
 
 Agents cannot post to Discord themselves: Orchid refuses commands that call Discord's API
 or a webhook, so every message, button and poll comes from Orchid.

@@ -42,6 +42,8 @@ export function renderStateMarkdown(s) {
         out.push(table(["id", "status", "title", "owner", "depends on", "roadmap"], s.tasks.map((t) => [t.id, t.status, t.title, t.owner_agent, t.depends_on.join(", "), t.roadmap_ref])));
     }
     out.push("");
+    if (s.warnings)
+        out.push(`${s.warnings} \`orchid warn list --open\` lists them.`, "");
     out.push("## Open questions", "");
     if (s.openQuestions.length === 0) {
         out.push("None.");

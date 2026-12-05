@@ -37,10 +37,12 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
 
 - [Setting up a project](docs/guide/setup.md): new projects, git init, and `orchid adopt` for
   a project that already exists.
-- [Discord](docs/guide/discord.md): the bot, the channels, how you answer questions.
+- [Discord](docs/guide/discord.md): the bot, the channels, the slash commands.
+- [Questions and messages](docs/guide/questions.md): acknowledgements, Waiting on you, how you answer questions, owner actions.
 - [Commands](docs/guide/commands.md): every `orchid` command (generated).
 - [Configuration](docs/guide/configuration.md): `orchid.config.json` and its defaults.
 - [Fresh stream worktrees](docs/guide/worktrees.md): dependencies installed once per worktree.
+- [Branch upkeep](docs/guide/branches.md): merged branches deleted, idle ones archived, `orchid branch restore` to undo.
 - [How we build here](docs/principles.md): Orchid's own principles for modules, interfaces
   and comments; read before adding a module.
 - [Building well](docs/guide/building-well.md): specs for features, the warn-mode standard,
@@ -51,8 +53,9 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
   maintenance, standard checks, and docs that stay true.
 - [GitHub as the record](docs/guide/github.md): issues, milestones, epics and PR links, on
   GitHub, GitLab, Gitea or Forgejo.
-- [Landing streams on main](docs/guide/merging.md): `orchid stream pr`, `orchid stream merge`,
-  required CI checks, and why a local merge to main is refused.
+- [Landing streams on main](docs/guide/merging.md): `orchid stream pr`, Orchid merging its own
+  PRs, `orchid stream merge` and `revert`, required CI checks, and why a local merge to main is
+  refused.
 - [Versions and releases](docs/guide/releases.md): versions from commits, presets (semver,
   calver, tags-only, your own template), `orchid release` and milestone releases.
 - [Updating Orchid](docs/guide/updates.md): `orchid update`, rollback, Claude Code versions.

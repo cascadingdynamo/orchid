@@ -1,4 +1,5 @@
 import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
+import { warningLine } from "../ledger/warnings.js";
 import { activeEditor, holdsSlot, usageBudget } from "./next.js";
 export const BOARD_STAGES = ["ready", "running", "verifying", "done"];
 /** One row per stream and a column per task stage (design doc, "Names in the feed and board"). */
@@ -24,5 +25,6 @@ export function buildBoard(ledger, config) {
             planned: loose.filter((t) => t.status === "planned").map(card),
             ready: loose.filter((t) => t.status === "ready" || t.status === "paused").map(card),
         },
+        warnings: warningLine(ledger),
     };
 }

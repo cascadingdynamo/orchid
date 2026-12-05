@@ -199,6 +199,12 @@ export const slugify = (title) => title
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 60);
+/** A decision's topic as compared: lower case, words only. Defaults to the title. */
+export const decisionTopic = (title, topic) => (topic ?? title)
+    .toLowerCase()
+    .replace(/[^a-z0-9 -]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 /** Write a new decision note, one decision per file. Returns its path relative to root. */
 export function writeDecision(root, config, note) {
     const date = note.date ?? new Date().toISOString().slice(0, 10);
@@ -207,8 +213,8 @@ export function writeDecision(root, config, note) {
     let rel = `${config.decisions}/${date}-${slugify(note.title)}.md`;
     for (let n = 2; existsSync(path.join(root, rel)); n++)
         rel = `${config.decisions}/${date}-${slugify(note.title)}-${n}.md`;
-    const topic = note.topic ?? note.title.toLowerCase().replace(/[^a-z0-9 -]+/g, " ").trim();
-    const fm = ["---", `description: ${note.description.replace(/\n/g, " ")}`, `topic: ${topic}`, "status: active", ...(note.areas?.length ? [`areas: ${note.areas.join(", ")}`] : []), "---", ""];
+    const topic = decisionTopic(note.title, note.topic);
+    const fm = ["---", `description: ${note.description.replace(/\n/g, " ")}`, `topic: ${topic}`, "status: active", ...(note.supersedes?.length ? [`supersedes: ${note.supersedes.join(", ")}`] : []), ...(note.areas?.length ? [`areas: ${note.areas.join(", ")}`] : []), "---", ""];
     writeFileSync(path.join(root, rel), `${fm.join("\n")}# ${date}: ${note.title}\n\n${note.body.trim()}\n`);
     return rel;
 }

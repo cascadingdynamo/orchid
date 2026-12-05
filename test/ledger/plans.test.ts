@@ -149,7 +149,8 @@ describe("draft plans for roadmap tasks", () => {
     const repo = repoWith("off");
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement: "off", maxStreams: 3, lanes: { fix: { min: 0 }, feature: { min: 0 } } }));
     await orchid(repo, ["task", "add", "M1", "Sum", "--status", "done"]);
-    await orchid(repo, ["stream", "open", "math", "--task", "M1", "--owns", "src/math/"]);
+    // Opened for the area with no task yet: it takes work there (a finished stream would not).
+    await orchid(repo, ["stream", "open", "math", "--owns", "src/math/"]);
     await orchid(repo, ["task", "add", "M2", "Product", "--ref", "M2: product"], ORCH);
     const plan = path.join(repo, ".orchid", "plans", "M2.md");
     writeFileSync(plan, "# M2\n\n## Scope\nx\n\n## Risk\nlow\n\n## Test plan\nnode --test\n\n## Files\n- `src/math/product.js`\n");
@@ -159,7 +160,7 @@ describe("draft plans for roadmap tasks", () => {
     expect(next.out).toContain("Continue stream math with M2: Product.");
   });
 
-  it("gives an idle stream opened without --owns the tasks in the folders its plans named, and names new streams by folder", async () => {
+  it("names new streams by folder, and starts a new stream rather than adding work to a finished one", async () => {
     const repo = repoWith("off");
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement: "off", maxStreams: 3, lanes: { fix: { min: 0 }, feature: { min: 0 } } }));
     const plan = (id: string, file: string) =>
@@ -174,8 +175,10 @@ describe("draft plans for roadmap tasks", () => {
     await orchid(repo, ["task", "add", "M2", "Add multiply", "--ref", "M2"], ORCH);
     plan("M2", "src/math/multiply.js");
     await orchid(repo, ["task", "ready", "M2"], ORCH);
+    // math is done and waiting to merge: its PR is what lands next, so M2 gets a stream of its own.
     const next = await orchid(repo, ["next"], ORCH);
-    expect(next.out).toContain("Continue stream math with M2: Add multiply.");
+    expect(next.out).not.toContain("Continue stream math");
+    expect(next.out).toContain("orchid stream open math-2");
   });
 
   it("adds a merge-main task only to streams with work left, not to finished ones", async () => {

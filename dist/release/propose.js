@@ -1,3 +1,4 @@
+import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { planRelease } from "./release.js";
 /**
  * When every task in a milestone is finished, Orchid asks the owner whether to release (a
@@ -57,7 +58,6 @@ export function proposeReleases(o) {
     save(o.ledger, list);
     return asked;
 }
-const YES = /^(y|yes|approve|approved|ok)$/i;
 /** Move answered proposals on: approved ones are returned to release, refused ones are closed. */
 export function approvedProposals(ledger) {
     const list = proposals(ledger);
@@ -65,10 +65,10 @@ export function approvedProposals(ledger) {
     for (const p of list) {
         if (p.status !== "asked" || p.question === undefined)
             continue;
-        const q = ledger.getQuestion(p.question);
+        const q = consumeAnswer(ledger, p.question);
         if (!q || q.status === "open")
             continue;
-        if (q.status === "answered" && YES.test((q.answer ?? "").trim())) {
+        if (isYes(q)) {
             p.status = "approved";
             out.push(p);
         }

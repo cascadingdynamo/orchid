@@ -188,6 +188,18 @@ describe("pull requests on each forge", () => {
     expect(await prs.requiredChecks("main")).toEqual(["ci/test"]);
     expect(makeForge("gitea", "me/app").pulls()).toBeInstanceOf(TeaPullRequests);
   });
+
+  it("finds a Gitea PR past the first page of recently updated ones", async () => {
+    const pull = (n: number, ref: string) => ({ number: n, html_url: `u${n}`, title: "t", body: "", state: "open", merged: false, head: { ref, sha: "s" }, base: { ref: "main" } });
+    const { run, calls } = fakeCli([
+      [/page=1$/, Array.from({ length: 50 }, (_, i) => pull(100 + i, `other-${i}`))],
+      [/page=2$/, [pull(7, "feat/old")]],
+    ]);
+    const prs = new TeaPullRequests("me/app", { run });
+    expect(await prs.find("feat/old")).toMatchObject({ number: 7 });
+    expect(await prs.find("feat/none")).toBeUndefined();
+    expect(calls).toHaveLength(4);
+  });
 });
 
 describe("Gitea and Forgejo through tea", () => {

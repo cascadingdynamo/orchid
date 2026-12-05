@@ -1,8 +1,9 @@
 import { streamSandbox } from "../sandbox/sandbox.js";
+import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
-import { acknowledge, formatWarning, listWarnings, openWarnings, overrideReport } from "../ledger/warnings.js";
+import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind } from "../ledger/spec.js";
-import { writeDecision } from "../docs/lean.js";
+import { decisionTopic, writeDecision } from "../docs/lean.js";
 import { projectForge, requireForge } from "../forge/forge.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -31,24 +32,29 @@ import { draftPlan } from "../ledger/plans.js";
 import { postImage } from "../ledger/images.js";
 import { QUESTION_KINDS } from "../ledger/questions.js";
 import { approvalTag, checkMove, enforce, regressionTag, taskWorktree } from "../ledger/gates.js";
+import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES } from "../ledger/schema.js";
-import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
-import { afterMerged, currentPr, landedProblem, mergeCallerProblem, mergeStreamPr, openStreamPr, prLinksVerdict, prRequired, syncBase } from "../streams/merge.js";
+import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
+import { usageLines } from "../streams/usage.js";
+import { afterMerged, baseOf, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
+import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
+import { landStream } from "../streams/land.js";
+import { revertStream } from "../streams/revert.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
 import { ciVerdict } from "../github/ci.js";
 import { formatGatesReport, gatesReport, streamPromotions } from "../ledger/gates-report.js";
 import { publishPromoted, QUEUED_LABEL } from "../github/issues.js";
 import { checkAccess, formatRecordResult, previewGitHub, recordOptions, syncGitHub } from "../github/record.js";
 import { ADR_LABEL, adrBody, renderRoadmap } from "../github/roadmap.js";
-import { findDuplicate, findOpenQuestion } from "../ledger/inbox.js";
+import { findDuplicate } from "../ledger/inbox.js";
 import { registerUpdateCommand } from "./update.js";
 import { registerMaintenanceCommands } from "./maintain.js";
 import { registerDocsCommands } from "./docs.js";
 import { registerSetupCommands } from "./setup.js";
 import { registerReleaseCommands } from "./release.js";
 import { withOrchidEnv } from "../setup/env.js";
-import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
-import { formatFinding, refusalAdvice } from "../maintenance/health.js";
+import { ratchetFailures, spikeHold } from "../maintenance/ratchet.js";
+import { refusalAdvice } from "../maintenance/health.js";
 import { describeStreamModes, effectiveMode, setStreamMode, setTaskMode } from "../ledger/modes.js";
 import { pluginHookDuplicate } from "../plugin/plugin.js";
 import { RESTART_CODE } from "../update/update.js";
@@ -186,12 +192,13 @@ export async function runCli(argv, deps) {
         .option("--all", "include finished agents")
         .option("--no-reconcile", "only read the ledger; change nothing")
         .action((opts) => {
-        const { snapshot, result } = open().snapshot({ reconcile: opts.reconcile, showAll: opts.all });
+        const p = open();
+        const { snapshot, result } = p.snapshot({ reconcile: opts.reconcile, showAll: opts.all });
         if (opts.json) {
             json({ ...snapshot, reconcile: result ?? null });
             return;
         }
-        const notes = result ? describeReconcile(result) : [];
+        const notes = [...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)))];
         if (notes.length)
             deps.out(notes.join("\n") + "\n");
         deps.out(renderStateMarkdown(snapshot));
@@ -335,12 +342,19 @@ export async function runCli(argv, deps) {
         }
         // At done, warnings raised while the task was worked on need a reason too, or a fix.
         if (outcome.applied && to === "done" && !opts.force) {
+            // Findings fixed on a newer commit drop out first, so only what is still there is listed.
+            const cwd = taskWorktree(ctx, task);
+            refreshReview(p.ledger, config, task, cwd, gitState(cwd).commit);
             const open_ = openWarnings(p.ledger, id);
             if (open_.length && opts.reason)
                 for (const w of open_)
                     acknowledge(p.ledger, w.id, opts.reason, actor);
             else if (open_.length && deps.env.ORCHID_ROLE) {
-                deps.err(`${id} has ${open_.length} warning(s) with no reason given:\n${open_.map((w) => `- ${formatWarning(w, config.hookCommand)}`).join("\n")}\nFix them, give each a reason, or rerun with --reason "<reason>".`);
+                // One line of counts per gate, the first few in full: hundreds of warnings in one message are not read.
+                const shown = open_.slice(0, 3);
+                deps.err(`${id} has ${open_.length} warning(s) with no reason given. ${describeWarningCounts(warningCounts(p.ledger, new Set([id])))}\n` +
+                    `${shown.map((w) => `- ${formatWarning(w, config.hookCommand)}`).join("\n")}\n` +
+                    `${open_.length > shown.length ? `All of them: \`${config.hookCommand} warn list --task ${id} --open\`. ` : ""}Fix them, give each a reason, or rerun with --reason "<reason>".`);
                 return false;
             }
             else if (open_.length)
@@ -458,7 +472,7 @@ export async function runCli(argv, deps) {
         let stream = opts.stream;
         if (!stream && opts.area) {
             const rel = path.relative(open().paths.root, path.resolve(deps.cwd, opts.area)).split(path.sep).join("/");
-            stream = open().ledger.listStreams().find((x) => x.status !== "merged" && x.status !== "dropped" && ownsPath(x.owned_paths, rel))?.id;
+            stream = open().ledger.listStreams().find((x) => takesNewWork(open().ledger, x) && ownsPath(x.owned_paths, rel))?.id;
         }
         if (stream && !open().ledger.getStream(stream))
             throw new Error(`No stream ${stream}`);
@@ -695,9 +709,9 @@ export async function runCli(argv, deps) {
         refresh();
         deps.out(`${id}: ${opts.adversarial ? "adversarial " : ""}review ${opts.verdict} on ${commit?.slice(0, 10) ?? "an unknown commit"}.`);
     });
-    program
-        .command("issues")
-        .description("GitHub issues as intake (needs github.repo in orchid.config.json and a logged-in gh).")
+    const issuesCommand = program.command("issues").description("Issues on the forge: read one, or sync them as intake (needs github.repo in orchid.config.json and a logged-in gh, glab or tea).");
+    registerForgeShowCommands(program, issuesCommand, { deps, open });
+    issuesCommand
         .command("sync")
         .description("Pull issues labelled for Orchid in (queued, closes, retitles, milestones, priority:<n>), then file tasks as issues, keep milestones and epics, close finished issues with the PR linked, and update the Projects board.")
         .option("--dry-run", "show what it would create, change and close, and change nothing")
@@ -759,7 +773,7 @@ export async function runCli(argv, deps) {
     const adr = program.command("adr").description("Decision records as GitHub issues (label adr), linked from the PRs that carry them out.");
     adr
         .command("add <title>")
-        .description("File a decision record. Without GitHub it is written to its own file in docs/decisions/ instead.")
+        .description("File a decision record. Without GitHub it is written to its own file in docs/decisions/ instead. Refused while one is open for the same task or topic: amend that one, or pass --supersedes.")
         .requiredOption("--decision <text>", "what was decided")
         .option("--description <line>", "one line saying when to read it (default: the decision's first sentence)")
         .option("--area <name>", "an area it applies to, so workers there are pointed at it (repeatable; `all` for every area)", (v, prev = []) => [...prev, v])
@@ -770,13 +784,30 @@ export async function runCli(argv, deps) {
         .option("--link <url>", "a related issue, PR or doc (repeatable)", (v, prev = []) => [...prev, v])
         .option("--topic <words>", "what it decides about, shared by decisions on the same question (default: the title)")
         .option("--reason <text>", "why it is not a duplicate of, or in conflict with, the similar decisions Orchid names")
+        .option("--supersedes <ref>", "the open record this one replaces: an issue number, or a decision file name without GitHub (repeatable); it is closed or marked superseded", (v, prev = []) => [...prev, v])
         .action(async (title, opts) => {
         const p = open();
+        const cfg = loadConfig(p.paths.root);
+        const topic = decisionTopic(title, opts.topic);
+        const gh = issueSource();
+        const supersedes = (opts.supersedes ?? []).map((r) => r.replace(/^#/, "").replace(/\.md$/, ""));
+        // One record per decision: an open one for this task or topic is amended or superseded, never repeated.
+        {
+            const { openAdrsFor, refusal } = await import("../docs/adr.js");
+            const look = (source) => openAdrsFor({ ledger: p.ledger, root: p.paths.root, docs: cfg.docs, source, task: opts.task, topic });
+            // If the forge cannot be read, the record may land in docs/decisions/ (below), so check there.
+            const found = await look(gh?.source).catch((err) => {
+                deps.err(`Could not list ADRs on the forge (${err.message.split("\n")[0]}); checking docs/decisions/ only.`);
+                return look(undefined);
+            });
+            const open = found.filter((a) => !supersedes.includes(a.ref));
+            if (open.length)
+                throw new Error(refusal(open));
+        }
         // A new decision first looks for the ones it may repeat or contradict.
         {
             const { activeDecisions, similarTo } = await import("../docs/decisions.js");
-            const cfg = loadConfig(p.paths.root);
-            const near = similarTo(activeDecisions(p.paths.root, cfg.docs), { title, description: opts.description, body: `${opts.decision}\n${opts.context ?? ""}`, topic: opts.topic });
+            const near = similarTo(activeDecisions(p.paths.root, cfg.docs), { title, description: opts.description, body: `${opts.decision}\n${opts.context ?? ""}`, topic: opts.topic }).filter((n) => !supersedes.includes(n.decision.name));
             if (near.length) {
                 const lines = near.map((n) => `- ${n.decision.name} (${n.why === "same-topic" ? `same topic "${n.decision.topic}"` : `${Math.round(n.score * 100)}% similar`}): ${n.decision.description ?? n.decision.title}`);
                 deps.err(`Orchid warning [decisions] "${title}" may repeat or contradict:\n${lines.join("\n")}\nRead them (orchid decisions pair <a> <b>). If one already covers it, extend that one with a merge (orchid decisions merge); if this replaces one, merge them; else add it with --reason "...".`);
@@ -791,23 +822,58 @@ export async function runCli(argv, deps) {
             }
         }
         const links = [...(opts.task ? [`Task ${opts.task}${p.ledger.getTask(opts.task)?.issue ? ` (#${p.ledger.getTask(opts.task).issue})` : ""}`] : []), ...(opts.link ?? [])];
-        const body = adrBody({ ...opts, links });
-        const gh = issueSource();
+        const replaced = supersedes.filter((r) => /^\d+$/.test(r)).map(Number);
+        const body = adrBody({ ...opts, links, topic, supersedes: replaced });
         if (gh) {
             try {
                 const issue = await gh.source.create(`ADR: ${title}`, body, [ADR_LABEL, gh.label]);
-                p.ledger.logEvent("adr.filed", { issue: issue.number, title, task: opts.task ?? null });
+                p.ledger.logEvent("adr.filed", { issue: issue.number, title, task: opts.task ?? null, topic, supersedes: replaced });
+                for (const n of replaced) {
+                    await gh.source.comment(n, `Superseded by #${issue.number}.`);
+                    await gh.source.update(n, { state: "closed" });
+                }
                 return deps.out(`Filed ADR #${issue.number}${issue.url ? ` (${issue.url})` : ""}. Link it from the PR: "Decision: #${issue.number}".`);
             }
             catch (err) {
                 deps.err(`Could not file the ADR on GitHub (${err.message.split("\n")[0]}); writing it to docs/decisions/ instead.`);
             }
         }
-        const config = loadConfig(p.paths.root);
         const description = opts.description ?? (/^[^.!?\n]+[.!?]?/.exec(opts.decision.trim())?.[0] ?? title).slice(0, 160);
-        const rel = writeDecision(p.paths.root, config.docs, { title, description, body, areas: opts.area, topic: opts.topic });
-        p.ledger.logEvent("adr.filed", { file: rel, title, task: opts.task ?? null });
+        const files = supersedes.filter((r) => !/^\d+$/.test(r));
+        const rel = writeDecision(p.paths.root, cfg.docs, { title, description, body, areas: opts.area, topic: opts.topic, supersedes: files });
+        const { supersedeFiles } = await import("../docs/adr.js");
+        supersedeFiles(p.paths.root, cfg.docs, files, path.basename(rel, ".md"));
+        p.ledger.logEvent("adr.filed", { file: rel, title, task: opts.task ?? null, topic, supersedes: files });
         deps.out(`Recorded "${title}" in ${rel}.`);
+    });
+    adr
+        .command("amend <ref>")
+        .description("Add to an open decision record instead of filing a new one: a comment on ADR issue <ref>, or a dated line in decision file <ref> (by name) without GitHub.")
+        .requiredOption("--text <text>", "the amendment")
+        .action(async (ref, opts) => {
+        const p = open();
+        const cfg = loadConfig(p.paths.root);
+        const { amendDecisionFile, amendmentComment, findDecisionFile } = await import("../docs/adr.js");
+        const date = new Date().toISOString().slice(0, 10);
+        const by = deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner";
+        const number = /^#?\d+$/.test(ref) ? Number(ref.replace(/^#/, "")) : undefined;
+        if (number !== undefined) {
+            const gh = issueSource();
+            if (!gh)
+                throw new Error(`GitHub sync is off, so there is no ADR #${number}. Amend a decision file by name (orchid decisions check lists them).`);
+            const issue = await gh.source.get(number);
+            if (!issue || !issue.labels.includes(ADR_LABEL))
+                throw new Error(`No decision record #${number} (an issue labelled ${ADR_LABEL}).`);
+            await gh.source.comment(number, amendmentComment(opts.text, date));
+            p.ledger.logEvent("adr.amended", { issue: number, text: opts.text }, by);
+            return deps.out(`Amended ADR #${number}${issue.state === "closed" ? " (it is closed)" : ""}.`);
+        }
+        const found = findDecisionFile(p.paths.root, cfg.docs, ref);
+        if (!found)
+            throw new Error(`No decision ${ref} in ${cfg.docs.decisions}/.`);
+        amendDecisionFile(p.paths.root, found.file, opts.text, date);
+        p.ledger.logEvent("adr.amended", { file: found.file, text: opts.text }, by);
+        deps.out(`Amended ${found.name} in ${found.file}.`);
     });
     adr
         .command("list")
@@ -975,33 +1041,26 @@ export async function runCli(argv, deps) {
             afterMerged(p.ledger, name);
         refresh();
         deps.out(`${updated.id}: ${updated.status}`);
+        const config = opts.status === "merged" ? loadConfig(p.paths.root) : undefined;
+        if (config?.branches.cleanup && updated.branch) {
+            const tidy = cleanupMerged({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, updated.branch, ledgerRecorder(p.ledger, deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner"));
+            if (tidy.done.length)
+                deps.out(`Cleaned up: ${tidy.done.join("; ")}.${tidy.removed.length ? ` Undo with orchid branch restore ${updated.branch}.` : ""}`);
+            for (const l of tidy.left)
+                deps.err(l);
+        }
     });
     /** A spike skips ratchets while it explores, but cannot reach main until they pass. True when held. */
     const spikeHeld = (name, force) => {
         const p = open();
-        const config = loadConfig(p.paths.root);
-        if (!healthOn(config))
+        const hold = spikeHold(p.ledger, loadConfig(p.paths.root), name, force);
+        for (const n of hold.notes)
+            deps.err(n);
+        if (!hold.block)
             return false;
-        for (const t of p.ledger.listTasks().filter((x) => x.stream_id === name && isSpike(p.ledger, x.id))) {
-            const record = healthRecord(p.ledger, t.id);
-            const findings = record?.findings.filter((f) => !f.allowedBy) ?? [];
-            if (record && !findings.length)
-                continue;
-            const gate = findings.some((f) => f.behavioural) || !record ? "ratchet" : "ratchet_vanity";
-            const mode = effectiveMode(p.ledger, config, gate, t);
-            const what = `${t.id} is a spike and cannot merge until its ratchets pass: ${record ? findings.slice(0, 3).map(formatFinding).join("; ") : "it has no health check"}. Run orchid health --task ${t.id}.`;
-            if ((mode === "block" || mode === "strict") && !force) {
-                p.ledger.logEvent("gate.blocked", { gate, stream: name, task: t.id, reason: what });
-                deps.err(what);
-                taskExit = 1;
-                return true;
-            }
-            if (mode !== "off") {
-                p.ledger.logEvent(force ? "gate.forced" : "gate.would_block", { gate, stream: name, task: t.id, reason: what });
-                deps.err(what);
-            }
-        }
-        return false;
+        deps.err(hold.block);
+        taskExit = 1;
+        return true;
     };
     const mergeEnv = () => {
         const p = open();
@@ -1019,20 +1078,19 @@ export async function runCli(argv, deps) {
     });
     stream
         .command("merge <name>")
-        .description("Merge the stream's PR through the forge, once its tasks are done and the required CI checks on its head are green; then mark the stream merged.")
+        .description("Merge the stream's PR through the forge now, once its tasks are done, its review is clean and the required CI checks on its head are green; then mark the stream merged and clean up its branch. Orchid also does this by itself.")
         .action(async (name) => {
-        // Merging waits for the owner: the orchestrator runs it once they approve, never a worker.
+        // The owner or the orchestrator, from the main checkout; never a worker. High-risk work
+        // waits for the owner's yes unless the owner runs this themselves.
         const caller = mergeCallerProblem(open().ledger, open().paths.root, deps.env, deps.cwd);
         if (caller)
-            throw new Error(`Refused: ${caller}. Open or update the PR with orchid stream pr ${name}; the orchestrator merges it from the main checkout once the owner approves.`);
+            throw new Error(`Refused: ${caller}. Open or update the PR with orchid stream pr ${name}; Orchid merges it once its checks are green.`);
         const { p, env, ci } = mergeEnv();
         if (!p.ledger.getStream(name))
             throw new Error(`No stream ${name}.`);
         if (p.ledger.getStream(name).status === "merged")
             return deps.out(`${name}: merged`);
-        if (spikeHeld(name, false))
-            return;
-        const r = await mergeStreamPr({ ...env, ci: ci() }, name);
+        const r = await landStream({ ...env, ci: ci() }, name, { owner: !deps.env.ORCHID_ROLE });
         for (const w of r.warnings)
             deps.err(w);
         if (!r.merged) {
@@ -1040,11 +1098,60 @@ export async function runCli(argv, deps) {
             taskExit = 1;
             return;
         }
-        p.ledger.updateStream(name, { status: "merged" });
-        afterMerged(p.ledger, name);
         refresh();
-        deps.out(`Merged PR #${r.pr.number} for ${name}. ${syncBase(p.paths.root, env.config)}`);
+        deps.out(`Merged PR #${r.pr.number} for ${name}. ${r.after.join(" ")}`);
         deps.out(`${name}: merged`);
+    });
+    const branch = program.command("branch").description("Branch upkeep: merged branches are deleted, idle unmerged ones archived, and either can be restored.");
+    branch
+        .command("tidy")
+        .description("Tidy Orchid's own stream branches: delete merged ones (with their clean worktrees); archive unmerged ones with no commits for branches.archiveAfterDays as refs/archive/<name>, never deleting them. Live streams' branches and branches with an open PR are left alone.")
+        .option("--days <n>", "archive unmerged branches idle this many days (default branches.archiveAfterDays)", parseIntStrict)
+        .option("--dry-run", "say what would be done, change nothing")
+        .action(async (opts) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const owned = orchidBranches(p.ledger);
+        let openPr;
+        try {
+            const pulls = deps.pulls ?? projectForge(p.paths.root, config)?.pulls();
+            if (pulls)
+                openPr = await openPrBranches(pulls, owned.keys());
+        }
+        catch {
+            // No forge to ask: then nothing is known to have an open PR beyond what git shows.
+        }
+        const r = tidyBranches({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, { days: opts.days ?? config.branches.archiveAfterDays, owned, openPr, keep: liveBranches(p.ledger), dryRun: opts.dryRun, record: ledgerRecorder(p.ledger, deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner") });
+        if (!r.done.length && !r.left.length)
+            return deps.out("Nothing to tidy.");
+        for (const l of r.done)
+            deps.out(l);
+        if (r.removed.length)
+            deps.out(`Undo any of them with orchid branch restore <name>.`);
+        for (const l of r.left)
+            deps.err(l);
+    });
+    branch
+        .command("restore <name>")
+        .description("Bring back a branch Orchid removed, at the commit it pointed at (or from refs/archive/<name>), here and on the remote.")
+        .action((name) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const msg = restoreBranch({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, name, removedTip(p.ledger, name));
+        p.ledger.logEvent("branch.restored", { branch: name }, deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner");
+        deps.out(msg);
+    });
+    stream
+        .command("revert <name>")
+        .description("Undo a merged stream: open a PR that reverts what its PR brought into main. It lands like any stream, once its checks are green; nothing is pushed to main.")
+        .action(async (name) => {
+        const caller = mergeCallerProblem(open().ledger, open().paths.root, deps.env, deps.cwd);
+        if (caller)
+            throw new Error(`Refused: ${caller}.`);
+        const { env } = mergeEnv();
+        const r = await revertStream(env, name);
+        refresh();
+        deps.out(`Opened PR #${r.pr.number} to revert ${name}: ${r.pr.url}. It is stream ${r.stream}, and merges once its checks are green.`);
     });
     stream
         .command("note <name> <text>")
@@ -1070,6 +1177,8 @@ export async function runCli(argv, deps) {
         const budget = canOpen(p.ledger, config, "feature").budget;
         const holding = streams.filter((x) => holdsSlot(p.ledger, x)).length;
         deps.out(`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap ${config.maxStreams}; ${budget.reason})` : ""}.`);
+        for (const line of usageLines({ ...budget, reason: undefined }))
+            deps.out(line);
         for (const x of streams) {
             const editor = activeEditor(p.ledger, x.id);
             const tasks = p.ledger.listTasks().filter((t) => t.stream_id === x.id);
@@ -1134,21 +1243,18 @@ export async function runCli(argv, deps) {
     const question = program.command("question").description("Questions waiting on you.");
     question
         .command("ask <text>")
-        .description("Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README).")
+        .description("Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README). One question per decision: restating an open one, or reusing its --about, updates it.")
         .option("--agent <agentId>")
-        .addOption(new Option("--type <kind>", "confirm (yes/no), choose (1-25 options), text (typed answer) or poll (non-urgent, with a default)").choices([...QUESTION_KINDS]))
+        .addOption(new Option("--type <kind>", "confirm (yes/no), choose (1-25 options), text (typed answer), poll (non-urgent, stays open with no votes) or action (a button that runs an owner-only command)").choices([...QUESTION_KINDS]))
         .option("--options <choices>", "comma-separated choices", list)
-        .option("--default <option>", "poll: the answer if nobody votes before it closes")
         .option("--expires <hours>", "poll: hours until it closes (1-168, default 24)", parseIntStrict)
         .option("--multi", "poll: several options may be picked")
+        .option("--about <subject>", "the decision's key (e.g. landing:web); asking again with it updates the open question")
+        .option("--run <command>", "action: the owner-only orchid command the button runs, e.g. \"stream open web --force\"")
+        .option("--unblocks <what>", "what the answer lets go ahead, shown in Waiting on you")
+        .option("--default <option>", "refused: questions have no default")
         .action((text, opts) => {
-        const same = findOpenQuestion(open().ledger, text, opts.agent);
-        if (same) {
-            deps.err(`Question #${same.id} already asks this ("${same.text}"); it is still open.`);
-            deps.out(String(same.id));
-            return;
-        }
-        const q = open().ledger.askQuestion({
+        const r = open().ledger.ask({
             text,
             agent_id: opts.agent,
             options: opts.options,
@@ -1156,9 +1262,16 @@ export async function runCli(argv, deps) {
             default_answer: opts.default,
             expires_hours: opts.expires,
             multi: opts.multi,
+            subject: opts.about,
+            run: opts.run,
+            unblocks: opts.unblocks,
         });
+        if (r.outcome === "same")
+            deps.err(`Question #${r.question.id} already asks this ("${r.question.text}"); it is still open.`);
+        if (r.outcome === "updated")
+            deps.err(`Updated question #${r.question.id} instead of asking again: ${r.why}.`);
         refresh();
-        deps.out(String(q.id));
+        deps.out(String(r.question.id));
     });
     question
         .command("answer <id> <answer>")
@@ -1178,8 +1291,15 @@ export async function runCli(argv, deps) {
         .action((opts) => {
         const p = open("orchestrator");
         const cp = p.ledger.transaction(() => {
-            for (const text of opts.question)
-                p.ledger.askQuestion({ text, agent_id: "orchestrator" });
+            for (const text of opts.question) {
+                // A checkpoint carries questions over; one that restates an answered question is dropped, not fatal.
+                try {
+                    p.ledger.askQuestion({ text, agent_id: "orchestrator" });
+                }
+                catch (err) {
+                    deps.err(`Question not carried over: ${err.message}`);
+                }
+            }
             return p.ledger.addCheckpoint({
                 note: opts.note,
                 decisions: opts.decision,

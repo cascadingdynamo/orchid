@@ -75,3 +75,21 @@ describe("orchid doctor and the project config", () => {
     expect(machineChecks({ root: repoWithConfig({}), env: env(), shell }).find((c) => c.name === "Claude login")?.level).toBe("fail");
   });
 });
+
+describe("orchid doctor's login check", () => {
+  it("asks `claude auth status` without the API key variables, so it reports the subscription login (#20)", () => {
+    const seen: (NodeJS.ProcessEnv | undefined)[] = [];
+    const base = fakeShell();
+    const shell: Shell = {
+      run(cmd, args, cwd, runEnv) {
+        if (path.basename(cmd) === "claude" && args.join(" ") === "auth status") seen.push(runEnv);
+        return base.run(cmd, args, cwd, runEnv);
+      },
+    };
+    runDoctor({ env: { ...env(), PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk-x", ANTHROPIC_AUTH_TOKEN: "t" }, shell, home: tempDir() });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ PATH: "/usr/bin" });
+    expect(seen[0]).not.toHaveProperty("ANTHROPIC_API_KEY");
+    expect(seen[0]).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
+  });
+});

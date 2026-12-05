@@ -93,6 +93,19 @@ describe("orchid next and the stream cap", () => {
     expect((await orchid(repo, ["stream", "open", "hotfix", "--lane", "fix", "--task", "C1"])).out).toBe("hotfix: open");
   });
 
+  it("shows a stale reading in stream list and status, and does not block on it", async () => {
+    const repo = repoWith({ maxStreams: 4 });
+    await orchid(repo, ["task", "add", "F1", "Feature"]);
+    const l = ledgerOf(repo);
+    // A leftover test fixture: a refusal with no reset time from a day ago.
+    l.setSetting("usage.window.five_hour", JSON.stringify({ status: "rejected", window: "five_hour", at: new Date(Date.now() - 24 * 3_600_000).toISOString(), from: "fixture" }));
+    l.close();
+    const list = (await orchid(repo, ["stream", "list"])).out;
+    expect(list).toContain("Stream slots: 0 of 4.");
+    expect(list).toContain("Usage: five-hour reading 1.0 days old (from fixture): stale, ignored.");
+    expect((await orchid(repo, ["status", "--no-reconcile"])).out).toContain("Usage: five-hour reading 1.0 days old (from fixture): stale, ignored.");
+  });
+
   it("lowers the cap past the soft usage limit and opens nothing past the hard one", async () => {
     const repo = repoWith({ maxStreams: 4, lanes: { fix: { min: 1 }, feature: { min: 1 } }, usage: { mode: "fixed" } });
     await orchid(repo, ["task", "add", "F1", "Feature"]);
@@ -164,6 +177,22 @@ describe("orchid next and the stream cap", () => {
     expect((await orchid(repo, ["task", "add", "T1", "Fix the login form", "--area", "web/login/form.tsx"])).out).toBe("T1 (routed to stream web)");
     const note = await orchid(repo, ["stream", "note", "web", "Forms use the shared validator in web/lib."]);
     expect(readFileSync(note.out, "utf8")).toMatch(/- \d{4}-\d{2}-\d{2}: Forms use the shared validator in web\/lib\.\n$/);
+  });
+
+  it("never routes new work by area into a stream that is done and waiting to merge", async () => {
+    const repo = repoWith({});
+    await orchid(repo, ["stream", "open", "hooks", "--owns", "src/hooks/**"]);
+    await orchid(repo, ["task", "add", "T1", "Guard main", "--stream", "hooks"]);
+    ledgerOf(repo).updateTask("T1", { status: "done" });
+    // The stream's PR is what lands next: the split starts a stream of its own later.
+    expect((await orchid(repo, ["task", "add", "T2", "Split handlers.ts", "--area", "src/hooks/handlers.ts"])).out).toBe("T2");
+    expect(ledgerOf(repo).getTask("T2")!.stream_id).toBeNull();
+    // A plan naming the area does not pull it in either.
+    const plan = path.join(repo, ".orchid", "T2-plan.md");
+    writeFileSync(plan, "# T2\n\n## Files\n\n- src/hooks/handlers.ts\n");
+    ledgerOf(repo).updateTask("T2", { plan_path: plan });
+    const next = await orchid(repo, ["next", "--json"]);
+    expect(JSON.parse(next.out).action).not.toBe("continue");
   });
 });
 

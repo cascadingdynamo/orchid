@@ -1,3 +1,4 @@
+import { consumeAnswer, isYes } from "./answers.js";
 import { gateMode, WARN_BY_DEFAULT } from "../config.js";
 export const RANK = { off: 0, warn: 1, block: 2, strict: 3 };
 const tighter = (a, b) => (RANK[b] > RANK[a] ? b : a);
@@ -23,7 +24,6 @@ function setLevel(m, gate, mode) {
     else
         m.gates[gate] = mode;
 }
-const YES = /^(y|yes|approve|approved|ok)$/i;
 /** A stream's modes, with any loosening the owner has since approved applied (and refusals dropped). */
 export function streamModes(ledger, streamId) {
     const m = read(ledger, streamKey(streamId), { gates: {}, pending: [] });
@@ -31,12 +31,12 @@ export function streamModes(ledger, streamId) {
         return m;
     let changed = false;
     for (const p of [...m.pending]) {
-        const q = ledger.getQuestion(p.question);
+        const q = consumeAnswer(ledger, p.question);
         if (!q || q.status === "open")
             continue;
         m.pending = m.pending.filter((x) => x !== p);
         changed = true;
-        if (q.status === "answered" && YES.test((q.answer ?? "").trim())) {
+        if (isYes(q)) {
             const from = p.gate === ALL ? m.default : m.gates[p.gate];
             setLevel(m, p.gate, p.mode);
             ledger.logEvent("gates.changed", { stream: streamId, gate: p.gate, from: from ?? null, to: p.mode, by: p.by, approved: `question #${p.question}` }, "owner");

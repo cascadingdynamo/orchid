@@ -1,4 +1,6 @@
-import { projectForge } from "../forge/forge.js";
+import { forgeLinks, projectForge } from "../forge/forge.js";
+import { baseOf, remoteOf } from "../streams/merge.js";
+import { gitWorkProbe, revertedBy, taskLanding, tasksInBranch } from "../streams/landed.js";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -9,7 +11,7 @@ import { roadmapPhase } from "../ledger/plans.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { Ledger as LedgerClass } from "../ledger/ledger.js";
-import { QUEUED_LABEL, syncIssues } from "./issues.js";
+import { EPIC_LABEL, QUEUED_LABEL, WAITING_LABEL, syncIssues } from "./issues.js";
 /**
  * GitHub as the durable record (Marc: "encourage proper documentation, and not just rely on
  * md documents"). The intake pass (issues.ts) pulls issues in; this pass pushes the ledger
@@ -17,21 +19,29 @@ import { QUEUED_LABEL, syncIssues } from "./issues.js";
  * - every roadmap task and inbox item gets an issue (labels for lane and severity, the phase
  *   as its milestone); a root-cause bug task's issue is commented on and reopened when the
  *   bug comes back;
- * - a done task closes its issue with the stream's PR linked; a dropped one closes as not planned;
+ * - a done task closes its issue once its work is on the default branch, with the stream's PR
+ *   linked; until then the issue stays open, labelled as waiting to land; a dropped one closes
+ *   as not planned;
  * - each phase is a milestone with an "Epic" tracking issue whose sub-issues are its tasks;
  * - an optional Projects board mirrors status, lane, stream and target;
- * - each stream's PR must link its tasks' issues (the `pr_links` gate).
+ * - each stream's PR must link the issues of the tasks whose work it carries (the `pr_links` gate).
  * Every step degrades on its own: a failure is reported and the rest carries on.
  */
-export const EPIC_LABEL = "orchid:epic";
+export { EPIC_LABEL } from "./issues.js";
 /** The options a real sync uses: ROADMAP.md's text, and the configured board (if any). */
 export function recordOptions(root, config, board) {
     const file = path.join(root, config.roadmap);
     const roadmap = existsSync(file) ? readFileSync(file, "utf8") : undefined;
     const project = config.github?.project;
     // The Projects board is GitHub's; on GitLab and Gitea it is off (projectForge says why).
-    const onGitHub = (projectForge(root, config)?.kind ?? "github") === "github";
-    return { roadmap, board: board ?? (project && onGitHub ? new GhProjectBoard(project.owner, project.number) : undefined) };
+    const forge = projectForge(root, config);
+    const onGitHub = (forge?.kind ?? "github") === "github";
+    return {
+        roadmap,
+        board: board ?? (project && onGitHub ? new GhProjectBoard(project.owner, project.number) : undefined),
+        probe: gitWorkProbe(root, remoteOf(config), baseOf(config)),
+        links: forge?.links,
+    };
 }
 const BOARD_STATUS = {
     inbox: "Todo",
@@ -92,7 +102,8 @@ export async function syncGitHub(ledger, config, source, options = {}) {
     const gh = config.github;
     const label = gh.label ?? "orchid";
     const pulled = await syncIssues(ledger, source, label);
-    const r = { ...pulled, created: [], linked: [], unverified: [], closedIssues: [], reopened: [], milestones: [], epics: [], boardItems: 0, prLinks: [], skipped: [] };
+    const links = options.links ?? forgeLinks("github", gh.repo);
+    const r = { ...pulled, created: [], linked: [], unverified: [], waiting: [], closedIssues: [], reopened: [], milestones: [], epics: [], boardItems: 0, prLinks: [], skipped: [] };
     // Degrade, don't fail: without write access only the intake runs, and without the project
     // scope the board is left alone. Each is reported once per pass.
     const access = await knownAccess(ledger, source, options.now ?? Date.now());
@@ -185,14 +196,26 @@ export async function syncGitHub(ledger, config, source, options = {}) {
     // A task Orchid closed that is open again (a bug that came back, a reverted task): reopen its issue.
     await step("reopening", async () => {
         for (const t of ledger.listTasks()) {
-            if (!t.issue || t.status === "done" || t.status === "dropped" || !ledger.getSetting(`github.closed:${t.id}`))
+            if (!t.issue || t.status === "done" || t.status === "dropped")
+                continue;
+            // A revert that landed: one comment linking it, whether or not the issue was closed yet.
+            const reverted = revertedBy(ledger, t.id);
+            const revertNote = reverted && ledger.getSetting(`github.revertnote:${t.id}`) !== String(reverted.pr);
+            if (!revertNote && !ledger.getSetting(`github.closed:${t.id}`))
                 continue;
             ledger.setSetting(`github.closed:${t.id}`, "");
+            if (revertNote)
+                ledger.setSetting(`github.revertnote:${t.id}`, String(reverted.pr));
+            if (ledger.getSetting(`github.waiting:${t.id}`)) {
+                ledger.setSetting(`github.waiting:${t.id}`, "");
+                await source.removeLabel(t.issue, WAITING_LABEL);
+            }
             const issue = await source.get(t.issue);
-            if (issue?.state !== "closed")
+            if (issue?.state !== "closed" && !revertNote)
                 continue;
-            await source.update(t.issue, { state: "open" });
-            await source.comment(t.issue, `Reopened: ${t.id} is ${t.status} again in Orchid.`);
+            if (issue?.state === "closed")
+                await source.update(t.issue, { state: "open" });
+            await source.comment(t.issue, revertNote ? `Reopened: the work for ${t.id} was reverted in [PR #${reverted.pr}](${reverted.url}), so it is ${t.status} again in Orchid.` : `Reopened: ${t.id} is ${t.status} again in Orchid.`);
             r.reopened.push(t.issue);
         }
     });
@@ -207,7 +230,9 @@ export async function syncGitHub(ledger, config, source, options = {}) {
                 continue;
             prs.set(s.id, pr);
             ledger.setSetting(`github.pr:${s.id}`, JSON.stringify({ number: pr.number, url: pr.url }));
-            const issues = ledger.listTasks().filter((t) => t.stream_id === s.id && t.issue && t.status !== "dropped").map((t) => t.issue);
+            // Only the tasks whose work the PR carries: "Closes #n" for a task merely routed here
+            // would close its issue when the PR merges, with the work undone.
+            const issues = [...new Set(tasksInBranch(ledger, s.id, options.probe).filter((t) => t.issue).map((t) => t.issue))];
             const missing = issues.filter((n) => !new RegExp(`#${n}\\b`).test(pr.body));
             const key = `github.prlinks:${s.id}`;
             const sig = `${pr.number}:${missing.join(",")}`;
@@ -220,25 +245,47 @@ export async function syncGitHub(ledger, config, source, options = {}) {
             ledger.setSetting(key, sig);
         }
     });
-    // Close what is finished: done with the PR linked, dropped as not planned.
+    // Close what is finished: done and on the default branch with the PR linked, dropped as not
+    // planned. Done work still on its branch keeps the issue open, labelled as waiting to land.
+    const base = baseOf(config);
+    const landing = (t) => taskLanding(ledger, t, { probe: options.probe, pr: t.stream_id ? prs.get(t.stream_id) : undefined });
+    const unfinished = (o) => (o.status !== "done" && o.status !== "dropped") || (o.status === "done" && !landing(o).landed);
     await step("closing", async () => {
         for (const t of ledger.listTasks()) {
             if (!t.issue || (t.status !== "done" && t.status !== "dropped") || ledger.getSetting(`github.closed:${t.id}`))
                 continue;
-            // An issue several tasks share (Tasks 1 to 3 of #113) closes with the last of them.
-            const sharing = ledger.listTasks().filter((o) => o.issue === t.issue && o.id !== t.id);
-            if (sharing.some((o) => o.status !== "done" && o.status !== "dropped")) {
-                ledger.setSetting(`github.closed:${t.id}`, "shared");
-                if (t.status === "done")
-                    await source.comment(t.issue, `${t.id} (${t.title}) is ${lastPassingRun(ledger, t.id) ? "done" : "marked done (no passing run recorded)"}; ${sharing.filter((o) => o.status !== "done" && o.status !== "dropped").map((o) => o.id).join(", ")} still open here.`);
-                continue;
-            }
             // Only a task with a recorded passing run closes its issue, and the comment names that run.
             // A task marked done without one (imported as done, or forced) leaves the issue open
             // (kinetic setup: 11 issues would have closed with a "tests passed" note nobody earned).
             const evidence = t.status === "done" ? lastPassingRun(ledger, t.id) : undefined;
             if (t.status === "done" && !evidence) {
                 r.unverified.push(t.id);
+                continue;
+            }
+            const landed = t.status === "done" ? landing(t) : { landed: true };
+            if (!landed.landed) {
+                r.waiting.push({ task: t.id, branch: landed.branch, pr: landed.pr });
+                const sig = `${landed.branch ?? ""}:${landed.pr ?? ""}`;
+                if (ledger.getSetting(`github.waiting:${t.id}`) !== sig) {
+                    ledger.setSetting(`github.waiting:${t.id}`, sig);
+                    await source.addLabels(t.issue, [WAITING_LABEL]);
+                    const where = landed.branch ? ` on \`${landed.branch}\`` : "";
+                    const pr = landed.pr ? ` PR #${landed.pr} carries it.` : "";
+                    await source.comment(t.issue, `Done${where}, waiting to land on ${base}.${pr} This issue closes when the work is on ${base}.`);
+                }
+                continue;
+            }
+            if (ledger.getSetting(`github.waiting:${t.id}`)) {
+                ledger.setSetting(`github.waiting:${t.id}`, "");
+                await source.removeLabel(t.issue, WAITING_LABEL);
+            }
+            // An issue several tasks share (Tasks 1 to 3 of #113) closes with the last of them to land.
+            const sharing = ledger.listTasks().filter((o) => o.issue === t.issue && o.id !== t.id);
+            const open = sharing.filter(unfinished);
+            if (open.length) {
+                ledger.setSetting(`github.closed:${t.id}`, "shared");
+                if (t.status === "done")
+                    await source.comment(t.issue, `${t.id} (${t.title}) is done; ${open.map((o) => o.id).join(", ")} still open here.`);
                 continue;
             }
             const issue = await source.get(t.issue);
@@ -267,7 +314,7 @@ export async function syncGitHub(ledger, config, source, options = {}) {
             const issues = ledger
                 .listTasks()
                 .filter((t) => t.stream_id === s.id && t.issue && t.status !== "dropped")
-                .map((t) => ({ task: t.id, number: t.issue, url: `https://github.com/${gh.repo}/issues/${t.issue}` }));
+                .map((t) => ({ task: t.id, number: t.issue, url: links.issue(t.issue) }));
             if (!pr && !issues.length)
                 continue;
             const sig = JSON.stringify([pr?.number ?? null, issues.map((i) => i.number)]);
@@ -298,8 +345,9 @@ export async function syncGitHub(ledger, config, source, options = {}) {
                     await source.addSubIssue(epic, t.issue);
                     ledger.setSetting(`github.sub:${t.issue}`, String(epic));
                 }
-                // A task marked done without a passing run keeps its epic open, as it keeps its issue open.
-                const open = tasks.some((t) => t.status !== "done" || !lastPassingRun(ledger, t.id));
+                // A task marked done without a passing run, or not on the default branch yet, keeps its
+                // epic open, as it keeps its issue open.
+                const open = tasks.some((t) => t.status !== "done" || !lastPassingRun(ledger, t.id) || !landing(t).landed);
                 const was = ledger.getSetting(`github.epicstate:${phase}`);
                 const now = open ? "open" : "closed";
                 if (was !== now && (was || !open))
@@ -344,8 +392,12 @@ export function formatRecordResult(r) {
         `out: ${r.created.length} issue(s) filed, ${r.linked.length} linked to existing issues, ${r.closedIssues.length} closed, ${r.reopened.length} reopened, ${r.milestones.length} milestone(s), ${r.epics.length} epic(s), ${r.boardItems} board update(s)`,
     ];
     const lines = [`GitHub ${parts.join("; ")}.`];
+    if (r.dropped.length)
+        lines.push(`Dropped ${r.dropped.join(", ")}: their issues are decision records or epics, not work.`);
     for (const p of r.prLinks)
         lines.push(`PR #${p.pr} (stream ${p.stream}) does not link issue(s) ${p.missing.map((n) => `#${n}`).join(", ")}: add "Closes #n" to its description.`);
+    if (r.waiting.length)
+        lines.push(`Left open until the work is on the default branch: ${r.waiting.map((w) => `${w.task}${w.branch ? ` (on ${w.branch}${w.pr ? `, PR #${w.pr}` : ""})` : ""}`).join(", ")}.`);
     if (r.unverified.length)
         lines.push(`Left open: the issues of ${r.unverified.join(", ")}, marked done with no passing \`orchid run\` recorded. Record one, or close them by hand.`);
     for (const s of r.skipped)
@@ -458,6 +510,9 @@ export class DryRunIssueSource {
     }
     findPullRequest(branch) {
         return this.real.findPullRequest(branch);
+    }
+    comments(number, limit) {
+        return this.real.comments(number, limit);
     }
     access() {
         return this.real.access();

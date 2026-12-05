@@ -5,9 +5,13 @@
 `orchid.config.json` at the repository root. `orchid init` and `orchid setup` write one from a preset; every key has a default, so a file may hold only what differs. Why each setting exists is in [the decisions](../decisions/README.md).
 
 Settings for the scheduling features live in `orchid.config.json`: `enforcement`
-(`off`, `warn` or `block`; default `warn`), `maxStreams`, `lanes`, `usage`,
+(`off`, `warn` or `block`; default `warn`), `maxStreams`, `lanes`, `usage` (including the optional
+`usage.maxReadingAgeHours`, after which a saved usage reading stops counting; see
+[old readings](operations.md#readings-that-are-old-or-left-over)),
 `compactionsAllowed`, `pools`, `jobKinds`, `worktreeSetup`, `retryBudget`, `stallMinutes`,
-`followUpCap`, `github` and `forge` (see the GitHub guide for other hosts), `merge` (how streams land on main: `requirePr`, `requiredChecks`, `base`; see [Landing streams on main](merging.md)), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
+`followUpCap`, `github` and `forge` (see the GitHub guide for other hosts), `merge` (how streams land on main: `requirePr`, `requiredChecks`, `base`; see [Landing streams on main](merging.md)), `branches` (`cleanup`, on by default, and `archiveAfterDays`, 14: see [Branch upkeep](branches.md)), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
+
+`questions` sets two windows in minutes after you answer a question in Discord (0 turns each off): `changeWindowMinutes` (5) keeps the Change answer button, and `noteWindowMinutes` (10) lets Note and thread replies attach to the question; see [How you answer questions](questions.md#how-you-answer-questions).
 
 ## Defaults
 
@@ -17,6 +21,7 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 - `contextThreshold`: 0.6
 - `compactionsAllowed`: {"orchestrator":1,"stream":2}
 - `questionReminderMinutes`: 30
+- `questions`: {"changeWindowMinutes":5,"noteWindowMinutes":10}
 - `maxStreams`: 4
 - `lanes`: {"fix":{"min":1},"feature":{"min":2}}
 - `usage`: {"mode":"pace","hardLimit":0.9,"pace":{"ignoreBelow":0.5,"fixOnlyBe...
@@ -46,6 +51,7 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 - `intake`: {"specFiles":5}
 - `skills`: {"cap":10,"retireAfterDays":30}
 - `modularity`: {"window":6}
+- `branches`: {"cleanup":true,"archiveAfterDays":14}
 - `comments`: {"maxRatio":0.35}
 - `maintenance`: {"share":0.2,"windowDays":7,"sweepDays":7,"pollWinners":2}
 - `standards`: ["risk-review"]
