@@ -147,7 +147,7 @@ server. Each gets its own category, `Orchid · <project>`, with the same channel
 - Buttons, forms, replies, reactions and `/orchid` commands are handled by the project whose
   category they were used in, and by no other. Used anywhere else, `/orchid status` is answered
   once, and other commands reply "Use this in a project's channels."
-- The bot's status joins the projects: `kinetic: 2 waiting · orchid: idle`.
+- The bot's status joins the projects: `my-app: 2 waiting · orchid: Idle`.
 - The `/orchid` commands are registered once for the server, not by every start.
 
 The reasons are in [the decision](../decisions/2026-12-05-one-category-per-project-on-a-shared-server.md).

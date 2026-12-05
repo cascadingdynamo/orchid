@@ -1,11 +1,11 @@
 ---
-description: Fitting a repository that already has issues and plans (kinetic). Marc asked how to move kinetic onto Orchid.
+description: Fitting a repository that already has issues and plans. Marc asked how to move a large existing project onto Orchid.
 topic: fitting repository already has issues
 status: active
 ---
-# 2026-12-04: Fitting a repository that already has issues and plans (kinetic)
+# 2026-12-04: Fitting a repository that already has issues and plans
 
-Marc asked how to move kinetic onto Orchid. Kinetic's roadmap is a hand-written ROADMAP.md
+Marc asked how to move a large existing project onto Orchid. The owner's other project's roadmap is a hand-written ROADMAP.md
 with its own CI rule, its work lives in plan files (`### Task N: ... (#113)`, with Risk,
 Files and stream lines), and its issues are already linked from those plans.
 

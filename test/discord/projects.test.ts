@@ -38,18 +38,18 @@ describe("several projects on one Discord server (issue #22)", () => {
     const projects = registry();
     const orchid = await daemon(client, projects, "orchid");
     const placed = new Map([...client.info.values()].map((c) => [c.id, c.parentId]));
-    const kinetic = await daemon(client, projects, "kinetic");
+    const myApp = await daemon(client, projects, "my-app");
 
-    for (const [p, name] of [[orchid, "Orchid · orchid"], [kinetic, "Orchid · kinetic"]] as const) {
+    for (const [p, name] of [[orchid, "Orchid · orchid"], [myApp, "Orchid · my-app"]] as const) {
       expect(client.info.get(p.ids.category!)).toMatchObject({ name, kind: "category" });
       const inside = [...client.info.values()].filter((c) => c.parentId === p.ids.category);
       expect(inside.map((c) => c.name).sort()).toEqual(FIVE);
     }
     const mine = (p: typeof orchid) => Object.values(p.ids);
-    expect(mine(orchid).filter((id) => mine(kinetic).includes(id))).toEqual([]);
+    expect(mine(orchid).filter((id) => mine(myApp).includes(id))).toEqual([]);
     // Nothing of the first project moved.
     for (const [id, parent] of placed) expect(client.info.get(id)?.parentId).toBe(parent);
-    expect(kinetic.bot.setup!.moved).toEqual([]);
+    expect(myApp.bot.setup!.moved).toEqual([]);
   });
 
   it("never takes channels a running project already has, even under the old shared category name", async () => {
@@ -64,9 +64,9 @@ describe("several projects on one Discord server (issue #22)", () => {
     await orchid.start();
     open.bots.push(orchid);
 
-    const kinetic = await daemon(client, projects, "kinetic");
-    expect(Object.values(kinetic.ids)).not.toContain("c-inbox");
-    expect(Object.values(kinetic.ids)).not.toContain(cat);
+    const myApp = await daemon(client, projects, "my-app");
+    expect(Object.values(myApp.ids)).not.toContain("c-inbox");
+    expect(Object.values(myApp.ids)).not.toContain(cat);
     for (const id of ["c-inbox", "c-orch", "c-alerts", "c-activity", "f-tasks"]) expect(client.info.get(id)!.parentId).toBe(cat);
   });
 
@@ -76,9 +76,9 @@ describe("several projects on one Discord server (issue #22)", () => {
     const orchid = await daemon(client, projects, "orchid");
     const project = new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe());
     project.ledger.setSetting(CHANNELS_SETTING, JSON.stringify(orchid.ids));
-    const kinetic = new ControlBot(client, { ownerId: OWNER, project, pollMs: 0, label: "kinetic", projects });
-    await kinetic.start();
-    open.bots.push(kinetic);
+    const myApp = new ControlBot(client, { ownerId: OWNER, project, pollMs: 0, label: "my-app", projects });
+    await myApp.start();
+    open.bots.push(myApp);
     const ids = JSON.parse(project.ledger.getSetting(CHANNELS_SETTING)!) as StoredChannels;
     for (const id of Object.values(ids)) expect(Object.values(orchid.ids)).not.toContain(id);
     expect(client.info.get(orchid.ids.inbox!)!.parentId).toBe(orchid.ids.category);
@@ -88,7 +88,7 @@ describe("several projects on one Discord server (issue #22)", () => {
     const client = new FakeChatClient({}, []);
     const projects = registry();
     const a = await daemon(client, projects, "orchid");
-    const b = await daemon(client, projects, "kinetic");
+    const b = await daemon(client, projects, "my-app");
     // Both ledgers have a question #1: the card's channel decides whose it is.
     const qa = a.ledger.askQuestion({ text: "Merge the lexer?", recommend: "approve", why: "Test reason." });
     const qb = b.ledger.askQuestion({ text: "Ship the timeline?", kind: "text" });
@@ -127,7 +127,7 @@ describe("several projects on one Discord server (issue #22)", () => {
     const client = new FakeChatClient({ general: "c-general" }, []);
     const projects = registry();
     const a = await daemon(client, projects, "orchid");
-    const b = await daemon(client, projects, "kinetic");
+    const b = await daemon(client, projects, "my-app");
     const qa = a.ledger.askQuestion({ text: "A's question", recommend: "approve", why: "Test reason." });
     const qb = b.ledger.askQuestion({ text: "B's question", recommend: "approve", why: "Test reason." });
 
@@ -152,7 +152,7 @@ describe("several projects on one Discord server (issue #22)", () => {
     };
     const projects = registry();
     await daemon(client, projects, "orchid");
-    await daemon(client, projects, "kinetic");
+    await daemon(client, projects, "my-app");
     expect(registered).toBe(1);
   });
 
@@ -160,12 +160,12 @@ describe("several projects on one Discord server (issue #22)", () => {
     const client = new FakeChatClient({}, []);
     const projects = registry();
     const a = await daemon(client, projects, "orchid");
-    const b = await daemon(client, projects, "kinetic");
+    const b = await daemon(client, projects, "my-app");
     b.ledger.askQuestion({ text: "One", recommend: "approve", why: "Test reason." });
     b.ledger.askQuestion({ text: "Two", recommend: "approve", why: "Test reason." });
     await b.bot.sync();
     await a.bot.sync();
-    expect(client.statuses.at(-1)).toBe("kinetic: 2 waiting · orchid: stopped");
+    expect(client.statuses.at(-1)).toBe("my-app: 2 waiting · orchid: stopped");
     const before = client.statuses.length;
     await b.bot.sync();
     await a.bot.sync();
@@ -176,7 +176,7 @@ describe("several projects on one Discord server (issue #22)", () => {
     enterIdle(a.ledger, "owner");
     await b.bot.sync();
     await a.bot.sync();
-    expect(client.statuses.at(-1)).toBe("kinetic: Idle · 2 waiting · orchid: Idle");
+    expect(client.statuses.at(-1)).toBe("my-app: Idle · 2 waiting · orchid: Idle");
     // A project that stops leaves the presence.
     await a.bot.stop();
     await b.bot.sync();

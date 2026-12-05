@@ -15,7 +15,7 @@ Marc: AI "tends to make its own solution a lot", such as a new icon or its own s
   shows the stream's own area first plus the shared tokens, icons and components;
   `--query` ranks by shared name words. It is cached in `.orchid/catalog.json` for an hour.
 - **Parser.** The classic TypeScript compiler API is used when the project's own
-  `typescript` has it (TypeScript 5 and 6). TypeScript 7, which kinetic and Orchid use, is
+  `typescript` has it (TypeScript 5 and 6). TypeScript 7, which that project and Orchid use, is
   the native compiler and has no stable JavaScript API yet, so with it Orchid scans export
   lines instead. The language server answers "where is X used" once an agent asks; the
   catalog's job is to show that X exists before it writes its own.
@@ -24,7 +24,7 @@ Marc: AI "tends to make its own solution a lot", such as a new icon or its own s
   to skip) and says to install `typescript-language-server`. Checked against
   code.claude.com/docs/en/plugins/code-intelligence on 2026-12-04.
 - **Search before create.** A `Write` of a new file under `reuse.protected` (default none;
-  for kinetic, `apps/desktop/src/ui/look/` and the kit) is the `reuse` gate. Warn mode lets
+  for a large UI project, its look folder and component kit) is the `reuse` gate. Warn mode lets
   it through and adds the similar catalog entries to the agent's context
   (`additionalContext`, documented for PreToolUse); block mode refuses until
   `orchid reuse justify <file> --checked <names> --reason <why>` records what was checked.

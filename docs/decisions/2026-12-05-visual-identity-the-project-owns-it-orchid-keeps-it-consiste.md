@@ -5,7 +5,7 @@ status: active
 ---
 # 2026-12-05: Visual identity: the project owns it, Orchid keeps it consistent
 
-Marc confirmed the split. Kinetic keeps its image library, design tokens, icons and look-guard
+Marc confirmed the split. The owner's other project keeps its image library, design tokens, icons and look-guard
 tests, and Orchid provides the mechanism for any project. He asked for icons to be included.
 
 - **Catalog.** `reuse.assets` and `reuse.icons` list image, icon and font files, with sizes

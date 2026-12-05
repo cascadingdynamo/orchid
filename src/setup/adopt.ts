@@ -14,7 +14,7 @@ import { detectTemplate } from "./wizard.js";
 
 /**
  * `orchid adopt`: Orchid on a project that already exists, without the hand-written conversion
- * prompts kinetic needed. It reads the project (README, layout, docs, tests, CI, tags, issues and
+ * prompts the first large project needed. It reads the project (README, layout, docs, tests, CI, tags, issues and
  * milestones) and drafts what Orchid needs: a roadmap, doc areas, a release preset and a config in
  * warn mode with the GitHub sync on dry run. Everything lands in .orchid/adopt/ with a plan for
  * the owner; `orchid adopt --apply` copies the drafts into place, never over an existing file.

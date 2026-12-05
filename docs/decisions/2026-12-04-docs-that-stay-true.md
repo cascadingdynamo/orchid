@@ -1,12 +1,12 @@
 ---
-description: Docs that stay true, kinetic's way. Marc: kinetic did doc staleness well and kept docs from getting too long, but "length budget was something that it didn't do plainly".
-topic: docs stay true kinetic s
+description: Docs that stay true. Marc: the owner's other project did doc staleness well and kept docs from getting too long, but "length budget was something that it didn't do plainly".
+topic: docs stay true
 status: active
 ---
-# 2026-12-04: Docs that stay true, kinetic's way
+# 2026-12-04: Docs that stay true
 
-Marc: kinetic did doc staleness well and kept docs from getting too long, but "length budget
-was something that it didn't do plainly". What kinetic does (scripts/docs and its decision
+Marc: the owner's other project did doc staleness well and kept docs from getting too long, but "length budget
+was something that it didn't do plainly". What the owner's other project does (scripts/docs and its decision
 0003, "structure over limits", read on 2026-12-04):
 
 - `docs/doc-map.json` maps code areas to docs; a PR that changes an area's code needs one of
@@ -22,11 +22,11 @@ was something that it didn't do plainly". What kinetic does (scripts/docs and it
 
 Orchid's `orchid docs` carries this over, for any project:
 
-- **Areas** come from `docs.map`, kinetic's `docs/doc-map.json` (read as is), or an
+- **Areas** come from `docs.map`, the owner's other project's `docs/doc-map.json` (read as is), or an
   `<!-- orchid:covers globs -->` line in the doc itself.
 - **Staleness** counts commits to the area's code since the doc last changed, or since its
-  `<!-- orchid:verified YYYY-MM-DD -->` marker (`orchid docs verify`), which kinetic lacks.
-  At `docs.staleAfterCommits` (10, kinetic's number) the doc is stale and becomes a
+  `<!-- orchid:verified YYYY-MM-DD -->` marker (`orchid docs verify`), which that project lacks.
+  At `docs.staleAfterCommits` (10, that project's number) the doc is stale and becomes a
   maintenance candidate.
 - **References** add `orchid` commands, config keys, and `name()` symbols checked against the
   reuse catalog when it was built with the TypeScript parser (the "LSP catalog"). Bare file
@@ -35,7 +35,7 @@ Orchid's `orchid docs` carries this over, for any project:
   `ignore-next-block` skips a fenced example of another project's setup.
 - **Generated sections** live inside any doc (`<!-- orchid:generated commands|config|skills -->`)
   rather than in a generated folder, so a guide can hold both prose and the generated list.
-- **Size** follows kinetic, not fixed budgets: hubs that grew get "move it to a topic file",
+- **Size** follows that project, not fixed budgets: hubs that grew get "move it to a topic file",
   other docs that grew by more than a quarter (and 20 lines) get "split, summarise into an
   index, or archive", orphans are flagged, and `orchid docs size` is the report. Fixed caps
   are opt-in (`docs.maxLines`). The stream-notes skill's "about 150 lines" stays guidance, not

@@ -67,7 +67,7 @@ describe("doc staleness", () => {
     expect(checkGenerated(repo, config, {})[0]!.message).toContain('no generator named "list"');
   });
 
-  it("sizes the kinetic way: hubs that grow, docs that grew by a quarter, optional caps", () => {
+  it("sizes by structure: hubs that grow, docs that grew by a quarter, optional caps", () => {
     const repo = repoWithDocs();
     git(repo, "checkout", "-q", "-b", "feat/x");
     write(repo, "README.md", "# App\n\nSee [the parser](docs/parser.md).\n" + "more\n".repeat(30));

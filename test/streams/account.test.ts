@@ -100,7 +100,7 @@ describe("two projects on one account", () => {
     const fromA = new JobQueue(file, { probe });
     const fromB = new JobQueue(file, { probe });
     const heavy = (project: string, pid: number) => ({ pool: "heavy", slots: 1, kind: "build", project, command: "npm run build", cwd: project, pid });
-    const a = fromA.enqueue(heavy("/kinetic", 201));
+    const a = fromA.enqueue(heavy("/other-project", 201));
     const b = fromB.enqueue(heavy("/orchid", 202));
     expect(fromA.tryAcquire(a)).toBe(true);
     expect(fromB.tryAcquire(b)).toBe(false);

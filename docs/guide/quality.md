@@ -123,7 +123,7 @@ gives any project the habits that keep that look consistent.
   files written by Claude Code. The done gate catches everything else, including copies,
   downloads and generated files.
 - **The project's own look tests are evidence.** List them in `identity.lookTests`, such as
-  kinetic's look-guard. A task whose branch changes UI files (`identity.ui`: stylesheets,
+  a look-guard script. A task whose branch changes UI files (`identity.ui`: stylesheets,
   components and pages by default) then needs a passing
   `orchid run look --task <id> -- <command>` on its commit.
 - **Before and after screenshots.** UI work posts them with

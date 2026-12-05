@@ -76,7 +76,7 @@ runs, nothing replaces a reading, so an old one could hold every stream forever.
   ignored. `orchid status` and `orchid stream list` list it as stale, with its age and project.
 
 When usage slows or stops streams, the reason ends with the reading's age and the project
-that reported it, such as "(reading 20 minutes old, from kinetic)", so a real reading and a
+that reported it, such as "(reading 20 minutes old, from my-app)", so a real reading and a
 leftover one look different. A real, current reading at the hard limit still stops new streams.
 
 ## Sandboxed streams

@@ -80,7 +80,7 @@ Code's lines) and `orchid` (a "via Orchid" line); see [Credit lines](attribution
 `worktreeSetup` installs a fresh stream worktree's dependencies once: see
 [Fresh stream worktrees](worktrees.md).
 
-## Checks for a project like kinetic
+## Checks for a project with its own architecture
 
 Projects that already have their own architecture and lint commands run them as evidence;
 Orchid adds the rules that were only written in prose. For example:
@@ -88,12 +88,12 @@ Orchid adds the rules that were only written in prose. For example:
 <!-- docs-check: ignore-next-block -->
 ```json
 {
-  "reuse": { "protected": ["apps/desktop/src/ui/look/", "apps/desktop/src/ui/kit/"] },
+  "reuse": { "protected": ["app/src/ui/look/", "app/src/ui/kit/"] },
   "checks": {
     "patterns": ["raw-colour", "inline-svg"],
     "boundaries": [
-      { "id": "kit-only", "from": ["apps/desktop/src/**"], "to": ["apps/desktop/src/ui/kit/*/"],
-        "allow": ["apps/desktop/src/ui/kit/index.ts"], "message": "Import the kit from its index." }
+      { "id": "kit-only", "from": ["app/src/**"], "to": ["app/src/ui/kit/*/"],
+        "allow": ["app/src/ui/kit/index.ts"], "message": "Import the kit from its index." }
     ],
     "requiredKinds": ["check", "arch", "lint"]
   },

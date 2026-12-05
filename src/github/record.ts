@@ -289,7 +289,7 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
       if (!t.issue || (t.status !== "done" && t.status !== "dropped") || ledger.getSetting(`github.closed:${t.id}`)) continue;
       // Only a task with a recorded passing run closes its issue, and the comment names that run.
       // A task marked done without one (imported as done, or forced) leaves the issue open
-      // (kinetic setup: 11 issues would have closed with a "tests passed" note nobody earned).
+      // (a large project's setup: 11 issues would have closed with a "tests passed" note nobody earned).
       const evidence = t.status === "done" ? lastPassingRun(ledger, t.id) : undefined;
       if (t.status === "done" && !evidence) {
         r.unverified.push(t.id);

@@ -1,11 +1,11 @@
 ---
-description: `orchid adopt` for projects that already exist. Kinetic needed hand-written conversion prompts.
+description: `orchid adopt` for projects that already exist. The owner's other project needed hand-written conversion prompts.
 topic: adopt projects already exist
 status: active
 ---
 # 2026-12-05: `orchid adopt` for projects that already exist
 
-Kinetic needed hand-written conversion prompts. `orchid adopt` reads the project (README,
+The owner's other project needed hand-written conversion prompts. `orchid adopt` reads the project (README,
 layout, docs, tests, CI, tags, version files, GitHub milestones) and drafts a config, a roadmap
 and a doc map into `.orchid/adopt/` with a PLAN.md explaining each choice. Approved by Marc
 as proposed: the owner reviews before anything takes effect.

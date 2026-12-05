@@ -149,7 +149,7 @@ describe("unwrapped test commands", () => {
   const config = { ...DEFAULT_CONFIG, jobKinds: { ...DEFAULT_CONFIG.jobKinds, commit: { pool: "test", patterns: ["npm run check:fast", "git commit"] } } };
   it("are found in every part of a compound command, not only the first", () => {
     expect(unwrappedKind("npm test", config)).toBe("test");
-    expect(unwrappedKind("cd apps/desktop && npm run check:fast", config)).toBe("commit");
+    expect(unwrappedKind("cd app && npm run check:fast", config)).toBe("commit");
     expect(unwrappedKind("cd ../wt && git commit -m 'fix: x'", config)).toBe("commit");
     expect(unwrappedKind("git add -A; CI=1 npm test 2>&1", config)).toBe("test");
     expect(unwrappedKind("(cd web && npx vitest run)", config)).toBe("test");

@@ -14,7 +14,7 @@ import { ownsPath, streamArea } from "../streams/next.js";
  * gets a bar in a committed baseline file (orchid.health.json), at today's value: it may not
  * get worse, and each improvement tightens the bar until it reaches the budget and the entry
  * goes away. So a fresh project starts with an empty baseline and only budgets apply, and an
- * existing one (kinetic) starts with bars for what is over budget, never with retroactive flags.
+ * existing one starts with bars for what is over budget, never with retroactive flags.
  *
  * Measured per file where that matters (file length, complexity), so one new large file is
  * caught, and per area (a stream's folders, else the file's folder) for the rest.

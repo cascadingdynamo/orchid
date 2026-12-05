@@ -2,9 +2,9 @@
 
 <!-- orchid:description Versions from commits: presets, settings, orchid release, changelogs and milestone releases. -->
 
-Version numbers come from Conventional Commits and are never typed by hand. The idea comes from
-kinetic (its decision 0002). Every part of it can be set per project, in the `release` block of
-`orchid.config.json`: you pick a preset and override any key.
+Version numbers come from Conventional Commits and are never typed by hand. Every part of it
+can be set per project, in the `release` block of `orchid.config.json`: you pick a preset and
+override any key.
 
 ```json
 { "release": { "preset": "semver", "checks": ["npm test"] } }
@@ -63,7 +63,7 @@ instead of starting another. Why: [the decision](../decisions/2026-12-05-release
 |---|---|
 | `semver` (default) | `{major}.{minor}.{patch}`. The version lives in package.json, pyproject.toml or Cargo.toml (whichever exist) and in the tag `v1.2.3`. |
 | `semver-strict` | Like `semver`, but breaking changes bump the major number even at 0.x. |
-| `tags-only` | kinetic's rules. The tag is the only version and files stay untouched. Prereleases are numbers only (`0.4.0-3`). |
+| `tags-only` | The tag is the only version and files stay untouched. Prereleases are numbers only (`0.4.0-3`). |
 | `calver` | `{YYYY}.{0M}.{micro}`, such as 2026.12.0 and then 2026.12.1, with no tag prefix. Any releasing commit releases. |
 
 ## Settings

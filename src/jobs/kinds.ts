@@ -8,7 +8,7 @@ export function unwrappedKind(command: string, config: Pick<OrchidConfig, "jobKi
   const whole = command.trim();
   if (whole.startsWith("orchid ") || whole.startsWith(`${config.hookCommand} `)) return undefined;
   // Each part of a compound command counts: `cd app && npm run check:fast` runs the checks too
-  // (kinetic setup: only the first word was looked at). Quoted text is left out of the split.
+  // (a large project's setup: only the first word was looked at). Quoted text is left out of the split.
   const unquoted = whole.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, (q) => q.replace(/[;&|]/g, " "));
   const parts = unquoted.split(/&&|\|\||[;|&\n]/).map((p) => p.trim()).filter(Boolean);
   for (const raw of parts) {

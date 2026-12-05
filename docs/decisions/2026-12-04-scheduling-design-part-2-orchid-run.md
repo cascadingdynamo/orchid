@@ -18,12 +18,12 @@ gate will look for: exit 0, clean tree, exactly that commit.
   ledger keeps its own results.
 - **Pools and kinds** come from `orchid.config.json` and merge over the defaults:
   pools `{test: 2, heavy: 1}`; kinds `commit` and `test` (pool test) and `build` (pool heavy,
-  2400 MB free-memory floor, as kinetic's lock had). When projects disagree on a pool's
+  2400 MB free-memory floor, as the owner's other project's lock had). When projects disagree on a pool's
   size, the largest count among the queued jobs wins.
 - **Order:** critical tasks, then tasks in `verifying`, then higher priority, then the kind
   whose median of its last 20 runs is shorter, then arrival.
 - **Waiting:** gives up after `maxWaitMinutes` (default 20) with exit 75, the same as
-  kinetic. Agents are told to start `orchid run` with the Bash tool's background option,
+  the owner's other project. Agents are told to start `orchid run` with the Bash tool's background option,
   because a Bash call times out first.
 - **Dead holders:** each row records the `orchid run` pid plus its start time (Linux
   `/proc/<pid>/stat`), so a reused pid is not mistaken for the holder. When the holder is gone,

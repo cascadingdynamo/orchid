@@ -9,7 +9,7 @@ import type { Ledger } from "../ledger/ledger.js";
 import { checkRepeatedFailure } from "../streams/heal.js";
 import type { JobQueue, JobRank } from "./queue.js";
 
-/** Exit code when no slot came free in time (EX_TEMPFAIL, as kinetic's heavy lock uses). */
+/** Exit code when no slot came free in time (EX_TEMPFAIL, as heavy-lock scripts use). */
 export const EXIT_WAIT_TIMEOUT = 75;
 
 export interface RunJobOptions {
@@ -171,7 +171,7 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
     child.on("close", (code, signal) => done(code ?? (signal ? 128 + signalNumber(signal) : 1)));
   });
   const durationMs = Date.now() - ran;
-  // A commit whose hook ran the checks (kinetic's pre-commit runs check:fast): the evidence is
+  // A commit whose hook ran the checks (a pre-commit that runs check:fast, say): the evidence is
   // for the commit it made, not the one before it.
   if (exitCode === 0 && /^git\s+commit\b/.test(options.command.trim())) {
     const after = (options.git ?? gitState)(options.cwd);

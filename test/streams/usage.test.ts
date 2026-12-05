@@ -79,12 +79,12 @@ describe("stale and expired readings never block", () => {
 
   it("blocks a rejection without a reset time for 15 minutes, then allows one probe session", () => {
     const ledger = new Ledger(":memory:");
-    save(ledger, { status: "rejected", at: at(4 * MIN), from: "kinetic" });
+    save(ledger, { status: "rejected", at: at(4 * MIN), from: "other-project" });
     const held = usageBudget(ledger, config(), now);
     expect(held).toMatchObject({ level: "hard", cap: 0 });
     expect(held.reason).toContain("no reset time");
-    expect(held.reason).toContain("4 minutes old, from kinetic");
-    save(ledger, { status: "rejected", at: at(16 * MIN), from: "kinetic" });
+    expect(held.reason).toContain("4 minutes old, from other-project");
+    save(ledger, { status: "rejected", at: at(16 * MIN), from: "other-project" });
     const probe = usageBudget(ledger, config(), now);
     expect(probe).toMatchObject({ level: "soft", cap: 1 });
     expect(probe.reason).toContain("one probe session");

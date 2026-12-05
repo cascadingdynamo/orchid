@@ -93,7 +93,7 @@ const BASE: ReleaseConfig = {
 export const RELEASE_PRESETS: Record<string, Partial<ReleaseConfig>> = {
   /** Semver from commits; the version lives in package.json (or pyproject.toml, Cargo.toml) and the tag. */
   semver: {},
-  /** kinetic's rules: the tag is the only version, files stay untouched, prereleases carry numbers only. */
+  /** The tag is the only version, files stay untouched, prereleases carry numbers only. */
   "tags-only": { files: [], prerelease: { suffix: "-{n}", channels: ["build"] } },
   /** Calendar versions, 2026.12.0, then 2026.12.1 in the same month. Any releasable commit releases. */
   calver: { scheme: "calver", tagPrefix: "", types: { feat: "patch", fix: "patch", perf: "patch" }, breaking: "patch" },

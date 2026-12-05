@@ -226,7 +226,7 @@ export interface OrchidConfig {
     pollWinners: number;
   };
   /**
-   * kinetic's standard checks, as presets `orchid standards` runs: "conventional-commits",
+   * common standard checks, as presets `orchid standards` runs: "conventional-commits",
    * "docs-check", "contract-kits" (with `contracts`), and "risk-review" (review depth by risk).
    */
   standards: string[];

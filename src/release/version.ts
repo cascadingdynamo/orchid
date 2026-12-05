@@ -1,5 +1,5 @@
 /**
- * Version numbers computed from Conventional Commits, never typed by hand (kinetic's decision
+ * Version numbers computed from Conventional Commits, never typed by hand (a large project's decision
  * 0002, made configurable per project). A scheme is a template of tokens:
  *
  * | token                  | meaning                                                        |
@@ -26,7 +26,7 @@ export interface BumpRules {
   types: Record<string, Bump>;
   /** What a breaking change (`feat!:` or a `BREAKING CHANGE:` footer) does. */
   breaking: Bump;
-  /** While {major} is 0, a major bump becomes this ("minor": kinetic's pre-1.0 rule). */
+  /** While {major} is 0, a major bump becomes this ("minor": a common pre-1.0 rule). */
   zeroMajor: "major" | "minor";
 }
 

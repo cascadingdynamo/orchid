@@ -6,7 +6,7 @@ areas: discord
 ---
 # 2026-12-05: One category per project on a shared Discord server
 
-Issue #22. Kinetic joins the server Orchid uses, run by its own `orchid supervise` on the same
+Issue #22. Another project joins the server Orchid uses, run by its own `orchid supervise` on the same
 machine and with the same bot token. Before this, a project with no saved channel id looked the
 channel up by name across the whole server, adopted the other project's `#inbox` and the rest,
 and moved them into its own category; and since both daemons receive every Discord event, both
@@ -36,7 +36,7 @@ channel names in each** (Discord allows duplicate names). So:
 - **Registration.** The `/orchid` command set is registered when its hash differs from the one
   recorded for the server, or after a day, so two daemons do not register it on every start.
 - **Presence.** The bot user is shared, so each project records its status line in the record
-  and every daemon sets the same joined text (`kinetic: 2 waiting · orchid: idle`, at most 128
+  and every daemon sets the same joined text (`my-app: 2 waiting · orchid: Idle`, at most 128
   characters). Both write the same text, so it does not flap. A project that has not reported for
   two minutes, or stopped, drops out.
 

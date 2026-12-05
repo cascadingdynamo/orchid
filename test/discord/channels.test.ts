@@ -76,8 +76,8 @@ describe("Discord channels by id, in a category", () => {
 
   it("names the category per project when several share a server, takes a custom name, or none", async () => {
     const shared = new FakeChatClient({}, []);
-    await start(shared, project(), { label: "kinetic" });
-    expect([...shared.info.values()].find((c) => c.kind === "category")!.name).toBe("Orchid · kinetic");
+    await start(shared, project(), { label: "my-app" });
+    expect([...shared.info.values()].find((c) => c.kind === "category")!.name).toBe("Orchid · my-app");
     const created = [...shared.info.values()].filter((c) => c.kind !== "category");
     expect(created.map((c) => c.name).sort()).toEqual(["activity", "alerts", "inbox", "orchestrator", "tasks"]);
 
