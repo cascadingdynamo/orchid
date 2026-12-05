@@ -2,6 +2,8 @@ import { idleRefusal, isIdle } from "../actors/index.js";
 import { editProblem, isAgentEnv, shellAuthorityProblem, tagWorkerCommand } from "../authority/index.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
+import { destructiveCommand, requestApproval, saveUndoPoint, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
+import { before } from "../supervisor/sandboxing.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
 import { DRAFTS, recordSkillUse, recordSkillWrite } from "../skills/manage.js";
 import { CODE_FILE } from "../maintenance/diff.js";
@@ -479,6 +481,43 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
         `Orchid: files are archived, never deleted. Ask the owner instead: \`${ctx.config.hookCommand} archive ${gone.slice(0, 5).join(" ")} --reason "..."\`. ` +
           `They move to .archive/ once approved. (Untracked scratch files are fine to remove.)`,
       );
+    }
+  }
+
+  // Every agent, when no supervisor is there to do it (it does it in canUseTool, daemon-side): a
+  // snapshot of the agent's place before its command, and the destructive-command class, asked of
+  // the owner without waiting (the hook has a time limit): run the same command again once answered.
+  if (tool === "Bash" && (isAgentEnv(ctx.env) || payload.agent_id) && ctx.env.ORCHID_SUPERVISED !== "1") {
+    const root = ctx.project.paths.root;
+    const role = hookRole(payload, ctx);
+    const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+    const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, root)) : undefined;
+    const place = worktree ?? root;
+    const command = String(input.command ?? "");
+    const watched = before(root, place, ctx.config, () => undefined);
+    const d = destructiveCommand(command, { root, worktree, cwd: payload.cwd ?? place, base: baseOf(ctx.config), state: watched.state });
+    if (d?.class === "never") {
+      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "destructive", command: command.slice(0, 300) }, "hook");
+      return deny(`Orchid: ${d.problem}`);
+    }
+    if (d?.class === "ask") {
+      const ask = {
+        kind: "destructive" as const,
+        command,
+        cwd: payload.cwd ?? place,
+        agent: agent?.id ?? role,
+        stream: agent?.stream_id ?? undefined,
+        what: d.what,
+        risk: d.kind === "history" ? "rewrites or deletes git history" : d.kind === "discard" ? "throws away uncommitted work" : "deletes work for good",
+        lost: d.lost,
+        recommend: d.ownWork ? ALLOW : DENY,
+        why: d.ownWork ? "It only loses this agent's own unpushed work, and Orchid saves an undo point first." : "It can lose work that is not only this agent's own unpushed work.",
+        snapshot: watched.snapshot,
+      } as const;
+      const state = requestApproval(ctx.project.ledger, ask);
+      if (state.status === "pending") return deny(`Orchid: ${waitingMessage(ask, state.question)}`);
+      if (state.status === "denied") return deny(`Orchid: ${deniedMessage(ask, state.question)}`);
+      saveUndoPoint(ctx.project.ledger, root, { id: state.question.id, command, cwd: ask.cwd, agent: ask.agent, place });
     }
   }
 
