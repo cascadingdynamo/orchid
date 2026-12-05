@@ -33,7 +33,7 @@ export function normalizeQuestion(input, now) {
     if (!input.text.trim())
         throw new Error("The question is empty.");
     // A terminal confirm names the command that was run; it asks the owner to run nothing.
-    const command = input.terminal ? undefined : asksToRunCommand(input.text);
+    const command = input.terminal || input.quotesCommand ? undefined : asksToRunCommand(input.text);
     if (command)
         throw new Error(refuseCommand(command));
     if (new Set(options.map((o) => o.toLowerCase())).size !== options.length)

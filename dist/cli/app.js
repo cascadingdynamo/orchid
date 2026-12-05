@@ -1,7 +1,11 @@
+import { ADMIN_DIR, addStreamWorktree, relocateAdmin } from "../git/admin.js";
+import { worktreesRoot } from "../authority/sandbox.js";
+import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
 import { streamSandbox } from "../sandbox/sandbox.js";
 import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
 import { registerActorCommands } from "./actors.js";
+import { registerUndoCommands } from "./undo.js";
 import { actorRuns, idleRefusal, isIdle } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind } from "../ledger/spec.js";
@@ -280,10 +284,11 @@ export async function runCli(argv, deps) {
         const p = open();
         const { snapshot, result } = p.snapshot({ reconcile: opts.reconcile, showAll: opts.all });
         if (opts.json) {
-            json({ ...snapshot, reconcile: result ?? null });
+            json({ ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, reconcile: result ?? null });
             return;
         }
-        const notes = [...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)))];
+        const badge = modeBadge(p.ledger);
+        const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)))];
         if (notes.length)
             deps.out(notes.join("\n") + "\n");
         deps.out(renderStateMarkdown(snapshot));
@@ -364,7 +369,7 @@ export async function runCli(argv, deps) {
         .description("Change an agent's fields. Only the options you pass change.")
         .addOption(new Option("--status <status>", "new status").choices(AGENT_STATUSES))
         .option("--task <taskId>")
-        .option("--worktree <path>")
+        .option("--worktree <path>", "made with --branch when it does not exist yet (use <project>-worktrees/<name>)")
         .option("--branch <branch>")
         .option("--session <sessionId>")
         .option("--pid <pid>", "process id", parseIntStrict)
@@ -1077,7 +1082,7 @@ export async function runCli(argv, deps) {
         .option("--lane <lane>", "fix or feature", "feature")
         .option("--display <name>", "name shown in Discord and the board")
         .option("--branch <branch>")
-        .option("--worktree <path>")
+        .option("--worktree <path>", "made with --branch when it does not exist yet (use <project>-worktrees/<name>)")
         .option("--owns <paths>", "comma-separated path globs this stream owns, e.g. web/**", list)
         .option("--depends <ids>", "streams that must merge first; the stream waits until they do", list)
         .option("--milestone <name>")
@@ -1114,13 +1119,22 @@ export async function runCli(argv, deps) {
                 }
             }
         }
+        // Orchid makes the stream's worktree (agents' sandbox cannot): under <project>-worktrees/, with
+        // its git admin folder where agents can write (src/git/admin.ts).
+        let worktree = opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined;
+        const adminInto = path.join(worktreesRoot(p.paths.root), ADMIN_DIR);
+        if (opts.branch && worktree && !existsSync(worktree)) {
+            addStreamWorktree(p.paths.root, worktree, opts.branch, baseOf(config), adminInto);
+        }
+        else if (worktree && existsSync(worktree) && path.dirname(worktree) === worktreesRoot(p.paths.root))
+            relocateAdmin(p.paths.root, worktree, adminInto);
         const created = p.ledger.addStream({
             id: name,
             display_name: opts.display,
             lane: opts.lane,
             status: waitingOn.length ? "waiting" : "open",
             branch: opts.branch,
-            worktree: opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined,
+            worktree,
             owned_paths: opts.owns,
             depends_on: opts.depends,
             milestone: opts.milestone,
@@ -1171,7 +1185,7 @@ export async function runCli(argv, deps) {
         .addOption(new Option("--status <status>").choices(STREAM_STATUSES))
         .option("--owns <paths>", "comma-separated path globs", list)
         .option("--branch <branch>")
-        .option("--worktree <path>")
+        .option("--worktree <path>", "made with --branch when it does not exist yet (use <project>-worktrees/<name>)")
         .option("--force", "mark it merged although its PR does not link every task's issue")
         .action(async (name, opts) => {
         const p = open();
@@ -2061,6 +2075,7 @@ export async function runCli(argv, deps) {
     registerReleaseCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
     registerOpsCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
     registerActorCommands(program, { deps, open, json });
+    registerUndoCommands(program, { deps, open });
     program
         .command("skills")
         .description("Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.")

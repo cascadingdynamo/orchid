@@ -92,6 +92,11 @@ export class FakeSessionRunner {
     constructor(script = () => { }) {
         this.script = script;
     }
+    /** Tests run anywhere; a test that needs the sandbox missing sets this. */
+    support = { supported: true, missing: [] };
+    sandboxSupport() {
+        return this.support;
+    }
     start(options) {
         const session = new FakeSession(options, (m, s) => this.script(m, s));
         this.sessions.push(session);

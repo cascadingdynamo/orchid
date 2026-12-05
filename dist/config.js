@@ -9,6 +9,8 @@ import { DEFAULT_BUGS } from "./bugs/bugs.js";
 import { DEFAULT_REUSE } from "./reuse/catalog.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS } from "./checks/rules.js";
 import { DEFAULT_USAGE } from "./streams/usage.js";
+import { backupsConfig, DEFAULT_BACKUPS } from "./backup/index.js";
+import { agentSandboxConfig, DEFAULT_AGENT_SANDBOX } from "./authority/sandbox.js";
 import { healthConfig } from "./maintenance/health-config.js";
 import { actorSwitches, idleConfig } from "./actors/index.js";
 import { attributionConfig, DEFAULT_ATTRIBUTION } from "./attribution/attribution.js";
@@ -60,6 +62,8 @@ export const DEFAULT_CONFIG = {
     release: DEFAULT_RELEASE,
     identity: DEFAULT_IDENTITY,
     worktreeSetup: [],
+    agentSandbox: DEFAULT_AGENT_SANDBOX,
+    backups: DEFAULT_BACKUPS,
     jobKinds: {
         commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
         /** The project's own look tests (identity.lookTests), as evidence for UI work. */
@@ -100,6 +104,8 @@ export function loadConfig(root) {
     config.docs = docsConfig(raw.docs);
     config.identity = identityConfig(raw.identity);
     config.release = releaseConfig(raw.release);
+    config.agentSandbox = agentSandboxConfig(raw.agentSandbox, CONFIG_FILE);
+    config.backups = backupsConfig(raw.backups, CONFIG_FILE);
     config.attribution = attributionConfig(raw.attribution, CONFIG_FILE);
     try {
         new RegExp(config.health.include);

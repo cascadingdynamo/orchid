@@ -1,3 +1,4 @@
+import { modeBadge } from "../authority/sandbox.js";
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
 import { eventGate, gatesReport } from "../ledger/gates-report.js";
@@ -1531,7 +1532,10 @@ export class ControlBot {
         const state = sup?.limit ? "waiting for the usage limit" : sup?.state === "paused" ? "paused" : sup && sup.state !== "stopped" && sup.state !== "halted" ? "working" : "stopped";
         // Idle is a lasting state, so it stays in the status line beside the waiting count.
         const idle = isIdle(this.ledger);
-        const line = (waiting) => (waiting ? `${idle ? "Idle · " : ""}${waiting} waiting on you` : idle ? "Idle" : state);
+        // Unsandboxed agents are a lasting state too: the badge leads the line (src/authority/sandbox.ts).
+        const badge = modeBadge(this.ledger);
+        const base = (waiting) => (waiting ? `${idle ? "Idle · " : ""}${waiting} waiting on you` : idle ? "Idle" : state);
+        const line = (waiting) => (badge ? `${badge} · ${base(waiting)}` : base(waiting));
         if (this.scope) {
             // Each Orchid reports its own line; the presence joins every project's (one bot user for all).
             // Reported even without a status line: it is also the project's heartbeat.

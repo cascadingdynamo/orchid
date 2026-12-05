@@ -11,3 +11,7 @@ export { shellAuthorityProblem } from "./bash.js";
 export { clearSupervisorLock, ensureSupervisorLock, LOCK_FILE, LOCK_SETTING, makeSupervisorLock, supervision, writeSupervisorLock } from "./supervised.js";
 export { agentPath, insidePlaces, placeProblem, projectPlaces } from "./places.js";
 export { osProcessView, processVerdict } from "./os.js";
+export { destructiveCommand, gitWorkState } from "./destructive.js";
+export { ALLOW, APPROVAL_WAIT_MS, approvalTag, awaitApproval, DENY, deniedMessage, normalizeCommand, requestApproval, waitingMessage } from "./approval.js";
+export { applyUndo, getUndoPoint, restoreAt, saveUndoPoint } from "./undo.js";
+export { UNSANDBOXED_BADGE, agentCacheDir, agentSandboxConfig, checksRoot, credentialPath, CREDENTIAL_PATHS, DEFAULT_AGENT_SANDBOX, defaultDomains, installHelp, sandboxPlan, sandboxSupport, worktreesRoot } from "./sandbox.js";

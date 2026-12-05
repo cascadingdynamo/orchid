@@ -24,8 +24,10 @@ export const OWNER_ONLY = {
     "archive.now": "--now is for the owner. Ask with `orchid question ask`.",
     sandbox: "Choosing a sandbox is for the owner. Ask with `orchid question ask`.",
     "skills.toggle": "Turning skills on or off is for the owner. Ask with `orchid question ask`.",
-    /** The keys in OWNER_CONFIG_KEYS (paths.ts): gates, actors, attribution, questions, idle, permissions. */
-    config: "Changing gates, actors, attribution, questions, idle or permissions in orchid.config.json is for the owner. Ask with `orchid question ask`.",
+    /** Restoring files or refs from an undo point or a snapshot (src/authority/backup.ts). */
+    undo: "Only the owner restores from an undo point or a snapshot. Ask with `orchid question ask`.",
+    /** The keys in OWNER_CONFIG_KEYS (paths.ts): gates, actors, attribution, questions, idle, permissions, the agent sandbox and backups. */
+    config: "Changing gates, actors, attribution, questions, idle, permissions, agentSandbox or backups in orchid.config.json is for the owner. Ask with `orchid question ask`.",
 };
 /**
  * An owner-only command from a terminal while a supervisor runs: it does not act, the CLI asks the

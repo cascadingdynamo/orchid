@@ -1,7 +1,10 @@
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { editProblem, shellAuthorityProblem } from "../authority/index.js";
+import { credentialPath, destructiveCommand, editProblem, shellAuthorityProblem } from "../authority/index.js";
+import { expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
+import { restrictedTier } from "./restricted.js";
+import { statSync } from "node:fs";
 import { gateMode } from "../config.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
@@ -151,10 +154,62 @@ export function judgeBash(command, scope, worker = true) {
 export function bashAllowed(command, prefixes, scope = {}) {
     return judgeBash(command, { ...scope, prefixes }).ok;
 }
+/** A credential path a Bash command names (any word, or a redirect), refused in every mode. */
+function credentialInCommand(command, cwd, extra, allowed) {
+    let hit;
+    walkCommands(command, cwd, (words, at) => {
+        for (const w of words.slice(1)) {
+            const v = w.includes("=") && !w.startsWith("/") && !w.startsWith("~") ? w.slice(w.indexOf("=") + 1) : w;
+            if (!/[/~]/.test(v))
+                continue;
+            const p = expandPath(at.dir, v);
+            if (p !== UNKNOWN)
+                hit ??= credentialPath(p, extra, undefined, allowed) ? p : undefined;
+        }
+        return undefined;
+    }, () => undefined, 0, (r, at) => {
+        const p = expandPath(at.dir, r.target.text);
+        if (p !== UNKNOWN)
+            hit ??= credentialPath(p, extra, undefined, allowed) ? p : undefined;
+        return undefined;
+    });
+    return hit;
+}
+const READERS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead"]);
 export function decidePermission(tool, input, context, config) {
     const worker = Boolean(context.agentId);
+    const extraDeny = config.agentSandbox?.extraDenyRead ?? [];
+    // Secrets: the Read tools are not sandboxed (only Bash is), so the same list is refused here.
+    if (READERS.has(tool)) {
+        const target = String(input.file_path ?? input.path ?? input.notebook_path ?? "");
+        const hit = target ? credentialPath(path.resolve(context.cwd ?? context.root ?? ".", target), extraDeny) : undefined;
+        if (hit)
+            return { allow: false, reason: `Orchid denied this: ${target} holds the owner's credentials (${hit}), which no agent reads.` };
+    }
     if (ALWAYS.has(tool) || SKILL_TOOLS.has(tool))
         return { allow: true };
+    if (tool === "Bash" && input.dangerouslyDisableSandbox) {
+        return { allow: false, reason: "Orchid denied this: commands never run outside the sandbox. Run it without dangerouslyDisableSandbox; if the sandbox blocks something the work needs, ask the owner with orchid question ask." };
+    }
+    // Overwriting a file's whole content with nothing is a delete the command check cannot see.
+    if (tool === "Write" && context.state && String(input.content ?? "") === "" && input.file_path) {
+        const file = path.resolve(context.cwd ?? context.root ?? ".", String(input.file_path));
+        let size = 0;
+        try {
+            size = statSync(file).size;
+        }
+        catch {
+            size = 0;
+        }
+        if (size > 0) {
+            const place = (worker ? context.worktree : undefined) ?? context.root ?? path.dirname(file);
+            return {
+                allow: false,
+                reason: `Writing nothing over ${input.file_path} empties it.`,
+                ask: { kind: "destructive", command: `Write "" > ${input.file_path}`, what: `empties ${input.file_path} (${size} bytes)`, risk: "empties a file", lost: [String(input.file_path)], recommend: "Deny", why: "An empty file is rarely the goal; deleting goes through the owner.", place },
+            };
+        }
+    }
     // Edits: the protected paths (src/authority) for both roles, also when the hooks are not
     // installed; the PreToolUse hook keeps the orchestrator out of source files besides.
     if (EDIT.has(tool)) {
@@ -175,7 +230,7 @@ export function decidePermission(tool, input, context, config) {
         // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
         const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config) }, worker);
         if (verdict.ok)
-            return { allow: true };
+            return beyondPolicy(command, worker, context, config);
         return {
             allow: false,
             reason: `Orchid denied this command for the ${worker ? "worker" : "orchestrator"}: \`${command.slice(0, 200)}\`. ${verdict.problem} ` +
@@ -187,4 +242,54 @@ export function decidePermission(tool, input, context, config) {
         allow: false,
         reason: `Orchid does not allow the ${tool} tool in supervised sessions. The human can allow it with allowedTools in orchid.config.json.`,
     };
+}
+/**
+ * What the shell policy allowed still passes two more checks: credential paths, destructive
+ * commands (any mode) and, in restricted mode, the owner's yes for anything past the read-only list.
+ */
+function beyondPolicy(command, worker, context, config) {
+    const place = (worker ? context.worktree : undefined) ?? context.root;
+    const cwd = context.cwd ?? place ?? ".";
+    const allowedRead = [path.join(homedir(), ".local", "share", "orchid", "app")];
+    const secret = credentialInCommand(command, cwd, config.agentSandbox?.extraDenyRead ?? [], allowedRead);
+    if (secret)
+        return { allow: false, reason: `Orchid denied this command: it names ${secret}, which holds the owner's credentials. No agent reads them.` };
+    if (context.root && context.state) {
+        const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state });
+        if (d?.class === "never")
+            return { allow: false, reason: `Orchid denied this command: ${d.problem}` };
+        if (d?.class === "archive") {
+            return { allow: false, reason: `Orchid: files are archived, never deleted. Ask the owner instead: \`${config.hookCommand} archive ${d.paths.slice(0, 5).join(" ")} --reason "..."\`. They move to .archive/ once approved.` };
+        }
+        if (d?.class === "ask") {
+            const recommend = d.ownWork ? "Allow" : "Deny";
+            return {
+                allow: false,
+                reason: `\`${command.slice(0, 200)}\` ${d.what}; it needs the owner's yes.`,
+                ask: {
+                    kind: "destructive",
+                    command,
+                    what: d.what,
+                    risk: d.kind === "history" ? "rewrites or deletes git history" : d.kind === "discard" ? "throws away uncommitted work" : "deletes work for good",
+                    lost: d.lost,
+                    recommend,
+                    why: d.ownWork ? "It only loses this agent's own unpushed work, and Orchid saves an undo point first." : "It can lose work that is not only this agent's own unpushed work.",
+                    place: place ?? cwd,
+                },
+            };
+        }
+    }
+    if (context.restricted && place) {
+        const t = restrictedTier(command, { place, cwd, allow: config.agentSandbox?.restricted.allow ?? [], hookCommand: config.hookCommand });
+        if (t.tier === "never")
+            return { allow: false, reason: `Orchid denied this command: ${t.problem}` };
+        if (t.tier === "ask") {
+            return {
+                allow: false,
+                reason: `In restricted mode \`${command.slice(0, 200)}\` needs the owner's yes.`,
+                ask: { kind: "restricted", command, what: t.what, risk: t.risk, recommend: "Allow", why: "It is the agent's own command in its own place; Deny if you do not expect it.", place },
+            };
+        }
+    }
+    return { allow: true };
 }
