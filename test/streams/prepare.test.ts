@@ -3,9 +3,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { CONFIG_FILE } from "../../src/config.js";
-import { JobQueue } from "../../src/jobs/queue.js";
+import { JobQueue, type ProcessProbe } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { EXIT_SETUP_FAILED, setupRecord } from "../../src/streams/prepare.js";
+import { EXIT_SETUP_FAILED, settingKey, setupRecord, worktreeIdentity, type SetupRecord } from "../../src/streams/prepare.js";
 import { addWorktree, git, tempDir, tempRepo } from "../helpers.js";
 
 /**
@@ -21,10 +21,49 @@ if (fs.existsSync("broken")) { console.error("npm ERR! cannot install"); process
 `;
 
 async function orchid(cwd: string, jobs: JobQueue, ...argv: string[]) {
+  return orchidWith({}, cwd, jobs, ...argv);
+}
+
+/** `onErr` sees each stderr line as it is written, while the command still runs. */
+async function orchidWith(extra: { processes?: ProcessProbe; onErr?: (line: string) => void }, cwd: string, jobs: JobQueue, ...argv: string[]) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH }, out: (t) => out.push(t), err: (t) => err.push(t), jobs, jobPollMs: 10, echoRuns: false });
+  const code = await runCli(argv, {
+    cwd,
+    env: { PATH: process.env.PATH },
+    out: (t) => out.push(t),
+    err: (t) => {
+      err.push(t);
+      extra.onErr?.(t);
+    },
+    jobs,
+    jobPollMs: 10,
+    echoRuns: false,
+    processes: extra.processes,
+  });
   return { code, out: out.join("\n"), err: err.join("\n") };
+}
+
+/** A process probe that answers `alive` for every pid, and notes the pids it was asked about. */
+function fakeProbe(alive: boolean): ProcessProbe & { asked: number[] } {
+  const asked: number[] = [];
+  return { asked, startToken: () => "token", alive: (pid) => (asked.push(pid), alive), killGroup: () => {}, freeMb: () => 1e6 };
+}
+
+/** Another process's claim on the worktree, as `prepareWorktree` writes it. */
+function seedRecord(ledger: Ledger, wt: string, record: Partial<SetupRecord>) {
+  ledger.setSetting(settingKey(wt), JSON.stringify({ status: "running", identity: worktreeIdentity(wt), commands: ["node setup.cjs"], runs: [], at: new Date().toISOString(), ...record }));
+}
+
+/** A stream on a fresh worktree that is not set up yet, with another process's claim on it. */
+async function claimed(t: ReturnType<typeof setup>, name: string, record: Partial<SetupRecord>) {
+  const wt = addWorktree(t.repo, `wt-${name}`);
+  await orchid(t.repo, t.jobs, "stream", "open", name);
+  await orchid(t.repo, t.jobs, "stream", "update", name, "--worktree", wt);
+  const ledger = t.ledger();
+  seedRecord(ledger, wt, record);
+  ledger.close();
+  return wt;
 }
 
 function setup(config: Record<string, unknown> = { worktreeSetup: ["node setup.cjs"] }, build: Record<string, unknown> = {}) {
@@ -172,8 +211,114 @@ describe("preparing a fresh stream worktree (bug #1)", () => {
       orchid(t.repo, t.jobs, "run", "test", "--stream", "race", "--", "test", "-d", "node_modules"),
     ]);
     expect([a.code, b.code]).toEqual([0, 0]);
+    // Whichever way the two interleave, one installs. Waiting on another process's claim is tested below, without timing.
     expect(installs(wt)).toBe(1);
-    expect(`${a.err}\n${b.err}`).toContain("Another orchid process is setting up");
+  });
+
+  it("AC2: a claim left by a process that died is taken over, and the setup runs once", async () => {
+    const t = setup();
+    const probe = fakeProbe(false);
+    const wt = await claimed(t, "dead", { pid: 999_999, pidToken: "token" });
+    const run = await orchidWith({ processes: probe }, t.repo, t.jobs, "run", "test", "--stream", "dead", "--", "test", "-d", "node_modules");
+    expect(run.code).toBe(0);
+    expect(probe.asked).toContain(999_999);
+    expect(run.err).toMatch(/Taking over the setup of .+ from pid 999999 since \d\d:\d\d: its process is gone\./);
+    expect(run.err).not.toContain("waiting");
+    expect(installs(wt)).toBe(1);
+    const ledger = t.ledger();
+    expect(setupRecord(ledger, wt)).toMatchObject({ status: "passed" });
+    ledger.close();
+  });
+
+  it.skipIf(process.platform !== "linux")("AC2: a claim whose pid now belongs to another process (start time differs) is taken over", async () => {
+    const t = setup();
+    // This test process's own pid, with a start token it never had: the pid was reused.
+    const wt = await claimed(t, "reused", { pid: process.pid, pidToken: "not-its-start-time" });
+    const run = await orchid(t.repo, t.jobs, "run", "test", "--stream", "reused", "--", "true");
+    expect(run.code).toBe(0);
+    expect(run.err).toContain("its process is gone");
+    expect(installs(wt)).toBe(1);
+  });
+
+  it("AC2: while a live process holds the claim, orchid run waits, names it, then refuses with exit 75; stream setup does not break a fresh claim", async () => {
+    const t = setup(undefined, { maxWaitMinutes: 0.001 });
+    const probe = fakeProbe(true);
+    const wt = await claimed(t, "held", { pid: 4242 });
+    const run = await orchidWith({ processes: probe }, t.repo, t.jobs, "run", "test", "--stream", "held", "--", "touch", "ran");
+    expect(run.code).toBe(75);
+    expect(probe.asked).toContain(4242);
+    expect(run.err).toMatch(/Another orchid process is setting up .+ \(pid 4242 since \d\d:\d\d\); waiting up to \d+ s\./);
+    expect(run.err).toMatch(/orchid run: not running "touch ran"\. Setting up stream held's worktree is still running in another orchid process \(pid 4242 since \d\d:\d\d\)/);
+    expect(run.err).toMatch(/its claim counts as abandoned from \d\d:\d\d, and the next orchid run or orchid stream setup held takes it over/);
+    expect(existsSync(path.join(wt, "ran"))).toBe(false);
+    expect(installs(wt)).toBe(0);
+
+    const forced = await orchidWith({ processes: probe }, t.repo, t.jobs, "stream", "setup", "held");
+    expect(forced.code).toBe(1);
+    expect(forced.err).toContain("still running in another orchid process");
+    expect(installs(wt)).toBe(0);
+  });
+
+  it("AC2: a claim older than the wait budget plus a margin is taken over although its pid looks alive, by orchid run and by stream setup", async () => {
+    const t = setup(undefined, { maxWaitMinutes: 1 });
+    const probe = fakeProbe(true); // as on Windows or a hidepid /proc: a reused pid looks alive forever
+    // Budget: 2 x 1 min of waiting, plus the 10 min margin.
+    const old = new Date(Date.now() - 13 * 60_000).toISOString();
+    const wt = await claimed(t, "stale", { pid: 4242, at: old });
+    const run = await orchidWith({ processes: probe }, t.repo, t.jobs, "run", "test", "--stream", "stale", "--", "test", "-d", "node_modules");
+    expect(run.code).toBe(0);
+    expect(run.err).toMatch(/Taking over the setup of .+ from pid 4242 since \d\d:\d\d: it is older than 12 min\./);
+    expect(installs(wt)).toBe(1);
+
+    const ledger = t.ledger();
+    seedRecord(ledger, wt, { pid: 4242, at: old });
+    ledger.close();
+    const forced = await orchidWith({ processes: probe }, t.repo, t.jobs, "stream", "setup", "stale");
+    expect(forced.code).toBe(0);
+    expect(forced.err).toContain("it is older than 12 min");
+    expect(forced.err).toMatch(/Set up stream stale's worktree/);
+    expect(installs(wt)).toBe(2);
+
+    // Just under the age, a live claim still stands.
+    const ledger2 = t.ledger();
+    seedRecord(ledger2, wt, { pid: 4242, at: new Date(Date.now() - 11 * 60_000).toISOString() });
+    ledger2.close();
+    const finish = (line: string) => {
+      if (!line.includes("waiting up to")) return;
+      const l = t.ledger();
+      seedRecord(l, wt, { status: "passed", runs: [1] });
+      l.close();
+    };
+    const fresh = await orchidWith({ processes: probe, onErr: finish }, t.repo, t.jobs, "stream", "setup", "stale");
+    expect(fresh.err).toContain("waiting up to 2 min");
+    expect(fresh.err).not.toContain("Taking over");
+    expect(installs(wt)).toBe(2);
+  });
+
+  it("stream setup that waited for another process's setup says whose result it is, passed or failed", async () => {
+    const t = setup();
+    const probe = fakeProbe(true);
+    const wt = await claimed(t, "other", { pid: 4242 });
+    // The other process finishes while this one waits: deterministic, no timing margin.
+    const finish = (record: Partial<SetupRecord>) => (line: string) => {
+      if (!line.includes("waiting up to")) return;
+      const ledger = t.ledger();
+      seedRecord(ledger, wt, record);
+      ledger.close();
+    };
+    const passed = await orchidWith({ processes: probe, onErr: finish({ status: "passed", runs: [7] }) }, t.repo, t.jobs, "stream", "setup", "other");
+    expect(passed.code).toBe(0);
+    expect(passed.err).toContain("Another orchid process just set up stream other's worktree, and it passed (run #7); not running it again.");
+    expect(installs(wt)).toBe(0);
+
+    const ledger = t.ledger();
+    seedRecord(ledger, wt, { pid: 4242 });
+    ledger.close();
+    const failed = await orchidWith({ processes: probe, onErr: finish({ status: "failed", runs: [], failed: { command: "node setup.cjs", exitCode: 2 } }) }, t.repo, t.jobs, "stream", "setup", "other");
+    expect(failed.code).toBe(1);
+    expect(failed.err).toContain("The setup another orchid process just ran in stream other's worktree failed; this run did not run it.");
+    expect(failed.err).toContain('"node setup.cjs" exited 2');
+    expect(installs(wt)).toBe(0);
   });
 
   it("AC2: a worktree removed and added again at the same path is set up again, whatever the old record said", async () => {

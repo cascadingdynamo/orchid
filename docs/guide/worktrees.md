@@ -20,7 +20,11 @@ no lockfile: none). Why it works this way is in
   counts as new and is set up again. The main checkout is never set up this way.
 - `orchid run` in a stream worktree that was never set up (one given later with
   `orchid stream update --worktree`) sets it up first. Two runs started at once install once:
-  the second waits for the first.
+  the second waits for the first, naming its pid and start time, for up to twice the `build`
+  kind's `maxWaitMinutes`, then refuses with exit 75. A claim whose process is gone is taken
+  over at once; one older than that wait plus 10 minutes is taken over even if its pid looks
+  alive (a reused pid can, on Windows). `orchid stream setup <name>` waits for a live claim
+  like `orchid run` does, and says so when the setup it waited for passed or failed.
 - If setup failed, the stream stays open, but `orchid run` there refuses (exit 78) and says
   which command failed, where its log is, and to rerun it with `orchid stream setup <name>` once
   the cause is fixed. If no build slot came free for the setup, it refuses with exit 75 and says

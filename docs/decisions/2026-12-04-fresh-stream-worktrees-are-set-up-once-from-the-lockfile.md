@@ -26,11 +26,24 @@ each a different way. Fixed for the class, where worktrees enter Orchid:
   `git worktree add` writes once and nothing rewrites (for a `.git` folder, its birth time). A
   worktree removed and added again at the same path, or a new stream on an old stream's path
   after that, gets a new identity and is set up again, instead of inheriting an old pass (no
-  install: bug #1 again) or an old failure (a wrong exit 78).
+  install: bug #1 again) or an old failure (a wrong exit 78). Known gap: on filesystems with
+  coarse timestamps and synthetic inodes (exFAT, an SD card), a worktree removed and added again
+  within the timestamp granularity can get the same identity, and the old record then stands.
+  Rare enough to leave; `orchid stream setup <name>` reruns it.
 - Two runs in a fresh worktree at once must not both install: the second `npm ci` would delete
   node_modules under the first one's command. The first takes a claim (status `running`, with
-  its pid) in one immediate transaction; the others wait for its outcome. A claim whose process
-  died is taken over.
+  its pid, the pid's start time where known, and when) in one immediate transaction; the others
+  wait for its outcome, naming the claimant's pid, since when, and how long they wait (twice the
+  `build` kind's `maxWaitMinutes`), then refuse with exit 75. A claim whose process died, or
+  whose pid now has another start time (reused), is taken over.
+- Liveness can be wrong: without a start time (Windows, a hidepid `/proc`) a reused pid looks
+  alive forever, and every run would wait out its budget. So a claim older than the wait budget
+  plus 10 minutes is taken over whatever its pid says, by `orchid run` and by
+  `orchid stream setup` alike; age is checked before liveness. A real setup waits at most
+  `maxWaitMinutes` for its slot, so only an install still running more than `maxWaitMinutes`
+  plus 10 minutes after getting one could be taken over by mistake. The busy message says from when the claim counts as
+  abandoned. `orchid stream setup` that waited for another process's setup says that the result
+  is that process's, passed or failed.
 - `orchid run` gates on the folder the command runs in. In a stream worktree with no record it
   sets it up first (covers a worktree given later with `stream update --worktree`). With a
   failed record it refuses with exit 78 (EX_CONFIG), naming the command, its log and

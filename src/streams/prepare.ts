@@ -41,10 +41,26 @@ export type PrepareOutcome =
   | { state: "skipped"; reason: string }
   | { state: "recorded"; record: FinishedRecord }
   | { state: "ran"; record: FinishedRecord }
-  /** "slot": no build slot in time. "busy": another process was still setting it up. */
-  | { state: "timeout"; why: "slot" | "busy" };
+  /** "slot": no build slot in time. "busy": another process (`holder`) was still setting it up. */
+  | { state: "timeout"; why: "slot" }
+  | { state: "timeout"; why: "busy"; holder: Holder };
 
-const settingKey = (worktree: string) => `worktree.setup:${normalizePath(worktree)}`;
+export type TimeoutOutcome = Extract<PrepareOutcome, { state: "timeout" }>;
+
+/** Who holds a running claim, and when it counts as abandoned whatever its pid says. */
+export interface Holder {
+  pid?: number;
+  at: string;
+  staleAt: string;
+}
+
+/**
+ * A claim older than the wait budget plus this margin is taken over even when its pid looks alive:
+ * without a start token (Windows, a hidepid /proc) a reused pid counts as alive forever.
+ */
+export const STALE_MARGIN_MINUTES = 10;
+
+export const settingKey = (worktree: string) => `worktree.setup:${normalizePath(worktree)}`;
 
 /**
  * What changes when a worktree is made again at the same path. A linked worktree's `.git` file is
@@ -96,34 +112,48 @@ export async function prepareWorktree(o: PrepareOptions): Promise<PrepareOutcome
   const probe = o.probe ?? osProcessProbe;
   const identity = worktreeIdentity(o.worktree);
   const key = settingKey(o.worktree);
-  const claim = (force: boolean): { take: true; before?: SetupRecord } | { take: false; done?: FinishedRecord } =>
+  const waitMinutes = 2 * (o.config.jobKinds[SETUP_KIND]?.maxWaitMinutes ?? 20);
+  const staleMs = (waitMinutes + STALE_MARGIN_MINUTES) * 60_000;
+  const holderOf = (r: SetupRecord): Holder => {
+    const at = Date.parse(r.at);
+    return { pid: r.pid, at: r.at, staleAt: new Date((Number.isNaN(at) ? 0 : at) + staleMs).toISOString() };
+  };
+  type Claim = { take: true; before?: SetupRecord; over?: { record: SetupRecord; why: string } } | { take: false; done?: FinishedRecord; holder?: Holder };
+  const claim = (force: boolean): Claim =>
     o.ledger.db
-      .transaction(() => {
+      .transaction((): Claim => {
         const r = readRecord(o.ledger, o.worktree);
         const mine = r?.identity === identity;
-        if (mine && r!.status === "running" && r!.pid && probe.alive(r!.pid, r!.pidToken)) return { take: false as const };
-        if (mine && r!.status !== "running" && !force) return { take: false as const, done: r as FinishedRecord };
+        let over: { record: SetupRecord; why: string } | undefined;
+        if (mine && r!.status === "running") {
+          // Age first: a stale claim is taken over even if its pid looks alive (and by a forced rerun too).
+          const age = Date.now() - Date.parse(r!.at);
+          if (!(age < staleMs)) over = { record: r!, why: `it is older than ${minutes(staleMs / 60_000)}` };
+          else if (!r!.pid || !probe.alive(r!.pid, r!.pidToken)) over = { record: r!, why: "its process is gone" };
+          else return { take: false, holder: holderOf(r!) };
+        }
+        if (mine && r!.status !== "running" && !force) return { take: false, done: r as FinishedRecord };
         const held: SetupRecord = { status: "running", identity, commands, runs: [], pid: process.pid, pidToken: probe.startToken(process.pid) ?? null, at: new Date().toISOString() };
         o.ledger.setSetting(key, JSON.stringify(held));
-        return { take: true as const, before: mine && r!.status !== "running" ? r : undefined };
+        return { take: true, before: mine && r!.status !== "running" ? r : undefined, over };
       })
       .immediate();
 
-  const waitMinutes = 2 * (o.config.jobKinds[SETUP_KIND]?.maxWaitMinutes ?? 20);
   const deadline = Date.now() + waitMinutes * 60_000;
   let got = claim(Boolean(o.force));
-  let announced = false;
+  let holder: Holder | undefined;
   while (!got.take) {
     if (got.done) return { state: "recorded", record: got.done };
-    if (!announced) {
-      announced = true;
-      o.log?.(`Another orchid process is setting up ${o.worktree}; waiting for it.`);
+    if (got.holder && got.holder.at !== holder?.at) {
+      holder = got.holder;
+      o.log?.(`Another orchid process is setting up ${o.worktree} (${describeHolder(holder)}); waiting up to ${minutes(Math.max(0, deadline - Date.now()) / 60_000)}.`);
     }
-    if (Date.now() >= deadline) return { state: "timeout", why: "busy" };
+    if (Date.now() >= deadline) return { state: "timeout", why: "busy", holder: holder! };
     await new Promise((r) => setTimeout(r, o.pollMs ?? 500));
     // The setup this process waited for just ran: its outcome stands, even for a forced rerun.
     got = claim(false);
   }
+  if (got.over) o.log?.(`Taking over the setup of ${o.worktree} from ${describeHolder(holderOf(got.over.record))}: ${got.over.why}.`);
 
   const runs: number[] = [];
   let failed: SetupRecord["failed"];
@@ -178,8 +208,21 @@ export function describeFailedSetup(ledger: Ledger, record: FinishedRecord, stre
   return `Setting up stream ${stream}'s worktree failed: ${what}${where}, so its dependencies may be missing. Fix the cause, then run the setup again with: ${rerunHint(stream)}`;
 }
 
+/** "10:02" in local time, or the raw text if it is not a date. */
+const clock = (iso: string) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toTimeString().slice(0, 5);
+};
+
+/** "40 min", or seconds below a minute. */
+export const minutes = (m: number) => (m >= 1 ? `${Math.round(m)} min` : `${Math.max(1, Math.round(m * 60))} s`);
+
+export const describeHolder = (h: Holder) => `${h.pid ? `pid ${h.pid}` : "no pid"} since ${clock(h.at)}`;
+
 /** Said instead of running a command when setup could not finish in time. */
-export function describeSetupTimeout(why: "slot" | "busy", stream: string): string {
-  const cause = why === "slot" ? "found no build slot in time" : "is still running in another orchid process";
-  return `Setting up stream ${stream}'s worktree ${cause}, so its dependencies may be missing. Try the run again later, or set it up now with: ${rerunHint(stream)}`;
+export function describeSetupTimeout(t: TimeoutOutcome, stream: string): string {
+  if (t.why === "slot") {
+    return `Setting up stream ${stream}'s worktree found no build slot in time, so its dependencies may be missing. Try the run again later, or set it up now with: ${rerunHint(stream)}`;
+  }
+  return `Setting up stream ${stream}'s worktree is still running in another orchid process (${describeHolder(t.holder)}), so its dependencies may be missing. Try the run again later. If that process is stuck, its claim counts as abandoned from ${clock(t.holder.staleAt)}, and the next orchid run or ${rerunHint(stream)} takes it over.`;
 }

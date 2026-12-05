@@ -21,7 +21,7 @@ import { HANDLERS, type HookName } from "../hooks/handlers.js";
 import { initProject } from "../init.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { TEMPLATES, type TemplateName } from "../templates.js";
-import { defaultJobsDbPath, JobQueue } from "../jobs/queue.js";
+import { defaultJobsDbPath, JobQueue, type ProcessProbe } from "../jobs/queue.js";
 import type { ChatClient } from "../discord/chat.js";
 import { DEFAULT_CHANNELS, ledgerChannelStore, setupChannels } from "../discord/control.js";
 import { writePreview } from "../identity/identity.js";
@@ -90,6 +90,8 @@ export interface CliDeps {
   ask?: Ask;
   /** Where `orchid release` publishes; default GitHub through gh for github.repo. */
   releases?: ReleasePublisher;
+  /** Tells a live worktree-setup claim from a dead one; tests pass a fake. */
+  processes?: ProcessProbe;
 }
 
 async function readStdin(): Promise<string> {
@@ -180,6 +182,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         env: deps.env,
         pollMs: deps.jobPollMs,
         log: deps.err,
+        probe: deps.processes,
         echo: deps.echoRuns,
         sandbox: sb ? { ...sb, worktree: at.worktree, repo: p.paths.root } : undefined,
       });
@@ -189,7 +192,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   };
   const reportSetup = (p: Project, outcome: PrepareOutcome, stream: string): boolean => {
     if (outcome.state === "timeout") {
-      deps.err(describeSetupTimeout(outcome.why, stream));
+      deps.err(describeSetupTimeout(outcome, stream));
       return false;
     }
     if (outcome.state !== "ran" && outcome.state !== "recorded") return true;
@@ -907,6 +910,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const outcome = await prepareStream(p, config, { worktree: s.worktree, stream: name }, { force: true });
       if (outcome.state === "none") return deps.out("No worktreeSetup commands in orchid.config.json; nothing to run.");
       if (outcome.state === "skipped") return deps.out(`Nothing to set up: ${outcome.reason}.`);
+      // It waited for another process's setup, which then finished: say whose result this is.
+      if (outcome.state === "recorded") {
+        const r = outcome.record;
+        if (r.status === "passed") return deps.err(`Another orchid process just set up stream ${name}'s worktree, and it passed (run${r.runs.length > 1 ? "s" : ""} #${r.runs.join(", #")}); not running it again.`);
+        deps.err(`The setup another orchid process just ran in stream ${name}'s worktree failed; this run did not run it.`);
+      }
       if (!reportSetup(p, outcome, name)) taskExit = 1;
     });
 
@@ -1191,7 +1200,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           const outcome = await prepareStream(p, config, wt, { queue });
           if (outcome.state === "ran") reportSetup(p, outcome, wt.stream);
           const refusal =
-            outcome.state === "timeout" ? { code: EXIT_WAIT_TIMEOUT, why: describeSetupTimeout(outcome.why, wt.stream) }
+            outcome.state === "timeout" ? { code: EXIT_WAIT_TIMEOUT, why: describeSetupTimeout(outcome, wt.stream) }
             : (outcome.state === "ran" || outcome.state === "recorded") && outcome.record.status === "failed" ? { code: EXIT_SETUP_FAILED, why: describeFailedSetup(p.ledger, outcome.record, wt.stream) }
             : undefined;
           if (refusal) {
