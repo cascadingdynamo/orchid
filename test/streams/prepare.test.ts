@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { CONFIG_FILE } from "../../src/config.js";
-import { JobQueue, type ProcessProbe } from "../../src/jobs/queue.js";
+import { JobQueue, osProcessProbe, type ProcessProbe } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { EXIT_SETUP_FAILED, settingKey, setupRecord, worktreeIdentity, type SetupRecord } from "../../src/streams/prepare.js";
 import { addWorktree, git, tempDir, tempRepo } from "../helpers.js";
@@ -34,7 +34,7 @@ while (!fs.existsSync("go-" + n) && Date.now() < end) Atomics.wait(new Int32Arra
 
 /** Resolves when `check` holds, polling; fails the test after a while instead of hanging. */
 async function until(check: () => boolean, what: string) {
-  const end = Date.now() + 20_000;
+  const end = Date.now() + 10_000; // under the test's own timeout, so the failure names the step
   while (!check()) {
     if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 10));
@@ -66,10 +66,13 @@ async function orchidWith(extra: { processes?: ProcessProbe; onErr?: (line: stri
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 
-/** A process probe that answers `alive` for every pid, and notes the pids it was asked about. */
+/**
+ * A process probe that answers `alive` for every pid, and notes the pids it was asked about. Start
+ * tokens are the real ones, so a claim written through it looks right to the real probe.
+ */
 function fakeProbe(alive: boolean): ProcessProbe & { asked: number[] } {
   const asked: number[] = [];
-  return { asked, startToken: () => "token", alive: (pid) => (asked.push(pid), alive), killGroup: () => {}, freeMb: () => 1e6 };
+  return { asked, startToken: (pid) => osProcessProbe.startToken(pid), alive: (pid) => (asked.push(pid), alive), killGroup: () => {}, freeMb: () => 1e6 };
 }
 
 /** Another process's claim on the worktree, as `prepareWorktree` writes it. */
