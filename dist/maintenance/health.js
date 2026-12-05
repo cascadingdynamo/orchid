@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath, streamArea } from "../streams/next.js";
+import { captureOutput, localRunRefused } from "../jobs/exec.js";
 /**
  * Code health: budgets plus ratchets (design doc, "Maintenance"; Marc, 2026-12-04).
  *
@@ -75,6 +76,10 @@ function listFiles(ctx) {
     return out.split("\n").filter((f) => f && include.test(f) && !ownsPath(ctx.config.exclude, f) && existsSync(path.join(ctx.cwd, f)));
 }
 const defaultRun = (command, cwd) => {
+    // In the daemon, for an agent: the commands' output must come from the agent's shell (healthRuns).
+    const refused = localRunRefused();
+    if (refused)
+        throw new Error(refused);
     const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 20 * 60_000 });
     return `${r.stdout ?? ""}\n${r.stderr ?? ""}`;
 };
@@ -112,6 +117,25 @@ function duplication(files, ctx, min) {
             for (const x of list)
                 counts.set(x.area, (counts.get(x.area) ?? 0) + 1);
     return counts;
+}
+/** The commands `measure` runs for these settings (complexity, lint, type checks). */
+export function healthCommands(config) {
+    const m = config.metrics;
+    return [...new Set([m.complexity.on && m.complexity.command, m.lintErrors.on && m.lintErrors.command, m.lintWarnings.on && m.lintWarnings.command, m.typeErrors.on && m.typeErrors.command].filter(Boolean))];
+}
+/**
+ * In the daemon, for an agent: run the health commands first, in the agent's own shell
+ * (src/jobs/exec.ts), and give `measure` their output; it is synchronous and cannot wait for
+ * them. Everywhere else, undefined: `measure` runs them itself, only when it needs them.
+ */
+export async function healthRuns(config, cwds, env) {
+    if (!localRunRefused())
+        return undefined;
+    const outputs = new Map();
+    for (const cwd of new Set(cwds))
+        for (const c of healthCommands(config))
+            outputs.set(`${cwd}\0${c}`, await captureOutput(c, cwd, env));
+    return (command, cwd) => outputs.get(`${cwd}\0${command}`) ?? "";
 }
 export function measure(ctx, options = {}) {
     const cfg = ctx.config.metrics;

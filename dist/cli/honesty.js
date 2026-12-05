@@ -1,8 +1,7 @@
 import { existsSync } from "node:fs";
 import { checkWorktreePath } from "../git/check-worktree.js";
 import { readFileSync } from "node:fs";
-import path from "node:path";
-import { actor } from "../authority/index.js";
+import { actor, agentPath } from "../authority/index.js";
 import { changedSinceBase } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
 import { gitState } from "../git/worktrees.js";
@@ -53,7 +52,7 @@ export function registerHonestyCommands(program, task, ctx) {
         const doneWhen = taskDoneWhen(p.ledger, t);
         if (opts.template || !opts.file)
             return deps.out(selfCheckTemplate(doneWhen, docs));
-        const check = { ...parseSelfCheck(readFileSync(path.resolve(deps.cwd, opts.file), "utf8")), commit: gitState(cwd).commit ?? undefined };
+        const check = { ...parseSelfCheck(readFileSync(agentPath(deps.env, p.paths.root, deps.cwd, opts.file), "utf8")), commit: gitState(cwd).commit ?? undefined };
         recordSelfCheck(p.ledger, id, check, actorOf(deps));
         const problems = selfCheckProblems(check, doneWhen, docs);
         ctx.refresh();
@@ -115,7 +114,7 @@ export function registerHonestyCommands(program, task, ctx) {
         const problem = independenceProblem(p.ledger, t, callerHere(deps, p));
         if (problem)
             throw new Error(problem);
-        const report = parseVerification(readFileSync(path.resolve(deps.cwd, opts.file), "utf8"));
+        const report = parseVerification(readFileSync(agentPath(deps.env, p.paths.root, deps.cwd, opts.file), "utf8"));
         if (!report.proof)
             throw new Error("The report has no ## Proof line: say what you re-ran on the default branch and what it printed.");
         const commit = opts.commit ?? baseHead(p.paths.root, config);
