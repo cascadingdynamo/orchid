@@ -51,6 +51,8 @@ export function ownerHold(ledger: Ledger, stream: string, pr: { number: number; 
       subject: `landing:${stream}`,
       unblocks: `merging stream ${stream}`,
       text: `PR #${pr.number} for stream ${stream} is ready to merge into ${pr.base}: checks are green and the review is clean. It has high-risk work (${risky.map((t) => `${t.id}: ${t.title}`).join("; ")}), so it waits for your yes. Approve to merge it now.`,
+      recommend: "approve",
+      why: "Checks are green and the review is clean.",
     });
     ledger.setSetting(approvalKey(stream), JSON.stringify({ question: q.id, sha: pr.headSha }));
     ledger.logEvent("stream.land_asked", { stream, pr: pr.number, question: q.id }, "supervisor");
@@ -129,7 +131,7 @@ export async function landReady(env: LandEnv): Promise<LandReport[]> {
         const opened = await openStreamPr(env, s.id);
         pr = opened.pr;
         if (opened.created) {
-          out.push({ stream: s.id, action: "opened", pr: pr.number, lines: [`Opened PR #${pr.number} for ${s.id}; it merges once its checks are green.`] });
+          out.push({ stream: s.id, action: "opened", pr: pr.number, lines: [`Opened PR #${pr.number} for ${s.id}; it merges once its checks are green.`, ...opened.warnings] });
           continue;
         }
       }

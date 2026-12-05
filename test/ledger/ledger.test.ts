@@ -110,7 +110,7 @@ describe("tasks and questions", () => {
 
   it("answers an open question once", () => {
     const ledger = memory();
-    const q = ledger.askQuestion({ text: "Merge?", options: ["yes", "no"], agent_id: "orch-1" });
+    const q = ledger.askQuestion({ text: "Merge?", options: ["yes", "no"], agent_id: "orch-1", recommend: "yes", why: "Test reason." });
     expect(ledger.listQuestions("open")).toHaveLength(1);
     ledger.answerQuestion(q.id, "yes");
     expect(ledger.listQuestions("open")).toHaveLength(0);

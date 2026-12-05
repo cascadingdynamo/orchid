@@ -105,6 +105,21 @@ async function world(config: Record<string, unknown> = {}): Promise<World> {
 const finish = (w: World) => w.ledger().updateTask("T1", { status: "done" });
 
 describe("orchid stream pr", () => {
+  it("ends Orchid's part with \"via Orchid\" while attribution.orchid is on, and flags credit lines a switch turned off", async () => {
+    const on = await world();
+    await on.orchid("stream", "pr", "parser");
+    expect(on.pulls.prs[0]!.body).toMatch(/\nvia Orchid\n<!-- \/orchid:links -->/);
+
+    const off = await world({ attribution: { claude: false, orchid: false } });
+    await off.orchid("stream", "pr", "parser");
+    expect(off.pulls.prs[0]!.body).not.toContain("via Orchid");
+    await off.pulls.update(100, { body: `${off.pulls.prs[0]!.body}\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)` });
+    const again = await off.orchid("stream", "pr", "parser");
+    expect(again.code).toBe(0);
+    expect(again.err).toMatch(/PR #100 body line \d+ \("🤖 Generated with \[Claude Code\].*is a Claude Code credit line, and attribution.claude is off/);
+    expect(off.ledger().listEvents({ kind: "gate.would_block" }).some((e) => e.payload.gate === "attribution")).toBe(true);
+  });
+
   it("AC1: pushes the branch and opens a PR with Closes, Plan and Decision lines; a rerun updates the same PR", async () => {
     const w = await world();
     const first = await w.orchid("stream", "pr", "parser");

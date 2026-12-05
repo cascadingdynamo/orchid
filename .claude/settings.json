@@ -83,5 +83,10 @@
         "repo": "cascadingdynamo/orchid"
       }
     }
+  },
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
   }
 }

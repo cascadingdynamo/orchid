@@ -206,6 +206,8 @@ export function requestMerge(ledger: Ledger, root: string, config: DocsConfig, i
     agent_id: `decision-merge:${id}`,
     kind: "confirm",
     text: `Replace ${input.supersedes.length} decision(s) (${input.supersedes.join(", ")}) with one: "${title}"? It says: ${fm.description}\nThe old ones are marked superseded and moved to the archive, not deleted.`,
+    recommend: "approve",
+    why: "One record per topic is easier to find, and the old ones stay in the archive.",
   });
   const r: MergeRequest = { id, draft: path.relative(root, draftPath).split(path.sep).join("/"), supersedes: input.supersedes, by: input.by, question: q.id, status: "asked" };
   ledger.setSetting(mergeKey(id), JSON.stringify(r));

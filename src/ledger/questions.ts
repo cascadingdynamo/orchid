@@ -18,6 +18,11 @@ import { ownerAction } from "./owner-actions.js";
  *
  * Nothing answers itself: a poll that closes with no votes picks nothing and stays open, and no
  * question has a default that runs on a timeout (the first real run's maintenance poll did).
+ *
+ * Every question with a fixed set of answers (confirm, choose, poll, action) carries the asker's
+ * recommendation and a one-line reason. The owner follows Claude's recommendation about 95% of
+ * the time (2026-12-05), so it saves them reading; it is shown first with ⭐ and never applied
+ * for them (that would be a default under another name).
  */
 
 export const QUESTION_KINDS = ["confirm", "choose", "text", "poll", "action"] as const;
@@ -45,6 +50,13 @@ export interface QuestionInput {
   run?: string;
   /** What the answer lets go ahead, shown in "Waiting on you". */
   unblocks?: string;
+  /**
+   * The answer the asker recommends: an option, approve or reject (confirm), run or decline
+   * (action). Required for RECOMMEND_KINDS, optional for text. Shown first, never applied.
+   */
+  recommend?: string;
+  /** Why, in one line. Required with `recommend`. */
+  why?: string;
 }
 
 export interface NormalizedQuestion {
@@ -58,6 +70,9 @@ export interface NormalizedQuestion {
   subject: string | null;
   action: string[] | null;
   unblocks: string | null;
+  /** The recommended answer in the form an answer takes ("Approved", an option, "Run", "Declined"). */
+  recommended: string | null;
+  recommend_why: string | null;
 }
 
 const MAX_OPTION = 80; // Discord's button label, select option and poll answer limits are 80, 100 and 55.
@@ -88,6 +103,7 @@ export function normalizeQuestion(input: QuestionInput, now: number): Normalized
     if (!(hours >= 1 && hours <= 168) || !Number.isInteger(hours)) throw new Error("--expires is a whole number of hours, 1 to 168.");
     expires = new Date(now + hours * 3_600_000).toISOString();
   }
+  const rec = normalizeRecommendation(kind, options, input);
   return {
     text: stripRestatement(input.text.trim()),
     agent_id: input.agent_id,
@@ -99,7 +115,106 @@ export function normalizeQuestion(input: QuestionInput, now: number): Normalized
     subject: input.subject?.trim() || null,
     action,
     unblocks: input.unblocks?.trim() || null,
+    recommended: rec?.recommended ?? null,
+    recommend_why: rec?.why ?? null,
   };
+}
+
+// ---- recommendations ------------------------------------------------------------------------
+
+/** Kinds whose answer is one of a fixed set: the asker must recommend one. */
+export const RECOMMEND_KINDS: readonly QuestionKind[] = ["confirm", "choose", "poll", "action"];
+
+const MAX_WHY = 200;
+const APPROVE = /^(approve|approved|yes|y)$/i;
+const REJECT = /^(reject|rejected|no|n)$/i;
+const RUN = /^(run|done|yes)$/i;
+const DECLINE = /^(decline|declined|no)$/i;
+
+function recommendHint(kind: QuestionKind, options: string[]): string {
+  if (kind === "confirm") return "approve|reject";
+  if (kind === "action") return "run|decline";
+  if (kind === "text") return "the answer you would give";
+  return options.length ? `one of: ${options.slice(0, 6).join(" / ")}${options.length > 6 ? " / ..." : ""}` : "an option";
+}
+
+function normalizeRecommendation(kind: QuestionKind, options: string[], input: QuestionInput): { recommended: string; why: string } | undefined {
+  const pick = input.recommend?.trim();
+  const why = input.why?.trim().replace(/\s*\n\s*/g, " ");
+  if (!pick && !why && !RECOMMEND_KINDS.includes(kind)) return undefined;
+  if (!pick || !why) {
+    throw new Error(
+      `A ${kind} question needs your recommendation: --recommend <${recommendHint(kind, options)}> --why "<one line>". ` +
+        "Say which answer you would pick and why; the owner still decides, and nothing is picked for them.",
+    );
+  }
+  if (why.length > MAX_WHY) throw new Error(`--why is one line, at most ${MAX_WHY} characters.`);
+  const bad = () => new Error(`--recommend must be ${recommendHint(kind, options)} (got "${pick.slice(0, 40)}").`);
+  switch (kind) {
+    case "confirm":
+      if (APPROVE.test(pick)) return { recommended: "Approved", why };
+      if (REJECT.test(pick)) return { recommended: "Rejected", why };
+      throw bad();
+    case "action":
+      if (RUN.test(pick)) return { recommended: "Run", why };
+      if (DECLINE.test(pick)) return { recommended: "Declined", why };
+      throw bad();
+    case "choose":
+    case "poll": {
+      const hit = options.find((o) => o.toLowerCase() === pick.toLowerCase());
+      if (!hit) throw bad();
+      return { recommended: hit, why };
+    }
+    case "text":
+      return { recommended: pick, why };
+  }
+}
+
+/** Whether an answer took the recommendation; null when there was none. */
+export function tookRecommendation(q: { kind: QuestionKind; multi: boolean; recommended: string | null }, answer: string): boolean | null {
+  if (!q.recommended) return null;
+  const a = answer.trim();
+  switch (q.kind) {
+    case "confirm":
+      return q.recommended === "Approved" ? /^(y|yes|approve|approved|ok)$/i.test(a) : REJECT.test(a);
+    case "action":
+      return q.recommended === "Run" ? /^done\b/i.test(a) : /^declined$/i.test(a);
+    case "poll":
+      if (q.multi) return a.split(/,\s*/).some((x) => x.toLowerCase() === q.recommended!.toLowerCase());
+      return a.toLowerCase() === q.recommended.toLowerCase();
+    default:
+      return a.toLowerCase() === q.recommended.toLowerCase();
+  }
+}
+
+export interface RecommendationRate {
+  kind: QuestionKind;
+  taken: number;
+  answered: number;
+}
+
+/** How often the owner took the recommendation, per kind, over answered questions that had one. */
+export function recommendationRates(questions: { kind: QuestionKind; status: string; recommend_taken: boolean | null }[]): RecommendationRate[] {
+  const rates = new Map<QuestionKind, RecommendationRate>();
+  for (const q of questions) {
+    if (q.status !== "answered" || q.recommend_taken === null) continue;
+    const r = rates.get(q.kind) ?? { kind: q.kind, taken: 0, answered: 0 };
+    r.answered++;
+    if (q.recommend_taken) r.taken++;
+    rates.set(q.kind, r);
+  }
+  return QUESTION_KINDS.flatMap((k) => (rates.has(k) ? [rates.get(k)!] : []));
+}
+
+/** One badge per kind, "confirm 95% (19/20)", or [] before any recommended question is answered. */
+export function recommendationBadges(rates: RecommendationRate[]): string[] {
+  return rates.map((r) => `${r.kind} ${Math.round((100 * r.taken) / r.answered)}% (${r.taken}/${r.answered})`);
+}
+
+/** The board's line: "⭐ Recommendations taken: confirm 95% (19/20) · choose 100% (4/4)". */
+export function recommendationLine(questions: Parameters<typeof recommendationRates>[0]): string | undefined {
+  const badges = recommendationBadges(recommendationRates(questions));
+  return badges.length ? `⭐ Recommendations taken: ${badges.join(" · ")}` : undefined;
 }
 
 // ---- one question per decision --------------------------------------------------------------

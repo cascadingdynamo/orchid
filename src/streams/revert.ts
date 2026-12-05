@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { PullRequestInfo } from "../forge/pulls.js";
+import { DEFAULT_ATTRIBUTION, withViaOrchid } from "../attribution/attribution.js";
 import { baseOf, remoteOf, type MergeEnv } from "./merge.js";
 import { revertKey } from "./landed.js";
 
@@ -79,7 +80,7 @@ export async function revertStream(env: MergeEnv, stream: string): Promise<{ pr:
     git(root, ["worktree", "prune"]);
   }
   const title = `Revert ${s.display_name || stream} (PR #${merged.pr})`;
-  const pr = await pulls.create({ head: branch, base, title, body: `Reverts PR #${merged.pr}, which landed stream ${stream}. Opened with orchid stream revert ${stream}.` });
+  const pr = await pulls.create({ head: branch, base, title, body: withViaOrchid(`Reverts PR #${merged.pr}, which landed stream ${stream}. Opened with orchid stream revert ${stream}.`, config.attribution ?? DEFAULT_ATTRIBUTION) });
   ledger.addStream({ id, branch, lane: s.lane, display_name: `Revert ${s.display_name || stream}` });
   ledger.addTask({ id: `${id}-task`.slice(0, 64), title, status: "done", stream_id: id, priority: 1 });
   ledger.setSetting(`github.pr:${id}`, JSON.stringify({ number: pr.number, url: pr.url }));

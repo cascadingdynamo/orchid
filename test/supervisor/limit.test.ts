@@ -182,7 +182,7 @@ describe("open question reminder", () => {
   it("reminds once when the orchestrator has been idle on a question for 30 minutes", async () => {
     const t = setup();
     t.clock.now = Date.now();
-    const q = t.ledger.askQuestion({ text: "Remove worktrees wt-t1 to wt-t7?" });
+    const q = t.ledger.askQuestion({ text: "Remove worktrees wt-t1 to wt-t7?", recommend: "approve", why: "Test reason." });
     await t.supervisor.start();
     await waitFor(() => !t.supervisor.status().turnActive, "idle");
     await new Promise((r) => setTimeout(r, 20));

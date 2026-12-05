@@ -153,6 +153,20 @@ describe("the release gates", () => {
     expect(publisher.created[0]).toMatchObject({ tag: "v0.1.0", prerelease: true });
     expect(git(remote, "tag", "--list")).toBe("v0.1.0");
     expect(git(remote, "log", "-1", "--format=%s", "main")).toBe("chore(release): v0.1.0");
+    expect(publisher.created[0]!.notes).not.toContain("via Orchid");
+  });
+
+  it("ends the release commit and notes with \"via Orchid\" while attribution.orchid is on", async () => {
+    const remote = path.join(tempDir(), "remote.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+    const r = repo();
+    git(r, "remote", "add", "origin", remote);
+    git(r, "push", "-q", "origin", "main");
+    commit(r, "feat: a");
+    const publisher = new FakeReleasePublisher();
+    await runRelease({ root: r, config: releaseConfig({}), shell: realShell, now: NOW, repo: "o/n", publisher, viaOrchid: true });
+    expect(publisher.created[0]!.notes).toMatch(/\n\nvia Orchid$/);
+    expect(git(remote, "log", "-1", "--format=%B", "main").trim()).toBe("chore(release): v0.1.0\n\nvia Orchid");
   });
 });
 

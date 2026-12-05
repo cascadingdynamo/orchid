@@ -314,6 +314,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               shell,
               now,
               repo,
+              viaOrchid: cfg.attribution.orchid,
               compare: projectForge(root, cfg)?.compareUrl,
               publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases(),
               docs: () => checkDocs(root, cfg.docs).filter((f) => f.check === "stale" || f.check === "reference").map((f) => ({ file: f.file, message: f.message })),

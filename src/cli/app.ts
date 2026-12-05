@@ -360,6 +360,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         agent_id: approvalTag(id),
         text: `Approve the high-risk plan for ${id} (${task.title})? It is at ${result.patch.plan_path}.`,
         options: ["Approve", "Reject"],
+        recommend: "Approve",
+        why: "It passed the plan checks; reject it if the approach is wrong for a high-risk change.",
       });
       result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
     }
@@ -369,6 +371,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         agent_id: regressionTag(id),
         kind: "confirm",
         text: `${id} (${task.title}) plans to make some code health numbers worse for a while; see "Planned regressions" in ${result.patch?.plan_path}. Approve?`,
+        recommend: "approve",
+        why: "The plan says which numbers get worse and when they recover.",
       });
       result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
     }
@@ -378,6 +382,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         agent_id: specTag(id),
         kind: "confirm",
         text: `Approve the spec for ${id} (${task.title})? Problem, acceptance criteria and non-goals are in ${result.patch?.plan_path}.`,
+        recommend: "approve",
+        why: "It passed the spec gate: problem, acceptance criteria and non-goals are all there.",
       });
       result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
     }
@@ -418,6 +424,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             kind: "choose",
             text: `${id} failed its code-health ratchets ${failures} times: ${result.reason}`,
             options: ["Re-plan the task", "Grant an exception", "Make it a spike", "Drop it"],
+            recommend: "Re-plan the task",
+            why: `It failed the same checks ${failures} times; a new approach is likelier to pass than another try.`,
           });
           p.ledger.updateTask(id, { status: "blocked" });
           deps.err(`${id} is blocked and the owner is asked (question #${q.id}).`);
@@ -466,6 +474,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       agent_id: `followups:${parentId}`,
       text: `${parentId} (${parentTask.title}) has ${children.length} open follow-ups: ${children.map((c) => c.id).join(", ")}. It is paused until you review them. Carry on?`,
       options: ["Carry on", "Drop the follow-ups", "I'll look"],
+      recommend: "I'll look",
+      why: `${children.length} follow-ups on one task usually means its scope grew; worth a look before more pile up.`,
     });
     p.ledger.updateTask(parentId, { status: "blocked" });
     p.ledger.logEvent("task.followup_cap", { task: parentId, children: children.map((c) => c.id), question: q.id });
@@ -1099,7 +1109,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Push the stream's branch (never forced) and open its PR, or update it: Closes, Plan and Decision lines for its tasks.")
     .action(async (name: string) => {
       const { env } = mergeEnv();
-      const { pr, created } = await openStreamPr(env, name);
+      const { pr, created, warnings } = await openStreamPr(env, name);
+      for (const w of warnings) deps.err(w);
       deps.out(`${created ? "Opened" : "Updated"} PR #${pr.number} for ${name}: ${pr.url}`);
     });
 
@@ -1284,6 +1295,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--about <subject>", "the decision's key (e.g. landing:web); asking again with it updates the open question")
     .option("--run <command>", "action: the owner-only orchid command the button runs, e.g. \"stream open web --force\"")
     .option("--unblocks <what>", "what the answer lets go ahead, shown in Waiting on you")
+    .option("--recommend <answer>", "the answer you recommend: an option, approve|reject (confirm), run|decline (action); required except for text. Shown first with ⭐, never picked for the owner")
+    .option("--why <reason>", "why you recommend it, in one line; required with --recommend")
     .option("--default <option>", "refused: questions have no default")
     .action((text: string, opts) => {
       const r = open().ledger.ask({
@@ -1297,6 +1310,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         subject: opts.about,
         run: opts.run,
         unblocks: opts.unblocks,
+        recommend: opts.recommend,
+        why: opts.why,
       });
       if (r.outcome === "same") deps.err(`Question #${r.question.id} already asks this ("${r.question.text}"); it is still open.`);
       if (r.outcome === "updated") deps.err(`Updated question #${r.question.id} instead of asking again: ${r.why}.`);
@@ -1326,7 +1341,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         for (const text of opts.question) {
           // A checkpoint carries questions over; one that restates an answered question is dropped, not fatal.
           try {
-            p.ledger.askQuestion({ text, agent_id: "orchestrator" });
+            // A carried-over question has no fixed answers to recommend from: the owner types the answer.
+            p.ledger.askQuestion({ text, agent_id: "orchestrator", kind: "text" });
           } catch (err) {
             deps.err(`Question not carried over: ${(err as Error).message}`);
           }

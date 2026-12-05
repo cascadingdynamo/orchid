@@ -143,6 +143,8 @@ export function postPoll(ledger: Ledger, now = Date.now()): number | undefined {
     text: "Maintenance this week: vote for what to fix first. Your top picks go into the maintenance lane. With no votes nothing is picked, and this waits for you.",
     options,
     expires_hours: 48,
+    recommend: options[0],
+    why: "It has waited longest of the open findings.",
     unblocks: "this week's maintenance work",
   });
   return q.id;

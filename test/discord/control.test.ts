@@ -49,7 +49,7 @@ describe("ControlBot", () => {
 
   it("finishes a sync under way before it stops, so the ledger can close safely", async () => {
     const t = await setup();
-    t.ledger.askQuestion({ text: "Anything?" });
+    t.ledger.askQuestion({ text: "Anything?", recommend: "approve", why: "Test reason." });
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const send = t.client.sendWithButtons.bind(t.client);
@@ -72,11 +72,11 @@ describe("ControlBot", () => {
 
   it("posts questions to #inbox with buttons and records the answer from a press", async () => {
     const t = await setup();
-    const q = t.ledger.askQuestion({ text: "Merge the lexer?", agent_id: "orch-1" });
+    const q = t.ledger.askQuestion({ text: "Merge the lexer?", agent_id: "orch-1", recommend: "approve", why: "Test reason." });
     await t.bot.sync();
     const msg = t.client.inChannel("inbox").at(-1)!;
     expect(msg.content).toContain("Question #1");
-    expect(msg.buttons!.map((b) => b.label)).toEqual(["Approve", "Reject", "Answer later", "Note"]);
+    expect(msg.buttons!.map((b) => b.label)).toEqual(["⭐ Approve", "Reject", "Answer later", "Note"]);
     expect(t.ledger.getQuestion(q.id)!.discord_message_id).toBe(msg.id);
 
     await t.client.press(msg.id, `q:${q.id}:later`, OWNER);
@@ -92,17 +92,17 @@ describe("ControlBot", () => {
 
   it("uses the question's own options as buttons", async () => {
     const t = await setup();
-    const q = t.ledger.askQuestion({ text: "Which DB?", options: ["sqlite", "postgres"] });
+    const q = t.ledger.askQuestion({ text: "Which DB?", options: ["sqlite", "postgres"], recommend: "sqlite", why: "Test reason." });
     await t.bot.sync();
     const msg = t.client.inChannel("inbox").at(-1)!;
-    expect(msg.buttons!.map((b) => b.label)).toEqual(["sqlite", "postgres", "Answer later", "Note"]);
+    expect(msg.buttons!.map((b) => b.label)).toEqual(["⭐ sqlite", "postgres", "Answer later", "Note"]);
     await t.client.press(msg.id, `q:${q.id}:o1`, OWNER);
     expect(t.ledger.getQuestion(q.id)!.answer).toBe("postgres");
   });
 
   it("ignores presses, commands and chat from anyone but the owner", async () => {
     const t = await setup({ supervised: true });
-    const q = t.ledger.askQuestion({ text: "Deploy?" });
+    const q = t.ledger.askQuestion({ text: "Deploy?", recommend: "approve", why: "Test reason." });
     await t.bot.sync();
     const msg = t.client.inChannel("inbox").at(-1)!;
     await t.client.press(msg.id, `q:${q.id}:approve`, "stranger");
@@ -116,7 +116,7 @@ describe("ControlBot", () => {
 
   it("answers with /answer and passes the answer to the orchestrator", async () => {
     const t = await setup({ supervised: true });
-    t.ledger.askQuestion({ text: "Use tabs?" });
+    t.ledger.askQuestion({ text: "Use tabs?", recommend: "approve", why: "Test reason." });
     await t.bot.sync();
     const card = t.ledger.getQuestion(1)!.discord_message_id;
     expect(await t.client.command("answer", OWNER, { id: 1, text: "Spaces, two of them" })).toEqual([`✅ [#1](<https://discord.com/channels/g-fake/c-inbox/${card}>)`]);
@@ -162,7 +162,7 @@ describe("ControlBot", () => {
 
   it("does not relay answers to the supervisor's own questions to the orchestrator", async () => {
     const t = await setup({ supervised: true });
-    const q = t.ledger.askQuestion({ text: "Weekly limit: wait?", agent_id: "supervisor", options: ["Wait for the reset"] });
+    const q = t.ledger.askQuestion({ text: "Weekly limit: wait?", agent_id: "supervisor", options: ["Wait for the reset"], recommend: "Wait for the reset", why: "Test reason." });
     await t.bot.sync();
     const msg = t.client.inChannel("inbox").at(-1)!;
     await t.client.press(msg.id, `q:${q.id}:o0`, OWNER);
@@ -278,7 +278,7 @@ describe("ControlBot", () => {
     t.client.failSends = true;
     t.ledger.registerAgent({ role: "worker", id: "w1" });
     t.ledger.updateAgent("w1", { status: "failed", last_summary: "boom" });
-    t.ledger.askQuestion({ text: "Still there?" });
+    t.ledger.askQuestion({ text: "Still there?", recommend: "approve", why: "Test reason." });
     await t.bot.sync();
     await t.bot.sync();
     expect(t.notifier.pushed.map((p) => p.message)).toEqual(["w1 failed: boom", "Still there?"]);

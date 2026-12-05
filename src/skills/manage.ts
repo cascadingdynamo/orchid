@@ -118,6 +118,8 @@ export function proposeSkill(
     text: input.extends
       ? `Update the skill ${input.extends} with ${input.by}'s draft? It is for: ${meta.description}\nThe current version is archived, not deleted.`
       : `Add a new project skill, ${input.name}? It is for: ${meta.description}\nWhy no existing skill fits: ${input.noneFits!.trim()}`,
+    recommend: "approve",
+    why: input.extends ? "It improves a skill you already have, and the old version is archived." : "It is under the skill cap and says why no existing skill fits.",
   });
   const p: Proposal = { name: input.name, extends: input.extends, noneFits: input.noneFits, by: input.by, question: q.id, status: "asked" };
   ledger.setSetting(proposalKey(input.name), JSON.stringify(p));
@@ -258,7 +260,7 @@ export function requestRetire(ledger: Ledger, root: string, report: SkillsReport
 
 function askPluginOff(ledger: Ledger, input: { name: string; reason: string; by: string }, plugin: string, detail: string): ArchiveRequest {
   const id = `p${Date.now().toString(36)}`;
-  const q = ledger.askQuestion({ agent_id: `archive:${id}`, kind: "confirm", text: `Retire ${input.name}? Reason: ${input.reason}\n${detail}` });
+  const q = ledger.askQuestion({ agent_id: `archive:${id}`, kind: "confirm", text: `Retire ${input.name}? Reason: ${input.reason}\n${detail}`, recommend: "approve", why: "Turning the plugin off is undone by turning it on again." });
   const r: ArchiveRequest = { id, paths: [], reason: input.reason, by: input.by, kind: `skill:${input.name}`, after: { skill: input.name, disablePlugin: plugin }, question: q.id, status: "asked" };
   ledger.setSetting(`archive.req:${id}`, JSON.stringify(r));
   ledger.setSetting("archive.index", JSON.stringify([...(JSON.parse(ledger.getSetting("archive.index") ?? "[]") as string[]), id]));

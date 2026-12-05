@@ -76,6 +76,8 @@ export function healAfterFailure(ledger: Ledger, config: OrchidConfig, agent: Ag
       agent_id: `heal:${task.id}`,
       text: `${task.id} (${task.title}) has failed ${attempts} times (latest: ${agent.id} ${why}). It is paused. What next?`,
       options: ["Try again", "Drop it", "I'll look at it"],
+      recommend: "I'll look at it",
+      why: `It failed ${attempts} times; another try without a change usually fails the same way.`,
     });
     ledger.transaction(() => {
       ledger.updateTask(task.id, { status: "blocked" });
@@ -128,6 +130,8 @@ export function checkRepeatedFailure(ledger: Ledger, config: OrchidConfig, run: 
     agent_id: `heal:${task.id}`,
     text: `${task.id} (${task.title}) failed the same way ${recent.length} runs in a row (\`${run.command}\`, log ${run.log_path}). It is paused. What next?`,
     options: ["Try again", "Drop it", "I'll look at it"],
+    recommend: "I'll look at it",
+    why: `It failed the same way ${recent.length} runs in a row, so retrying alone will not fix it.`,
   });
   ledger.transaction(() => {
     ledger.updateTask(task.id, { status: "blocked" });

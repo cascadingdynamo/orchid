@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { withViaOrchid } from "../attribution/attribution.js";
 import path from "node:path";
 import type { Shell } from "../update/update.js";
 import type { ChangelogConfig, ReleaseConfig, VersionFile } from "./config.js";
@@ -345,6 +346,8 @@ export interface RunReleaseOptions {
   ci?: (sha: string) => Promise<string | undefined>;
   /** Everything reaches the release branch through a PR (merge.requirePr): never push a commit to it. */
   landsThroughPr?: boolean;
+  /** attribution.orchid: end the release commit and the forge release notes with "via Orchid". */
+  viaOrchid?: boolean;
 }
 
 export interface ReleaseResult {
@@ -418,7 +421,7 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
   }
   if (changed.length) {
     git(shell, root, ["add", "--", ...changed]);
-    git(shell, root, ["commit", "-q", "-m", fill(config.commitMessage, { version: plan.version, tag: plan.tag })]);
+    git(shell, root, ["commit", "-q", "-m", withViaOrchid(fill(config.commitMessage, { version: plan.version, tag: plan.tag }), { orchid: !!o.viaOrchid })]);
     step(`Committed ${changed.join(", ")}.`);
   }
   git(shell, root, ["tag", "-a", plan.tag, "-m", `Release ${plan.tag}`]);
@@ -439,7 +442,7 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
   let url: string | undefined;
   if (config.publish && o.publisher && config.push) {
     try {
-      url = (await o.publisher.create({ tag: plan.tag, name: plan.tag, notes: plan.notes, prerelease: plan.prerelease, target })).url;
+      url = (await o.publisher.create({ tag: plan.tag, name: plan.tag, notes: withViaOrchid(plan.notes, { orchid: !!o.viaOrchid }), prerelease: plan.prerelease, target })).url;
       step(`Published ${url}${plan.prerelease ? " (prerelease)" : ""}.`);
     } catch (err) {
       step(`The tag is pushed, but the GitHub release could not be created (${(err as Error).message.split("\n")[0]}). Create it from the tag on GitHub.`);

@@ -186,6 +186,8 @@ function ask(ledger: Ledger, s: Schedule, due: number, concern: string, timeZone
     agent_id: scheduleTag(s.id),
     kind: "choose",
     options: [...CHOICES],
+    recommend: "Move it after the reset",
+    why: "Running now may hit the limit partway; after the reset it has the whole window.",
     text: `The scheduled job "${s.id}" (${s.what.slice(0, 120)}) is due ${at}, but ${concern}.${hint ? ` ${hint}.` : ""} Run it anyway, wait until usage resets, or skip this time?`,
   });
   ledger.logEvent("schedule.usage_asked", { id: s.id, concern, question: q.id }, "schedule");
