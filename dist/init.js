@@ -16,8 +16,9 @@ export const ORCHID_REPO = "cascadingdynamo/orchid";
 const MATCHERS = {
     // Every tool: each call is a stream agent's heartbeat, and Bash needs the `orchid run` rule.
     "pre-tool-use": "*",
-    // Every tool: Read shows an agent's pictures, and any call hands the owner's replies to the agent.
-    "post-tool-use": "*",
+    // Read only: it is how agents open pictures (look checks save files that agents then Read), and
+    // a hook process on every tool call costs too much for this. The owner's replies ride along.
+    "post-tool-use": "Read",
 };
 function isOrchidHandler(h) {
     return h.type === "command" && typeof h.command === "string" && / hook (session-start|session-end|pre-compact|post-compact|subagent-start|subagent-stop|pre-tool-use|post-tool-use)\b/.test(h.command);
