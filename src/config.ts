@@ -1,3 +1,4 @@
+import { DEFAULT_IDENTITY, identityConfig, type IdentityConfig } from "./identity/identity.js";
 import { DEFAULT_RELEASE, releaseConfig, type ReleaseConfig } from "./release/config.js";
 import { docsConfig, type DocsConfig } from "./docs/docs.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -191,6 +192,8 @@ export interface OrchidConfig {
   docs: DocsConfig;
   /** Contract test kits: every file in a registry needs its kit's tests ({name} is the file's base name). */
   contracts: { registry: string; tests: string }[];
+  /** Visual identity: which paths are UI work, the project's look tests, and when screenshots are required. */
+  identity: IdentityConfig;
   /** Versioning and releases (`orchid release`): scheme, bumps, tags, version files, changelog, gates. A preset plus overrides. */
   release: ReleaseConfig;
   /** Claude Code plugins every session in this project needs, as "name@marketplace". `orchid init` enables them; `orchid skills` flags missing ones. */
@@ -235,8 +238,11 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   standards: ["risk-review"],
   contracts: [],
   release: DEFAULT_RELEASE,
+  identity: DEFAULT_IDENTITY,
   jobKinds: {
     commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
+    /** The project's own look tests (identity.lookTests), as evidence for UI work. */
+    look: { pool: "test", patterns: [], maxWaitMinutes: 20 },
     test: {
       pool: "test",
       patterns: ["npm test", "npm run test", "npx vitest", "vitest", "pnpm test", "yarn test", "pytest", "python -m pytest", "python3 -m pytest", "make test"],
@@ -262,6 +268,7 @@ export function loadConfig(root: string): OrchidConfig {
   }
   config.health = healthConfig((raw as { health?: Partial<HealthConfig> }).health);
   config.docs = docsConfig((raw as { docs?: Partial<DocsConfig> }).docs);
+  config.identity = identityConfig((raw as { identity?: Partial<IdentityConfig> }).identity);
   config.release = releaseConfig((raw as { release?: Partial<ReleaseConfig> }).release);
   try {
     new RegExp(config.health.include);
@@ -400,7 +407,7 @@ export function loadConfig(root: string): OrchidConfig {
  * Gates added after the first block-mode projects, which stay in warn until a project sets them
  * itself, whatever its `enforcement` (Marc: "keep warn mode as the default for new gates").
  */
-export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs"]);
+export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs", "identity"]);
 
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
 export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, gate?: string): Enforcement {

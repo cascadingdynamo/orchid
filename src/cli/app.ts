@@ -17,8 +17,9 @@ import { TEMPLATES, type TemplateName } from "../templates.js";
 import { defaultJobsDbPath, JobQueue } from "../jobs/queue.js";
 import type { ChatClient } from "../discord/chat.js";
 import { DEFAULT_CHANNELS, ledgerChannelStore, setupChannels } from "../discord/control.js";
+import { writePreview } from "../identity/identity.js";
 import { addLesson, bugHits, bugReport, formatBugReport, getBug, listBugs, markFixed, recordBug } from "../bugs/bugs.js";
-import { buildCatalog, formatCatalog, saveCatalog } from "../reuse/catalog.js";
+import { buildCatalog, formatCatalog, saveCatalog, similar } from "../reuse/catalog.js";
 import { currentCatalog, justify } from "../reuse/guard.js";
 import { enforceFindings, formatFindings, PATTERN_PRESETS, runChecks } from "../checks/checks.js";
 import { draftPlan } from "../ledger/plans.js";
@@ -1095,17 +1096,25 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   program
     .command("catalog")
-    .description("What the code already has (components, icons, style tokens, utilities), so you reuse it instead of writing your own.")
+    .description("What the project already has (components, icons, images, style tokens, utilities), so you reuse it instead of making your own.")
     .option("--stream <id>", "the stream's area first")
     .option("--area <globs>", "these paths first", list)
     .option("--query <words>", "entries whose names match these words")
+    .option("--kind <kinds>", "only these kinds (component, icon, image, token, asset, function, ...)", list)
+    .option("--preview", "write a page showing every icon and image, and print where it is")
     .option("--build", "rebuild it now")
     .option("--json", "print JSON")
-    .action((opts: { stream?: string; area?: string[]; query?: string; build?: boolean; json?: boolean }) => {
+    .action((opts: { stream?: string; area?: string[]; query?: string; kind?: string[]; preview?: boolean; build?: boolean; json?: boolean }) => {
       const p = open();
       const config = loadConfig(p.paths.root);
-      const catalog = opts.build ? buildCatalog(p.paths.root, config.reuse) : currentCatalog(p.paths.root, p.paths.dir, config);
+      let catalog = opts.build ? buildCatalog(p.paths.root, config.reuse) : currentCatalog(p.paths.root, p.paths.dir, config);
       if (opts.build) saveCatalog(p.paths.dir, catalog);
+      if (opts.kind) catalog = { ...catalog, entries: catalog.entries.filter((e) => opts.kind!.includes(e.kind)) };
+      if (opts.preview) {
+        const match = opts.query ? new Set(similar(catalog, opts.query, 500).map((e) => e.file)) : undefined;
+        const file = writePreview(p.paths.dir, p.paths.root, catalog, match ? (e) => match.has(e.file) : undefined);
+        return deps.out(`Preview of the icons and images: ${file}`);
+      }
       if (opts.json) return json(catalog);
       const area = opts.area ?? (opts.stream ? p.ledger.getStream(opts.stream)?.owned_paths : undefined);
       if (opts.build) deps.err(`Catalog: ${catalog.entries.length} entries from ${catalog.source === "typescript" ? "the TypeScript parser" : "a scan of export lines"}.`);

@@ -99,7 +99,10 @@ export function justify(
   reason: string,
   actor: string,
 ): { rel: string; unknown: string[] } {
-  const rel = relPath(file, paths.root);
+  // "file#--token" records a note for one new design token in that file.
+  const hash = file.lastIndexOf("#");
+  const token = hash > 0 && file.slice(hash + 1).startsWith("--") ? file.slice(hash + 1) : undefined;
+  const rel = relPath(token ? file.slice(0, hash) : file, paths.root) + (token ? `#${token}` : "");
   if (!reason.trim()) throw new Error("Say why none of the existing pieces fits (--reason).");
   if (!checked.length) throw new Error("Name what you checked (--checked), from orchid catalog.");
   const catalog = currentCatalog(paths.root, paths.dir, config);

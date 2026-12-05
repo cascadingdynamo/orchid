@@ -45,7 +45,7 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid run [kind] [command]`: Run a test, build or check through the machine-wide queue and record it as evidence: orchid run test -- npm test. Start it in the background from an agent: a Bash call times out long before a busy queue does.
 - `orchid hook <name>`: Run a Claude Code hook (session-start, session-end, pre-compact, post-compact, subagent-start, subagent-stop, pre-tool-use). Reads the payload from stdin.
 - `orchid init`: Set up this repository for Orchid: config, roadmap, hooks, .gitignore and the ledger.
-- `orchid catalog`: What the code already has (components, icons, style tokens, utilities), so you reuse it instead of writing your own.
+- `orchid catalog`: What the project already has (components, icons, images, style tokens, utilities), so you reuse it instead of making your own.
 - `orchid check`: Check what this branch adds: project pattern rules, module boundaries, and code copied from elsewhere. Records a "check" run as evidence.
 - `orchid image <file>`: Share a picture (PNG, JPEG, GIF or WebP, up to 8 MB), such as a UI screenshot, in Discord: the stream's thread, #inbox with a question, or #orchestrator.
 - `orchid gates`: The task and code gates.

@@ -1,3 +1,4 @@
+import { identityGate } from "../identity/identity.js";
 import { plannedRegressions } from "../maintenance/health.js";
 import { ratchetGate } from "../maintenance/ratchet.js";
 import { docAreas, touchedWithoutDocs } from "../docs/docs.js";
@@ -236,6 +237,9 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         // Docs: code their docs cover changed, and no doc did (warn by default).
         const stale = touchedWithoutDocs(cwd, docAreas(cwd, ctx.config.docs));
         if (stale.length) return { ok: false, reason: stale.map((f) => f.message).join(" "), gate: "docs" };
+        // Visual identity: search notes for new assets and tokens, look tests and screenshots for UI work.
+        const look = identityGate(ctx.ledger, ctx.config, task, cwd, state.commit, Boolean(options.strict));
+        if (look) return look;
       }
       return { ok: true };
     }

@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
+import { assetEntries, imageSize } from "../identity/identity.js";
 
 /**
  * The reuse catalog (design: "make reuse the easy path"). Agents write their own icon,
@@ -14,7 +15,7 @@ import { ownsPath } from "../streams/next.js";
  * scan otherwise.
  */
 
-export type EntryKind = "component" | "function" | "class" | "constant" | "type" | "token" | "icon" | "style";
+export type EntryKind = "component" | "function" | "class" | "constant" | "type" | "token" | "icon" | "style" | "image" | "asset";
 
 export interface CatalogEntry {
   name: string;
@@ -40,12 +41,18 @@ export interface ReuseConfig {
   protected: string[];
   /** Most entries shown to an agent at once. */
   maxShown: number;
+  /** The image and asset libraries (pictures, illustrations, fonts) to list. */
+  assets: string[];
+  /** The icon sets to list. Their SVG and image files are icons. */
+  icons: string[];
 }
 
 export const DEFAULT_REUSE: ReuseConfig = {
   catalog: ["src/**", "lib/**", "app/**", "apps/**", "packages/**"],
   protected: [],
   maxShown: 80,
+  assets: ["assets/**", "public/**", "static/**", "images/**", "src/assets/**", "resources/**"],
+  icons: ["**/icons/**"],
 };
 
 const SCRIPT = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
@@ -191,11 +198,15 @@ export function buildCatalog(root: string, config: ReuseConfig, now = new Date()
         entries.push(...exportsWithScan(file, text));
       }
     } else if (file.endsWith(".svg")) {
-      entries.push({ name: path.basename(file, ".svg"), kind: "icon", file, line: 1 });
+      const size = imageSize(path.join(root, file));
+      entries.push({ name: path.basename(file, ".svg"), kind: "icon", file, line: 1, ...(size ? { doc: `${size.width}×${size.height} svg` } : {}) });
     } else {
       entries.push(...cssTokens(file, text));
     }
   }
+  // Image, icon and font libraries, with their sizes. A file the code scan already listed (an SVG icon in src/) is not listed twice.
+  const seen = new Set(entries.map((e) => e.file));
+  entries.push(...assetEntries(root, config).filter((e) => !seen.has(e.file)));
   return { built_at: now.toISOString(), source: ts ? "typescript" : "scan", entries };
 }
 
@@ -247,12 +258,12 @@ export function formatCatalog(catalog: Catalog, options: { area?: string[]; quer
   else if (options.area?.length) {
     const inArea = entries.filter((e) => ownsPath(options.area!, e.file));
     // Shared building blocks (tokens, icons, components) matter wherever the work is.
-    const shared = entries.filter((e) => !inArea.includes(e) && (e.kind === "token" || e.kind === "icon" || e.kind === "component"));
+    const shared = entries.filter((e) => !inArea.includes(e) && (e.kind === "token" || e.kind === "icon" || e.kind === "image" || e.kind === "component"));
     entries = [...inArea, ...shared];
   }
   const shown = entries.slice(0, options.max);
   if (!shown.length) return options.query ? `Nothing in the catalog looks like "${options.query}".` : "The catalog is empty.";
-  const order: EntryKind[] = ["component", "icon", "token", "style", "function", "constant", "class", "type"];
+  const order: EntryKind[] = ["component", "icon", "image", "token", "style", "asset", "function", "constant", "class", "type"];
   const lines: string[] = [];
   for (const kind of order) {
     const of = shown.filter((e) => e.kind === kind);

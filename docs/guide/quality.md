@@ -81,3 +81,31 @@ and handoffs list "Redo-better candidates".
   quarter on a branch gets advice: split it, summarise it into an index, or archive what
   shipped. `orchid docs size` prints the report. A project can still set caps in
   `docs.maxLines`.
+
+## Visual identity
+
+Your project owns its look: the images, icons, tokens and look tests stay in the project. Orchid
+gives any project the habits that keep that look consistent.
+
+- **The catalog lists icons and images too.** `reuse.icons` (default `**/icons/**`) and
+  `reuse.assets` (default `assets/`, `public/`, `static/`, `images/`, `src/assets/`,
+  `resources/`) are indexed alongside components and tokens, with sizes read from PNG, GIF and
+  SVG headers. `orchid catalog --kind icon,image` lists them. `orchid catalog --preview` writes
+  a page with every icon and image (`--query` narrows it), so an agent or you can look before
+  adding a new one.
+- **Search before create covers assets and colours.** A new file in a `reuse.protected` folder
+  needs a search note (`orchid reuse justify <file> --checked ... --reason ...`), and so does a
+  new design token (`--name:`) added to an existing protected stylesheet
+  (`orchid reuse justify "src/styles/tokens.css#--brand-pink" ...`). The editor hook catches new
+  files written by Claude Code. The done gate catches everything else, including copies,
+  downloads and generated files.
+- **The project's own look tests are evidence.** List them in `identity.lookTests`, such as
+  kinetic's look-guard. A task whose branch changes UI files (`identity.ui`: stylesheets,
+  components and pages by default) then needs a passing
+  `orchid run look --task <id> -- <command>` on its commit.
+- **Before and after screenshots.** UI work posts them with
+  `orchid image <file> --task <id> --caption "before: ..."` (and `"after: ..."`), so you can
+  compare from your phone in the stream's thread. `identity.screenshots` sets when they are
+  required: `strict` (strict tasks only, the default), `always`, or `off`.
+
+These checks run under the `identity` gate, which only warns until you set it to block.
