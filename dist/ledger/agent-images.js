@@ -49,11 +49,26 @@ export function seeAgentImage(ledger, orchidDir, config, agent, file, now = Date
     if (!rel || credentialPath(rel))
         return undefined;
     const key = `${SEEN_PREFIX}${agent.stream_id}:${createHash("sha256").update(image.bytes).digest("hex")}`;
-    if (ledger.getSetting(key))
+    // Claimed in one transaction before copying, so two hooks for the same Read (or two Reads at
+    // once) post it once; released when the copy fails, so the next Read tries again.
+    const claimed = ledger.db
+        .transaction(() => {
+        if (ledger.getSetting(key))
+            return false;
+        ledger.setSetting(key, String(now));
+        return true;
+    })
+        .immediate();
+    if (!claimed)
         return undefined;
-    const kept = keepImage(ledger, orchidDir, image.real, image.bytes);
-    // Marked seen only once the copy is safe, so a failed copy is tried again on the next Read.
-    ledger.setSetting(key, String(now));
+    let kept;
+    try {
+        kept = keepImage(ledger, orchidDir, image.real, image.bytes);
+    }
+    catch (err) {
+        ledger.setSetting(key, undefined);
+        throw err;
+    }
     const seen = { ...kept, bytes: image.bytes.length, stream: agent.stream_id, task: agent.task_id, agent: agent.id };
     ledger.logEvent(IMAGE_SEEN, { ...seen }, "hook");
     return seen;

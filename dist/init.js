@@ -21,7 +21,8 @@ const MATCHERS = {
     "post-tool-use": "Read",
 };
 /** Picture file endings the post-tool-use hook looks at (src/ledger/agent-images.ts). */
-const PICTURES = ["png", "jpg", "jpeg", "gif", "webp"].flatMap((e) => [e, e.toUpperCase()]);
+// Lower case only: Claude Code matches `if` rules without regard to case, so PNG matches too, and a second rule would start a second hook.
+const PICTURES = ["png", "jpg", "jpeg", "gif", "webp"];
 /**
  * Claude Code's `if` rules (permission rule syntax, one rule per handler) that keep a hook's
  * process from starting at all when they do not match: Node would start for every file read
