@@ -1,0 +1,62 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { machineChecks, runDoctor } from "../../src/setup/doctor.js";
+import type { Shell } from "../../src/update/update.js";
+import { tempDir, tempRepo } from "../helpers.js";
+
+/** A machine with node, git, orchid, a logged-in claude and gh (copied from setup.test.ts). */
+function fakeShell(overrides: Partial<Record<string, { code: number; stdout: string; stderr?: string }>> = {}): Shell {
+  return {
+    run(cmd, args) {
+      const key = `${path.basename(cmd)} ${args.join(" ")}`;
+      const hit = Object.entries(overrides).find(([k]) => key.startsWith(k))?.[1];
+      if (hit) return { stderr: "", ...hit };
+      if (cmd === "which" || cmd === "where") return { code: 0, stdout: `/usr/bin/${args[0]}\n`, stderr: "" };
+      if (key === "git --version") return { code: 0, stdout: "git version 2.45.0\n", stderr: "" };
+      if (key === "claude --version") return { code: 0, stdout: "2.1.211 (Claude Code)\n", stderr: "" };
+      if (key === "claude auth status") return { code: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" }), stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    },
+  };
+}
+
+function repoWithConfig(config: object) {
+  const repo = tempRepo();
+  writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify(config));
+  return repo;
+}
+
+const env = () => ({ ORCHID_ENV_FILE: path.join(tempDir(), ".env") });
+
+describe("orchid doctor and the project config", () => {
+  it("reports a bad config on its own line, once, and leaves the login check alone", () => {
+    const repo = repoWithConfig({ contextThreshold: 5 });
+    const checks = runDoctor({ root: repo, env: env(), shell: fakeShell(), home: tempDir() });
+    const config = checks.filter((c) => c.detail.includes("contextThreshold must be between 0 and 1"));
+    expect(config).toHaveLength(1);
+    expect(config[0]).toMatchObject({ name: "Config", level: "fail", fix: expect.stringContaining("orchid.config.json") });
+    expect(checks.find((c) => c.name === "Claude login")).toMatchObject({ level: "ok" });
+    expect(checks.find((c) => c.name === "Claude Code")).toMatchObject({ level: "ok" });
+  });
+
+  it("machine checks alone still name the bad config, not the login", () => {
+    const checks = machineChecks({ root: repoWithConfig({ maxStreams: -1 }), env: env(), shell: fakeShell() });
+    expect(checks.find((c) => c.name === "Config")).toMatchObject({ level: "fail", detail: expect.stringContaining("maxStreams") });
+    expect(checks.find((c) => c.name === "Claude login")?.level).toBe("ok");
+  });
+
+  it("reports an unreadable `claude auth status` as a login problem, with a good config", () => {
+    const repo = repoWithConfig({});
+    const checks = runDoctor({ root: repo, env: env(), shell: fakeShell({ "claude auth status": { code: 1, stdout: "not json" } }), home: tempDir() });
+    expect(checks.find((c) => c.name === "Claude login")).toMatchObject({ level: "fail", detail: "could not read `claude auth status`" });
+    expect(checks.find((c) => c.name === "Config")).toBeUndefined();
+    expect(checks.find((c) => c.name === "Project")).toMatchObject({ level: "ok" });
+  });
+
+  it("uses a good config for the login check (allowApiBilling)", () => {
+    const shell = fakeShell({ "claude auth status": { code: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: "api_key" }) } });
+    expect(machineChecks({ root: repoWithConfig({ allowApiBilling: true }), env: env(), shell }).find((c) => c.name === "Claude login")?.level).toBe("ok");
+    expect(machineChecks({ root: repoWithConfig({}), env: env(), shell }).find((c) => c.name === "Claude login")?.level).toBe("fail");
+  });
+});
