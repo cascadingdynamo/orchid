@@ -25,6 +25,8 @@ import {
 import type {
   Button,
   ButtonHandler,
+  ChannelInfo,
+  ChannelKind,
   ChatClient,
   CommandHandler,
   FormSubmit,
@@ -378,16 +380,51 @@ export class DiscordJsChatClient implements ChatClient {
     return channel;
   }
 
-  async createChannel(name: string, kind: "text" | "forum"): Promise<string> {
+  async createChannel(name: string, kind: ChannelKind, parentId?: string): Promise<string> {
     const guild = await this.client.guilds.fetch(this.guildId);
+    const type = kind === "forum" ? ChannelType.GuildForum : kind === "category" ? ChannelType.GuildCategory : ChannelType.GuildText;
     try {
-      const channel = await guild.channels.create({ name, type: kind === "forum" ? ChannelType.GuildForum : ChannelType.GuildText });
+      const channel = await guild.channels.create({ name, type, ...(parentId ? { parent: parentId } : {}) });
       return channel.id;
     } catch (err) {
       const why = (err as Error).message;
       if (kind === "forum") throw new Error(`Could not create forum ${name} (${why}). Forums need Community mode: Server Settings, Enable Community.`);
-      throw new Error(`Could not create #${name} (${why}). The bot needs Manage Channels.`);
+      throw new Error(`Could not create ${kind === "category" ? `category ${name}` : `#${name}`} (${why}). The bot needs Manage Channels.`);
     }
+  }
+
+  async channelInfo(id: string): Promise<ChannelInfo | undefined> {
+    let channel;
+    try {
+      channel = await this.client.channels.fetch(id);
+    } catch (err) {
+      // 10003 Unknown Channel: it was deleted. Anything else (network, permissions) is a real error.
+      if ((err as { code?: number }).code === 10003) return undefined;
+      throw err;
+    }
+    if (!channel || !("guildId" in channel) || channel.guildId !== this.guildId) return undefined;
+    const kind = channel.type === ChannelType.GuildText ? "text" : channel.type === ChannelType.GuildForum ? "forum" : channel.type === ChannelType.GuildCategory ? "category" : "other";
+    const parentId = "parentId" in channel ? (channel.parentId ?? undefined) : undefined;
+    return { id: channel.id, name: "name" in channel ? (channel.name ?? "") : "", kind, parentId };
+  }
+
+  async resolveCategory(name: string): Promise<string> {
+    const match = (await this.guildChannels()).find((c) => c?.name === name && c.type === ChannelType.GuildCategory);
+    if (!match) throw new Error(`No category named ${name}`);
+    return match.id;
+  }
+
+  async moveChannel(id: string, parentId: string): Promise<void> {
+    const channel = await this.client.channels.fetch(id);
+    if (!channel || !("setParent" in channel)) throw new Error(`Channel ${id} cannot be moved`);
+    await channel.setParent(parentId, { lockPermissions: false });
+  }
+
+  async forumById(id: string, tagNames: string[]): Promise<Forum> {
+    let forum = await this.forumChannel(id);
+    const missing = tagNames.filter((t) => !forum.availableTags.some((x) => x.name === t));
+    if (missing.length) forum = await forum.setAvailableTags([...forum.availableTags, ...missing.map((name) => ({ name }))]);
+    return { id: forum.id, tags: Object.fromEntries(forum.availableTags.map((t) => [t.name, t.id])) };
   }
 
   async resolveForum(name: string, tagNames: string[]): Promise<Forum> {

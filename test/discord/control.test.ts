@@ -24,6 +24,8 @@ async function setup(options: { supervised?: boolean; forum?: boolean } = {}) {
   const repo = tempRepo();
   const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
   const client = new FakeChatClient(CHANNELS, options.forum === false ? [] : ["tasks"]);
+  // Without a forum, the server also lacks Community mode, so Orchid cannot make one.
+  if (options.forum === false) client.noCommunity = true;
   const notifier = new MemoryNotifier();
   const runner = new FakeSessionRunner((m, s) => {
     if (m.includes("orchid checkpoint")) project.ledger.addCheckpoint({ note: "cp" });
@@ -382,7 +384,7 @@ describe("ControlBot", () => {
 
     it("works without a forum channel and says so", async () => {
     const t = await setup({ forum: false });
-    expect(t.client.inChannel("alerts")[0]!.content).toMatch(/No forum channel named tasks/);
+    expect(t.client.inChannel("alerts").map((m) => m.content).join("\n")).toMatch(/No forum channel named tasks/);
     t.ledger.addTask({ id: "T1", title: "x" });
     await t.bot.sync();
     expect(t.client.posts).toHaveLength(0);
@@ -422,7 +424,8 @@ describe("orchid discord setup", () => {
     const err: string[] = [];
     const code = await runCli(["discord", "setup"], { cwd: repo, env: {}, out: (t) => out.push(t), err: (t) => err.push(t), chat: client });
     expect(out).toContain("Already there: #inbox");
-    expect(out).toContain("Created: #orchestrator, #alerts, #activity");
+    expect(out).toContain("Created: Orchid (category), #orchestrator, #alerts, #activity");
+    expect(out).toContain("Moved into Orchid: #inbox");
     expect(err.join("\n")).toContain("Could not set up tasks (forum): Forum channels need Community mode");
     expect(code).toBe(1);
 

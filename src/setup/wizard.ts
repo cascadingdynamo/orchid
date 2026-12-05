@@ -147,7 +147,7 @@ async function discordSteps(o: WizardOptions, ask: Ask, file: string): Promise<n
     const client = o.chat(token, guild);
     try {
       await client.connect();
-      const r = await setupChannels(client);
+      const r = await setupChannels(client, undefined, { category: "Orchid" });
       if (r.created.length) o.out(`Created channels: ${r.created.join(", ")}.`);
       for (const f of r.failed) o.out(`Could not set up ${f.name}: ${f.error}`);
       if (!r.failed.length) o.out("Discord is ready. Mute #activity and the tasks forum if you like.");

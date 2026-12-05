@@ -76,7 +76,8 @@ describe("daemon", () => {
     const client = new FakeChatClient({ inbox: "i" }, []);
     const lines: string[] = [];
     const daemon = await startDaemon({ projects: [{ name: "app", root: a, supervise: false }], runner: new FakeSessionRunner(), chat: { client, ownerId: OWNER }, pollMs: 0, log: (l) => lines.push(l) });
-    expect(lines).toContain("[app] Discord: created #orchestrator, #alerts, #activity, tasks (forum).");
+    expect(lines).toContain("[app] Discord: created Orchid (category), #orchestrator, #alerts, #activity, tasks (forum).");
+    expect(lines).toContain("[app] Discord: moved #inbox into the category.");
     await daemon.stop();
   });
 

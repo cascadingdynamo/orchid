@@ -16,7 +16,7 @@ import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { TEMPLATES, type TemplateName } from "../templates.js";
 import { defaultJobsDbPath, JobQueue } from "../jobs/queue.js";
 import type { ChatClient } from "../discord/chat.js";
-import { setupChannels } from "../discord/control.js";
+import { DEFAULT_CHANNELS, ledgerChannelStore, setupChannels } from "../discord/control.js";
 import { addLesson, bugHits, bugReport, formatBugReport, getBug, listBugs, markFixed, recordBug } from "../bugs/bugs.js";
 import { buildCatalog, formatCatalog, saveCatalog } from "../reuse/catalog.js";
 import { currentCatalog, justify } from "../reuse/guard.js";
@@ -1385,8 +1385,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .command("discord")
     .description("Discord helpers.")
     .command("setup")
-    .description("Create the channels Orchid needs that your server lacks (#inbox, #orchestrator, #alerts, #activity and the tasks forum). Uses DISCORD_TOKEN and DISCORD_GUILD_ID.")
-    .action(async () => {
+    .description("Create the channels Orchid needs that your server lacks (#inbox, #orchestrator, #alerts, #activity and the tasks forum), in an Orchid category, and save their ids. Uses DISCORD_TOKEN and DISCORD_GUILD_ID.")
+    .option("--category <name>", "the category to put them in", "Orchid")
+    .option("--no-category", "leave them outside any category")
+    .action(async (opts: { category: string | false }) => {
       let client = deps.chat;
       if (!client) {
         const env = withOrchidEnv(deps.env);
@@ -1396,9 +1398,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       await client.connect();
       try {
-        const r = await setupChannels(client);
+        let store;
+        try {
+          store = ledgerChannelStore(open().ledger);
+        } catch {
+          store = undefined;
+        }
+        const r = await setupChannels(client, DEFAULT_CHANNELS, { store, category: opts.category, moveAll: true });
         if (r.existing.length) deps.out(`Already there: ${r.existing.join(", ")}`);
         if (r.created.length) deps.out(`Created: ${r.created.join(", ")}`);
+        if (r.recreated.length) deps.out(`Made again (they had been deleted): ${r.recreated.join(", ")}`);
+        if (r.moved.length) deps.out(`Moved into ${opts.category}: ${r.moved.join(", ")}`);
         for (const f of r.failed) deps.err(`Could not set up ${f.name}: ${f.error}`);
         if (r.failed.length) hookExit = 1;
         else deps.out("Discord is ready. Mute #activity and the tasks forum if you like.");

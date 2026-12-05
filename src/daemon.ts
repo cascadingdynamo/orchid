@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { loadConfig } from "./config.js";
 import type { ChatClient } from "./discord/chat.js";
-import { ControlBot, DEFAULT_CHANNELS, setupChannels, type ChannelNames } from "./discord/control.js";
+import { ControlBot, DEFAULT_CHANNELS, type ChannelNames } from "./discord/control.js";
 import type { PushNotifier } from "./discord/notify.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
@@ -26,6 +26,8 @@ export interface ProjectEntry {
   channels?: Partial<ChannelNames>;
   /** Run the orchestrator. False mirrors the ledger to Discord only. */
   supervise?: boolean;
+  /** The Discord category for this project's channels. Default "Orchid", or "Orchid · <name>" with several projects; false for none. */
+  category?: string | false;
 }
 
 /**
@@ -119,17 +121,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       entry.supervise === false ? undefined : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable });
     let bot: ControlBot | undefined;
     if (options.chat) {
-      // Create any missing channels here, with the environment the owner started Orchid with, so
-      // no separate `orchid discord setup` (which an agent cannot run without the token) is needed.
-      const names = { ...DEFAULT_CHANNELS, ...(entry.channels ?? (multi ? prefixedChannels(entry.name) : {})) };
-      try {
-        await options.chat.client.connect();
-        const setup = await setupChannels(options.chat.client, names);
-        if (setup.created.length) log(`[${entry.name}] Discord: created ${setup.created.join(", ")}.`);
-        for (const f of setup.failed) log(`[${entry.name}] Discord: could not set up ${f.name}: ${f.error}`);
-      } catch (err) {
-        log(`[${entry.name}] Discord channel setup failed: ${(err as Error).message}`);
-      }
+      // The bot finds its channels by saved id, and creates or recreates what is missing, with
+      // the environment the owner started Orchid with (an agent cannot, without the token).
       bot = new ControlBot(options.chat.client, {
         ownerId: options.chat.ownerId,
         project,
@@ -139,8 +132,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         label: multi ? entry.name : undefined,
         pollMs: options.pollMs,
         shared: multi ? { registerCommands: i === 0 } : undefined,
+        category: entry.category,
       });
       await bot.start();
+      const setup = bot.setup;
+      if (setup?.created.length) log(`[${entry.name}] Discord: created ${setup.created.join(", ")}.`);
+      if (setup?.recreated.length) log(`[${entry.name}] Discord: ${setup.recreated.join(", ")} had been deleted; made again.`);
+      if (setup?.moved.length) log(`[${entry.name}] Discord: moved ${setup.moved.join(", ")} into the category.`);
+      for (const f of setup?.failed ?? []) log(`[${entry.name}] Discord: could not set up ${f.name}: ${f.error}`);
       log(`[${entry.name}] Discord bot ready${options.chat.client.botName?.() ? ` as ${options.chat.client.botName()}` : ""}.`);
     }
     if (supervisor) {

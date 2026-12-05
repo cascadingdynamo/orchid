@@ -116,6 +116,16 @@ export interface Forum {
   tags: Record<string, string>;
 }
 
+export type ChannelKind = "text" | "forum" | "category";
+
+export interface ChannelInfo {
+  id: string;
+  name: string;
+  kind: ChannelKind | "other";
+  /** The category it sits in. */
+  parentId?: string;
+}
+
 export interface ChatClient {
   connect(): Promise<void>;
   disconnect(): Promise<void>;
@@ -164,10 +174,18 @@ export interface ChatClient {
   onCommand(handler: CommandHandler): void;
 
   /**
-   * Create a text channel or a forum and return its id. Optional; needs Manage Channels,
-   * and a forum needs the server's Community mode.
+   * Create a text channel, a forum or a category and return its id, inside `parentId` (a
+   * category) when given. Optional; needs Manage Channels, and a forum needs Community mode.
    */
-  createChannel?(name: string, kind: "text" | "forum"): Promise<string>;
+  createChannel?(name: string, kind: ChannelKind, parentId?: string): Promise<string>;
+  /** A channel by id, or undefined when it no longer exists. Lets Orchid keep ids instead of names. */
+  channelInfo?(id: string): Promise<ChannelInfo | undefined>;
+  /** Find a category by name and return its id. */
+  resolveCategory?(name: string): Promise<string>;
+  /** Put a channel in a category. */
+  moveChannel?(id: string, parentId: string): Promise<void>;
+  /** A forum by id, creating any of `tagNames` it lacks. */
+  forumById?(id: string, tagNames: string[]): Promise<Forum>;
 
   /** Find a forum channel by name, creating any of `tagNames` it lacks. */
   resolveForum(name: string, tagNames: string[]): Promise<Forum>;
