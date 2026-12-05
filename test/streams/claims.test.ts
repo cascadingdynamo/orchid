@@ -55,6 +55,12 @@ describe("claims carry their proof", () => {
     ["Done with #12 when CI went green.", "Done with #12 (#12: built on `orchid/parser`, not landed yet) when CI went green."],
     ["#12 has been merged into main.", "#12 has been merged into main (#12: built on `orchid/parser`, not landed yet)."],
     ["#13 is done.", "#13 is done (PR #41)."],
+    // The re-review's misses: a label before a colon, a pronoun for the subject, and "wrapped up".
+    ["#12: done.", "#12: done (#12: built on `orchid/parser`, not landed yet)."],
+    ["Checked #12; it is complete.", "Checked #12; it is complete (#12: built on `orchid/parser`, not landed yet)."],
+    ["No longer blocked on #12, it's done.", "No longer blocked on #12, it's done (#12: built on `orchid/parser`, not landed yet)."],
+    ["Wrapped up #12 — all tests pass.", "Wrapped up #12 — all tests pass (#12: built on `orchid/parser`, not landed yet)."],
+    ["T3: finished.", "T3: finished (T3: running, not built yet)."],
   ];
   it.each(CLAIMS)("true positive: %s", (before, after) => {
     expect(proveClaims(world(), before).text).toBe(after);
@@ -72,6 +78,13 @@ describe("claims carry their proof", () => {
     "Is #12 done?",
     "#12 isn't fixed.",
     "When #12 is merged, I'll start T3.",
+    // The re-review's false notes: a claim about something else that names #12, and a merge that is not a landing.
+    "I closed the duplicate of #12.",
+    "Closed the dupe of issue #12 as a copy.",
+    "Merged the fix for #12 into the stream branch.",
+    "Merged T1 into `orchid/parser` for the next build.",
+    "Merged the fix for #12 into its worktree branch.",
+    "Looked at #12; it's not done yet.",
   ];
   it.each(NOT_CLAIMS)("leaves alone: %s", (text) => {
     const ledger = world();
