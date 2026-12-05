@@ -92,6 +92,25 @@ const EXEC_SUB_ACTIONS = { bisect: "run", submodule: "foreach" };
  * would rewrite protected files there. Its work lands through PRs.
  */
 const TREE_WRITERS = new Set(["checkout", "switch", "restore", "reset", "merge", "rebase", "cherry-pick", "revert", "read-tree", "stash", "am", "apply", "pull", "clean", "rm", "mv", "update-index", "checkout-index"]);
+/**
+ * Bringing the main checkout up to date with landed work: `git merge --ff-only <remote>/<base>`,
+ * and `git pull --ff-only` (optionally `<remote> <base>`). Only fast-forwards to the base on the
+ * remote, which holds only work that landed through a PR (protected changes held for the owner);
+ * the daemon's watch takes the new tree's protected files as the baseline (watch.ts).
+ */
+function fastForwardToBase(sub, args, scope) {
+    const remote = scope.remote ?? "origin";
+    const base = scope.base ?? "main";
+    const opts = args.filter((a) => a.startsWith("-"));
+    const rest = args.filter((a) => !a.startsWith("-"));
+    if (!opts.includes("--ff-only") || opts.some((o) => !["--ff-only", "-q", "--quiet"].includes(o)))
+        return false;
+    if (sub === "merge")
+        return rest.length === 1 && rest[0] === `${remote}/${base}`;
+    if (sub === "pull")
+        return rest.length === 0 || (rest.length === 2 && rest[0] === remote && rest[1] === base);
+    return false;
+}
 /** The read-only forms of those subcommands. */
 function readsOnly(sub, args) {
     if (sub === "stash")
@@ -221,8 +240,8 @@ function gitProblem(words, at, scope) {
                 return `\`git ${sub} ${p}\` rewrites a protected file: ${problem}`;
         }
     }
-    if (scope.kind === "orchestrator" && TREE_WRITERS.has(sub) && !readsOnly(sub, args) && [dir, ...trees].some((d) => inMainCheckout(scope.root, d))) {
-        return `\`git ${sub}\` rewrites files in the main checkout, which is the owner's. Do the work in a stream's worktree; it lands through a PR (orchid stream pr).`;
+    if (scope.kind === "orchestrator" && TREE_WRITERS.has(sub) && !readsOnly(sub, args) && !fastForwardToBase(sub, args, scope) && [dir, ...trees].some((d) => inMainCheckout(scope.root, d))) {
+        return `\`git ${sub}\` rewrites files in the main checkout, which is the owner's. Do the work in a stream's worktree; it lands through a PR (orchid stream pr). To bring the checkout up to date: \`git fetch ${scope.remote ?? "origin"} ${scope.base ?? "main"}\` then \`git merge --ff-only ${scope.remote ?? "origin"}/${scope.base ?? "main"}\`.`;
     }
     return undefined;
 }

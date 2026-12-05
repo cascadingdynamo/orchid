@@ -449,7 +449,7 @@ export function preToolUse(payload, ctx) {
             const role = hookRole(payload, ctx);
             const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
             const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, ctx.project.paths.root)) : undefined;
-            const problem = shellAuthorityProblem(String(input.command ?? ""), { kind: role, root: ctx.project.paths.root, worktree, cwd: payload.cwd });
+            const problem = shellAuthorityProblem(String(input.command ?? ""), { kind: role, root: ctx.project.paths.root, worktree, cwd: payload.cwd, base: baseOf(ctx.config), remote: remoteOf(ctx.config) });
             if (problem) {
                 ctx.project.ledger.logEvent("guard.denied", { tool, rule: "shell_authority", command: String(input.command ?? "").slice(0, 300) }, "hook");
                 return deny(`Orchid: ${problem}`);

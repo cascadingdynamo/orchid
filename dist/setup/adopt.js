@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { writeProtected } from "../authority/protected-write.js";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, laneMinimum, loadConfig } from "../config.js";
@@ -305,8 +306,12 @@ export function applyAdopt(root) {
             kept.push(rel);
             continue;
         }
-        mkdirSync(path.dirname(to), { recursive: true });
-        copyFileSync(from, to);
+        if (rel === CONFIG_FILE)
+            writeProtected(to, readFileSync(from, "utf8"));
+        else {
+            mkdirSync(path.dirname(to), { recursive: true });
+            copyFileSync(from, to);
+        }
         copied.push(rel);
     }
     return { copied, kept, settings: syncClaudeAttribution(root, loadConfig(root).attribution) };
