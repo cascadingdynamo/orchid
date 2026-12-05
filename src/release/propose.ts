@@ -14,8 +14,8 @@ const KEY = "release.proposals";
 
 export interface Proposal {
   milestone: string;
-  /** "asked": waiting; "approved": the owner said yes, release pending; "released", "declined", "nothing", "failed". */
-  status: "asked" | "approved" | "released" | "declined" | "nothing" | "failed";
+  /** "asked": waiting; "approved": the owner said yes, release pending; "pending": its release PR waits to merge; "released", "declined", "nothing", "failed". */
+  status: "asked" | "approved" | "pending" | "released" | "declined" | "nothing" | "failed";
   question?: number;
   version?: string;
   at: string;

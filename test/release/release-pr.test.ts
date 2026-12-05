@@ -1,0 +1,180 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli/app.js";
+import { loadConfig } from "../../src/config.js";
+import { FakePullRequests } from "../../src/forge/pulls.js";
+import type { CheckRun, CiSource } from "../../src/github/ci.js";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { FakeReleasePublisher } from "../../src/release/publisher.js";
+import { completeReleases, pendingReleases } from "../../src/release/through-pr.js";
+import { realShell, type Shell } from "../../src/update/update.js";
+import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+
+/**
+ * Where main is protected, a release that writes files lands its version commit through a PR
+ * and is tagged once that PR merges with green CI (issue #55, ADR #47).
+ */
+
+const NOW = new Date("2026-12-05T12:00:00Z");
+
+class FakeCi implements CiSource {
+  readonly runs = new Map<string, CheckRun[]>();
+  async checkRuns(sha: string): Promise<CheckRun[]> {
+    return this.runs.get(sha) ?? [];
+  }
+  set(sha: string, conclusion: string) {
+    this.runs.set(sha, [{ name: "ubuntu", status: "completed", conclusion }]);
+  }
+}
+
+function world() {
+  const remote = path.join(tempDir(), "remote.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  const repo = tempRepo();
+  git(repo, "remote", "add", "origin", remote);
+  mkdirSync(path.join(repo, ".github", "workflows"), { recursive: true });
+  writeFileSync(path.join(repo, ".github", "workflows", "ci.yml"), "name: CI\n");
+  writeFileSync(path.join(repo, ".gitignore"), ".orchid/\n");
+  writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "x", version: "0.0.0" }, null, 2) + "\n");
+  writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ github: { repo: "me/app" }, merge: { requiredChecks: ["ubuntu"] }, release: { checks: [], requireFreshDocs: false } }));
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "feat: a");
+  git(repo, "push", "-q", "origin", "main");
+  const pulls = new FakePullRequests();
+  pulls.headOf = (branch) => {
+    try {
+      return git(remote, "rev-parse", `refs/heads/${branch}`);
+    } catch {
+      return undefined;
+    }
+  };
+  // The forge makes a merge commit on main whose second parent is the PR's head.
+  pulls.onMerge = (pr) => {
+    git(repo, "fetch", "-q", "origin", "main");
+    const merge = git(repo, "commit-tree", `${pr.headSha}^{tree}`, "-p", "origin/main", "-p", pr.headSha!, "-m", `Merge pull request #${pr.number}`);
+    git(repo, "push", "-q", "origin", `${merge}:refs/heads/main`);
+  };
+  const ci = new FakeCi();
+  const publisher = new FakeReleasePublisher();
+  const orchid = async (...argv: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    let code: number;
+    try {
+      code = await runCli(argv, { cwd: repo, env: {}, out: (t) => out.push(t), err: (t) => err.push(t), now: () => NOW, releases: publisher, ci, pulls });
+    } catch (e) {
+      code = 1;
+      err.push((e as Error).message);
+    }
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  };
+  // A fresh Project each time: the same ledger a restarted daemon would open.
+  const ledger = () => new Project(projectPaths(repo, {}), new FakeSessionProbe()).ledger;
+  const complete = (shell: Shell = realShell) => completeReleases({ ledger: ledger(), root: repo, shell, config: loadConfig(repo), pulls, ci, publisher });
+  ci.set(git(repo, "rev-parse", "HEAD"), "success");
+  return { repo, remote, pulls, ci, publisher, orchid, ledger, complete };
+}
+
+describe("a release through a PR where main is protected", () => {
+  it("opens a PR with the version bump on release/<tag> and pushes nothing to main", async () => {
+    const w = world();
+    const head = git(w.repo, "rev-parse", "HEAD");
+    const res = await w.orchid("release");
+    expect(res.err).toBe("");
+    expect(res.code).toBe(0);
+    expect(res.out).toContain("Opened PR #100 for v0.1.0; it is tagged and published once CI is green and it merges.");
+    expect(git(w.remote, "rev-parse", "main")).toBe(head);
+    expect(git(w.repo, "rev-parse", "HEAD")).toBe(head);
+    expect(git(w.repo, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+    expect(git(w.repo, "status", "--porcelain")).toBe("");
+    expect(git(w.repo, "tag", "--list") + git(w.remote, "tag", "--list")).toBe("");
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    expect(git(w.remote, "rev-parse", `${tip}^`)).toBe(head);
+    expect(JSON.parse(git(w.remote, "show", `${tip}:package.json`)).version).toBe("0.1.0");
+    expect(git(w.remote, "show", `${tip}:CHANGELOG.md`)).toContain("0.1.0");
+    const pr = w.pulls.prs[0]!;
+    expect(pr).toMatchObject({ head: "release/v0.1.0", base: "main", title: "release: v0.1.0" });
+    expect(pr.body).toContain("### Added");
+    expect(pendingReleases(w.ledger())).toEqual([expect.objectContaining({ tag: "v0.1.0", pr: 100, headSha: tip, from: head, status: "open" })]);
+
+    // A second run does not open another PR: it reports the one in flight.
+    const again = await w.orchid("release");
+    expect(again.code).toBe(0);
+    expect(again.out).toContain("Release v0.1.0 waits on PR #100: CI on");
+    expect(w.pulls.prs).toHaveLength(1);
+  });
+
+  it("after a green merge, tags the release commit on main and pushes only the tag, reported once", async () => {
+    const w = world();
+    await w.orchid("release");
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    w.ci.set(tip, "success");
+    const lines = await w.complete();
+    expect(lines).toEqual([expect.stringMatching(/^Released v0.1.0: PR #100 merged, and v0.1.0 is tagged at \w{7} and pushed. https:\/\/example.test\/releases\/v0.1.0$/)]);
+    expect(w.pulls.calls).toContain(`merge 100 ${tip}`);
+    expect(git(w.remote, "rev-parse", "v0.1.0^{commit}")).toBe(tip);
+    expect(git(w.remote, "cat-file", "-t", "v0.1.0")).toBe("tag");
+    expect(git(w.remote, "rev-parse", "main^2")).toBe(tip);
+    expect(git(w.remote, "for-each-ref", "--format=%(refname)", "refs/heads")).toBe("refs/heads/main");
+    expect(w.publisher.created).toEqual([expect.objectContaining({ tag: "v0.1.0", target: tip })]);
+    expect(pendingReleases(w.ledger())[0]!.status).toBe("released");
+    expect(await w.complete()).toEqual([]);
+    // The main checkout is fast-forwarded, and the version, tag and changelog agree.
+    expect(git(w.repo, "rev-parse", "HEAD")).toBe(git(w.remote, "rev-parse", "main"));
+    expect((await w.orchid("release", "check")).out).toContain("agree");
+  });
+
+  it("does not merge or tag while the checks are red, and says so once", async () => {
+    const w = world();
+    await w.orchid("release");
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    w.ci.set(tip, "failure");
+    expect(await w.complete()).toEqual([`Release v0.1.0 waits on PR #100: CI on ${tip.slice(0, 7)} is not green (failed: ubuntu).`]);
+    expect(await w.complete()).toEqual([]);
+    expect(w.pulls.calls.some((c) => c.startsWith("merge"))).toBe(false);
+    expect(git(w.repo, "tag", "--list") + git(w.remote, "tag", "--list")).toBe("");
+    expect(pendingReleases(w.ledger())[0]!.status).toBe("open");
+  });
+
+  it("cancels the release when its PR is closed unmerged, once, and a new run opens a new PR", async () => {
+    const w = world();
+    await w.orchid("release");
+    w.pulls.prs[0]!.state = "closed";
+    expect(await w.complete()).toEqual(["Release PR #100 for v0.1.0 was closed without merging, so v0.1.0 is cancelled. Run orchid release to start again."]);
+    expect(await w.complete()).toEqual([]);
+    expect(pendingReleases(w.ledger())[0]!.status).toBe("cancelled");
+    expect(git(w.remote, "tag", "--list")).toBe("");
+
+    const res = await w.orchid("release");
+    expect(res.out).toContain("Opened PR #101 for v0.1.0");
+  });
+
+  it("resumes after a restart between the merge and the tag, merging only once", async () => {
+    const w = world();
+    await w.orchid("release");
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    w.ci.set(tip, "success");
+    const noTagPush: Shell = {
+      run: (cmd, args, cwd, env) => (cmd === "git" && args[0] === "push" && args.some((a) => a.startsWith("refs/tags/")) ? { code: 1, stdout: "", stderr: "fatal: unable to access remote" } : realShell.run(cmd, args, cwd, env)),
+    };
+    const first = await w.complete(noTagPush);
+    expect(first[0]).toMatch(/^Release v0.1.0 \(PR #100\) stopped: v0.1.0 is tagged at \w{7} here, but pushing the tag failed/);
+    expect(pendingReleases(w.ledger())[0]!.status).toBe("merged");
+    expect(git(w.remote, "tag", "--list")).toBe("");
+
+    const second = await w.complete();
+    expect(second[0]).toMatch(/^Released v0.1.0/);
+    expect(w.pulls.calls.filter((c) => c.startsWith("merge"))).toEqual([`merge 100 ${tip}`]);
+    expect(git(w.remote, "rev-parse", "v0.1.0^{commit}")).toBe(tip);
+  });
+
+  it("previews the PR in a dry run and changes nothing", async () => {
+    const w = world();
+    const res = await w.orchid("release", "--dry-run");
+    expect(res.out).toContain("A real run would commit the version on release/v0.1.0 and open a PR into main");
+    expect(w.pulls.prs).toHaveLength(0);
+    expect(readFileSync(path.join(w.repo, "package.json"), "utf8")).toContain('"0.0.0"');
+  });
+});
