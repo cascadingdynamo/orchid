@@ -6,7 +6,9 @@ import { effectiveMode } from "../ledger/modes.js";
 import { checksState, describeChecks } from "../forge/pulls.js";
 import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
-import { afterRevertLanded, gitWorkProbe, tasksInBranch } from "./landed.js";
+import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
+import { savedPr } from "./work-state.js";
+import { requestBlindReview } from "./blind-review.js";
 /** Files that mean the repository runs CI on its forge. */
 const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", ".gitea/workflows", ".woodpecker.yml", ".woodpecker"];
 function git(cwd, args) {
@@ -28,9 +30,7 @@ export function ciFiles(root) {
     }
     return undefined;
 }
-export const remoteOf = (config) => config.release?.remote ?? "origin";
-/** The default branch streams land on and releases gate on: the one resolver for both. */
-export const baseOf = (config) => config.merge?.base ?? config.release?.branch ?? "main";
+export { baseOf, remoteOf };
 /**
  * Whether streams must land through a PR: `merge.requirePr` when set, else on when the
  * repository has a remote, a forge and CI, since only then is there CI a local merge skips.
@@ -118,16 +118,7 @@ export function prTitle(stream, tasks) {
     return title.length > 120 ? `${title.slice(0, 117)}...` : title;
 }
 const prKey = (stream) => `github.pr:${stream}`;
-/** The PR saved on the stream, by number. */
-export function savedPr(ledger, stream) {
-    try {
-        const v = JSON.parse(ledger.getSetting(prKey(stream)) ?? "null");
-        return v?.number ? { number: v.number, url: v.url ?? "" } : undefined;
-    }
-    catch {
-        return undefined;
-    }
-}
+export { savedPr };
 /** The stream's PR: the one saved on it, else the newest from its branch. */
 export async function currentPr(ledger, pulls, stream) {
     const s = ledger.getStream(stream);
@@ -354,9 +345,12 @@ export function syncBase(root, config) {
     return git(root, ["merge", "-q", "--ff-only", `${remote}/${base}`]) === undefined ? `Fetched ${remote}/${base} but could not fast-forward ${base}.` : `${base} is now at ${remote}/${base}.`;
 }
 /** A merged stream frees its waiters, and every open stream with work left gets a task to merge main in. */
-export function afterMerged(ledger, name) {
+export function afterMerged(ledger, name, root) {
     // A revert that landed undoes its stream's work: those tasks are planned again.
     afterRevertLanded(ledger, name);
+    // Every landed stream gets a blind adversarial review (blind-review.ts); the diff is pinned now,
+    // before cleanup can delete the branch.
+    requestBlindReview(ledger, name, root);
     for (const other of ledger.listStreams()) {
         if (other.id === name)
             continue;

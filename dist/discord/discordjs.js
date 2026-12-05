@@ -3,6 +3,7 @@ import { createWriteStream, rmSync } from "node:fs";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { guildAccessMessage } from "./invite.js";
+import { RETIRED_TAGS } from "./forum-tags.js";
 import { ATTACHMENT_CAP } from "./attachments.js";
 /** A message's files, for ChatMessage. */
 function attachmentsOf(message) {
@@ -502,22 +503,24 @@ export class DiscordJsChatClient {
         await channel.setParent(parentId, { lockPermissions: false });
     }
     async forumById(id, tagNames) {
-        let forum = await this.forumChannel(id);
+        return this.ensureTags(await this.forumChannel(id), tagNames);
+    }
+    /**
+     * Add the tags the forum lacks, dropping the ones Orchid no longer uses (RETIRED_TAGS), so the
+     * set stays within Discord's 20 when Orchid's own tags change.
+     */
+    async ensureTags(forum, tagNames) {
         const missing = tagNames.filter((t) => !forum.availableTags.some((x) => x.name === t));
-        if (missing.length)
-            forum = await forum.setAvailableTags([...forum.availableTags, ...missing.map((name) => ({ name }))]);
+        const kept = forum.availableTags.filter((x) => !RETIRED_TAGS.includes(x.name));
+        if (missing.length || kept.length !== forum.availableTags.length)
+            forum = await forum.setAvailableTags([...kept, ...missing.map((name) => ({ name }))]);
         return { id: forum.id, tags: Object.fromEntries(forum.availableTags.map((t) => [t.name, t.id])) };
     }
     async resolveForum(name, tagNames) {
         const match = (await this.guildChannels()).find((c) => c?.name === name && c.type === ChannelType.GuildForum);
         if (!match)
             throw new Error(`No forum channel named ${name}; turn on Community mode and create it`);
-        let forum = await this.forumChannel(match.id);
-        const missing = tagNames.filter((t) => !forum.availableTags.some((x) => x.name === t));
-        if (missing.length) {
-            forum = await forum.setAvailableTags([...forum.availableTags, ...missing.map((name) => ({ name }))]);
-        }
-        return { id: forum.id, tags: Object.fromEntries(forum.availableTags.map((t) => [t.name, t.id])) };
+        return this.ensureTags(await this.forumChannel(match.id), tagNames);
     }
     async createForumPost(forumId, title, content, tagIds) {
         const forum = await this.forumChannel(forumId);

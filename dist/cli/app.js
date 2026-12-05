@@ -41,6 +41,13 @@ import { SEVERITIES, STREAM_STATUSES } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
 import { usageLines } from "../streams/usage.js";
 import { afterMerged, baseOf, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
+import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
+import { clearLanding, landingProof, progressLine, statusLabel } from "../streams/work-state.js";
+import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
+import { formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
+import { askOwnerOverride } from "../ledger/override.js";
+import { needsReproduction } from "../streams/verify.js";
+import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
 import { landStream } from "../streams/land.js";
 import { revertStream } from "../streams/revert.js";
@@ -80,6 +87,11 @@ function parseIntStrict(value) {
     return n;
 }
 const collect = (value, previous) => [...previous, value];
+/** " (PR #40 https://...)" after a landed task's state: what proves it is on the default branch. */
+const proofNote = (ledger, t) => {
+    const proof = t.status === "done" ? landingProof(ledger, t) : undefined;
+    return proof ? ` (${proof.label}${proof.url ? ` ${proof.url}` : ""})` : "";
+};
 const list = (value) => value.split(",").map((s) => s.trim()).filter(Boolean);
 function describeReconcile(r) {
     const lines = [];
@@ -361,6 +373,13 @@ export async function runCli(argv, deps) {
             });
             result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
         }
+        // An incomplete self-check is the owner's call alone: an agent's reason goes to them as a
+        // question, with Orchid's recommendation, and never moves the task by itself.
+        if (!result.ok && to === "done" && result.gate === "selfcheck" && opts.reason) {
+            const head = gitState(taskWorktree(ctx, task)).commit?.slice(0, 10) ?? "unknown";
+            const q = askOwnerOverride(p.ledger, selfcheckTag(id), head, `Call ${id} (${task.title}) built with an incomplete self-check? The worker says: "${opts.reason}". ${result.reason}`, "reject", "Have the worker map each line to a test first.");
+            result = { ...result, reason: `${result.reason} A reason does not pass this gate; the owner is asked (question #${q.id}).` };
+        }
         const mode = effectiveMode(p.ledger, config, result.gate, result.patch?.risk ? { ...task, risk: result.patch.risk } : task);
         const actor = deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? "agent" : "cli");
         // Warn mode makes an agent think twice: it goes past a warning only with a one-line reason.
@@ -415,6 +434,10 @@ export async function runCli(argv, deps) {
             deps.err(outcome.warning);
         p.ledger.updateTask(id, { status: to, ...(result.patch ?? {}) });
         if (to === "done") {
+            // A new done is new work on a branch: an older landing or verification no longer speaks for it.
+            clearLanding(p.ledger, id);
+            if (task.stream_id)
+                refreshRework(p.ledger, task.stream_id, taskWorktree(ctx, task), streamStart(p.ledger, task.stream_id, gitWorkProbe(p.paths.root, remoteOf(config), baseOf(config))));
             const fixed = markFixed(p.ledger, id, gitState(taskWorktree(ctx, task)).commit ?? undefined);
             if (fixed)
                 deps.err(`Bug #${fixed.id} is marked fixed. Record what to remember so it does not come back: orchid bug lesson ${fixed.id} "<one line>"`);
@@ -424,7 +447,8 @@ export async function runCli(argv, deps) {
             }
         }
         refresh();
-        deps.out(`${id}: ${to}`);
+        // Done on a branch is built: the word "done" alone claims more than the gate checked.
+        deps.out(`${id}: ${to === "done" ? statusLabel(p.ledger, p.ledger.getTask(id)) : to}`);
         return true;
     };
     let taskExit = 0;
@@ -754,15 +778,17 @@ export async function runCli(argv, deps) {
         const mode = effectiveMode(p.ledger, config, undefined, t);
         const runs = p.ledger.listRuns({ task_id: id, limit: 5 });
         const reviews = p.ledger.listEvents({ kind: "task.reviewed", limit: 100_000 }).filter((e) => e.payload.task === id).slice(-3);
+        const check = selfCheck(p.ledger, id);
         if (opts.json)
-            return json({ ...t, mode, runs, reviews: reviews.map((e) => e.payload) });
+            return json({ ...t, state: statusLabel(p.ledger, t), mode, runs, reviews: reviews.map((e) => e.payload), selfcheck: check ?? null });
         deps.out([
             `${t.id}: ${t.title}`,
-            `Status ${t.status} · lane ${t.lane}${t.stream_id ? ` · stream ${t.stream_id}` : ""}${t.risk ? ` · ${t.risk} risk` : ""}${t.issue ? ` · issue #${t.issue}` : ""}`,
+            `Status ${statusLabel(p.ledger, t)}${proofNote(p.ledger, t)} · lane ${t.lane}${t.stream_id ? ` · stream ${t.stream_id}` : ""}${t.risk ? ` · ${t.risk} risk` : ""}${t.issue ? ` · issue #${t.issue}` : ""}`,
             `Gate mode: ${mode}${mode === "strict" ? " (block, no ratchet exceptions, a clean adversarial review and evidence on the final commit)" : ""}`,
             t.plan_path ? `Plan: ${t.plan_path}` : "",
             t.depends_on.length ? `Depends on: ${t.depends_on.join(", ")}` : "",
             ...(runs.length ? ["Runs:", ...runs.map((r) => `  #${r.id} ${r.kind} ${r.exit_code === 0 ? "passed" : r.exit_code === null ? "running" : `failed (${r.exit_code})`} on ${r.commit_sha?.slice(0, 10) ?? "?"}${r.clean ? "" : " (dirty tree)"}: ${r.command}`)] : []),
+            ...(check ? formatSelfCheck(check) : t.status === "verifying" || t.status === "done" ? ["Self-check: none recorded."] : []),
             ...(reviews.length ? ["Reviews:", ...reviews.map((e) => `  ${e.payload.adversarial ? "adversarial " : ""}${e.payload.verdict} on ${String(e.payload.commit ?? "?").slice(0, 10)}${e.payload.summary ? `: ${e.payload.summary}` : ""}`)] : []),
         ]
             .filter(Boolean)
@@ -792,6 +818,7 @@ export async function runCli(argv, deps) {
     });
     const issuesCommand = program.command("issues").description("Issues on the forge: read one, or sync them as intake (needs github.repo in orchid.config.json and a logged-in gh, glab or tea).");
     registerForgeShowCommands(program, issuesCommand, { deps, open });
+    registerHonestyCommands(program, task, { deps, open, refresh, fail: () => (taskExit = 1) });
     issuesCommand
         .command("sync")
         .description("Pull issues labelled for Orchid in (queued, closes, retitles, milestones, priority:<n>), then file tasks as issues, keep milestones and epics, close finished issues with the PR linked, and update the Projects board.")
@@ -843,7 +870,7 @@ export async function runCli(argv, deps) {
             if (n)
                 epics.set(t.milestone, n);
         }
-        const rendered = renderRoadmap(p.ledger.listTasks(), { previous, repo: config.github?.repo, epics, kind: (id) => taskKind(p.ledger, id) });
+        const rendered = renderRoadmap(p.ledger.listTasks(), { previous, repo: config.github?.repo, epics, kind: (id) => taskKind(p.ledger, id), label: (t) => statusLabel(p.ledger, t) });
         const purpose = getPurpose(p.ledger);
         const text = purpose ? withPurposeSection(rendered, purpose) : rendered;
         if (!opts.write)
@@ -1124,7 +1151,7 @@ export async function runCli(argv, deps) {
             worktree: opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined,
         });
         if (opts.status === "merged")
-            afterMerged(p.ledger, name);
+            afterMerged(p.ledger, name, p.paths.root);
         refresh();
         deps.out(`${updated.id}: ${updated.status}`);
         const config = opts.status === "merged" ? loadConfig(p.paths.root) : undefined;
@@ -1270,8 +1297,8 @@ export async function runCli(argv, deps) {
         for (const x of streams) {
             const editor = activeEditor(p.ledger, x.id);
             const tasks = p.ledger.listTasks().filter((t) => t.stream_id === x.id);
-            const doneCount = tasks.filter((t) => t.status === "done").length;
-            deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? " (done, waiting to merge; holds no slot)" : ""}  ${x.lane}  ${doneCount}/${tasks.length} tasks done${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
+            const rework = reworkLine(reworkRatio(p.ledger, x.id));
+            deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? " (built, waiting to merge; holds no slot)" : ""}  ${x.lane}  ${progressLine(p.ledger, tasks)} tasks${rework ? `  ${rework}` : ""}${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
         }
     });
     program
@@ -1285,6 +1312,9 @@ export async function runCli(argv, deps) {
         if (opts.json)
             return json(next);
         const cmd = config.hookCommand;
+        // Verifiers and blind reviewers are fresh agents of their own, so they never hold up the next step.
+        for (const line of freshAgentWork(p, cmd))
+            deps.out(line);
         switch (next.action) {
             case "continue": {
                 const t = next.task;
@@ -1310,6 +1340,9 @@ export async function runCli(argv, deps) {
                 const t = next.task;
                 const file = next.exists ? next.plan : (draftFor(t.id) ?? next.plan);
                 deps.out([
+                    ...(needsReproduction(p.ledger, t)
+                        ? [`Reproduce issue #${t.issue} first: register an agent (--kind reviewer) and spawn the orchid:verifier subagent, never the implementer. It records \`${cmd} task repro ${t.id} --command "..." --output "..." --test "..."\`, or \`--cant "<why>"\`.`]
+                        : []),
                     `Plan ${t.id}: ${t.title}${next.waiting ? ` (meanwhile ${next.waiting})` : ""}.`,
                     `${next.exists ? "Its plan" : "Orchid drafted its plan from the roadmap"}: ${file}. Check Scope, Risk, Test plan and Files, delete the draft line if there is one, then run:`,
                     `${cmd} task ready ${t.id}`,
@@ -1620,6 +1653,7 @@ export async function runCli(argv, deps) {
             commit_sha: state.commit ?? undefined,
             clean: state.clean ?? undefined,
         });
+        noteRunBase(p.ledger, run.id, state.commit, p.paths.root, config);
         p.ledger.finishRun(run.id, blocked ? 1 : 0, Date.now() - started);
         if (opts.json) {
             json({ ...result, blocked, modes, run: run.id });
@@ -1752,6 +1786,7 @@ export async function runCli(argv, deps) {
         const last = p.ledger.listRuns({ task_id: taskId, limit: 200 }).filter((r) => r.kind === "ci" && r.commit_sha === sha).at(-1);
         if (!last || (last.exit_code === 0) !== ok) {
             const run = p.ledger.startRun({ task_id: taskId, stream_id: where.stream, kind: "ci", command: `github checks on ${short}`, cwd: where.cwd, branch: state.branch ?? undefined, commit_sha: sha, clean: true });
+            noteRunBase(p.ledger, run.id, sha, p.paths.root, config);
             p.ledger.finishRun(run.id, ok ? 0 : 1, 0);
             refresh();
         }

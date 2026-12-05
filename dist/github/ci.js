@@ -15,9 +15,19 @@ export class GhCiSource {
                 maxBuffer: 20 * 1024 * 1024,
             });
             const body = JSON.parse(stdout);
-            out.push(...body.check_runs.map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url })));
+            out.push(...body.check_runs.map((c) => ({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url })));
             if (body.check_runs.length < 100)
                 break;
+        }
+        return out;
+    }
+    async failures(sha) {
+        const out = [];
+        for (const run of (await this.checkRuns(sha)).filter((r) => r.status === "completed" && !PASSING.has(r.conclusion ?? "") && r.id)) {
+            const { stdout } = await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/check-runs/${run.id}/annotations`, "-f", "per_page=100"], { maxBuffer: 20 * 1024 * 1024 });
+            const rows = JSON.parse(stdout);
+            for (const a of rows.filter((x) => x.annotation_level === "failure"))
+                out.push({ path: a.path, title: a.title ?? undefined, message: a.message ?? undefined, url: run.url });
         }
         return out;
     }

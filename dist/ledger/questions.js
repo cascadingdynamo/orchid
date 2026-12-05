@@ -284,7 +284,7 @@ export function pollAnswer(q, counts) {
     return picked.join(", ");
 }
 /** Orchid's question tags that name the task they are about ("plan:T7", "heal:T7"). */
-const TASK_TAGS = ["plan", "spec", "regression", "followups", "ratchet-escalation", "heal"];
+const TASK_TAGS = ["plan", "spec", "regression", "followups", "ratchet-escalation", "heal", "repro", "selfcheck", "closecheck"];
 /** The task a question is about: from its tag, or the asking agent's task. */
 export function questionTaskId(q, agentTask) {
     if (!q.agent_id)

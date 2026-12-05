@@ -2,7 +2,8 @@ import { createServer } from "node:http";
 import { loadConfig } from "./config.js";
 import { renderStateMarkdown } from "./ledger/state.js";
 import { recommendationBadges } from "./ledger/questions.js";
-import { BOARD_STAGES, buildBoard } from "./streams/board.js";
+import { BOARD_STAGES, STAGE_LABELS, buildBoard } from "./streams/board.js";
+import { reworkLine } from "./streams/rework.js";
 const escape = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 /**
  * A read-only status page. It binds to 127.0.0.1 by default; to reach it from your
@@ -62,10 +63,10 @@ function renderBoard(board) {
     const cards = (list) => list.map((c) => `<span class="card${c.severity === "critical" ? " crit" : ""}" title="${escape(c.status)}, gates ${escape(c.mode)}">${escape(c.id)} ${escape(c.title)}${c.mode === "strict" || c.mode === "block" ? ` <small>[${escape(c.mode)}]</small>` : ""}</span>`).join("");
     const cap = board.budget.cap !== board.maxStreams ? ` (your cap ${board.maxStreams}; ${escape(board.budget.reason ?? "")})` : "";
     const rows = board.rows
-        .map((r) => `<tr><th>${escape(r.display)}<br><small>${escape(r.lane)}, ${escape(r.status)}<br>gates: ${escape(r.gates)}${r.editor ? `<br>${escape(r.editor.id)} on ${escape(r.editor.task ?? "?")}` : ""}</small></th>${BOARD_STAGES.map((st) => `<td>${cards(r.stages[st])}</td>`).join("")}</tr>`)
+        .map((r) => `<tr><th>${escape(r.display)}<br><small>${escape(r.lane)}, ${escape(r.status)}<br>gates: ${escape(r.gates)}${r.rework?.total ? `<br><span class="badge${r.rework.high ? " crit" : ""}">${escape(reworkLine(r.rework))}</span>` : ""}${r.editor ? `<br>${escape(r.editor.id)} on ${escape(r.editor.task ?? "?")}` : ""}</small></th>${BOARD_STAGES.map((st) => `<td>${cards(r.stages[st])}</td>`).join("")}</tr>`)
         .join("");
     const waiting = `<p>Waiting for a stream: ready ${board.waiting.ready.length}, planned ${board.waiting.planned.length}, inbox ${board.waiting.inbox.length}.</p>`;
-    return `<p>Stream slots: ${board.slots} of ${board.budget.cap}${cap}</p>${board.rows.length ? `<div class="wrap"><table><tr><th>Stream</th>${BOARD_STAGES.map((s) => `<th>${s}</th>`).join("")}</tr>${rows}</table></div>` : ""}${waiting}${board.warnings ? `<p>${escape(board.warnings)}</p>` : ""}${board.precision ? `<p><span class="badge" title="Of the tasks Orchid found itself, how many were fixed rather than dropped">${escape(board.precision)}</span></p>` : ""}${renderRecommendations(board)}`;
+    return `<p>Stream slots: ${board.slots} of ${board.budget.cap}${cap}</p>${board.rows.length ? `<div class="wrap"><table><tr><th>Stream</th>${BOARD_STAGES.map((s) => `<th>${STAGE_LABELS[s]}</th>`).join("")}</tr>${rows}</table></div>` : ""}${waiting}${board.warnings ? `<p>${escape(board.warnings)}</p>` : ""}${board.precision ? `<p><span class="badge" title="Of the tasks Orchid found itself, how many were fixed rather than dropped">${escape(board.precision)}</span></p>` : ""}${renderRecommendations(board)}`;
 }
 /** "Recommendations taken" with one badge per question kind; nothing before the first answer. */
 function renderRecommendations(board) {

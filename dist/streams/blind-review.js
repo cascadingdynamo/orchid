@@ -1,0 +1,99 @@
+import { spawnSync } from "node:child_process";
+import { streamStart } from "./landed.js";
+import { savedPr } from "./work-state.js";
+import { taskChecklist } from "./verify.js";
+const key = (stream) => `review.blind:${stream}`;
+export const evidenceKey = (task) => `task.evidence:${task}`;
+export function blindReview(ledger, stream) {
+    try {
+        return JSON.parse(ledger.getSetting(key(stream)) ?? "null") ?? undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+function save(ledger, r) {
+    ledger.setSetting(key(r.stream), JSON.stringify(r));
+}
+/** A stream landed: ask for its blind review, pinning the diff before the branch can be deleted. */
+export function requestBlindReview(ledger, stream, root) {
+    const existing = blindReview(ledger, stream);
+    if (existing)
+        return existing;
+    const branch = ledger.getStream(stream)?.branch;
+    const head = root && branch ? spawnSync("git", ["-C", root, "rev-parse", "--verify", "-q", `refs/heads/${branch}`], { encoding: "utf8" }).stdout?.trim() || undefined : undefined;
+    const r = { stream, start: streamStart(ledger, stream), head, status: "pending", findings: [] };
+    save(ledger, r);
+    ledger.logEvent("stream.blind_review_requested", { stream, start: r.start ?? null, head: r.head ?? null });
+    return r;
+}
+export function pendingBlindReviews(ledger) {
+    return ledger
+        .listStreams()
+        .map((s) => blindReview(ledger, s.id))
+        .filter((r) => r?.status === "pending");
+}
+/**
+ * What the blind reviewer is given: the goal and the diff, nothing the author wrote about it.
+ * Plans, stream notes, handoffs and agent summaries are left out on purpose.
+ */
+export function blindBrief(ledger, stream, cmd = "orchid") {
+    const r = blindReview(ledger, stream);
+    const s = ledger.getStream(stream);
+    if (!s)
+        throw new Error(`No stream ${stream}.`);
+    const tasks = ledger.listTasks().filter((t) => t.stream_id === stream && t.status !== "dropped");
+    const pr = savedPr(ledger, stream);
+    const goal = (t) => [`- ${t.title}${t.issue ? ` (issue #${t.issue})` : ""}`, ...taskChecklist(ledger, t).filter((p) => p !== t.title).map((p) => `  - ${p}`)];
+    const range = r?.start && r.head ? `${r.start}..${r.head}` : s.branch ? `<base>...${s.branch}` : "the PR's diff";
+    return [
+        `# Blind review of stream ${stream}`,
+        "",
+        "## Goal",
+        ...tasks.flatMap(goal),
+        "",
+        "## The change",
+        `- Diff: \`git diff ${range}\`${pr ? ` (PR #${pr.number}${pr.url ? `, ${pr.url}` : ""})` : ""}.`,
+        `- Work in a scratch clone, never the project's checkout: \`git clone -q --no-local <project root> <tmp dir>\`, then \`git checkout ${r?.head ?? "<head>"}\` and install there.`,
+        "",
+        "## Your job",
+        "Break it. Run the code with inputs it does not expect, follow the undo and error paths, and check every goal point against what the diff really does.",
+        "Report only what you reproduced, each with the failure scenario and the exact command and output that shows it:",
+        `  ${cmd} review finding ${stream} --title "<short>" --scenario "<what a user does and what goes wrong>" --evidence "<command and its output>"`,
+        `Finish with \`${cmd} review done ${stream}\`. Do not read the stream's notes, plans or handoffs: this review is blind on purpose.`,
+    ].join("\n");
+}
+/** A finding the reviewer reproduced: an inbox task with its evidence, filed as an issue by the record. */
+export function recordFinding(ledger, stream, f, actor) {
+    const r = blindReview(ledger, stream) ?? requestBlindReview(ledger, stream);
+    if (!f.scenario.trim() || !f.evidence.trim())
+        throw new Error("A finding needs the failure scenario and the command and output that show it.");
+    const n = ledger.listTasks().filter((t) => t.id.startsWith(`REV-${stream}-`)).length + 1;
+    const parent = ledger.listTasks().find((t) => t.stream_id === stream);
+    const task = ledger.addTask({ id: `REV-${stream}-${n}`, title: f.title, status: "inbox", lane: "fix", ...(parent ? { parent: parent.id } : {}) });
+    ledger.setSetting(evidenceKey(task.id), JSON.stringify({ scenario: f.scenario, evidence: f.evidence, stream, head: r.head ?? null }));
+    save(ledger, { ...r, findings: [...r.findings, task.id] });
+    ledger.logEvent("stream.blind_finding", { stream, task: task.id, title: f.title }, actor);
+    return task;
+}
+export function finishBlindReview(ledger, stream, actor) {
+    const r = blindReview(ledger, stream);
+    if (!r)
+        throw new Error(`Stream ${stream} has no blind review to finish.`);
+    const done = { ...r, status: "done", verdict: r.findings.length ? "issues" : "clean" };
+    save(ledger, done);
+    ledger.logEvent("stream.reviewed", { stream, blind: true, adversarial: true, verdict: done.verdict, findings: done.findings, commit: r.head ?? null }, actor);
+    return done;
+}
+/** The evidence a finding carries, as lines for its issue body. */
+export function evidenceLines(ledger, taskId) {
+    try {
+        const e = JSON.parse(ledger.getSetting(evidenceKey(taskId)) ?? "null");
+        if (!e)
+            return [];
+        return ["", `Found by the blind review of stream ${e.stream}${e.head ? ` at ${e.head.slice(0, 10)}` : ""}.`, "", `**Scenario:** ${e.scenario}`, "", "**Evidence:**", "```", e.evidence, "```"];
+    }
+    catch {
+        return [];
+    }
+}

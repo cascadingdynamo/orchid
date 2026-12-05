@@ -30,7 +30,7 @@ export function registerDirectionCommands(program, stream, roadmap, ctx) {
     });
     roadmap
         .command("show", { isDefault: true })
-        .description("The purpose, each release goal with how it serves it and its progress (built, landed, left), and what waits in Next release.")
+        .description("The purpose, each release goal with how it serves it and its progress (built, landed, verified), and what waits in Next release.")
         .action(() => deps.out(roadmapView(ctx.open().ledger)));
     const goal = program.command("goal").description(`Release goals: the milestones work may serve. Only the owner sets them; an agent's goal set asks the owner. Work that serves none waits in ${NEXT_RELEASE}.`);
     goal

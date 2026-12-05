@@ -186,6 +186,7 @@ function fromRaw(r) {
         labels: r.labels.map((l) => l.name),
         milestone: r.milestone?.title ?? null,
         url: r.html_url,
+        author: r.user?.login ?? undefined,
     };
 }
 /** In-memory issues for tests. */
@@ -299,6 +300,11 @@ export async function syncIssues(ledger, source, label) {
             continue;
         }
         const { lane, severity } = laneAndSeverity(issue.labels);
+        // The body and author, for the task's "Done when" lines, the close checklist and the verify step.
+        if (issue.body !== undefined && ledger.getSetting(`github.body:${issue.number}`) !== issue.body)
+            ledger.setSetting(`github.body:${issue.number}`, issue.body);
+        if (issue.author && ledger.getSetting(`github.author:${issue.number}`) !== issue.author)
+            ledger.setSetting(`github.author:${issue.number}`, issue.author);
         if (!task) {
             if (issue.state === "closed")
                 continue;
@@ -352,7 +358,7 @@ export async function syncIssues(ledger, source, label) {
             const stream = task.stream_id ? ` in stream ${task.stream_id}` : "";
             const text = {
                 running: `Orchid started work on this${stream}.`,
-                verifying: `The work${stream} is finished and being verified.`,
+                verifying: `The work${stream} is built and in review.`,
                 blocked: `Orchid paused this${stream}: it is waiting on a question.`,
             };
             await source.comment(issue.number, text[task.status]);

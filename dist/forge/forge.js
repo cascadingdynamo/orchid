@@ -14,10 +14,10 @@ const DEFAULT_HOST = { github: "github.com", gitlab: "gitlab.com", gitea: "codeb
 export function forgeLinks(kind, repo, host = DEFAULT_HOST[kind]) {
     const web = `https://${host}/${repo}`;
     if (kind === "gitlab")
-        return { issue: (n) => `${web}/-/issues/${n}`, pull: (n) => `${web}/-/merge_requests/${n}` };
+        return { issue: (n) => `${web}/-/issues/${n}`, pull: (n) => `${web}/-/merge_requests/${n}`, commit: (sha) => `${web}/-/commit/${sha}` };
     if (kind === "gitea")
-        return { issue: (n) => `${web}/issues/${n}`, pull: (n) => `${web}/pulls/${n}` };
-    return { issue: (n) => `${web}/issues/${n}`, pull: (n) => `${web}/pull/${n}` };
+        return { issue: (n) => `${web}/issues/${n}`, pull: (n) => `${web}/pulls/${n}`, commit: (sha) => `${web}/commit/${sha}` };
+    return { issue: (n) => `${web}/issues/${n}`, pull: (n) => `${web}/pull/${n}`, commit: (sha) => `${web}/commit/${sha}` };
 }
 /** The forge for a remote URL and setting, or why there is none. */
 export function detectForge(remoteUrl, setting = {}, repoOverride) {

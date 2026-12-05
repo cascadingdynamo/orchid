@@ -1,3 +1,4 @@
+import { workState } from "../streams/work-state.js";
 import { NEXT_RELEASE } from "./goals.js";
 const KEY = (task) => `task.serves:${task}`;
 const FOUND = (task) => `task.found:${task}`;
@@ -51,7 +52,8 @@ export function precision(ledger) {
     for (const t of ledger.listTasks()) {
         if (foundBy(ledger, t.id) !== "orchid")
             continue;
-        if (t.status === "done")
+        const state = workState(ledger, t);
+        if (state === "landed" || state === "verified")
             p.fixed++;
         else if (t.status === "dropped")
             p.dropped++;

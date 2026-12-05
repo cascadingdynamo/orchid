@@ -1,7 +1,8 @@
 import { consumeAnswer, isYes } from "../ledger/answers.js";
+import { workState } from "../streams/work-state.js";
 import { planRelease } from "./release.js";
 /**
- * When every task in a milestone is finished, Orchid asks the owner whether to release (a
+ * When every task in a milestone has landed (or was dropped), Orchid asks the owner whether to release (a
  * confirm question). It never releases on its own: only an approved question leads to a
  * release, and it still passes the same gates as `orchid release`.
  */
@@ -12,15 +13,21 @@ export function proposals(ledger) {
 function save(ledger, list) {
     ledger.setSetting(KEY, JSON.stringify(list));
 }
-/** Milestones whose tasks are all done or dropped, with at least one done. */
+/**
+ * Milestones whose tasks are all landed (or verified) or dropped, with at least one landed: a
+ * release is cut from the default branch, so work that is only built on a branch does not count
+ * (workState, the one definition of built, landed and verified).
+ */
 export function completeMilestones(ledger) {
     const by = new Map();
     for (const t of ledger.listTasks()) {
         if (!t.milestone)
             continue;
-        by.set(t.milestone, [...(by.get(t.milestone) ?? []), t.status]);
+        const state = workState(ledger, t);
+        const s = t.status === "dropped" ? "dropped" : state === "landed" || state === "verified" ? "landed" : "open";
+        by.set(t.milestone, [...(by.get(t.milestone) ?? []), s]);
     }
-    return [...by].filter(([, s]) => s.every((x) => x === "done" || x === "dropped") && s.includes("done")).map(([m]) => m);
+    return [...by].filter(([, s]) => !s.includes("open") && s.includes("landed")).map(([m]) => m);
 }
 /** Ask about each newly complete milestone. Returns the questions asked. */
 export function proposeReleases(o) {
@@ -50,7 +57,7 @@ export function proposeReleases(o) {
             kind: "confirm",
             text: `Milestone "${milestone}" is complete. Release ${plan.tag} (${plan.bump} bump, ${counted} commit(s) since ${plan.previous?.tag ?? "the start"})? Approving runs orchid release with its checks; the version is recomputed then.`,
             recommend: "approve",
-            why: "Every task in the milestone is done, and the release runs its own checks before it publishes.",
+            why: "Every task in the milestone has landed on main, and the release runs its own checks before it publishes.",
         });
         const p = { milestone, status: "asked", question: q.id, version: plan.version, at };
         list.push(p);

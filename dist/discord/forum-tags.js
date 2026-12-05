@@ -1,15 +1,20 @@
 import { questionTaskId } from "../ledger/questions.js";
 import { taskKind } from "../ledger/spec.js";
 import { awaitingMerge } from "../streams/next.js";
+import { workState } from "../streams/work-state.js";
 /**
  * Tags on the tasks forum's posts: a state tag and a kind tag on every post, so the forum filters
  * at a glance (first run: most posts had no tag, because only six task statuses had one). The
- * maps are typed over every status, so a new status without a tag does not compile. Discord
- * allows 20 tags per forum; this set is 18, leaving room for the owner's own.
+ * maps are typed over every status, so a new status without a tag does not compile. A finished
+ * task is tagged built, landed or verified (work-state.ts), never done. Discord allows 20 tags per
+ * forum; this set is 19, leaving room for the owner's own.
  */
-export const STATE_TAGS = ["inbox", "planned", "ready", "running", "in review", "blocked", "paused", "done", "dropped", "waiting", "in progress", "needs you", "ready to merge"];
+export const STATE_TAGS = ["inbox", "planned", "ready", "running", "in review", "blocked", "paused", "built", "landed", "verified", "dropped", "in progress", "needs you", "ready to merge"];
+/** Tags Orchid made once and no longer uses; the adapter removes them so the set fits in 20. */
+export const RETIRED_TAGS = ["done", "waiting"];
 export const KIND_TAGS = ["fix", "feature", "maintenance", "foundation", "spike"];
 export const FORUM_TAGS = [...STATE_TAGS, ...KIND_TAGS];
+/** A done task's tag is its work state; this map's `done` is the fallback, the honest minimum. */
 export const TASK_TAG = {
     inbox: "inbox",
     planned: "planned",
@@ -18,14 +23,14 @@ export const TASK_TAG = {
     verifying: "in review",
     blocked: "blocked",
     paused: "paused",
-    done: "done",
+    done: "built",
     dropped: "dropped",
 };
 export const STREAM_TAG = {
-    waiting: "waiting",
+    waiting: "blocked",
     open: "in progress",
     review: "in review",
-    merged: "done",
+    merged: "landed",
     dropped: "dropped",
 };
 function kindTag(lane, kind) {
@@ -45,13 +50,13 @@ export function tasksWaitingOnOwner(ledger) {
 }
 export function taskTags(ledger, task, waiting = tasksWaitingOnOwner(ledger)) {
     const live = task.status !== "done" && task.status !== "dropped";
-    const state = live && waiting.has(task.id) ? "needs you" : TASK_TAG[task.status];
+    const state = live && waiting.has(task.id) ? "needs you" : (workState(ledger, task) ?? TASK_TAG[task.status]);
     const kind = kindTag(task.lane, taskKind(ledger, task.id));
     return kind ? [state, kind] : [state];
 }
 /**
  * A stream's state: needs you (an open question about one of its tasks or from one of its
- * agents, or a task paused for the owner), blocked, ready to merge (all tasks done), in progress,
+ * agents, or a task paused for the owner), blocked, ready to merge (all tasks built), in progress,
  * or its status tag.
  */
 export function streamState(ledger, stream, waiting = tasksWaitingOnOwner(ledger)) {
