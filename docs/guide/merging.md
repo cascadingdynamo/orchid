@@ -8,6 +8,8 @@ a stream reaches main only as a pull request with green CI. Nothing is merged or
 locally, and nothing is released unless CI is green on the forge (issue #45, ADRs #46 and #47).
 Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge interface.
 
+## The flow
+
 1. **`orchid stream pr <stream>`** pushes the stream's branch (never forced: if the remote
    branch has commits the local one lacks, it stops and says so) and opens its PR into main, or
    updates the open one. The title comes from the stream's tasks. The body carries, between
@@ -37,49 +39,58 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    main is merged on the forge and holds the branch's head (its merged head is the branch head,
    or the branch head is on `origin/main`). If you merged it there yourself, this records it.
    `--force` does not skip that; it only lets a `pr_links` refusal through, logged as forced.
-4. **The pre-tool-use hook** refuses, for every session, what would move main locally: `git
-   merge`, `rebase` and `cherry-pick` of other work while main is checked out, `git pull` from
-   a source other than main's upstream, and `reset` of main to a commit that isn't one of its
-   own; `branch -f main`, `update-ref refs/heads/main`, `checkout -B main` and `fetch x:main`
-   from anywhere; and a `git push` that updates main (`main`, `HEAD:main`, `@`,
-   `x:refs/heads/main`, `--all`, a bare `git push` on main, or a push that the remote's
-   `push` config, `-c remote.<r>.push=...` or `push.default=upstream` sends to main). It points
-   at `orchid stream pr` and `orchid stream merge`.
 
-   Everyday commands pass: bringing main up to date (`git pull`, `git pull --ff-only`,
-   `git merge --ff-only origin/main`, `git merge -X theirs origin/main`, `git reset --hard
-   origin/main`), moving main back (`git reset --soft HEAD~1`), merging or rebasing main into a
-   stream branch (`git rebase --onto origin/main main`, `git rebase --exec "npm test" main`),
-   `git branch -f old main`, and pushing a stream branch or tags. The values of flags such as
-   `--onto`, `-X`, `-s`, `-m` and `--exec` are not read as branches.
+## The main-landing refusal
 
-   The hook reads the command the way a shell would split it: quotes first (so
-   `git commit -m "wip; git push origin main"` is fine), then `;`, `&&`, `||`, `|`, groups, and
-   `$( )` and backticks, also inside double quotes. It looks through `orchid run ... --`
-   (including `node .../cli.js`), `env`, `command`, `timeout`, `nohup`, `sudo`, `sh -c`,
-   `bash -c` and `eval`, absolute paths to git, `cd`, `git -C`, `--git-dir`, `--work-tree`,
-   `GIT_DIR=`, and git aliases (from `-c alias.x=...` or the repository's config, `!` aliases
-   too). Paths with `~`, `$HOME` or `${HOME}` are expanded; a path with any other variable
-   (`cd $SOMEWHERE`) counts as possibly the main checkout, so a merge there is refused.
+The pre-tool-use hook refuses, for every session, what would move main locally: `git merge`,
+`rebase` and `cherry-pick` of other work while main is checked out, `git pull` from a source
+other than main's upstream, and `reset` of main to a commit that isn't one of its own;
+`branch -f main`, `update-ref refs/heads/main`, `checkout -B main` and `fetch x:main` from
+anywhere; and a `git push` that updates main (`main`, `HEAD:main`, `@`, `x:refs/heads/main`,
+`--all`, a bare `git push` on main, or a push that the remote's `push` config,
+`-c remote.<r>.push=...` or `push.default=upstream` sends to main). It points at
+`orchid stream pr` and `orchid stream merge`.
 
-   **What it is, and what it is not** (owner's decision, ADR #72, amending #57): the hook is a
-   guardrail against an agent landing on main by habit or mistake. It is not a sandbox, and it
-   does not chase arbitrary interpreters. Where it cannot be sure (nesting of shells, evals or
-   aliases past its depth limit, or an alias that calls itself) it fails closed: it refuses with
-   a message saying the command is too deeply nested to check, and never lets it through.
-   Out of scope, so not checked: piping a script into a shell (`echo ... | bash`) or a heredoc
-   into one, `find -exec`, and `python -c`, `node -e` and other interpreters. The hard boundary
-   is branch protection on the forge, so protect main there too.
-5. **`orchid release`** also asks the forge for CI on the commit it cuts from: every required
-   check must have passed on it, on top of `release.checks`. The refusal names the failed,
-   running and unreported checks. A release here never pushes a commit to main: one that would
-   write a version commit (version files or a changelog) is refused unless cut with `--no-push`,
-   so you can land that commit through a PR (for a stream, `orchid stream pr`) and then push the
-   tag. A release that writes no files tags the green commit and pushes only the tag. Releasing
-   through a PR by itself is a follow-up (GH-45-release-pr). `orchid release --dry-run` previews
-   instead of refusing, and says what a real run would refuse. Milestone releases the daemon cuts
-   after your approval pass the same gates. If the forge refuses a push because main is
-   protected, that is expected and not retried.
+Everyday commands pass: bringing main up to date (`git pull`, `git pull --ff-only`,
+`git merge --ff-only origin/main`, `git merge -X theirs origin/main`,
+`git reset --hard origin/main`), moving main back (`git reset --soft HEAD~1`), merging or
+rebasing main into a stream branch (`git rebase --onto origin/main main`,
+`git rebase --exec "npm test" main`), `git branch -f old main`, and pushing a stream branch or
+tags. The values of flags such as `--onto`, `-X`, `-s`, `-m` and `--exec` are not read as
+branches.
+
+The hook reads the command the way a shell would split it: quotes first (so
+`git commit -m "wip; git push origin main"` is fine), then `;`, `&&`, `||`, `|`, groups, and
+`$( )` and backticks, also inside double quotes. It looks through `orchid run ... --`
+(including `node .../cli.js`), `env`, `command`, `timeout`, `nohup`, `sudo`, `sh -c`,
+`bash -c` and `eval`, absolute paths to git, `cd`, `git -C`, `--git-dir`, `--work-tree`,
+`GIT_DIR=`, and git aliases (from `-c alias.x=...` or the repository's config, `!` aliases
+too). Paths with `~`, `$HOME` or `${HOME}` are expanded; a path with any other variable
+(`cd $SOMEWHERE`) counts as possibly the main checkout, so a merge there is refused.
+
+### What it is, and what it is not
+
+Owner's decision (ADR #72, amending #57): the hook is a guardrail against an agent landing on
+main by habit or mistake. It is not a sandbox, and it does not chase arbitrary interpreters.
+Where it cannot be sure (nesting of shells, evals or aliases past its depth limit, or an alias
+that calls itself) it fails closed: it refuses with a message saying the command is too deeply
+nested to check, and never lets it through. Out of scope, so not checked: piping a script into
+a shell (`echo ... | bash`) or a heredoc into one, `find -exec`, and `python -c`, `node -e` and
+other interpreters. The hard boundary is branch protection on the forge, so protect main there
+too.
+
+## Releases
+
+`orchid release` also asks the forge for CI on the commit it cuts from: every required check
+must have passed on it, on top of `release.checks`. The refusal names the failed, running and
+unreported checks. A release here never pushes a commit to main: one that would write a version
+commit (version files or a changelog) is refused unless cut with `--no-push`, so you can land
+that commit through a PR (for a stream, `orchid stream pr`) and then push the tag. A release
+that writes no files tags the green commit and pushes only the tag. Releasing through a PR by
+itself is a follow-up (GH-45-release-pr). `orchid release --dry-run` previews instead of
+refusing, and says what a real run would refuse. Milestone releases the daemon cuts after your
+approval pass the same gates. If the forge refuses a push because main is protected, that is
+expected and not retried.
 
 ## Required checks
 
