@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { editProblem } from "../authority/index.js";
 import { gateMode, type OrchidConfig } from "../config.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { READ_ONLY_NAMES, readOnlyProblem } from "./readonly.js";
@@ -163,14 +164,18 @@ export function bashAllowed(command: string, prefixes: string[], scope: Omit<Bas
 export function decidePermission(
   tool: string,
   input: Record<string, unknown>,
-  context: { agentId?: string; skill?: string; worktree?: string; cwd?: string },
+  context: { agentId?: string; skill?: string; worktree?: string; cwd?: string; root?: string },
   config: OrchidConfig,
 ): PermissionDecision {
   const worker = Boolean(context.agentId);
   if (ALWAYS.has(tool) || SKILL_TOOLS.has(tool)) return { allow: true };
 
-  // Edits: the PreToolUse hook already keeps the orchestrator out of source files.
-  if (EDIT.has(tool)) return { allow: true };
+  // Edits: the protected paths (src/authority) for both roles, also when the hooks are not
+  // installed; the PreToolUse hook keeps the orchestrator out of source files besides.
+  if (EDIT.has(tool)) {
+    const problem = context.root ? editProblem({ kind: worker ? "worker" : "orchestrator", tool, input, root: context.root, worktree: worker ? context.worktree : undefined }) : undefined;
+    return problem ? { allow: false, reason: `Orchid denied this edit: ${problem}` } : { allow: true };
+  }
 
   // Only the orchestrator spawns workers; the PreToolUse hook checks the ledger entry.
   if (tool === "Agent" || tool === "Task") {

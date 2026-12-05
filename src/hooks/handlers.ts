@@ -1,3 +1,5 @@
+import { idleRefusal, isIdle } from "../actors/index.js";
+import { editProblem } from "../authority/index.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
@@ -94,6 +96,17 @@ export function hookRole(payload: HookPayload, ctx: HookContext): "orchestrator"
     return normalizePath(top) === ctx.project.paths.root ? "orchestrator" : "worker";
   } catch {
     return "worker";
+  }
+}
+
+/** The linked worktree `cwd` is in, when it is not the main checkout. */
+function linkedWorktree(cwd: string | undefined, root: string): string | undefined {
+  if (!cwd) return undefined;
+  try {
+    const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return top && normalizePath(top) !== root ? top : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -543,6 +556,18 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     if (said || nudge) return withContext([said, nudge].filter(Boolean).join("\n"));
   }
 
+  // Every agent: the protected paths (src/authority), one list for workers and the orchestrator.
+  if (EDIT_TOOLS.has(tool)) {
+    const role = hookRole(payload, ctx);
+    const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+    const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, ctx.project.paths.root)) : undefined;
+    const problem = editProblem({ kind: role, tool, input: input as Record<string, unknown>, root: ctx.project.paths.root, worktree });
+    if (problem) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "protected_path", file: String(input.file_path ?? input.notebook_path ?? "") }, "hook");
+      return deny(`Orchid: ${problem}`);
+    }
+  }
+
   if (hookRole(payload, ctx) !== "orchestrator") return OK;
 
   if (EDIT_TOOLS.has(tool)) {
@@ -556,6 +581,12 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
       );
     }
     return OK;
+  }
+
+  // Idle: no new workers. canUseTool refuses this too; the hook holds it where that is not in the path.
+  if (SPAWN_TOOLS.has(tool) && isIdle(ctx.project.ledger)) {
+    ctx.project.ledger.logEvent("idle.refused", { tool, via: "hook" }, "hook");
+    return deny(idleRefusal("starting a worker", ctx.config.hookCommand));
   }
 
   if (SPAWN_TOOLS.has(tool) && ctx.config.requireLedgerEntryForAgents) {
