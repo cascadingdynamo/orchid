@@ -45,8 +45,9 @@ requests itself (see `orchestratorBash`, `workerBash` and `allowedTools` in
 `orchid.config.json`, and [Agent commands](operations.md#agent-commands)), so the project
 folder does not need to be trusted first, and every refusal shows up in #alerts. The board
 there ends with one line of warning counts per gate. In Discord, every command is under `/orchid`, so
-it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resume`, `clear`,
-`answer`, `next`, `streams`, `priority`. Talk to the orchestrator
+it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resume`, `idle`, `clear`,
+`answer`, `next`, `streams`, `priority`. `/orchid idle` stops development while the orchestrator
+stays on to chat, and `/orchid resume` ends it ([Idle](actors.md#idle)). Talk to the orchestrator
 in #orchestrator. Inbox items get Promote, Merge and Drop buttons in #inbox. Each stream gets
 one thread in the `tasks` forum, and its agents post in #activity under the stream's name.
 The thread also says when Orchid merges the stream's PR, or what the PR still waits for.

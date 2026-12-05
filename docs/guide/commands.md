@@ -142,6 +142,8 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid decisions merge <names>`: Ask the owner to replace these decisions with the merged draft. When approved, the draft becomes the decision and the old ones are marked superseded and archived.
 - `orchid decisions apply`: Carry out approved merges now (the daemon does this every minute).
 - `orchid decisions backfill`: Give decisions written before topics existed a first topic and status (from the title). Review the topics after.
+- `orchid idle [state]`: Idle: the orchestrator keeps chatting with its context, and no new development starts. `orchid idle` turns it on, `orchid idle off` turns it off, `orchid idle status` shows it.
+- `orchid actors`: What acts on its own: every autonomous part, its switch in orchid.config.json, and whether it runs now.
 - `orchid skills`: Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.
 - `orchid supervise`: Run the supervisor and the Discord bot until stopped (Ctrl+C).
 <!-- /orchid:generated -->
