@@ -7,6 +7,7 @@ import { checksState, describeChecks, type PullRequestInfo, type PullRequests } 
 import type { CiSource } from "../github/ci.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
+import { gitWorkProbe, tasksInBranch } from "./landed.js";
 
 /**
  * How a stream lands on main (issue #45, ADRs #46 and #47): only as a PR on the forge, merged
@@ -69,10 +70,11 @@ export function streamTasks(ledger: Ledger, stream: string): Task[] {
 }
 
 /**
- * What the stream's PR must link: the issue each task closes, each task's plan, and each
+ * What the stream's PR must link: the issue of each task whose work is on the branch (done or
+ * being verified; a task only routed here would be closed undone), each task's plan, and each
  * decision filed for its tasks (`orchid adr add --task`) or named in its plan as "ADR #n".
  */
-export function prLinks(ledger: Ledger, root: string, orchidDir: string, stream: string): PrLinks {
+export function prLinks(ledger: Ledger, root: string, orchidDir: string, stream: string, config: LandingConfig = {}): PrLinks {
   const tasks = streamTasks(ledger, stream);
   const ids = new Set(tasks.map((t) => t.id));
   const decisions = new Set<number>();
@@ -87,7 +89,8 @@ export function prLinks(ledger: Ledger, root: string, orchidDir: string, stream:
     plans.push(path.relative(root, file).split(path.sep).join("/"));
     for (const m of readFileSync(file, "utf8").matchAll(/\bADR #(\d+)\b/g)) decisions.add(Number(m[1]));
   }
-  const closes = [...new Set(tasks.filter((t) => t.issue).map((t) => t.issue!))];
+  const carried = tasksInBranch(ledger, stream, gitWorkProbe(root, remoteOf(config), baseOf(config)));
+  const closes = [...new Set(carried.filter((t) => t.issue).map((t) => t.issue!))];
   return { closes: closes.sort((a, b) => a - b), plans, decisions: [...decisions].sort((a, b) => a - b) };
 }
 
@@ -177,7 +180,7 @@ export async function openStreamPr(env: MergeEnv, stream: string): Promise<{ pr:
     throw new Error(`Could not push ${s.branch} to ${remote}: ${why}`);
   }
   const tasks = streamTasks(ledger, stream);
-  const links = prLinks(ledger, root, env.orchidDir, stream);
+  const links = prLinks(ledger, root, env.orchidDir, stream, config);
   const title = prTitle(s, tasks);
   const existing = await currentPr(ledger, pulls, stream);
   if (existing && existing.base !== base && existing.state === "open") throw new Error(`PR #${existing.number} for ${stream} goes into ${existing.base}, not ${base}. Change its base to ${base} on the forge, or close it, then rerun.`);
@@ -223,7 +226,7 @@ export function landedProblem(root: string, config: LandingConfig, branch: strin
  * block through as a warning and logs it as forced.
  */
 export function prLinksVerdict(env: Omit<MergeEnv, "pulls">, stream: string, pr: PullRequestInfo, force = false): { block?: string; warn?: string } {
-  const missing = missingLinks(pr.body, prLinks(env.ledger, env.root, env.orchidDir, stream));
+  const missing = missingLinks(pr.body, prLinks(env.ledger, env.root, env.orchidDir, stream, env.config));
   const modes = [effectiveMode(env.ledger, env.config, "pr_links", undefined, stream), ...streamTasks(env.ledger, stream).map((t) => effectiveMode(env.ledger, env.config, "pr_links", t, stream))];
   if (!missing.length || modes.every((m) => m === "off")) return {};
   const blocks = modes.some((m) => m === "block" || m === "strict");

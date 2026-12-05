@@ -194,7 +194,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const r = await syncGitHub(project.ledger, cfg, source, recordOptions(project.paths.root, cfg, options.board));
           // A step that keeps failing (no project scope, say) is logged once, not every pass.
           const skipped = r.skipped.join("\n");
-          const changed = r.added.length + r.promoted.length + r.closed.length + r.created.length + r.closedIssues.length + r.reopened.length + r.milestones.length + r.epics.length + r.prLinks.length;
+          const changed = r.added.length + r.dropped.length + r.promoted.length + r.closed.length + r.created.length + r.closedIssues.length + r.reopened.length + r.milestones.length + r.epics.length + r.prLinks.length;
           if (changed || skipped !== lastSkipped) log(`[${entry.name}] ${formatRecordResult(r)}`);
           lastSkipped = skipped;
         } catch (err) {

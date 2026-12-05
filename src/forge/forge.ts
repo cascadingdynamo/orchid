@@ -39,6 +39,22 @@ export interface ForgeFeatures {
   prereleases: boolean;
 }
 
+const DEFAULT_HOST: Record<ForgeKind, string> = { github: "github.com", gitlab: "gitlab.com", gitea: "codeberg.org" };
+
+/** Web pages for an issue and a pull request (merge request on GitLab), for links in posts. */
+export interface ForgeLinks {
+  issue(n: number): string;
+  pull(n: number): string;
+}
+
+/** The forge's web links. Pure, so code without a checkout (the sync, the Discord bot) can build them. */
+export function forgeLinks(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kind]): ForgeLinks {
+  const web = `https://${host}/${repo}`;
+  if (kind === "gitlab") return { issue: (n) => `${web}/-/issues/${n}`, pull: (n) => `${web}/-/merge_requests/${n}` };
+  if (kind === "gitea") return { issue: (n) => `${web}/issues/${n}`, pull: (n) => `${web}/pulls/${n}` };
+  return { issue: (n) => `${web}/issues/${n}`, pull: (n) => `${web}/pull/${n}` };
+}
+
 export interface Forge {
   kind: ForgeKind;
   host: string;
@@ -49,13 +65,12 @@ export interface Forge {
   notes: string[];
   /** The web page comparing two tags. */
   compareUrl(from: string, to: string): string;
+  links: ForgeLinks;
   issues(): IssueSource;
   ci(): CiSource;
   releases(): ReleasePublisher;
   pulls(): PullRequests;
 }
-
-const DEFAULT_HOST: Record<ForgeKind, string> = { github: "github.com", gitlab: "gitlab.com", gitea: "codeberg.org" };
 
 /** The forge for a remote URL and setting, or why there is none. */
 export function detectForge(remoteUrl: string | undefined, setting: ForgeSetting = {}, repoOverride?: string): { kind: ForgeKind; host: string; repo: string } | { error: string } {
@@ -80,6 +95,7 @@ export function makeForge(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kin
       features: { issues: true, milestones: true, subIssues: "links", board: false, ci: true, releases: true, prereleases: false },
       notes: ["GitLab has no Projects board like GitHub's: the board is off.", "Epics link their tasks as related issues.", "GitLab releases have no prerelease flag: a prerelease is marked in its name."],
       compareUrl: (from, to) => `https://${host}/${repo}/-/compare/${from}...${to}`,
+      links: forgeLinks(kind, repo, host),
       issues: () => new GlabIssueSource(repo, host, run),
       ci: () => new GlabCiSource(repo, host, run),
       releases: () => new GlabReleasePublisher(repo, host, run),
@@ -96,6 +112,7 @@ export function makeForge(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kin
       features: { issues: true, milestones: true, subIssues: "comments", board: false, ci: true, releases: true, prereleases: true },
       notes: ["Gitea and Forgejo have no Projects API: the board is off.", "There are no sub-issues: epics list their tasks in comments."],
       compareUrl: (from, to) => `https://${host}/${repo}/compare/${from}...${to}`,
+      links: forgeLinks(kind, repo, host),
       issues: () => new TeaIssueSource(repo, o),
       ci: () => new TeaCiSource(repo, o),
       releases: () => new TeaReleasePublisher(repo, o),
@@ -110,6 +127,7 @@ export function makeForge(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kin
     features: { issues: true, milestones: true, subIssues: "native", board: true, ci: true, releases: true, prereleases: true },
     notes: [],
     compareUrl: (from, to) => `https://${host}/${repo}/compare/${from}...${to}`,
+    links: forgeLinks(kind, repo, host),
     issues: () => new GhIssueSource(repo),
     ci: () => new GhCiSource(repo),
     releases: () => new GhReleasePublisher(repo),

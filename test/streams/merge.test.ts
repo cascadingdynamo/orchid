@@ -110,7 +110,8 @@ describe("orchid stream pr", () => {
     expect(git(w.remote, "rev-parse", "refs/heads/orchid/parser")).toBe(w.head());
     const pr = w.pulls.prs[0]!;
     expect(pr).toMatchObject({ head: "orchid/parser", base: "main", title: "Tokenizer (T1)" });
-    expect(pr.body).toContain("Closes #45");
+    // T1 is only planned: its work is not in the PR, so the PR must not close its issue.
+    expect(pr.body).not.toContain("Closes #45");
     expect(pr.body).toContain("Plan: .orchid/plans/T1.md");
     expect(pr.body).toContain("Decision: #46");
     expect(pr.body).toContain("Decision: #52");
@@ -119,6 +120,7 @@ describe("orchid stream pr", () => {
     // The owner adds a note; new work is pushed; the rerun keeps the note and the one PR.
     await w.pulls.update(100, { body: `Owner note.\n\n${pr.body}` });
     w.commitOnBranch("feat: more tokens");
+    finish(w);
     const again = await w.orchid("stream", "pr", "parser");
     expect(again).toMatchObject({ code: 0, out: "Updated PR #100 for parser: https://forge.test/pr/100" });
     expect(w.pulls.prs).toHaveLength(1);
@@ -212,8 +214,8 @@ describe("orchid stream merge", () => {
 
   it("AC2: the merge is pinned to the checked commit, so a push in between makes it fail", async () => {
     const w = await world();
-    await w.orchid("stream", "pr", "parser");
     finish(w);
+    await w.orchid("stream", "pr", "parser");
     w.ci.set(w.head(), "success");
     w.ci.onCheck = () => {
       w.ci.onCheck = undefined;
