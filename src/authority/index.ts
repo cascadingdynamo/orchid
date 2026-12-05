@@ -6,4 +6,5 @@
 export { actor, discordActor, isAgentEnv, isOwner, OWNER, AGENT_MARKERS, type Actor, type ActorKind, type Where } from "./actor.js";
 export { OWNER_ONLY, ownerOnlyProblem, requireOwner, type OwnerOnlyAction } from "./owner-only.js";
 export { askerTag, isReservedTag, ownerAnswered, RESERVED_TAG_PREFIXES } from "./tags.js";
-export { contentAfter, editProblem, OWNER_CONFIG_KEYS, PROTECTED_FILES, type EditRequest } from "./paths.js";
+export { contentAfter, editProblem, OWNER_CONFIG_KEYS, PROTECTED, PROTECTED_FILES, shellWriteProblem, type EditRequest } from "./paths.js";
+export { shellAuthorityProblem, type ShellScope } from "./bash.js";

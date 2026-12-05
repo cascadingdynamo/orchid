@@ -1,5 +1,5 @@
 import { idleRefusal, isIdle } from "../actors/index.js";
-import { editProblem } from "../authority/index.js";
+import { editProblem, isAgentEnv, shellAuthorityProblem } from "../authority/index.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
@@ -503,6 +503,17 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
   if (tool === "Bash") {
     const refused = mainLandingGuard(payload, ctx, String(input.command));
     if (refused) return refused;
+    // Every agent: no command acts as someone else or writes a protected file (src/authority/bash.ts).
+    if (isAgentEnv(ctx.env) || payload.agent_id) {
+      const role = hookRole(payload, ctx);
+      const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+      const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, ctx.project.paths.root)) : undefined;
+      const problem = shellAuthorityProblem(String(input.command ?? ""), { kind: role, root: ctx.project.paths.root, worktree, cwd: payload.cwd });
+      if (problem) {
+        ctx.project.ledger.logEvent("guard.denied", { tool, rule: "shell_authority", command: String(input.command ?? "").slice(0, 300) }, "hook");
+        return deny(`Orchid: ${problem}`);
+      }
+    }
   }
 
   const wrapped = tool === "Bash" && payload.agent_id ? sandboxed(payload, ctx, String(input.command ?? "")) : undefined;
