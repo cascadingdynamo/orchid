@@ -1,0 +1,298 @@
+import { execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { CONFIG_FILE } from "../config.js";
+import { kindOfHost, parseRemote } from "../forge/remote.js";
+import { RELEASE_PRESETS } from "../release/config.js";
+import { parseVersion, SCHEMES } from "../release/version.js";
+import { foundationSections, hotspots } from "./hotspots.js";
+import { PRINCIPLES, PRINCIPLES_FILE } from "./principles.js";
+import { detectTemplate } from "./wizard.js";
+const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", ".orchid", "coverage", ".next", ".turbo", "vendor", "target", ".venv", "venv", "__pycache__"]);
+const CODE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|rb|cs|cpp|c|h|vue|svelte|php|dart|lua|ex|exs|scala)$/;
+function git(root, ...args) {
+    try {
+        return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    }
+    catch {
+        return undefined;
+    }
+}
+function countCode(dir, depth = 0) {
+    if (depth > 8)
+        return 0;
+    let n = 0;
+    let names = [];
+    try {
+        names = readdirSync(dir);
+    }
+    catch {
+        return 0;
+    }
+    for (const name of names) {
+        if (SKIP.has(name) || name.startsWith("."))
+            continue;
+        const full = path.join(dir, name);
+        try {
+            if (statSync(full).isDirectory())
+                n += countCode(full, depth + 1);
+            else if (CODE.test(name) && !/\.(test|spec)\./.test(name))
+                n++;
+        }
+        catch {
+            // Unreadable: skip.
+        }
+        if (n > 5000)
+            break;
+    }
+    return n;
+}
+const subdirs = (dir) => {
+    try {
+        return readdirSync(dir).filter((n) => !SKIP.has(n) && !n.startsWith(".") && statSync(path.join(dir, n)).isDirectory());
+    }
+    catch {
+        return [];
+    }
+};
+export { parseRemote };
+export function surveyProject(root, extra = {}) {
+    const readme = ["README.md", "README", "readme.md"].map((f) => path.join(root, f)).find(existsSync);
+    const text = readme ? readFileSync(readme, "utf8") : "";
+    const title = /^#\s+(.+)$/m.exec(text)?.[1]?.trim();
+    const description = text
+        .split(/\n\s*\n/)
+        .map((p) => p.trim())
+        .find((p) => p && !p.startsWith("#") && !p.startsWith("[!") && !p.startsWith("<") && !p.startsWith("```"))
+        ?.replace(/\s+/g, " ")
+        .slice(0, 300);
+    // Areas: packages in a monorepo, else folders under src/ (or lib/, app/), else top-level code folders.
+    const areas = [];
+    for (const mono of ["packages", "apps", "services", "crates"])
+        for (const d of subdirs(path.join(root, mono)))
+            areas.push({ name: d, path: `${mono}/${d}/`, files: countCode(path.join(root, mono, d)) });
+    if (!areas.length) {
+        const base = ["src", "lib", "app"].find((d) => existsSync(path.join(root, d)));
+        const dirs = base ? subdirs(path.join(root, base)).map((d) => `${base}/${d}`) : subdirs(root).filter((d) => !["docs", "test", "tests", "scripts", "assets", "public", "static"].includes(d));
+        for (const d of dirs)
+            areas.push({ name: path.basename(d), path: `${d}/`, files: countCode(path.join(root, d)) });
+    }
+    const docsDir = path.join(root, "docs");
+    const docs = [];
+    const walkDocs = (dir, rel, depth) => {
+        if (depth > 3)
+            return;
+        for (const n of (() => {
+            try {
+                return readdirSync(dir);
+            }
+            catch {
+                return [];
+            }
+        })()) {
+            const full = path.join(dir, n);
+            try {
+                if (statSync(full).isDirectory())
+                    walkDocs(full, `${rel}${n}/`, depth + 1);
+                else if (n.endsWith(".md"))
+                    docs.push(`${rel}${n}`);
+            }
+            catch {
+                // skip
+            }
+        }
+    };
+    if (existsSync(docsDir))
+        walkDocs(docsDir, "docs/", 0);
+    let testCommand;
+    let fileVersion;
+    const pkg = path.join(root, "package.json");
+    if (existsSync(pkg)) {
+        try {
+            const j = JSON.parse(readFileSync(pkg, "utf8"));
+            if (j.scripts?.test && !/no test specified/.test(j.scripts.test))
+                testCommand = "npm test";
+            fileVersion = j.version;
+        }
+        catch {
+            // Not valid JSON: leave it.
+        }
+    }
+    else if (["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"].some((f) => existsSync(path.join(root, f))) || existsSync(path.join(root, "tests"))) {
+        testCommand = "pytest";
+        const toml = path.join(root, "pyproject.toml");
+        if (existsSync(toml))
+            fileVersion = /^version\s*=\s*"([^"]+)"/m.exec(readFileSync(toml, "utf8"))?.[1];
+    }
+    else if (existsSync(path.join(root, "Cargo.toml")))
+        testCommand = "cargo test";
+    else if (existsSync(path.join(root, "go.mod")))
+        testCommand = "go test ./...";
+    const ci = [
+        ...subdirs(path.join(root, ".github")).includes("workflows") ? readdirSync(path.join(root, ".github", "workflows")).map((f) => `.github/workflows/${f}`) : [],
+        ...[".gitlab-ci.yml", ".woodpecker.yml", "Jenkinsfile", ".circleci/config.yml"].filter((f) => existsSync(path.join(root, f))),
+    ];
+    const tags = (git(root, "tag", "--list", "--sort=v:refname") ?? "").split("\n").filter(Boolean);
+    const remoteUrl = git(root, "remote", "get-url", "origin");
+    const issues = extra.issues ?? [];
+    return {
+        name: title ?? path.basename(root),
+        description,
+        template: detectTemplate(root),
+        areas: areas.filter((a) => a.files > 0).sort((a, b) => b.files - a.files),
+        docs: docs.sort(),
+        testCommand,
+        ci,
+        tags,
+        fileVersion,
+        remote: remoteUrl ? parseRemote(remoteUrl) : undefined,
+        commits: Number(git(root, "rev-list", "--count", "HEAD") ?? "0"),
+        milestones: (extra.milestones ?? []).filter((m) => m.state === "open").map((m) => ({ title: m.title, ...(extra.issues ? { open: issues.filter((i) => i.state === "open" && i.milestone === m.title).length } : {}) })),
+        openIssues: extra.issues ? issues.filter((i) => i.state === "open").length : undefined,
+        hotspots: hotspots(root),
+    };
+}
+/** The release preset and overrides that fit the tags and files the project already has. */
+export function releaseFor(s) {
+    const last = s.tags.at(-1);
+    if (!last)
+        return { preset: "semver", reason: "no release tags yet: semver from commits, starting at the version your files hold" };
+    const prefix = /^[^\d]*/.exec(last)?.[0] ?? "";
+    const bare = last.slice(prefix.length);
+    if (parseVersion(SCHEMES.calver, bare) && Number(bare.split(".")[0]) > 1999)
+        return { preset: "calver", ...(prefix ? { tagPrefix: prefix } : {}), reason: `your tags are calendar versions (${last})` };
+    if (/^\d+\.\d+\.\d+/.test(bare)) {
+        const tagsOnly = !s.fileVersion || s.fileVersion === "0.0.0";
+        return { preset: tagsOnly ? "tags-only" : "semver", ...(prefix !== (RELEASE_PRESETS[tagsOnly ? "tags-only" : "semver"]?.tagPrefix ?? "v") ? { tagPrefix: prefix } : {}), reason: `your tags are semver (${last})${tagsOnly ? " and your files don't carry the version" : ""}` };
+    }
+    return { preset: "semver", reason: `your tags (${last}) are not semver or calver, so Orchid starts its own semver tags; set release.scheme to match yours instead` };
+}
+/** Docs whose name matches an area (docs/parser.md for src/parser/). */
+export function docAreasFor(s) {
+    const out = [];
+    for (const a of s.areas) {
+        const docs = s.docs.filter((d) => path.basename(d, ".md").toLowerCase().replace(/[^a-z0-9]/g, "") === a.name.toLowerCase().replace(/[^a-z0-9]/g, ""));
+        if (docs.length)
+            out.push({ name: a.name, code: [`${a.path}**`], docs });
+    }
+    return out;
+}
+export function draftRoadmap(s) {
+    const lines = [
+        "# Roadmap",
+        "",
+        `Drafted by \`orchid adopt\` from ${s.name}'s ${[s.milestones.length && "milestones", s.areas.length && "layout", "README"].filter(Boolean).join(", ")}. Edit it before applying: the orchestrator works through this file.`,
+        "",
+        "## 1. Adopt Orchid",
+        "",
+        "Orchid runs in warn mode: gates warn and log, nothing is refused yet.",
+        "",
+        `Done when: \`orchid doctor\` passes, ${s.testCommand ? `\`${s.testCommand}\` passes through \`orchid run test\`, ` : ""}\`orchid docs check\` is clean, and the first health baseline is committed.`,
+        "",
+    ];
+    let n = 2;
+    if (s.hotspots.length) {
+        lines.push(`## ${n++}. Foundations`, "", "The spots that would slow every later change the most, worst first. Each is a foundation task (orchid task add --kind foundation); where the code has no tests, characterization tests come first.", "", ...foundationSections(s.hotspots));
+    }
+    for (const m of s.milestones) {
+        lines.push(`## ${n++}. ${m.title}`, "", `From the open milestone "${m.title}"${m.open !== undefined ? ` (${m.open} open issue(s))` : ""}.`, "", `Done when: every issue in "${m.title}" is closed.`, "");
+    }
+    if (!s.milestones.length) {
+        lines.push(`## ${n++}. Next milestone`, "", s.description ? `What ${s.name} is: ${s.description}` : "Describe the next piece of work.", "", "Done when: a check anyone can run.", "");
+    }
+    return lines.join("\n");
+}
+export function draftConfig(s) {
+    const release = releaseFor(s);
+    const github = s.remote && kindOfHost(s.remote.host) ? { repo: s.remote.repo, dryRun: true } : undefined;
+    return {
+        enforcement: "warn",
+        maxStreams: 2,
+        rules: ["CLAUDE.md"],
+        standards: ["risk-review", "conventional-commits", "docs-check"],
+        // Off: the project already releases its own way. The preset is ready for when the owner turns it on.
+        release: { enabled: false, preset: release.preset, ...(release.tagPrefix !== undefined ? { tagPrefix: release.tagPrefix } : {}), ...(s.testCommand ? { checks: [s.testCommand] } : {}) },
+        ...(github ? { github } : {}),
+    };
+}
+export function adoptPlan(s) {
+    const release = releaseFor(s);
+    const docAreas = docAreasFor(s);
+    const remote = s.remote ? `${s.remote.host} (${s.remote.repo})` : "none";
+    return `# Adopting ${s.name}
+
+What \`orchid adopt\` found, and what it drafted in \`.orchid/adopt/\`. Review and edit the drafts,
+then run \`orchid adopt --apply\`. Nothing is copied over a file you already have.
+
+## What is here
+
+- ${s.commits} commit(s); preset **${s.template}**; tests: ${s.testCommand ? `\`${s.testCommand}\`` : "none found"}; CI: ${s.ci.length ? s.ci.join(", ") : "none"}.
+- Remote: ${remote}.${s.openIssues !== undefined ? ` ${s.openIssues} open issue(s),` : ""} ${s.milestones.length} open milestone(s).
+- Release tags: ${s.tags.length ? `${s.tags.length}, newest ${s.tags.at(-1)}` : "none"}. Version in files: ${s.fileVersion ?? "none"}.
+- Docs: ${s.docs.length} in docs/.
+
+## Drafts
+
+- **orchid.config.json**: warn mode (gates log and warn, nothing is refused), 2 streams${s.remote && kindOfHost(s.remote.host) ? `, the issue sync with ${s.remote.host} on dry run (preview it with \`orchid issues sync\`, then set github.dryRun to false)` : s.remote ? `. Orchid can't tell what ${s.remote.host} runs: add "forge": {"kind": "gitlab"} (or github, gitea) to turn on issues and releases there` : ""}.
+- **Versioning: off.** Orchid won't cut releases or propose them at milestones; your project keeps releasing its own way. To hand releases to Orchid, set \`release.enabled\` to true. The preset is ready: \`${release.preset}\`${release.tagPrefix !== undefined ? ` with tag prefix "${release.tagPrefix}"` : ""}, because ${release.reason}. Preview with \`orchid release next\` first.
+- **ROADMAP.md**: a first phase that adopts Orchid${s.milestones.length ? `, then one phase per open milestone (${s.milestones.map((m) => m.title).join(", ")})` : ", then a placeholder"}.
+- **docs/principles.md**: "how we build here" (small modules, clear interfaces, comments that say why), tagged for every area. Edit it to fit; the modularity and comment checks follow it.
+- **docs/doc-map.json**: ${docAreas.length ? `${docAreas.length} area(s) matched to docs by name (${docAreas.map((a) => a.name).join(", ")})` : "no doc matched an area by name; add areas as you go"}.
+
+## Foundations
+
+${s.hotspots.length ? `The worst spots, ranked by how much they would slow later work (size, copies, how often they change), drafted as foundation tasks in ROADMAP.md:\n\n${s.hotspots.map((h) => `- \`${h.file}\`: ${h.why.join(", ")}${h.tested ? "" : " (characterization tests first)"}`).join("\n")}` : "Nothing stands out: no file over 400 lines and little copied code."}
+
+## Stream areas
+
+Streams own paths. These folders are the likely areas, largest first:
+
+${s.areas.length ? s.areas.slice(0, 12).map((a) => `- \`${a.path}\` (${a.files} code file(s))`).join("\n") : "- (no code folders found)"}
+
+## After applying
+
+1. \`orchid setup\` installs the hooks and the plugin (it keeps the applied config).
+2. \`orchid health baseline\` records today's code health, so nothing is flagged retroactively.
+3. \`orchid supervise\`.
+`;
+}
+export const ADOPT_DIR = (root) => path.join(root, ".orchid", "adopt");
+export function writeAdoptDrafts(root, s) {
+    const dir = ADOPT_DIR(root);
+    mkdirSync(path.join(dir, "docs"), { recursive: true });
+    const written = [];
+    const put = (rel, text) => {
+        writeFileSync(path.join(dir, rel), text);
+        written.push(path.relative(root, path.join(dir, rel)));
+    };
+    put("PLAN.md", adoptPlan(s));
+    put(CONFIG_FILE, JSON.stringify(draftConfig(s), null, 2) + "\n");
+    put("ROADMAP.md", draftRoadmap(s));
+    put(PRINCIPLES_FILE, PRINCIPLES);
+    const areas = docAreasFor(s);
+    if (areas.length)
+        put("docs/doc-map.json", JSON.stringify({ areas }, null, 2) + "\n");
+    return { dir, written };
+}
+/** Copy the drafts into the project, skipping any file that already exists. */
+export function applyAdopt(root) {
+    const dir = ADOPT_DIR(root);
+    if (!existsSync(path.join(dir, CONFIG_FILE)))
+        throw new Error("No drafts yet. Run `orchid adopt` first, review .orchid/adopt/PLAN.md, then apply.");
+    const copied = [];
+    const kept = [];
+    for (const rel of [CONFIG_FILE, "ROADMAP.md", "docs/doc-map.json", PRINCIPLES_FILE]) {
+        const from = path.join(dir, rel);
+        if (!existsSync(from))
+            continue;
+        const to = path.join(root, rel);
+        if (existsSync(to)) {
+            kept.push(rel);
+            continue;
+        }
+        mkdirSync(path.dirname(to), { recursive: true });
+        copyFileSync(from, to);
+        copied.push(rel);
+    }
+    return { copied, kept };
+}

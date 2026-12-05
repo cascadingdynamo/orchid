@@ -1,0 +1,324 @@
+import { MAINTENANCE_LANE, maintenanceShare } from "../maintenance/sweep.js";
+import { existsSync, readFileSync } from "node:fs";
+import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
+import path from "node:path";
+import { usageBudget } from "./usage.js";
+import { accountAllows, accountFromEnv } from "./account.js";
+/**
+ * The queue (design doc, "Queue, lanes and intake"). The orchestrator no longer picks
+ * what to do next; it asks `orchid next`, which works this out from the ledger.
+ */
+/** Streams that hold a slot: open ones, and ones in review (their PR is still running checks). */
+const HOLDS_SLOT = new Set(["open", "review"]);
+/**
+ * Whether a stream holds one of the `maxStreams` slots: it is open or in review and still has
+ * work (an unfinished task, or an editor at work). A stream whose tasks are all done waits to
+ * be merged without blocking new work (round 3: finished, unmerged streams starved the rest).
+ */
+export function holdsSlot(ledger, stream) {
+    if (!HOLDS_SLOT.has(stream.status))
+        return false;
+    const tasks = ledger.listTasks().filter((t) => t.stream_id === stream.id);
+    if (!tasks.length)
+        return true; // just opened
+    return tasks.some((t) => t.status !== "done" && t.status !== "dropped") || !!activeEditor(ledger, stream.id);
+}
+/** Open or in-review streams whose tasks are all done: waiting for a merge, holding no slot. */
+export function awaitingMerge(ledger, stream) {
+    return HOLDS_SLOT.has(stream.status) && !holdsSlot(ledger, stream);
+}
+export { usageBudget } from "./usage.js";
+/**
+ * Priority inheritance: a task that other unfinished tasks depend on ranks at least as
+ * high as the highest of them.
+ */
+export function effectivePriorities(tasks) {
+    const open = tasks.filter((t) => t.status !== "done" && t.status !== "dropped");
+    const eff = new Map(open.map((t) => [t.id, t.priority]));
+    for (let changed = true, rounds = 0; changed && rounds < open.length + 1; rounds++) {
+        changed = false;
+        for (const t of open) {
+            for (const dep of t.depends_on) {
+                if (eff.has(dep) && eff.get(dep) < eff.get(t.id)) {
+                    eff.set(dep, eff.get(t.id));
+                    changed = true;
+                }
+            }
+        }
+    }
+    return eff;
+}
+export function streamNotesPath(orchidDir, streamId) {
+    return path.join(orchidDir, "streams", streamId, "NOTES.md");
+}
+/** The stream's one editor, if it has one working now. */
+export function activeEditor(ledger, streamId, except) {
+    return ledger
+        .listAgents()
+        .find((a) => a.stream_id === streamId && a.kind === "implementer" && a.status === "running" && a.id !== except);
+}
+/** Whether a new stream may open in `lane` now, and why not. */
+/** This project's claim on the account's slots, saved so other projects see it. */
+export function reportClaim(ledger, config, root, account, now = Date.now()) {
+    const claim = {
+        root,
+        name: path.basename(root),
+        open: ledger.listStreams().filter((s) => holdsSlot(ledger, s)).length,
+        wanting: unstreamedReady(ledger).length > 0,
+        share: config.usage.share,
+        priority: config.usage.priority,
+        maxStreams: config.maxStreams,
+    };
+    account.claim(claim, now);
+    return { ...claim, updated: new Date(now).toISOString() };
+}
+/** The account's total slots now: usage.accountStreams (or the largest maxStreams of the running projects), lowered by the shared usage budget. */
+export function accountTotal(ledger, config, claims, account) {
+    const total = config.usage.accountStreams ?? Math.max(config.maxStreams, ...claims.map((c) => c.maxStreams));
+    return usageBudget(ledger, { ...config, maxStreams: total }, Date.now(), account).cap;
+}
+export function canOpen(ledger, config, lane, options = {}) {
+    const account = options.root ? (options.account ?? accountFromEnv()) : undefined;
+    const budget = usageBudget(ledger, config, Date.now(), account);
+    const streams = ledger.listStreams().filter((s) => holdsSlot(ledger, s));
+    const inLane = (l) => streams.filter((s) => s.lane === l).length;
+    // Critical work may open a fix stream even over the cap, if none is open.
+    if (options.critical && lane === "fix" && inLane("fix") === 0 && budget.level !== "limited")
+        return { ok: true, budget };
+    if (budget.level === "limited" || budget.level === "hard")
+        return { ok: false, reason: budget.reason, budget };
+    // Maintenance keeps its share in fix-only mode: it is small and pays down what causes fixes.
+    if (budget.fixOnly && lane !== "fix" && lane !== MAINTENANCE_LANE)
+        return { ok: false, reason: budget.reason, budget };
+    if (streams.length >= budget.cap) {
+        return { ok: false, reason: `${streams.length} of ${budget.cap} stream slots in use${budget.reason ? ` (${budget.reason})` : ""}`, budget };
+    }
+    const min = config.lanes[lane]?.min ?? 0;
+    if (inLane(lane) < min)
+        return { ok: true, budget };
+    // Keep slots for other lanes that are below their minimum and have work waiting.
+    const waiting = unstreamedReady(ledger);
+    let reserved = 0;
+    for (const [other, def] of Object.entries(config.lanes)) {
+        if (other === lane || !waiting.some((t) => t.lane === other))
+            continue;
+        reserved += Math.max(0, def.min - inLane(other));
+    }
+    if (budget.cap - streams.length - reserved <= 0) {
+        return { ok: false, reason: `the free slot is kept for another lane's waiting work (lane minimums: ${JSON.stringify(config.lanes)})`, budget };
+    }
+    if (account && options.root) {
+        const me = reportClaim(ledger, config, options.root, account);
+        const claims = account.claims();
+        const shared = accountAllows(me, claims, accountTotal(ledger, config, claims, account));
+        if (!shared.ok)
+            return { ok: false, reason: shared.reason, budget };
+    }
+    return { ok: true, budget };
+}
+/** The paths under a plan's `## Files` heading, as written (backticks and bullets removed). */
+export function planFiles(task) {
+    if (!task.plan_path)
+        return [];
+    let text;
+    try {
+        text = readFileSync(task.plan_path, "utf8");
+    }
+    catch {
+        return [];
+    }
+    const m = /^#{1,3}\s+files\s*$([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/im.exec(text);
+    if (!m)
+        return [];
+    return [...m[1].matchAll(/[\w.@-]+(?:\/[\w.@*-]*)+|[\w-]+\.[a-z]{1,5}\b/g)].map((x) => x[0].replace(/^\.\//, ""));
+}
+function depsDone(ledger, t) {
+    return t.depends_on.every((id) => ledger.getTask(id)?.status === "done");
+}
+function unstreamedReady(ledger) {
+    return ledger.listTasks().filter((t) => !t.stream_id && t.status === "ready" && depsDone(ledger, t));
+}
+const GENERIC_DIRS = new Set(["src", "lib", "test", "tests", "app", "packages", "pkg", "internal", "cmd", "docs", "__tests__", "spec"]);
+/** The folder a plan's files share, as a name ("src/math/sum.js" gives "math"). */
+function areaName(task) {
+    for (const f of planFiles(task)) {
+        const dir = f.split("/").slice(0, -1).filter((d) => d && !d.includes("*") && !GENERIC_DIRS.has(d.toLowerCase()));
+        if (dir.length)
+            return dir.at(-1).toLowerCase();
+    }
+    return undefined;
+}
+/**
+ * The paths a stream works in: its owned paths, or else the folders its tasks' plans named.
+ * A stream opened without --owns still takes later work in the same place (round 4).
+ */
+export function streamArea(ledger, stream) {
+    if (stream.owned_paths.length)
+        return stream.owned_paths;
+    const dirs = new Set();
+    for (const t of ledger.listTasks()) {
+        if (t.stream_id !== stream.id)
+            continue;
+        for (const f of planFiles(t)) {
+            const dir = f.split("/").slice(0, -1).join("/");
+            if (dir && !GENERIC_DIRS.has(dir.toLowerCase()))
+                dirs.add(`${dir}/**`);
+        }
+    }
+    return [...dirs];
+}
+/**
+ * A short slug for a new stream, unique among streams: the folder its plan works in, else its
+ * roadmap section, else its title (round 4: titles gave names like "inbox-check-add").
+ */
+export function suggestName(ledger, task) {
+    const source = areaName(task) ?? task.roadmap_ref ?? task.title;
+    const base = source
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim()
+        .split(" ")
+        .filter((w) => w && !["the", "a", "an", "to", "of", "and", "for", "in"].includes(w))
+        .slice(0, 3)
+        .join("-")
+        .slice(0, 24)
+        .replace(/-+$/, "") || "stream";
+    let name = base;
+    for (let i = 2; ledger.getStream(name); i++)
+        name = `${base}-${i}`;
+    return name;
+}
+export function nextWork(ledger, config, orchidDir, root) {
+    const tasks = ledger.listTasks();
+    const eff = effectivePriorities(tasks);
+    const rank = (t) => [
+        t.status === "paused" ? 0 : 1, // interrupted work first (usage limit, stalls)
+        t.severity === "critical" ? 0 : 1,
+        -(eff.get(t.id) ?? t.priority),
+        t.seq,
+    ];
+    const byRank = (a, b) => {
+        const ra = rank(a);
+        const rb = rank(b);
+        for (let i = 0; i < ra.length; i++)
+            if (ra[i] !== rb[i])
+                return ra[i] - rb[i];
+        return 0;
+    };
+    // 1. An open stream without a working editor continues with its best task.
+    const open = ledger.listStreams().filter((s) => s.status === "open");
+    const candidates = [];
+    for (const stream of open) {
+        if (activeEditor(ledger, stream.id))
+            continue;
+        const mine = tasks
+            .filter((t) => t.stream_id === stream.id && (t.status === "ready" || t.status === "paused" || (t.status === "running" && !t.owner_agent)))
+            .filter((t) => depsDone(ledger, t))
+            .sort(byRank);
+        if (mine[0])
+            candidates.push({ stream, task: mine[0] });
+    }
+    candidates.sort((a, b) => byRank(a.task, b.task));
+    if (candidates[0]) {
+        const { stream, task } = candidates[0];
+        return { action: "continue", stream, task, resumed: task.status === "paused", notes: streamNotesPath(orchidDir, stream.id) };
+    }
+    // 1b. An idle open stream takes a ready task in its own area (by the files its plan names)
+    // before a new stream opens for it (round 3: M2 and M3 waited while the math stream sat idle).
+    for (const stream of open) {
+        const area = streamArea(ledger, stream);
+        if (!area.length || activeEditor(ledger, stream.id))
+            continue;
+        if (tasks.some((t) => t.stream_id === stream.id && t.status !== "done" && t.status !== "dropped"))
+            continue;
+        const mine = unstreamedReady(ledger)
+            .filter((t) => planFiles(t).some((f) => ownsPath(area, f)))
+            .sort(byRank);
+        if (mine[0])
+            return { action: "continue", stream, task: mine[0], resumed: false, notes: streamNotesPath(orchidDir, stream.id), adopt: true };
+    }
+    // 2. Otherwise open a stream for the best ready task that has a slot in its lane.
+    // Maintenance gets its reserved share (maintenance.share, 20% of stream-hours by default):
+    // while the week is below it, a ready maintenance task goes first.
+    const ready = unstreamedReady(ledger).sort(byRank);
+    if (config.maintenance.share > 0 && ready.some((t) => t.lane === MAINTENANCE_LANE)) {
+        const share = maintenanceShare(ledger, config);
+        if (share.used < share.target)
+            ready.sort((a, b) => Number(b.lane === MAINTENANCE_LANE) - Number(a.lane === MAINTENANCE_LANE));
+    }
+    const refusals = [];
+    for (const task of ready) {
+        const critical = task.severity === "critical";
+        const lane = critical ? "fix" : task.lane;
+        const check = canOpen(ledger, config, lane, { critical, root });
+        if (check.ok)
+            return { action: "open", lane, task, suggestedName: suggestName(ledger, task), critical };
+        refusals.push(`${lane}: ${check.reason}`);
+    }
+    // 3. Nothing can start, but a planned task can be made ready: plan it while slots are busy.
+    const plannable = tasks.filter((t) => t.status === "planned" && depsDone(ledger, t)).sort(byRank);
+    if (plannable[0]) {
+        const plan = path.join(orchidDir, "plans", `${plannable[0].id}.md`);
+        return {
+            action: "plan",
+            task: plannable[0],
+            plan,
+            exists: existsSync(plan),
+            waiting: refusals.length ? `ready work is waiting for a slot (${[...new Set(refusals)].join("; ")})` : undefined,
+        };
+    }
+    // 4. Roadmap sections nobody has turned into tasks yet.
+    if (root) {
+        const file = path.resolve(root, config.roadmap);
+        let text;
+        try {
+            text = readFileSync(file, "utf8");
+        }
+        catch {
+            text = undefined;
+        }
+        const gaps = text && !text.includes(GENERATED_ROADMAP) ? roadmapGaps(text, tasks, config.roadmapTasks) : [];
+        if (gaps.length)
+            return { action: "roadmap", sections: gaps, roadmap: file, waiting: refusals.length ? `ready work is waiting for a slot (${[...new Set(refusals)].join("; ")})` : undefined };
+    }
+    // 5. Nothing to start. Say why.
+    const busy = open.filter((s) => activeEditor(ledger, s.id)).map((s) => s.id);
+    const inbox = tasks.filter((t) => t.status === "inbox").length;
+    const planned = tasks.filter((t) => t.status === "planned").length;
+    const parts = [];
+    if (refusals.length)
+        parts.push(`ready work is waiting for a slot (${[...new Set(refusals)].join("; ")})`);
+    if (busy.length)
+        parts.push(`streams with an editor at work: ${busy.join(", ")}`);
+    if (planned)
+        parts.push(`${planned} planned task(s) wait for the tasks they depend on`);
+    if (inbox)
+        parts.push(`${inbox} inbox item(s) wait for the owner to promote them`);
+    return { action: "wait", reason: parts.length ? parts.join(". ") + "." : "Nothing is ready. The roadmap may be done." };
+}
+/** Does `file` (relative, forward slashes) fall in one of the stream's owned path globs? */
+export function ownsPath(patterns, file) {
+    return patterns.some((p) => globToRegExp(p).test(file));
+}
+function globToRegExp(glob) {
+    let re = "";
+    for (let i = 0; i < glob.length; i++) {
+        const c = glob[i];
+        if (c === "*" && glob[i + 1] === "*") {
+            re += ".*";
+            i++;
+            if (glob[i + 1] === "/")
+                i++;
+        }
+        else if (c === "*")
+            re += "[^/]*";
+        else if (c === "?")
+            re += "[^/]";
+        else
+            re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+    // A bare folder name or a trailing slash covers everything under it.
+    if (!/[*?]/.test(glob))
+        re = glob.endsWith("/") ? `${re}.*` : `${re}(/.*)?`;
+    return new RegExp(`^${re}$`);
+}

@@ -55,7 +55,7 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
 ## Developing Orchid
 
 ```sh
-npm install && npm run build && npm link
+npm install && npm link   # dist/ is committed; after changing src/, `npm run compile` and commit dist/
 npm test               # vitest; no test needs the network, Discord or a Claude login
 npm run typecheck
 orchid docs check      # these docs against the code

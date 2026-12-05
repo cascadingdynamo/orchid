@@ -1,0 +1,141 @@
+import { PRINCIPLES_FILE, writePrinciples } from "./principles.js";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { CONFIG_FILE } from "../config.js";
+import { inviteUrl } from "../discord/invite.js";
+import { setupChannels } from "../discord/control.js";
+import { initProject, ORCHID_REPO } from "../init.js";
+import { ORCHID_PLUGIN } from "../plugin/plugin.js";
+import { TEMPLATES } from "../templates.js";
+import { formatChecks, machineChecks, projectChecks } from "./doctor.js";
+import { orchidEnvFile, readEnvFile, writeEnvFile } from "./env.js";
+/** The preset that fits the files in the folder. */
+export function detectTemplate(root) {
+    if (existsSync(path.join(root, "package.json")) || existsSync(path.join(root, "tsconfig.json")))
+        return "node";
+    if (["pyproject.toml", "requirements.txt", "setup.py", "Pipfile"].some((f) => existsSync(path.join(root, f))))
+        return "python";
+    return "default";
+}
+const yesNo = (answer, dflt) => (answer.trim() ? /^y(es)?$/i.test(answer.trim()) : dflt);
+const SNOWFLAKE = /^\d{17,20}$/;
+export async function runWizard(o) {
+    const ask = o.yes ? async (_q, opts) => opts?.default ?? "" : o.ask;
+    o.out("Orchid setup. Checking this machine first.\n");
+    const machine = machineChecks({ env: o.env, shell: o.shell, root: o.root });
+    o.out(formatChecks(machine.filter((c) => c.name !== "Discord")));
+    const blocking = machine.filter((c) => c.level === "fail" && ["Node.js", "git", "Claude Code", "Claude login", "Config"].includes(c.name));
+    if (blocking.length) {
+        o.out("\nFix the items marked ✗, then run `orchid setup` again.");
+        return 1;
+    }
+    // The project.
+    o.out(`\nProject: ${o.root}`);
+    if (existsSync(path.join(o.root, CONFIG_FILE))) {
+        o.out(`${CONFIG_FILE} is already here; keeping it. Checking hooks and files.`);
+    }
+    if (!existsSync(path.join(o.root, CONFIG_FILE)) && !existsSync(path.join(o.root, ".orchid", "adopt"))) {
+        o.out("If this project already has history, `orchid adopt` drafts a roadmap, doc areas and a release preset from it. You can run it before or after setup.");
+    }
+    const detected = o.template ?? detectTemplate(o.root);
+    const names = Object.keys(TEMPLATES);
+    let template = detected;
+    if (!o.template && !existsSync(path.join(o.root, CONFIG_FILE))) {
+        o.out(names.map((n) => `  ${n}: ${TEMPLATES[n].description}`).join("\n"));
+        const answer = (await ask(`Preset [${detected}]: `, { default: detected })).trim() || detected;
+        if (!names.includes(answer)) {
+            o.out(`No preset "${answer}". Choose one of: ${names.join(", ")}.`);
+            return 1;
+        }
+        template = answer;
+    }
+    const report = initProject({ root: o.root, template });
+    if (report.created.length)
+        o.out(`Created: ${report.created.join(", ")}`);
+    if (report.updated.length)
+        o.out(`Updated: ${report.updated.join(", ")}`);
+    if (!existsSync(path.join(o.root, PRINCIPLES_FILE)) && yesNo(await ask(`Add ${PRINCIPLES_FILE}, a short "how we build here" (small modules, clear interfaces, comments that say why) that workers are pointed at? [Y/n] `, { default: "y" }), true)) {
+        writePrinciples(o.root);
+        o.out(`Created: ${PRINCIPLES_FILE}. Edit it to fit the project; the modularity and comment checks follow it.`);
+    }
+    // Orchid's Claude Code plugin: skills and role subagents in every session.
+    const claude = machine.find((c) => c.name === "Claude Code")?.detail.split(" at ").at(-1);
+    const install = o.installPlugin ?? yesNo(await ask("Install Orchid's Claude Code plugin (skills and role subagents) for this project? [Y/n] ", { default: "y" }), true);
+    if (install && claude) {
+        const steps = [
+            ["marketplace", ["plugin", "marketplace", "add", ORCHID_REPO]],
+            ["plugin", ["plugin", "install", ORCHID_PLUGIN, "--scope", "project"]],
+        ];
+        for (const [what, args] of steps) {
+            const r = o.shell.run(claude, args, o.root);
+            if (r.code !== 0 && !/already/i.test(`${r.stdout}${r.stderr}`)) {
+                o.out(`Could not add the ${what} (${(r.stderr || r.stdout).trim().split("\n")[0]}). Run it yourself: claude ${args.join(" ")}`);
+                break;
+            }
+        }
+        o.out(`Plugin ${ORCHID_PLUGIN} is installed for this project.`);
+    }
+    // Discord, optional.
+    const file = orchidEnvFile(o.env);
+    const saved = readEnvFile(file);
+    const configured = ["DISCORD_TOKEN", "DISCORD_OWNER_ID", "DISCORD_GUILD_ID"].every((k) => o.env[k] || saved[k]);
+    const wantDiscord = o.discord ?? (configured ? false : yesNo(await ask("Steer Orchid from Discord? You can skip this and use the terminal. [y/N] ", { default: "n" }), false));
+    if (configured && o.discord === undefined)
+        o.out(`Discord is already set up (${o.env.DISCORD_TOKEN ? "from the environment" : file}).`);
+    if (wantDiscord) {
+        const code = await discordSteps(o, ask, file);
+        if (code)
+            return code;
+    }
+    o.out("\n" + formatChecks(projectChecks({ root: o.root, env: o.env, shell: o.shell, home: o.home, orchidPlugin: o.orchidPlugin })));
+    o.out(`\nDone. Start it here with: orchid supervise${wantDiscord || configured ? "" : " --no-discord"}\nCheck everything again any time with: orchid doctor`);
+    return 0;
+}
+async function discordSteps(o, ask, file) {
+    o.out([
+        "",
+        "Discord, in four steps:",
+        "1. Create a private server with only you in it, and turn on Community (Server Settings, Enable Community) so forum channels work.",
+        "2. At https://discord.com/developers/applications create an application. Under Bot, turn on the Message Content intent.",
+        "3. Copy the application's ID (General Information).",
+    ].join("\n"));
+    const app = (await ask("Application ID: ")).trim();
+    if (!SNOWFLAKE.test(app)) {
+        o.out("That does not look like an application ID (17 to 20 digits). Run `orchid setup --discord` again.");
+        return 1;
+    }
+    o.out(`4. Invite the bot to your server with this link:\n   ${inviteUrl(app)}\n\nThen turn on Developer Mode (User Settings, Advanced) so you can copy IDs with a right-click.`);
+    const guild = (await ask("Server ID (right-click the server icon, Copy Server ID): ")).trim();
+    const owner = (await ask("Your user ID (right-click your name, Copy User ID): ")).trim();
+    if (!SNOWFLAKE.test(guild) || !SNOWFLAKE.test(owner)) {
+        o.out("Server and user IDs are 17 to 20 digits. Run `orchid setup --discord` again.");
+        return 1;
+    }
+    const token = (await ask("Bot token (Bot, Reset Token; it is not shown as you paste): ", { secret: true })).trim();
+    if (!token) {
+        o.out("No token given. Run `orchid setup --discord` again when you have it.");
+        return 1;
+    }
+    writeEnvFile(file, { DISCORD_TOKEN: token, DISCORD_GUILD_ID: guild, DISCORD_OWNER_ID: owner, DISCORD_APP_ID: app });
+    o.out(`Saved to ${file} (readable only by you, outside every repository).`);
+    if (o.chat) {
+        const client = o.chat(token, guild);
+        try {
+            await client.connect();
+            const r = await setupChannels(client, undefined, { category: "Orchid" });
+            if (r.created.length)
+                o.out(`Created channels: ${r.created.join(", ")}.`);
+            for (const f of r.failed)
+                o.out(`Could not set up ${f.name}: ${f.error}`);
+            if (!r.failed.length)
+                o.out("Discord is ready. Mute #activity and the tasks forum if you like.");
+        }
+        catch (err) {
+            o.out(`Could not reach the server yet (${err.message.split("\n")[0]}). Invite the bot with the link above; \`orchid supervise\` creates the channels when it starts.`);
+        }
+        finally {
+            await client.disconnect().catch(() => undefined);
+        }
+    }
+    return 0;
+}

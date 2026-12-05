@@ -1,0 +1,355 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { bumpFor, compareVersions, nextVersion, parseCommit, parsePrerelease, parseVersion, releasable, renderPrerelease, splitVersion, } from "./version.js";
+/**
+ * `orchid release`: the version from the commits since the last release tag, the changelog and
+ * notes, the release commit and tag, the push, and the GitHub release. Also the consistency
+ * check (version files, tag and changelog agree), which `orchid release check` and the
+ * "versioning" standard run.
+ */
+function git(shell, root, args) {
+    const r = shell.run("git", args, root);
+    if (r.code !== 0)
+        throw new Error(`git ${args.join(" ")} failed: ${(r.stderr || r.stdout).trim().split("\n")[0]}`);
+    return r.stdout;
+}
+function gitTry(shell, root, args) {
+    const r = shell.run("git", args, root);
+    return r.code === 0 ? r.stdout : undefined;
+}
+// ---------------------------------------------------------------------------------------------
+// Version files
+const AUTO_FILES = ["package.json", "pyproject.toml", "Cargo.toml"];
+export function versionFiles(root, config) {
+    return config.files === "auto" ? AUTO_FILES.filter((f) => existsSync(path.join(root, f))) : config.files;
+}
+const filePath = (f) => (typeof f === "string" ? f : f.path);
+function filePattern(f) {
+    if (typeof f !== "string")
+        return new RegExp(f.pattern, "m");
+    if (f.endsWith(".toml"))
+        return /^version\s*=\s*"([^"]*)"/m;
+    throw new Error(`${f}: Orchid reads the version from .json and .toml files; give {"path": "${f}", "pattern": "..."} with a capture group for others.`);
+}
+/** The top-level "version" of a JSON file, found by parsing it and then located in the text, so formatting is kept. */
+function jsonVersion(text) {
+    let value;
+    try {
+        value = JSON.parse(text).version;
+    }
+    catch {
+        return undefined;
+    }
+    if (typeof value !== "string")
+        return undefined;
+    const m = new RegExp(`"version"\\s*:\\s*"${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`).exec(text);
+    return m ? { value, index: m.index + m[0].length - 1 - value.length } : undefined;
+}
+function locate(f, text) {
+    if (typeof f === "string" && f.endsWith(".json"))
+        return jsonVersion(text);
+    const m = filePattern(f).exec(text);
+    if (!m || m[1] === undefined)
+        return undefined;
+    return { value: m[1], index: m.index + m[0].lastIndexOf(m[1]) };
+}
+export function readFileVersion(root, f) {
+    const file = filePath(f);
+    const full = path.join(root, file);
+    if (!existsSync(full))
+        return { file, problem: `${file} does not exist` };
+    let found;
+    try {
+        found = locate(f, readFileSync(full, "utf8"));
+    }
+    catch (err) {
+        return { file, problem: err.message };
+    }
+    return found ? { file, version: found.value } : { file, problem: `${file} holds no version Orchid can find` };
+}
+export function writeFileVersion(root, f, version) {
+    const full = path.join(root, filePath(f));
+    const text = readFileSync(full, "utf8");
+    const found = locate(f, text);
+    if (!found)
+        throw new Error(`${filePath(f)} holds no version Orchid can find`);
+    const next = text.slice(0, found.index) + version + text.slice(found.index + found.value.length);
+    if (next === text)
+        return false;
+    writeFileSync(full, next);
+    return true;
+}
+/** Release tags reachable from HEAD that fit the scheme, oldest first. */
+export function releaseTags(shell, root, config) {
+    const out = [];
+    const list = (gitTry(shell, root, ["tag", "--merged", "HEAD", "--list", `${config.tagPrefix}*`]) ?? "").split("\n").map((t) => t.trim()).filter(Boolean);
+    for (const tag of list) {
+        const version = tag.slice(config.tagPrefix.length);
+        const split = splitVersion(config.scheme, version);
+        if (!split)
+            continue;
+        if (!split.suffix)
+            out.push({ tag, version, core: split.core });
+        else {
+            const pre = parsePrerelease(config.prerelease, split.suffix);
+            if (pre)
+                out.push({ tag, version, core: split.core, pre });
+        }
+    }
+    return out.sort((a, b) => compareVersions(config.scheme, a.core, b.core) || (a.pre ? (b.pre ? a.pre.n - b.pre.n : -1) : b.pre ? 1 : 0));
+}
+export function latestRelease(tags) {
+    return tags.filter((t) => !t.pre).at(-1);
+}
+export function commitsSince(shell, root, tag) {
+    const range = tag ? [`${tag}..HEAD`] : ["HEAD"];
+    const raw = gitTry(shell, root, ["log", "--no-merges", "--format=%H%x00%B%x01", ...range]) ?? "";
+    const parsed = [];
+    const skipped = [];
+    for (const entry of raw.split("\x01")) {
+        const [sha, body] = entry.replace(/^\s+/, "").split("\x00");
+        if (!sha || body === undefined)
+            continue;
+        const c = parseCommit(sha, body);
+        if (c)
+            parsed.push(c);
+        else
+            skipped.push(`${sha.slice(0, 7)} ${body.trim().split("\n")[0]}`);
+    }
+    return { parsed: parsed.reverse(), skipped };
+}
+// ---------------------------------------------------------------------------------------------
+// Changelog and notes
+const fill = (template, v) => template.replace(/\{(\w+)\}/g, (all, k) => v[k] ?? all);
+export function changelogBody(changelog, commits) {
+    const line = (c, prefix = "") => `- ${prefix}${c.scope ? `**${c.scope}:** ` : ""}${c.subject.charAt(0).toUpperCase()}${c.subject.slice(1)}${changelog.hashes ? ` (${c.sha.slice(0, 7)})` : ""}`;
+    const groups = [];
+    const used = new Set();
+    for (const [key, title] of Object.entries(changelog.sections)) {
+        const list = commits.filter((c) => !used.has(c.sha) && (key === "breaking" ? c.breaking : c.type === key));
+        list.forEach((c) => used.add(c.sha));
+        if (list.length)
+            groups.push([title, list]);
+    }
+    if (!groups.length)
+        return "";
+    if (changelog.format === "flat")
+        return groups.flatMap(([title, list]) => list.map((c) => line(c, `${title}: `))).join("\n");
+    return groups.map(([title, list]) => `### ${title}\n\n${list.map((c) => line(c)).join("\n")}`).join("\n\n");
+}
+/** Put a release's section at the top of the changelog (under its title), creating the file if needed. */
+export function insertChangelog(existing, section) {
+    if (!existing?.trim())
+        return `# Changelog\n\n${section.trimEnd()}\n`;
+    const lines = existing.split("\n");
+    const first = lines.findIndex((l) => /^##\s/.test(l));
+    const at = first >= 0 ? first : lines.length;
+    const head = lines.slice(0, at).join("\n").trimEnd();
+    const rest = lines.slice(at).join("\n").trim();
+    return `${head}\n\n${section.trimEnd()}\n${rest ? `\n${rest}\n` : ""}`;
+}
+/** The newest version the changelog lists (the first heading that names one). */
+export function changelogVersion(text, config) {
+    for (const l of text.split("\n")) {
+        if (!/^##\s/.test(l))
+            continue;
+        for (const word of l.replace(/[[\]()]/g, " ").split(/\s+/)) {
+            const v = word.startsWith(config.tagPrefix) && config.tagPrefix ? word.slice(config.tagPrefix.length) : word;
+            if (v && splitVersion(config.scheme, v)?.suffix === "")
+                return v;
+        }
+    }
+    return undefined;
+}
+export function releaseNotes(o) {
+    const parts = [o.body || "Maintenance release: no user-facing changes."];
+    if (o.issues.length)
+        parts.push(`### Closed issues\n\n${o.issues.map((i) => `- #${i.number}${i.title ? ` ${i.title}` : ""}`).join("\n")}`);
+    if (o.previous && (o.compare || o.repo))
+        parts.push(`**Full changelog:** ${o.compare ? o.compare(o.previous, o.tag) : `https://github.com/${o.repo}/compare/${o.previous}...${o.tag}`}`);
+    return parts.join("\n\n");
+}
+export function planRelease(o) {
+    const config = o.config;
+    const now = o.now ?? new Date();
+    const tags = releaseTags(o.shell, o.root, config);
+    const previous = latestRelease(tags);
+    const { parsed, skipped } = commitsSince(o.shell, o.root, previous?.tag);
+    const rules = { types: config.types, breaking: config.breaking, zeroMajor: config.zeroMajor };
+    const counted = releasable(parsed, rules);
+    const ov = o.override ?? {};
+    const none = (reason) => ({ version: "none", tag: "", previous, bump: "none", commits: parsed, skipped, prerelease: false, notes: "", reason });
+    let bump = ov.bump ?? bumpFor(parsed, rules);
+    let core;
+    let suffix = "";
+    if (ov.version) {
+        const split = splitVersion(config.scheme, ov.version);
+        if (!split)
+            throw new Error(`${ov.version} does not fit the scheme "${config.scheme}".`);
+        if (split.suffix && !parsePrerelease(config.prerelease, split.suffix))
+            throw new Error(`${ov.version}: "${split.suffix}" does not fit the prerelease suffix "${config.prerelease.suffix}".`);
+        core = split.core;
+        suffix = split.suffix;
+        if (bump === "none")
+            bump = "patch";
+    }
+    else {
+        if (bump === "none" && !previous) {
+            if (!counted.length)
+                return none("No releasable commits yet.");
+        }
+        else if (bump === "none") {
+            return none(`Nothing since ${previous.tag} releases anything (${parsed.length} commit(s), none of a releasing type).`);
+        }
+        // A first release takes the version the files already hold, when it fits; otherwise `initial`.
+        let initial = config.initial;
+        if (!previous) {
+            const held = versionFiles(o.root, config).map((f) => readFileVersion(o.root, f).version).find((v) => v && parseVersion(config.scheme, v));
+            if (held && held !== "0.0.0")
+                initial = held;
+        }
+        core = nextVersion(config.scheme, previous?.core ?? null, bump === "none" ? "patch" : bump, { now, initial, zeroMajor: config.zeroMajor });
+        if (bump === "none")
+            bump = "patch";
+        if (ov.pre) {
+            if (!config.prerelease.channels.includes(ov.pre))
+                throw new Error(`No prerelease channel "${ov.pre}". Channels: ${config.prerelease.channels.join(", ") || "none (release.prerelease.channels is empty)"}.`);
+            const n = Math.max(0, ...tags.filter((t) => t.core === core && t.pre?.channel === (config.prerelease.suffix.includes("{channel}") ? ov.pre : "")).map((t) => t.pre.n)) + 1;
+            suffix = renderPrerelease(config.prerelease, ov.pre, n);
+        }
+    }
+    const version = `${core}${suffix}`;
+    const tag = `${config.tagPrefix}${version}`;
+    if (previous && compareVersions(config.scheme, core, previous.core) <= 0)
+        throw new Error(`${version} is not newer than the last release ${previous.tag}.`);
+    if (tags.some((t) => t.tag === tag) || gitTry(o.shell, o.root, ["rev-parse", "-q", "--verify", `refs/tags/${tag}`])?.trim())
+        throw new Error(`The tag ${tag} already exists.`);
+    const isPre = Boolean(suffix);
+    const date = now.toISOString().slice(0, 10);
+    const body = config.changelog ? changelogBody(config.changelog, counted) : changelogBody({ format: "grouped", sections: { breaking: "Breaking", feat: "Added", fix: "Fixed", perf: "Performance" }, hashes: true }, counted);
+    const changelogSection = config.changelog && !isPre ? `${fill(config.changelog.heading, { version, tag, date })}\n\n${body || "- Maintenance release."}\n` : undefined;
+    const issueNumbers = new Set(counted.flatMap((c) => c.issues));
+    const issues = [...(o.issues ?? []), ...[...issueNumbers].map((n) => ({ number: n }))].filter((i, idx, all) => all.findIndex((x) => x.number === i.number) === idx).sort((a, b) => a.number - b.number);
+    const major = parseVersion(config.scheme, core)?.major;
+    const prerelease = config.githubPrerelease === "always" || (config.githubPrerelease === "auto" && (isPre || major === 0));
+    return { version, tag, previous, bump, commits: parsed, skipped, prerelease, changelogSection, notes: releaseNotes({ body, issues, repo: o.repo, compare: o.compare, previous: previous?.tag, tag, skipped: skipped.length }) };
+}
+// ---------------------------------------------------------------------------------------------
+// Consistency
+/** Where the version files, the latest tag and the changelog disagree, or a tag does not fit the scheme. */
+export function checkVersioning(o) {
+    const { root, config, shell } = o;
+    const out = [];
+    const nearest = gitTry(shell, root, ["describe", "--tags", "--abbrev=0", "--match", `${config.tagPrefix}*`])?.trim();
+    let tagged;
+    if (nearest) {
+        tagged = nearest.slice(config.tagPrefix.length);
+        const split = splitVersion(config.scheme, tagged);
+        if (!split || (split.suffix && !parsePrerelease(config.prerelease, split.suffix))) {
+            out.push(`The tag ${nearest} does not fit the scheme "${config.scheme}"${config.prerelease.channels.length ? ` with suffix "${config.prerelease.suffix}"` : ""}.`);
+            tagged = undefined;
+        }
+    }
+    for (const f of versionFiles(root, config)) {
+        const r = readFileVersion(root, f);
+        if (r.problem) {
+            out.push(r.problem);
+            continue;
+        }
+        if (tagged !== undefined && r.version !== tagged)
+            out.push(`${r.file} says ${r.version}, but the latest release tag is ${nearest}. Versions are set by \`orchid release\`, not by hand.`);
+    }
+    if (config.changelog && nearest) {
+        const final = latestRelease(releaseTags(shell, root, config));
+        const file = path.join(root, config.changelog.file);
+        if (final && existsSync(file)) {
+            const listed = changelogVersion(readFileSync(file, "utf8"), config);
+            if (listed !== final.version)
+                out.push(`${config.changelog.file} ${listed ? `lists ${listed} first` : "lists no release"}, but the latest release tag is ${final.tag}.`);
+        }
+    }
+    return out;
+}
+function runCheck(shell, root, command) {
+    return process.platform === "win32" ? shell.run("cmd", ["/c", command], root) : shell.run("sh", ["-c", command], root);
+}
+export async function runRelease(o) {
+    const { root, config, shell } = o;
+    const steps = [];
+    const step = (s) => {
+        steps.push(s);
+        o.log?.(s);
+    };
+    const branch = git(shell, root, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
+    if (branch !== config.branch)
+        throw new Error(`Releases are cut from ${config.branch} (release.branch); this checkout is on ${branch}.`);
+    const dirty = git(shell, root, ["status", "--porcelain", "--untracked-files=no"]).trim();
+    if (dirty)
+        throw new Error(`Commit or stash these first:\n${dirty}`);
+    if (config.push && !o.dryRun) {
+        if (gitTry(shell, root, ["fetch", config.remote, config.branch]) === undefined)
+            throw new Error(`Could not fetch ${config.remote}/${config.branch}; releasing needs it to be sure ${config.branch} is current.`);
+        const behind = git(shell, root, ["rev-list", "--count", `HEAD..${config.remote}/${config.branch}`]).trim();
+        if (behind !== "0")
+            throw new Error(`${config.branch} is ${behind} commit(s) behind ${config.remote}/${config.branch}. Pull first.`);
+    }
+    const inconsistent = checkVersioning(o);
+    if (inconsistent.length)
+        throw new Error(`The version is already inconsistent; fix this first:\n${inconsistent.map((x) => `- ${x}`).join("\n")}`);
+    const plan = planRelease(o);
+    if (plan.version === "none")
+        return { plan, released: false, steps: [plan.reason ?? "Nothing to release."] };
+    step(`Version ${plan.version} (${o.override?.version ? "given" : `${plan.bump} bump`}${plan.previous ? ` from ${plan.previous.tag}` : ", first release"}).`);
+    if (plan.skipped.length)
+        step(`${plan.skipped.length} commit(s) are not Conventional Commits and count for nothing.`);
+    if (config.requireFreshDocs && o.docs) {
+        const problems = o.docs();
+        if (problems.length)
+            throw new Error(`Docs are stale or broken, so no release (release.requireFreshDocs):\n${problems.slice(0, 10).map((p) => `- ${p.file}: ${p.message}`).join("\n")}${problems.length > 10 ? `\n- and ${problems.length - 10} more` : ""}\nRun orchid docs check.`);
+        step("Docs are fresh.");
+    }
+    for (const command of config.checks) {
+        const r = runCheck(shell, root, command);
+        if (r.code !== 0)
+            throw new Error(`\`${command}\` failed, so no release:\n${(r.stderr || r.stdout).trim().split("\n").slice(-15).join("\n")}`);
+        step(`\`${command}\` passed.`);
+    }
+    if (o.dryRun)
+        return { plan, released: false, steps };
+    const changed = [];
+    for (const f of versionFiles(root, config))
+        if (writeFileVersion(root, f, plan.version))
+            changed.push(filePath(f));
+    if (config.changelog && plan.changelogSection) {
+        const file = path.join(root, config.changelog.file);
+        writeFileSync(file, insertChangelog(existsSync(file) ? readFileSync(file, "utf8") : undefined, plan.changelogSection));
+        changed.push(config.changelog.file);
+    }
+    if (changed.length) {
+        git(shell, root, ["add", "--", ...changed]);
+        git(shell, root, ["commit", "-q", "-m", fill(config.commitMessage, { version: plan.version, tag: plan.tag })]);
+        step(`Committed ${changed.join(", ")}.`);
+    }
+    git(shell, root, ["tag", "-a", plan.tag, "-m", `Release ${plan.tag}`]);
+    const target = git(shell, root, ["rev-parse", "HEAD"]).trim();
+    step(`Tagged ${plan.tag} at ${target.slice(0, 7)}.`);
+    if (config.push) {
+        const pushed = shell.run("git", ["push", config.remote, `HEAD:${config.branch}`, plan.tag], root);
+        if (pushed.code !== 0) {
+            step(`Push failed (${(pushed.stderr || pushed.stdout).trim().split("\n")[0]}). The release commit and tag are local: push them with git push ${config.remote} HEAD:${config.branch} ${plan.tag}.`);
+            return { plan, released: false, steps };
+        }
+        step(`Pushed ${config.branch} and ${plan.tag} to ${config.remote}.`);
+    }
+    let url;
+    if (config.publish && o.publisher && config.push) {
+        try {
+            url = (await o.publisher.create({ tag: plan.tag, name: plan.tag, notes: plan.notes, prerelease: plan.prerelease, target })).url;
+            step(`Published ${url}${plan.prerelease ? " (prerelease)" : ""}.`);
+        }
+        catch (err) {
+            step(`The tag is pushed, but the GitHub release could not be created (${err.message.split("\n")[0]}). Create it from the tag on GitHub.`);
+        }
+    }
+    return { plan, released: true, steps, url };
+}

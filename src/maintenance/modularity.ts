@@ -4,6 +4,9 @@ import path from "node:path";
 import type { DocArea } from "../docs/docs.js";
 import { ownsPath } from "../streams/next.js";
 import { branchChanges, CODE_FILE, commentText, TEST_FILE, type FileChange } from "./diff.js";
+import { GENERATED_OUTPUT } from "./health-config.js";
+
+const generated = (file: string) => ownsPath([...GENERATED_OUTPUT], file);
 
 /**
  * Modularity checks (Marc, 2026-12-05: build so the next change is easier). On what a branch
@@ -40,7 +43,7 @@ function trackedCode(cwd: string): string[] {
   try {
     return execFileSync("git", ["-C", cwd, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
       .split("\n")
-      .filter((f) => CODE_FILE.test(f) && !TEST_FILE.test(f))
+      .filter((f) => CODE_FILE.test(f) && !TEST_FILE.test(f) && !generated(f))
       .slice(0, 5000);
   } catch {
     return [];
@@ -63,7 +66,7 @@ export function duplicates(cwd: string, changes: FileChange[], size: number): Mo
   }
   const out: ModularityFinding[] = [];
   for (const c of changes) {
-    if (TEST_FILE.test(c.file)) continue;
+    if (TEST_FILE.test(c.file) || generated(c.file)) continue;
     const m = meaningful(c.text, c.file);
     let skipUntil = 0;
     for (let i = 0; i + size <= m.length; i++) {
@@ -164,7 +167,7 @@ export function undocumentedInterfaces(changes: FileChange[], decided: (name: st
 
 /** Every modularity finding on a branch. `decided(name)` says whether a decision names the interface. */
 export function modularityFindings(cwd: string, options: { areas: DocArea[]; window: number; decided: (name: string) => boolean; base?: string }): ModularityFinding[] {
-  const changes = branchChanges(cwd, options.base);
+  const changes = branchChanges(cwd, options.base)?.filter((c) => !generated(c.file));
   if (!changes?.length) return [];
   return [...duplicates(cwd, changes, options.window), ...crossAreaImports(cwd, changes, options.areas), ...undocumentedInterfaces(changes, options.decided)];
 }

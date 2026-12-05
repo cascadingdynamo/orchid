@@ -1,0 +1,170 @@
+import { query } from "@anthropic-ai/claude-agent-sdk";
+import { AsyncQueue, } from "./session.js";
+/**
+ * Runs the orchestrator through the Claude Agent SDK. Not covered by the offline
+ * tests (it needs a Claude login); exercise it locally with `orchid supervise`.
+ *
+ * Checked against @anthropic-ai/claude-agent-sdk 0.3.x on 2026-12-04: `query()` with
+ * a streaming prompt, `sessionId`, `getContextUsage()`, and `compact_boundary`
+ * system messages.
+ */
+/** The SDK options for a session, apart from the prompt. Exported for tests. */
+export function sdkOptions(options) {
+    // `env` replaces the subprocess environment, so a variable left out (such as an
+    // API key the supervisor removed) is really gone.
+    const env = {};
+    for (const [k, v] of Object.entries(options.env))
+        if (v !== undefined)
+            env[k] = v;
+    const sdkOptions = {
+        cwd: options.cwd,
+        sessionId: options.sessionId,
+        systemPrompt: { type: "preset", preset: "claude_code", append: options.systemPromptAppend },
+        env,
+        // Load the user's, the project's and local settings: their skills, plugins, MCP servers and
+        // CLAUDE.md, exactly as a plain `claude` in that folder would (checked against SDK 0.3.336:
+        // omitting the option loads all three today, but say so rather than rely on the default).
+        settingSources: options.settingSources ?? ["user", "project", "local"],
+    };
+    if (options.plugins?.length)
+        sdkOptions.plugins = options.plugins.map((p) => ({ type: "local", path: p }));
+    if (options.permissionMode)
+        sdkOptions.permissionMode = options.permissionMode;
+    if (options.model)
+        sdkOptions.model = options.model;
+    if (options.claudeExecutable)
+        sdkOptions.pathToClaudeCodeExecutable = options.claudeExecutable;
+    if (options.allowedTools?.length)
+        sdkOptions.allowedTools = options.allowedTools;
+    return sdkOptions;
+}
+class SdkSession {
+    input = new AsyncQueue();
+    output = new AsyncQueue();
+    q;
+    closing = false;
+    rateLimited = false;
+    constructor(options) {
+        const opts = sdkOptions(options);
+        const decide = options.canUseTool;
+        if (decide) {
+            opts.canUseTool = async (toolName, input, ctx) => {
+                const d = await decide(toolName, input, { agentId: ctx.agentID });
+                return d.allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: d.message };
+            };
+        }
+        this.q = query({ prompt: this.input, options: opts });
+        this.send(options.firstMessage);
+        void this.consume();
+    }
+    get events() {
+        return this.output;
+    }
+    async consume() {
+        let error;
+        try {
+            for await (const message of this.q)
+                this.translate(message);
+        }
+        catch (err) {
+            error = err.message;
+        }
+        this.output.push(this.closing ? { type: "exit" } : { type: "exit", error: error ?? "session ended unexpectedly" });
+        this.output.end();
+    }
+    translate(message) {
+        switch (message.type) {
+            case "system":
+                if (message.subtype === "init")
+                    this.output.push({ type: "init", sessionId: message.session_id, claudeVersion: message.claude_code_version });
+                else if (message.subtype === "compact_boundary") {
+                    this.output.push({
+                        type: "compacted",
+                        trigger: message.compact_metadata.trigger,
+                        preTokens: message.compact_metadata.pre_tokens,
+                    });
+                }
+                break;
+            case "rate_limit_event":
+                this.output.push({ type: "rate_limit", limit: toUsageLimit(message.rate_limit_info) });
+                break;
+            case "assistant": {
+                if (message.error === "rate_limit")
+                    this.rateLimited = true;
+                if (message.parent_tool_use_id)
+                    break; // a subagent's message
+                const text = message.message.content
+                    .filter((b) => b.type === "text")
+                    .map((b) => b.text)
+                    .join("\n")
+                    .trim();
+                if (text)
+                    this.output.push({ type: "text", text });
+                break;
+            }
+            case "result": {
+                // Tokens the turn processed, cache reads left out (they cost little); a fallback measure for scheduled jobs.
+                const u = message.usage;
+                const tokens = u ? (u.input_tokens ?? 0) + (u.output_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) : undefined;
+                this.output.push(message.subtype === "success" && !this.rateLimited
+                    ? { type: "turn_end", ok: true, tokens }
+                    : {
+                        type: "turn_end",
+                        ok: false,
+                        tokens,
+                        error: this.rateLimited ? "usage limit reached" : message.subtype,
+                        ...(this.rateLimited ? { rateLimited: true } : {}),
+                    });
+                this.rateLimited = false;
+                break;
+            }
+        }
+    }
+    send(text) {
+        this.input.push({
+            type: "user",
+            message: { role: "user", content: text },
+            parent_tool_use_id: null,
+        });
+    }
+    async contextUsage() {
+        try {
+            const usage = await this.q.getContextUsage({ detail: "summary" });
+            return { fraction: usage.percentage / 100, totalTokens: usage.totalTokens, maxTokens: usage.maxTokens };
+        }
+        catch {
+            return undefined;
+        }
+    }
+    async interrupt() {
+        await this.q.interrupt();
+    }
+    async reloadPlugins(options) {
+        const r = (await this.q.reloadPlugins(options));
+        return { held: Boolean(r.held) };
+    }
+    close() {
+        this.closing = true;
+        this.input.end();
+        this.q.close();
+    }
+}
+export class SdkSessionRunner {
+    start(options) {
+        return new SdkSession(options);
+    }
+}
+/**
+ * Translate the SDK's rate-limit info. `resetsAt` arrives in seconds since the epoch
+ * (the CLI copies the API's reset header); accept milliseconds too, in case that changes.
+ */
+export function toUsageLimit(info) {
+    const resetsAt = info.resetsAt === undefined ? undefined : info.resetsAt < 1e12 ? info.resetsAt * 1000 : info.resetsAt;
+    const utilization = info.utilization === undefined ? undefined : info.utilization > 1 ? info.utilization / 100 : info.utilization;
+    return {
+        status: info.status,
+        ...(resetsAt !== undefined ? { resetsAt } : {}),
+        ...(info.rateLimitType ? { window: info.rateLimitType } : {}),
+        ...(utilization !== undefined ? { utilization } : {}),
+    };
+}

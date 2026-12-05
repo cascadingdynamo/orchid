@@ -1,0 +1,105 @@
+import { execFileSync } from "node:child_process";
+import { GhCiSource } from "../github/ci.js";
+import { GhIssueSource } from "../github/issues.js";
+import { GhReleasePublisher } from "../release/publisher.js";
+import { kindOfHost, parseRemote } from "./remote.js";
+import { execRunner } from "./cli.js";
+import { GlabCiSource, GlabIssueSource, GlabReleasePublisher } from "./gitlab.js";
+import { TeaCiSource, TeaIssueSource, TeaReleasePublisher } from "./gitea.js";
+export { kindOfHost, parseRemote } from "./remote.js";
+export const FORGE_KINDS = ["github", "gitlab", "gitea"];
+const DEFAULT_HOST = { github: "github.com", gitlab: "gitlab.com", gitea: "codeberg.org" };
+/** The forge for a remote URL and setting, or why there is none. */
+export function detectForge(remoteUrl, setting = {}, repoOverride) {
+    const remote = remoteUrl ? parseRemote(remoteUrl) : undefined;
+    // A repository with no remote and no setting is on GitHub, as before forges existed.
+    const host = setting.host ?? remote?.host ?? (setting.kind || repoOverride ? DEFAULT_HOST[setting.kind ?? "github"] : undefined);
+    const repo = repoOverride ?? remote?.repo;
+    if (!host)
+        return { error: "no origin remote and no forge setting" };
+    const kind = setting.kind ?? kindOfHost(host);
+    if (!kind)
+        return { error: `can't tell what ${host} runs. Set "forge": {"kind": "gitlab"} (or github, gitea) in orchid.config.json` };
+    if (!repo)
+        return { error: "no repository: set github.repo (owner/name) in orchid.config.json" };
+    return { kind, host, repo };
+}
+export function makeForge(kind, repo, host = DEFAULT_HOST[kind], setting = {}, run = execRunner) {
+    if (kind === "gitlab") {
+        return {
+            kind,
+            host,
+            repo,
+            cli: { bin: "glab", login: host === "gitlab.com" ? "glab auth login" : `glab auth login --hostname ${host}`, install: "https://gitlab.com/gitlab-org/cli#installation" },
+            features: { issues: true, milestones: true, subIssues: "links", board: false, ci: true, releases: true, prereleases: false },
+            notes: ["GitLab has no Projects board like GitHub's: the board is off.", "Epics link their tasks as related issues.", "GitLab releases have no prerelease flag: a prerelease is marked in its name."],
+            compareUrl: (from, to) => `https://${host}/${repo}/-/compare/${from}...${to}`,
+            issues: () => new GlabIssueSource(repo, host, run),
+            ci: () => new GlabCiSource(repo, host, run),
+            releases: () => new GlabReleasePublisher(repo, host, run),
+        };
+    }
+    if (kind === "gitea") {
+        const o = { host, login: setting.login, run };
+        return {
+            kind,
+            host,
+            repo,
+            cli: { bin: "tea", login: `tea login add --url https://${host}`, install: "https://gitea.com/gitea/tea#installation" },
+            features: { issues: true, milestones: true, subIssues: "comments", board: false, ci: true, releases: true, prereleases: true },
+            notes: ["Gitea and Forgejo have no Projects API: the board is off.", "There are no sub-issues: epics list their tasks in comments."],
+            compareUrl: (from, to) => `https://${host}/${repo}/compare/${from}...${to}`,
+            issues: () => new TeaIssueSource(repo, o),
+            ci: () => new TeaCiSource(repo, o),
+            releases: () => new TeaReleasePublisher(repo, o),
+        };
+    }
+    return {
+        kind,
+        host,
+        repo,
+        cli: { bin: "gh", login: host === "github.com" ? "gh auth login" : `gh auth login --hostname ${host} (and set GH_HOST=${host})`, install: "https://cli.github.com" },
+        features: { issues: true, milestones: true, subIssues: "native", board: true, ci: true, releases: true, prereleases: true },
+        notes: [],
+        compareUrl: (from, to) => `https://${host}/${repo}/compare/${from}...${to}`,
+        issues: () => new GhIssueSource(repo),
+        ci: () => new GhCiSource(repo),
+        releases: () => new GhReleasePublisher(repo),
+    };
+}
+function originUrl(root) {
+    try {
+        return execFileSync("git", ["-C", root, "remote", "get-url", "origin"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+/**
+ * The project's forge from its config: `github.repo` names the repository (the section keeps
+ * its name for every host), `forge` says which kind when the remote can't. Undefined when the
+ * issue sync is off and there is no repository to publish to.
+ */
+export function projectForge(root, config, run) {
+    const repo = config.github?.repo;
+    if (!repo && !config.forge)
+        return undefined;
+    const d = detectForge(originUrl(root), config.forge ?? {}, repo);
+    if ("error" in d)
+        return undefined;
+    return makeForge(d.kind, d.repo, d.host, config.forge, run);
+}
+/** The project's forge, or an error that says what to set. */
+export function requireForge(root, config, run) {
+    const forge = projectForge(root, config, run);
+    if (!forge)
+        throw new Error(`No forge for this project: ${forgeProblem(root, config) ?? "unknown"}.`);
+    return forge;
+}
+/** Why projectForge found none, for messages. */
+export function forgeProblem(root, config) {
+    if (!config.github?.repo && !config.forge)
+        return "no forge: set github.repo (owner/name) in orchid.config.json";
+    const d = detectForge(originUrl(root), config.forge ?? {}, config.github?.repo);
+    return "error" in d ? d.error : undefined;
+}

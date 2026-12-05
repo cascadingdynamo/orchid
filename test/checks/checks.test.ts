@@ -125,6 +125,15 @@ describe("orchid check", () => {
     expect(direct.files.sort()).toEqual(["src/shop/page.tsx", "src/shop/sum.ts"]);
   });
 
+  it("ignores committed build output (dist/) that mirrors the source", () => {
+    const r = repo({ patterns: ["raw-colour"], boundaries: [{ id: "no-deep", from: ["**"], to: ["src/cart/internal/**"], allow: [], message: "Use src/cart." }] });
+    write(r, "dist/cart/internal/math.js", SHARED + "\n");
+    write(r, "dist/shop/page.js", `import { total } from "../../src/cart/internal/math";\nexport const Badge = () => ({ color: "#ff0000" });\n`);
+    git(r, "add", ".");
+    git(r, "commit", "-q", "-m", "dist");
+    expect(runChecks(r, loadConfig(r), []).findings).toEqual([]);
+  });
+
   it("blocks per gate, and reports opt-outs that no longer match", async () => {
     const r = repo(
       {
