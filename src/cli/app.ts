@@ -15,7 +15,8 @@ import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../ledger/reconcile.js";
 import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES, type AgentRole, type AgentStatus, type TaskStatus } from "../ledger/schema.js";
 import { renderStateMarkdown } from "../ledger/state.js";
-import { gateMode, loadConfig } from "../config.js";
+import { gateMode, loadConfig, type OrchidConfig } from "../config.js";
+import { describeFailedSetup, EXIT_SETUP_FAILED, prepareWorktree, rerunHint, setupRecord, streamWorktreeFor, type PrepareOutcome } from "../streams/prepare.js";
 import { HANDLERS, type HookName } from "../hooks/handlers.js";
 import { initProject } from "../init.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
@@ -162,6 +163,41 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   };
   const json = (value: unknown) => deps.out(JSON.stringify(value, null, 2));
   const refresh = () => open().snapshot();
+  /** Run the project's worktreeSetup in a stream's worktree, once (see src/streams/prepare.ts). */
+  const prepareStream = async (p: Project, config: OrchidConfig, at: { worktree: string; stream: string }, opts: { queue?: JobQueue; force?: boolean } = {}): Promise<PrepareOutcome> => {
+    if (!config.worktreeSetup.length) return { state: "none" };
+    const queue = opts.queue ?? deps.jobs ?? new JobQueue(defaultJobsDbPath(deps.env));
+    const sb = streamSandbox(p.ledger, config, at.stream);
+    try {
+      return await prepareWorktree({
+        worktree: at.worktree,
+        stream_id: at.stream,
+        force: opts.force,
+        project: p.paths.root,
+        logDir: path.join(p.paths.dir, "runs"),
+        config,
+        ledger: p.ledger,
+        queue,
+        env: deps.env,
+        pollMs: deps.jobPollMs,
+        log: deps.err,
+        echo: deps.echoRuns,
+        sandbox: sb ? { ...sb, worktree: at.worktree, repo: p.paths.root } : undefined,
+      });
+    } finally {
+      if (!opts.queue && !deps.jobs) queue.close();
+    }
+  };
+  const reportSetup = (p: Project, outcome: PrepareOutcome, stream: string): boolean => {
+    if (outcome.state === "timeout") deps.err(`Stream ${stream}'s worktree setup found no build slot in time; it runs before the next orchid run there, or now with: ${rerunHint(stream)}`);
+    if (outcome.state !== "ran") return true;
+    if (outcome.record.status === "passed") {
+      deps.err(`Set up stream ${stream}'s worktree: ${outcome.record.commands.join(", then ")} (run${outcome.record.runs.length > 1 ? "s" : ""} #${outcome.record.runs.join(", #")}).`);
+      return true;
+    }
+    deps.err(describeFailedSetup(p.ledger, outcome.record, stream));
+    return false;
+  };
 
   const program = new Command()
     .name("orchid")
@@ -810,7 +846,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--milestone <name>")
     .option("--task <ids>", "comma-separated tasks to work in this stream", list)
     .option("--force", "owner only: open even over the cap (logged)")
-    .action((name: string, opts) => {
+    .action(async (name: string, opts) => {
       const p = open();
       const config = loadConfig(p.paths.root);
       const tasks: string[] = opts.task ?? [];
@@ -853,6 +889,23 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       refresh();
       deps.out(`${name}: ${created.status}${waitingOn.length ? ` (waiting for ${waitingOn.join(", ")} to merge)` : ""}`);
+      // A fresh worktree has no dependencies: install them once. A failure leaves the stream open.
+      if (created.worktree) reportSetup(p, await prepareStream(p, config, { worktree: created.worktree, stream: name }), name);
+    });
+
+  stream
+    .command("setup <name>")
+    .description("Run the project's worktreeSetup commands (such as npm ci) in the stream's worktree again, after a failure or a change.")
+    .action(async (name: string) => {
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      const s = p.ledger.getStream(name);
+      if (!s) throw new Error(`No stream ${name}. See orchid stream list.`);
+      if (!s.worktree) throw new Error(`Stream ${name} has no worktree. Set it with orchid stream update ${name} --worktree <path>.`);
+      const outcome = await prepareStream(p, config, { worktree: s.worktree, stream: name }, { force: true });
+      if (outcome.state === "none") return deps.out("No worktreeSetup commands in orchid.config.json; nothing to run.");
+      if (outcome.state === "skipped") return deps.out(`Nothing to set up: ${outcome.reason}.`);
+      if (!reportSetup(p, outcome, name) || outcome.state === "timeout") taskExit = 1;
     });
 
   stream
@@ -1128,6 +1181,23 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || undefined);
         const where = runLocation(p, deps.cwd, taskId, opts.stream);
         if (where.note) deps.err(where.note);
+        const joined = joinCommand(command);
+        // A stream worktree that was never set up is set up first; one whose setup failed is not
+        // run in, since the command would only fail on missing packages. Setup commands themselves pass.
+        const wt = config.worktreeSetup.includes(joined) ? undefined : streamWorktreeFor(p.ledger, where.cwd, where.stream);
+        if (wt) {
+          let record = setupRecord(p.ledger, wt.worktree);
+          if (!record) {
+            const outcome = await prepareStream(p, config, wt, { queue });
+            reportSetup(p, outcome, wt.stream);
+            if (outcome.state === "ran") record = outcome.record;
+          }
+          if (record?.status === "failed") {
+            deps.err(`orchid run: not running "${joined}". ${describeFailedSetup(p.ledger, record, wt.stream)}`);
+            hookExit = EXIT_SETUP_FAILED;
+            return;
+          }
+        }
         const times = Math.max(1, opts.repeat ?? 1);
         const codes: number[] = [];
         const sb = streamSandbox(p.ledger, config, where.stream);
@@ -1135,7 +1205,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         for (let i = 0; i < times; i++) {
         const result = await runJob({
           kind,
-          command: joinCommand(command),
+          command: joined,
           cwd: where.cwd,
           project: p.paths.root,
           logDir: path.join(p.paths.dir, "runs"),

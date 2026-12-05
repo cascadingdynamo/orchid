@@ -163,6 +163,11 @@ export interface OrchidConfig {
   pools: Record<string, number>;
   /** Job kinds for `orchid run <kind>`. */
   jobKinds: Record<string, JobKind>;
+  /**
+   * Commands that install a fresh stream worktree's dependencies (`npm ci`), run once per worktree
+   * through `orchid run`'s build queue when a stream opens on it (src/streams/prepare.ts). Empty: none.
+   */
+  worktreeSetup: string[];
   /** Claude Code CLI version rules for new sessions: a minimum, or a pinned version. Default: any. */
   claudeCode?: ClaudeCodeConfig;
   /** Live updates (`orchid update`). */
@@ -265,6 +270,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   contracts: [],
   release: DEFAULT_RELEASE,
   identity: DEFAULT_IDENTITY,
+  worktreeSetup: [],
   jobKinds: {
     commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
     /** The project's own look tests (identity.lookTests), as evidence for UI work. */
@@ -324,6 +330,9 @@ export function loadConfig(root: string): OrchidConfig {
   }
   for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools", "skillBash", "requiredPlugins"] as const) {
     if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
+  }
+  if (!Array.isArray(config.worktreeSetup) || !config.worktreeSetup.every((c) => typeof c === "string" && c.trim() !== "")) {
+    throw new Error(`${CONFIG_FILE}: worktreeSetup must be a list of commands, such as ["npm ci"]`);
   }
   if (config.forge !== undefined) {
     const f = config.forge;

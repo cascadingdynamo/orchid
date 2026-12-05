@@ -8,6 +8,7 @@ import { HOOK_EVENTS, type HookName } from "./hooks/handlers.js";
 import { TEMPLATES, type Template, type TemplateName } from "./templates.js";
 import { ORCHID_PLUGIN } from "./plugin/plugin.js";
 import { orchidRoot } from "./update/update.js";
+import { setupFromLockfile } from "./setup/lockfile.js";
 
 export interface InitOptions {
   root: string;
@@ -149,6 +150,8 @@ export function initProject(options: InitOptions): InitReport {
     release: template.config.release ?? { preset: "semver" },
     hookCommand: command,
     rules: options.rules ?? template.config.rules ?? DEFAULT_CONFIG.rules,
+    // Stream worktrees start without dependencies; install them the way the lockfile says.
+    worktreeSetup: template.config.worktreeSetup ?? setupFromLockfile(root),
   };
   writeIfMissing(path.join(root, CONFIG_FILE), JSON.stringify(config, null, 2) + "\n", report, root);
   writeIfMissing(path.join(root, config.roadmap), template.roadmap, report, root);

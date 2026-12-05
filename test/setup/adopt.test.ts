@@ -82,6 +82,23 @@ describe("orchid adopt", () => {
     expect(draftRoadmap({ ...s, milestones: [] })).toContain("What Widgets is: Widgets turns gadgets into widgets.");
   });
 
+  it("AC4: drafts the worktree setup from the lockfile, and loadConfig accepts every draft", () => {
+    const lockfiles: [string | undefined, string[] | undefined][] = [
+      ["package-lock.json", ["npm ci"]],
+      ["pnpm-lock.yaml", ["pnpm install --frozen-lockfile"]],
+      ["yarn.lock", ["yarn install --frozen-lockfile"]],
+      [undefined, undefined],
+    ];
+    for (const [lockfile, expected] of lockfiles) {
+      const repo = existing();
+      if (lockfile) write(repo, lockfile, "{}\n");
+      const draft = draftConfig(surveyProject(repo));
+      expect(draft.worktreeSetup, lockfile ?? "no lockfile").toEqual(expected);
+      writeFileSync(path.join(repo, CONFIG_FILE), JSON.stringify(draft, null, 2) + "\n");
+      expect(loadConfig(repo).worktreeSetup, lockfile ?? "no lockfile").toEqual(expected ?? []);
+    }
+  });
+
   it("drafts only configs that loadConfig accepts, with or without a remote or a test command", () => {
     const remotes: ProjectSurvey["remote"][] = [undefined, { host: "github.com", repo: "a/b", url: "" }, { host: "gitlab.com", repo: "g/s/p", url: "" }, { host: "git.example.com", repo: "a/b", url: "" }];
     const tagSets = [[], ["v1.0.0"], ["release-2.0.0"], ["2026.11.3"], ["alpha"]];

@@ -175,4 +175,25 @@ describe("configs Orchid writes", () => {
       expect(config.maxStreams, template).toBeGreaterThanOrEqual(laneMinimum(config.lanes));
     }
   });
+
+  it("AC4: init drafts worktreeSetup from the lockfile (package-lock: npm ci; none: no command) and loadConfig accepts it", () => {
+    for (const template of Object.keys(TEMPLATES) as TemplateName[]) {
+      const withLock = tempRepo();
+      writeFileSync(path.join(withLock, "package-lock.json"), "{}\n");
+      initProject({ root: withLock, template });
+      expect(loadConfig(withLock).worktreeSetup, template).toEqual(["npm ci"]);
+
+      const bare = tempRepo();
+      initProject({ root: bare, template });
+      expect(loadConfig(bare).worktreeSetup, template).toEqual([]);
+    }
+  });
+
+  it("refuses a worktreeSetup that is not a list of commands", () => {
+    for (const bad of ["npm ci", [""], [3]]) {
+      const repo = tempRepo();
+      writeFileSync(path.join(repo, CONFIG_FILE), JSON.stringify({ worktreeSetup: bad }));
+      expect(() => loadConfig(repo), JSON.stringify(bad)).toThrow(/worktreeSetup must be a list of commands/);
+    }
+  });
 });
