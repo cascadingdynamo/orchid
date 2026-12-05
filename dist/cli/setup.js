@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { actor as callerOf, requireOwner } from "../authority/index.js";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
@@ -8,6 +9,10 @@ import { runWizard } from "../setup/wizard.js";
 import { orchidRoot, realShell } from "../update/update.js";
 import { kindOfHost, makeForge } from "../forge/forge.js";
 import { applyAdopt, surveyProject, writeAdoptDrafts } from "../setup/adopt.js";
+import { loadConfig } from "../config.js";
+import { findPurpose, proposeFoundPurpose } from "../direction/purpose.js";
+import { Project, projectPaths } from "../ledger/project.js";
+import { PidSessionProbe } from "../ledger/reconcile.js";
 /** A terminal prompt; `secret` answers are not echoed. */
 export const terminalAsk = (question, options) => new Promise((resolve) => {
     let muted = false;
@@ -27,6 +32,23 @@ export const terminalAsk = (question, options) => new Promise((resolve) => {
     });
     muted = Boolean(options?.secret);
 });
+/**
+ * A repo that already states its purpose (a Purpose heading or line in ROADMAP.md, README.md or
+ * docs/): ask the owner to confirm it, once. Never set silently. The ledger opens only when there
+ * is something to ask.
+ */
+function offerFoundPurpose(root, deps) {
+    if (!findPurpose(root))
+        return undefined;
+    const p = new Project(projectPaths(root, deps.env), new PidSessionProbe(), { actor: "adopt" });
+    try {
+        const r = proposeFoundPurpose(p.ledger, root, path.join(root, loadConfig(root).roadmap));
+        return r ? `${r.file} states a purpose: "${r.sentence}" Asked you to confirm it (question #${r.question}); nothing is set until you do.` : undefined;
+    }
+    finally {
+        p.close();
+    }
+}
 function gitRoot(cwd) {
     try {
         return execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -104,6 +126,11 @@ export function registerSetupCommands(program, deps, setExit) {
             orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin"),
         });
         setExit(code);
+        if (code === 0) {
+            const offered = offerFoundPurpose(root, deps);
+            if (offered)
+                deps.out(offered);
+        }
     });
     program
         .command("adopt")
@@ -117,13 +144,14 @@ export function registerSetupCommands(program, deps, setExit) {
             return;
         }
         if (opts.apply) {
-            if (deps.env.ORCHID_ROLE)
-                throw new Error("Only the owner applies the adoption drafts.");
+            requireOwner(callerOf(deps.env), "adopt.apply");
             const r = applyAdopt(root);
             if (r.copied.length)
                 deps.out(`Applied: ${r.copied.join(", ")}.`);
             if (r.kept.length)
                 deps.out(`Kept yours (the draft is still in .orchid/adopt/): ${r.kept.join(", ")}.`);
+            if (r.settings)
+                deps.out("Updated .claude/settings.json: Claude Code's credit lines follow attribution.claude.");
             deps.out("Next: orchid setup (hooks and plugin), orchid health baseline, then orchid supervise.");
             return;
         }
@@ -142,6 +170,9 @@ export function registerSetupCommands(program, deps, setExit) {
         const r = writeAdoptDrafts(root, survey);
         deps.out(`Read ${survey.name}: ${survey.areas.length} area(s), ${survey.docs.length} doc(s), ${survey.tags.length} release tag(s)${milestones ? `, ${survey.milestones.length} open milestone(s)` : ""}.`);
         deps.out(`Drafted ${r.written.join(", ")}.`);
+        const offered = offerFoundPurpose(root, deps);
+        if (offered)
+            deps.out(offered);
         deps.out("Review .orchid/adopt/PLAN.md and edit the drafts, then run: orchid adopt --apply");
     });
     program

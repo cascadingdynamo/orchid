@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
+import { actor as callerOf } from "../authority/index.js";
 import path from "node:path";
 import type { Command } from "commander";
 import { loadConfig } from "../config.js";
 import { effectiveMode } from "../ledger/modes.js";
 import type { Project } from "../ledger/project.js";
 import { formatFinding, initialBaseline, measure, projectAreas, readBaseline, writeBaseline, type MetricName } from "../maintenance/health.js";
-import { healthRecord, requestException, runHealthCheck, setSpike } from "../maintenance/ratchet.js";
+import { healthRecord, metricBlocks, requestException, runHealthCheck, setSpike } from "../maintenance/ratchet.js";
 import { commitMessageProblem, runStandards } from "../maintenance/standards.js";
 import { formatSweep, runSweep, sweepCandidates } from "../maintenance/sweep.js";
 import { runLocation, type CliDeps } from "./app.js";
@@ -21,7 +22,7 @@ interface Ctx {
 /** `orchid health`, `orchid ratchet`, `orchid task spike`, `orchid sweep` and `orchid standards`. */
 export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
   const { deps } = ctx;
-  const actor = () => deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? deps.env.ORCHID_ROLE : "owner");
+  const actor = () => callerOf(deps.env).id;
 
   const health = program.command("health").description("Code health: budgets per metric, and ratchets where code is already outside them.");
   health
@@ -74,7 +75,7 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
   const ratchet = program.command("ratchet").description("Ratchet bars and exceptions.");
   ratchet
     .command("allow <metric> <scope>")
-    .description("Ask for an exception: let a metric get worse in one file or area, with a reason. The owner's applies at once; an agent's asks the owner. Strict tasks get none.")
+    .description("Ask for an exception: let a metric get worse in one file or area, with a reason. The owner's, and an agent's for a warn-only metric, apply at once (recorded with the reason); an agent's for a blocking metric (type or lint errors) asks the owner. Strict tasks get none.")
     .requiredOption("--task <id>", "the task that needs it")
     .requiredOption("--reason <text>", "why getting worse is right here")
     .option("--until <date>", "until this date (YYYY-MM-DD)")
@@ -84,7 +85,7 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
       const task = p.ledger.getTask(opts.task);
       if (!task) throw new Error(`No task with id ${opts.task}`);
       const strict = effectiveMode(p.ledger, config, "ratchet", task) === "strict";
-      const r = requestException(p.ledger, { metric: metric as MetricName, scope, task: task.id, reason: opts.reason, until: opts.until, strict }, { owner: !deps.env.ORCHID_ROLE, actor: actor() });
+      const r = requestException(p.ledger, { metric: metric as MetricName, scope, task: task.id, reason: opts.reason, until: opts.until, strict, blocks: metricBlocks(config, metric as MetricName) }, { owner: callerOf(deps.env).kind === "owner", actor: actor() });
       ctx.refresh();
       deps.out(r.message);
       if (!r.granted && !r.question) ctx.setExit(1);
@@ -126,10 +127,9 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
 
   program
     .command("sweep")
-    .description("The weekly health sweep: file maintenance candidates (largest files, hotspots, duplicates, untested areas, recurring bugs), apply the last poll, and post this week's.")
+    .description("The weekly health sweep: notes on the largest files, hotspots, duplicates, untested areas and stale docs for the weekly report; only bugs that keep coming back go to the inbox (under Next release).")
     .option("--dry-run", "only list what it finds")
-    .option("--no-poll", "do not post the weekly poll")
-    .action((opts: { dryRun?: boolean; poll: boolean }) => {
+    .action((opts: { dryRun?: boolean }) => {
       const p = ctx.open();
       const config = loadConfig(p.paths.root);
       const found = sweepCandidates(p.ledger, config, p.paths.root);
@@ -137,7 +137,7 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
         deps.out(found.length ? found.map((c) => `${c.title} (${c.why}; cost ${c.cost}; benefit ${c.benefit})`).join("\n") : "Nothing found.");
         return;
       }
-      const r = runSweep(p.ledger, config, p.paths.root, { poll: opts.poll });
+      const r = runSweep(p.ledger, config, p.paths.root);
       ctx.refresh();
       deps.out(formatSweep(r));
     });

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { OWNER } from "../../src/authority/index.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -12,6 +13,7 @@ import { FakeReleasePublisher } from "../../src/release/publisher.js";
 import { runRelease } from "../../src/release/release.js";
 import { realShell, type Shell } from "../../src/update/update.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
+import { recordLanding } from "../../src/streams/work-state.js";
 
 /** Nothing is released unless CI is green on the forge (ADR #47, issue #45). */
 
@@ -99,25 +101,27 @@ describe("orchid release and forge CI", () => {
     expect(res.steps.at(-1)).toMatch(/main is protected on the forge.*not retried.*land it through a PR with green CI \(for a stream, orchid stream pr\)/);
   });
 
-  it("AC6: where PRs are required, never pushes a version commit to main; a tag-only release pushes just the tag", async () => {
+  it("AC6: where PRs are required, a version commit goes through a PR, never to main", async () => {
     const r = repoWithCi({ push: true });
     const remote = git(r, "remote", "get-url", "origin");
     const head = git(r, "rev-parse", "HEAD");
     const ci = new FakeCi();
     ci.runs.set(head, [{ name: "ubuntu", status: "completed", conclusion: "success" }]);
-    let res = await release(r, ci);
-    expect(res.code).not.toBe(0);
-    expect(res.err).toContain("would push a version commit straight to main");
-    expect(res.err).toContain("GH-45-release-pr");
+    const res = await release(r, ci);
+    expect(res.code).toBe(0);
+    expect(res.out).toContain("Opened PR #100 for v0.1.0");
     expect(git(r, "tag", "--list")).toBe("");
     expect(git(r, "rev-parse", "HEAD")).toBe(head);
+    expect(git(remote, "rev-parse", "main")).toBe(head);
+  });
 
-    writeFileSync(path.join(r, "orchid.config.json"), JSON.stringify({ github: { repo: "me/app" }, merge: { requiredChecks: ["ubuntu"] }, release: { push: true, publish: false, files: [], changelog: false, checks: [], requireFreshDocs: false } }));
-    git(r, "commit", "-q", "-am", "chore: tags only");
-    git(r, "push", "-q", "origin", "main");
+  it("AC6: a release that writes no files tags the green commit and pushes just the tag", async () => {
+    const r = repoWithCi({ push: true, publish: false, files: [], changelog: false, checks: [] });
+    const remote = git(r, "remote", "get-url", "origin");
     const tagged = git(r, "rev-parse", "HEAD");
+    const ci = new FakeCi();
     ci.runs.set(tagged, [{ name: "ubuntu", status: "completed", conclusion: "success" }]);
-    res = await release(r, ci);
+    const res = await release(r, ci);
     expect(res).toMatchObject({ code: 0 });
     expect(res.out).toContain("Pushed v0.1.0 to origin.");
     expect(git(remote, "rev-parse", "v0.1.0^{commit}")).toBe(tagged);
@@ -139,36 +143,40 @@ describe("orchid release and forge CI", () => {
     expect(git(remote, "rev-parse", "main")).toBe(remoteMain);
   });
 
-  it("AC6: --dry-run previews, saying what a real run would refuse", async () => {
+  it("AC6: --dry-run previews, saying a real run would open a release PR", async () => {
     const r = repoWithCi({ push: true });
     const head = git(r, "rev-parse", "HEAD");
     const ci = new FakeCi();
     ci.runs.set(head, [{ name: "ubuntu", status: "completed", conclusion: "success" }]);
     const res = await release(r, ci, "--dry-run");
     expect(res.code).toBe(0);
-    expect(res.out).toContain("A real run would refuse: This release would push a version commit straight to main");
+    expect(res.out).toContain("A real run would commit the version on release/v0.1.0 and open a PR into main");
     expect(res.out).toContain("Dry run: would release v0.1.0");
     expect(git(r, "tag", "--list")).toBe("");
   });
 });
 
 describe("milestone releases from the daemon", () => {
-  async function milestone(release: Record<string, unknown>, ci: FakeCi) {
+  async function milestone(release: Record<string, unknown>, ci: FakeCi, after?: (daemon: Awaited<ReturnType<typeof startDaemon>>, r: string, pulls: FakePullRequests) => Promise<void>) {
     const r = repoWithCi(release);
     const cfg = JSON.parse(readFileSync(path.join(r, "orchid.config.json"), "utf8")) as Record<string, unknown>;
     writeFileSync(path.join(r, "orchid.config.json"), JSON.stringify({ ...cfg, github: { repo: "me/app", dryRun: true } }));
     git(r, "commit", "-q", "-am", "chore: no sync in tests");
+    git(r, "push", "-q", "origin", "main");
     const lines: string[] = [];
-    const forge = { pulls: () => new FakePullRequests(), ci: () => ci };
+    const pulls = new FakePullRequests();
+    const forge = { pulls: () => pulls, ci: () => ci };
     const daemon = await startDaemon({ projects: [{ name: "app", root: r, supervise: false }], runner: new FakeSessionRunner(), log: (l) => lines.push(l), forge: () => forge, releases: () => new FakeReleasePublisher() });
     try {
       const ledger = daemon.projects[0]!.project.ledger;
       ledger.addTask({ id: "T1", title: "one", milestone: "M1" });
       ledger.updateTask("T1", { status: "done" });
+      recordLanding(ledger, "T1", { commit: "abc1234" });
       await daemon.releases(NOW);
       const asked = ledger.listQuestions().find((q) => q.text.includes('Milestone "M1"'))!;
-      ledger.answerQuestion(asked.id, "Approved");
+      ledger.answerQuestion(asked.id, "Approved", OWNER);
       await daemon.releases(NOW);
+      await after?.(daemon, r, pulls);
     } finally {
       await daemon.stop();
     }
@@ -181,11 +189,23 @@ describe("milestone releases from the daemon", () => {
     expect(git(r, "tag", "--list")).toBe("");
   });
 
-  it("AC6: never push a version commit to main where PRs are required", async () => {
+  it("AC6: land their version commit through a PR where PRs are required, tagged by the land loop once it merges", async () => {
     const ci = new FakeCi();
     ci.checkRuns = async () => [{ name: "ubuntu", status: "completed", conclusion: "success" }];
-    const { r, log } = await milestone({ push: true }, ci);
-    expect(log).toContain('Release for milestone "M1" stopped: This release would push a version commit straight to main');
-    expect(git(r, "tag", "--list")).toBe("");
+    let proposal: unknown;
+    const { r, log } = await milestone({ push: true }, ci, async (daemon, root, pulls) => {
+      const remote = git(root, "remote", "get-url", "origin");
+      expect(git(root, "tag", "--list")).toBe("");
+      expect(pulls.prs.map((p) => p.head)).toEqual(["release/v0.1.0"]);
+      pulls.headOf = (branch) => git(remote, "rev-parse", `refs/heads/${branch}`);
+      pulls.onMerge = (pr) => git(root, "push", "-q", "origin", `${pr.headSha}:refs/heads/main`);
+      await daemon.land();
+      await daemon.land();
+      proposal = JSON.parse(daemon.projects[0]!.project.ledger.getSetting("release.proposals")!)[0];
+    });
+    expect(log).toContain('Milestone "M1": Opened PR #100 for v0.1.0; it is tagged and published once CI is green and it merges.');
+    expect(log.match(/Released v0\.1\.0: PR #100 merged/g)).toHaveLength(1);
+    expect(git(git(r, "remote", "get-url", "origin"), "tag", "--list")).toBe("v0.1.0");
+    expect(proposal).toMatchObject({ milestone: "M1", status: "released" });
   });
 });

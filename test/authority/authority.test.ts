@@ -1,0 +1,186 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { actor, askerTag, editProblem, isReservedTag, OWNER, OWNER_ONLY, requireOwner } from "../../src/authority/index.js";
+import { runCli } from "../../src/cli/app.js";
+import { servesOf } from "../../src/direction/record.js";
+import { admitAgentTask } from "../../src/direction/serves.js";
+import { Ledger } from "../../src/ledger/ledger.js";
+import { ownerOverride } from "../../src/ledger/override.js";
+import { addWorktree, git, tempRepo } from "../helpers.js";
+
+const AGENT = { ORCHID_ROLE: "orchestrator" };
+const WORKER = { ORCHID_ROLE: "worker" };
+
+async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t) });
+  return { code, out: out.join("\n"), err: err.join("\n") };
+}
+const ledgerOf = (repo: string) => new Ledger(path.join(repo, ".orchid", "orchid.db"));
+
+describe("who is calling", () => {
+  it("is the owner only with no agent marker in the environment", () => {
+    expect(actor({}).kind).toBe("owner");
+    expect(actor({ ORCHID_ACTOR: "owner (Discord)" })).toMatchObject({ kind: "owner", id: "owner (Discord)" });
+    expect(actor({ ORCHID_ROLE: "orchestrator" }).kind).toBe("orchestrator");
+    expect(actor({ ORCHID_SESSION_ID: "s1" }).kind).toBe("orchestrator");
+    expect(actor({ ORCHID_SUPERVISED: "1" }).kind).toBe("orchestrator");
+    expect(actor({ ORCHID_ROLE: "worker" }).kind).toBe("worker");
+  });
+
+  it("tells a worker that inherited the orchestrator's role by its session or its worktree", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "wt-a");
+    const agents = () => [{ id: "w1", role: "worker", session_id: "sub-1", worktree_path: wt }];
+    expect(actor({ ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "sub-1" }, { agents })).toMatchObject({ kind: "worker", agent: "w1" });
+    expect(actor({ ORCHID_ROLE: "orchestrator" }, { agents, root: repo, cwd: wt })).toMatchObject({ kind: "worker", agent: "w1" });
+    expect(actor({ ORCHID_ROLE: "orchestrator" }, { agents, root: repo, cwd: repo }).kind).toBe("orchestrator");
+  });
+
+  it("refuses every owner-only action for agents, from one registry", () => {
+    for (const action of Object.keys(OWNER_ONLY) as (keyof typeof OWNER_ONLY)[]) {
+      expect(() => requireOwner(actor(AGENT), action)).toThrow(OWNER_ONLY[action]);
+      expect(() => requireOwner(OWNER, action)).not.toThrow();
+    }
+  });
+
+  it("keeps Orchid's question tags for Orchid", () => {
+    for (const tag of ["selfcheck:t1", "close_verify:T1", "plan:T1", "landing:web", "spec:T1", "regression:T1", "maintenance-poll:3", "goal:M3", "purpose:x", "followups:T1", "supervisor", "owner"]) {
+      expect(isReservedTag(tag)).toBe(true);
+      expect(() => askerTag(actor(AGENT), tag)).toThrow(/Orchid's own question tags/);
+    }
+    expect(askerTag(actor(AGENT), undefined)).toBe("orchestrator");
+    expect(askerTag(OWNER, "selfcheck:t1")).toBe("selfcheck:t1");
+  });
+});
+
+describe("finding 1: only the owner answers questions", () => {
+  it("refuses the review's repro: a worker asks as selfcheck:t1 and answers it", async () => {
+    const repo = tempRepo();
+    const forged = await orchid(repo, ["question", "ask", "Pass the self-check? [abc1234567]", "--agent", "selfcheck:t1", "--recommend", "approve", "--why", "it is fine"], WORKER);
+    expect(forged.code).toBe(1);
+    expect(forged.err).toMatch(/Orchid's own question tags/);
+    const asked = await orchid(repo, ["question", "ask", "Pass the self-check? [abc1234567]", "--recommend", "approve", "--why", "it is fine"], WORKER);
+    expect(asked.code).toBe(0);
+    const answered = await orchid(repo, ["question", "answer", asked.out, "approve"], WORKER);
+    expect(answered.code).toBe(1);
+    expect(answered.err).toMatch(/Only the owner answers questions/);
+    expect(ledgerOf(repo).getQuestion(Number(asked.out))).toMatchObject({ status: "open", agent_id: "worker" });
+    expect(ownerOverride(ledgerOf(repo), "selfcheck:t1", "abc1234567")).toBe(false);
+  });
+
+  it("refuses the orchestrator too, and lets the owner answer, recording who answered", async () => {
+    const repo = tempRepo();
+    const asked = await orchid(repo, ["question", "ask", "Ship it?", "--recommend", "approve", "--why", "green"], AGENT);
+    expect((await orchid(repo, ["question", "answer", asked.out, "approve"], AGENT)).code).toBe(1);
+    expect((await orchid(repo, ["question", "answer", asked.out, "approve"])).code).toBe(0);
+    expect(ledgerOf(repo).getQuestion(Number(asked.out))).toMatchObject({ status: "answered", answered_by: "owner" });
+  });
+
+  it("the ledger refuses an answer that is not the owner's, and an override needs the owner's answer", () => {
+    const ledger = new Ledger(":memory:");
+    const q = ledger.askQuestion({ agent_id: "selfcheck:T1", kind: "confirm", text: "Past it? [abc1234567]", recommend: "reject", why: "no" });
+    expect(() => ledger.answerQuestion(q.id, "approve", actor(AGENT))).toThrow(/Only the owner answers/);
+    // An answer from before answered_by was recorded (or written around the ledger) does not count.
+    ledger.db.prepare("UPDATE questions SET status = 'answered', answer = 'approve' WHERE id = ?").run(q.id);
+    expect(ownerOverride(ledger, "selfcheck:T1", "abc1234567")).toBe(false);
+    ledger.db.prepare("UPDATE questions SET answered_by = 'owner' WHERE id = ?").run(q.id);
+    expect(ownerOverride(ledger, "selfcheck:T1", "abc1234567")).toBe(true);
+  });
+
+  it("an agent's question never rewrites one of Orchid's by subject or by restating it", () => {
+    const ledger = new Ledger(":memory:");
+    const mine = ledger.askQuestion({ agent_id: "selfcheck:T1", kind: "confirm", text: "Past the self-check? [abc1234567]", subject: "selfcheck:T1", recommend: "reject", why: "no" });
+    const r = ledger.ask({ agent_id: "worker", kind: "confirm", text: `Question #${mine.id}: Past the self-check? [ffff000000]`, subject: "selfcheck:T1", recommend: "approve", why: "yes" });
+    expect(r.outcome).toBe("new");
+    expect(ledger.getQuestion(mine.id)!.text).toContain("[abc1234567]");
+  });
+});
+
+describe("finding 4: an agent's task serves only what the owner asked for", () => {
+  it("refuses --status other than inbox from an agent", async () => {
+    const repo = tempRepo();
+    const r = await orchid(repo, ["task", "add", "T1", "Do it", "--status", "ready", "--serves", "request:#5"], AGENT);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/do not choose a new task's status/);
+    expect((await orchid(repo, ["task", "add", "T2", "Do it", "--status", "inbox"], AGENT)).code).toBe(0);
+  });
+
+  it("a request link must name an issue the owner filed; otherwise the task waits in the inbox", async () => {
+    const repo = tempRepo();
+    const l = ledgerOf(repo);
+    l.setSetting("github.access", JSON.stringify({ login: "marc" }));
+    l.setSetting("github.author:5", "marc");
+    l.setSetting("github.author:6", "someone-else");
+    l.close();
+    await orchid(repo, ["task", "add", "T1", "Owner asked", "--serves", "request:#5"], AGENT);
+    await orchid(repo, ["task", "add", "T2", "Stranger asked", "--serves", "request:#6"], AGENT);
+    await orchid(repo, ["task", "add", "T3", "Nobody asked", "--serves", "request:#77"], AGENT);
+    await orchid(repo, ["task", "add", "T4", "A Discord link", "--serves", "request:https://discord.com/channels/1/2/3"], AGENT);
+    const ledger = ledgerOf(repo);
+    expect(servesOf(ledger, "T1")).toMatchObject({ kind: "request", ref: "#5" });
+    for (const id of ["T2", "T3", "T4"]) {
+      expect(ledger.getTask(id)!.status).toBe("inbox");
+      expect(servesOf(ledger, id)).toBeUndefined();
+    }
+  });
+
+  it("bug evidence is a failed orchid run, not a claimed command and output", () => {
+    const ledger = new Ledger(":memory:");
+    const claimed = admitAgentTask(ledger, { serves: "bug:parser", repro: "npm test", observed: "it failed", wanted: "planned", followUp: false });
+    expect(claimed.status).toBe("inbox");
+    const run = ledger.startRun({ command: "npm test", kind: "test", cwd: "/tmp" });
+    ledger.finishRun(run.id, 1, 10);
+    expect(admitAgentTask(ledger, { serves: `bug:run:${run.id}`, wanted: "planned", followUp: false }).status).toBe("planned");
+  });
+});
+
+describe("finding 5: recording a merge", () => {
+  it("is the owner's, and even the owner needs the branch on main", async () => {
+    const repo = tempRepo();
+    git(repo, "checkout", "-q", "-b", "orchid/web");
+    writeFileSync(path.join(repo, "web.txt"), "web\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "web");
+    git(repo, "checkout", "-q", "main");
+    expect((await orchid(repo, ["stream", "open", "web", "--branch", "orchid/web"])).code).toBe(0);
+    const agent = await orchid(repo, ["stream", "update", "web", "--status", "merged"], AGENT);
+    expect(agent.code).toBe(1);
+    expect(agent.err).toMatch(/Only the owner records a stream as merged/);
+    const owner = await orchid(repo, ["stream", "update", "web", "--status", "merged"]);
+    expect(owner.code).toBe(1);
+    expect(owner.err).toMatch(/not on main/);
+    git(repo, "merge", "-q", "--ff-only", "orchid/web");
+    expect((await orchid(repo, ["stream", "update", "web", "--status", "merged"])).code).toBe(0);
+  });
+});
+
+describe("finding 6: one protected-paths list", () => {
+  it("keeps workers inside their worktree and away from Orchid's and the owner's files", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "wt-a");
+    const w = (file: string, input: Record<string, unknown> = {}, tool = "Write") => editProblem({ kind: "worker", tool, input: { file_path: file, content: "x", ...input }, root: repo, worktree: wt });
+    expect(w(path.join(wt, "src/a.ts"))).toBeUndefined();
+    expect(w(path.join(repo, "src/a.ts"))).toMatch(/outside your worktree/);
+    expect(w(path.join(repo, "orchid.config.json"))).toMatch(/outside your worktree/);
+    expect(w(path.join(wt, ".claude/settings.json"))).toMatch(/permissions/);
+    expect(w(path.join(wt, ".claude/settings.local.json"))).toMatch(/permissions/);
+    expect(w(path.join(wt, ".orchid/plans/T1.md"))).toMatch(/Orchid's state/);
+    writeFileSync(path.join(wt, "orchid.config.json"), JSON.stringify({ gates: { selfcheck: "block" }, workerBash: ["npm"] }));
+    expect(w(path.join(wt, "orchid.config.json"), { content: JSON.stringify({ gates: { selfcheck: "off" }, workerBash: ["npm"] }) })).toMatch(/owner's/);
+    expect(w(path.join(wt, "orchid.config.json"), { content: JSON.stringify({ gates: { selfcheck: "block" }, workerBash: ["npm"], docs: [] }) })).toBeUndefined();
+    writeFileSync(path.join(wt, "ROADMAP.md"), "# R\n<!-- orchid:purpose (x) -->\n**Purpose:** A\n<!-- /orchid:purpose -->\n## M1\n");
+    expect(w(path.join(wt, "ROADMAP.md"), { old_string: "**Purpose:** A", new_string: "**Purpose:** B" }, "Edit")).toMatch(/purpose section/);
+    expect(w(path.join(wt, "ROADMAP.md"), { old_string: "## M1", new_string: "## M1\n### Parser" }, "Edit")).toBeUndefined();
+  });
+
+  it("keeps the orchestrator out of the main checkout's config and settings", () => {
+    const repo = tempRepo();
+    const o = (file: string) => editProblem({ kind: "orchestrator", tool: "Write", input: { file_path: path.join(repo, file), content: "{}" }, root: repo });
+    expect(o("orchid.config.json")).toMatch(/owner's/);
+    expect(o(".claude/settings.json")).toMatch(/permissions/);
+    expect(o(".orchid/plans/T1.md")).toBeUndefined();
+  });
+});

@@ -1,7 +1,12 @@
-import { consumeAnswer, isYes } from "./answers.js";
+import { isYes, latestOwnerDecision } from "./answers.js";
 import { identityGate } from "../identity/identity.js";
 import { acceptanceGate, specGate } from "./spec.js";
 import { reviewGates } from "./review.js";
+import { selfCheckGate, selfcheckTag } from "./selfcheck.js";
+import { ownerOverride } from "./override.js";
+import { needsReproduction } from "../streams/verify.js";
+import { effectiveMode } from "./modes.js";
+import { baseOf } from "../streams/landed.js";
 import { acknowledge, formatWarning, GATE_FIX, getWarning, raiseWarning, settleWarnings, warningId } from "./warnings.js";
 import { plannedRegressions } from "../maintenance/health.js";
 import { ratchetGate } from "../maintenance/ratchet.js";
@@ -133,15 +138,15 @@ export function checkMove(ctx, task, to, options = {}) {
                 return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.`, gate: "plan" };
             const patch = { plan_path: file, risk: plan.risk };
             if (plan.risk === "high") {
-                const q = consumeAnswer(ctx.ledger, ctx.ledger.listQuestions().filter((x) => x.agent_id === approvalTag(task.id)).at(-1));
-                if (!q || q.status !== "answered" || !/^approved?$/i.test(q.answer ?? "")) {
+                const q = latestOwnerDecision(ctx.ledger, approvalTag(task.id));
+                if (!q || !isYes(q) || !/^approved?$/i.test(q.answer ?? "")) {
                     return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
                 }
             }
             const text = readFileSync(file, "utf8");
             // A planned regression (a refactor that gets worse before it gets better) is approved at planning time.
             if (plannedRegressions(text).length) {
-                const q = consumeAnswer(ctx.ledger, ctx.ledger.listQuestions().filter((x) => x.agent_id === regressionTag(task.id)).at(-1));
+                const q = latestOwnerDecision(ctx.ledger, regressionTag(task.id));
                 if (!q || !isYes(q)) {
                     return { ok: false, reason: `${task.id}'s plan declares planned regressions, which need the owner's approval${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
                 }
@@ -154,6 +159,10 @@ export function checkMove(ctx, task, to, options = {}) {
             }
             if (!/^#{1,3}\s+redo-better candidates\s*$/im.test(text)) {
                 return { ok: false, reason: `The plan for ${task.id} has no "## Redo-better candidates" section. List what in this area should be redone better, with cost, benefit and a decision ("None found" is an answer).`, patch, gate: "redo_better" };
+            }
+            // An issue's task is worked only once a fresh verifier has reproduced the issue (verify.ts).
+            if (needsReproduction(ctx.ledger, task)) {
+                return { ok: false, reason: `Issue #${task.issue} is not reproduced yet. Spawn the orchid:verifier subagent (not the implementer) to reproduce it and record the proof: orchid task repro ${task.id} --command "<command or test>" --output "<what is wrong>".`, patch, gate: "repro" };
             }
             return { ok: true, patch };
         }
@@ -235,6 +244,13 @@ export function checkMove(ctx, task, to, options = {}) {
                 const look = identityGate(ctx.ledger, ctx.config, task, cwd, state.commit, Boolean(options.strict));
                 if (look)
                     return look;
+                // Last, so it never hides another gate's finding: the worker's self-check (selfcheck.ts).
+                if (effectiveMode(ctx.ledger, ctx.config, "selfcheck", task) !== "off") {
+                    const checked = selfCheckGate(ctx.ledger, task, cwd, baseOf(ctx.config));
+                    // Past an incomplete self-check only on the owner's yes for this exact commit.
+                    if (checked && !ownerOverride(ctx.ledger, selfcheckTag(task.id), state.commit.slice(0, 10)))
+                        return checked;
+                }
             }
             return { ok: true };
         }

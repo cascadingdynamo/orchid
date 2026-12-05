@@ -174,9 +174,9 @@ export class TeaIssueSource implements IssueSource {
   }
 
   async findPullRequest(branch: string): Promise<PullRequest | undefined> {
-    const rows = (await this.t.api("GET", this.t.r("/pulls?state=all&sort=recentupdate&limit=50"))) as { number: number; html_url: string; body: string | null; state: "open" | "closed"; merged: boolean; head: { ref: string } }[];
+    const rows = (await this.t.api("GET", this.t.r("/pulls?state=all&sort=recentupdate&limit=50"))) as { number: number; html_url: string; body: string | null; state: "open" | "closed"; merged: boolean; merge_commit_sha?: string | null; head: { ref: string } }[];
     const r = rows.find((p) => p.head?.ref === branch);
-    return r ? { number: r.number, url: r.html_url, body: r.body ?? "", state: r.state, merged: !!r.merged } : undefined;
+    return r ? { number: r.number, url: r.html_url, body: r.body ?? "", state: r.state, merged: !!r.merged, ...(r.merged && r.merge_commit_sha ? { mergeCommitSha: r.merge_commit_sha } : {}) } : undefined;
   }
 
   async access(): Promise<GitHubAccess> {
@@ -235,6 +235,7 @@ interface RawTeaPull {
   body: string | null;
   state: "open" | "closed";
   merged: boolean;
+  merge_commit_sha?: string | null;
   labels?: { name: string }[] | null;
   head: { ref: string; sha?: string };
   base: { ref: string };
@@ -250,6 +251,7 @@ const teaPull = (r: RawTeaPull): PullRequestInfo => ({
   head: r.head.ref,
   base: r.base.ref,
   headSha: r.head.sha,
+  ...(r.merged && r.merge_commit_sha ? { mergeCommitSha: r.merge_commit_sha } : {}),
   labels: r.labels?.map((l) => l.name),
 });
 

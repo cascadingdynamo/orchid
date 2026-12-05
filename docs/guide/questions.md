@@ -1,6 +1,6 @@
 # Questions and messages
 
-<!-- orchid:description How Orchid acknowledges your Discord messages and edits, Waiting on you, question types, owner actions, changing an answer, notes, links and forum tags. -->
+<!-- orchid:description How Orchid acknowledges your Discord messages and edits, Waiting on you, question types, recommended answers, owner actions, changing an answer, notes, links and forum tags. -->
 
 ## Talking to the orchestrator
 
@@ -52,14 +52,27 @@ Every card also has a Note button. You can answer by replying to the card, or wi
 it closes. Nothing ever answers itself: no question has a default that runs on a timeout, and a
 poll that closes with no votes stays open with its options as buttons.
 
+**Every question says what the asker recommends.** Questions with fixed answers (confirm,
+choose, poll, action) need `--recommend <answer>` and `--why "<one line>"`: an option, approve
+or reject, run or decline. Without them the question is refused, with a message naming the two
+flags; a text question may add them. In #inbox the recommended button comes first, marked ⭐
+("⭐ Approve"), and the reason is one line under the question (a dropdown or poll names the option
+in that line too). It is never picked for you: `--default` stays refused, and nothing answers
+itself. The ledger records the recommendation and whether your answer took it; the board and the
+status page show the rate per kind ("⭐ Recommendations taken: confirm 95% (19/20)"). Orchid's own
+questions (a release, an update, a landing, a scheduled job...) recommend too.
+
 **One question per decision.** A question that restates an open one ("Question #7: ...") or has
 the same `--about` key updates that card instead of adding another. Restating an answered
 question is refused: the asker acts on your answer. Questions never ask you to run a command;
-owner-only commands (`--force` over the stream cap or a gate, promote, release) come
+owner-only commands (`--force` over the stream cap or a gate, promote, setting a release goal, release) come
 as an action question, and pressing its button runs the command as you (only `DISCORD_OWNER_ID`
 can), then shows the result on the card. If it fails, the card says why and stays open. It runs
 once: a second press while it runs, or after it ran, is refused; changing a done action's answer
 goes to the orchestrator to undo.
+
+**Only you answer.** An agent's `orchid question answer` is refused, and a gate reads only
+answers recorded as yours; see [Who may do what](authority.md).
 
 **After you answer**, the card shows the answer as a badge (✅ Approved, ❌ Rejected, ✅ Done...);
 there is no separate confirmation message. For `questions.changeWindowMinutes` (5) it keeps a
@@ -83,8 +96,13 @@ Messages about a question, task, stream, PR or issue link to it: jump links to e
 messages and forum threads, and the forge's issue and PR pages (GitHub, GitLab or Gitea).
 
 Every post in the tasks forum has a state tag (inbox, planned, ready, running, in review, blocked,
-paused, done, dropped; for streams waiting, in progress, ready to merge) and a kind tag (fix,
+paused, built, landed, verified, dropped; for streams in progress, ready to merge, landed) and a
+kind tag (fix,
 feature, maintenance, foundation, spike). A post with a question waiting on you is tagged needs
-you. Orchid re-tags older posts when it starts.
+you. Orchid re-tags older posts when it starts, and removes the tags it no longer uses (done,
+waiting) so the forum stays within Discord's 20. Finished work is tagged as far as it has got:
+[built, landed or verified](honesty.md). The orchestrator's answers are checked before they are
+posted: a claim that work is fixed or landed carries its proof, or gets a note such as
+"(#12: built, not landed yet)".
 
 <!-- orchid:verified 2026-12-05 -->

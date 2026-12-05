@@ -1,11 +1,11 @@
-import { consumeAnswer, isYes } from "../ledger/answers.js";
+import { consumeAnswer, isYes, latestOwnerDecision } from "../ledger/answers.js";
 import { taskKind } from "../ledger/spec.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { areaOf, emptyBaseline, formatFinding, initialBaseline, judge, measure, plannedRegressions, projectAreas, readBaseline, updateBaseline, writeBaseline, } from "./health.js";
-import { METRICS } from "./health-config.js";
+import { BEHAVIOURAL, METRICS } from "./health-config.js";
 const recordKey = (task) => `health:${task}`;
 const SPIKE_KEY = (task) => `task.kind:${task}`;
 const EXCEPTIONS = "ratchet.exceptions";
@@ -53,19 +53,49 @@ export function spikeHold(ledger, config, stream, force = false) {
     }
     return { notes };
 }
-/** Files and areas a branch changed since it left `base` (main or master by default). */
-export function touchedScopes(cwd, areas, base) {
-    const git = (...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
-    let mergeBase;
+const gitIn = (cwd) => (...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+/** Where the branch at `cwd` left `base` (main or master by default). */
+export function branchPoint(cwd, base) {
+    const git = gitIn(cwd);
     for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
         try {
-            mergeBase = git("merge-base", "HEAD", b).trim();
-            break;
+            return git("merge-base", "HEAD", b).trim();
         }
         catch {
             // Next.
         }
     }
+    return undefined;
+}
+/**
+ * The commit the branch at `cwd` started from: the parent of its oldest own commit on its
+ * first-parent line. Unlike the merge base, it stays put when main is merged into the branch,
+ * which Orchid does to every open stream after each merge. Undefined on main itself or before
+ * the branch has a commit of its own.
+ */
+export function branchStart(cwd, base) {
+    const git = gitIn(cwd);
+    for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
+        try {
+            git("rev-parse", "--verify", "-q", `${b}^{commit}`);
+        }
+        catch {
+            continue;
+        }
+        try {
+            const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split("\n").filter(Boolean);
+            return own.length ? git("rev-parse", `${own.at(-1)}^1`).trim() : undefined;
+        }
+        catch {
+            return undefined;
+        }
+    }
+    return undefined;
+}
+/** Files and areas a branch changed since it left `base` (main or master by default). */
+export function touchedScopes(cwd, areas, base) {
+    const git = gitIn(cwd);
+    const mergeBase = branchPoint(cwd, base);
     if (!mergeBase)
         return undefined;
     const files = new Set();
@@ -81,12 +111,18 @@ export function touchedScopes(cwd, areas, base) {
     }
     return { files, areas: new Set(changed.keys()), deletedOnly: new Set([...changed].filter(([, any]) => !any).map(([a]) => a)) };
 }
+/** Whether a metric can block a merge: type and lint errors, or every metric with health.blockVanity. */
+export function metricBlocks(config, metric) {
+    return BEHAVIOURAL.has(metric) || config.health.blockVanity;
+}
 function pending(ledger) {
     return JSON.parse(ledger.getSetting(EXCEPTIONS) ?? "[]");
 }
 /**
  * Ask for an exception: a deliberate step backwards with a reason. The owner's own request
- * applies at once; an agent's becomes a yes/no question. Strict tasks get none.
+ * applies at once. An agent's for a warn-only metric is recorded with its reason and applies at
+ * once too (owner, 2026-12-05: questions should be rare); only a metric that blocks (type and
+ * lint errors) asks the owner. Strict tasks get none.
  */
 export function requestException(ledger, input, who) {
     if (input.strict)
@@ -99,11 +135,21 @@ export function requestException(ledger, input, who) {
         throw new Error(`No ${input.metric} finding for ${input.scope} in ${input.task}'s last health check. Run orchid health --task ${input.task} first.`);
     const list = pending(ledger);
     const entry = { metric: input.metric, scope: input.scope, value: finding.value, reason: input.reason, task: input.task, by: who.actor, ...(input.until ? { until: input.until } : {}) };
+    const blocks = input.blocks ?? BEHAVIOURAL.has(input.metric);
+    if (!who.owner && !blocks) {
+        entry.approved = `recorded by ${who.actor} (warn-only metric)`;
+        list.push(entry);
+        ledger.setSetting(EXCEPTIONS, JSON.stringify(list));
+        ledger.logEvent("ratchet.exception", { ...entry, granted: true }, who.actor);
+        return { granted: true, message: `Recorded the exception for ${input.metric} ${input.scope} with its reason (a warn-only metric, so the owner is not asked).` };
+    }
     if (!who.owner) {
         const q = ledger.askQuestion({
             agent_id: exceptionTag(input.task, input.metric, input.scope),
             kind: "confirm",
             text: `Allow ${input.metric} in ${input.scope} to be ${finding.value} (bar ${finding.bar}) for ${input.task}? Reason: ${input.reason}`,
+            recommend: "reject",
+            why: "Fixing it keeps the bar; approve only if the reason convinces you.",
         });
         entry.question = q.id;
     }
@@ -121,7 +167,7 @@ function grantedNotes(ledger) {
     for (const e of pending(ledger)) {
         let approved;
         if (e.question === undefined)
-            approved = "owner";
+            approved = e.approved ?? "owner";
         else {
             const q = consumeAnswer(ledger, e.question);
             if (!q || q.status === "open") {
@@ -137,11 +183,36 @@ function grantedNotes(ledger) {
     }
     return out;
 }
+/**
+ * The bars a branch is judged against: the baseline as it was where the branch started (owner,
+ * 2026-12-05). Bars tighten only when work lands on main, so a bar tightened after a branch
+ * started applies to branches started after it, never to work already under way, even once main
+ * is merged into it. On main itself, or before the branch has commits of its own, that is the
+ * checkout's file. Exceptions the branch recorded in its own file still count.
+ */
+export function branchBaseline(cwd, file, base) {
+    const own = readBaseline(file);
+    const point = branchStart(cwd, base);
+    if (!point)
+        return own;
+    let atPoint;
+    try {
+        const rel = path.relative(gitIn(cwd)("rev-parse", "--show-toplevel").trim(), file).split(path.sep).join("/");
+        const raw = JSON.parse(gitIn(cwd)("show", `${point}:${rel}`));
+        atPoint = { version: 1, bars: raw.bars ?? {}, notes: raw.notes ?? [] };
+    }
+    catch {
+        // Main had no baseline when the branch started: the branch's own (a first baseline) applies.
+        return own;
+    }
+    const notes = [...atPoint.notes, ...(own?.notes ?? []).filter((n) => !atPoint.notes.some((x) => x.metric === n.metric && x.scope === n.scope && x.value === n.value))];
+    return { ...atPoint, notes };
+}
 export function runHealthCheck(input) {
     const { ledger, config } = input;
     const areas = projectAreas(ledger);
     const file = path.join(input.cwd, config.health.baseline);
-    let baseline = readBaseline(file);
+    let baseline = branchBaseline(input.cwd, file, input.base);
     let createdBaseline = false;
     if (!baseline) {
         // First run: today's main sets the bars for what is already over budget, so nothing is flagged retroactively.
@@ -182,7 +253,7 @@ export function runHealthCheck(input) {
 }
 /** A plan's planned regressions count only once the owner approved them at planning (question tagged regression:<task>). */
 export function plannedApproved(ledger, task) {
-    return isYes(consumeAnswer(ledger, ledger.listQuestions().filter((x) => x.agent_id === `regression:${task.id}`).at(-1)));
+    return isYes(latestOwnerDecision(ledger, `regression:${task.id}`));
 }
 /** Failed ratchet checks and flagged gaming for a task: they share the task's retry budget. A missing health check is not a failure. */
 export function ratchetFailures(ledger, taskId) {

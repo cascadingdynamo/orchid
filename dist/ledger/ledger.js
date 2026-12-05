@@ -1,5 +1,7 @@
 import Database from "../db/sqlite.js";
-import { changeable, normalizeQuestion, noteable, planAsk } from "./questions.js";
+import { changeable, normalizeQuestion, noteable, planAsk, tookRecommendation } from "./questions.js";
+import { requireOwner } from "../authority/index.js";
+import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { AGENT_ROLES, AGENT_STATUSES, RISKS, SEVERITIES, STREAM_STATUSES, TASK_STATUSES, migrate, } from "./schema.js";
@@ -9,15 +11,14 @@ function assertOneOf(value, allowed, what) {
         throw new Error(`Invalid ${what} "${value}". Expected one of: ${allowed.join(", ")}`);
     }
 }
-/**
- * The project's source of truth. Every write is a transaction that also appends
- * to the events log, so the log always explains the current state.
- */
 export class Ledger {
     db;
     now;
     actor;
+    /** The database file, resolved: owner writes are noted per ledger (src/authority/applied.ts). */
+    file;
     constructor(file, options = {}) {
+        this.file = file === ":memory:" ? file : path.resolve(file);
         if (file !== ":memory:")
             mkdirSync(path.dirname(file), { recursive: true });
         this.db = new Database(file);
@@ -35,9 +36,21 @@ export class Ledger {
         return this.now().toISOString();
     }
     event(kind, payload, actor = this.actor) {
-        this.db
+        const info = this.db
             .prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, ?, ?, ?)")
             .run(this.ts(), actor, kind, JSON.stringify(payload));
+        if (isOwnerEvent(kind, actor))
+            noteOwnerWrite(this.file, `event:${Number(info.lastInsertRowid)}`);
+    }
+    /**
+     * An owner-attributed write this process made: noted for the daemon's watch
+     * (src/authority/applied.ts), and, when a Discord interaction asked for it, recorded with that
+     * interaction's id.
+     */
+    ownerWrote(what) {
+        const by = noteOwnerWrite(this.file, what);
+        if (by)
+            this.event("authority.owner_applied", { what, interaction: by.id, via: by.via }, "supervisor");
     }
     // ---- agents -------------------------------------------------------------
     registerAgent(input) {
@@ -193,21 +206,23 @@ export class Ledger {
             if (plan.do === "update") {
                 const before = this.getQuestion(plan.id);
                 this.db
-                    .prepare("UPDATE questions SET text = ?, options = ?, kind = ?, expires_at = ?, multi = ?, subject = COALESCE(?, subject), action = ?, unblocks = COALESCE(?, unblocks) WHERE id = ?")
-                    .run(q.text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, plan.id);
+                    .prepare("UPDATE questions SET text = ?, options = ?, kind = ?, expires_at = ?, multi = ?, subject = COALESCE(?, subject), action = ?, unblocks = COALESCE(?, unblocks), recommended = ?, recommend_why = ? WHERE id = ?")
+                    .run(q.text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, plan.id);
                 const question = this.getQuestion(plan.id);
                 this.event("question.updated", { id: plan.id, from: before.text, why: plan.why });
                 return { question, outcome: "updated", why: plan.why };
             }
             const info = this.db
-                .prepare("INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi, subject, action, unblocks) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)")
-                .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks);
+                .prepare("INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi, subject, action, unblocks, recommended, recommend_why) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why);
             const question = this.getQuestion(Number(info.lastInsertRowid));
             this.event("question.asked", { question });
             return { question, outcome: "new" };
         })();
     }
-    answerQuestion(id, answer) {
+    /** The owner answers (src/authority): anyone else is refused here, whatever path they came by. */
+    answerQuestion(id, answer, by) {
+        requireOwner(by, "question.answer");
         return this.db.transaction(() => {
             const q = this.getQuestion(id);
             if (!q)
@@ -215,9 +230,10 @@ export class Ledger {
             if (q.status !== "open")
                 throw new Error(`Question ${id} is already ${q.status}`);
             this.db
-                .prepare("UPDATE questions SET status = 'answered', answer = ?, answered_at = ? WHERE id = ?")
-                .run(answer, this.ts(), id);
-            this.event("question.answered", { id, answer });
+                .prepare("UPDATE questions SET status = 'answered', answer = ?, answered_at = ?, recommend_taken = ?, answered_by = 'owner' WHERE id = ?")
+                .run(answer, this.ts(), takenFlag(q, answer), id);
+            this.event("question.answered", { id, answer, by: by.id, ...(q.recommended ? { recommended: q.recommended, took: tookRecommendation(q, answer) } : {}) }, by.id);
+            this.ownerWrote(`question:${id}`);
             return this.getQuestion(id);
         })();
     }
@@ -227,7 +243,8 @@ export class Ledger {
      * "relay": the orchestrator undoes it the git way (a revert PR, a restored branch, a superseding
      * release). Reverting an older decision is a new request, not a change.
      */
-    changeAnswer(id, answer, windowMs) {
+    changeAnswer(id, answer, windowMs, by) {
+        requireOwner(by, "question.answer");
         return this.db.transaction(() => {
             const q = this.getQuestion(id);
             if (!q)
@@ -239,8 +256,9 @@ export class Ledger {
             }
             const from = q.answer ?? "";
             const outcome = q.acted_at ? "relay" : "replaced";
-            this.db.prepare("UPDATE questions SET answer = ? WHERE id = ?").run(answer, id);
+            this.db.prepare("UPDATE questions SET answer = ?, recommend_taken = ?, answered_by = 'owner' WHERE id = ?").run(answer, takenFlag(q, answer), id);
             this.event("question.answer_changed", { id, from, to: answer, outcome });
+            this.ownerWrote(`question:${id}`);
             return { question: this.getQuestion(id), outcome, from };
         })();
     }
@@ -460,6 +478,35 @@ export class Ledger {
             this.db.prepare("DELETE FROM kv WHERE key = ?").run(key);
         else
             this.db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+        if (isOwnerSetting(key))
+            this.ownerWrote(`setting:${key}`);
+    }
+    // ---- the owner watch (src/authority/watch.ts) ----------------------------
+    /** Every question's answer fields, the owner's settings, and owner-labelled events after `afterEvent`. */
+    ownerState(afterEvent) {
+        // The last id first: an event written while this reads is left for the next read, not skipped.
+        const lastEvent = this.lastEventId() ?? 0;
+        const questions = this.db.prepare("SELECT id, status, answer, answered_by, answered_at FROM questions").all();
+        const settings = this.db.prepare("SELECT key, value FROM kv").all().filter((r) => isOwnerSetting(r.key));
+        const all = this.db.prepare("SELECT id, ts, actor, kind, payload FROM events WHERE id > ? AND id <= ? ORDER BY id").all(afterEvent, lastEvent);
+        const events = all.filter((e) => isOwnerEvent(e.kind, e.actor));
+        const tasks = this.db.prepare("SELECT id, status FROM tasks").all();
+        const streams = this.db.prepare("SELECT id, status FROM streams").all();
+        return { questions, settings, events, lastEvent, eventCount: all.length, tasks, streams };
+    }
+    /** Put a task's or stream's status back as it was before a forged owner action. For the watch only. */
+    restoreStatus(table, id, status) {
+        this.db.prepare(`UPDATE ${table} SET status = ? WHERE id = ?`).run(status, id);
+    }
+    /** Put a question's answer fields back as they were (no row before: open, unanswered). For the watch only. */
+    restoreAnswer(id, row) {
+        this.db
+            .prepare("UPDATE questions SET status = ?, answer = ?, answered_by = ?, answered_at = ? WHERE id = ?")
+            .run(row?.status ?? "open", row?.answer ?? null, row?.answered_by ?? null, row?.answered_at ?? null, id);
+    }
+    /** Remove a forged event. For the watch only. */
+    dropEvent(id) {
+        this.db.prepare("DELETE FROM events WHERE id = ?").run(id);
     }
     // ---- events -------------------------------------------------------------
     /** Append a free-form event, for actors outside the typed operations above. */
@@ -489,7 +536,20 @@ export class Ledger {
     }
 }
 function parseQuestion(row) {
-    return { ...row, options: JSON.parse(row.options), multi: !!row.multi, action: row.action ? JSON.parse(row.action) : null, notes: JSON.parse(row.notes ?? "[]") };
+    return {
+        ...row,
+        options: JSON.parse(row.options),
+        multi: !!row.multi,
+        action: row.action ? JSON.parse(row.action) : null,
+        notes: JSON.parse(row.notes ?? "[]"),
+        recommend_taken: row.recommend_taken === null || row.recommend_taken === undefined ? null : !!row.recommend_taken,
+        answered_by: row.answered_by ?? null,
+    };
+}
+/** The recommend_taken column for an answer: 1, 0, or null when the question had no recommendation. */
+function takenFlag(q, answer) {
+    const took = tookRecommendation(q, answer);
+    return took === null ? null : took ? 1 : 0;
 }
 function parseStream(row) {
     return { ...row, owned_paths: JSON.parse(row.owned_paths), depends_on: JSON.parse(row.depends_on) };

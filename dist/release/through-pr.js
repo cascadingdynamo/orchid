@@ -1,0 +1,202 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { withViaOrchid } from "../attribution/attribution.js";
+import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
+import { baseOf, ciNotGreen, remoteOf, syncBase } from "../streams/merge.js";
+import { settleProposal } from "./propose.js";
+const KEY = "release.pending";
+export function pendingReleases(ledger) {
+    try {
+        return JSON.parse(ledger.getSetting(KEY) ?? "[]");
+    }
+    catch {
+        return [];
+    }
+}
+function save(ledger, list) {
+    ledger.setSetting(KEY, JSON.stringify(list));
+}
+/** The release whose PR is open or merged but not yet tagged: only one at a time. */
+export function releaseInFlight(ledger) {
+    return pendingReleases(ledger).find((p) => p.status === "open" || p.status === "merged");
+}
+/** Why a new release may not start yet: one is still waiting on its PR. */
+export function inFlightProblem(ledger) {
+    const busy = releaseInFlight(ledger);
+    return busy && `Release ${busy.tag} is still waiting on PR #${busy.pr} (${busy.url}); it is tagged once it merges. Close that PR to cancel it, then rerun.`;
+}
+function run(shell, cwd, args) {
+    const r = shell.run("git", args, cwd);
+    return { ok: r.code === 0, out: r.stdout.trim(), err: (r.stderr || r.stdout).trim() };
+}
+function must(shell, cwd, args) {
+    const r = run(shell, cwd, args);
+    if (!r.ok)
+        throw new Error(`git ${args.join(" ")} failed: ${r.err.split("\n")[0]}`);
+    return r.out;
+}
+/**
+ * Commit the release on `release/<tag>` from the green commit at HEAD, in a scratch worktree so
+ * the main checkout stays on main untouched, push that branch and open its PR. A PR already open
+ * from that branch (a run that stopped before recording it) is taken over, not opened twice.
+ */
+export async function openReleasePr(o) {
+    const { root, shell, config, plan, pulls, ledger } = o;
+    const busy = inFlightProblem(ledger);
+    if (busy)
+        throw new Error(busy);
+    const branch = `release/${plan.tag}`;
+    const base = config.branch;
+    const from = must(shell, root, ["rev-parse", "HEAD"]);
+    const found = await pulls.find(branch);
+    let pr = found?.state === "open" && found.base === base && found.headSha ? found : undefined;
+    let headSha = pr?.headSha;
+    if (!pr) {
+        headSha = commitOnScratch(o, from);
+        const tip = run(shell, root, ["ls-remote", config.remote, `refs/heads/${branch}`]).out.split(/\s/)[0];
+        if (tip && tip !== headSha) {
+            // Left by a run that pushed and stopped before opening the PR: the same release commit
+            // (same tree, same parent) is reused; anything else is not Orchid's to overwrite.
+            const same = run(shell, root, ["fetch", "-q", config.remote, `refs/heads/${branch}`]).ok && run(shell, root, ["diff", "--quiet", headSha, tip]).ok && run(shell, root, ["rev-parse", `${tip}^`]).out === from;
+            if (!same)
+                throw new Error(`${config.remote} already has a branch ${branch} with other commits. Delete it on the forge, then rerun.`);
+            headSha = tip;
+        }
+        else if (!tip) {
+            const pushed = run(shell, root, ["push", "-q", config.remote, `${headSha}:refs/heads/${branch}`]);
+            if (!pushed.ok)
+                throw new Error(`Could not push ${branch} to ${config.remote}: ${pushed.err.split("\n").at(-1)}`);
+        }
+        const body = withViaOrchid([`Release ${plan.tag}. Orchid merges this once the required checks are green, then tags the release commit on ${base} and publishes the release.`, (plan.changelogSection ?? plan.notes).trim()].join("\n\n"), { orchid: !!o.viaOrchid });
+        pr = await pulls.create({ head: branch, base, title: `release: ${plan.tag}`, body });
+    }
+    const list = pendingReleases(ledger);
+    list.push({ tag: plan.tag, version: plan.version, branch, base, from, pr: pr.number, url: pr.url, headSha: headSha, notes: withViaOrchid(plan.notes, { orchid: !!o.viaOrchid }), prerelease: plan.prerelease, milestone: o.milestone, status: "open", at: (o.now ?? new Date()).toISOString() });
+    save(ledger, list);
+    ledger.logEvent("release.pr_opened", { tag: plan.tag, pr: pr.number, url: pr.url, sha: headSha, milestone: o.milestone ?? null }, "supervisor");
+    return { ...pr, headSha: headSha };
+}
+function commitOnScratch(o, from) {
+    const { root, shell } = o;
+    const dir = path.join(mkdtempSync(path.join(tmpdir(), "orchid-release-")), "wt");
+    must(shell, root, ["worktree", "add", "-q", "--detach", dir, from]);
+    try {
+        const changed = o.write(dir);
+        if (!changed.length)
+            throw new Error("The release changes no files, so there is nothing to land through a PR.");
+        must(shell, dir, ["add", "--", ...changed]);
+        must(shell, dir, ["commit", "-q", "-m", o.commitMessage]);
+        return must(shell, dir, ["rev-parse", "HEAD"]);
+    }
+    finally {
+        run(shell, root, ["worktree", "remove", "--force", dir]);
+        rmSync(path.dirname(dir), { recursive: true, force: true });
+        run(shell, root, ["worktree", "prune"]);
+    }
+}
+/**
+ * Move each pending release on: merge its PR once the required checks are green on the release
+ * commit, then tag that commit on main, push only the tag and publish. Safe to run every pass
+ * and after a restart: each step is recorded and checks what is already done. Returns the lines
+ * worth reporting, each state once.
+ */
+export async function completeReleases(env) {
+    const out = [];
+    for (const tag of pendingReleases(env.ledger).filter((p) => p.status === "open" || p.status === "merged").map((p) => p.tag)) {
+        const list = pendingReleases(env.ledger);
+        const p = list.find((x) => x.tag === tag);
+        let line;
+        try {
+            line = await advance(env, p, () => save(env.ledger, list));
+        }
+        catch (err) {
+            line = `Release ${p.tag} (PR #${p.pr}) stopped: ${err.message.split("\n")[0]} Orchid tries again on the next pass.`;
+        }
+        if (line !== p.said) {
+            p.said = line;
+            out.push(line);
+        }
+        save(env.ledger, list);
+    }
+    return out;
+}
+async function advance(env, p, persist) {
+    const { ledger, pulls } = env;
+    if (p.status === "open") {
+        const pr = await pulls.get(p.pr);
+        if (!pr)
+            return `Release ${p.tag} waits: PR #${p.pr} could not be read on the forge.`;
+        if (!pr.merged && pr.state === "closed") {
+            p.status = "cancelled";
+            const line = `Release PR #${p.pr} for ${p.tag} was closed without merging, so ${p.tag} is cancelled. Run orchid release to start again.`;
+            if (p.milestone)
+                settleProposal(ledger, p.milestone, "failed", line);
+            ledger.logEvent("release.cancelled", { tag: p.tag, pr: p.pr }, "supervisor");
+            return line;
+        }
+        if (!pr.merged) {
+            if (pr.headSha !== p.headSha)
+                return `Release ${p.tag} waits: PR #${p.pr} is at ${pr.headSha?.slice(0, 7) ?? "an unknown commit"}, not the release commit ${p.headSha.slice(0, 7)}. Orchid merges only the commit it made: close the PR and run orchid release again.`;
+            const notGreen = await ciNotGreen({ pulls, ci: env.ci, config: env.config }, p.base, p.headSha);
+            if (notGreen)
+                return `Release ${p.tag} waits on PR #${p.pr}: CI on ${p.headSha.slice(0, 7)} is not green (${notGreen}).`;
+            // The owner's yes for the release (orchid release, or the milestone question) covers
+            // merging it: no high-risk hold, and the forge merges only this exact commit.
+            await pulls.merge(p.pr, p.headSha);
+            ledger.logEvent("release.pr_merged", { tag: p.tag, pr: p.pr, sha: p.headSha }, "supervisor");
+        }
+        p.status = "merged";
+        persist();
+    }
+    return tagAndPublish(env, p);
+}
+/**
+ * The merged release commit as it is on main: itself after a merge or fast-forward, else the
+ * commit the forge says its merge made (a squash). Matching trees instead could pick another
+ * commit that happens to hold the same files.
+ */
+async function releaseCommitOnMain(env, p, mainRef) {
+    const { shell, root } = env;
+    if (run(shell, root, ["merge-base", "--is-ancestor", p.headSha, mainRef]).ok)
+        return p.headSha;
+    const merged = (await env.pulls.get(p.pr))?.mergeCommitSha;
+    return merged && run(shell, root, ["merge-base", "--is-ancestor", merged, mainRef]).ok ? merged : undefined;
+}
+async function tagAndPublish(env, p) {
+    const { shell, root, config, ledger } = env;
+    const remote = remoteOf(config);
+    const base = baseOf(config);
+    run(shell, root, ["fetch", "-q", remote, base]);
+    const target = await releaseCommitOnMain(env, p, `refs/remotes/${remote}/${base}`);
+    if (!target)
+        return `Release ${p.tag}: PR #${p.pr} is merged, but its release commit is not on ${remote}/${base} yet. Orchid looks again on the next pass.`;
+    const existing = run(shell, root, ["rev-parse", "-q", "--verify", `refs/tags/${p.tag}^{commit}`]).out;
+    if (existing && existing !== target)
+        throw new Error(`The tag ${p.tag} already exists at ${existing.slice(0, 7)}, not at the release commit ${target.slice(0, 7)}.`);
+    if (!existing)
+        must(shell, root, ["tag", "-a", p.tag, "-m", `Release ${p.tag}`, target]);
+    const pushed = run(shell, root, ["push", "-q", remote, `refs/tags/${p.tag}`]);
+    if (!pushed.ok)
+        throw new Error(`${p.tag} is tagged at ${target.slice(0, 7)} here, but pushing the tag failed (${pushed.err.split("\n").at(-1)}).`);
+    let url;
+    let note = "";
+    if (config.release.publish && env.publisher) {
+        try {
+            url = (await env.publisher.create({ tag: p.tag, name: p.tag, notes: p.notes, prerelease: p.prerelease, target })).url;
+        }
+        catch (err) {
+            note = ` The forge release could not be created (${err.message.split("\n")[0]}); create it from the tag.`;
+        }
+    }
+    p.status = "released";
+    const line = `Released ${p.tag}: PR #${p.pr} merged, and ${p.tag} is tagged at ${target.slice(0, 7)} and pushed.${url ? ` ${url}` : ""}${note}`;
+    if (p.milestone)
+        settleProposal(ledger, p.milestone, "released", line);
+    else
+        ledger.logEvent("release.released", { tag: p.tag, pr: p.pr, note: line }, "supervisor");
+    syncBase(root, config);
+    if (config.branches.cleanup)
+        cleanupMerged({ root, remote, base }, p.branch, ledgerRecorder(ledger));
+    return line;
+}

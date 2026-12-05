@@ -87,6 +87,11 @@ export function warnAhead(ledger: Ledger, now: number, windows: WindowReading[],
       agent_id: scheduleTag(r.schedule.id),
       kind: "choose",
       options: [...AHEAD_CHOICES],
+      recommend: r.projected >= 1 ? "Move it after the reset" : "Reserve usage for it",
+      why:
+        r.projected >= 1
+          ? "At this pace the limit runs out before it is due; after the reset it has the whole window."
+          : "It should fit if streams slow down to leave room for it.",
       text:
         `The scheduled job "${r.schedule.id}" (${r.schedule.what.slice(0, 100)}, ${r.schedule.size ?? "medium"}) is due ${when(r.due)}, and may not have the usage to run: ` +
         `the ${name} limit is ${pct(w.used)} used and at this pace, with the jobs due before it, would be about ${pct(Math.min(r.projected, 1.5))} by then. It resets ${when(r.resetsAt)}.\n` +

@@ -8,7 +8,7 @@ import { realShell } from "../update/update.js";
 import { checkOrphans, checkReferences, docAreas } from "../docs/docs.js";
 
 /**
- * kinetic's standard checks, as presets any project can turn on (`standards` in the config):
+ * Common standard checks, as presets any project can turn on (`standards` in the config):
  * Conventional Commits, a docs check (links and named files resolve), and contract test kits
  * (every entry in a registry has its kit's tests), and versioning (version files, tag and
  * changelog agree; see src/release/). "risk-review" is review depth by risk tier,

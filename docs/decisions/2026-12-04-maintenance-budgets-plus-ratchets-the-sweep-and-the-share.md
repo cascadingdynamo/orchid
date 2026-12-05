@@ -12,7 +12,7 @@ and his list of ways ratchets harm development.
   has an absolute budget (`health.metrics.<m>.budget`). New code and new areas are judged
   against the budget. Only where existing code is already outside its budget does a bar hold
   it: it cannot get worse, and each improvement tightens the bar until it reaches the budget,
-  when the bar is removed. Kinetic's current numbers become bars for what is over budget.
+  when the bar is removed. The owner's other project's current numbers become bars for what is over budget.
 - **Where bars live.** In a committed `orchid.health.json`, not in the ledger, so a bar
   travels with the branch that changed it and merges with it. The first `orchid health` (or
   `orchid health baseline`) measures the main checkout and writes bars for what is over

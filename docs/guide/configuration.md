@@ -11,7 +11,19 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 `compactionsAllowed`, `pools`, `jobKinds`, `worktreeSetup`, `retryBudget`, `stallMinutes`,
 `followUpCap`, `github` and `forge` (see the GitHub guide for other hosts), `merge` (how streams land on main: `requirePr`, `requiredChecks`, `base`; see [Landing streams on main](merging.md)), `branches` (`cleanup`, on by default, and `archiveAfterDays`, 14: see [Branch upkeep](branches.md)), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
 
+`actors` switches off the parts that act on their own, by name: `githubSync`, `autoLand`,
+`branchCleanup`, `branchTidy`, `releases`, `updateOffer`, `updateRestart`, `approvals`,
+`skillRetire`, `schedules`, `healthSweep`, `accountClaims`, `supervisorTimer`, `usageLimit`,
+`crashRestart`, `reconcile`, `discordSync`, `usagePacing` and `idleTrigger`. Each is on
+unless set to `false` (default `{}`). `hooks` is listed too but is always on: its refusals and
+guards are safety rules, so `actors.hooks: false` is refused; what each does and what off means is in
+[What acts on its own](actors.md). `idle.after` names a release tag
+(such as `"v0.1.0"`): Orchid goes [Idle](actors.md#idle) once it exists (default: unset).
+
 `questions` sets two windows in minutes after you answer a question in Discord (0 turns each off): `changeWindowMinutes` (5) keeps the Change answer button, and `noteWindowMinutes` (10) lets Note and thread replies attach to the question; see [How you answer questions](questions.md#how-you-answer-questions).
+
+`attribution` holds two switches for credit lines, both `true` by default: `claude` (Claude
+Code's lines) and `orchid` (a "via Orchid" line); see [Credit lines](attribution.md).
 
 ## Defaults
 
@@ -46,12 +58,15 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 - `updates`: {"pluginReload":"idle"}
 - `skillBash`: ["node","npx","python3","python","ls","cat","head","tail","wc","jq"...
 - `requiredPlugins`: []
+- `attribution`: {"claude":true,"orchid":true}
 - `health`: {"baseline":"orchid.health.json","blockVanity":false,"include":"\\....
 - `docs`: {"map":[],"scan":["README.md","CLAUDE.md","AGENTS.md","ROADMAP.md",...
 - `intake`: {"specFiles":5}
 - `skills`: {"cap":10,"retireAfterDays":30}
 - `modularity`: {"window":6}
 - `branches`: {"cleanup":true,"archiveAfterDays":14}
+- `actors`: {}
+- `idle`: {}
 - `comments`: {"maxRatio":0.35}
 - `maintenance`: {"share":0.2,"windowDays":7,"sweepDays":7,"pollWinners":2}
 - `standards`: ["risk-review"]
@@ -65,7 +80,7 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 `worktreeSetup` installs a fresh stream worktree's dependencies once: see
 [Fresh stream worktrees](worktrees.md).
 
-## Checks for a project like kinetic
+## Checks for a project with its own architecture
 
 Projects that already have their own architecture and lint commands run them as evidence;
 Orchid adds the rules that were only written in prose. For example:
@@ -73,12 +88,12 @@ Orchid adds the rules that were only written in prose. For example:
 <!-- docs-check: ignore-next-block -->
 ```json
 {
-  "reuse": { "protected": ["apps/desktop/src/ui/look/", "apps/desktop/src/ui/kit/"] },
+  "reuse": { "protected": ["app/src/ui/look/", "app/src/ui/kit/"] },
   "checks": {
     "patterns": ["raw-colour", "inline-svg"],
     "boundaries": [
-      { "id": "kit-only", "from": ["apps/desktop/src/**"], "to": ["apps/desktop/src/ui/kit/*/"],
-        "allow": ["apps/desktop/src/ui/kit/index.ts"], "message": "Import the kit from its index." }
+      { "id": "kit-only", "from": ["app/src/**"], "to": ["app/src/ui/kit/*/"],
+        "allow": ["app/src/ui/kit/index.ts"], "message": "Import the kit from its index." }
     ],
     "requiredKinds": ["check", "arch", "lint"]
   },

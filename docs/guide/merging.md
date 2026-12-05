@@ -31,7 +31,7 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    by you it counts as your yes. It merges only when all of these hold, naming each that doesn't:
    - the PR goes into main, is open, and its head is the branch's head (push new commits with
      `stream pr`, and wait for CI on them);
-   - every task in the stream is done;
+   - every task in the stream is built (done on its branch);
    - the review is clean: no review warning on its tasks without a fix or reason, and nobody
      has asked for changes on the PR (GitHub and Gitea reviews; GitLab's merge status);
    - the PR body has its links (the `pr_links` gate, read from the PR on the forge; it blocks in
@@ -45,10 +45,12 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    `stream merge` from the main checkout; it is refused for a worker (`ORCHID_ROLE`, or a
    worker's session in the ledger), inside `orchid run`, from any other checkout, and, through
    the hook, from any subagent however the command is wrapped. Agents never get `gh`.
-3. **`orchid stream update <stream> --status merged`** is refused unless the stream's PR into
-   main is merged on the forge and holds the branch's head (its merged head is the branch head,
-   or the branch head is on `origin/main`). If you merged it there yourself, this records it.
-   `--force` does not skip that; it only lets a `pr_links` refusal through, logged as forced.
+3. **`orchid stream update <stream> --status merged`** is yours alone (agents are refused), and
+   refused unless the stream's PR into main is merged on the forge and holds the branch's head
+   (its merged head is the branch head, or the branch head is on `origin/main`). Where streams
+   do not need a PR, the branch's head must be on `origin/main` (else the local main). If you
+   merged it yourself, this records it. `--force`, also yours alone, does not skip that; it only
+   lets a `pr_links` refusal through, logged as forced.
 4. **`orchid stream revert <stream>`** undoes a merged stream: it reverts what its PR brought
    into main (the merge commit, or the commits a fast-forward added) on a branch
    `revert/<stream>`, made in a scratch worktree, and opens a PR for it. The revert is a
@@ -61,6 +63,11 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
 Area routing never adds new work to a finished stream that is waiting to merge: that work
 starts a stream of its own, so a PR never carries tasks it did not do.
 
+Once a stream lands, its tasks show as landed, and a blind review of the stream is asked for,
+with the diff pinned before cleanup can delete the branch ([blind review](honesty.md#blind-review-of-landed-streams)).
+A run's commit that the default branch already had when the run was recorded is never counted
+as the task's own work, with or without a stream.
+
 ## The main-landing refusal
 
 A pre-tool-use hook refuses, for every session, any command that would move main locally, and
@@ -71,14 +78,12 @@ reads commands: [The main-landing refusal](landing-guard.md).
 
 `orchid release` also asks the forge for CI on the commit it cuts from: every required check
 must have passed on it, on top of `release.checks`. The refusal names the failed, running and
-unreported checks. A release here never pushes a commit to main: one that would write a version
-commit (version files or a changelog) is refused unless cut with `--no-push`, so you can land
-that commit through a PR (for a stream, `orchid stream pr`) and then push the tag. A release
-that writes no files tags the green commit and pushes only the tag. Releasing through a PR by
-itself is a follow-up (GH-45-release-pr). `orchid release --dry-run` previews instead of
-refusing, and says what a real run would refuse. Milestone releases the daemon cuts after your
-approval pass the same gates. If the forge refuses a push because main is protected, that is
-expected and not retried.
+unreported checks. A release here never pushes a commit to main. One that writes the version
+or a changelog opens a PR from `release/<tag>`, and the land pass merges it once its checks are
+green, then tags it and pushes only the tag ([Releases through a PR](releases.md#releases-through-a-pr)).
+A release that writes no files tags the green commit and pushes only the tag.
+`orchid release --dry-run` previews. Milestone releases the daemon cuts after your approval pass
+the same gates.
 
 ## Required checks
 

@@ -1,0 +1,198 @@
+import type { CiFailure } from "../github/ci.js";
+import type { Ledger, Task } from "../ledger/ledger.js";
+import { servesOf } from "../direction/record.js";
+import { uncovered } from "./checklist.js";
+import { verification, workState } from "./work-state.js";
+
+export { issueChecklist, taskChecklist } from "./checklist.js";
+
+/**
+ * Issue verification by a fresh agent (the orchid:verifier subagent, never the task's implementer):
+ * - intake: before an issue's task is made ready, the verifier reproduces the issue and records
+ *   the proof (a failing test, or a command and its wrong output). One it cannot reproduce is
+ *   labelled `orchid:cant-reproduce` and not worked, except when the owner filed it: then the owner
+ *   is asked, since the owner's issues are never dropped.
+ * - close: before the issue closes, its body is split into a checklist; the verifier re-runs the
+ *   proof on the default branch and checks each point. Anything unchecked keeps the issue open,
+ *   with one comment listing what is left.
+ * - after: the reproducing test stays in the suite; when CI on the default branch fails in it,
+ *   the issue reopens and the task is planned again.
+ */
+
+export const CANT_REPRODUCE_LABEL = "orchid:cant-reproduce";
+
+export interface Reproduction {
+  /** The command that shows the problem, or the test that fails because of it. */
+  command: string;
+  /** What it printed that is wrong. */
+  output: string;
+  /** The reproducing test (file or name), kept in the suite; CI failing in it reopens the issue. */
+  test?: string;
+  actor: string;
+  at: string;
+}
+
+const reproKey = (task: string) => `task.repro:${task}`;
+const cantKey = (task: string) => `task.cantrepro:${task}`;
+export const reproTag = (task: string) => `repro:${task}`;
+
+function parse<T>(raw: string | undefined | null): T | undefined {
+  try {
+    return (JSON.parse(raw ?? "null") as T | null) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function reproduction(ledger: Ledger, taskId: string): Reproduction | undefined {
+  return parse<Reproduction>(ledger.getSetting(reproKey(taskId)));
+}
+
+/**
+ * Whether a task is a bug fix: its issue is labelled `bug`, it is in the fix lane, or it serves an
+ * evidenced bug. Only a bug has a failure to reproduce; a feature has nothing to show failing.
+ */
+export function isBugTask(ledger: Ledger, task: Task): boolean {
+  if (task.lane === "fix") return true;
+  const labels = parse<string[]>(task.issue ? ledger.getSetting(`github.labels:${task.issue}`) : undefined) ?? [];
+  if (labels.some((l) => l.toLowerCase() === "bug" || l.toLowerCase() === "kind:bug" || l.toLowerCase() === "lane:fix")) return true;
+  return servesOf(ledger, task.id)?.kind === "bug";
+}
+
+/** Whether the task is a bug from an issue and still needs the verifier to reproduce it. */
+export function needsReproduction(ledger: Ledger, task: Task): boolean {
+  return !!task.issue && isBugTask(ledger, task) && !reproduction(ledger, task.id) && !ledger.getSetting(cantKey(task.id));
+}
+
+/**
+ * Why `who` may not check `task` (reproduce it or verify it), or undefined when it may: the agent
+ * or session of anyone who worked on it is never its verifier. Who worked on it: the task's
+ * owner, the agents registered for it, and the implementers of its stream.
+ */
+export function independenceProblem(ledger: Ledger, task: Task, who: { id: string; agent?: string; session?: string; kind?: string }): string | undefined {
+  // A worker is judged by the agent the ledger names for its session, never by where it runs: one it cannot name could be anyone.
+  if (who.kind === "worker" && !who.agent) return `Orchid cannot tell which agent you are (no ledger agent has session ${who.session ?? "?"}), so it cannot check you did not work on ${task.id}. Verify from a registered agent spawned with [orchid:<id>].`;
+  const workers = ledger
+    .listAgents()
+    .filter((a) => a.id === task.owner_agent || a.task_id === task.id || (!!task.stream_id && a.stream_id === task.stream_id && a.kind === "implementer"));
+  const ids = new Set([task.owner_agent, ...workers.map((a) => a.id)].filter((x): x is string => !!x));
+  const sessions = new Set(workers.map((a) => a.session_id).filter((x): x is string => !!x));
+  const me = [who.id, who.agent].filter((x): x is string => !!x);
+  if (me.some((x) => ids.has(x)) || (who.session && (sessions.has(who.session) || ids.has(who.session)))) {
+    return `${who.agent ?? who.id} worked on ${task.id}; a fresh verifier (another agent and session) checks it.`;
+  }
+  return undefined;
+}
+
+export function recordReproduction(ledger: Ledger, task: Task, r: Omit<Reproduction, "at">, who: { id: string; agent?: string; session?: string; kind?: string } = { id: r.actor }): Reproduction {
+  // The implementer is never the one who proves the problem exists.
+  const problem = independenceProblem(ledger, task, who);
+  if (problem) throw new Error(problem);
+  const full = { ...r, at: new Date().toISOString() };
+  ledger.setSetting(reproKey(task.id), JSON.stringify(full));
+  ledger.logEvent("task.reproduced", { task: task.id, issue: task.issue, command: r.command, test: r.test ?? null }, r.actor);
+  return full;
+}
+
+/**
+ * The verifier could not reproduce the issue. Someone else's issue: the task is dropped and the
+ * sync labels it `orchid:cant-reproduce` with one comment saying why. The owner's: the task is
+ * blocked and the owner is asked what to do; it is never dropped.
+ */
+export function recordCantReproduce(ledger: Ledger, task: Task, why: string, actor: string, ownerFiled: boolean): { dropped: boolean; question?: number } {
+  // An issue whose author Orchid cannot tell is not the owner's, but it is said so, not dropped quietly.
+  const author = task.issue ? issueAuthor(ledger, task.issue) : "unknown";
+  ledger.setSetting(cantKey(task.id), JSON.stringify({ why, actor, at: new Date().toISOString(), ownerFiled, author }));
+  ledger.logEvent("task.cant_reproduce", { task: task.id, issue: task.issue, why, ownerFiled, author }, actor);
+  if (ownerFiled) {
+    const q = ledger.askQuestion({
+      agent_id: reproTag(task.id),
+      kind: "choose",
+      text: `The verifier could not reproduce issue #${task.issue} (${task.title}): ${why}`,
+      options: ["Work on it anyway", "Drop it", "I'll add detail to the issue"],
+      recommend: "I'll add detail to the issue",
+      why: "A fresh agent could not see the problem from the issue, so more detail is the likeliest way to a real fix.",
+    });
+    ledger.updateTask(task.id, { status: "blocked" });
+    return { dropped: false, question: q.id };
+  }
+  ledger.updateTask(task.id, { status: "dropped" });
+  return { dropped: true };
+}
+
+export function cantReproduce(ledger: Ledger, taskId: string): { why: string; ownerFiled: boolean; author?: string } | undefined {
+  return parse(ledger.getSetting(cantKey(taskId)));
+}
+
+/**
+ * Who filed an issue: the owner (the forge login Orchid works as, `orchid github doctor`, on an
+ * issue Orchid did not file itself), someone else, or unknown (no author or login synced yet).
+ * Unknown is never taken as the owner: that let an agent's issue pass as an owner request.
+ */
+export function issueAuthor(ledger: Ledger, issue: number): "owner" | "other" | "unknown" {
+  const author = ledger.getSetting(`github.author:${issue}`);
+  const login = parse<{ login?: string | null }>(ledger.getSetting("github.access"))?.login;
+  if (!author || !login) return "unknown";
+  // Orchid files issues as the same login (review findings, inbox tasks): those are its own.
+  const created = ledger.getSetting(`github.created:${issue}`);
+  if (created) return created === "owner" ? "owner" : "other";
+  if (/\[bot\]$/.test(author)) return "other";
+  return author === login ? "owner" : "other";
+}
+
+/** Whether the owner filed the issue; unknown authors and Orchid's own issues are not the owner's. */
+export function ownerFiled(ledger: Ledger, issue: number): boolean {
+  return issueAuthor(ledger, issue) === "owner";
+}
+
+/** The checklist points the task's verification has not checked off. */
+export function uncheckedPoints(ledger: Ledger, task: Task, checklist: string[]): string[] {
+  return uncovered(checklist, verification(ledger, task.id)?.points ?? []);
+}
+
+/** Landed tasks with an issue whose verification is missing or incomplete: work for the verifier. */
+export function awaitingVerification(ledger: Ledger): Task[] {
+  return ledger.listTasks().filter((t) => t.issue && workState(ledger, t) === "landed" && !ledger.getSetting(`github.closed:${t.id}`));
+}
+
+/** Whether a CI failure is in the task's reproducing test. */
+export function failsReproduction(r: Reproduction | undefined, failures: CiFailure[]): CiFailure | undefined {
+  const test = r?.test?.trim();
+  if (!test) return undefined;
+  return failures.find((f) => [f.path, f.title, f.message].some((x) => !!x && (x.includes(test) || (x.length > 3 && test.includes(x)))));
+}
+
+const regressedKey = (task: string) => `task.regressed:${task}`;
+
+/** CI on the default branch failed in the task's reproducing test: plan it again, citing the run. */
+export function reopenForRegression(ledger: Ledger, task: Task, sha: string, failure: CiFailure): void {
+  ledger.setSetting(regressedKey(task.id), JSON.stringify({ sha, test: reproduction(ledger, task.id)?.test, url: failure.url ?? null }));
+  ledger.updateTask(task.id, { status: "planned", stream_id: null });
+  ledger.logEvent("task.regressed", { task: task.id, issue: task.issue, sha, test: reproduction(ledger, task.id)?.test, url: failure.url ?? null }, "github");
+}
+
+export function regressedBy(ledger: Ledger, taskId: string): { sha: string; test?: string; url: string | null } | undefined {
+  return parse(ledger.getSetting(regressedKey(taskId)));
+}
+
+/** The verifier's report: the proof it re-ran and each checklist point, checked or not. */
+export function parseVerification(text: string): { proof: string; points: { text: string; ok: boolean; evidence: string }[] } {
+  let section = "";
+  let proof = "";
+  const points: { text: string; ok: boolean; evidence: string }[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const h = /^#{1,4}\s+(.+?)\s*$/.exec(line);
+    if (h) {
+      section = h[1]!.toLowerCase();
+      continue;
+    }
+    const b = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[([ xX])\]\s+)?(.+?)\s*$/.exec(line);
+    if (!b) continue;
+    const at = b[2]!.lastIndexOf("=>");
+    const [claim, evidence] = at >= 0 ? [b[2]!.slice(0, at).trim(), b[2]!.slice(at + 2).trim()] : [b[2]!.trim(), ""];
+    if (section === "proof" && !proof) proof = evidence ? `${claim} => ${evidence}` : claim;
+    // A line with no claim names no point, so it checks nothing.
+    else if (section === "checklist" && claim) points.push({ text: claim, ok: b[1]?.toLowerCase() === "x" && !!evidence, evidence });
+  }
+  return { proof, points };
+}

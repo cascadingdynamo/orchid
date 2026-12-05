@@ -17,17 +17,23 @@ import { ownerAction } from "./owner-actions.js";
  *
  * Nothing answers itself: a poll that closes with no votes picks nothing and stays open, and no
  * question has a default that runs on a timeout (the first real run's maintenance poll did).
+ *
+ * Every question with a fixed set of answers (confirm, choose, poll, action) carries the asker's
+ * recommendation and a one-line reason. The owner follows Claude's recommendation about 95% of
+ * the time (2026-12-05), so it saves them reading; it is shown first with ⭐ and never applied
+ * for them (that would be a default under another name).
  */
 export const QUESTION_KINDS = ["confirm", "choose", "text", "poll", "action"];
 const MAX_OPTION = 80; // Discord's button label, select option and poll answer limits are 80, 100 and 55.
 export function normalizeQuestion(input, now) {
     const options = (input.options ?? []).map((o) => o.trim()).filter(Boolean);
-    const kind = input.kind ?? (input.run ? "action" : options.length ? "choose" : "confirm");
+    const kind = input.kind ?? (input.run || input.terminal ? "action" : options.length ? "choose" : "confirm");
     if (!QUESTION_KINDS.includes(kind))
         throw new Error(`Question type must be one of ${QUESTION_KINDS.join(", ")}.`);
     if (!input.text.trim())
         throw new Error("The question is empty.");
-    const command = asksToRunCommand(input.text);
+    // A terminal confirm names the command that was run; it asks the owner to run nothing.
+    const command = input.terminal ? undefined : asksToRunCommand(input.text);
     if (command)
         throw new Error(refuseCommand(command));
     if (new Set(options.map((o) => o.toLowerCase())).size !== options.length)
@@ -46,11 +52,11 @@ export function normalizeQuestion(input, now) {
     }
     if (kind !== "poll" && (input.expires_hours !== undefined || input.multi))
         throw new Error("--expires and --multi are for polls only.");
-    if (kind === "action" && !input.run)
+    if (kind === "action" && !input.run && !input.terminal)
         throw new Error("An action question needs --run <the owner-only orchid command the button runs>.");
     if (kind !== "action" && input.run)
         throw new Error("--run is for action questions.");
-    const action = input.run ? ownerAction(input.run).argv : null;
+    const action = input.terminal ? [...input.terminal] : input.run ? ownerAction(input.run).argv : null;
     let expires = null;
     if (kind === "poll") {
         const hours = input.expires_hours ?? 24;
@@ -58,6 +64,7 @@ export function normalizeQuestion(input, now) {
             throw new Error("--expires is a whole number of hours, 1 to 168.");
         expires = new Date(now + hours * 3_600_000).toISOString();
     }
+    const rec = normalizeRecommendation(kind, options, input);
     return {
         text: stripRestatement(input.text.trim()),
         agent_id: input.agent_id,
@@ -69,7 +76,103 @@ export function normalizeQuestion(input, now) {
         subject: input.subject?.trim() || null,
         action,
         unblocks: input.unblocks?.trim() || null,
+        recommended: rec?.recommended ?? null,
+        recommend_why: rec?.why ?? null,
     };
+}
+// ---- recommendations ------------------------------------------------------------------------
+/** Kinds whose answer is one of a fixed set: the asker must recommend one. */
+export const RECOMMEND_KINDS = ["confirm", "choose", "poll", "action"];
+const MAX_WHY = 200;
+const APPROVE = /^(approve|approved|yes|y)$/i;
+const REJECT = /^(reject|rejected|no|n)$/i;
+const RUN = /^(run|done|yes)$/i;
+const DECLINE = /^(decline|declined|no)$/i;
+function recommendHint(kind, options) {
+    if (kind === "confirm")
+        return "approve|reject";
+    if (kind === "action")
+        return "run|decline";
+    if (kind === "text")
+        return "the answer you would give";
+    return options.length ? `one of: ${options.slice(0, 6).join(" / ")}${options.length > 6 ? " / ..." : ""}` : "an option";
+}
+function normalizeRecommendation(kind, options, input) {
+    const pick = input.recommend?.trim();
+    const why = input.why?.trim().replace(/\s*\n\s*/g, " ");
+    if (!pick && !why && !RECOMMEND_KINDS.includes(kind))
+        return undefined;
+    if (!pick || !why) {
+        throw new Error(`A ${kind} question needs your recommendation: --recommend <${recommendHint(kind, options)}> --why "<one line>". ` +
+            "Say which answer you would pick and why; the owner still decides, and nothing is picked for them.");
+    }
+    if (why.length > MAX_WHY)
+        throw new Error(`--why is one line, at most ${MAX_WHY} characters.`);
+    const bad = () => new Error(`--recommend must be ${recommendHint(kind, options)} (got "${pick.slice(0, 40)}").`);
+    switch (kind) {
+        case "confirm":
+            if (APPROVE.test(pick))
+                return { recommended: "Approved", why };
+            if (REJECT.test(pick))
+                return { recommended: "Rejected", why };
+            throw bad();
+        case "action":
+            if (RUN.test(pick))
+                return { recommended: "Run", why };
+            if (DECLINE.test(pick))
+                return { recommended: "Declined", why };
+            throw bad();
+        case "choose":
+        case "poll": {
+            const hit = options.find((o) => o.toLowerCase() === pick.toLowerCase());
+            if (!hit)
+                throw bad();
+            return { recommended: hit, why };
+        }
+        case "text":
+            return { recommended: pick, why };
+    }
+}
+/** Whether an answer took the recommendation; null when there was none. */
+export function tookRecommendation(q, answer) {
+    if (!q.recommended)
+        return null;
+    const a = answer.trim();
+    switch (q.kind) {
+        case "confirm":
+            return q.recommended === "Approved" ? /^(y|yes|approve|approved|ok)$/i.test(a) : REJECT.test(a);
+        case "action":
+            return q.recommended === "Run" ? /^done\b/i.test(a) : /^declined$/i.test(a);
+        case "poll":
+            if (q.multi)
+                return a.split(/,\s*/).some((x) => x.toLowerCase() === q.recommended.toLowerCase());
+            return a.toLowerCase() === q.recommended.toLowerCase();
+        default:
+            return a.toLowerCase() === q.recommended.toLowerCase();
+    }
+}
+/** How often the owner took the recommendation, per kind, over answered questions that had one. */
+export function recommendationRates(questions) {
+    const rates = new Map();
+    for (const q of questions) {
+        if (q.status !== "answered" || q.recommend_taken === null)
+            continue;
+        const r = rates.get(q.kind) ?? { kind: q.kind, taken: 0, answered: 0 };
+        r.answered++;
+        if (q.recommend_taken)
+            r.taken++;
+        rates.set(q.kind, r);
+    }
+    return QUESTION_KINDS.flatMap((k) => (rates.has(k) ? [rates.get(k)] : []));
+}
+/** One badge per kind, "confirm 95% (19/20)", or [] before any recommended question is answered. */
+export function recommendationBadges(rates) {
+    return rates.map((r) => `${r.kind} ${Math.round((100 * r.taken) / r.answered)}% (${r.taken}/${r.answered})`);
+}
+/** The board's line: "⭐ Recommendations taken: confirm 95% (19/20) · choose 100% (4/4)". */
+export function recommendationLine(questions) {
+    const badges = recommendationBadges(recommendationRates(questions));
+    return badges.length ? `⭐ Recommendations taken: ${badges.join(" · ")}` : undefined;
 }
 // ---- one question per decision --------------------------------------------------------------
 /**
@@ -133,8 +236,11 @@ function asker(agentId) {
  * 4. An open question from the same asker in much the same words is kept, and no new one is made.
  */
 export function planAsk(q, existing, rawText = q.text) {
+    // Only the asker's own questions are updated: an agent restating or reusing the subject of one
+    // of Orchid's questions ("selfcheck:T1") must not rewrite what the owner is asked to approve.
+    const mine = (x) => asker(x.agent_id) === asker(q.agent_id);
     for (const id of referencedQuestions(rawText)) {
-        const ref = existing.find((x) => x.id === id);
+        const ref = existing.find((x) => x.id === id && mine(x));
         if (!ref)
             continue;
         if (ref.status === "open")
@@ -145,7 +251,7 @@ export function planAsk(q, existing, rawText = q.text) {
     }
     const open = existing.filter((x) => x.status === "open");
     if (q.subject) {
-        const same = open.find((x) => x.subject === q.subject);
+        const same = open.find((x) => x.subject === q.subject && mine(x));
         if (same)
             return { do: "update", id: same.id, why: `it has the same subject (${q.subject})` };
     }
@@ -182,7 +288,7 @@ export function pollAnswer(q, counts) {
     return picked.join(", ");
 }
 /** Orchid's question tags that name the task they are about ("plan:T7", "heal:T7"). */
-const TASK_TAGS = ["plan", "spec", "regression", "followups", "ratchet-escalation", "heal"];
+const TASK_TAGS = ["plan", "spec", "regression", "followups", "ratchet-escalation", "heal", "repro", "selfcheck", "closecheck"];
 /** The task a question is about: from its tag, or the asking agent's task. */
 export function questionTaskId(q, agentTask) {
     if (!q.agent_id)

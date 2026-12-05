@@ -1,10 +1,11 @@
 import { writeFileSync, mkdirSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { OWNER } from "../../src/authority/index.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "../../src/config.js";
 import { runCli } from "../../src/cli/app.js";
 import { healthConfig, initialBaseline, judge, measure, plannedRegressions, readBaseline, updateBaseline, emptyBaseline, type Measurement } from "../../src/maintenance/health.js";
-import { healthRecord, requestException, runHealthCheck } from "../../src/maintenance/ratchet.js";
+import { healthRecord, metricBlocks, requestException, runHealthCheck } from "../../src/maintenance/ratchet.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionProbe, addWorktree, git, tempDir, tempRepo } from "../helpers.js";
 
@@ -140,7 +141,7 @@ describe("the health check", () => {
     t.p.close();
   });
 
-  it("an exception from an agent becomes a yes/no question; a yes keeps it in the baseline with its reason", () => {
+  it("an agent's exception for a blocking metric becomes a yes/no question; a yes keeps it in the baseline with its reason", () => {
     const t = project({ health: { metrics: { fileLines: { on: true, budget: 10 } } } as never });
     const task = t.ledger.addTask({ id: "T1", title: "x" });
     runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, task, all: true });
@@ -152,15 +153,68 @@ describe("the health check", () => {
 
     expect(requestException(t.ledger, { metric: "fileLines", scope: "src/old.ts", task: "T1", reason: "x", strict: true }, { owner: false, actor: "a" }).granted).toBe(false);
     expect(() => requestException(t.ledger, { metric: "fileLines", scope: "src/nope.ts", task: "T1", reason: "x", strict: false }, { owner: false, actor: "a" })).toThrow(/No fileLines finding/);
-    const asked = requestException(t.ledger, { metric: "fileLines", scope: "src/old.ts", task: "T1", reason: "generated table", strict: false }, { owner: false, actor: "a" });
+    // With health.blockVanity, file size blocks, so the owner is asked.
+    const asked = requestException(t.ledger, { metric: "fileLines", scope: "src/old.ts", task: "T1", reason: "generated table", strict: false, blocks: true }, { owner: false, actor: "a" });
     expect(asked).toMatchObject({ granted: false, question: expect.any(Number) });
     expect(runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, task, all: true }).open).toHaveLength(1);
-    t.ledger.answerQuestion(asked.question!, "yes");
+    t.ledger.answerQuestion(asked.question!, "yes", OWNER);
     const r2 = runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, task, all: true, write: true });
     expect(r2.open).toHaveLength(0);
     const b = readBaseline(r2.baselineFile)!;
     expect(b.notes[0]).toMatchObject({ metric: "fileLines", scope: "src/old.ts", value: 40, reason: "generated table", approved: `owner, question #${asked.question}` });
     expect(b.bars.fileLines!["src/old.ts"]).toBe(40);
+    t.p.close();
+  });
+});
+
+describe("the ratchet (owner, 2026-12-05)", () => {
+  it("records an agent's exception for a warn-only metric without asking the owner", () => {
+    const t = project({ health: { metrics: { fileLines: { on: true, budget: 10 } } } as never });
+    const task = t.ledger.addTask({ id: "T1", title: "x" });
+    runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, task, all: true });
+    commitAll(t.repo, "chore: baseline");
+    write(t.repo, "src/old.ts", lines(40));
+    commitAll(t.repo);
+    runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, task, all: true });
+    expect(metricBlocks(t.config, "fileLines")).toBe(false);
+    expect(metricBlocks(t.config, "typeErrors")).toBe(true);
+    const r = requestException(t.ledger, { metric: "fileLines", scope: "src/old.ts", task: "T1", reason: "generated table", strict: false, blocks: metricBlocks(t.config, "fileLines") }, { owner: false, actor: "worker-1" });
+    expect(r).toMatchObject({ granted: true });
+    expect(t.ledger.listQuestions()).toHaveLength(0);
+    const after = runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, task, all: true, write: true });
+    expect(after.open).toHaveLength(0);
+    expect(readBaseline(after.baselineFile)!.notes[0]).toMatchObject({ reason: "generated table", approved: "recorded by worker-1 (warn-only metric)" });
+    t.p.close();
+  });
+
+  it("judges a branch against the bars where it left main, so a bar tightened later applies only to newer branches", () => {
+    const t = project({ health: { metrics: { fileLines: { on: true, budget: 10 } } } as never });
+    // Main's baseline: src/old.ts has a bar of 30.
+    runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, all: true });
+    commitAll(t.repo, "chore: baseline");
+    const older = addWorktree(t.repo, "older");
+    write(older, "src/first.ts", lines(3));
+    commitAll(older, "feat: first step");
+    // Work lands on main that shrinks src/old.ts to 20 and tightens its bar.
+    write(t.repo, "src/old.ts", lines(20));
+    runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, all: true, write: true });
+    commitAll(t.repo, "refactor: shrink old");
+    expect(readBaseline(path.join(t.repo, "orchid.health.json"))!.bars.fileLines!["src/old.ts"]).toBe(20);
+
+    // The branch started before that: it brings main in, then grows src/old.ts to 25. Judged
+    // against the bar where it started (30), not the newer one (20).
+    git(older, "merge", "-q", "--no-edit", "main");
+    write(older, "src/old.ts", lines(25));
+    commitAll(older, "feat: older work");
+    const o = runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: older, task: t.ledger.addTask({ id: "OLD", title: "older" }) });
+    expect(o.open).toHaveLength(0);
+
+    // A branch started after the tightening is held to 20.
+    const newer = addWorktree(t.repo, "newer");
+    write(newer, "src/old.ts", lines(25));
+    commitAll(newer, "feat: newer work");
+    const n = runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: newer, task: t.ledger.addTask({ id: "NEW", title: "newer" }) });
+    expect(n.open.map((f) => [f.scope, f.bar])).toEqual([["src/old.ts", 20]]);
     t.p.close();
   });
 });
@@ -214,7 +268,8 @@ describe("the ratchet at the done gate", () => {
   });
 
   it("a spike skips the ratchets but cannot merge its stream until they pass", async () => {
-    const t = project({ enforcement: "block", health: { metrics: { typeErrors: { on: true, budget: 0, command: "cat types.txt" } } } as never });
+    // The self-check has its own tests; this one is about the ratchets.
+    const t = project({ enforcement: "block", gates: { selfcheck: "off" }, health: { metrics: { typeErrors: { on: true, budget: 0, command: "cat types.txt" } } } as never });
     write(t.repo, "types.txt", "");
     commitAll(t.repo);
     const c = cli(t.repo);

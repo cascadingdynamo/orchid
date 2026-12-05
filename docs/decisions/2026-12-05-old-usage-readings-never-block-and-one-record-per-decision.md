@@ -22,7 +22,7 @@ this makes the budget itself robust to any leftover reading.
   7 days; 6 hours with no known window), is ignored. A reading dated more than 5 minutes in the
   future is ignored too. Readings without a time (older Orchid) are judged by reset time alone.
 - The supervisor now saves `from` (the project folder's name) with `at` on each reading. When a
-  reading slows or stops streams, the reason ends with "(reading 20 minutes old, from kinetic)";
+  reading slows or stops streams, the reason ends with "(reading 20 minutes old, from my-app)";
   ignored readings are listed as stale in `orchid status` and `orchid stream list`.
 - Kept: a current reading at the hard limit (90% by default) still stops new streams.
 

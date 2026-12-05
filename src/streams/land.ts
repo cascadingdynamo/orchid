@@ -1,4 +1,8 @@
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { protectedChange } from "../authority/index.js";
 import type { CiSource } from "../github/ci.js";
+import { actorRuns, trace } from "../actors/index.js";
 import { cleanupMerged, ledgerRecorder, type TidyReport } from "../git/branches.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
@@ -50,6 +54,8 @@ export function ownerHold(ledger: Ledger, stream: string, pr: { number: number; 
       subject: `landing:${stream}`,
       unblocks: `merging stream ${stream}`,
       text: `PR #${pr.number} for stream ${stream} is ready to merge into ${pr.base}: checks are green and the review is clean. It has high-risk work (${risky.map((t) => `${t.id}: ${t.title}`).join("; ")}), so it waits for your yes. Approve to merge it now.`,
+      recommend: "approve",
+      why: "Checks are green and the review is clean.",
     });
     ledger.setSetting(approvalKey(stream), JSON.stringify({ question: q.id, sha: pr.headSha }));
     ledger.logEvent("stream.land_asked", { stream, pr: pr.number, question: q.id }, "supervisor");
@@ -61,16 +67,82 @@ export function ownerHold(ledger: Ledger, stream: string, pr: { number: number; 
   return { hold: `The owner said no to merging it (question #${saved.question}). A new push asks again.` };
 }
 
+function gitOut(root: string, args: string[]): string | undefined {
+  try {
+    return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The protected files (src/authority/paths.ts) a branch changes against its base, with why each
+ * is protected, and a digest of those changes. Empty when it changes none.
+ */
+export function protectedFilesChanged(root: string, config: OrchidConfig, headSha: string): { files: { path: string; why: string }[]; stat: string; digest: string } {
+  const base = [`refs/remotes/${remoteOf(config)}/${baseOf(config)}`, `refs/heads/${baseOf(config)}`].find((r) => gitOut(root, ["rev-parse", "--verify", "-q", r]) !== undefined);
+  const from = base ? gitOut(root, ["merge-base", base, headSha])?.trim() : undefined;
+  const names = from ? (gitOut(root, ["diff", "--name-only", "--no-renames", from, headSha]) ?? "").split("\n").filter(Boolean) : [];
+  const files = names.flatMap((p) => {
+    const why = protectedChange(p, gitOut(root, ["show", `${from}:${p}`]), gitOut(root, ["show", `${headSha}:${p}`]));
+    return why ? [{ path: p, why }] : [];
+  });
+  if (!files.length || !from) return { files: [], stat: "", digest: "" };
+  const paths = files.map((f) => f.path);
+  const diff = gitOut(root, ["diff", "--no-renames", from, headSha, "--", ...paths]) ?? "";
+  const stat = (gitOut(root, ["diff", "--stat", "--no-renames", from, headSha, "--", ...paths]) ?? "").trim();
+  return { files, stat, digest: createHash("sha256").update(diff).digest("hex").slice(0, 16) };
+}
+
+const protectedKey = (stream: string) => `land.protected:${stream}`;
+
+/**
+ * A PR that changes protected files (Claude Code's settings, the owner keys of the config, the
+ * purpose, git's config, the ledger) waits for the owner: one question per PR, asked again only
+ * when those changes differ, with Decline recommended. Undefined when it changes none or the owner
+ * said yes, else why the merge waits.
+ */
+export function protectedHold(ledger: Ledger, root: string, config: OrchidConfig, stream: string, pr: { number: number; headSha: string }): { hold?: string; question?: number } {
+  const found = protectedFilesChanged(root, config, pr.headSha);
+  if (!found.files.length) return {};
+  let saved: { question: number; pr: number; digest: string } | undefined;
+  try {
+    saved = JSON.parse(ledger.getSetting(protectedKey(stream)) ?? "null") ?? undefined;
+  } catch {
+    saved = undefined;
+  }
+  const list = found.files.map((f) => f.path).join(", ");
+  if (!saved || saved.pr !== pr.number || saved.digest !== found.digest) {
+    const q = ledger.askQuestion({
+      agent_id: `land:${stream}`,
+      kind: "confirm",
+      subject: `protected:${stream}:${pr.number}`,
+      unblocks: `merging stream ${stream}`,
+      text: `PR #${pr.number} for stream ${stream} changes protected files: ${found.files.map((f) => `${f.path} (${f.why})`).join("; ")}.\n${found.stat.slice(0, 1500)}\nLand it with these changes?`,
+      recommend: "reject",
+      why: "These files hold Claude Code's permissions, Orchid's gates or your purpose: an agent changing them can give itself more power. Approve only if you asked for this change.",
+    });
+    ledger.setSetting(protectedKey(stream), JSON.stringify({ question: q.id, pr: pr.number, digest: found.digest }));
+    ledger.logEvent("stream.protected_held", { stream, pr: pr.number, files: found.files.map((f) => f.path), question: q.id }, "supervisor");
+    return { hold: `It changes protected files (${list}), so it waits for the owner's yes (question #${q.id}).`, question: q.id };
+  }
+  const q = consumeAnswer(ledger, saved.question);
+  if (isYes(q)) return {};
+  if (!q || q.status === "open") return { hold: `It changes protected files (${list}) and waits for the owner's yes (question #${saved.question}).`, question: saved.question };
+  return { hold: `The owner said no to landing its changes to protected files (${list}) (question #${saved.question}). Take them out of the branch.` };
+}
+
 /** Mark the stream merged and do what follows: free waiters, fetch main, clean up its branch. */
 export function finishMerge(env: LandEnv, stream: string): string[] {
   const { ledger, root, config } = env;
   const s = ledger.getStream(stream)!;
   ledger.updateStream(stream, { status: "merged" });
-  afterMerged(ledger, stream);
+  afterMerged(ledger, stream, root);
   const after = [syncBase(root, config)];
-  if (config.branches.cleanup && s.branch) {
-    const r: TidyReport = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger));
+  if (config.branches.cleanup && actorRuns(ledger, config, "branchCleanup") && s.branch) {
+    const r: TidyReport = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
     if (r.done.length) after.push(`Cleaned up: ${r.done.join("; ")}.${r.removed.length ? ` Undo with orchid branch restore ${s.branch}.` : ""}`);
+    if (r.done.length) trace(ledger, "branchCleanup", r.done.join("; "));
     after.push(...r.left);
     if (r.done.length || r.left.length) ledger.logEvent("branches.cleaned", { stream, branch: s.branch, done: r.done, left: r.left }, "supervisor");
   }
@@ -88,6 +160,13 @@ export async function landStream(env: LandEnv, stream: string, o: { owner?: bool
   const risky = o.owner ? [] : highRiskTasks(env.ledger, stream);
   let asked: number | undefined;
   const r = await mergeStreamPr(env, stream, (pr) => {
+    if (!o.owner) {
+      const guarded = protectedHold(env.ledger, env.root, env.config, stream, pr);
+      if (guarded.hold) {
+        asked = guarded.question;
+        return guarded.hold;
+      }
+    }
     if (!risky.length) return undefined;
     const held = ownerHold(env.ledger, stream, pr, risky);
     asked = held.question;
@@ -127,7 +206,7 @@ export async function landReady(env: LandEnv): Promise<LandReport[]> {
         const opened = await openStreamPr(env, s.id);
         pr = opened.pr;
         if (opened.created) {
-          out.push({ stream: s.id, action: "opened", pr: pr.number, lines: [`Opened PR #${pr.number} for ${s.id}; it merges once its checks are green.`] });
+          out.push({ stream: s.id, action: "opened", pr: pr.number, lines: [`Opened PR #${pr.number} for ${s.id}; it merges once its checks are green.`, ...opened.warnings] });
           continue;
         }
       }

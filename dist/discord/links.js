@@ -102,6 +102,9 @@ export class Links {
     pr(n, label = `PR #${n}`) {
         return this.md(label, this.web?.pull(n));
     }
+    commitUrl(sha) {
+        return this.web?.commit?.(sha);
+    }
     /** `text` with issue and PR numbers linked (see `linkRefs`); unchanged without a forge. */
     refs(text) {
         return this.web ? linkRefs(text, this.web) : text;

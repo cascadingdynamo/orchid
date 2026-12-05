@@ -1,10 +1,13 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { OWNER } from "../../src/authority/index.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { recordBug } from "../../src/bugs/bugs.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
-import { applyPoll, fileCandidates, maintenanceShare, MAINTENANCE_LANE, pollTag, postPoll, sweepCandidates, weekOf } from "../../src/maintenance/sweep.js";
+import { applyPoll, fileFindings, formatSweep, maintenanceShare, MAINTENANCE_LANE, runSweep, sweepCandidates } from "../../src/maintenance/sweep.js";
+import { foundBy, servesOf } from "../../src/direction/record.js";
+import { NEXT_RELEASE } from "../../src/direction/goals.js";
 import { commitMessageProblem, contractKits, docsCheck, runStandards } from "../../src/maintenance/standards.js";
 import { FakeSessionProbe, git, tempRepo } from "../helpers.js";
 
@@ -23,7 +26,7 @@ function setup(config: Partial<OrchidConfig> = {}) {
 }
 
 describe("the weekly health sweep", () => {
-  it("files large files, duplicates, untested areas and recurring bugs as maintenance candidates, once", () => {
+  it("keeps metric findings as notes and files only recurring bugs, once, under Next release", () => {
     const t = setup();
     write(t.repo, "src/big.ts", lines(80));
     write(t.repo, "lib/a.ts", lines(5, "x"));
@@ -33,6 +36,7 @@ describe("the weekly health sweep", () => {
     git(t.repo, "add", "-A");
     git(t.repo, "commit", "-q", "-m", "chore: code");
     t.ledger.addStream({ id: "core", lane: "feature", owned_paths: ["lib/**"] });
+    // Recorded outside a task, so no root-cause task exists yet and the sweep files the bug itself.
     for (let i = 0; i < 4; i++) recordBug(t.ledger, t.config, { text: "TypeError: cannot read properties of undefined (reading 'id')\n    at parse (src/big.ts:3:1)", kind: "test", source: "test", stream_id: "core" });
 
     const found = sweepCandidates(t.ledger, { ...t.config, checks: { ...t.config.checks, duplicateMinLines: 4 } }, t.repo);
@@ -43,28 +47,46 @@ describe("the weekly health sweep", () => {
     expect(keys.some((k) => k.startsWith("bug:"))).toBe(true);
     expect(keys).not.toContain("tests:src");
 
-    const added = fileCandidates(t.ledger, found);
-    expect(added.length).toBe(found.length);
-    expect(added.every((x) => x.lane === MAINTENANCE_LANE && x.status === "inbox")).toBe(true);
-    expect(added.find((x) => x.title.startsWith("Add tests for core"))!.stream_id).toBe("core");
-    expect(added[0]!.title).toMatch(/Cost: .*Benefit: /);
+    const { added, notes } = fileFindings(t.ledger, found);
+    // File size, duplication and missing tests are notes, never inbox tasks.
+    expect(notes.map((c) => c.key)).toEqual(expect.arrayContaining(["large:src/big.ts", "dup:core", "tests:core"]));
+    expect(added).toHaveLength(1);
+    const bugTask = added[0]!;
+    expect(bugTask).toMatchObject({ lane: MAINTENANCE_LANE, status: "inbox", milestone: NEXT_RELEASE, stream_id: "core" });
+    expect(bugTask.title).toMatch(/Cost: .*Benefit: /);
+    expect(servesOf(t.ledger, bugTask.id)).toMatchObject({ kind: "bug", ref: expect.stringMatching(/^bug#\d+$/) });
+    expect(foundBy(t.ledger, bugTask.id)).toBe("orchid");
+    expect(t.ledger.listTasks().filter((x) => x.status === "inbox")).toHaveLength(1);
     // Never filed twice, even after the task is dropped.
-    expect(fileCandidates(t.ledger, found)).toHaveLength(0);
+    t.ledger.updateTask(bugTask.id, { status: "dropped" });
+    expect(fileFindings(t.ledger, found).added).toHaveLength(0);
     t.p.close();
   });
 
-  it("posts one poll a week and promotes the most-voted candidates", () => {
+  it("writes a short weekly report with the notes, and asks no poll", () => {
+    const t = setup();
+    for (let i = 0; i < 9; i++) write(t.repo, `src/big${i}.ts`, lines(30 + i, `b${i}`));
+    git(t.repo, "add", "-A");
+    git(t.repo, "commit", "-q", "-m", "chore: code");
+    t.ledger.logEvent("finding.noted", { by: "worker-1", text: "handlers.ts looks slow", why: "no reproduced failure attached", source: "agent" }, "worker-1");
+    const r = runSweep(t.ledger, { ...t.config, health: { ...t.config.health, metrics: { ...t.config.health.metrics, fileLines: { on: true, budget: 20 } } } }, t.repo);
+    expect(r.added).toHaveLength(0);
+    expect(r.agentNotes.map((n) => n.text)).toEqual(["handlers.ts looks slow"]);
+    expect(t.ledger.listQuestions()).toHaveLength(0);
+    const text = formatSweep(r);
+    expect(text.split("\n")[0]).toMatch(/^Weekly health report: \d+ note\(s\), not tasks\.$/);
+    expect(text.split("\n").filter((l) => l.startsWith("- ")).length).toBeLessThanOrEqual(6);
+    expect(text).toMatch(/and \d+ more/);
+    expect(t.ledger.listEvents({ kind: "maintenance.report" }).at(-1)!.payload.text).toBe(text);
+    t.p.close();
+  });
+
+  it("still applies the owner's votes on a poll asked before polls stopped", () => {
     const t = setup({ maintenance: { ...DEFAULT_CONFIG.maintenance, pollWinners: 1 } });
     for (const id of ["MAINT-A", "MAINT-B", "MAINT-C"]) t.ledger.addTask({ id, title: `fix ${id}`, status: "inbox", lane: MAINTENANCE_LANE });
-    const now = Date.parse("2026-12-03T10:00:00Z");
-    const qid = postPoll(t.ledger, now)!;
-    expect(qid).toBeGreaterThan(0);
-    expect(postPoll(t.ledger, now)).toBeUndefined();
-    const q = t.ledger.getQuestion(qid)!;
-    expect(q.agent_id).toBe(pollTag(weekOf(now)));
-    expect(weekOf(now)).toBe("2026-11-30");
-    t.ledger.answerQuestion(qid, `${q.options[1]}, ${q.options[2]}`);
-    t.ledger.logEvent("question.poll_closed", { id: qid, counts: [0, 1, 3] });
+    const q = t.ledger.askQuestion({ agent_id: "maintenance-poll:2026-11-30", kind: "poll", options: ["MAINT-A fix", "MAINT-B fix", "MAINT-C fix"], text: "Maintenance this week: vote.", recommend: "MAINT-A fix", why: "Test reason." });
+    t.ledger.answerQuestion(q.id, `${q.options[1]}, ${q.options[2]}`, OWNER);
+    t.ledger.logEvent("question.poll_closed", { id: q.id, counts: [0, 1, 3] });
     expect(applyPoll(t.ledger, t.config)).toEqual(["MAINT-C"]);
     expect(t.ledger.getTask("MAINT-C")!.status).toBe("planned");
     expect(t.ledger.getTask("MAINT-B")!.status).toBe("inbox");

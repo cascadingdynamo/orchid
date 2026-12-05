@@ -12,7 +12,7 @@ import { describeWhen, nextRun, parseWhen, type When } from "./when.js";
  */
 
 export const BUILTIN_JOBS = {
-  sweep: "the health sweep: files maintenance candidates and posts the ranking poll",
+  sweep: "the health sweep: the weekly health report, and inbox tasks for bugs that keep coming back",
   summary: "a summary of the work since the last one, posted to #alerts",
 } as const;
 
@@ -186,6 +186,8 @@ function ask(ledger: Ledger, s: Schedule, due: number, concern: string, timeZone
     agent_id: scheduleTag(s.id),
     kind: "choose",
     options: [...CHOICES],
+    recommend: "Move it after the reset",
+    why: "Running now may hit the limit partway; after the reset it has the whole window.",
     text: `The scheduled job "${s.id}" (${s.what.slice(0, 120)}) is due ${at}, but ${concern}.${hint ? ` ${hint}.` : ""} Run it anyway, wait until usage resets, or skip this time?`,
   });
   ledger.logEvent("schedule.usage_asked", { id: s.id, concern, question: q.id }, "schedule");
@@ -209,12 +211,13 @@ function fire(ledger: Ledger, s: Schedule, now: number, u: UsageView | undefined
  * Deferred and skipped runs are logged. A job missed while Orchid was down runs once, not once per
  * missed time.
  */
-export function tick(ledger: Ledger, now: number, usage: () => UsageView, timeZone?: string): TickResult {
+export function tick(ledger: Ledger, now: number, usage: () => UsageView, timeZone?: string, hold?: (s: Schedule) => boolean): TickResult {
   const out: TickResult = { run: [], asked: [], skipped: [], deferred: [] };
   let view: UsageView | undefined;
   const u = () => (view ??= usage());
   for (const s of listSchedules(ledger)) {
-    if (s.paused) continue;
+    // A held job (Idle holds development jobs) stays due, and runs once when the hold ends.
+    if (s.paused || hold?.(s)) continue;
     let next: number;
     try {
       next = nextFor(ledger, s, now, timeZone);

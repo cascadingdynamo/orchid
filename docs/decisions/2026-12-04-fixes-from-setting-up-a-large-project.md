@@ -1,13 +1,13 @@
 ---
-description: Fixes from setting up kinetic. No "tests passed" without a run.
-topic: fixes setting up kinetic
+description: Fixes from setting up a large project. No "tests passed" without a run.
+topic: fixes setting up a large project
 status: active
 ---
-# 2026-12-04: Fixes from setting up kinetic
+# 2026-12-04: Fixes from setting up a large project
 
 - **No "tests passed" without a run.** The sync closed a done task's issue with "its tests
   passed on the final commit", even for tasks imported as done that Orchid never ran (11 in
-  kinetic's preview). Now an issue closes only when the task has a passing `orchid run` from a
+  the owner's other project's preview). Now an issue closes only when the task has a passing `orchid run` from a
   clean tree (not a diff check), and the comment names the command, the commit and the run.
   Without one the issue stays open and the sync lists it. Epics follow the same rule.
 - **Headings compare as plain text** (`plainHeading`): backticks, emphasis and repeated spaces

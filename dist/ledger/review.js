@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { branchCreditLines, creditFix } from "../attribution/attribution.js";
 import { docAreas } from "../docs/docs.js";
 import { commentFindings } from "../maintenance/comments.js";
 import { modularityFindings } from "../maintenance/modularity.js";
@@ -39,14 +40,28 @@ function decided(ledger, root, config) {
     };
 }
 const REVIEWED = (task) => `review.head:${task}`;
-/** Modularity, then comment hygiene, on what the branch in `cwd` adds; `head` is the commit judged. */
+/**
+ * Credit lines a switched-off attribution forbids, in the commits the branch adds. The spot is
+ * the commit's subject and the line, not its hash, so an amended commit keeps the warning's id.
+ */
+function attributionFindings(cwd, config) {
+    return branchCreditLines(cwd, config.attribution, config.merge?.base).map((c) => ({
+        file: "(commit message)",
+        line: c.line,
+        message: `"${c.text.slice(0, 80)}" is a ${c.switch === "claude" ? "Claude Code" : "Orchid"} credit line in commit ${c.commit.slice(0, 7)} ("${c.subject.slice(0, 60)}").`,
+        fix: creditFix(c),
+        spot: `${c.subject}\0${c.text}`,
+    }));
+}
+/** Modularity, then comment hygiene, then credit lines, on what the branch in `cwd` adds; `head` is the commit judged. */
 export function reviewGates(ledger, config, task, cwd, head) {
     if (head)
         ledger.setSetting(REVIEWED(task.id), head);
     const mod = modularityFindings(cwd, { areas: docAreas(cwd, config.docs), window: config.modularity.window, decided: decided(ledger, cwd, config) });
     const m = findingsGate(ledger, config, task, "modularity", mod);
     const c = findingsGate(ledger, config, task, "comments", commentFindings(cwd, config.comments.maxRatio));
-    return m ?? c;
+    const a = findingsGate(ledger, config, task, "attribution", attributionFindings(cwd, config));
+    return m ?? c ?? a;
 }
 /**
  * Run the review checks again when the task's head moved since they last ran, so warnings for

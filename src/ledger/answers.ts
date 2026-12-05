@@ -1,10 +1,13 @@
+import { ownerAnswered } from "../authority/index.js";
+import { ANSWER_USED_EVENT } from "../authority/applied.js";
 import type { Ledger, Question } from "./ledger.js";
 
 /** A yes from the owner: Approve, Approved, yes, y, ok. */
 export const YES = /^(y|yes|approve|approved|ok)$/i;
 
-export function isYes(q: Pick<Question, "status" | "answer"> | undefined): boolean {
-  return !!q && q.status === "answered" && YES.test((q.answer ?? "").trim());
+/** The owner's yes: an answer from anyone else (or from before answered_by was kept) is no answer. */
+export function isYes(q: Pick<Question, "status" | "answer" | "answered_by"> | undefined): boolean {
+  return ownerAnswered(q) && YES.test((q!.answer ?? "").trim());
 }
 
 /**
@@ -17,9 +20,23 @@ export function isYes(q: Pick<Question, "status" | "answer"> | undefined): boole
 export function consumeAnswer(ledger: Ledger, ref: number | Question | undefined): Question | undefined {
   if (ref === undefined) return undefined;
   const q = typeof ref === "number" ? ledger.getQuestion(ref) : ledger.getQuestion(ref.id);
+  // An answer that is not the owner's moves nothing: the consumer sees the question as unanswered.
+  if (q?.status === "answered" && !ownerAnswered(q)) return { ...q, status: "open", answer: null };
   if (q?.status === "answered" && !q.acted_at) {
     ledger.markActed(q.id);
+    // The daemon's watch checks the answer was one it applied: a forged answer that is put back
+    // before the watch looks still leaves this record of being acted on (src/authority/watch.ts).
+    ledger.logEvent(ANSWER_USED_EVENT, { question: q.id, answer: q.answer, answered_at: q.answered_at ?? null });
     return ledger.getQuestion(q.id);
   }
   return q;
+}
+
+/**
+ * The latest question Orchid asked under `tag` that still counts: open, or answered by the owner.
+ * Gates use it both to read the owner's answer and to tell whether to ask (again).
+ */
+export function latestOwnerDecision(ledger: Ledger, tag: string, also: (q: Question) => boolean = () => true): Question | undefined {
+  const q = ledger.listQuestions().filter((x) => x.agent_id === tag && also(x) && (x.status === "open" || ownerAnswered(x))).at(-1);
+  return consumeAnswer(ledger, q);
 }

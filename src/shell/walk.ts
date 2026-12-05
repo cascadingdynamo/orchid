@@ -57,9 +57,13 @@ const clone = (at: Where): Where => ({ dir: at.dir, env: { ...at.env }, prev: at
 
 type Visit<T> = (words: string[], at: Where, depth: number, dynamic: boolean[]) => T | undefined;
 
+/** A file a command writes or reads through a redirect, with the directory it runs in. */
+export type VisitRedirect<T> = (r: { op: string; target: Arg; fd?: string }, at: Where) => T | undefined;
+
 interface Walk<T> {
   visit: Visit<T>;
   unsure: (why: Unsure) => T;
+  redirect?: VisitRedirect<T>;
 }
 
 /**
@@ -68,8 +72,8 @@ interface Walk<T> {
  * `sh -c`, `eval`, `watch` and substitutions. Returns the first answer `visit` gives, or
  * `unsure(why)` where it cannot be sure.
  */
-export function walkCommands<T>(command: string, cwd: string, visit: Visit<T>, unsure: (why: Unsure) => T, depth = 0): T | undefined {
-  return walkScript(command, { dir: cwd, env: {}, stack: [] }, { visit, unsure }, depth);
+export function walkCommands<T>(command: string, cwd: string, visit: Visit<T>, unsure: (why: Unsure) => T, depth = 0, redirect?: VisitRedirect<T>): T | undefined {
+  return walkScript(command, { dir: cwd, env: {}, stack: [] }, { visit, unsure, redirect }, depth);
 }
 
 function walkScript<T>(command: string, at: Where, w: Walk<T>, depth: number): T | undefined {
@@ -86,7 +90,7 @@ function walkList<T>(list: List, at: Where, w: Walk<T>, depth: number): T | unde
     for (const item of pl.items) {
       const here = own ? clone(at) : at;
       for (const r of item.redirects) {
-        const found = walkSubstitutions(r.target, here, w, depth);
+        const found = walkSubstitutions(r.target, here, w, depth) ?? w.redirect?.({ op: r.op, target: arg(r.target), fd: r.fd }, here);
         if (found) return found;
       }
       const found = item.kind === "command" ? walkCommand(item, here, w, depth) : walkList(item.body, item.kind === "subshell" ? clone(here) : here, w, depth);

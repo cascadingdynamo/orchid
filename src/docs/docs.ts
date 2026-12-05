@@ -5,9 +5,9 @@ import { ownsPath } from "../streams/next.js";
 import { checkStructure } from "./lean.js";
 
 /**
- * Doc staleness and size, after kinetic's `docs:check` and `docs:size` (Marc, 2026-12-04):
+ * Doc staleness and size, after a common `docs:check` and `docs:size` pair (Marc, 2026-12-04):
  *
- * - Areas say which docs cover which code (`docs.map` in the config, kinetic's
+ * - Areas say which docs cover which code (`docs.map` in the config, the
  *   `docs/doc-map.json`, or an `<!-- orchid:covers globs -->` line in the doc). A branch that
  *   changes covered code without touching one of its docs is flagged, unless a commit carries
  *   `Docs: unaffected — <reason>`. Over time, a doc is stale once its area's code has had
@@ -17,7 +17,7 @@ import { checkStructure } from "./lean.js";
  *   `orchid` commands, config keys, and `name()` symbols where the reuse catalog knows the code.
  * - Generated sections (`<!-- orchid:generated <name> -->` … `<!-- /orchid:generated -->`) are
  *   regenerated and compared; `orchid docs gen` rewrites them.
- * - Size, as kinetic does it: structure over limits. Hubs (README, CLAUDE.md, docs/README.md)
+ * - Size: structure over limits. Hubs (README, CLAUDE.md, docs/README.md)
  *   link to topic files and do not grow; docs no hub reaches are orphans; a doc that grew by a
  *   quarter on a branch is flagged with what to do (split, summarise into an index, archive
  *   what shipped). No fixed caps unless a project sets `docs.maxLines`. Size never blocks.
@@ -30,7 +30,7 @@ export interface DocArea {
 }
 
 export interface DocsConfig {
-  /** Which docs describe which code. Kinetic's docs/doc-map.json is read too. */
+  /** Which docs describe which code. A project's docs/doc-map.json is read too. */
   map: DocArea[];
   /** Docs scanned for references and size. */
   scan: string[];
@@ -45,7 +45,7 @@ export interface DocsConfig {
   /** A doc that grew by more than this fraction on a branch (and by `growthMinLines`) is flagged. */
   growth: number;
   growthMinLines: number;
-  /** Optional hard caps by glob, for a project that wants them. None by default (kinetic: structure over limits). */
+  /** Optional hard caps by glob, for a project that wants them. None by default (structure over limits). */
   maxLines: Record<string, number>;
   /** Docs that need a one-line description (frontmatter `description:` or `<!-- orchid:description ... -->`), so the index and `orchid docs find` can choose without opening them. */
   describe: string[];
@@ -120,7 +120,7 @@ export function docFiles(root: string, globs: string[]): string[] {
   return [...out].sort();
 }
 
-/** Areas from the config, kinetic's docs/doc-map.json, and `orchid:covers` lines in docs. */
+/** Areas from the config, a project's docs/doc-map.json, and `orchid:covers` lines in docs. */
 export function docAreas(root: string, config: DocsConfig): DocArea[] {
   const areas = [...config.map];
   const mapFile = path.join(root, "docs/doc-map.json");
@@ -138,9 +138,13 @@ export function docAreas(root: string, config: DocsConfig): DocArea[] {
   return areas;
 }
 
-/** The base a branch left from: main or master by default. */
+/**
+ * The base a branch left from: the remote's main or master by default, then the local copy.
+ * The remote comes first because a local main can lag behind it, and a base that lags pulls
+ * other people's commits (and their trailers) into the branch, so the check here would differ from CI.
+ */
 export function mergeBase(root: string, base?: string): string | undefined {
-  for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
+  for (const b of base ? [base] : ["origin/main", "origin/master", "main", "master"]) {
     const sha = git(root, "merge-base", "HEAD", b).trim();
     if (sha) return sha;
   }
@@ -149,15 +153,31 @@ export function mergeBase(root: string, base?: string): string | undefined {
 
 const TEST_FILE = /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
 
-/** Areas whose code the branch changed while none of their docs changed (kinetic's check-docs-touched). */
+/**
+ * Files changed by at least one commit on the branch that has no `Docs: unaffected` trailer.
+ * A trailer speaks for the commit that carries it, so it excuses only that commit's files,
+ * never the rest of the branch (#78).
+ */
+function unexcusedFiles(root: string, base: string): Set<string> {
+  const out = new Set<string>();
+  const log = git(root, "log", "--no-merges", "--name-only", "--format=%x01%B%x02", `${base}..HEAD`);
+  for (const entry of log.split("\x01").slice(1)) {
+    const [message = "", files = ""] = entry.split("\x02");
+    if (TRAILER.test(message)) continue;
+    for (const f of files.split("\n").map((l) => l.trim()).filter(Boolean)) out.add(f);
+  }
+  return out;
+}
+
+/** Areas whose code the branch changed while none of their docs changed (a check-docs-touched rule). */
 export function touchedWithoutDocs(root: string, areas: DocArea[], base?: string): DocFinding[] {
   const b = mergeBase(root, base);
   if (!b) return [];
   const changed = git(root, "diff", "--name-only", `${b}...HEAD`).split("\n").filter(Boolean);
-  if (git(root, "log", "--format=%B%x00", `${b}..HEAD`).split("\0").some((m) => TRAILER.test(m))) return [];
+  const unexcused = unexcusedFiles(root, b);
   const out: DocFinding[] = [];
   for (const area of areas) {
-    const code = changed.filter((f) => !TEST_FILE.test(f) && ownsPath(area.code, f));
+    const code = changed.filter((f) => !TEST_FILE.test(f) && unexcused.has(f) && ownsPath(area.code, f));
     if (!code.length || changed.some((f) => ownsPath(area.docs, f))) continue;
     out.push({
       check: "touched",
@@ -367,7 +387,7 @@ function growth(root: string, doc: string, base: string | undefined, config: Doc
 }
 
 /**
- * Size, kinetic's way: structure over limits. Nothing has a fixed length by default. A hub that
+ * Size: structure over limits. Nothing has a fixed length by default. A hub that
  * grew on this branch should have gained a topic file instead; any other doc that grew by more
  * than a quarter is worth a look (split, summarise into an index, or archive what shipped).
  * A project can still set hard caps in `docs.maxLines`.
@@ -394,7 +414,7 @@ export function checkSizes(root: string, config: DocsConfig, base?: string): Doc
   return out;
 }
 
-/** Docs under docs/ that no hub reaches by links, or that no area maps (kinetic's orphan check). */
+/** Docs under docs/ that no hub reaches by links, or that no area maps (an orphan check). */
 export function checkOrphans(root: string, config: DocsConfig, areas: DocArea[]): DocFinding[] {
   const hubs = docFiles(root, config.hubs);
   const reached = new Set(hubs);
@@ -427,7 +447,7 @@ export function checkOrphans(root: string, config: DocsConfig, areas: DocArea[])
   return out;
 }
 
-/** Lines, growth since the base, the largest doc, and staleness, as a table (kinetic's docs:size). Informational. */
+/** Lines, growth since the base, the largest doc, and staleness, as a table (like a docs:size script). Informational. */
 export function sizeReport(root: string, config: DocsConfig, areas: DocArea[], base?: string): string {
   const b = mergeBase(root, base);
   const stale = new Map<string, number>();

@@ -15,6 +15,8 @@ Depth by the task's risk tier (`orchid task show <task>`):
 
 For every review:
 1. `git diff <base>...HEAD` in the stream's worktree, and the plan's Scope and Test plan.
+   Read the worker's self-check in `orchid task show <task>`: check that each test it names
+   exists, runs, and proves the line it is mapped to; a mapping that does not hold is an issue.
 2. `orchid check --stream <stream>` and `orchid health --stream <stream>`.
 3. Look for ratchet gaming: tests with meaningless assertions written to lift coverage,
    files split along arbitrary lines to get under a size budget, lint or type rules

@@ -1,11 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/attribution.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { checksState, describeChecks } from "../forge/pulls.js";
 import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
-import { afterRevertLanded, gitWorkProbe, tasksInBranch } from "./landed.js";
+import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
+import { savedPr } from "./work-state.js";
+import { requestBlindReview } from "./blind-review.js";
 /** Files that mean the repository runs CI on its forge. */
 const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", ".gitea/workflows", ".woodpecker.yml", ".woodpecker"];
 function git(cwd, args) {
@@ -27,9 +30,7 @@ export function ciFiles(root) {
     }
     return undefined;
 }
-export const remoteOf = (config) => config.release?.remote ?? "origin";
-/** The default branch streams land on and releases gate on: the one resolver for both. */
-export const baseOf = (config) => config.merge?.base ?? config.release?.branch ?? "main";
+export { baseOf, remoteOf };
 /**
  * Whether streams must land through a PR: `merge.requirePr` when set, else on when the
  * repository has a remote, a forge and CI, since only then is there CI a local merge skips.
@@ -92,9 +93,10 @@ const START = "<!-- orchid:links -->";
 const END = "<!-- /orchid:links -->";
 /**
  * The PR body: Orchid's part sits between markers and is rewritten on every `orchid stream pr`;
- * anything the owner wrote around it stays.
+ * anything the owner wrote around it stays. `via` adds the "via Orchid" line (attribution.orchid)
+ * inside the markers, so turning the switch off takes it out on the next update.
  */
-export function prBody(tasks, links, existing = "") {
+export function prBody(tasks, links, existing = "", via = false) {
     const ours = [
         START,
         ...tasks.map((t) => `- ${t.id}: ${t.title}`),
@@ -102,6 +104,7 @@ export function prBody(tasks, links, existing = "") {
         ...links.closes.map((n) => `Closes #${n}`),
         ...links.plans.map((p) => `Plan: ${p}`),
         ...links.decisions.map((n) => `Decision: #${n}`),
+        ...(via ? ["", VIA_ORCHID] : []),
         END,
     ].join("\n");
     const at = existing.indexOf(START);
@@ -115,16 +118,7 @@ export function prTitle(stream, tasks) {
     return title.length > 120 ? `${title.slice(0, 117)}...` : title;
 }
 const prKey = (stream) => `github.pr:${stream}`;
-/** The PR saved on the stream, by number. */
-export function savedPr(ledger, stream) {
-    try {
-        const v = JSON.parse(ledger.getSetting(prKey(stream)) ?? "null");
-        return v?.number ? { number: v.number, url: v.url ?? "" } : undefined;
-    }
-    catch {
-        return undefined;
-    }
-}
+export { savedPr };
 /** The stream's PR: the one saved on it, else the newest from its branch. */
 export async function currentPr(ledger, pulls, stream) {
     const s = ledger.getStream(stream);
@@ -134,7 +128,10 @@ export async function currentPr(ledger, pulls, stream) {
         return pr;
     return s?.branch ? pulls.find(s.branch) : undefined;
 }
-/** Push the stream's branch (never forced) and open its PR, or update the open one. */
+/**
+ * Push the stream's branch (never forced) and open its PR, or update the open one. `warnings`
+ * names credit lines left in the body that a switched-off attribution forbids.
+ */
 export async function openStreamPr(env, stream) {
     const { ledger, root, config, pulls } = env;
     const s = ledger.getStream(stream);
@@ -168,17 +165,23 @@ export async function openStreamPr(env, stream) {
         throw new Error(`PR #${existing.number} for ${stream} is already merged with this branch's head. Record it with orchid stream merge ${stream}.`);
     let pr;
     let created = false;
+    const attribution = config.attribution ?? DEFAULT_ATTRIBUTION;
+    const body = prBody(tasks, links, existing?.state === "open" ? existing.body : "", attribution.orchid);
     if (existing?.state === "open") {
-        await pulls.update(existing.number, { title, body: prBody(tasks, links, existing.body) });
+        await pulls.update(existing.number, { title, body });
         pr = (await pulls.get(existing.number)) ?? existing;
     }
     else {
-        pr = await pulls.create({ head: s.branch, base, title, body: prBody(tasks, links) });
+        pr = await pulls.create({ head: s.branch, base, title, body });
         created = true;
     }
     ledger.setSetting(prKey(stream), JSON.stringify({ number: pr.number, url: pr.url }));
     ledger.logEvent(created ? "stream.pr_opened" : "stream.pr_updated", { stream, pr: pr.number, url: pr.url });
-    return { pr, created };
+    const credits = creditLines(body, attribution);
+    if (credits.length)
+        ledger.logEvent("gate.would_block", { gate: "attribution", stream, pr: pr.number, lines: credits.map((c) => c.text) });
+    const warnings = credits.map((c) => `PR #${pr.number} body line ${c.line} ("${c.text.slice(0, 80)}") is a ${c.switch === "claude" ? "Claude Code" : "Orchid"} credit line, and attribution.${c.switch} is off. Edit it out of the PR description.`);
+    return { pr, created, warnings };
 }
 /**
  * Why a PR does not put the stream's branch on main: it goes into another branch, it isn't
@@ -203,6 +206,26 @@ export function landedProblem(root, config, branch, pr) {
     if (!fetched)
         return `PR #${pr.number} merged ${pr.headSha?.slice(0, 7) ?? "an unknown commit"}, but ${branch} is at ${head.slice(0, 7)}, and fetching ${remote}/${base} to check whether it is on ${base} failed`;
     return `PR #${pr.number} merged ${pr.headSha?.slice(0, 7) ?? "an unknown commit"}, but ${branch} is at ${head.slice(0, 7)}, which is not on ${remote}/${base}`;
+}
+/**
+ * Why `branch` is not on the default branch, or undefined when it is: its head is an ancestor of
+ * the remote's default branch (fetched first) or, without a remote, the local one. Recording a
+ * stream as merged by hand needs this even from the owner: the ledger must not say merged while
+ * the work sits on a branch (a squash-merged PR goes through landedProblem instead).
+ */
+export function branchOffBase(root, config, branch) {
+    const base = baseOf(config);
+    const head = git(root, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`]);
+    if (!head)
+        return `${branch} does not exist in this checkout`;
+    const remote = remoteOf(config);
+    git(root, ["fetch", "-q", remote, base]);
+    for (const ref of [`refs/remotes/${remote}/${base}`, `refs/heads/${base}`]) {
+        if (!git(root, ["rev-parse", "--verify", "-q", ref]))
+            continue;
+        return git(root, ["merge-base", "--is-ancestor", head, ref]) !== undefined ? undefined : `${branch} is at ${head.slice(0, 7)}, which is not on ${base}`;
+    }
+    return `there is no ${base} branch here to check against`;
 }
 /**
  * The pr_links gate on the real PR body: the refusal, a warning, or nothing. It blocks in block
@@ -233,13 +256,14 @@ export async function ciNotGreen(o, base, sha) {
 }
 /**
  * What `runRelease` needs where streams land through PRs (ADR #47): a CI gate on the forge for
- * the commit it cuts from, and `landsThroughPr` so it never pushes a commit to the branch.
+ * the commit it cuts from, `landsThroughPr` so it never pushes a commit to the branch, and the
+ * forge's PRs to land its version commit through one (issue #55).
  * `forge` is called only when the gate runs. `orchid release` and milestone releases share it.
  */
 export function releaseGates(root, config, forge) {
     if (!prRequired(root, config).on)
         return { landsThroughPr: false };
-    return { landsThroughPr: true, ci: (sha) => ciNotGreen({ ...forge(), config }, baseOf(config), sha) };
+    return { landsThroughPr: true, ci: (sha) => ciNotGreen({ ...forge(), config }, baseOf(config), sha), pulls: () => forge().pulls };
 }
 /**
  * Merge the stream's PR through the forge, only when it is open, its head is the branch's
@@ -341,9 +365,12 @@ export function syncBase(root, config) {
     return git(root, ["merge", "-q", "--ff-only", `${remote}/${base}`]) === undefined ? `Fetched ${remote}/${base} but could not fast-forward ${base}.` : `${base} is now at ${remote}/${base}.`;
 }
 /** A merged stream frees its waiters, and every open stream with work left gets a task to merge main in. */
-export function afterMerged(ledger, name) {
+export function afterMerged(ledger, name, root) {
     // A revert that landed undoes its stream's work: those tasks are planned again.
     afterRevertLanded(ledger, name);
+    // Every landed stream gets a blind adversarial review (blind-review.ts); the diff is pinned now,
+    // before cleanup can delete the branch.
+    requestBlindReview(ledger, name, root);
     for (const other of ledger.listStreams()) {
         if (other.id === name)
             continue;

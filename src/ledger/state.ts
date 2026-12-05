@@ -15,6 +15,8 @@ export interface Snapshot {
   showAll?: boolean;
   /** Warning counts per gate on unfinished tasks, in one line. */
   warnings?: string;
+  /** The status to show per task id: done shows as built, landed or verified (work-state.ts). */
+  labels?: Record<string, string>;
 }
 
 const cell = (value: unknown) =>
@@ -62,7 +64,7 @@ export function renderStateMarkdown(s: Snapshot): string {
     out.push(
       table(
         ["id", "status", "title", "owner", "depends on", "roadmap"],
-        s.tasks.map((t) => [t.id, t.status, t.title, t.owner_agent, t.depends_on.join(", "), t.roadmap_ref]),
+        s.tasks.map((t) => [t.id, s.labels?.[t.id] ?? (t.status === "done" ? "built" : t.status), t.title, t.owner_agent, t.depends_on.join(", "), t.roadmap_ref]),
       ),
     );
   }

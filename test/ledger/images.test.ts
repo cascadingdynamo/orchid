@@ -45,7 +45,7 @@ describe("orchid image", () => {
     const a = await orchid(repo, ["image", "shots/board.png", "--caption", "The new board, dark mode"], { ORCHID_ROLE: "worker", ORCHID_TASK_ID: "M1" });
     expect(a.out).toBe("Image 1 (board.png) will appear in stream ui's thread.");
     expect(existsSync(path.join(repo, ".orchid", "images", "1-board.png"))).toBe(true);
-    await orchid(repo, ["question", "ask", "Keep the dark board?"]);
+    await orchid(repo, ["question", "ask", "Keep the dark board?", "--recommend", "approve", "--why", "Test reason."]);
     expect((await orchid(repo, ["image", "shots/board.png", "--question", "1"])).out).toBe("Image 2 (board.png) will appear in #inbox with question #1.");
     expect((await orchid(repo, ["image", "shots/board.png", "--caption", "Overview"])).out).toBe("Image 3 (board.png) will appear in #orchestrator.");
     expect((await orchid(repo, ["image", "shots/board.png", "--question", "9"])).err).toMatch(/No question #9/);

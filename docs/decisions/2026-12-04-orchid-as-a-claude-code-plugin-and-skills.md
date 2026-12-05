@@ -23,7 +23,7 @@ marketplace lists plugins with relative sources; a project enables one with
   project's settings already run the same Orchid hook, or when the supervisor loaded its own
   copy of the plugin and this call comes from another copy. `orchid init` keeps writing hooks
   into settings.json by default, because a hook only in the plugin does nothing until each
-  person installs the plugin, and kinetic decided to commit its hooks file. `--hooks plugin`
+  person installs the plugin, and the owner's other project decided to commit its hooks file. `--hooks plugin`
   moves them into the plugin only.
 - **Plugin source.** `orchid init` registers the marketplace from GitHub
   (cascadingdynamo/orchid) in the committed settings. `--plugin-source local` registers this

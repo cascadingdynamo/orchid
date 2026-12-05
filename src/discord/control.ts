@@ -2,12 +2,16 @@ import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
 import { eventGate, gatesReport } from "../ledger/gates-report.js";
 import type { ImagePost } from "../ledger/images.js";
-import { changeable, noteable, pollAnswer, widgetFor } from "../ledger/questions.js";
+import { changeable, noteable, pollAnswer, recommendationLine, widgetFor } from "../ledger/questions.js";
 import type { HumanTicket } from "../supervisor/supervisor.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
+import { progressLine, statusLabel } from "../streams/work-state.js";
+import { proveClaims } from "../streams/claims.js";
+import { discordActor, OWNER, ownerOnlyProblem } from "../authority/index.js";
+import { withOwnerInteraction } from "../authority/applied.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
-import { answerBadge, answerFromReply, questionButtons, questionText } from "./question-view.js";
+import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
 import type { Agent, LedgerEvent, Question, Stream, Task } from "../ledger/ledger.js";
 import type { Project } from "../ledger/project.js";
@@ -15,7 +19,7 @@ import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { activeEditor, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { warningLine } from "../ledger/warnings.js";
 import type { SupervisorListener, SupervisorState } from "../supervisor/supervisor.js";
-import { DISCORD_ERRORS, discordError, splitMessage, type ChatMessage, type Button, type ButtonPress, type FormSubmit, type PollVote, type Reaction, type SelectChoice, type ChatClient, type Forum, type ReplyOptions, type SlashCommand } from "./chat.js";
+import { DISCORD_ERRORS, discordError, splitMessage, type ChannelInfo, type ChannelKind, type ChatMessage, type Button, type ButtonPress, type FormSubmit, type PollVote, type Reaction, type SelectChoice, type ChatClient, type Forum, type ReplyOptions, type SlashCommand, type CommandInvocation } from "./chat.js";
 import path from "node:path";
 import { listSkills, skillsEmbeds } from "../skills/skills.js";
 import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
@@ -23,8 +27,19 @@ import { orchidRoot } from "../update/update.js";
 import { isFromOwner } from "./hello.js";
 import type { PushNotifier } from "./notify.js";
 import { Links, linkingClient } from "./links.js";
+import { archiveOldAttachments, attachmentLines, saveAttachments, tooBigReply, withAttachments, type SavedAttachment } from "./attachments.js";
+import { OUTSIDE_REPLY, ProjectScope, scopedClient, type DiscordProjects } from "./projects.js";
 import { prRequired } from "../streams/merge.js";
+import { notNow, notNowText, type NotNowResult } from "../direction/not-now.js";
+import { precision, precisionBadge } from "../direction/record.js";
+import { markPromoted, whyLine } from "../direction/serves.js";
 import { projectForge, type ForgeLinks } from "../forge/forge.js";
+import { actorRuns, enterIdle, idleState, isIdle, leaveIdle } from "../actors/index.js";
+import { TraceBatch } from "./trace-batch.js";
+import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
+
+/** The message under a stream's post that carries its Not now button (#86). */
+const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Next release and stops it. Its branch is kept.";
 
 /** How long an archived, locked or forbidden forum post is left before tagging it again. */
 const TAG_BACKOFF_MS = 60 * 60_000;
@@ -55,6 +70,8 @@ export interface SupervisorControl {
   requestClear(): void;
   pause(): Promise<void>;
   resume(): Promise<void>;
+  /** Idle was turned on or off: tell the orchestrator now instead of at the next tick. */
+  noticeIdle?(): void;
 }
 
 export interface ChannelNames {
@@ -123,6 +140,12 @@ export interface SetupChannelOptions {
   category?: string | false;
   /** Move every channel into the category, even ones the owner moved out (`orchid discord setup`). */
   moveAll?: boolean;
+  /**
+   * Ids other projects on this server claimed (src/discord/projects.ts). When given, they are never
+   * used, adopted or moved, and a channel is found by name only inside this project's own category
+   * (anywhere unclaimed without a category): projects share channel names, one category each.
+   */
+  others?: ReadonlySet<string>;
 }
 
 /**
@@ -137,9 +160,20 @@ export async function setupChannels(client: ChatClient, names: ChannelNames = DE
   const ids: StoredChannels = {};
   const byId = Boolean(client.channelInfo);
   let regather = false;
+  const others = opts.others;
+  // Name lookup when other projects may share the server: the channel list, read once.
+  let listed: Promise<ChannelInfo[]> | undefined;
+  const findScoped = async (name: string, kind: ChannelKind, parentId: string | undefined): Promise<string | undefined> => {
+    if (!client.listChannels) return undefined;
+    const all = await (listed ??= client.listChannels());
+    const mine = (c: ChannelInfo) => (kind === "category" ? true : opts.category ? c.parentId === parentId : !(c.parentId && others!.has(c.parentId)));
+    return all.find((c) => c.kind === kind && c.name === name && !others!.has(c.id) && mine(c))?.id;
+  };
 
   // A saved id that still points at a channel of the right kind, the channel's details, or "gone".
   const check = async (id: string | undefined, kind: "text" | "forum" | "category") => {
+    // Another project's channel (saved before #22 was fixed) is not this project's to use.
+    if (id && others?.has(id)) return undefined;
     if (!id || !client.channelInfo) return undefined;
     const info = await client.channelInfo(id);
     return info && info.kind === kind ? info : ("gone" as const);
@@ -152,7 +186,7 @@ export async function setupChannels(client: ChatClient, names: ChannelNames = DE
       else {
         let found: string | undefined;
         try {
-          found = known === "gone" ? undefined : await client.resolveCategory?.(opts.category);
+          found = known === "gone" ? undefined : others ? await findScoped(opts.category, "category", undefined) : await client.resolveCategory?.(opts.category);
         } catch {
           found = undefined;
         }
@@ -188,7 +222,15 @@ export async function setupChannels(client: ChatClient, names: ChannelNames = DE
         continue;
       }
       let found: string | undefined;
-      if (known !== "gone") {
+      if (known !== "gone" && others) {
+        // Inside the category it needs no move; with no category there is none to move into.
+        if (!opts.category || ids.category) found = await findScoped(name, kind, ids.category).catch(() => undefined);
+        if (found) {
+          ids[key] = found;
+          result.existing.push(label);
+          continue;
+        }
+      } else if (known !== "gone") {
         try {
           found = kind === "text" ? await client.resolveChannel(name) : (await client.resolveForum(name, [])).id;
         } catch {
@@ -252,6 +294,12 @@ export interface ControlBotOptions {
   runOwnerCommand?: (argv: string[]) => Promise<{ code: number; output: string }>;
   /** How often to renew "typing…" while the orchestrator works on the owner's message. */
   typingMs?: number;
+  /**
+   * The machine-wide record of which project owns which Discord channels (src/discord/projects.ts),
+   * for several Orchids on one server and bot token. With it the category defaults to
+   * "Orchid · <project>", and the bot handles only events from its own channels.
+   */
+  projects?: DiscordProjects;
 }
 
 export const COMMANDS: SlashCommand[] = [
@@ -262,7 +310,8 @@ export const COMMANDS: SlashCommand[] = [
   },
   { name: "agents", description: "List active agents" },
   { name: "pause", description: "Pause the orchestrator" },
-  { name: "resume", description: "Resume the orchestrator" },
+  { name: "resume", description: "Resume the orchestrator, and development if Orchid is idle" },
+  { name: "idle", description: "Stop development; the orchestrator stays on to chat" },
   { name: "clear", description: "Checkpoint and clear the orchestrator at the next turn boundary" },
   {
     name: "answer",
@@ -290,6 +339,8 @@ export const COMMANDS: SlashCommand[] = [
 ];
 
 type Channel = keyof Omit<ChannelNames, "tasks">;
+/** On the owner's message once its files are saved. */
+const CLIP = "📎";
 const URGENT: ReadonlySet<Channel> = new Set(["inbox", "alerts"]);
 
 /**
@@ -316,6 +367,15 @@ export class ControlBot {
   private readonly links: Links;
   /** The client, with issue and PR numbers linked in everything it posts. */
   private readonly client: ChatClient;
+  /** Actor trace lines for #activity, batched (src/actors/registry.ts). */
+  private readonly traces = new TraceBatch(
+    (t) => this.client.send(this.ids.activity, t),
+    (id, t) => this.client.editMessage(this.ids.activity, id, t),
+  );
+  /** When old attachment folders were last archived. */
+  private archivedAt = 0;
+  /** This project's claims among the projects on the server, when several Orchids may share it. */
+  private readonly scope?: ProjectScope;
 
   constructor(
     client: ChatClient,
@@ -323,7 +383,9 @@ export class ControlBot {
   ) {
     if (!options.ownerId) throw new Error("ownerId is required");
     const web = options.links ?? projectLinks(options.project.paths.root);
-    this.client = web ? linkingClient(client, web) : client;
+    this.scope = options.projects ? new ProjectScope(options.projects, client, options.project.paths.root, this.projectName) : undefined;
+    const events = this.scope ? scopedClient(client, this.scope) : client;
+    this.client = web ? linkingClient(events, web) : events;
     this.names = { ...DEFAULT_CHANNELS, ...options.channels };
     this.acks = new MessageAcks(client, { typingMs: options.typingMs });
     this.links = new Links(client, web);
@@ -350,14 +412,20 @@ export class ControlBot {
     // Channels by saved id; names matter only the first time (or for a client that cannot look ids up).
     const setup = await setupChannels(this.client, this.names, {
       store: ledgerChannelStore(this.ledger),
-      category: this.options.category ?? categoryName(this.options.label),
+      category: this.options.category ?? categoryName(this.scope ? this.projectName : this.options.label),
+      others: this.scope?.others(),
     });
     this.setup = setup;
+    this.scope?.claim(setup.ids);
+    // A name lookup across the whole server could find another project's channel: with others around, saved ids only.
     for (const key of ["inbox", "orchestrator", "alerts", "activity"] as Channel[]) {
-      this.ids[key] = setup.ids[key] ?? (await this.client.resolveChannel(this.names[key]));
+      const id = setup.ids[key] ?? (this.scope ? undefined : await this.client.resolveChannel(this.names[key]));
+      if (id) this.ids[key] = id;
     }
     try {
-      this.forum = setup.ids.tasks && this.client.forumById ? await this.client.forumById(setup.ids.tasks, [...FORUM_TAGS]) : await this.client.resolveForum(this.names.tasks, [...FORUM_TAGS]);
+      if (setup.ids.tasks && this.client.forumById) this.forum = await this.client.forumById(setup.ids.tasks, [...FORUM_TAGS]);
+      else if (this.scope) throw new Error("it could not be set up");
+      else this.forum = await this.client.resolveForum(this.names.tasks, [...FORUM_TAGS]);
     } catch (err) {
       await this.post("alerts", `No forum channel named ${this.names.tasks} (${(err as Error).message}). Task posts are off.`);
     }
@@ -367,26 +435,29 @@ export class ControlBot {
       this.ledger.setSetting("discord.boardText", undefined);
     }
     for (const f of setup.failed) await this.post("alerts", `Could not set up ${f.name}: ${f.error}`);
-    if (this.options.shared?.registerCommands ?? true) await this.client.registerCommands(COMMANDS);
+    // Several Orchids on one server share one command set: register it only when it changed or is old.
+    if ((this.options.shared?.registerCommands ?? true) && (this.scope?.commandsDue(COMMANDS) ?? true)) {
+      await this.client.registerCommands(COMMANDS);
+      this.scope?.commandsRegistered(COMMANDS);
+    }
 
-    this.client.onMessage((m) => this.onOwnerMessage(m));
-    this.client.onMessageEdit?.((m) => this.onOwnerEdit(m));
+    // What the owner does here is tied to the Discord interaction that asked for it, so the
+    // daemon's watch can tell their decisions from forged ones (src/authority/applied.ts).
+    const asOwner = <T>(userId: string, id: string, via: string, run: () => T): T =>
+      userId && userId === this.options.ownerId ? withOwnerInteraction({ id, via }, run) : run();
+    this.client.onMessage((m) => asOwner(m.authorId, m.id, "message", () => this.onOwnerMessage(m)));
+    this.client.onMessageEdit?.((m) => asOwner(m.authorId, m.id, "edit", () => this.onOwnerEdit(m)));
     this.client.onButton((press) => {
       if (this.options.shared && press.channelId !== this.ids.inbox && press.channelId !== this.ids.orchestrator) return;
-      return this.onButton(press);
+      return asOwner(press.userId, press.interactionId ?? `button:${press.messageId}:${press.customId}`, "button", () => this.onButton(press));
     });
-    this.client.onSelect?.((choice) => (this.options.shared && choice.channelId !== this.ids.inbox ? undefined : this.onSelect(choice)));
-    this.client.onFormSubmit?.((form) => this.onFormSubmit(form));
-    this.client.onPollVote?.((vote) => (vote.channelId === this.ids.inbox ? this.onPollVote(vote) : undefined));
-    this.client.onReaction?.((r) => this.onReaction(r));
-    this.client.onCommand((c) => {
-      if (this.options.shared && !this.owns(c.channelId)) {
-        // A channel no project owns: the bot that registered the commands answers /orchid status for all.
-        const owned = (this.options.peers?.() ?? []).some((b) => b.owns(c.channelId));
-        if (owned || !this.options.shared.registerCommands || c.name !== "status") return;
-      }
-      return this.onCommand(c.name, c.userId, c.options, c.reply, this.owns(c.channelId));
-    });
+    this.client.onSelect?.((choice) =>
+      this.options.shared && choice.channelId !== this.ids.inbox ? undefined : asOwner(choice.userId, choice.interactionId ?? `select:${choice.messageId}`, "select", () => this.onSelect(choice)),
+    );
+    this.client.onFormSubmit?.((form) => asOwner(form.userId, form.interactionId ?? `form:${form.customId}`, "form", () => this.onFormSubmit(form)));
+    this.client.onPollVote?.((vote) => (vote.channelId === this.ids.inbox ? asOwner(vote.userId, `vote:${vote.messageId}:${vote.userId}`, "vote", () => this.onPollVote(vote)) : undefined));
+    this.client.onReaction?.((r) => asOwner(r.userId, `reaction:${r.messageId}:${r.emoji}`, "reaction", () => this.onReaction(r)));
+    this.client.onCommand((c) => asOwner(c.userId, c.interactionId ?? `command:${c.name}`, "command", () => this.routeCommand(c)));
 
     this.options.supervisor?.on({
       alert: (t) => void this.post("alerts", t),
@@ -414,6 +485,8 @@ export class ControlBot {
     if (this.timer) clearInterval(this.timer);
     // Let a sync that is under way finish before the daemon closes the ledger (round 3 crash).
     await this.inFlight?.catch(() => {});
+    await this.traces.flush(true);
+    this.scope?.leave();
     // A shared client belongs to the daemon, which disconnects it once.
     if (!this.options.shared) await this.client.disconnect();
   }
@@ -433,6 +506,7 @@ export class ControlBot {
 
   private async post(channel: Channel, text: string, fallback = URGENT.has(channel)): Promise<boolean> {
     try {
+      if (channel === "activity") this.traces.interrupted();
       // Linked before splitting, so no chunk grows past the limit afterwards.
       for (const chunk of splitMessage(this.links.refs(text))) await this.client.send(this.ids[channel], chunk);
       return true;
@@ -462,19 +536,22 @@ export class ControlBot {
     const threadOf = this.ledger.listQuestions().find((q) => q.discord_message_id === m.channelId);
     if (threadOf && this.canNote(threadOf)) {
       await this.acks.seen(m);
-      const problem = await this.addNote(threadOf.id, m.content);
+      const problem = await this.addNote(threadOf.id, withAttachments(m.content.trim(), await this.attach(m)));
       if (problem) await this.acks.replyTo(m, problem);
       await this.acks.settle(m, problem ? FAILED : DONE);
       return;
     }
     if (m.channelId !== this.ids.orchestrator && m.channelId !== this.ids.inbox && !threadOf) return;
     const text = m.content.trim();
-    if (!text) return;
+    if (!text && !m.attachments?.length) return;
     await this.acks.seen(m);
+    const files = await this.attach(m);
     const replied = m.replyToId && m.channelId === this.ids.inbox ? this.ledger.listQuestions().find((q) => q.discord_message_id === m.replyToId) : undefined;
     const card = replied && (replied.status === "open" || this.canNote(replied)) ? replied : undefined;
     if (card) {
-      const problem = await this.answerFromReply(card.id, text);
+      // The words answer; the files go with the answer as a note, so "yes" plus a screenshot keeps both.
+      const problem = await this.answerFromReply(card.id, text || attachmentLines(files));
+      if (!problem && text && files.length) await this.addNote(card.id, attachmentLines(files));
       if (problem) await this.acks.replyTo(m, problem);
       await this.acks.settle(m, problem ? FAILED : DONE);
       return;
@@ -485,7 +562,26 @@ export class ControlBot {
       await this.acks.settle(m, FAILED);
       return;
     }
-    this.relay(m, text, "new");
+    if (!text && !files.length) {
+      await this.acks.settle(m, FAILED);
+      return;
+    }
+    this.relay(m, withAttachments(text, files), "new");
+  }
+
+  /**
+   * Save the owner's attachments into the project (src/discord/attachments.ts) and mark the
+   * message 📎. Files over the size cap or that failed get one short reply; `quiet` (an edit)
+   * says nothing again.
+   */
+  private async attach(m: ChatMessage, quiet = false): Promise<SavedAttachment[]> {
+    if (!m.attachments?.length) return [];
+    const r = await saveAttachments(this.client, this.options.project.paths.dir, m.id, m.attachments);
+    if (quiet) return r.saved;
+    if (r.saved.length) await this.client.addReaction?.(m.channelId, m.id, CLIP).catch(() => {});
+    const problems = [r.tooBig.length ? tooBigReply(r.tooBig) : "", ...r.failed.map((f) => `Could not save ${f.name}: ${f.error}.`)].filter(Boolean);
+    if (problems.length) await this.acks.replyTo(m, problems.join("\n"));
+    return r.saved;
   }
 
   /** Relayed messages whose turn has not finished, kept across restarts. */
@@ -555,7 +651,9 @@ export class ControlBot {
   private async postAnswer(m: Pick<ChatMessage, "channelId" | "id">, reply: string, mode: "new" | "revise", since: number): Promise<void> {
     await this.sync(); // the turn's questions get their cards, so they can be linked
     const edit = /^\s*\[edit-last\]\s*/i.exec(reply);
-    let text = this.linkRefs(edit ? reply.slice(edit[0].length) : reply);
+    // A claim that work is fixed or landed carries its proof, or is rewritten (src/streams/claims.ts).
+    const proved = proveClaims(this.ledger, edit ? reply.slice(edit[0].length) : reply, { commit: (sha) => this.links.commitUrl(sha) });
+    let text = this.linkRefs(proved.text);
     const asked = [
       ...new Set(
         this.ledger
@@ -616,8 +714,10 @@ export class ControlBot {
   private async onOwnerEdit(m: ChatMessage): Promise<void> {
     if (!isFromOwner(m, this.options.ownerId)) return;
     const r = this.relayState(m.id);
-    const text = m.content.trim();
-    if (!r || !text || text === r.text) return;
+    if (!r) return;
+    // The relayed text carries the files, so removing one is an edit like changing a word.
+    const text = withAttachments(m.content.trim(), await this.attach(m, true));
+    if (!text || text === r.text) return;
     this.saveRelay(m.id, { ...r, text });
     if (this.tickets.get(m.id)?.edit(text)) {
       this.queue.edit(m.id, text);
@@ -653,6 +753,10 @@ export class ControlBot {
   async sync(): Promise<void> {
     if (this.syncing || this.stopping) return;
     this.syncing = true;
+    if (Date.now() - this.archivedAt > 86_400_000) {
+      this.archivedAt = Date.now();
+      archiveOldAttachments(this.options.project.paths.dir);
+    }
     const run = this.syncOnce();
     this.inFlight = run;
     try {
@@ -664,6 +768,7 @@ export class ControlBot {
   }
 
   private async syncOnce(): Promise<void> {
+    if (!actorRuns(this.ledger, loadConfig(this.options.project.paths.root), "discordSync")) return;
     const last = Number(this.ledger.getSetting("discord.lastEvent") ?? "0");
       for (const event of this.ledger.eventsSince(last)) {
         await this.handleEvent(event);
@@ -679,6 +784,7 @@ export class ControlBot {
       await this.updateTaskTags();
       await this.closeChangeWindows();
       await this.updateWaiting();
+      await this.traces.flush();
   }
 
   private async handleEvent(e: LedgerEvent): Promise<void> {
@@ -693,6 +799,13 @@ export class ControlBot {
         break;
       case "question.reminded":
         this.reminded.push(Number(p.id));
+        break;
+      case "actor.trace":
+        if (p.to === "activity") this.traces.add(String(p.line), Date.parse(e.ts));
+        break;
+      case "idle.entered":
+      case "idle.left":
+        await idleNotice(this.client, this.ledger, this.ids.alerts, e);
         break;
       case "agent.registered": {
         const a = p.agent as Agent;
@@ -759,6 +872,12 @@ export class ControlBot {
         break;
       case "checkpoint":
         await this.post("activity", `Checkpoint ${p.id} saved (${p.source === "auto" ? "automatic" : "by the orchestrator"}).`);
+        break;
+      case "stream.not_now":
+        await this.onNotNowDone(p as unknown as NotNowResult);
+        break;
+      case "maintenance.report":
+        await this.post("activity", String(p.text ?? ""));
         break;
     }
   }
@@ -852,12 +971,16 @@ export class ControlBot {
     const where = task.stream_id ? ` in ${this.ledger.getStream(task.stream_id)?.display_name ?? task.stream_id}` : "";
     const line: Partial<Record<string, string>> = {
       running: `Started ${this.taskName(task)}${where}.`,
-      done: `Done: ${this.taskName(task)}${where}.`,
+      done: `Built: ${this.taskName(task)}${where}, not landed yet.`,
       blocked: `Blocked: ${this.taskName(task)}${where}. See #alerts.`,
       paused: `Paused: ${this.taskName(task)}${where}.`,
     };
-    const text = line[status];
-    if (!text) return;
+    const said = line[status];
+    if (!said) return;
+    // A stream's first mention here opens with why it exists (#86), once.
+    const firstMention = task.stream_id && !this.ledger.getSetting(`why:said:${task.stream_id}`);
+    if (firstMention) this.ledger.setSetting(`why:said:${task.stream_id}`, "1");
+    const text = firstMention ? `${whyLine(this.ledger, task.stream_id!)}\n${said}` : said;
     if (status === "blocked" || status === "paused") await this.postWithShortcut(`${text} React 🔁 to retry it.`, "🔁", { action: "retry", task: task.id });
     else await this.post("orchestrator", text);
     if (status === "done" && task.stream_id) {
@@ -974,16 +1097,15 @@ export class ControlBot {
     const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (${budget.reason})` : ""}.`];
     for (const x of streams) {
       const mine = tasks.filter((t) => t.stream_id === x.id && t.status !== "dropped");
-      const done = mine.filter((t) => t.status === "done").length;
       const current = mine.find((t) => t.status === "running" || t.status === "verifying") ?? mine.find((t) => t.status === "blocked" || t.status === "paused");
       const state = awaitingMerge(this.ledger, x)
-        ? "done, waiting to merge"
+        ? "built, waiting to merge"
         : current
           ? `${current.status === "verifying" ? "checking" : current.status === "running" ? "working on" : current.status} ${this.taskName(current)}`
           : activeEditor(this.ledger, x.id)
             ? "working"
             : "idle";
-      lines.push(`- **${x.display_name}**: ${state}. ${done} of ${mine.length} done.`);
+      lines.push(`- **${x.display_name}**: ${state}. ${progressLine(this.ledger, mine)}.`);
     }
     if (!streams.length) lines.push("- No streams open.");
     const loose = tasks.filter((t) => !t.stream_id);
@@ -996,6 +1118,10 @@ export class ControlBot {
     if (rest.length) lines.push(`${rest.join(", ")}.`.replace(/^./, (c) => c.toUpperCase()));
     const warnings = warningLine(this.ledger);
     if (warnings) lines.push(warnings);
+    const taken = recommendationLine(this.ledger.listQuestions("answered"));
+    if (taken) lines.push(taken);
+    const aim = precisionBadge(precision(this.ledger));
+    if (aim) lines.push(`Orchid-found work: ${aim}`);
     return lines.join("\n");
   }
 
@@ -1116,7 +1242,7 @@ export class ControlBot {
   private async sendQuestion(q: Question): Promise<{ id: string }> {
     const widget = widgetFor(q);
     if (widget === "select" && this.client.sendWithSelect) {
-      return this.client.sendWithSelect(this.ids.inbox, this.cardText(q), { id: `q:${q.id}:select`, placeholder: "Choose…", options: q.options });
+      return this.client.sendWithSelect(this.ids.inbox, this.cardText(q), { id: `q:${q.id}:select`, placeholder: "Choose…", options: selectOptions(q) });
     }
     if (widget === "poll" && this.client.sendPoll) {
       const card = await this.client.send(this.ids.inbox, this.cardText(q));
@@ -1190,7 +1316,7 @@ export class ControlBot {
     if (ids && this.client.endPoll) await this.client.endPoll(this.ids.inbox, ids.poll).catch(() => {});
     this.ledger.logEvent("question.poll_closed", { id: q.id, answer: answer ?? null, voted: answer !== undefined, why, counts });
     if (answer !== undefined) {
-      this.ledger.answerQuestion(q.id, answer);
+      this.ledger.answerQuestion(q.id, answer, OWNER);
       this.options.project.snapshot();
       return;
     }
@@ -1212,7 +1338,7 @@ export class ControlBot {
   private async onSelect(choice: SelectChoice): Promise<void> {
     const m = /^q:(\d+):select$/.exec(choice.customId);
     if (!m) return;
-    await this.answerFromDiscord(Number(m[1]), choice.userId, choice.values[0], choice.reply);
+    await this.answerFromDiscord(Number(m[1]), choice.userId, fromSelectValue(choice.values[0]), choice.reply);
   }
 
   private async onFormSubmit(form: FormSubmit): Promise<void> {
@@ -1238,11 +1364,11 @@ export class ControlBot {
    */
   private async settle(q: Question, answer: string): Promise<void> {
     if (q.status === "open") {
-      this.ledger.answerQuestion(q.id, answer);
+      this.ledger.answerQuestion(q.id, answer, OWNER);
     } else {
       this.ledger.setSetting(`qchange:${q.id}`, undefined);
       if (answer === q.answer) return this.redraw(q);
-      const r = this.ledger.changeAnswer(q.id, answer, this.changeWindowMs());
+      const r = this.ledger.changeAnswer(q.id, answer, this.changeWindowMs(), OWNER);
       if (r.outcome === "relay") {
         this.ledger.setSetting(`qchanged:${q.id}`, r.from);
         this.relayAboutCard(
@@ -1289,7 +1415,7 @@ export class ControlBot {
   }
 
   private async answerFromDiscord(id: number, userId: string, answer: string | undefined, reply: (t: string) => Promise<void>): Promise<void> {
-    if (userId !== this.options.ownerId) return reply("Orchid only takes answers from its owner.");
+    if (ownerOnlyProblem(discordActor(userId, this.options.ownerId), "question.answer")) return reply("Orchid only takes answers from its owner.");
     const q = this.ledger.getQuestion(id);
     const problem = this.answerProblem(q, id) ?? (!answer ? "The answer is empty." : q!.options.length && !q!.options.includes(answer) ? "That option no longer exists." : undefined);
     if (problem) return reply(problem);
@@ -1346,11 +1472,36 @@ export class ControlBot {
     await reply(`It did not run: ${first || `exit ${result.code}`}. Press it again once that is fixed, or Decline.`);
   }
 
+  /** A slash command, routed to the project whose channel it came from. */
+  private async routeCommand(c: CommandInvocation): Promise<void> {
+    if (this.scope) {
+      const where = await this.scope.route(c.channelId);
+      if (where === "mine") return this.onCommand(c.name, c.userId, c.options, c.reply, true);
+      // Used outside every project's channels: exactly one running Orchid answers.
+      if (where === "other" || !this.scope.answersOutside()) return;
+      if (c.name !== "status" && this.scope.liveProjects().length > 1) return c.reply(OUTSIDE_REPLY, { ephemeral: true });
+      return this.onCommand(c.name, c.userId, c.options, c.reply, false);
+    }
+    if (this.options.shared && !this.owns(c.channelId)) {
+      // A channel no project owns: the bot that registered the commands answers /orchid status for all.
+      const owned = (this.options.peers?.() ?? []).some((b) => b.owns(c.channelId));
+      if (owned || !this.options.shared.registerCommands || c.name !== "status") return;
+    }
+    return this.onCommand(c.name, c.userId, c.options, c.reply, this.owns(c.channelId));
+  }
+
   private async onButton(press: ButtonPress): Promise<void> {
     const { customId, userId, reply } = press;
-    if (userId !== this.options.ownerId) return reply("Orchid only takes answers from its owner.");
+    if (ownerOnlyProblem(discordActor(userId, this.options.ownerId), "question.answer")) return reply("Orchid only takes answers from its owner.");
+    if (customId === IDLE_RESUME) {
+      // The notice's edit is the confirmation.
+      if (leaveIdle(this.ledger, "owner (Discord)")) this.options.supervisor?.noticeIdle?.();
+      return this.sync();
+    }
     const t = /^t:([^:]+):(promote|drop|merge)$/.exec(customId);
     if (t) return this.onInboxButton(t[1]!, t[2] as "promote" | "drop" | "merge", reply);
+    const s = /^s:([^:]+):notnow$/.exec(customId);
+    if (s) return this.onNotNow(s[1]!, reply);
     const m = /^q:(\d+):(approve|reject|later|run|decline|change|note|form|o\d+)$/.exec(customId);
     if (!m) return;
     const q = this.ledger.getQuestion(Number(m[1]));
@@ -1435,12 +1586,22 @@ export class ControlBot {
   }
 
   private updateStatus(mine: number): void {
+    const sup = this.options.supervisor?.status();
+    const state = sup?.limit ? "waiting for the usage limit" : sup?.state === "paused" ? "paused" : sup && sup.state !== "stopped" && sup.state !== "halted" ? "working" : "stopped";
+    // Idle is a lasting state, so it stays in the status line beside the waiting count.
+    const idle = isIdle(this.ledger);
+    const line = (waiting: number) => (waiting ? `${idle ? "Idle · " : ""}${waiting} waiting on you` : idle ? "Idle" : state);
+    if (this.scope) {
+      // Each Orchid reports its own line; the presence joins every project's (one bot user for all).
+      // Reported even without a status line: it is also the project's heartbeat.
+      const presence = this.scope.presence(line(mine));
+      this.client.setStatus?.(presence);
+      return;
+    }
     if (!this.client.setStatus) return;
     const peers = this.options.peers?.() ?? [this];
     const total = peers.reduce((n, b) => n + (b === this ? mine : b.waitingCount()), 0);
-    const sup = this.options.supervisor?.status();
-    const state = sup?.limit ? "waiting for the usage limit" : sup?.state === "paused" ? "paused" : sup && sup.state !== "stopped" && sup.state !== "halted" ? "working" : "idle";
-    this.client.setStatus(total ? `${total} waiting on you` : state);
+    this.client.setStatus(line(total));
   }
 
   // ---- forum ----------------------------------------------------------------------
@@ -1481,7 +1642,7 @@ export class ControlBot {
           console.error("archiving task post failed:", (err as Error).message);
         }
       }
-      if (to.status) await this.streamLine(streamTask.stream_id, `${id}: ${to.status}${streamTask.owner_agent ? ` (${streamTask.owner_agent})` : ""}`);
+      if (to.status) await this.streamLine(streamTask.stream_id, `${id}: ${statusLabel(this.ledger, streamTask)}${streamTask.owner_agent ? ` (${streamTask.owner_agent})` : ""}`);
       return;
     }
     // Inbox items live as cards in #inbox; they get a forum post once promoted.
@@ -1501,7 +1662,7 @@ export class ControlBot {
     try {
       await this.client.setPostArchived(threadId, false);
       await this.retag(threadId, `forum:tag:${task.id}`, taskTags(this.ledger, task));
-      await this.client.postInThread(threadId, `Status: ${to.status}${task.owner_agent ? ` (owner ${task.owner_agent})` : ""}`);
+      await this.client.postInThread(threadId, `Status: ${statusLabel(this.ledger, task)}${task.owner_agent ? ` (owner ${task.owner_agent})` : ""}`);
       if (to.status === "done" || to.status === "dropped") await this.client.setPostArchived(threadId, true);
     } catch (err) {
       if (discordError(err).code === DISCORD_ERRORS.unknownChannel) this.ledger.setSetting(`forum:tagstop:${threadId}`, "gone");
@@ -1530,7 +1691,17 @@ export class ControlBot {
         if (!sup) return needSup();
         await sup.pause();
         return reply("Paused. The orchestrator stops after its current step. /orchid resume to continue.");
+      case "idle": {
+        const entered = enterIdle(this.ledger, "owner (Discord)");
+        sup?.noticeIdle?.();
+        // The Idle notice in #alerts is the confirmation; this only acknowledges the command.
+        return reply(entered ? "✅ Idle" : "Already idle.", { ephemeral: true });
+      }
       case "resume":
+        if (leaveIdle(this.ledger, "owner (Discord)")) {
+          sup?.noticeIdle?.();
+          if (!sup || sup.state === "running") return reply("✅ Resumed", { ephemeral: true });
+        }
         if (!sup) return needSup();
         {
           const limited = sup.state === "limited";
@@ -1608,6 +1779,7 @@ export class ControlBot {
     if (!this.forum || this.ledger.getSetting(`forum:stream:${stream.id}`)) return;
     try {
       const body = [
+        whyLine(this.ledger, stream.id),
         `Stream ${stream.display_name} (${stream.lane} lane)`,
         stream.branch ? `Branch: ${stream.branch}` : "",
         stream.owned_paths.length ? `Owns: ${stream.owned_paths.join(", ")}` : "",
@@ -1631,6 +1803,8 @@ export class ControlBot {
       post ??= await this.client.createForumPost(this.forum.id, title, body, tags);
       this.ledger.setSetting(`forum:stream:${stream.id}`, post.threadId);
       this.ledger.setSetting(`forum:stream:tag:${stream.id}`, names.join(","));
+      const offer = await this.client.sendWithButtons(post.threadId, NOT_NOW_OFFER, [{ id: `s:${stream.id}:notnow`, label: "Not now", style: "secondary" }]);
+      this.ledger.setSetting(`notnow:${stream.id}`, JSON.stringify({ channel: post.threadId, message: offer.id }));
     } catch (err) {
       console.error("creating stream post failed:", (err as Error).message);
     }
@@ -1671,7 +1845,9 @@ export class ControlBot {
 
   private async onStreamUpdated(id: string, to: Partial<Stream>): Promise<void> {
     if (!to.status) return;
-    await this.streamLine(id, `Stream is now ${to.status}.`);
+    // After Not now, its badge is the one notice in the thread.
+    const notNowed = to.status === "dropped" && this.ledger.listEvents({ kind: "stream.not_now", limit: 100_000 }).some((e) => e.payload.stream === id);
+    if (!notNowed) await this.streamLine(id, `Stream is now ${to.status}.`);
     const thread = this.ledger.getSetting(`forum:stream:${id}`);
     if (!thread || !this.forum) return;
     const stream = this.ledger.getStream(id);
@@ -1692,7 +1868,7 @@ export class ControlBot {
     for (const x of streams) {
       const editor = activeEditor(this.ledger, x.id);
       const tasks = this.ledger.listTasks().filter((t) => t.stream_id === x.id);
-      lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? "done, waiting to merge" : x.status}, ${x.lane}: ${tasks.filter((t) => t.status === "done").length}/${tasks.length} done${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
+      lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? "built, waiting to merge" : x.status}, ${x.lane}: ${progressLine(this.ledger, tasks)}${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
       const tight = tasks.filter((t) => t.status !== "done" && t.status !== "dropped").map((t) => [t.id, effectiveMode(this.ledger, config, undefined, t)] as const).filter(([, m]) => m === "strict" || m === "block");
       if (tight.length) lines.push(`  ${tight.map(([id, m]) => `${id} ${m}`).join(", ")}`);
     }
@@ -1724,6 +1900,35 @@ export class ControlBot {
     }
   }
 
+  /** Not now on a stream's post (#86): its tasks wait in Next release, it stops, its branch is kept. The badge is the confirmation. */
+  private async onNotNow(streamId: string, reply: (t: string) => Promise<void>): Promise<void> {
+    try {
+      notNow(this.ledger, loadConfig(this.options.project.paths.root), this.options.project.paths.root, streamId, "owner");
+    } catch (err) {
+      return reply((err as Error).message);
+    }
+    this.options.project.snapshot();
+    await this.sync();
+  }
+
+  /**
+   * Not now, pressed here or run as `orchid stream not-now`: the offer's button becomes the badge,
+   * and each moved task gets an inbox card again, since promoting it is the way back.
+   */
+  private async onNotNowDone(r: NotNowResult): Promise<void> {
+    for (const id of r.moved) {
+      this.ledger.setSetting(`inbox:${id}`, undefined);
+      this.pendingInbox.set(id, undefined);
+    }
+    const at = JSON.parse(this.ledger.getSetting(`notnow:${r.stream}`) ?? "null") as { channel: string; message: string } | null;
+    if (!at) return;
+    try {
+      await this.client.editMessage(at.channel, at.message, notNowText(r), []);
+    } catch (err) {
+      console.error("updating the Not now message failed:", (err as Error).message);
+    }
+  }
+
   private async onInboxButton(id: string, action: "promote" | "drop" | "merge", reply: (t: string) => Promise<void>): Promise<void> {
     const task = this.ledger.getTask(id);
     if (!task) return reply(`Task ${id} no longer exists.`);
@@ -1733,6 +1938,7 @@ export class ControlBot {
     if (action === "promote") {
       this.ledger.updateTask(id, { status: "planned" });
       this.ledger.logEvent("task.promoted", { task: id, via: "discord" }, "discord");
+      markPromoted(this.ledger, id, "discord");
       badge = "✅ Promoted";
     } else if (action === "merge" && card.like) {
       this.ledger.updateTask(id, { status: "dropped" });
@@ -1832,6 +2038,8 @@ export class ControlBot {
     } else {
       lines.push("No supervisor running.");
     }
+    const idle = idleState(this.ledger);
+    if (idle) lines.push(`**Idle** since <t:${Math.round(Date.parse(idle.since) / 1000)}:f>: no new development. /orchid resume continues it.`);
     const agents = this.ledger.listAgents();
     const count = (s: string) => agents.filter((a) => a.status === s).length;
     lines.push(`Agents: ${count("running")} running, ${count("queued")} queued, ${count("blocked")} blocked, ${count("stalled")} stalled.`);

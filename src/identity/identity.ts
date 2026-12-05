@@ -19,7 +19,7 @@ import { ownsPath } from "../streams/next.js";
 export interface IdentityConfig {
   /** Paths that make a task UI work when its branch changes them. */
   ui: string[];
-  /** The project's own look tests (such as kinetic's look-guard). When set, UI work needs a passing `orchid run look` on its commit. */
+  /** The project's own look tests (such as a look-guard script). When set, UI work needs a passing `orchid run look` on its commit. */
   lookTests: string[];
   /** Before and after screenshots for UI work: "strict" tasks only (default), "always", or "off". */
   screenshots: "strict" | "always" | "off";

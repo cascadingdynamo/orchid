@@ -9,7 +9,7 @@ export const DEFAULT_CHECKS = {
     duplicateMinLines: 8,
     requiredKinds: [],
 };
-/** Ready-made rules a project can copy into `checks.patterns`, from kinetic's look guards. */
+/** Ready-made rules a project can copy into `checks.patterns`, from the look guards of a large UI project. */
 export const PATTERN_PRESETS = {
     "raw-colour": {
         id: "raw-colour",

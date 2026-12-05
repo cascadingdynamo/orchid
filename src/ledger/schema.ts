@@ -272,6 +272,19 @@ const MIGRATIONS: string[] = [
   ALTER TABLE questions ADD COLUMN acted_at TEXT;
   ALTER TABLE questions ADD COLUMN notes TEXT NOT NULL DEFAULT '[]';
   `,
+  // 7: the asker's recommended answer and its reason, and whether the owner's answer took it
+  // (null when there was no recommendation), for the agreement rate on the board.
+  `
+  ALTER TABLE questions ADD COLUMN recommended TEXT;
+  ALTER TABLE questions ADD COLUMN recommend_why TEXT;
+  ALTER TABLE questions ADD COLUMN recommend_taken INTEGER;
+  `,
+  // 8: who answered (src/authority): only the owner's answer moves a gate. Answers from before
+  // this was recorded cannot be told apart from an agent's (orchid question answer had no role
+  // check), so they stay NULL and count as nobody's; their gates ask again.
+  `
+  ALTER TABLE questions ADD COLUMN answered_by TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

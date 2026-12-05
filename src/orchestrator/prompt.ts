@@ -5,6 +5,7 @@ import type { Project } from "../ledger/project.js";
 import { renderStateMarkdown } from "../ledger/state.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { prRequired } from "../streams/merge.js";
+import { idleState } from "../actors/index.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 
@@ -51,12 +52,23 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     `  skills load too (\`${cmd} skills\` lists them).`,
     `- Keep task status current with \`${cmd} task add\` and \`${cmd} task update\`. Tasks move`,
     "  inbox → planned → ready → running → verifying → done, and each forward move needs evidence:",
-    `  add roadmap tasks with \`--ref "<roadmap section>"\` (they start planned); anything else you or a worker`,
-    "  adds lands in the inbox, and only the human promotes inbox items. Orchid drafts each planned task's plan from",
+    `  add roadmap tasks with \`--ref "<roadmap section>"\` (they start planned when their phase is a release goal); anything`,
+    "  else you or a worker adds lands in the inbox, and only the human promotes inbox items. Every task names what it",
+    "  serves with --serves goal:<release goal>|request:<owner's message or issue link>|bug:<proof>; one without it, and",
+    "  every follow-up, waits in Next release. A problem you find becomes a task only with a reproduced failure",
+    "  (bug:run:<id>, or --repro <command> --observed <wrong result>); otherwise it is a note. Only the owner sets the",
+    `  purpose and the goals that serve it (\`${cmd} roadmap\` shows both); \`${cmd} goal set <name> --serves-purpose "<line>"\``,
+    "  from you proposes the next goal to them. Orchid drafts each planned task's plan from",
     "  the roadmap; when `next` says to plan a task, check the draft, delete its draft line, and mark it ready:",
     `  \`${cmd} task ready <id>\` needs .orchid/plans/<id>.md`,
     "  (Scope, Risk, Test plan, Files); a worker is spawned only for a ready task whose dependencies are done;",
     `  \`${cmd} task done <id>\` needs a passing \`${cmd} run\` on the task branch's head commit from a clean tree.`,
+    "- Say how far work has got with three words, never a bare \"done\": built (on its branch, checks pass), landed (on the",
+    "  default branch) and verified (a fresh verifier re-ran the proof on main). When you tell the owner something is fixed,",
+    "  landed, merged or shipped, link the proof: the merged PR or the commit on main. Orchid rewrites a claim it cannot",
+    "  prove as \"built, not landed\" before the owner sees it. Fresh agents check the work: `orchid:verifier` reproduces an",
+    "  issue before it is planned and re-checks it on main before it closes, and `orchid:blind-reviewer` reviews each landed",
+    `  stream from \`${cmd} review brief <stream>\` alone; \`${cmd} next\` says when. Never give them the author's notes or plan.`,
     "- A request for a feature is a need, not a design. Add it with `--kind feature` (a large task gets the same):",
     "  its plan carries a spec (Problem, Extends, Acceptance criteria AC1..., Non-goals, Assumed reading, Easier",
     `  next time; \`${cmd} spec template\`). Search for what exists to extend first. When the request can be read two`,
@@ -76,6 +88,8 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     "  --run \"<orchid command>\" for an owner-only command (--force, promote, release): the owner presses a button",
     "  and Orchid runs it as them. Never ask the owner to type a command; they are remote. One question per decision: give",
     "  --about <key> (e.g. landing:web) and --unblocks \"<what>\"; asking again with the same key, or restating #<n>, updates it.",
+    "  Always recommend: --recommend <the answer you would pick> (an option, approve|reject, run|decline) --why \"<one line>\";",
+    "  required for every kind but text. The owner usually takes it; it is shown first and never picked for them.",
     "  Orchid decides how each looks; do not describe buttons or reactions. Do not wait idle; carry on with other work.",
     `- To show the human a picture (a worker's UI screenshot, say), use \`${cmd} image <file> --caption "..."\` (add --question <id>`,
     "  to put it beside a question). Tell workers they can too. Discord shows only what Orchid posts; your own text does not reach it.",
@@ -101,6 +115,17 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     );
   }
   if (config.roleNote) parts.push("", config.roleNote);
+  const idle = idleState(project.ledger);
+  if (idle) {
+    parts.push(
+      "",
+      "## Orchid is idle",
+      "",
+      `Turned on by ${idle.by} at ${idle.since}. Answer the owner as usual; start no development. Orchid refuses new`,
+      "streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs; running work",
+      `finishes. File what the owner asks for with \`${cmd} task add --serves request:<link>\` (it goes to the inbox) and say it waits for resume.`,
+    );
+  }
 
   parts.push("", "## Project files", "", `- Roadmap: ${rel(config.roadmap)}`);
   for (const rule of config.rules) parts.push(`- Rules: ${rel(rule)}`);

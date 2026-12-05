@@ -3,6 +3,16 @@
  * in-memory fake both implement it, so bot logic is tested without a network.
  */
 
+/** A file attached to a message. */
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  /** Bytes. */
+  size: number;
+  url: string;
+  contentType?: string;
+}
+
 export interface ChatMessage {
   id: string;
   channelId: string;
@@ -11,6 +21,8 @@ export interface ChatMessage {
   content: string;
   /** The message this one replies to (Discord's Reply), if any. */
   replyToId?: string;
+  /** Files attached to it (screenshots, logs). */
+  attachments?: ChatAttachment[];
 }
 
 export type MessageHandler = (message: ChatMessage) => void | Promise<void>;
@@ -23,6 +35,8 @@ export interface Button {
 }
 
 export interface ButtonPress {
+  /** Discord's id for the interaction: recorded with the owner decision it applied (src/authority/applied.ts). */
+  interactionId?: string;
   customId: string;
   userId: string;
   channelId: string;
@@ -47,13 +61,19 @@ export interface ChatForm {
 }
 
 export interface FormSubmit {
+  /** Discord's id for the interaction: recorded with the owner decision it applied (src/authority/applied.ts). */
+  interactionId?: string;
   customId: string;
   userId: string;
+  /** Where the form was opened (the pressed message's channel), so only that channel's project takes it. */
+  channelId?: string;
   value: string;
   reply(text: string): Promise<void>;
 }
 
 export interface SelectChoice {
+  /** Discord's id for the interaction: recorded with the owner decision it applied (src/authority/applied.ts). */
+  interactionId?: string;
   customId: string;
   userId: string;
   channelId: string;
@@ -103,6 +123,8 @@ export interface ReplyOptions {
 }
 
 export interface CommandInvocation {
+  /** Discord's id for the interaction: recorded with the owner decision it applied (src/authority/applied.ts). */
+  interactionId?: string;
   name: string;
   userId: string;
   channelId: string;
@@ -154,7 +176,9 @@ export interface ChatClient {
    */
   sendAs?(channelId: string, name: string, content: string): Promise<{ id: string }>;
   onMessage(handler: MessageHandler): void;
-  /** A message's text was edited (not an embed or a link preview appearing). Optional. */
+  /** Save an attachment to `file`. Optional: without it attachments are named, not saved. */
+  downloadAttachment?(attachment: ChatAttachment, file: string): Promise<void>;
+  /** A message's text or attachments were edited (not an embed or a link preview appearing). Optional. */
   onMessageEdit?(handler: MessageHandler): void;
 
   sendWithButtons(channelId: string, content: string, buttons: Button[]): Promise<{ id: string }>;
@@ -198,6 +222,16 @@ export interface ChatClient {
   channelInfo?(id: string): Promise<ChannelInfo | undefined>;
   /** Find a category by name and return its id. */
   resolveCategory?(name: string): Promise<string>;
+  /** Every channel and category on the server, to find a project's channels inside its own category only. */
+  listChannels?(): Promise<ChannelInfo[]>;
+  /** The server's id: projects on different servers never share claims. */
+  serverId?(): string;
+  /**
+   * Serve only interactions whose channel one of the added scopes accepts. Others are left
+   * unacknowledged for the Orchid that owns their channel (another process on the same bot token);
+   * Discord takes one acknowledgement per interaction. Without any scope every interaction is served.
+   */
+  addScope?(accepts: (channelId: string) => Promise<boolean>): void;
   /** Put a channel in a category. */
   moveChannel?(id: string, parentId: string): Promise<void>;
   /** A forum by id, creating any of `tagNames` it lacks. */

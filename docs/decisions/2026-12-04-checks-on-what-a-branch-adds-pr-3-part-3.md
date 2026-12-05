@@ -1,11 +1,11 @@
 ---
-description: Checks on what a branch adds (PR 3, part 3). Kinetic already enforces much of its look and module rules with code: dependency-cruiser (npm run arch: no deep imports, extensions only through the...
+description: Checks on what a branch adds (PR 3, part 3). The owner's other project already enforces much of its look and module rules with code: dependency-cruiser (npm run arch: no deep imports, extensions only through the...
 topic: checks branch adds
 status: active
 ---
 # 2026-12-04: Checks on what a branch adds (PR 3, part 3)
 
-Kinetic already enforces much of its look and module rules with code: dependency-cruiser
+The owner's other project already enforces much of its look and module rules with code: dependency-cruiser
 (`npm run arch`: no deep imports, extensions only through the public API), Biome, and its
 look-guard tests (tokens only, SVG only in icons.tsx, no raw controls outside the kit,
 opt-outs with reasons that only shrink). Orchid does not repeat those. It runs them as
@@ -16,9 +16,9 @@ evidence (`checks.requiredKinds`) and adds what is still prose or needs the ledg
   mode under `gates`, so each can go from warn to block on its own:
   - `patterns`: regular expressions on added lines, with `paths`, `exclude` and opt-outs.
     `checks.patterns` takes a preset name (`raw-colour`, `inline-svg`, `inline-style`,
-    modelled on kinetic's look guards) or a full rule. Opt-outs are keyed by
+    modelled on the owner's other project's look guards) or a full rule. Opt-outs are keyed by
     `"<file>: <trimmed line>"` with a reason; one whose line is gone from a touched file is
-    reported, so the list only shrinks (kinetic's rule).
+    reported, so the list only shrinks (the owner's other project's rule).
   - `boundaries`: config rules (`from` globs, `to` globs or package names, `allow` for a
     public entry) plus, when `streamBoundaries` is on, a relative import from one open
     stream's area into another's. That ties module boundaries to stream areas without a

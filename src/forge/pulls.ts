@@ -19,6 +19,8 @@ export interface PullRequestInfo {
   base: string;
   /** The commit at the PR's head, whose checks decide whether it may merge. */
   headSha?: string;
+  /** The commit the merge made on the base branch (a squash or merge commit), once merged. */
+  mergeCommitSha?: string;
   labels?: string[];
 }
 
@@ -45,6 +47,7 @@ interface RawGhPull {
   body: string | null;
   state: "open" | "closed";
   merged_at: string | null;
+  merge_commit_sha?: string | null;
   head: { ref: string; sha: string };
   base: { ref: string };
   labels?: { name: string }[];
@@ -60,6 +63,7 @@ const ghPull = (r: RawGhPull): PullRequestInfo => ({
   head: r.head.ref,
   base: r.base.ref,
   headSha: r.head.sha,
+  ...(r.merged_at && r.merge_commit_sha ? { mergeCommitSha: r.merge_commit_sha } : {}),
   labels: r.labels?.map((l) => l.name),
 });
 
@@ -169,6 +173,7 @@ export class FakePullRequests implements PullRequests {
     pr.merged = true;
     pr.state = "closed";
     pr.headSha = sha;
+    pr.mergeCommitSha ??= sha;
     this.onMerge?.({ ...pr });
   }
   async requiredChecks(branch: string): Promise<string[] | undefined> {

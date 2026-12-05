@@ -22,7 +22,7 @@ export function isDraft(text: string): boolean {
 /**
  * Headings and references compared as plain text: Markdown marks (`code`, *em*, **strong**)
  * and repeated spaces don't count, so a heading with backticks matches its reference typed
- * either way (kinetic setup: "Task 9: Kit look page, then `InlineNumber` upgrade").
+ * either way (a large project's setup: "Task 9: Kit look page, then `InlineNumber` upgrade").
  */
 export function plainHeading(text: string): string {
   return text.replace(/[`*_]/g, "").replace(/\s+/g, " ").trim().toLowerCase();

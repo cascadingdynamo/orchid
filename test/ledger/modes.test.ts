@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { OWNER } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { runCli } from "../../src/cli/app.js";
 import { gatesReport, streamPromotions } from "../../src/ledger/gates-report.js";
@@ -6,7 +7,7 @@ import { effectiveMode, setStreamMode, setTaskMode, streamMode } from "../../src
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { buildBoard } from "../../src/streams/board.js";
 import path from "node:path";
-import { FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
+import { FakeSessionProbe, selfChecked, tempDir, tempRepo } from "../helpers.js";
 
 function setup(config: Partial<OrchidConfig> = {}) {
   const repo = tempRepo();
@@ -41,14 +42,14 @@ describe("gate modes per project, stream and task", () => {
     expect(asked).toMatchObject({ applied: false, question: expect.any(Number) });
     expect(streamMode(t.ledger, t.config, "evidence", "parser")).toBe("block");
     expect(setStreamMode(t.ledger, t.config, "parser", "evidence", "warn", { owner: false, actor: "orchestrator" }).message).toContain("Already waiting");
-    t.ledger.answerQuestion(asked.question!, "yes");
+    t.ledger.answerQuestion(asked.question!, "yes", OWNER);
     expect(streamMode(t.ledger, t.config, "evidence", "parser")).toBe("warn");
     expect(t.ledger.eventsSince(0, "gates.changed").at(-1)!.payload).toMatchObject({ to: "warn", approved: `question #${asked.question}` });
 
     // A no leaves it as it was.
     setStreamMode(t.ledger, t.config, "parser", "plan", "block", { owner: false, actor: "orchestrator" });
     const no = setStreamMode(t.ledger, t.config, "parser", "plan", "off", { owner: false, actor: "orchestrator" });
-    t.ledger.answerQuestion(no.question!, "no");
+    t.ledger.answerQuestion(no.question!, "no", OWNER);
     expect(streamMode(t.ledger, t.config, "plan", "parser")).toBe("block");
 
     expect(setStreamMode(t.ledger, t.config, "parser", "plan", "warn", { owner: true, actor: "owner" }).applied).toBe(true);
@@ -85,6 +86,7 @@ describe("gate modes per project, stream and task", () => {
     const env = { ORCHID_JOBS_DB: path.join(tempDir(), "jobs.db") };
     const cli = (...args: string[]) => runCli(args, { cwd: t.repo, env, out: (s) => out.push(s), err: (s) => err.push(s), echoRuns: false });
     t.ledger.addTask({ id: "T9", title: "Risky", status: "verifying", risk: "high" });
+    selfChecked(t.ledger, "T9");
     await cli("run", "test", "--task", "T9", "--", "true");
     expect(await cli("task", "done", "T9")).not.toBe(0);
     expect(err.join("\n")).toContain("needs a clean adversarial review");

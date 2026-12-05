@@ -3,7 +3,9 @@ import type { RunningProject } from "./daemon.js";
 import { loadConfig } from "./config.js";
 import type { JobQueue } from "./jobs/queue.js";
 import { renderStateMarkdown } from "./ledger/state.js";
-import { BOARD_STAGES, buildBoard, type Board } from "./streams/board.js";
+import { recommendationBadges } from "./ledger/questions.js";
+import { BOARD_STAGES, STAGE_LABELS, buildBoard, type Board } from "./streams/board.js";
+import { reworkLine } from "./streams/rework.js";
 
 const escape = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
@@ -54,8 +56,8 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
 <meta http-equiv="refresh" content="15"><title>Orchid</title>
 <style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;max-width:1100px}pre{white-space:pre-wrap;background:#f4f4f5;padding:12px;border-radius:8px;overflow-x:auto}
 table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #d4d4d8;padding:6px;vertical-align:top;text-align:left}
-.card{display:block;margin:2px 0;padding:2px 6px;border-radius:6px;background:#eef2ff}.crit{background:#fee2e2}.wrap{overflow-x:auto}
-@media (prefers-color-scheme:dark){body{background:#111;color:#eee}pre{background:#1d1d20}th,td{border-color:#3f3f46}.card{background:#1e1b4b}.crit{background:#450a0a}}</style></head>
+.card{display:block;margin:2px 0;padding:2px 6px;border-radius:6px;background:#eef2ff}.badge{display:inline-block;margin:0 4px 4px 0;padding:1px 8px;border-radius:999px;background:#f4f4f5;font-size:12px;font-variant-numeric:tabular-nums}.crit{background:#fee2e2}.wrap{overflow-x:auto}
+@media (prefers-color-scheme:dark){body{background:#111;color:#eee}pre{background:#1d1d20}th,td{border-color:#3f3f46}.card{background:#1e1b4b}.badge{background:#27272a}.crit{background:#450a0a}}</style></head>
 <body><h1>Orchid</h1>${sections}${queueHtml}</body></html>`);
   });
   return new Promise((resolve, reject) => {
@@ -71,11 +73,17 @@ function renderBoard(board: Board): string {
   const rows = board.rows
     .map(
       (r) =>
-        `<tr><th>${escape(r.display)}<br><small>${escape(r.lane)}, ${escape(r.status)}<br>gates: ${escape(r.gates)}${r.editor ? `<br>${escape(r.editor.id)} on ${escape(r.editor.task ?? "?")}` : ""}</small></th>${BOARD_STAGES.map((st) => `<td>${cards(r.stages[st])}</td>`).join("")}</tr>`,
+        `<tr><th>${escape(r.display)}<br><small>${escape(r.lane)}, ${escape(r.status)}<br>gates: ${escape(r.gates)}${r.rework?.total ? `<br><span class="badge${r.rework.high ? " crit" : ""}">${escape(reworkLine(r.rework))}</span>` : ""}${r.editor ? `<br>${escape(r.editor.id)} on ${escape(r.editor.task ?? "?")}` : ""}</small></th>${BOARD_STAGES.map((st) => `<td>${cards(r.stages[st])}</td>`).join("")}</tr>`,
     )
     .join("");
   const waiting = `<p>Waiting for a stream: ready ${board.waiting.ready.length}, planned ${board.waiting.planned.length}, inbox ${board.waiting.inbox.length}.</p>`;
   return `<p>Stream slots: ${board.slots} of ${board.budget.cap}${cap}</p>${
-    board.rows.length ? `<div class="wrap"><table><tr><th>Stream</th>${BOARD_STAGES.map((s) => `<th>${s}</th>`).join("")}</tr>${rows}</table></div>` : ""
-  }${waiting}${board.warnings ? `<p>${escape(board.warnings)}</p>` : ""}`;
+    board.rows.length ? `<div class="wrap"><table><tr><th>Stream</th>${BOARD_STAGES.map((s) => `<th>${STAGE_LABELS[s]}</th>`).join("")}</tr>${rows}</table></div>` : ""
+  }${waiting}${board.warnings ? `<p>${escape(board.warnings)}</p>` : ""}${board.precision ? `<p><span class="badge" title="Of the tasks Orchid found itself, how many were fixed rather than dropped">${escape(board.precision)}</span></p>` : ""}${renderRecommendations(board)}`;
+}
+
+/** "Recommendations taken" with one badge per question kind; nothing before the first answer. */
+function renderRecommendations(board: Board): string {
+  const badges = recommendationBadges(board.recommendations);
+  return badges.length ? `<p>⭐ Recommendations taken: ${badges.map((b) => `<span class="badge">${escape(b)}</span>`).join("")}</p>` : "";
 }

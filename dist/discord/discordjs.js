@@ -1,5 +1,15 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, Events, GatewayIntentBits, GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, ModalBuilder, Partials, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle, MessageFlags, ActivityType, REST, Routes, SlashCommandBuilder, EmbedBuilder, } from "discord.js";
+import { createWriteStream, rmSync } from "node:fs";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { guildAccessMessage } from "./invite.js";
+import { RETIRED_TAGS } from "./forum-tags.js";
+import { ATTACHMENT_CAP } from "./attachments.js";
+/** A message's files, for ChatMessage. */
+function attachmentsOf(message) {
+    const list = [...(message.attachments?.values() ?? [])].map((a) => ({ id: a.id, name: a.name, size: a.size, url: a.url, ...(a.contentType ? { contentType: a.contentType } : {}) }));
+    return list.length ? { attachments: list } : {};
+}
 /** Every Orchid command is a subcommand of this one. */
 export const COMMAND_GROUP = "orchid";
 const STYLES = {
@@ -95,6 +105,36 @@ export class DiscordJsChatClient {
             throw message ? new Error(message) : err;
         }
     }
+    serverId() {
+        return this.guildId;
+    }
+    async listChannels() {
+        return [...(await this.guildChannels()).values()].flatMap((c) => (c ? [this.info(c)] : []));
+    }
+    info(channel) {
+        const kind = channel.type === ChannelType.GuildText ? "text" : channel.type === ChannelType.GuildForum ? "forum" : channel.type === ChannelType.GuildCategory ? "category" : "other";
+        return { id: channel.id, name: channel.name ?? "", kind, parentId: channel.parentId ?? undefined };
+    }
+    scopes = [];
+    addScope(accepts) {
+        this.scopes.push(accepts);
+    }
+    /** Whether an Orchid in this process owns the interaction's channel; otherwise another process answers it. */
+    async serves(channelId) {
+        if (!this.scopes.length)
+            return true;
+        if (!channelId)
+            return false;
+        for (const accepts of this.scopes)
+            if (await accepts(channelId).catch(() => false))
+                return true;
+        return false;
+    }
+    /**
+     * One listener per kind of interaction, running every project's handler in turn, so the
+     * interaction is acknowledged once however many projects share this client.
+     */
+    interactionHandlers = { button: [], select: [], form: [] };
     async resolveChannel(name) {
         const wanted = name.replace(/^#/, "");
         const match = (await this.guildChannels()).find((c) => c?.name === wanted && c.type === ChannelType.GuildText);
@@ -177,6 +217,7 @@ export class DiscordJsChatClient {
                 authorIsBot: message.author.bot,
                 content: message.content,
                 ...(message.reference?.messageId ? { replyToId: message.reference.messageId } : {}),
+                ...attachmentsOf(message),
             })).catch((err) => console.error("message handler failed:", err));
         });
     }
@@ -184,8 +225,9 @@ export class DiscordJsChatClient {
         this.client.on(Events.MessageUpdate, (before, after) => {
             if (after.guildId !== this.guildId || !after.author)
                 return;
-            // A link preview or embed arriving is an update too; only a change of text counts.
-            if (before.content !== null && before.content === after.content)
+            // A link preview or embed arriving is an update too; only a change of text or files counts.
+            const files = (m) => [...(m.attachments?.keys() ?? [])].join(",");
+            if (before.content !== null && before.content === after.content && !before.partial && files(before) === files(after))
                 return;
             void Promise.resolve(handler({
                 id: after.id,
@@ -194,37 +236,67 @@ export class DiscordJsChatClient {
                 authorIsBot: after.author.bot,
                 content: after.content ?? "",
                 ...(after.reference?.messageId ? { replyToId: after.reference.messageId } : {}),
+                ...attachmentsOf(after),
             })).catch((err) => console.error("message edit handler failed:", err));
         });
     }
+    async downloadAttachment(attachment, file) {
+        const res = await fetch(attachment.url);
+        if (!res.ok || !res.body)
+            throw new Error(`download failed (HTTP ${res.status})`);
+        // Streamed to disk with the cap enforced on the bytes, not only on Discord's stated size.
+        let bytes = 0;
+        const capped = new Transform({
+            transform(chunk, _enc, done) {
+                bytes += chunk.length;
+                done(bytes > ATTACHMENT_CAP ? new Error("over the size limit") : null, chunk);
+            },
+        });
+        try {
+            await pipeline(Readable.fromWeb(res.body), capped, createWriteStream(file));
+        }
+        catch (err) {
+            rmSync(file, { force: true });
+            throw err;
+        }
+    }
     onButton(handler) {
-        this.client.on(Events.InteractionCreate, (interaction) => {
+        if (this.interactionHandlers.button.push(handler) > 1)
+            return;
+        this.client.on(Events.InteractionCreate, async (interaction) => {
             if (!interaction.isButton() || interaction.guildId !== this.guildId)
                 return;
+            if (!(await this.serves(interaction.channelId)))
+                return;
             let formShown = false;
-            void handleInteraction(interaction, () => (formShown ? Promise.resolve() : interaction.deferUpdate()), (reply) => Promise.resolve(handler({
-                customId: interaction.customId,
-                userId: interaction.user.id,
-                channelId: interaction.channelId,
-                messageId: interaction.message.id,
-                reply,
-                showForm: async (form) => {
-                    formShown = true;
-                    const input = new TextInputBuilder()
-                        .setCustomId("answer")
-                        .setLabel(form.label.slice(0, 45))
-                        .setStyle(TextInputStyle.Paragraph)
-                        .setRequired(true)
-                        .setMaxLength(4000);
-                    if (form.value)
-                        input.setValue(form.value.slice(0, 4000));
-                    const modal = new ModalBuilder()
-                        .setCustomId(form.id)
-                        .setTitle(form.title.slice(0, 45))
-                        .addComponents(new ActionRowBuilder().addComponents(input));
-                    await interaction.showModal(modal);
-                },
-            }))).catch((err) => console.error("button handler failed:", err));
+            void handleInteraction(interaction, () => (formShown ? Promise.resolve() : interaction.deferUpdate()), async (reply) => {
+                const press = {
+                    interactionId: interaction.id,
+                    customId: interaction.customId,
+                    userId: interaction.user.id,
+                    channelId: interaction.channelId,
+                    messageId: interaction.message.id,
+                    reply,
+                    showForm: async (form) => {
+                        formShown = true;
+                        const input = new TextInputBuilder()
+                            .setCustomId("answer")
+                            .setLabel(form.label.slice(0, 45))
+                            .setStyle(TextInputStyle.Paragraph)
+                            .setRequired(true)
+                            .setMaxLength(4000);
+                        if (form.value)
+                            input.setValue(form.value.slice(0, 4000));
+                        const modal = new ModalBuilder()
+                            .setCustomId(form.id)
+                            .setTitle(form.title.slice(0, 45))
+                            .addComponents(new ActionRowBuilder().addComponents(input));
+                        await interaction.showModal(modal);
+                    },
+                };
+                for (const h of this.interactionHandlers.button)
+                    await h(press);
+            }).catch((err) => console.error("button handler failed:", err));
         });
     }
     async sendWithSelect(channelId, content, select) {
@@ -236,30 +308,34 @@ export class DiscordJsChatClient {
         return { id: sent.id };
     }
     onSelect(handler) {
-        this.client.on(Events.InteractionCreate, (interaction) => {
+        if (this.interactionHandlers.select.push(handler) > 1)
+            return;
+        this.client.on(Events.InteractionCreate, async (interaction) => {
             if (!interaction.isStringSelectMenu() || interaction.guildId !== this.guildId)
                 return;
-            void handleInteraction(interaction, () => interaction.deferUpdate(), (reply) => Promise.resolve(handler({
-                customId: interaction.customId,
-                userId: interaction.user.id,
-                channelId: interaction.channelId,
-                messageId: interaction.message.id,
-                values: interaction.values,
-                reply,
-            }))).catch((err) => console.error("select handler failed:", err));
+            if (!(await this.serves(interaction.channelId)))
+                return;
+            void handleInteraction(interaction, () => interaction.deferUpdate(), async (reply) => {
+                const choice = { interactionId: interaction.id, customId: interaction.customId, userId: interaction.user.id, channelId: interaction.channelId, messageId: interaction.message.id, values: interaction.values, reply };
+                for (const h of this.interactionHandlers.select)
+                    await h(choice);
+            }).catch((err) => console.error("select handler failed:", err));
         });
     }
     onFormSubmit(handler) {
-        this.client.on(Events.InteractionCreate, (interaction) => {
+        if (this.interactionHandlers.form.push(handler) > 1)
+            return;
+        this.client.on(Events.InteractionCreate, async (interaction) => {
             if (!interaction.isModalSubmit() || interaction.guildId !== this.guildId)
                 return;
+            if (!(await this.serves(interaction.channelId)))
+                return;
             const defer = () => (interaction.isFromMessage() ? interaction.deferUpdate() : interaction.deferReply({ flags: MessageFlags.Ephemeral }));
-            void handleInteraction(interaction, defer, (reply) => Promise.resolve(handler({
-                customId: interaction.customId,
-                userId: interaction.user.id,
-                value: interaction.fields.getTextInputValue("answer"),
-                reply,
-            }))).catch((err) => console.error("form handler failed:", err));
+            void handleInteraction(interaction, defer, async (reply) => {
+                const form = { interactionId: interaction.id, customId: interaction.customId, userId: interaction.user.id, channelId: interaction.channelId ?? undefined, value: interaction.fields.getTextInputValue("answer"), reply };
+                for (const h of this.interactionHandlers.form)
+                    await h(form);
+            }).catch((err) => console.error("form handler failed:", err));
         });
     }
     async sendPoll(channelId, question, answers, hours, multi) {
@@ -352,6 +428,7 @@ export class DiscordJsChatClient {
             let deferred;
             const timer = setTimeout(() => (deferred = interaction.deferReply().catch(() => { })), 2000);
             void Promise.resolve(handler({
+                interactionId: interaction.id,
                 name: interaction.options.getSubcommand(),
                 userId: interaction.user.id,
                 channelId: interaction.channelId,
@@ -413,9 +490,7 @@ export class DiscordJsChatClient {
         }
         if (!channel || !("guildId" in channel) || channel.guildId !== this.guildId)
             return undefined;
-        const kind = channel.type === ChannelType.GuildText ? "text" : channel.type === ChannelType.GuildForum ? "forum" : channel.type === ChannelType.GuildCategory ? "category" : "other";
-        const parentId = "parentId" in channel ? (channel.parentId ?? undefined) : undefined;
-        return { id: channel.id, name: "name" in channel ? (channel.name ?? "") : "", kind, parentId };
+        return this.info({ id: channel.id, type: channel.type, name: "name" in channel ? channel.name : "", parentId: "parentId" in channel ? channel.parentId : undefined });
     }
     async resolveCategory(name) {
         const match = (await this.guildChannels()).find((c) => c?.name === name && c.type === ChannelType.GuildCategory);
@@ -430,22 +505,24 @@ export class DiscordJsChatClient {
         await channel.setParent(parentId, { lockPermissions: false });
     }
     async forumById(id, tagNames) {
-        let forum = await this.forumChannel(id);
+        return this.ensureTags(await this.forumChannel(id), tagNames);
+    }
+    /**
+     * Add the tags the forum lacks, dropping the ones Orchid no longer uses (RETIRED_TAGS), so the
+     * set stays within Discord's 20 when Orchid's own tags change.
+     */
+    async ensureTags(forum, tagNames) {
         const missing = tagNames.filter((t) => !forum.availableTags.some((x) => x.name === t));
-        if (missing.length)
-            forum = await forum.setAvailableTags([...forum.availableTags, ...missing.map((name) => ({ name }))]);
+        const kept = forum.availableTags.filter((x) => !RETIRED_TAGS.includes(x.name));
+        if (missing.length || kept.length !== forum.availableTags.length)
+            forum = await forum.setAvailableTags([...kept, ...missing.map((name) => ({ name }))]);
         return { id: forum.id, tags: Object.fromEntries(forum.availableTags.map((t) => [t.name, t.id])) };
     }
     async resolveForum(name, tagNames) {
         const match = (await this.guildChannels()).find((c) => c?.name === name && c.type === ChannelType.GuildForum);
         if (!match)
             throw new Error(`No forum channel named ${name}; turn on Community mode and create it`);
-        let forum = await this.forumChannel(match.id);
-        const missing = tagNames.filter((t) => !forum.availableTags.some((x) => x.name === t));
-        if (missing.length) {
-            forum = await forum.setAvailableTags([...forum.availableTags, ...missing.map((name) => ({ name }))]);
-        }
-        return { id: forum.id, tags: Object.fromEntries(forum.availableTags.map((t) => [t.name, t.id])) };
+        return this.ensureTags(await this.forumChannel(match.id), tagNames);
     }
     async createForumPost(forumId, title, content, tagIds) {
         const forum = await this.forumChannel(forumId);

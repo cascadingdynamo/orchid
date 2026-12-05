@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { OWNER } from "../../src/authority/index.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -19,7 +20,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) 
 const BASE = `# F1\n\n## Scope\nCSV export.\n\n## Risk\nlow\n\n## Test plan\nnode --test\n\n## Files\nexport.js\n\n## Redo-better candidates\nNone found.\n`;
 const SPEC = `## Problem\nUsers want their data out.\n\n## Extends\nThe JSON exporter in export.js.\n\n## Acceptance criteria\n- AC1: rows export as CSV.\n- AC2: commas are quoted.\n\n## Non-goals\nExcel.\n\n## Assumed reading\n"Export" means CSV, the format asked for.\n\n## Easier next time\nA format registry; not needed yet.\n`;
 
-function repo(gates: Record<string, string> = { spec: "block", acceptance: "block" }) {
+function repo(gates: Record<string, string> = { spec: "block", acceptance: "block", selfcheck: "off" }) {
   const r = tempRepo();
   writeFileSync(path.join(r, "orchid.config.json"), JSON.stringify({ enforcement: "block", gates }));
   git(r, "add", ".");
@@ -73,7 +74,7 @@ describe("specs", () => {
     expect(first.err).toMatch(/owner approves its spec first\. Asked the owner \(question #(\d+)\)/);
     const id = Number(/question #(\d+)/.exec(first.err)![1]);
     const l = new Ledger(path.join(r, ".orchid", "orchid.db"));
-    l.answerQuestion(id, "yes");
+    l.answerQuestion(id, "yes", OWNER);
     l.close();
     expect((await orchid(r, ["task", "ready", "F1"])).out).toBe("F1: ready");
   });
@@ -98,7 +99,7 @@ describe("specs", () => {
     writeFileSync(path.join(r, "test/export.test.js"), "// AC1: rows export as CSV\n// AC2: commas are quoted\n");
     git(r, "commit", "-qam", "test: quoting");
     await orchid(r, ["run", "test", "--task", "F1", "--", "true"]);
-    expect((await orchid(r, ["task", "done", "F1"])).out).toBe("F1: done");
+    expect((await orchid(r, ["task", "done", "F1"])).out).toBe("F1: built");
   });
 
   it("sets a task's kind, and a foundation needs Unblocks", async () => {
@@ -113,6 +114,7 @@ describe("specs", () => {
 
   it("makes a roadmap task drafted as a foundation one, and shows kinds on the roadmap", async () => {
     const r = repo();
+    await orchid(r, ["goal", "set", "Foundations"]);
     await orchid(r, ["task", "add", "B2", "Split huge.ts", "--ref", "Foundation: Split huge.ts", "--milestone", "Foundations"], { ORCHID_ROLE: "orchestrator" });
     expect((await orchid(r, ["task", "show", "B2"])).out).toContain("B2: Split huge.ts");
     const l = new Ledger(path.join(r, ".orchid", "orchid.db"));

@@ -4,7 +4,7 @@
 
 What Orchid does between tasks: jobs at set times, where stream commands run, which skills
 agents have, what happens to files nobody needs, and how agents find what was already decided.
-The reasons are in [the decisions](../decisions/README.md).
+The reasons are in [the decisions](../decisions/README.md); what runs on its own, [here](actors.md).
 
 ## Scheduled jobs
 
@@ -24,7 +24,7 @@ Orchid reads the times in code, so the same words always mean the same times: "e
 `Europe/Berlin`), or the machine's. A job missed while Orchid was down runs once when it is back.
 
 - `sweep` runs the health sweep; `summary` posts what happened since the last summary to #alerts
-  (tasks finished, runs, questions, warnings gone past, held jobs). Both run in Orchid and use
+  (tasks built and landed, runs, questions, warnings gone past, held jobs). Both run in Orchid and use
   no Claude usage.
 - Anything else is sent to the orchestrator as a message, so it uses Claude.
 
@@ -76,7 +76,7 @@ runs, nothing replaces a reading, so an old one could hold every stream forever.
   ignored. `orchid status` and `orchid stream list` list it as stale, with its age and project.
 
 When usage slows or stops streams, the reason ends with the reading's age and the project
-that reported it, such as "(reading 20 minutes old, from kinetic)", so a real reading and a
+that reported it, such as "(reading 20 minutes old, from my-app)", so a real reading and a
 leftover one look different. A real, current reading at the hard limit still stops new streams.
 
 ## Sandboxed streams
@@ -123,6 +123,9 @@ groups, loops and background jobs, writes elsewhere, `rm` (use `orchid archive`)
 tools (use WebFetch), and gh, glab or tea (use `orchid issues show <n>`, `orchid pr show <n>`
 and `orchid stream pr`). The shared shell reader (src/shell) reads every command; anything it
 cannot read is refused.
+
+Edits are checked against one list of protected paths, by the supervisor and the PreToolUse
+hook alike: see [Who may do what](authority.md#files-no-agent-edits).
 
 ## Skills
 

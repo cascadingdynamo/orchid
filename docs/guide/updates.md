@@ -27,8 +27,8 @@ reinstalls at the tag, smoke-tests it, and reinstalls the old version if that fa
 
 While `orchid supervise` runs, it checks for a new tag once a day (cached in
 `update-check.json` next to the machine-wide job queue, `~/.local/state/orchid/` on Linux). A new one is posted to Discord as a question with an Update
-button. Nothing updates until you press it, and then the update waits for a task boundary
-like any other.
+button, recommended because the update waits for a task boundary and rolls back if the new
+version fails to start. Nothing updates until you press it.
 
 A rollback restores the ledger from the backup taken before the update. The ledger it replaces
 is kept beside the backups in `.orchid/backups/replaced-<time>/`, not deleted.

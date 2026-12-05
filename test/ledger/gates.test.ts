@@ -59,8 +59,9 @@ describe("task gates in block mode", () => {
     expect((await orchid(repo, ["task", "update", "T1", "--status", "planned"], { ORCHID_ROLE: "orchestrator" })).err).toMatch(/Only the owner promotes/);
     expect((await orchid(repo, ["task", "promote", "T1"], { ORCHID_ROLE: "orchestrator" })).code).toBe(1);
     expect((await orchid(repo, ["task", "promote", "T1"])).out).toBe("T1: planned");
-    // Roadmap work an agent adds is already approved: it starts planned.
-    await orchid(repo, ["task", "add", "R1", "From the roadmap", "--ref", "Phase 1"], { ORCHID_ROLE: "orchestrator" });
+    // Roadmap work an agent adds for a release goal is already approved: it starts planned.
+    await orchid(repo, ["goal", "set", "Phase 1"]);
+    await orchid(repo, ["task", "add", "R1", "From the roadmap", "--ref", "Phase 1", "--serves", "goal:Phase 1"], { ORCHID_ROLE: "orchestrator" });
     const lr = ledger();
     expect(lr.getTask("R1")!.status).toBe("planned");
     lr.close();
@@ -87,7 +88,18 @@ describe("task gates in block mode", () => {
     await orchid(repo, ["run", "test", "--task", "T1", "--", "exit 1"]);
     expect((await orchid(repo, ["task", "done", "T1"])).code).toBe(1);
     await orchid(repo, ["run", "test", "--task", "T1", "--", "true"]);
-    expect((await orchid(repo, ["task", "done", "T1"])).out).toBe("T1: done");
+    // The worker's self-check comes last: three likely failures, each with its test.
+    const unchecked = await orchid(repo, ["task", "done", "T1"]);
+    expect(unchecked.code).toBe(1);
+    expect(unchecked.err).toMatch(/self-check is not complete: no self-check is recorded/);
+    expect((await orchid(repo, ["task", "selfcheck", "T1", "--template"])).out).toContain("## Failure modes");
+    const check = path.join(repo, "..", "check.md");
+    writeFileSync(check, "## Failure modes\n- sum of nothing throws => sum.test.js empty\n- strings concatenate => sum.test.js types\n");
+    expect((await orchid(repo, ["task", "selfcheck", "T1", "--file", check])).out).toMatch(/still incomplete: it names 2 of 3 likely ways/);
+    writeFileSync(check, "## Failure modes\n- sum of nothing throws => sum.test.js empty\n- strings concatenate => sum.test.js types\n- floats drift => sum.test.js floats\n");
+    expect((await orchid(repo, ["task", "selfcheck", "T1", "--file", check])).out).toBe("T1: self-check recorded, complete.");
+    expect((await orchid(repo, ["task", "show", "T1"])).out).toContain("  - floats drift => sum.test.js floats");
+    expect((await orchid(repo, ["task", "done", "T1"])).out).toBe("T1: built");
 
     l = ledger();
     expect(l.listEvents({ kind: "gate.blocked" }).length).toBeGreaterThanOrEqual(4);
@@ -121,7 +133,7 @@ describe("task gates in block mode", () => {
     await orchid(repo, ["task", "add", "T1", "x", "--status", "verifying"]);
     expect((await orchid(repo, ["task", "done", "T1", "--force"], { ORCHID_ROLE: "worker" })).code).toBe(1);
     const forced = await orchid(repo, ["task", "done", "T1", "--force"]);
-    expect(forced.out).toBe("T1: done");
+    expect(forced.out).toBe("T1: built");
     expect(forced.err).toMatch(/Forced past the gate/);
   });
 
@@ -157,7 +169,7 @@ describe("task gates in warn mode (the default)", () => {
     const repo = repoWith("warn");
     await orchid(repo, ["task", "add", "T1", "x", "--status", "verifying"]);
     const r = await orchid(repo, ["task", "done", "T1"]);
-    expect(r.out).toBe("T1: done");
+    expect(r.out).toBe("T1: built");
     expect(r.err).toMatch(/Warning \(block mode would refuse this\)/);
     const bash = await orchid(repo, ["hook", "pre-tool-use"], {}, { cwd: repo, session_id: "s1", tool_name: "Bash", tool_input: { command: "CI=1 npx vitest run" } });
     // Warn mode still lets it run, but says so at the moment of action, with the fix.

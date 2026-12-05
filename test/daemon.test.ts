@@ -43,7 +43,7 @@ describe("daemon", () => {
       expect(client.inChannel("site-inbox")[0]!.content).toContain("for site");
 
       // A question in one project goes only to that project's inbox.
-      daemon.projects[1]!.project.ledger.askQuestion({ text: "Ship the site?" });
+      daemon.projects[1]!.project.ledger.askQuestion({ text: "Ship the site?", recommend: "approve", why: "Test reason." });
       await daemon.projects[1]!.bot!.sync();
       await daemon.projects[0]!.bot!.sync();
       expect(client.inChannel("site-inbox").at(-1)!.content).toContain("Ship the site?");

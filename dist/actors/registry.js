@@ -1,0 +1,79 @@
+import { isIdle } from "./idle.js";
+export const ACTORS = [
+    { name: "githubSync", label: "issue sync", kind: "plumbing", trace: "activity", every: "every github.syncMinutes (5)", does: "Syncs forge issues, milestones and the Projects board with the ledger.", off: "No sync; `orchid issues sync` still runs it by hand." },
+    { name: "autoLand", label: "auto-land", kind: "development", trace: "activity", every: "5 minutes", does: "Opens PRs for finished streams and merges them once checks are green and review is clean.", off: "Finished streams wait; merge them with `orchid stream merge`." },
+    { name: "branchCleanup", label: "branch cleanup", kind: "plumbing", trace: "ledger", every: "after each merge", does: "Deletes a merged stream's branch, and its worktree if clean (undo: `orchid branch restore`).", off: "Merged branches stay." },
+    { name: "branchTidy", label: "branch tidy", kind: "plumbing", trace: "activity", every: "daily", does: "Deletes merged branches and archives unmerged ones idle for branches.archiveAfterDays.", off: "No daily tidy; `orchid branch tidy` still runs it." },
+    { name: "releases", label: "releases", kind: "development", trace: "ledger", every: "hourly; a release waiting on its PR, every 5 minutes", does: "Asks whether to release a finished milestone, cuts the release once you say yes, and merges, tags and publishes a release that waits on its PR.", off: "No release questions or releases, and a release PR waits; `orchid release` still works." },
+    { name: "updateOffer", label: "update offer", kind: "plumbing", trace: "ledger", every: "hourly (checks at most daily)", does: "Looks for a new Orchid release and asks whether to update.", off: "No update questions; `orchid update` still works." },
+    { name: "updateRestart", label: "update restart", kind: "plumbing", trace: "ledger", every: "30 seconds", does: "Restarts Orchid onto an approved update at a task boundary, and announces the result.", off: "An approved update waits until you restart Orchid yourself." },
+    { name: "approvals", label: "approvals", kind: "plumbing", trace: "activity", every: "every minute", does: "Carries out what you said yes to: archive moves, plugin disables, skill writes, decision merges.", off: "Your yeses wait; `orchid archive apply`, `orchid skill apply` and `orchid decisions apply` carry them out." },
+    { name: "skillRetire", label: "skill retire", kind: "plumbing", trace: "ledger", every: "daily", does: "Asks whether to retire skills unused for skills.retireAfterDays.", off: "No retire questions." },
+    { name: "schedules", label: "scheduled jobs", kind: "development", trace: "activity", every: "every minute", does: "Runs your scheduled jobs when due (summaries also in Idle; sweeps and orchestrator jobs wait).", off: "No scheduled job runs." },
+    { name: "healthSweep", label: "health sweep", kind: "development", trace: "ledger", every: "hourly check, weekly run", does: "Writes the weekly health report in #activity; only bugs that keep coming back become inbox tasks.", off: "No weekly sweep; `orchid sweep` still runs it." },
+    { name: "accountClaims", label: "account claims", kind: "plumbing", trace: "ledger", every: "5 minutes", does: "Keeps this project's claim on the account's shared stream slots fresh.", off: "Other projects on the account may take this project's slots." },
+    { name: "supervisorTimer", label: "supervisor", kind: "plumbing", trace: "activity", every: "every minute", does: "Marks stalled workers, hands failed work to fresh agents (not in Idle), relays answers, reminds you of questions, reloads the plugin.", off: "None of these: answers reach the orchestrator only when it asks." },
+    { name: "usageLimit", label: "usage limit", kind: "plumbing", trace: "ledger", every: "when the limit is hit; then every minute", does: "Pauses work at the usage limit and resumes it after the reset.", off: "Work still pauses at the limit, but resumes only on /orchid resume." },
+    { name: "crashRestart", label: "crash restart", kind: "plumbing", trace: "ledger", every: "after a crash", does: "Restarts a crashed orchestrator with backoff, and clears it after repeated crashes.", off: "A crash halts the orchestrator until /orchid resume." },
+    { name: "reconcile", label: "reconcile", kind: "plumbing", trace: "ledger", every: "each orchestrator start", does: "Marks agents whose sessions ended as abandoned or stalled, and reports orphans.", off: "Agents keep the status they had." },
+    { name: "discordSync", label: "Discord sync", kind: "plumbing", trace: "ledger", every: "2 seconds", does: "Mirrors the ledger to Discord: questions, polls, tags, archiving, Waiting on you, change windows.", off: "Discord shows no new ledger changes; commands and chat still work." },
+    { name: "hooks", label: "hooks", kind: "plumbing", trace: "ledger", every: "each tool call", does: "Claude Code hooks: refusals and guards (landing, delete, skill writes, Discord, source edits), the sandbox rewrite of Bash, agent and task status.", off: "Always on: these are safety rules.", safety: true },
+    { name: "usagePacing", label: "usage pacing", kind: "plumbing", trace: "activity", every: "5 minutes", does: "Lowers the stream cap when usage runs ahead of pace.", off: "Streams use maxStreams until the hard limit." },
+    { name: "idleTrigger", label: "idle trigger", kind: "plumbing", trace: "ledger", every: "5 minutes", does: "Turns on Idle once the release in idle.after exists.", off: "idle.after is ignored." },
+];
+export const ACTOR_NAMES = ACTORS.map((a) => a.name);
+export function actorSpec(name) {
+    return ACTORS.find((a) => a.name === name);
+}
+/** The config key that switches an actor. */
+export const switchKey = (name) => `actors.${name}`;
+/** Check the `actors` section; `file` names the config in errors. */
+export function actorSwitches(raw, file) {
+    if (raw === undefined)
+        return {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+        throw new Error(`${file}: actors must be an object of switches, such as {"autoLand": false}`);
+    for (const [k, v] of Object.entries(raw)) {
+        if (!ACTOR_NAMES.includes(k))
+            throw new Error(`${file}: actors.${k} is not an actor. Actors: ${ACTOR_NAMES.join(", ")}`);
+        if (typeof v !== "boolean")
+            throw new Error(`${file}: actors.${k} must be true or false`);
+        if (v === false && actorSpec(k).safety)
+            throw new Error(`${file}: actors.${k} cannot be turned off: its refusals and guards are safety rules, always on.`);
+    }
+    return raw;
+}
+export function actorOn(config, name) {
+    return actorSpec(name).safety === true || config.actors?.[name] !== false;
+}
+/**
+ * Whether an actor may run now: its switch is on, and Idle does not hold it. `kind` overrides
+ * the actor's kind for one run (a scheduled summary is plumbing; a scheduled sweep is not).
+ */
+export function actorHeld(ledger, config, name, kind = actorSpec(name).kind) {
+    if (!actorOn(config, name))
+        return "off";
+    if (kind === "development" && isIdle(ledger))
+        return "idle";
+    return undefined;
+}
+export function actorRuns(ledger, config, name, kind) {
+    return actorHeld(ledger, config, name, kind) === undefined;
+}
+/** "on your yes at 02:14" (Discord shows the time in the reader's zone), or "on your yes" without a time. */
+export function onYes(yes) {
+    const ms = yes.at ? Date.parse(yes.at) : NaN;
+    const q = yes.question !== undefined ? ` to #${yes.question}` : "";
+    return Number.isFinite(ms) ? `on your yes${q} at <t:${Math.round(ms / 1000)}:t>` : `on your yes${q}`;
+}
+/**
+ * One line saying what an actor did. Logged as the actor (never as "owner"); #activity shows it,
+ * batched, when the actor traces there. `to: "ledger"` keeps one line out of #activity when the
+ * same event already has its notice elsewhere (an alert, say).
+ */
+export function trace(ledger, name, line, o = {}) {
+    const spec = actorSpec(name);
+    const text = `${spec.label}: ${line.replace(/\s+$/, "").replace(/\.$/, "")}${o.yes ? `, ${onYes(o.yes)}` : ""}.`;
+    ledger.logEvent("actor.trace", { actor: name, line: text, to: o.to ?? spec.trace, ...(o.yes ? { yes: o.yes } : {}) }, name);
+    return text;
+}

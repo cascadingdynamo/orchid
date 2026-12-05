@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { OWNER } from "../../src/authority/index.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -10,6 +11,7 @@ import { FakeReleasePublisher } from "../../src/release/publisher.js";
 import { changelogVersion, checkVersioning, insertChangelog, planRelease, runRelease } from "../../src/release/release.js";
 import { realShell } from "../../src/update/update.js";
 import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+import { recordLanding } from "../../src/streams/work-state.js";
 
 const NOW = new Date("2026-12-05T12:00:00Z");
 
@@ -153,6 +155,20 @@ describe("the release gates", () => {
     expect(publisher.created[0]).toMatchObject({ tag: "v0.1.0", prerelease: true });
     expect(git(remote, "tag", "--list")).toBe("v0.1.0");
     expect(git(remote, "log", "-1", "--format=%s", "main")).toBe("chore(release): v0.1.0");
+    expect(publisher.created[0]!.notes).not.toContain("via Orchid");
+  });
+
+  it("ends the release commit and notes with \"via Orchid\" while attribution.orchid is on", async () => {
+    const remote = path.join(tempDir(), "remote.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+    const r = repo();
+    git(r, "remote", "add", "origin", remote);
+    git(r, "push", "-q", "origin", "main");
+    commit(r, "feat: a");
+    const publisher = new FakeReleasePublisher();
+    await runRelease({ root: r, config: releaseConfig({}), shell: realShell, now: NOW, repo: "o/n", publisher, viaOrchid: true });
+    expect(publisher.created[0]!.notes).toMatch(/\n\nvia Orchid$/);
+    expect(git(remote, "log", "-1", "--format=%B", "main").trim()).toBe("chore(release): v0.1.0\n\nvia Orchid");
   });
 });
 
@@ -174,6 +190,9 @@ describe("milestone proposals", () => {
     const o = { ledger: p.ledger, config: cfg(), root: r, shell: realShell, now: NOW };
     expect(proposeReleases(o)).toEqual([]);
     for (const t of p.ledger.listTasks()) p.ledger.updateTask(t.id, { status: t.id === t1.id ? "done" : "dropped" });
+    // Built on a branch is not released: the work must have landed.
+    expect(completeMilestones(p.ledger)).toEqual([]);
+    recordLanding(p.ledger, t1.id, { commit: "abc1234" });
     expect(completeMilestones(p.ledger)).toEqual(["M1"]);
     expect(proposeReleases({ ...o, config: cfg({ enabled: false }) })).toEqual([]);
     const asked = proposeReleases(o);
@@ -183,7 +202,7 @@ describe("milestone proposals", () => {
     expect(q.text).toContain('Milestone "M1" is complete. Release v0.1.0');
     expect(proposeReleases(o)).toEqual([]);
     expect(approvedProposals(p.ledger)).toEqual([]);
-    p.ledger.answerQuestion(q.id, "Approved");
+    p.ledger.answerQuestion(q.id, "Approved", OWNER);
     expect(approvedProposals(p.ledger).map((x) => x.milestone)).toEqual(["M1"]);
     expect(proposals(p.ledger)[0]!.status).toBe("approved");
     expect(proposeReleases({ ...o, config: cfg({ proposeOnMilestone: false }) })).toEqual([]);

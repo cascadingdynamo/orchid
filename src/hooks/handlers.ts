@@ -1,3 +1,5 @@
+import { idleRefusal, isIdle } from "../actors/index.js";
+import { editProblem, isAgentEnv, shellAuthorityProblem, tagWorkerCommand } from "../authority/index.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
@@ -94,6 +96,17 @@ export function hookRole(payload: HookPayload, ctx: HookContext): "orchestrator"
     return normalizePath(top) === ctx.project.paths.root ? "orchestrator" : "worker";
   } catch {
     return "worker";
+  }
+}
+
+/** The linked worktree `cwd` is in, when it is not the main checkout. */
+function linkedWorktree(cwd: string | undefined, root: string): string | undefined {
+  if (!cwd) return undefined;
+  try {
+    const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return top && normalizePath(top) !== root ? top : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -348,7 +361,7 @@ function docReadGuard(payload: HookPayload, ctx: HookContext): HookResult | unde
 }
 
 /** The command rewritten to run in the agent's stream's sandbox, if it has one. */
-function sandboxed(payload: HookPayload, ctx: HookContext, command: string): { name: string; command: string } | undefined {
+function sandboxed(payload: HookPayload, ctx: HookContext, command: string, run = command): { name: string; command: string } | undefined {
   const agent = ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id);
   if (!agent?.stream_id || !command.trim()) return undefined;
   const sb = streamSandbox(ctx.project.ledger, ctx.config, agent.stream_id);
@@ -356,7 +369,7 @@ function sandboxed(payload: HookPayload, ctx: HookContext, command: string): { n
   const stream = ctx.project.ledger.getStream(agent.stream_id);
   const worktree = agent.worktree_path ?? stream?.worktree ?? ctx.project.paths.root;
   ctx.project.ledger.logEvent("sandbox.command", { agent: agent.id, stream: agent.stream_id, sandbox: sb.name, command: command.slice(0, 300) }, "hook");
-  return { name: sb.name, command: wrapCommand(sb.sandbox, command, { cwd: payload.cwd ?? worktree, worktree, repo: ctx.project.paths.root }) };
+  return { name: sb.name, command: wrapCommand(sb.sandbox, run, { cwd: payload.cwd ?? worktree, worktree, repo: ctx.project.paths.root }) };
 }
 
 /** Let the call through, and add a note to the agent's context next to the tool result. */
@@ -490,9 +503,29 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
   if (tool === "Bash") {
     const refused = mainLandingGuard(payload, ctx, String(input.command));
     if (refused) return refused;
+    // Every agent: no command acts as someone else or writes a protected file (src/authority/bash.ts).
+    if (isAgentEnv(ctx.env) || payload.agent_id) {
+      const role = hookRole(payload, ctx);
+      const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+      const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, ctx.project.paths.root)) : undefined;
+      const problem = shellAuthorityProblem(String(input.command ?? ""), { kind: role, root: ctx.project.paths.root, worktree, cwd: payload.cwd, base: baseOf(ctx.config), remote: remoteOf(ctx.config) });
+      if (problem) {
+        ctx.project.ledger.logEvent("guard.denied", { tool, rule: "shell_authority", command: String(input.command ?? "").slice(0, 300) }, "hook");
+        return deny(`Orchid: ${problem}`);
+      }
+    }
   }
 
-  const wrapped = tool === "Bash" && payload.agent_id ? sandboxed(payload, ctx, String(input.command ?? "")) : undefined;
+  // A worker's command carries its own identity (src/authority/actor.ts): it inherited the orchestrator's.
+  const worker = tool === "Bash" && payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+  const run = tool === "Bash" && payload.agent_id ? tagWorkerCommand(String(input.command ?? ""), { session: payload.agent_id, agent: worker?.id }) : undefined;
+  const tagged = (r: HookResult): HookResult => {
+    if (!run || r.exitCode !== 0) return r;
+    const out = r.stdout ? (JSON.parse(r.stdout) as { hookSpecificOutput: Record<string, unknown> }) : { hookSpecificOutput: { hookEventName: "PreToolUse" } };
+    if (out.hookSpecificOutput.permissionDecision === "deny" || out.hookSpecificOutput.updatedInput) return r;
+    return { exitCode: 0, stdout: json({ hookSpecificOutput: { ...out.hookSpecificOutput, updatedInput: { ...input, command: run } } }) };
+  };
+  const wrapped = tool === "Bash" && payload.agent_id ? sandboxed(payload, ctx, String(input.command ?? ""), run) : undefined;
   const inSandbox = (w: { name: string; command: string }, note?: string): HookResult => ({
     exitCode: 0,
     stdout: json({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...input, command: w.command }, additionalContext: [note, `Orchid: this command ran in the ${w.name} sandbox.`].filter(Boolean).join("\n") } }),
@@ -515,7 +548,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
         { rule: "unwrapped_run", task: agent?.task_id, message: `\`${command.slice(0, 120)}\` runs ${kind} outside orchid run, so its result is not evidence.`, fix: wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined), spot: command },
         { agent: agent?.id ?? payload.agent_id ?? payload.session_id, hookCommand: ctx.config.hookCommand },
       );
-      if (w.show) return wrapped ? inSandbox(wrapped, w.show) : withContext(w.show);
+      if (w.show) return wrapped ? inSandbox(wrapped, w.show) : tagged(withContext(w.show));
     }
   }
 
@@ -543,7 +576,19 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     if (said || nudge) return withContext([said, nudge].filter(Boolean).join("\n"));
   }
 
-  if (hookRole(payload, ctx) !== "orchestrator") return OK;
+  // Every agent: the protected paths (src/authority), one list for workers and the orchestrator.
+  if (EDIT_TOOLS.has(tool)) {
+    const role = hookRole(payload, ctx);
+    const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+    const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, ctx.project.paths.root)) : undefined;
+    const problem = editProblem({ kind: role, tool, input: input as Record<string, unknown>, root: ctx.project.paths.root, worktree });
+    if (problem) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "protected_path", file: String(input.file_path ?? input.notebook_path ?? "") }, "hook");
+      return deny(`Orchid: ${problem}`);
+    }
+  }
+
+  if (hookRole(payload, ctx) !== "orchestrator") return tagged(OK);
 
   if (EDIT_TOOLS.has(tool)) {
     const file = String(input.file_path ?? input.notebook_path ?? "");
@@ -556,6 +601,12 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
       );
     }
     return OK;
+  }
+
+  // Idle: no new workers. canUseTool refuses this too; the hook holds it where that is not in the path.
+  if (SPAWN_TOOLS.has(tool) && isIdle(ctx.project.ledger)) {
+    ctx.project.ledger.logEvent("idle.refused", { tool, via: "hook" }, "hook");
+    return deny(idleRefusal("starting a worker", ctx.config.hookCommand));
   }
 
   if (SPAWN_TOOLS.has(tool) && ctx.config.requireLedgerEntryForAgents) {

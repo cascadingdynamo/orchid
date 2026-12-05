@@ -189,7 +189,7 @@ describe("skills in supervised sessions", () => {
     expect(s.options.settingSources).toContain("project");
     const can = s.options.canUseTool!;
     expect(await can("Skill", { skill: "release-notes" }, { agentId: "w1" })).toEqual({ allow: true });
-    expect(await can("Bash", { command: "python3 scripts/notes.py" }, { agentId: "w1" })).toEqual({ allow: true });
+    expect(await can("Bash", { command: "python3 scripts/notes.py" }, { agentId: "w1" })).toMatchObject({ allow: true, updatedInput: { command: expect.stringMatching(/\npython3 scripts\/notes\.py$/) } });
     expect((await can("Bash", { command: "ruby notes.rb" }, { agentId: "w1" })).allow).toBe(false);
     expect(t.alerts.some((a) => a.includes("While running the release-notes skill") && a.includes("skillBash"))).toBe(true);
     expect(t.ledger.eventsSince(0, "permission.denied").at(-1)!.payload).toMatchObject({ skill: "release-notes", agent: "w1" });

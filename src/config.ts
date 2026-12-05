@@ -10,6 +10,8 @@ import { DEFAULT_USAGE, type UsageConfig } from "./streams/usage.js";
 import type { ClaudeCodeConfig } from "./update/versions.js";
 import type { SandboxConfig } from "./sandbox/sandbox.js";
 import { healthConfig, type HealthConfig } from "./maintenance/health-config.js";
+import { actorSwitches, idleConfig, type ActorSwitches, type IdleConfig } from "./actors/index.js";
+import { attributionConfig, DEFAULT_ATTRIBUTION, type AttributionConfig } from "./attribution/attribution.js";
 
 /** A kind of test, build or check run through `orchid run`. */
 export interface JobKind {
@@ -105,6 +107,10 @@ export interface OrchidConfig {
    * `archiveAfterDays` as refs/archive/<name>. Unmerged branches are never deleted.
    */
   branches: { cleanup: boolean; archiveAfterDays: number };
+  /** Switches for the parts that act on their own (src/actors/registry.ts); each is on unless set to false. */
+  actors: ActorSwitches;
+  /** Idle mode: the orchestrator chats, nothing develops. `after` turns it on once that release tag exists. */
+  idle: IdleConfig;
   /** Remind the owner once about a question left open this many minutes while the orchestrator is idle. 0 turns it off. */
   questionReminderMinutes: number;
   /**
@@ -220,7 +226,7 @@ export interface OrchidConfig {
     pollWinners: number;
   };
   /**
-   * kinetic's standard checks, as presets `orchid standards` runs: "conventional-commits",
+   * common standard checks, as presets `orchid standards` runs: "conventional-commits",
    * "docs-check", "contract-kits" (with `contracts`), and "risk-review" (review depth by risk).
    */
   standards: string[];
@@ -234,6 +240,12 @@ export interface OrchidConfig {
   release: ReleaseConfig;
   /** Claude Code plugins every session in this project needs, as "name@marketplace". `orchid init` enables them; `orchid skills` flags missing ones. */
   requiredPlugins: string[];
+  /**
+   * Credit lines (src/attribution/attribution.ts). `claude`: Claude Code's Co-Authored-By and
+   * "Generated with Claude Code" lines, set through .claude/settings.json by orchid init. `orchid`:
+   * a "via Orchid" line on the PRs and releases Orchid creates. Both on by default.
+   */
+  attribution: AttributionConfig;
 }
 
 export const CONFIG_FILE = "orchid.config.json";
@@ -269,12 +281,15 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   updates: { pluginReload: "idle" },
   skillBash: ["node", "npx", "python3", "python", "ls", "cat", "head", "tail", "wc", "jq", "grep", "find"],
   requiredPlugins: [],
+  attribution: DEFAULT_ATTRIBUTION,
   health: healthConfig(undefined),
   docs: docsConfig(undefined),
   intake: { specFiles: 5 },
   skills: { cap: 10, retireAfterDays: 30 },
   modularity: { window: 6 },
   branches: { cleanup: true, archiveAfterDays: 14 },
+  actors: {},
+  idle: {},
   comments: { maxRatio: 0.35 },
   maintenance: { share: 0.2, windowDays: 7, sweepDays: 7, pollWinners: 2 },
   standards: ["risk-review"],
@@ -321,6 +336,7 @@ export function loadConfig(root: string): OrchidConfig {
   config.docs = docsConfig((raw as { docs?: Partial<DocsConfig> }).docs);
   config.identity = identityConfig((raw as { identity?: Partial<IdentityConfig> }).identity);
   config.release = releaseConfig((raw as { release?: Partial<ReleaseConfig> }).release);
+  config.attribution = attributionConfig((raw as { attribution?: unknown }).attribution, CONFIG_FILE);
   try {
     new RegExp(config.health.include);
   } catch {
@@ -331,6 +347,8 @@ export function loadConfig(root: string): OrchidConfig {
   config.branches = { ...DEFAULT_CONFIG.branches, ...((raw as Partial<OrchidConfig>).branches ?? {}) };
   if (typeof config.branches.cleanup !== "boolean") throw new Error(`${CONFIG_FILE}: branches.cleanup must be true or false`);
   if (!Number.isInteger(config.branches.archiveAfterDays) || config.branches.archiveAfterDays < 1) throw new Error(`${CONFIG_FILE}: branches.archiveAfterDays must be a whole number of days, 1 or more`);
+  config.actors = actorSwitches((raw as { actors?: unknown }).actors, CONFIG_FILE);
+  config.idle = idleConfig((raw as { idle?: unknown }).idle, CONFIG_FILE);
   config.skills = { ...DEFAULT_CONFIG.skills, ...((raw as Partial<OrchidConfig>).skills ?? {}) };
   config.intake = { ...DEFAULT_CONFIG.intake, ...((raw as Partial<OrchidConfig>).intake ?? {}) };
   config.questions = { ...DEFAULT_CONFIG.questions, ...((raw as Partial<OrchidConfig>).questions ?? {}) };
@@ -486,10 +504,15 @@ export function loadConfig(root: string): OrchidConfig {
  * Gates added after the first block-mode projects, which stay in warn until a project sets them
  * itself, whatever its `enforcement` (Marc: "keep warn mode as the default for new gates").
  */
-export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments"]);
+export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments", "attribution"]);
 
-/** Gates that block unless a project turns them down itself: deleting files needs the owner (Marc, 2026-12-05). */
-export const BLOCK_BY_DEFAULT: ReadonlySet<string> = new Set(["delete"]);
+/**
+ * Gates that block unless a project turns them down itself: deleting files needs the owner (Marc,
+ * 2026-12-05); so does calling work done with an incomplete self-check, or closing an issue with
+ * points the verifier has not checked (the first self-run went past 1,199 warn-mode warnings).
+ * Past these, only the owner decides, through a question; an agent's reason does not count.
+ */
+export const BLOCK_BY_DEFAULT: ReadonlySet<string> = new Set(["delete", "selfcheck", "close_verify"]);
 
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
 export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, gate?: string): Enforcement {

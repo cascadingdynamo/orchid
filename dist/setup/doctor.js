@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CONFIG_FILE, loadConfig } from "../config.js";
+import { claudeAttributionProblem } from "../attribution/attribution.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
 import { listSkills } from "../skills/skills.js";
 import { authProblem, parseAuthStatus } from "../supervisor/auth.js";
@@ -114,6 +115,10 @@ export function projectChecks(o) {
     const settings = [".claude/settings.json", ".claude/settings.local.json"].map((f) => (existsSync(path.join(root, f)) ? readFileSync(path.join(root, f), "utf8") : "")).join("\n");
     const hooks = /orchid(\.js)?["']? hook |orchid hook /.test(settings) || settings.includes(`"${ORCHID_PLUGIN}": true`);
     out.push(hooks ? { name: "Hooks", level: "ok", detail: "Orchid's hooks or plugin are in .claude/settings" } : { name: "Hooks", level: "fail", detail: "Claude Code will not call Orchid", fix: "orchid init" });
+    const credit = claudeAttributionProblem(root, config.attribution);
+    out.push(credit
+        ? { name: "Attribution", level: "warn", detail: credit, fix: "orchid init (it writes Claude Code's attribution setting to match)" }
+        : { name: "Attribution", level: "ok", detail: `Claude Code's credit lines ${config.attribution.claude ? "on" : "off"}, "via Orchid" ${config.attribution.orchid ? "on" : "off"}` });
     const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings.includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
     out.push(report.missing.length
         ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.join(", ")}`, fix: report.missing.map((p) => `claude plugin install ${p} --scope project`).join("; ") }

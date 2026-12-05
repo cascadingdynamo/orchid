@@ -32,14 +32,14 @@ describe("question types", () => {
 
   it("refuse combinations that don't fit the type", () => {
     const now = Date.parse("2026-12-04T00:00:00Z");
-    expect(normalizeQuestion({ text: "Go?" }, now).kind).toBe("confirm");
-    expect(normalizeQuestion({ text: "Which?", options: ["a", "b"] }, now).kind).toBe("choose");
+    expect(normalizeQuestion({ text: "Go?", recommend: "approve", why: "w" }, now).kind).toBe("confirm");
+    expect(normalizeQuestion({ text: "Which?", options: ["a", "b"], recommend: "a", why: "w" }, now).kind).toBe("choose");
     expect(() => normalizeQuestion({ text: "Go?", kind: "confirm", options: ["a", "b"] }, now)).toThrow(/takes no options/);
     expect(() => normalizeQuestion({ text: "Which?", kind: "choose", options: opts(26) }, now)).toThrow(/1 to 25/);
     // No silent defaults: nothing is ever picked for the owner.
     expect(() => normalizeQuestion({ text: "Rank?", kind: "poll", options: opts(3), default_answer: "Option 1" }, now)).toThrow(/no default/);
     expect(() => normalizeQuestion({ text: "Which?", options: ["a", "b"], expires_hours: 2 }, now)).toThrow(/for polls only/);
-    const poll = normalizeQuestion({ text: "Next?", kind: "poll", options: opts(3), expires_hours: 2 }, now);
+    const poll = normalizeQuestion({ text: "Next?", kind: "poll", options: opts(3), expires_hours: 2, recommend: "Option 1", why: "w" }, now);
     expect(poll).toMatchObject({ default_answer: null, expires_at: "2026-12-04T02:00:00.000Z", multi: false });
     expect(pollAnswer({ ...poll, multi: false }, [0, 0, 0])).toBeUndefined();
     expect(pollAnswer({ ...poll, multi: false }, [0, 0, 2])).toBe("Option 3");
@@ -48,13 +48,15 @@ describe("question types", () => {
 
   it("show five or more choices as a dropdown, and take the owner's pick", async () => {
     const t = await setup();
-    const q = t.ledger.askQuestion({ text: "Which stream next?", options: opts(6) });
+    const q = t.ledger.askQuestion({ text: "Which stream next?", options: opts(6), recommend: "Option 5", why: "Test reason." });
     await t.bot.sync();
     const msg = t.client.inChannel("inbox").at(-1)!;
-    expect(msg.select).toEqual({ id: `q:${q.id}:select`, placeholder: "Choose…", options: opts(6) });
-    await t.client.choose(msg.id, ["Option 5"], "someone-else");
+    // The recommended option comes first, with ⭐; the reason names it, since a dropdown hides it.
+    expect(msg.select).toEqual({ id: `q:${q.id}:select`, placeholder: "Choose…", options: ["⭐ Option 5", "Option 1", "Option 2", "Option 3", "Option 4", "Option 6"] });
+    expect(msg.content).toContain("⭐ Recommended: **Option 5**. Test reason.");
+    await t.client.choose(msg.id, ["⭐ Option 5"], "someone-else");
     expect(t.ledger.getQuestion(q.id)!.status).toBe("open");
-    await t.client.choose(msg.id, ["Option 5"], OWNER);
+    await t.client.choose(msg.id, ["⭐ Option 5"], OWNER);
     expect(t.ledger.getQuestion(q.id)).toMatchObject({ status: "answered", answer: "Option 5" });
   });
 
@@ -72,8 +74,8 @@ describe("question types", () => {
 
   it("post a poll that the owner's vote settles; with no votes it picks nothing and stays open", async () => {
     const t = await setup();
-    const voted = t.ledger.askQuestion({ text: "Colour?", kind: "poll", options: ["Red", "Blue"], expires_hours: 24 });
-    const quiet = t.ledger.askQuestion({ text: "Order?", kind: "poll", options: ["A", "B", "C"], expires_hours: 1 });
+    const voted = t.ledger.askQuestion({ text: "Colour?", kind: "poll", options: ["Red", "Blue"], expires_hours: 24, recommend: "Red", why: "Test reason." });
+    const quiet = t.ledger.askQuestion({ text: "Order?", kind: "poll", options: ["A", "B", "C"], expires_hours: 1, recommend: "A", why: "Test reason." });
     await t.bot.sync();
     const polls = t.client.inChannel("inbox").filter((m) => m.poll);
     expect(polls.map((m) => [m.poll!.answers, m.poll!.hours])).toEqual([
@@ -89,7 +91,7 @@ describe("question types", () => {
     expect(t.ledger.getQuestion(quiet.id)).toMatchObject({ status: "open", answer: null });
     const card = t.client.sent.find((m) => m.id === t.ledger.getQuestion(quiet.id)!.discord_message_id)!;
     expect(card.content).toContain("nothing was picked");
-    expect(card.buttons!.map((b) => b.label)).toEqual(["A", "B", "C", "Answer later", "Note"]);
+    expect(card.buttons!.map((b) => b.label)).toEqual(["⭐ A", "B", "C", "Answer later", "Note"]);
     await t.bot.sync(); // closing again does nothing
     expect(t.ledger.listEvents({ kind: "question.poll_closed" })).toHaveLength(2);
     await t.client.press(card.id, `q:${quiet.id}:o1`, OWNER);
@@ -105,7 +107,7 @@ describe("question types", () => {
       const code = await runCli(argv, { cwd: t.repo, env: { PATH: process.env.PATH }, out: (x) => out.push(x), err: (x) => err.push(x) });
       return { code, out: out.join("\n"), err: err.join("\n") };
     };
-    expect((await run(["question", "ask", "Which way?", "--type", "poll", "--options", "a,b", "--expires", "3"])).out).toBe("1");
+    expect((await run(["question", "ask", "Which way?", "--type", "poll", "--options", "a,b", "--expires", "3", "--recommend", "a", "--why", "Test reason."])).out).toBe("1");
     expect(t.ledger.getQuestion(1)).toMatchObject({ kind: "poll", default_answer: null });
     expect((await run(["question", "ask", "Which colour?", "--type", "poll", "--options", "a,b", "--default", "b"])).err).toMatch(/no default/);
     const bad = await run(["question", "ask", "Ship it?", "--type", "confirm", "--options", "yes,no"]);

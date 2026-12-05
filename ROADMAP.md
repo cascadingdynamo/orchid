@@ -11,10 +11,10 @@ budgets, doc checks, `orchid setup` and `doctor`, releases, Discord channels by 
 account across projects, `orchid adopt`, and GitLab and Gitea beside GitHub. CI runs on
 Ubuntu and Windows. Everything is tested offline against fakes; phase 11 is the first real use.
 
-## 11. Ready to run Kinetic
+## 11. Ready for a large project
 
-Deadline: Saturday 2026-12-05 at noon (MST), when Orchid starts running Kinetic, a large
-project, on this machine (Arch-based Linux, Node 26). Stability beats new features: fix what
+Deadline: Saturday 2026-12-05 at noon (MST), when Orchid starts running a large
+project on this machine (Arch-based Linux, Node 26). Stability beats new features: fix what
 real use breaks, by class, in shared code. No refactors and no new features in this phase.
 
 Done when: Orchid has supervised itself on this repo for several hours with at least two
@@ -24,7 +24,7 @@ and v0.1.0 is released with `orchid release`.
 ### adopt drafts a config Orchid accepts (#19)
 
 The config `orchid adopt` writes fails Orchid's own validation (maxStreams 2 is below the
-lanes' 3 minimum slots), so adopt, apply, setup fails on every project. Kinetic is next.
+lanes' 3 minimum slots), so adopt, apply, setup fails on every project. A large project is next.
 
 Done when: every config adopt or init can write passes `loadConfig`, with a test.
 
@@ -40,10 +40,10 @@ and a test covers both.
 The run itself is the test (old "Test locally" items 1 to 4): Discord control, hooks across
 `/clear`, the supervisor's clears and checkpoints over hours, and the real Agent SDK and
 discord.js adapters. File every problem as an issue labelled `bug` with what happened and
-the log lines, then fix the ones that would hurt a long Kinetic run first.
+the log lines, then fix the ones that would hurt a long run on a large project first.
 
 Done when: several hours of supervised work show at least two clears with checkpoints, no
-lost work, and no open bug that would stop a Kinetic run.
+lost work, and no open bug that would stop a run on a large project.
 
 ### Install the README way (#17)
 
@@ -55,7 +55,7 @@ with no stderr.
 
 ### adopt counts tests by import, not by file name (#18)
 
-Kinetic will be adopted with `orchid adopt`, so its drafts must not invent foundation tasks
+A large project will be adopted with `orchid adopt`, so its drafts must not invent foundation tasks
 for well-tested files.
 
 Done when: adopt on this repo no longer reports "no tests found" for `src/cli/app.ts`,
@@ -65,8 +65,8 @@ Done when: adopt on this repo no longer reports "no tests found" for `src/cli/ap
 
 From the old "Test locally" list: `orchid update` under `orchid supervise` across a task
 boundary, including a deliberately broken build that must roll back; `orchid skills`
-listing the plugin's skills; `orchid health baseline` and `orchid docs check` on kinetic
-(read only) compared with its own `docs:check`; `orchid github doctor` and the issue sync
+listing the plugin's skills; `orchid health baseline` and `orchid docs check` on a large
+project (read only) compared with its own `docs:check`; `orchid github doctor` and the issue sync
 on this repo. GitLab and Codeberg checks wait for phase 13.
 
 Done when: each check has passed once, or has an issue filed for what failed.
@@ -94,7 +94,7 @@ Done when: the Windows CI jobs pass and `continue-on-error` is gone from
 
 ## 13. Later
 
-Not before Kinetic runs well on Orchid.
+Not before a large project runs well on Orchid.
 
 ### Foundations: split the largest files
 

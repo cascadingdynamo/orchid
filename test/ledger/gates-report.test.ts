@@ -61,7 +61,7 @@ class FakeCi implements CiSource {
 
 describe("orchid ci sync", () => {
   it("records GitHub checks on the head commit as a ci run that the done gate can require", async () => {
-    const repo = repoWith({ enforcement: "block", checks: { requiredKinds: ["ci"] } });
+    const repo = repoWith({ enforcement: "block", gates: { selfcheck: "off" }, checks: { requiredKinds: ["ci"] } });
     const ci = new FakeCi();
     await orchid(repo, ["task", "add", "T1", "x", "--status", "verifying"]);
     await orchid(repo, ["run", "test", "--task", "T1", "--", "true"]);
@@ -84,6 +84,6 @@ describe("orchid ci sync", () => {
     const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     expect(l.listRuns({ task_id: "T1" }).filter((r) => r.kind === "ci").map((r) => r.exit_code)).toEqual([1, 0]);
     l.close();
-    expect((await orchid(repo, ["task", "done", "T1"])).out).toBe("T1: done");
+    expect((await orchid(repo, ["task", "done", "T1"])).out).toBe("T1: built");
   });
 });

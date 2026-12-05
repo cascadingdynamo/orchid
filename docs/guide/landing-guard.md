@@ -15,7 +15,13 @@ anywhere; and a `git push` that updates main (`main`, `HEAD:main`, `@`, `x:refs/
 `orchid stream pr` and `orchid stream merge`. It checks only the project's own repository and
 its worktrees; git in any other repository (a scratch repo under /tmp, say) is not checked.
 
-Everyday commands pass: bringing main up to date (`git pull`, `git pull --ff-only`,
+This hook does not refuse the commands below, but the shell policy for agents
+([Who may do what](authority.md#what-is-enforced)) is stricter for the orchestrator in the main
+checkout: there it may bring main up to date only with `git merge --ff-only origin/main` or
+`git pull --ff-only`, and runs no other command that writes the working tree; `--exec` options
+are refused for every agent.
+
+Everyday commands pass this hook: bringing main up to date (`git pull`, `git pull --ff-only`,
 `git merge --ff-only origin/main`, `git merge -X theirs origin/main`,
 `git reset --hard origin/main`, `git branch -f main origin/main`, and `git merge FETCH_HEAD`
 after `git fetch origin main`, though not after fetching anything else), moving main back

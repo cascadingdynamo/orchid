@@ -1,4 +1,5 @@
 import path from "node:path";
+import { actor as callerOf, requireOwner } from "../authority/index.js";
 import { Option } from "commander";
 import { applyApproved, listArchiveRequests, moveToArchive, checkPaths, requestArchive } from "../archive/archive.js";
 import { loadConfig } from "../config.js";
@@ -13,11 +14,7 @@ import { listSkills } from "../skills/skills.js";
 /** `orchid schedule`, `archive`, `sandbox`, `skill`, `recall` and `decisions`. */
 export function registerOpsCommands(program, ctx) {
     const { deps } = ctx;
-    const actor = () => deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner";
-    const ownerOnly = (what) => {
-        if (deps.env.ORCHID_ROLE)
-            throw new Error(`${what} is for the owner. Ask with \`orchid question ask\`.`);
-    };
+    const actor = () => callerOf(deps.env).id;
     const config = () => loadConfig(ctx.open().paths.root);
     // ---- schedules -------------------------------------------------------------
     const schedule = program.command("schedule").description("Jobs at plain-English times: the sweep, a summary to Discord, or a message for the orchestrator.");
@@ -104,7 +101,7 @@ export function registerOpsCommands(program, ctx) {
         .action((paths, opts) => {
         const p = ctx.open();
         if (opts.now) {
-            ownerOnly("--now");
+            requireOwner(callerOf(deps.env), "archive.now");
             const to = moveToArchive(p.paths.root, checkPaths(p.paths.root, paths), { reason: opts.reason, by: actor() });
             p.ledger.logEvent("archive.done", { paths, to, kind: "file" }, actor());
             return deps.out(`Moved to ${to}/ (see ARCHIVED.md there). Commit the move.`);
@@ -124,7 +121,7 @@ export function registerOpsCommands(program, ctx) {
         .description("Carry out approved requests now (the daemon does this every minute).")
         .action(() => {
         const p = ctx.open();
-        const done = applyApproved(p.ledger, p.paths.root, { after: (x) => afterRetire(p.ledger, p.paths.root, x) });
+        const done = applyApproved(p.ledger, p.paths.root, { after: (x) => afterRetire(p.ledger, p.paths.root, x, actor()), by: actor() });
         deps.out(done.length ? done.map((r) => `Archived ${r.paths.join(", ") || r.kind} to ${r.archived_to}.`).join("\n") : "Nothing approved to archive.");
     });
     // ---- sandboxes -----------------------------------------------------------------
@@ -133,7 +130,7 @@ export function registerOpsCommands(program, ctx) {
         .command("set <stream> <name>")
         .description('Give a stream a sandbox by name, "off" to run it here, or "default" for the project\'s.')
         .action((stream, name) => {
-        ownerOnly("Choosing a sandbox");
+        requireOwner(callerOf(deps.env), "sandbox");
         const p = ctx.open();
         if (!p.ledger.getStream(stream))
             throw new Error(`No stream ${stream}.`);
@@ -206,7 +203,7 @@ export function registerOpsCommands(program, ctx) {
             .command(`${cmd} <name>`)
             .description(`Turn one skill ${value} for this project (skillOverrides in .claude/settings.local.json; plugin skills go by their plugin).`)
             .action((name) => {
-            ownerOnly(`Turning skills ${value}`);
+            requireOwner(callerOf(deps.env), "skills.toggle");
             setSkillOverride(ctx.open().paths.root, name, value);
             deps.out(`${name} is ${value} for this project. A session started from now on sees it.`);
         });
@@ -216,7 +213,7 @@ export function registerOpsCommands(program, ctx) {
         .description("Add the skills the owner approved now (the daemon does this every minute).")
         .action(() => {
         const p = ctx.open();
-        const done = applyProposals(p.ledger, p.paths.root);
+        const done = applyProposals(p.ledger, p.paths.root, new Date(), actor());
         deps.out(done.length ? done.map((x) => `Added ${x.extends ?? x.name}.`).join("\n") : "No approved proposals.");
     });
     // ---- recall -------------------------------------------------------------------------
@@ -295,7 +292,7 @@ export function registerOpsCommands(program, ctx) {
         .description("Carry out approved merges now (the daemon does this every minute).")
         .action(() => {
         const p = ctx.open();
-        const done = applyMerges(p.ledger, p.paths.root, loadConfig(p.paths.root).docs);
+        const done = applyMerges(p.ledger, p.paths.root, loadConfig(p.paths.root).docs, new Date(), actor());
         deps.out(done.length ? done.map((m) => `Merged ${m.supersedes.join(", ")} into ${m.file}.`).join("\n") : "No approved merges.");
     });
     decisions

@@ -16,6 +16,12 @@ New gates start in warn mode. Modes come in layers:
   review of the final commit, and evidence on that commit. A high-risk task is strict and a
   medium one is at least block.
 
+Three gates keep claims honest ([built, landed, verified](honesty.md)): `selfcheck` (the worker's
+self-check at done, checked last), `repro` (a bug from an issue is reproduced by a fresh verifier before its
+task is ready; features skip it) and `close_verify` (an issue stays open until the verifier checked every point on
+the default branch; off closes it on landing). `selfcheck` and `close_verify` block by
+default; past them only the owner's yes to a question counts, never an agent's reason.
+
 `orchid gates show` lists the modes, and the board shows them. `orchid gates report` says
 which gates still fire and which streams are ready for block mode.
 
@@ -30,6 +36,10 @@ All are off by default; the node and python presets turn on `fileLines` with a b
   cannot get worse, and each improvement tightens the bar (`orchid health --write`).
 - The first run writes bars for what is over budget today, so nothing is flagged
   retroactively.
+- Bars tighten only when work lands on main: the tightened file reaches main with the branch.
+  Each branch is judged against the bars where it started (the parent of its first own
+  commit), so a bar tightened later applies only to branches started after it, even once main
+  is merged into an older branch.
 
 `orchid check` judges only what the branch adds: its duplicate scan skips blocks a file
 already had at the merge base, and what warn mode would refuse is logged once per task and
@@ -48,8 +58,10 @@ When getting worse is right:
 
 - **A planned regression** in the plan ("## Planned regressions", with a limit, an end date
   and a reason), approved with the plan.
-- **An exception:** `orchid ratchet allow <metric> <scope> --task <id> --reason "..."`. An
-  agent's request is a yes/no question for you. Strict tasks get none.
+- **An exception:** `orchid ratchet allow <metric> <scope> --task <id> --reason "..."`. For a
+  warn-only metric it is recorded with its reason and applies at once, without asking you;
+  only a blocking metric (type or lint errors, or any metric with `health.blockVanity`) asks
+  you yes or no. Strict tasks get none.
 - **A spike:** `orchid task spike <id>` skips the ratchets, but its stream cannot merge until
   they pass, whether Orchid merges it or someone runs `orchid stream merge`.
 
@@ -58,12 +70,13 @@ reviewer flags gaming (`orchid task review <id> --verdict gaming`), which counts
 
 ## Maintenance
 
-`orchid sweep` (and the daemon, weekly) files maintenance candidates in the inbox: the largest
-files, hotspots, duplicated code, areas without tests, bugs that keep coming back, and stale
-docs. Each has a cost and a benefit, and a weekly poll lets you rank them. Your top picks move
-into the `maintenance` lane, which gets about 20% of stream time (`maintenance.share`); with no
-votes nothing is picked and the poll waits for you. Plans
-and handoffs list "Redo-better candidates".
+`orchid sweep` (and the daemon, weekly) looks at the largest files, hotspots, duplicated code,
+areas without tests, stale docs and bugs that keep coming back. Metric findings are notes in a
+short weekly report in #activity, with the notes agents recorded instead of tasks: never inbox
+tasks, never a poll. Only a bug that keeps coming back becomes a task, in the inbox under Next
+release ([what the work serves](direction.md)). Promoted maintenance work runs in the
+`maintenance` lane, which gets about 20% of stream time (`maintenance.share`). Plans and
+handoffs list "Redo-better candidates".
 
 ## Standard checks
 
@@ -77,7 +90,8 @@ and handoffs list "Redo-better candidates".
 
 - **Covered code.** A doc says what it covers with `<!-- orchid:covers src/parser/** -->`, or
   in `docs.map`, or in `docs/doc-map.json`. A branch that changes covered code without
-  touching its doc is flagged, unless a commit says `Docs: unaffected — <reason>`. Workers get
+  touching its doc is flagged, unless the commit that changed it says `Docs: unaffected — <reason>`
+  (the note covers that commit's files only, not the rest of the branch). Workers get
   a nudge before they edit covered code, and the done gate warns.
 - **Staleness.** After `docs.staleAfterCommits` (10) commits to its code, a doc is stale until
   it changes or `orchid docs verify <doc>` marks it checked. Stale docs become maintenance
@@ -116,7 +130,7 @@ gives any project the habits that keep that look consistent.
   files written by Claude Code. The done gate catches everything else, including copies,
   downloads and generated files.
 - **The project's own look tests are evidence.** List them in `identity.lookTests`, such as
-  kinetic's look-guard. A task whose branch changes UI files (`identity.ui`: stylesheets,
+  a look-guard script. A task whose branch changes UI files (`identity.ui`: stylesheets,
   components and pages by default) then needs a passing
   `orchid run look --task <id> -- <command>` on its commit.
 - **Before and after screenshots.** UI work posts them with

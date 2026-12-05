@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { OWNER } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { forecast, warnAhead } from "../../src/schedule/forecast.js";
@@ -51,7 +52,7 @@ describe("usage forecast for scheduled jobs", () => {
 
     // Moving it after the reset runs it once that window resets.
     const [a] = warnAhead(p.ledger, NOW, [week(0.3), session], 0.9, "UTC").filter((x) => x.risk.schedule.id === "prs");
-    p.ledger.answerQuestion(a!.question, "Move it after the reset");
+    p.ledger.answerQuestion(a!.question, "Move it after the reset", OWNER);
     const ok = () => ({ level: "ok" as const });
     expect(tick(p.ledger, at("2026-12-04T14:00:00Z"), ok, "UTC").run.map((s) => s.id)).not.toContain("prs");
     expect(tick(p.ledger, at("2026-12-04T15:01:00Z"), ok, "UTC").run.map((s) => s.id)).toContain("prs");
@@ -66,7 +67,7 @@ describe("usage forecast for scheduled jobs", () => {
     const config = { ...DEFAULT_CONFIG };
     const before = usageBudget(p.ledger, config, NOW, undefined);
     const [a] = warnAhead(p.ledger, NOW, [week(0.8)], 0.9, "UTC");
-    p.ledger.answerQuestion(a!.question, "Reserve usage for it");
+    p.ledger.answerQuestion(a!.question, "Reserve usage for it", OWNER);
     tick(p.ledger, NOW + 60_000, () => ({ level: "ok" }), "UTC");
     const after = usageBudget(p.ledger, config, NOW + 60_000, undefined);
     expect(before.level).not.toBe("hard");

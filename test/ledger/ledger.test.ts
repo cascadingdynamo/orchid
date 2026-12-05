@@ -1,4 +1,5 @@
 import path from "node:path";
+import { OWNER } from "../../src/authority/index.js";
 import Database from "../../src/db/sqlite.js";
 import { describe, expect, it } from "vitest";
 import { Ledger } from "../../src/ledger/ledger.js";
@@ -110,12 +111,12 @@ describe("tasks and questions", () => {
 
   it("answers an open question once", () => {
     const ledger = memory();
-    const q = ledger.askQuestion({ text: "Merge?", options: ["yes", "no"], agent_id: "orch-1" });
+    const q = ledger.askQuestion({ text: "Merge?", options: ["yes", "no"], agent_id: "orch-1", recommend: "yes", why: "Test reason." });
     expect(ledger.listQuestions("open")).toHaveLength(1);
-    ledger.answerQuestion(q.id, "yes");
+    ledger.answerQuestion(q.id, "yes", OWNER);
     expect(ledger.listQuestions("open")).toHaveLength(0);
     expect(ledger.getQuestion(q.id)).toMatchObject({ status: "answered", answer: "yes", options: ["yes", "no"] });
-    expect(() => ledger.answerQuestion(q.id, "no")).toThrow(/already/);
+    expect(() => ledger.answerQuestion(q.id, "no", OWNER)).toThrow(/already/);
   });
 });
 

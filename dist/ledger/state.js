@@ -39,7 +39,7 @@ export function renderStateMarkdown(s) {
         out.push("No tasks.");
     }
     else {
-        out.push(table(["id", "status", "title", "owner", "depends on", "roadmap"], s.tasks.map((t) => [t.id, t.status, t.title, t.owner_agent, t.depends_on.join(", "), t.roadmap_ref])));
+        out.push(table(["id", "status", "title", "owner", "depends on", "roadmap"], s.tasks.map((t) => [t.id, s.labels?.[t.id] ?? (t.status === "done" ? "built" : t.status), t.title, t.owner_agent, t.depends_on.join(", "), t.roadmap_ref])));
     }
     out.push("");
     if (s.warnings)

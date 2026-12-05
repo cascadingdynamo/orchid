@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Ledger, Task } from "../ledger/ledger.js";
+import { foundBy } from "../direction/record.js";
 import type { Severity } from "../ledger/schema.js";
 
 /**
@@ -19,6 +20,8 @@ export interface Issue {
   milestone?: string | null;
   url?: string;
   body?: string;
+  /** Who filed it (login); owner-filed issues are never dropped as not reproducible. */
+  author?: string;
   /** REST id (for sub-issues) and GraphQL node id (for Projects). */
   id?: number;
   nodeId?: string;
@@ -44,6 +47,8 @@ export interface PullRequest {
   body: string;
   state: "open" | "closed";
   merged: boolean;
+  /** The commit the merge made on the base branch (a squash or merge commit), once merged. */
+  mergeCommitSha?: string;
 }
 
 /** What the logged-in gh may do here, from `orchid github doctor`. */
@@ -221,9 +226,10 @@ export class GhIssueSource implements IssueSource {
       body: string | null;
       state: "open" | "closed";
       merged_at: string | null;
+      merge_commit_sha?: string | null;
     }[];
     const r = rows[0];
-    return r ? { number: r.number, url: r.html_url, body: r.body ?? "", state: r.state, merged: !!r.merged_at } : undefined;
+    return r ? { number: r.number, url: r.html_url, body: r.body ?? "", state: r.state, merged: !!r.merged_at, ...(r.merged_at && r.merge_commit_sha ? { mergeCommitSha: r.merge_commit_sha } : {}) } : undefined;
   }
 
   comments(number: number, limit: number): Promise<IssueComment[]> {
@@ -272,6 +278,7 @@ interface RawIssue {
   milestone?: { title: string } | null;
   html_url: string;
   pull_request?: unknown;
+  user?: { login?: string } | null;
 }
 
 function fromRaw(r: RawIssue): Issue {
@@ -286,6 +293,7 @@ function fromRaw(r: RawIssue): Issue {
     labels: r.labels.map((l) => l.name),
     milestone: r.milestone?.title ?? null,
     url: r.html_url,
+    author: r.user?.login ?? undefined,
   };
 }
 
@@ -404,6 +412,12 @@ export async function syncIssues(ledger: Ledger, source: IssueSource, label: str
       continue;
     }
     const { lane, severity } = laneAndSeverity(issue.labels);
+    // The body and author, for the task's "Done when" lines, the close checklist and the verify step.
+    if (issue.body !== undefined && ledger.getSetting(`github.body:${issue.number}`) !== issue.body) ledger.setSetting(`github.body:${issue.number}`, issue.body);
+    if (issue.author && ledger.getSetting(`github.author:${issue.number}`) !== issue.author) ledger.setSetting(`github.author:${issue.number}`, issue.author);
+    // The labels, for what kind of task it is (a bug is reproduced before it is planned).
+    const labels = JSON.stringify(issue.labels);
+    if (ledger.getSetting(`github.labels:${issue.number}`) !== labels) ledger.setSetting(`github.labels:${issue.number}`, labels);
     if (!task) {
       if (issue.state === "closed") continue;
       task = ledger.addTask({ id, title: issue.title, status: "inbox", issue: issue.number, lane, severity, milestone: issue.milestone ?? undefined });
@@ -447,7 +461,7 @@ export async function syncIssues(ledger: Ledger, source: IssueSource, label: str
       const stream = task.stream_id ? ` in stream ${task.stream_id}` : "";
       const text: Record<string, string> = {
         running: `Orchid started work on this${stream}.`,
-        verifying: `The work${stream} is finished and being verified.`,
+        verifying: `The work${stream} is built and in review.`,
         blocked: `Orchid paused this${stream}: it is waiting on a question.`,
       };
       await source.comment(issue.number, text[task.status]!);
@@ -474,5 +488,16 @@ export async function publishPromoted(ledger: Ledger, source: IssueSource, label
   const labels = [label, QUEUED_LABEL, `lane:${task.lane}`, ...(task.severity !== "normal" ? [`severity:${task.severity}`] : [])];
   const issue = await source.create(task.title, `Filed in Orchid as ${task.id}${task.parent ? ` (follow-up to ${task.parent})` : ""}.`, labels);
   ledger.updateTask(task.id, { issue: issue.number });
+  markCreated(ledger, issue.number, task.id);
   return issue.number;
+}
+
+/**
+ * Orchid filed this issue (as the owner's forge login), so its author says nothing about who
+ * asked. Kept as who the task came from: "owner" for a task the owner added, else "orchid"
+ * (issueAuthor in src/streams/verify.ts reads it).
+ */
+export function markCreated(ledger: Ledger, issue: number, taskId?: string): void {
+  const by = taskId && foundBy(ledger, taskId) === "owner" ? "owner" : "orchid";
+  ledger.setSetting(`github.created:${issue}`, by);
 }

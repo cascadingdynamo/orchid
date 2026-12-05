@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { OWNER } from "../../src/authority/index.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { Project, projectPaths } from "../../src/ledger/project.js";
@@ -90,11 +91,11 @@ describe("noticing a new release", () => {
     expect(offerUpdate(p.ledger, check)).toBeUndefined();
     expect(offerUpdate(p.ledger, { ...check, available: false })).toBeUndefined();
     expect(approvedUpdate(p.ledger)).toBeUndefined();
-    p.ledger.answerQuestion(q, "Approved");
+    p.ledger.answerQuestion(q, "Approved", OWNER);
     expect(approvedUpdate(p.ledger)).toBe("v0.2.0");
     expect(approvedUpdate(p.ledger)).toBeUndefined();
     const q2 = offerUpdate(p.ledger, { ...check, latest: "v0.3.0" })!;
-    p.ledger.answerQuestion(q2, "Rejected");
+    p.ledger.answerQuestion(q2, "Rejected", OWNER);
     expect(approvedUpdate(p.ledger)).toBeUndefined();
   });
 });

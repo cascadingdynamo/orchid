@@ -52,6 +52,9 @@ describe("renderStateMarkdown", () => {
           unblocks: null,
           acted_at: null,
           notes: [],
+          recommended: null,
+          recommend_why: null,
+          recommend_taken: null, answered_by: null,
         },
       ],
       worktrees: [

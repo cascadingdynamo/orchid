@@ -5,7 +5,8 @@ import path from "node:path";
 import { isFlaky, recordBug } from "../bugs/bugs.js";
 import { gitState } from "../git/worktrees.js";
 import { checkRepeatedFailure } from "../streams/heal.js";
-/** Exit code when no slot came free in time (EX_TEMPFAIL, as kinetic's heavy lock uses). */
+import { noteRunBase } from "../streams/landed.js";
+/** Exit code when no slot came free in time (EX_TEMPFAIL, as heavy-lock scripts use). */
 export const EXIT_WAIT_TIMEOUT = 75;
 /** Turn `orchid run test -- npm test` arguments back into one shell command. */
 export function joinCommand(args) {
@@ -84,6 +85,7 @@ export async function runJob(options) {
         commit_sha: git.commit,
         clean: git.clean,
     });
+    noteRunBase(options.ledger, run.id, git.commit, options.cwd, options.config);
     const logPath = path.join(options.logDir, `${run.id}.log`);
     options.ledger.db.prepare("UPDATE runs SET log_path = ? WHERE id = ?").run(logPath, run.id);
     const ran = Date.now();
@@ -136,7 +138,7 @@ export async function runJob(options) {
         child.on("close", (code, signal) => done(code ?? (signal ? 128 + signalNumber(signal) : 1)));
     });
     const durationMs = Date.now() - ran;
-    // A commit whose hook ran the checks (kinetic's pre-commit runs check:fast): the evidence is
+    // A commit whose hook ran the checks (a pre-commit that runs check:fast, say): the evidence is
     // for the commit it made, not the one before it.
     if (exitCode === 0 && /^git\s+commit\b/.test(options.command.trim())) {
         const after = (options.git ?? gitState)(options.cwd);

@@ -1,7 +1,9 @@
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { editProblem, shellAuthorityProblem } from "../authority/index.js";
 import { gateMode, type OrchidConfig } from "../config.js";
+import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { READ_ONLY_NAMES, readOnlyProblem } from "./readonly.js";
 import { parseShell, type Command, type Redirect } from "../shell/shell.js";
@@ -32,6 +34,11 @@ export interface BashScope {
   worktree?: string;
   /** Where the command starts, when known; relative redirect targets need it. */
   cwd?: string;
+  /** The main checkout: with it, the protected paths and who-is-calling hold for the shell too (src/authority/bash.ts). */
+  root?: string;
+  /** The base branch and its remote, which the orchestrator may fast-forward the main checkout to. */
+  base?: string;
+  remote?: string;
 }
 
 export type BashVerdict = { ok: true } | { ok: false; problem: string };
@@ -80,12 +87,14 @@ function writesInside(worktree: string, file: string): boolean {
   let real: string;
   try {
     root = realpathSync(worktree);
-    real = path.join(realpathSync(path.dirname(file)), path.basename(file));
-    try {
-      real = realpathSync(real);
-    } catch {
-      // A new file: its folder decides.
+    // The nearest part that exists decides (a new file, or one in a folder `mkdir -p` makes first).
+    let dir = path.resolve(file);
+    const rest: string[] = [];
+    while (!existsSync(dir) && path.dirname(dir) !== dir) {
+      rest.unshift(path.basename(dir));
+      dir = path.dirname(dir);
     }
+    real = path.join(realpathSync(dir), ...rest);
   } catch {
     return false;
   }
@@ -135,6 +144,8 @@ export function judgeBash(command: string, scope: BashScope, worker = true): Bas
   if (s.subshells.length) return { ok: false, problem: PARSE_PROBLEM.subshell(s.subshells[0]!) };
   if (s.groups) return { ok: false, problem: PARSE_PROBLEM.group() };
   if (s.background) return { ok: false, problem: PARSE_PROBLEM.background() };
+  const authority = scope.root ? shellAuthorityProblem(command, { kind: worker ? "worker" : "orchestrator", root: scope.root, worktree: scope.worktree, cwd: scope.cwd, base: scope.base, remote: scope.remote }) : undefined;
+  if (authority) return { ok: false, problem: authority };
   let cwd = scope.cwd;
   for (const pipeline of s.list.pipelines) {
     const commands = pipeline.items as Command[];
@@ -163,14 +174,18 @@ export function bashAllowed(command: string, prefixes: string[], scope: Omit<Bas
 export function decidePermission(
   tool: string,
   input: Record<string, unknown>,
-  context: { agentId?: string; skill?: string; worktree?: string; cwd?: string },
+  context: { agentId?: string; skill?: string; worktree?: string; cwd?: string; root?: string },
   config: OrchidConfig,
 ): PermissionDecision {
   const worker = Boolean(context.agentId);
   if (ALWAYS.has(tool) || SKILL_TOOLS.has(tool)) return { allow: true };
 
-  // Edits: the PreToolUse hook already keeps the orchestrator out of source files.
-  if (EDIT.has(tool)) return { allow: true };
+  // Edits: the protected paths (src/authority) for both roles, also when the hooks are not
+  // installed; the PreToolUse hook keeps the orchestrator out of source files besides.
+  if (EDIT.has(tool)) {
+    const problem = context.root ? editProblem({ kind: worker ? "worker" : "orchestrator", tool, input, root: context.root, worktree: worker ? context.worktree : undefined }) : undefined;
+    return problem ? { allow: false, reason: `Orchid denied this edit: ${problem}` } : { allow: true };
+  }
 
   // Only the orchestrator spawns workers; the PreToolUse hook checks the ledger entry.
   if (tool === "Agent" || tool === "Task") {
@@ -184,7 +199,7 @@ export function decidePermission(
     if (kind) return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand) };
     const prefixes = [...new Set([config.hookCommand, "orchid", ...(worker ? config.workerBash : config.orchestratorBash), ...(context.skill ? (config.skillBash ?? []) : [])])];
     // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
-    const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd }, worker);
+    const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config) }, worker);
     if (verdict.ok) return { allow: true };
     return {
       allow: false,

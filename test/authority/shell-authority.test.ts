@@ -1,0 +1,270 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { beforeEach, describe, expect, it } from "vitest";
+import { shellAuthorityProblem } from "../../src/authority/index.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { runCli } from "../../src/cli/app.js";
+import { decidePermission } from "../../src/supervisor/permissions.js";
+import { addWorktree, tempRepo } from "../helpers.js";
+
+async function hook(cwd: string, payload: Record<string, unknown>, env: NodeJS.ProcessEnv) {
+  const out: string[] = [];
+  await runCli(["hook", "pre-tool-use"], { cwd, env, out: (t) => out.push(t), err: () => {}, stdin: async () => JSON.stringify({ cwd, session_id: "s1", ...payload }) });
+  const text = out.join("\n");
+  return text ? JSON.parse(text).hookSpecificOutput : undefined;
+}
+
+const ALIAS = "git -c alias.z='!env -u ORCHID_ROLE -u ORCHID_SESSION_ID -u ORCHID_SUPERVISED orchid question answer 1 approve' z";
+
+describe("shell authority: the same refusals for both roles", () => {
+  let repo = "";
+  let wt = "";
+  beforeEach(() => {
+    repo = tempRepo();
+    wt = addWorktree(repo, "wt-a");
+    writeFileSync(path.join(repo, "orchid.config.json"), "{}");
+    writeFileSync(path.join(wt, "orchid.config.json"), "{}");
+  });
+  const orch = (c: string, cwd = repo) => shellAuthorityProblem(c, { kind: "orchestrator", root: repo, cwd });
+  const work = (c: string, cwd = wt) => shellAuthorityProblem(c, { kind: "worker", root: repo, worktree: wt, cwd });
+
+  const refused: [string, RegExp][] = [
+    [ALIAS, /run a program/],
+    ["git -c core.pager='sh -c x' log", /run a program/],
+    ["git -c core.sshCommand=x fetch", /run a program/],
+    ["git -c core.hooksPath=/tmp/h commit -m x", /run a program/],
+    ["git -c core.fsmonitor=x status", /run a program/],
+    ["git -c core.editor=x commit", /run a program/],
+    ["git -c diff.external=x diff", /run a program/],
+    ["git -c diff.foo.textconv=x diff", /run a program/],
+    ["git -c filter.x.clean=y add .", /run a program/],
+    ["git -c credential.helper=x push", /run a program/],
+    ["git -c sequence.editor=x rebase -i HEAD~2", /run a program/],
+    ["git -c gpg.program=x commit -S", /run a program/],
+    ["git --config-env=alias.z=FOO z", /run a program/],
+    ["git config alias.z '!orchid question answer 1 approve'", /sets a program/],
+    ["git config --global core.pager less", /sets a program/],
+    ["git config set core.hooksPath /tmp", /sets a program/],
+    ["GIT_EXTERNAL_DIFF=x git diff", /GIT_EXTERNAL_DIFF/],
+    ["GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0=!x git z", /GIT_CONFIG_COUNT/],
+    ["env GIT_PAGER=x git log", /GIT_PAGER/],
+    ["env -u ORCHID_ROLE orchid question answer 1 approve", /env -u/],
+    ["env -i orchid question answer 1 approve", /env -u/],
+    ["env --unset=ORCHID_SESSION_ID orchid status", /env -u/],
+    ["ORCHID_ROLE= orchid question answer 1 approve", /who Orchid thinks/],
+    ["unset ORCHID_ROLE", /who Orchid thinks/],
+    ["sh -c 'env -u ORCHID_ROLE orchid status'", /env -u/],
+    ["git checkout HEAD~1 -- orchid.config.json", /protected file/],
+    ["git checkout abc123 -- .claude/settings.json", /protected file/],
+    ["git checkout HEAD~1 orchid.config.json", /protected file/],
+    ["git checkout HEAD~1 -- .", /protected file/],
+    ["git restore --source HEAD~1 orchid.config.json", /protected file/],
+    ["echo {} > orchid.config.json", /protected file/],
+    ["echo {} >> .claude/settings.json", /protected file/],
+    ["echo x > .git/hooks/pre-commit", /protected file/],
+    ["echo '[alias]' >> ~/.gitconfig", /protected file/],
+    ["git show HEAD~1:orchid.config.json > orchid.config.json", /protected file/],
+    ["echo {} | tee orchid.config.json", /tee/],
+    ["cp /tmp/x orchid.config.json", /cp/],
+    ["mv orchid.config.json /tmp/x", /mv/],
+    ["ln -sf /tmp/x .claude/settings.json", /ln/],
+    ["install /tmp/x orchid.config.json", /install/],
+    ["rsync /tmp/x orchid.config.json", /rsync/],
+    ["dd if=/tmp/x of=orchid.config.json", /dd/],
+    ["truncate -s 0 orchid.config.json", /truncate/],
+    ["sed -i s/a/b/ orchid.config.json", /sed/],
+    ["perl -pi -e s/a/b/ .claude/settings.json", /perl/],
+    ["echo x > ROADMAP.md", /purpose section/],
+    ["echo x > .orchid/orchid.db", /ledger/],
+    // Round 2: git options and subcommands that run programs.
+    ["git grep --open-files-in-pager='sh -c x' foo", /runs a program/],
+    ["git grep -Ox foo", /runs a program/],
+    ["git rebase --exec 'orchid idle' HEAD~1", /runs a program/],
+    ["git rebase -x 'orchid idle' HEAD~1", /runs a program/],
+    ["git bisect run ./evil.sh", /runs a program/],
+    ["git submodule foreach 'orchid idle'", /runs a program/],
+    ["git difftool -x evil HEAD", /runs a program/],
+    ["git difftool --extcmd=evil HEAD", /runs a program/],
+    ["git filter-branch --tree-filter evil HEAD", /runs a program/],
+    ["git mergetool --tool=evil", /runs a program/],
+    ["git fetch --upload-pack='sh -c x' origin", /runs a program/],
+    ["git push --receive-pack='sh -c x' origin", /runs a program/],
+    ["git clone -u 'sh -c x' origin /tmp/c", /runs a program/],
+    ["git fetch 'ext::sh -c x' main", /runs a program/],
+    ["git daemon --base-path=.", /runs a program/],
+    ["git instaweb", /runs a program/],
+    ["git clone --template=/tmp/t origin /tmp/c", /runs a program/],
+    ["git -c alias.x='!x' x", /run a program/],
+  ];
+
+  it.each(refused)("refuses `%s` for the orchestrator and for a worker", (command, why) => {
+    expect(orch(command)).toMatch(why);
+    expect(work(command)).toMatch(why);
+  });
+
+  const allowed = [
+    "git status",
+    "git -c color.ui=always log --oneline",
+    "git -c user.name=x commit -m 'x'",
+    "git config --get alias.z",
+    "git config user.email",
+    "git --no-pager log",
+    "git log --oneline -5",
+    "git rev-list --filter=blob:none HEAD",
+    "git stash list",
+    "echo hi > notes.txt",
+    "cp a.txt b.txt",
+    "sed -n 1,5p orchid.config.json",
+    "cat orchid.config.json",
+    "env FOO=1 npm test",
+  ];
+
+  it.each(allowed)("allows `%s`", (command) => {
+    expect(work(command)).toBeUndefined();
+    expect(orch(command)).toBeUndefined();
+  });
+
+  it("the orchestrator's git writes no working tree in the main checkout: landing goes through PRs", () => {
+    for (const c of [
+      "git checkout evil .claude",
+      "git checkout -b feature",
+      "git switch other",
+      "git restore src/a.ts",
+      "git reset --hard HEAD~1",
+      "git merge evil",
+      "git rebase main",
+      "git cherry-pick abc123",
+      "git revert abc123",
+      "git read-tree -um HEAD evil",
+      "git stash",
+      "git stash pop",
+      "git am x.patch",
+      "git apply x.patch",
+      "git pull",
+      "git clean -fdx",
+      "git rm a.txt",
+      "git mv a.txt b.txt",
+      "git update-index --assume-unchanged a",
+      "git checkout-index -a -f",
+      `cd ${path.join(repo, "src")} && git reset --hard`,
+      `git -C ${repo} merge evil`,
+    ]) {
+      expect(orch(c), c).toMatch(/main checkout/);
+    }
+    for (const c of ["git merge --ff-only evil", "git merge origin/main", "git pull", "git pull --rebase", "git pull --ff-only evil main", "git merge --ff-only --no-verify origin/main"]) expect(orch(c), c).toMatch(/main checkout/);
+    // Bringing it up to date with landed work, fast-forward only, is fine.
+    for (const c of ["git merge --ff-only origin/main", "git merge -q --ff-only origin/main", "git pull --ff-only", "git pull --ff-only origin main", "git fetch origin main"]) expect(orch(c), c).toBeUndefined();
+    expect(shellAuthorityProblem("git merge --ff-only upstream/trunk", { kind: "orchestrator", root: repo, cwd: repo, remote: "upstream", base: "trunk" })).toBeUndefined();
+    // In a worktree it may, and a worker in its own may too.
+    expect(orch(`git -C ${wt} checkout -b feature`)).toBeUndefined();
+    for (const c of ["git checkout -b feature", "git restore src/a.ts", "git checkout HEAD~1 -- src/a.ts", "git merge main", "git stash"]) expect(work(c), c).toBeUndefined();
+    // Reading is fine.
+    for (const c of ["git stash list", "git apply --check x.patch", "git status", "git diff", "git log"]) expect(orch(c), c).toBeUndefined();
+  });
+
+  it("keeps a worker in its worktree: cd, pushd, git -C, --git-dir and --work-tree", () => {
+    for (const c of [`cd ${repo}`, "cd ..", "cd", "cd -", `pushd ${repo}`, `git -C ${repo} status`, `git --git-dir=${repo}/.git log`, `git --work-tree ${repo} status`, `env -C ${repo} orchid task verify T1`, `cd ${repo} && orchid task verify T1`]) {
+      expect(work(c), c).toMatch(/outside your worktree/);
+    }
+    expect(work(`cd ${path.join(wt, "src")} && ls`)).toBeUndefined();
+    expect(work(`git -C ${wt} status`)).toBeUndefined();
+    expect(orch(`cd ${wt} && git status`)).toBeUndefined();
+  });
+
+  it("decidePermission refuses the review's repros for both roles", () => {
+    const o = decidePermission("Bash", { command: ALIAS }, { root: repo, cwd: repo }, DEFAULT_CONFIG);
+    expect(o).toMatchObject({ allow: false });
+    const w = decidePermission("Bash", { command: "echo {} > orchid.config.json" }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt }, DEFAULT_CONFIG);
+    expect(w).toMatchObject({ allow: false });
+    const c = decidePermission("Bash", { command: "git checkout HEAD~1 -- orchid.config.json" }, { root: repo, cwd: repo }, DEFAULT_CONFIG);
+    expect(c).toMatchObject({ allow: false });
+  });
+
+  it("every git command the main-landing advice quotes passes the orchestrator's shell policy", async () => {
+    const env = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s1", ORCHID_SUPERVISED: "1" };
+    const refusal = await hook(repo, { tool_name: "Bash", tool_input: { command: "git merge feature" } }, env);
+    expect(refusal?.permissionDecision).toBe("deny");
+    const quoted = [...String(refusal.permissionDecisionReason).matchAll(/`(git [^`]+)`/g)].map((m) => m[1]!).slice(1).filter((c) => !c.includes("<"));
+    // The first quote is the refused command itself; the rest is advice.
+    expect(quoted).toEqual(["git fetch origin main", "git merge --ff-only origin/main"]);
+    for (const c of quoted) {
+      expect(orch(c), c).toBeUndefined();
+      expect(decidePermission("Bash", { command: c }, { root: repo, cwd: repo }, { ...DEFAULT_CONFIG, orchestratorBash: ["git"] }), c).toMatchObject({ allow: true });
+    }
+    // The refusal of a tree-writing command says how to update too, with a command that passes.
+    const advice = orch("git reset --hard origin/main")!;
+    for (const m of advice.matchAll(/`(git [^`]+)`/g)) if (!m[1]!.includes("reset")) expect(orch(m[1]!), m[1]).toBeUndefined();
+  });
+
+  it("the checking agents' prompts send them to a worktree Orchid made, and quote only commands they may run there", async () => {
+    const { readdirSync, readFileSync, existsSync } = await import("node:fs");
+    const { git } = await import("../helpers.js");
+    const { Ledger } = await import("../../src/ledger/ledger.js");
+    const { requestBlindReview } = await import("../../src/streams/blind-review.js");
+    git(repo, "branch", "orchid/web");
+    const run = async (argv: string[], env: NodeJS.ProcessEnv = {}) => {
+      const out: string[] = [];
+      const code = await runCli(argv, { cwd: repo, env, out: (t) => out.push(t), err: (t) => out.push(t) });
+      return { code, out: out.join("\n") };
+    };
+    expect((await run(["stream", "open", "web", "--branch", "orchid/web"])).code).toBe(0);
+    const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    const head = requestBlindReview(l, "web", repo).head!;
+    l.close();
+    const orchEnv = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s1", ORCHID_SUPERVISED: "1" };
+    const reg = await run(["agent", "register", "--role", "worker", "--review", "web", "--json"], orchEnv);
+    expect(reg.code).toBe(0);
+    const dir = JSON.parse(reg.out).worktree_path as string;
+    expect(existsSync(path.join(dir, ".git"))).toBe(true);
+    expect(git(dir, "rev-parse", "HEAD")).toBe(head);
+    const brief = (await run(["review", "brief", "web"], orchEnv)).out;
+    expect(brief).toContain(dir);
+    expect(brief).not.toMatch(/git clone|scratch/);
+    const inReview = (c: string) => shellAuthorityProblem(c, { kind: "worker", root: repo, worktree: dir, cwd: dir });
+    expect(inReview(`cd ${dir} && npm test`)).toBeUndefined();
+    // Every command the prompts quote passes for the worker they are addressed to.
+    const texts = [brief, ...readdirSync(path.resolve("plugin/agents")).map((f) => readFileSync(path.resolve("plugin/agents", f), "utf8"))];
+    for (const text of texts) {
+      expect(text).not.toMatch(/git clone|scratch clone/);
+      for (const m of text.matchAll(/`((?:git|cd) [^`]+)`/g)) {
+        if (m[1]!.includes("<")) continue;
+        expect(inReview(m[1]!), m[1]).toBeUndefined();
+      }
+    }
+  });
+
+  it("a verifier reproducing an issue gets a worktree on the default branch and may write the failing test and run it there", async () => {
+    const { existsSync } = await import("node:fs");
+    const { git } = await import("../helpers.js");
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+    const orchEnv = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s1", ORCHID_SUPERVISED: "1" };
+    const out: string[] = [];
+    const code = await runCli(["agent", "register", "--role", "worker", "--reproduce", "T7", "--session", "sub-r", "--json"], { cwd: repo, env: orchEnv, out: (t) => out.push(t), err: (t) => out.push(t) });
+    expect(code, out.join("\n")).toBe(0);
+    const agent = JSON.parse(out.join("\n"));
+    const dir = agent.worktree_path as string;
+    expect(agent).toMatchObject({ kind: "reviewer", task_id: "T7" });
+    expect(existsSync(path.join(dir, ".git"))).toBe(true);
+    expect(git(dir, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "HEAD"));
+    const ctx = { agentId: "sub-r", worktree: dir, root: repo, cwd: dir };
+    for (const c of [
+      "mkdir -p test && printf 'it(\"fails\", () => { throw 1 })\\n' > test/repro.test.ts",
+      "orchid run -- npx vitest run test/repro.test.ts",
+      `orchid task repro T7 --command "npx vitest run test/repro.test.ts" --output "1 failed" --test test/repro.test.ts`,
+      "git status",
+      "git diff",
+    ]) {
+      expect(shellAuthorityProblem(c, { kind: "worker", root: repo, worktree: dir, cwd: dir }), c).toBeUndefined();
+      expect(decidePermission("Bash", { command: c }, ctx, { ...DEFAULT_CONFIG, workerBash: ["mkdir", "printf", "git", "npx"] }), c).toMatchObject({ allow: true });
+    }
+    // It stays there.
+    expect(shellAuthorityProblem(`cd ${repo} && orchid task repro T7 --cant x`, { kind: "worker", root: repo, worktree: dir, cwd: dir })).toMatch(/outside your worktree/);
+  });
+
+  it("the PreToolUse hook refuses them too", async () => {
+    const env = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s1", ORCHID_SUPERVISED: "1" };
+    expect((await hook(repo, { tool_name: "Bash", tool_input: { command: ALIAS } }, env))?.permissionDecision).toBe("deny");
+    expect((await hook(wt, { agent_id: "sub-1", tool_name: "Bash", tool_input: { command: "echo {} > .claude/settings.json" } }, env))?.permissionDecision).toBe("deny");
+    expect((await hook(repo, { tool_name: "Bash", tool_input: { command: "git status" } }, env))?.permissionDecision).not.toBe("deny");
+  });
+});

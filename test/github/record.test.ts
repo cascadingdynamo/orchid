@@ -1,5 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { landingProof, recordLanding, recordVerification, statusLabel, workState } from "../../src/streams/work-state.js";
+import { taskChecklist } from "../../src/streams/verify.js";
 import { describe, expect, it } from "vitest";
 import { recordBug } from "../../src/bugs/bugs.js";
 import { runCli } from "../../src/cli/app.js";
@@ -7,7 +9,7 @@ import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { FakeIssueSource, syncIssues } from "../../src/github/issues.js";
 import { EPIC_LABEL, FakeProjectBoard, formatRecordResult, syncGitHub } from "../../src/github/record.js";
 import { renderRoadmap } from "../../src/github/roadmap.js";
-import { Ledger } from "../../src/ledger/ledger.js";
+import { Ledger, type Task } from "../../src/ledger/ledger.js";
 import { GENERATED_ROADMAP, roadmapPhase, roadmapSection } from "../../src/ledger/plans.js";
 import { git, tempRepo } from "../helpers.js";
 import { afterMerged } from "../../src/streams/merge.js";
@@ -28,7 +30,8 @@ Point at the column.
 A form.
 `;
 
-function setup(over: Partial<NonNullable<OrchidConfig["github"]>> = {}, gates: Record<string, "off" | "warn" | "block"> = {}) {
+/** The verifier's check before close has its own tests below; the rest of the record is tested without it. */
+function setup(over: Partial<NonNullable<OrchidConfig["github"]>> = {}, gates: Record<string, "off" | "warn" | "block"> = { close_verify: "off" }) {
   const ledger = new Ledger(":memory:");
   const config: OrchidConfig = { ...DEFAULT_CONFIG, gates, github: { repo: "me/app", label: "orchid", ...over } };
   const gh = new FakeIssueSource();
@@ -51,8 +54,8 @@ function seed(ledger: Ledger) {
 }
 
 describe("GitHub as the record", () => {
-  it("files tasks as issues under milestones and epics, then closes them with the PR linked", async () => {
-    const { ledger, config, gh } = setup();
+  it("files tasks as issues under milestones and epics, then closes them with the PR linked once verified", async () => {
+    const { ledger, config, gh } = setup({}, {});
     seed(ledger);
     const r = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
     expect(r.skipped).toEqual([]);
@@ -91,18 +94,32 @@ describe("GitHub as the record", () => {
     expect(done.waiting.map((w) => w.task).sort()).toEqual(["T1", "T2"]);
     expect(gh.issues.get(n1)).toMatchObject({ state: "open" });
     expect(gh.issues.get(n1)!.labels).toContain("orchid:waiting-to-land");
-    expect(gh.posted).toContainEqual({ number: n1, body: "Done on `orchid/parser`, waiting to land on main. PR #40 carries it. This issue closes when the work is on main." });
+    expect(gh.posted).toContainEqual({ number: n1, body: "Built on `orchid/parser`, not landed on main yet. PR #40 carries it. This issue closes when the work is on main." });
     expect(gh.issues.get(epic1)!.state).toBe("open");
+    expect(workState(ledger, ledger.getTask("T1")!)).toBe("built");
     // Said once, not every pass.
     await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
     expect(gh.posted.filter((c) => c.number === n1)).toHaveLength(1);
 
     gh.pulls.set("orchid/parser", { number: 40, url: "https://github.com/me/app/pull/40", body: `Closes #${n1}\nCloses #${n2}`, state: "closed", merged: true });
+    // Landed, but no verifier has checked it on main yet: the issues stay open, with what is left said once.
+    const unverified = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
+    expect(unverified.closedIssues).toEqual([]);
+    expect(unverified.unchecked.map((u) => u.task).sort()).toEqual(["T1", "T2"]);
+    expect(gh.posted.at(-1)!.body).toMatch(/^Landed on main \(PR #40\), not verified yet, so this stays open\. Left to check:\n- \[ \] /);
+    await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
+    expect(gh.posted.filter((c) => /not verified yet/.test(c.body))).toHaveLength(2);
+    for (const id of ["T1", "T2"]) {
+      const t = ledger.getTask(id)!;
+      recordVerification(ledger, id, { commit: "f00d", proof: "npm test => 12 passed", actor: "verifier", points: taskChecklist(ledger, t).map((text) => ({ text, ok: true, evidence: "checked" })) });
+    }
     const landed = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
     expect(landed.closedIssues.sort()).toEqual(["T1", "T2"]);
+    expect(workState(ledger, ledger.getTask("T1")!)).toBe("verified");
+    expect(landingProof(ledger, ledger.getTask("T1")!)).toEqual({ label: "PR #40", url: "https://github.com/me/app/pull/40" });
     expect(gh.issues.get(n1)!.labels).not.toContain("orchid:waiting-to-land");
     expect(gh.issues.get(n1)).toMatchObject({ state: "closed", stateReason: "completed" });
-    expect(gh.posted).toContainEqual({ number: n1, body: "Done in PR #40. `npm test` passed on abcdef1234 (orchid run #1, test)." });
+    expect(gh.posted).toContainEqual({ number: n1, body: "Landed on main in PR #40. `npm test` passed on abcdef1234 (orchid run #1, test)." });
     // Every task in phase 1 is done, so its epic closes.
     expect(gh.issues.get(epic1)!.state).toBe("closed");
     expect(ledger.listEvents().some((e) => e.kind === "gate.would_block" && (e.payload as { gate: string }).gate === "pr_links")).toBe(true);
@@ -128,7 +145,7 @@ describe("GitHub as the record", () => {
     ledger.updateTask("K1", { status: "done" });
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(113)!.state).toBe("open");
-    expect(gh.posted.at(-1)!.body).toBe("K1 (One file-I/O seam) is done; K2 still open here.");
+    expect(gh.posted.at(-1)!.body).toBe("K1 (One file-I/O seam) landed on main; K2 still open here.");
     ledger.updateTask("K2", { status: "done" });
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(113)!.state).toBe("closed");
@@ -166,7 +183,7 @@ describe("GitHub as the record", () => {
     const r = await syncGitHub(ledger, config, gh);
     expect(r.waiting.map((w) => w.task)).toEqual(["K2"]);
     expect(gh.issues.get(113)!.state).toBe("open");
-    expect(gh.posted.map((c) => c.body)).toContain("K1 (Seam) is done; K2 still open here.");
+    expect(gh.posted.map((c) => c.body)).toContain("K1 (Seam) landed on main; K2 still open here.");
     ledger.updateStream("io", { status: "merged" });
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(113)!.state).toBe("closed");
@@ -312,18 +329,20 @@ describe("ROADMAP.md as a generated view", () => {
     for (const t of ledger.listTasks()) if (t.roadmap_ref) ledger.updateTask(t.id, { milestone: roadmapPhase(ROADMAP, t.roadmap_ref) });
     ledger.updateTask("T1", { status: "done", issue: 4 });
     const epics = new Map([["Phase 1: Parser", 9]]);
-    const first = renderRoadmap(ledger.listTasks(), { previous: ROADMAP, repo: "me/app", epics, now: new Date("2026-12-04T00:00:00Z") });
+    recordLanding(ledger, "T1", { commit: "abc1234567" });
+    const label = (t: Task) => statusLabel(ledger, t);
+    const first = renderRoadmap(ledger.listTasks(), { previous: ROADMAP, repo: "me/app", epics, label, now: new Date("2026-12-04T00:00:00Z") });
     expect(first.startsWith(GENERATED_ROADMAP)).toBe(true);
-    expect(first).toContain("## Phase 1: Parser\n\nEpic [#9](https://github.com/me/app/issues/9) · 1 of 2 task(s) done.");
+    expect(first).toContain("## Phase 1: Parser\n\nEpic [#9](https://github.com/me/app/issues/9) · 1 of 2 task(s) landed.");
     expect(first).toContain("### Tokenizer ✅");
-    expect(first).toContain("> T1 · done · [#4](https://github.com/me/app/issues/4) · stream parser · Tokenizer");
+    expect(first).toContain("> T1 · landed · [#4](https://github.com/me/app/issues/4) · stream parser · Tokenizer");
     expect(first).not.toContain("Dark mode"); // inbox items are not roadmap
 
     // Orchid still reads it: phases for milestones, sections for draft plans.
     expect(roadmapPhase(first, "Login page")).toBe("Phase 2: Web");
     expect(roadmapSection(first, "Tokenizer")).toContain("Split `src/lex.ts` into tokens.");
 
-    const second = renderRoadmap(ledger.listTasks(), { previous: first, repo: "me/app", epics, now: new Date("2026-12-04T00:00:00Z") });
+    const second = renderRoadmap(ledger.listTasks(), { previous: first, repo: "me/app", epics, label, now: new Date("2026-12-04T00:00:00Z") });
     expect(second).toBe(first);
   });
 });
@@ -487,6 +506,8 @@ describe("orchid github, roadmap and adr commands", () => {
   it("holds a merge whose PR does not link its issues when pr_links blocks", async () => {
     const dir = repo({ github: { repo: "me/app" }, gates: { pr_links: "block" } });
     const gh = new FakeIssueSource();
+    // The branch is on main, so recording the merge waits only on pr_links.
+    git(dir, "branch", "orchid/parser");
     await orchid(dir, ["stream", "open", "parser", "--branch", "orchid/parser"], gh);
     await orchid(dir, ["task", "add", "T1", "Tokenizer", "--ref", "Tokenizer", "--stream", "parser", "--status", "planned"], gh);
     await orchid(dir, ["task", "add", "T2", "Split the parser", "--ref", "Split", "--stream", "parser", "--status", "planned"], gh);

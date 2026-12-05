@@ -1,10 +1,12 @@
 import { projectForge, requireForge } from "../forge/forge.js";
+import { actor as callerOf, requireOwner } from "../authority/index.js";
 import { releaseGates } from "../streams/merge.js";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { loadConfig } from "../config.js";
 import { checkDocs } from "../docs/docs.js";
 import { checkVersioning, planRelease, runRelease } from "../release/release.js";
+import { completeReleases, pendingReleases, releaseInFlight } from "../release/through-pr.js";
 import { BUMPS } from "../release/version.js";
 import { loadCatalog } from "../reuse/catalog.js";
 import { realShell } from "../update/update.js";
@@ -29,6 +31,15 @@ function finishedIssues(ctx, shell, root, since) {
     }
     catch {
         return [];
+    }
+}
+/** The project's ledger, where a release waiting on its PR is recorded; undefined where Orchid is not set up. */
+function releaseLedger(ctx) {
+    try {
+        return ctx.open().ledger;
+    }
+    catch {
+        return undefined;
     }
 }
 /** The release gate's doc check: staleness, broken references and generated sections, not size or orphans. */
@@ -59,21 +70,29 @@ export function registerReleaseCommands(program, ctx) {
     const release = program.command("release").description("Versions from Conventional Commits: preview, consistency check, and cutting a release.");
     release
         .command("cut", { isDefault: true })
-        .description("Release: compute the version, run the checks, write the version files and changelog, tag, push and publish the GitHub release.")
+        .description("Release: compute the version, run the checks, write the version files and changelog, tag, push and publish the GitHub release. Where main is protected, the version commit lands through a release PR and is tagged once it merges.")
         .option("--version <version>", "release exactly this version (it must fit the scheme and be newer)")
         .option("--bump <bump>", "force major, minor or patch whatever the commits say")
         .option("--pre <channel>", "a prerelease on this channel (release.prerelease.channels)")
         .option("--dry-run", "compute and run the checks; change nothing")
         .option("--no-push", "commit and tag locally only (no push, no GitHub release)")
         .action(async (opts) => {
-        if (deps.env.ORCHID_ROLE && !opts.dryRun)
-            throw new Error("Agents do not cut releases. Ask the owner, or preview with orchid release next.");
+        if (!opts.dryRun)
+            requireOwner(callerOf(deps.env), "release");
         const root = gitRoot(deps.cwd);
         const config = loadConfig(root);
         if (!config.release.enabled)
             throw new Error("Versioning is off for this project (release.enabled is false). Set it to true in orchid.config.json to cut releases; orchid release next previews what one would be.");
         const rc = { ...config.release, push: config.release.push && opts.push !== false };
         const repo = config.github?.repo;
+        const ledger = releaseLedger(ctx);
+        const waiting = ledger && !opts.dryRun ? releaseInFlight(ledger) : undefined;
+        if (ledger && waiting) {
+            // A release already waits on its PR: move it on now (the owner's run is their yes) instead of starting another.
+            const forge = deps.ci && deps.pulls ? undefined : requireForge(root, config);
+            await completeReleases({ ledger, root, shell, config, pulls: deps.pulls ?? forge.pulls(), ci: deps.ci ?? forge.ci(), publisher: deps.releases ?? projectForge(root, config)?.releases() });
+            return deps.out(pendingReleases(ledger).find((p) => p.tag === waiting.tag)?.said ?? `Release ${waiting.tag} waits on PR #${waiting.pr}.`);
+        }
         const prev = planRelease({ root, config: rc, shell, override: override(opts) }).previous;
         const r = await runRelease({
             root,
@@ -82,6 +101,7 @@ export function registerReleaseCommands(program, ctx) {
             override: override(opts),
             repo,
             issues: finishedIssues(ctx, shell, root, prev?.tag),
+            viaOrchid: config.attribution.orchid,
             compare: projectForge(root, config)?.compareUrl,
             publisher: deps.releases ?? projectForge(root, config)?.releases(),
             docs: () => releaseDocProblems(program, root, config),
@@ -89,6 +109,7 @@ export function registerReleaseCommands(program, ctx) {
                 const forge = deps.ci && deps.pulls ? undefined : requireForge(root, config);
                 return { pulls: deps.pulls ?? forge.pulls(), ci: deps.ci ?? forge.ci() };
             }),
+            ledger,
             dryRun: opts.dryRun,
             now: deps.now?.(),
             log: deps.out,
@@ -97,7 +118,7 @@ export function registerReleaseCommands(program, ctx) {
             return deps.out(r.steps.join("\n"));
         if (opts.dryRun)
             deps.out(`\nDry run: would release ${r.plan.tag}${r.plan.prerelease ? " (prerelease)" : ""}. Notes:\n\n${r.plan.notes}`);
-        else if (!r.released)
+        else if (!r.released && !r.pr)
             ctx.setExit(1);
         else if (!rc.publish || !repo)
             deps.out(`Released ${r.plan.tag}.${rc.push && rc.publish && !repo ? " Set github.repo to publish a release on your forge." : ""}`);

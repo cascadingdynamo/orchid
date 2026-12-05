@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { OWNER } from "../../src/authority/index.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -48,7 +49,7 @@ describe("decisions as data", () => {
     writeFileSync(path.join(repo, ".orchid/decisions/drafts/retries.md"), "---\ndescription: Failed jobs retry five times with backoff.\ntopic: job retries\n---\n# Job retries\n\nFive tries, exponential backoff, then the dead letter queue.\n");
     const r = requestMerge(p.ledger, repo, DEFAULT_CONFIG.docs, { draft: ".orchid/decisions/drafts/retries.md", supersedes: ["2026-12-01-retries", "2026-12-03-retry-limit"], by: "worker" });
     expect(applyMerges(p.ledger, repo, DEFAULT_CONFIG.docs)).toEqual([]);
-    p.ledger.answerQuestion(r.question, "yes");
+    p.ledger.answerQuestion(r.question, "yes", OWNER);
     const [m] = applyMerges(p.ledger, repo, DEFAULT_CONFIG.docs, new Date("2026-12-05T00:00:00Z"));
     expect(m!.file).toBe("docs/decisions/2026-12-05-job-retries.md");
     expect(readFileSync(path.join(repo, m!.file!), "utf8")).toMatch(/status: active\nsupersedes: 2026-12-01-retries, 2026-12-03-retry-limit/);
@@ -82,8 +83,8 @@ describe("recall", () => {
     const p = new Project(projectPaths(repo, {}), new FakeSessionProbe());
     const config = loadConfig(repo);
     p.ledger.addTask({ id: "T7", title: "Dead letter queue for failed jobs", roadmap_ref: "Jobs that keep failing go to a dead letter queue" });
-    const q = p.ledger.askQuestion({ text: "Should retries back off exponentially?", kind: "confirm" });
-    p.ledger.answerQuestion(q.id, "yes, cap at five minutes");
+    const q = p.ledger.askQuestion({ text: "Should retries back off exponentially?", kind: "confirm", recommend: "approve", why: "Test reason." });
+    p.ledger.answerQuestion(q.id, "yes, cap at five minutes", OWNER);
     const entries = recall(p.ledger, config, repo, p.paths.dir, "job retries backoff");
     expect(entries.map((e) => `${e.source} ${e.ref}`)).toEqual(expect.arrayContaining(["decision docs/decisions/2026-12-01-retries.md"]));
     expect(entries.some((e) => e.source === "decision" && /colors/.test(e.ref))).toBe(false);

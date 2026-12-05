@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { OWNER } from "../../src/authority/index.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -105,6 +106,21 @@ async function world(config: Record<string, unknown> = {}): Promise<World> {
 const finish = (w: World) => w.ledger().updateTask("T1", { status: "done" });
 
 describe("orchid stream pr", () => {
+  it("ends Orchid's part with \"via Orchid\" while attribution.orchid is on, and flags credit lines a switch turned off", async () => {
+    const on = await world();
+    await on.orchid("stream", "pr", "parser");
+    expect(on.pulls.prs[0]!.body).toMatch(/\nvia Orchid\n<!-- \/orchid:links -->/);
+
+    const off = await world({ attribution: { claude: false, orchid: false } });
+    await off.orchid("stream", "pr", "parser");
+    expect(off.pulls.prs[0]!.body).not.toContain("via Orchid");
+    await off.pulls.update(100, { body: `${off.pulls.prs[0]!.body}\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)` });
+    const again = await off.orchid("stream", "pr", "parser");
+    expect(again.code).toBe(0);
+    expect(again.err).toMatch(/PR #100 body line \d+ \("🤖 Generated with \[Claude Code\].*is a Claude Code credit line, and attribution.claude is off/);
+    expect(off.ledger().listEvents({ kind: "gate.would_block" }).some((e) => e.payload.gate === "attribution")).toBe(true);
+  });
+
   it("AC1: pushes the branch and opens a PR with Closes, Plan and Decision lines; a rerun updates the same PR", async () => {
     const w = await world();
     const first = await w.orchid("stream", "pr", "parser");
@@ -325,10 +341,15 @@ describe("marking a stream merged", () => {
     expect(r.err).toContain("PR #9 goes into develop, not main");
   });
 
-  it("AC3: is allowed without a PR when merge.requirePr is off", async () => {
+  it("AC3: is allowed without a PR when merge.requirePr is off, once the branch is on main", async () => {
     const w = await world({ merge: { requirePr: false } });
+    const off = await w.orchid("stream", "update", "parser", "--status", "merged");
+    expect(off).toMatchObject({ code: 1, err: expect.stringContaining("is not on main") });
+    git(w.repo, "merge", "-q", "--ff-only", "orchid/parser");
+    git(w.repo, "push", "-q", "origin", "main");
     const r = await w.orchid("stream", "update", "parser", "--status", "merged");
-    expect(r).toMatchObject({ code: 0, out: "parser: merged" });
+    expect(r).toMatchObject({ code: 0, err: "" });
+    expect(r.out).toMatch(/^parser: merged/);
     expect(w.pulls.calls).toEqual([]);
   });
 
@@ -485,7 +506,7 @@ describe("Orchid lands its own work", () => {
     await landReady(env);
     expect(env.ledger.listQuestions()).toHaveLength(1);
     expect(w.pulls.prs[0]!.merged).toBe(false);
-    env.ledger.answerQuestion(q!.id, "Approved");
+    env.ledger.answerQuestion(q!.id, "Approved", OWNER);
     expect((await landReady(env))[0]!.action).toBe("merged");
   });
 
@@ -502,6 +523,58 @@ describe("Orchid lands its own work", () => {
     };
     expect(await asOrchestrator()).toMatchObject({ code: 1, err: expect.stringContaining("waits for the owner's yes (question #1)") });
     expect(await w.orchid("stream", "merge", "parser")).toMatchObject({ code: 0 });
+  });
+});
+
+describe("protected files on a branch", () => {
+  const landEnv = (w: World) => {
+    const project = new Project(projectPaths(w.repo, {}), new FakeSessionProbe());
+    return { ledger: project.ledger, root: w.repo, orchidDir: project.paths.dir, config: loadConfig(w.repo), pulls: w.pulls, ci: w.ci };
+  };
+  const onBranch = (w: World, file: string, text: string) => {
+    git(w.repo, "checkout", "-q", "orchid/parser");
+    mkdirSync(path.dirname(path.join(w.repo, file)), { recursive: true });
+    writeFileSync(path.join(w.repo, file), text);
+    git(w.repo, "add", "-f", file);
+    git(w.repo, "commit", "-q", "-m", `chore: ${file}`);
+    git(w.repo, "checkout", "-q", "main");
+  };
+
+  it("holds a PR that changes .claude/settings.json or the config's gates: one question, Decline recommended, lands on the owner's yes", async () => {
+    const w = await world();
+    onBranch(w, ".claude/settings.json", '{"permissions":{"allow":["Bash(*)"]}}');
+    const env = landEnv(w);
+    finish(w);
+    const opened = await w.orchid("stream", "pr", "parser");
+    expect(opened.err).toMatch(/changes protected files.*\.claude\/settings\.json/);
+    w.ci.set(w.head(), "success");
+    const held = await landReady(env);
+    expect(held[0]!.action).toBe("waiting");
+    expect(held[0]!.lines.join(" ")).toMatch(/protected files/);
+    await landReady(env);
+    const qs = env.ledger.listQuestions("open");
+    expect(qs).toHaveLength(1);
+    expect(qs[0]!.text).toMatch(/\.claude\/settings\.json/);
+    expect(qs[0]!.recommended).toBe("Rejected");
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+    // The orchestrator's `orchid stream merge` waits too.
+    const err: string[] = [];
+    expect(await runCli(["stream", "merge", "parser"], { cwd: w.repo, env: { ORCHID_ROLE: "orchestrator" }, out: () => undefined, err: (t) => err.push(t), pulls: w.pulls, ci: w.ci })).toBe(1);
+    expect(err.join("\n")).toMatch(/protected files/);
+    env.ledger.answerQuestion(qs[0]!.id, "Approved", OWNER);
+    expect((await landReady(env))[0]!.action).toBe("merged");
+  });
+
+  it("lets other keys of the config and the rest of ROADMAP.md through", async () => {
+    const w = await world();
+    const cfg = JSON.parse(execFileSync("git", ["-C", w.repo, "show", "main:orchid.config.json"], { encoding: "utf8" }));
+    onBranch(w, "orchid.config.json", JSON.stringify({ ...cfg, maxStreams: 5 }));
+    const env = landEnv(w);
+    finish(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    expect((await landReady(env))[0]!.action).toBe("merged");
+    expect(env.ledger.listQuestions()).toEqual([]);
   });
 });
 

@@ -37,8 +37,8 @@ const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: 
  * `sh -c`, `eval`, `watch` and substitutions. Returns the first answer `visit` gives, or
  * `unsure(why)` where it cannot be sure.
  */
-export function walkCommands(command, cwd, visit, unsure, depth = 0) {
-    return walkScript(command, { dir: cwd, env: {}, stack: [] }, { visit, unsure }, depth);
+export function walkCommands(command, cwd, visit, unsure, depth = 0, redirect) {
+    return walkScript(command, { dir: cwd, env: {}, stack: [] }, { visit, unsure, redirect }, depth);
 }
 function walkScript(command, at, w, depth) {
     if (depth >= LIMIT)
@@ -55,7 +55,7 @@ function walkList(list, at, w, depth) {
         for (const item of pl.items) {
             const here = own ? clone(at) : at;
             for (const r of item.redirects) {
-                const found = walkSubstitutions(r.target, here, w, depth);
+                const found = walkSubstitutions(r.target, here, w, depth) ?? w.redirect?.({ op: r.op, target: arg(r.target), fd: r.fd }, here);
                 if (found)
                     return found;
             }

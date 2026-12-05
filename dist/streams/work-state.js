@@ -1,0 +1,101 @@
+import { taskChecklist, uncovered } from "./checklist.js";
+/**
+ * Built, landed, verified: the one place that decides how far a finished task's work has got.
+ * The ledger keeps its `done` status (the done gate's evidence is about the branch), but no
+ * surface shows a bare "done" (owner, 2026-12-05: the first self-run claimed work was done while
+ * it sat on unmerged branches). A done task is
+ * - built: its done gate passed on its branch; the work is not on the default branch yet;
+ * - landed: its work is on the default branch (its stream merged, or the issue sync saw one of its
+ *   own commits there, `taskLanding` in landed.ts);
+ * - verified: landed, and an independent verifier re-ran the proof on the default branch and
+ *   checked every point of the task's issue (`orchid task verify`).
+ * Reading the state never touches git or the network, so every surface can ask often; the sync
+ * and the merge write what they learned.
+ */
+export const WORK_STATES = ["built", "landed", "verified"];
+/** The PR saved on the stream (`github.pr:<stream>`, written when it is opened or synced), by number. */
+export function savedPr(ledger, stream) {
+    const v = parse(ledger.getSetting(`github.pr:${stream}`));
+    return v?.number ? { number: v.number, url: v.url ?? "" } : undefined;
+}
+const landedKey = (task) => `work.landed:${task}`;
+const verifiedKey = (task) => `work.verified:${task}`;
+function parse(raw) {
+    try {
+        return JSON.parse(raw ?? "null") ?? undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+/** Record that a done task's work is on the default branch, with what proves it. */
+export function recordLanding(ledger, taskId, proof) {
+    const next = JSON.stringify(proof);
+    if (ledger.getSetting(landedKey(taskId)) === next)
+        return;
+    ledger.setSetting(landedKey(taskId), next);
+    ledger.logEvent("task.landed", { task: taskId, ...proof });
+}
+/** Forget a landing (the work was reverted, or the task is worked again). */
+export function clearLanding(ledger, taskId) {
+    if (ledger.getSetting(landedKey(taskId)))
+        ledger.setSetting(landedKey(taskId), "");
+    if (ledger.getSetting(verifiedKey(taskId)))
+        ledger.setSetting(verifiedKey(taskId), "");
+}
+export function recordVerification(ledger, taskId, v) {
+    const full = { ...v, at: new Date().toISOString() };
+    ledger.setSetting(verifiedKey(taskId), JSON.stringify(full));
+    ledger.logEvent("task.verified", { task: taskId, commit: v.commit, ok: v.points.every((p) => p.ok), unchecked: v.points.filter((p) => !p.ok).map((p) => p.text) }, v.actor);
+    return full;
+}
+export function verification(ledger, taskId) {
+    return parse(ledger.getSetting(verifiedKey(taskId)));
+}
+/** What proves the task's work is on the default branch, if anything does. */
+export function landingProof(ledger, task, commitUrl) {
+    const rec = parse(ledger.getSetting(landedKey(task.id)));
+    const stream = task.stream_id ? ledger.getStream(task.stream_id) : undefined;
+    const pr = rec?.pr ?? (stream?.status === "merged" && task.stream_id ? savedPr(ledger, task.stream_id) : undefined);
+    if (pr)
+        return { label: `PR #${pr.number}`, url: pr.url || undefined };
+    if (rec?.commit)
+        return { label: `commit ${rec.commit.slice(0, 10)}`, url: commitUrl?.(rec.commit) };
+    if (rec || stream?.status === "merged")
+        return { label: stream ? `stream ${stream.id}, merged` : "on the default branch" };
+    return undefined;
+}
+/** How far a task's work has got, or undefined while it is not done. */
+export function workState(ledger, task) {
+    if (task.status !== "done")
+        return undefined;
+    if (!landingProof(ledger, task))
+        return "built";
+    return isVerified(ledger, task) ? "verified" : "landed";
+}
+/**
+ * Whether the verifier's report shows the work holds: a proof it re-ran, at least one checked
+ * point, none that failed, and every point of the task's checklist covered. A report that checked
+ * nothing once counted as verified ([].every is true).
+ */
+export function isVerified(ledger, task) {
+    const v = verification(ledger, task.id);
+    if (!v || !v.proof?.trim() || !v.points.length || !v.points.every((p) => p.ok))
+        return false;
+    return uncovered(taskChecklist(ledger, task), v.points).length === 0;
+}
+/** The status to show for a task: its ledger status, with done shown as built, landed or verified. */
+export function statusLabel(ledger, task) {
+    return workState(ledger, task) ?? task.status;
+}
+/** Counts of finished work in a set of tasks, as one short line: "1 built, 2 landed of 4". */
+export function progressLine(ledger, tasks) {
+    const counts = new Map();
+    for (const t of tasks) {
+        const s = workState(ledger, t);
+        if (s)
+            counts.set(s, (counts.get(s) ?? 0) + 1);
+    }
+    const parts = WORK_STATES.filter((s) => counts.get(s)).map((s) => `${counts.get(s)} ${s}`);
+    return `${parts.length ? parts.join(", ") : "0 built"} of ${tasks.length}`;
+}

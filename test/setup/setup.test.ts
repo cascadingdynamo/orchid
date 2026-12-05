@@ -92,7 +92,7 @@ describe("orchid setup", () => {
     writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "x", scripts: { test: "node --test" } }));
     const envFile = path.join(tempDir(), "orchid", ".env");
     const shell = fakeShell();
-    const a = answers("", "y", "y", "y", "123456789012345678", "234567890123456789", "345678901234567890", "the-token");
+    const a = answers("", "n", "", "y", "y", "y", "123456789012345678", "234567890123456789", "345678901234567890", "the-token");
     const chat = new FakeChatClient({}, []);
     const out: string[] = [];
     const code = await runCli(["setup"], { cwd: repo, env: { ORCHID_ENV_FILE: envFile }, out: (s) => out.push(s), err: (s) => out.push(s), shell, ask: a.ask, chat, echoRuns: false });
@@ -100,6 +100,11 @@ describe("orchid setup", () => {
     expect(code).toBe(0);
     expect(a.asked[0]).toContain("Preset [node]");
     expect(JSON.parse(readFileSync(path.join(repo, "orchid.config.json"), "utf8")).health.metrics.fileLines.on).toBe(true);
+    // Credit lines: asked with yes recommended; Claude Code's off here, so its setting says none.
+    expect(a.asked[1]).toMatch(/Claude Code's credit lines.*\[Y\/n, Y recommended\]/);
+    expect(JSON.parse(readFileSync(path.join(repo, "orchid.config.json"), "utf8")).attribution).toEqual({ claude: false, orchid: true });
+    expect(JSON.parse(readFileSync(path.join(repo, ".claude/settings.json"), "utf8")).attribution).toEqual({ commit: "", pr: "", sessionUrl: false });
+    expect(text).toMatch(/Attribution.*credit lines off, "via Orchid" on/);
     expect(shell.calls).toContain("claude plugin marketplace add cascadingdynamo/orchid");
     expect(shell.calls).toContain("claude plugin install orchid@orchid --scope project");
     expect(text).toContain("https://discord.com/oauth2/authorize?client_id=123456789012345678");

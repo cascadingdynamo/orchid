@@ -17,6 +17,8 @@ export function offerUpdate(ledger, check) {
         agent_id: tag,
         kind: "confirm",
         text: `Orchid ${check.latest} is out (you run ${check.current}).${check.url ? ` What changed: ${check.url}` : ""} Update now? It applies at the next task boundary: the orchestrator checkpoints, Orchid restarts on the new version, and rolls back if that fails. Ledgers are backed up first.`,
+        recommend: "approve",
+        why: "It waits for a task boundary and rolls back if the new version fails to start.",
     });
     ledger.logEvent("orchid.update_offered", { tag: check.latest, question: q.id }, "supervisor");
     return q.id;

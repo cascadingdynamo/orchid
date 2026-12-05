@@ -1,4 +1,5 @@
 import path from "node:path";
+import { OWNER } from "../../src/authority/index.js";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
@@ -124,7 +125,7 @@ describe("usage limit", () => {
     expect(q.options).toEqual(["Wait for the reset", RESUME_NOW]);
     expect(q.options.join(" ")).not.toMatch(/API key/i);
 
-    t.ledger.answerQuestion(q.id, RESUME_NOW);
+    t.ledger.answerQuestion(q.id, RESUME_NOW, OWNER);
     await waitFor(() => t.runner.sessions.length === 2, "resumed now");
     expect(t.alerts.at(-1)).toContain("asked to resume now");
     await t.supervisor.stop();
@@ -182,7 +183,7 @@ describe("open question reminder", () => {
   it("reminds once when the orchestrator has been idle on a question for 30 minutes", async () => {
     const t = setup();
     t.clock.now = Date.now();
-    const q = t.ledger.askQuestion({ text: "Remove worktrees wt-t1 to wt-t7?" });
+    const q = t.ledger.askQuestion({ text: "Remove worktrees wt-t1 to wt-t7?", recommend: "approve", why: "Test reason." });
     await t.supervisor.start();
     await waitFor(() => !t.supervisor.status().turnActive, "idle");
     await new Promise((r) => setTimeout(r, 20));

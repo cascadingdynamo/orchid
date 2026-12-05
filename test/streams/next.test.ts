@@ -67,7 +67,7 @@ describe("orchid next and the stream cap", () => {
 
     const list = await orchid(repo, ["stream", "list"]);
     expect(list.out).toContain("Stream slots: 2 of 2.");
-    expect(list.out).toMatch(/parser {2}open {2}feature {2}0\/1 tasks done {2}editor worker-1 on T1 {2}owns src\/parser\/\*\*/);
+    expect(list.out).toMatch(/parser {2}open {2}feature {2}0 built of 1 tasks {2}editor worker-1 on T1 {2}owns src\/parser\/\*\*/);
   });
 
   it("keeps a slot for the fix lane, and lets critical work open a fix stream over the cap", async () => {

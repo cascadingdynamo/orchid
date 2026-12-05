@@ -9,7 +9,7 @@ import { describeWhen, nextRun, parseWhen } from "./when.js";
  * the orchestrator as a message from the schedule.
  */
 export const BUILTIN_JOBS = {
-    sweep: "the health sweep: files maintenance candidates and posts the ranking poll",
+    sweep: "the health sweep: the weekly health report, and inbox tasks for bugs that keep coming back",
     summary: "a summary of the work since the last one, posted to #alerts",
 };
 export const SIZES = ["small", "medium", "large", "extra-large"];
@@ -119,6 +119,8 @@ function ask(ledger, s, due, concern, timeZone) {
         agent_id: scheduleTag(s.id),
         kind: "choose",
         options: [...CHOICES],
+        recommend: "Move it after the reset",
+        why: "Running now may hit the limit partway; after the reset it has the whole window.",
         text: `The scheduled job "${s.id}" (${s.what.slice(0, 120)}) is due ${at}, but ${concern}.${hint ? ` ${hint}.` : ""} Run it anyway, wait until usage resets, or skip this time?`,
     });
     ledger.logEvent("schedule.usage_asked", { id: s.id, concern, question: q.id }, "schedule");
@@ -140,12 +142,13 @@ function fire(ledger, s, now, u) {
  * Deferred and skipped runs are logged. A job missed while Orchid was down runs once, not once per
  * missed time.
  */
-export function tick(ledger, now, usage, timeZone) {
+export function tick(ledger, now, usage, timeZone, hold) {
     const out = { run: [], asked: [], skipped: [], deferred: [] };
     let view;
     const u = () => (view ??= usage());
     for (const s of listSchedules(ledger)) {
-        if (s.paused)
+        // A held job (Idle holds development jobs) stays due, and runs once when the hold ends.
+        if (s.paused || hold?.(s))
             continue;
         let next;
         try {

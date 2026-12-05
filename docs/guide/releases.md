@@ -2,9 +2,9 @@
 
 <!-- orchid:description Versions from commits: presets, settings, orchid release, changelogs and milestone releases. -->
 
-Version numbers come from Conventional Commits and are never typed by hand. The idea comes from
-kinetic (its decision 0002). Every part of it can be set per project, in the `release` block of
-`orchid.config.json`: you pick a preset and override any key.
+Version numbers come from Conventional Commits and are never typed by hand. Every part of it
+can be set per project, in the `release` block of `orchid.config.json`: you pick a preset and
+override any key.
 
 ```json
 { "release": { "preset": "semver", "checks": ["npm test"] } }
@@ -27,10 +27,12 @@ kinetic (its decision 0002). Every part of it can be set per project, in the `re
      [Landing streams on main](merging.md));
   6. writes the version files and the changelog and makes the release commit;
   7. tags, pushes the branch and the tag, and creates the GitHub release. Where streams land
-     through PRs it never pushes a commit to the branch: a release that would write a version
-     commit is refused unless cut with `--no-push`, and one that writes no files pushes only the
-     tag. If the forge refuses the push because the branch is protected, that is expected and
-     not retried: the commit and tag stay local, to land through a PR (`orchid stream pr`).
+     through PRs it never pushes a commit to the branch. A release that writes files puts its
+     commit on `release/<tag>`, opens a PR (`release: <tag>`, with the changelog section) and
+     stops there. Orchid merges that PR once the required checks are green on it, then tags the
+     release commit on main, pushes only the tag and publishes the release (see
+     [Releases through a PR](#releases-through-a-pr)). A release that writes no files tags the
+     green commit and pushes only the tag.
 
   Only the owner runs it. Agents get a refusal.
   - `--version 1.4.0` releases exactly that version. It must fit the scheme and be newer than the last release.
@@ -39,13 +41,29 @@ kinetic (its decision 0002). Every part of it can be set per project, in the `re
   - `--dry-run` computes and runs the checks but changes nothing.
   - `--no-push` commits and tags locally only.
 
+## Releases through a PR
+
+Where main takes changes only through a PR, the release commit lands like any stream. The
+daemon's land pass (every 5 minutes) moves the release PR on:
+
+- Red or running checks: it waits, and says so once.
+- Green: it merges the PR, pinned to the release commit. Your yes for the release covers it.
+- Merged: it tags the release commit on main (after a squash merge, the commit the forge says
+  the merge made), pushes only the tag, publishes the release, posts once, and cleans up the `release/<tag>` branch.
+- Closed without merging: the release is cancelled, said once. Run `orchid release` again to
+  start over.
+
+The pending release is kept in the ledger, so a restart picks up where it stopped. Only one
+release waits at a time. Running `orchid release` while one waits moves that one on now
+instead of starting another. Why: [the decision](../decisions/2026-12-05-releases-land-through-a-pr-when-main-is-protected.md).
+
 ## Presets
 
 | preset | what it does |
 |---|---|
 | `semver` (default) | `{major}.{minor}.{patch}`. The version lives in package.json, pyproject.toml or Cargo.toml (whichever exist) and in the tag `v1.2.3`. |
 | `semver-strict` | Like `semver`, but breaking changes bump the major number even at 0.x. |
-| `tags-only` | kinetic's rules. The tag is the only version and files stay untouched. Prereleases are numbers only (`0.4.0-3`). |
+| `tags-only` | The tag is the only version and files stay untouched. Prereleases are numbers only (`0.4.0-3`). |
 | `calver` | `{YYYY}.{0M}.{micro}`, such as 2026.12.0 and then 2026.12.1, with no tag prefix. Any releasing commit releases. |
 
 ## Settings
@@ -67,7 +85,7 @@ kinetic (its decision 0002). Every part of it can be set per project, in the `re
 | `push`, `publish` | `true` | Push the commit and tag. Create the GitHub release (needs `github.repo` and `gh`). |
 | `checks` | `[]` (node preset: `npm test`) | Commands that must pass first. |
 | `requireFreshDocs` | `true` | No release while `orchid docs check` finds stale docs, broken references or out-of-date generated sections. |
-| `proposeOnMilestone` | `true` | When every task in a milestone is done, ask the owner whether to release. |
+| `proposeOnMilestone` | `true` | When every task in a milestone has landed on main (or was dropped), ask the owner whether to release. |
 | `commitMessage` | `"chore(release): {tag}"` | The release commit. `chore` releases nothing, so it never triggers another release. |
 
 ## Notes and changelog
@@ -78,8 +96,8 @@ they end with a compare link. Closed issues come from issue numbers named in the
 
 ## Milestones
 
-When the last task of a milestone is done (or dropped), the supervisor computes the next version
-and asks a confirm question: "Milestone "M3" is complete. Release v0.4.0?" Nothing happens until
+When the last task of a milestone has landed on main (or was dropped), the supervisor computes
+the next version and asks a confirm question: "Milestone "M3" is complete. Release v0.4.0?" Nothing happens until
 the owner approves. On approval the daemon runs the same release, with the same gates, and posts
 the result. A refusal or a failed gate is reported and nothing is published. Turn this off with
 `"proposeOnMilestone": false`.

@@ -1,5 +1,5 @@
 /**
- * Version numbers computed from Conventional Commits, never typed by hand (kinetic's decision
+ * Version numbers computed from Conventional Commits, never typed by hand (a large project's decision
  * 0002, made configurable per project). A scheme is a template of tokens:
  *
  * | token                  | meaning                                                        |

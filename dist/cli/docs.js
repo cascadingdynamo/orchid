@@ -6,6 +6,7 @@ import { decisionIndex, docIndex, findSections } from "../docs/lean.js";
 import { checkDocs, docAreas, formatDocFinding, markVerified, regenerate, sizeReport } from "../docs/docs.js";
 import { loadCatalog } from "../reuse/catalog.js";
 import { orchidRoot } from "../update/update.js";
+import { ACTORS, switchKey } from "../actors/index.js";
 /** `orchid <path>` for every visible command, with its description. */
 export function commandPaths(program) {
     const out = [];
@@ -25,7 +26,7 @@ export function commandPaths(program) {
 /** Every config key as a dotted path; open records (gates, lanes, ...) as `key.*`. */
 export function configKeys() {
     const keys = new Set();
-    const open = new Set(["gates", "lanes", "pools", "jobKinds", "health.metrics", "maintenance", "github", "claudeCode", "docs.maxLines", "usage", "release.types", "release.changelog.sections", "release.files", "release.prerelease"]);
+    const open = new Set(["gates", "lanes", "pools", "jobKinds", "health.metrics", "maintenance", "github", "claudeCode", "docs.maxLines", "usage", "release.types", "release.changelog.sections", "release.files", "release.prerelease", "actors", "idle"]);
     const walk = (obj, prefix) => {
         if (!obj || typeof obj !== "object" || Array.isArray(obj))
             return;
@@ -70,6 +71,7 @@ export function generators(program, root = () => process.cwd()) {
         })
             .join("\n"),
         skills: bundledSkills,
+        actors: () => ACTORS.map((a) => `- \`${switchKey(a.name)}\` (${a.label}; ${a.kind}; ${a.every}): ${a.does} ${"safety" in a && a.safety ? a.off : `Off: ${a.off}`}`).join("\n"),
         "doc-index": () => docIndex(root(), loadConfig(root()).docs),
         "decision-index": () => decisionIndex(root(), loadConfig(root()).docs),
     };

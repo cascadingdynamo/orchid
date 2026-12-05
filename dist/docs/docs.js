@@ -56,7 +56,7 @@ export function docFiles(root, globs) {
     }
     return [...out].sort();
 }
-/** Areas from the config, kinetic's docs/doc-map.json, and `orchid:covers` lines in docs. */
+/** Areas from the config, a project's docs/doc-map.json, and `orchid:covers` lines in docs. */
 export function docAreas(root, config) {
     const areas = [...config.map];
     const mapFile = path.join(root, "docs/doc-map.json");
@@ -75,9 +75,13 @@ export function docAreas(root, config) {
     }
     return areas;
 }
-/** The base a branch left from: main or master by default. */
+/**
+ * The base a branch left from: the remote's main or master by default, then the local copy.
+ * The remote comes first because a local main can lag behind it, and a base that lags pulls
+ * other people's commits (and their trailers) into the branch, so the check here would differ from CI.
+ */
 export function mergeBase(root, base) {
-    for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
+    for (const b of base ? [base] : ["origin/main", "origin/master", "main", "master"]) {
         const sha = git(root, "merge-base", "HEAD", b).trim();
         if (sha)
             return sha;
@@ -85,17 +89,33 @@ export function mergeBase(root, base) {
     return undefined;
 }
 const TEST_FILE = /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
-/** Areas whose code the branch changed while none of their docs changed (kinetic's check-docs-touched). */
+/**
+ * Files changed by at least one commit on the branch that has no `Docs: unaffected` trailer.
+ * A trailer speaks for the commit that carries it, so it excuses only that commit's files,
+ * never the rest of the branch (#78).
+ */
+function unexcusedFiles(root, base) {
+    const out = new Set();
+    const log = git(root, "log", "--no-merges", "--name-only", "--format=%x01%B%x02", `${base}..HEAD`);
+    for (const entry of log.split("\x01").slice(1)) {
+        const [message = "", files = ""] = entry.split("\x02");
+        if (TRAILER.test(message))
+            continue;
+        for (const f of files.split("\n").map((l) => l.trim()).filter(Boolean))
+            out.add(f);
+    }
+    return out;
+}
+/** Areas whose code the branch changed while none of their docs changed (a check-docs-touched rule). */
 export function touchedWithoutDocs(root, areas, base) {
     const b = mergeBase(root, base);
     if (!b)
         return [];
     const changed = git(root, "diff", "--name-only", `${b}...HEAD`).split("\n").filter(Boolean);
-    if (git(root, "log", "--format=%B%x00", `${b}..HEAD`).split("\0").some((m) => TRAILER.test(m)))
-        return [];
+    const unexcused = unexcusedFiles(root, b);
     const out = [];
     for (const area of areas) {
-        const code = changed.filter((f) => !TEST_FILE.test(f) && ownsPath(area.code, f));
+        const code = changed.filter((f) => !TEST_FILE.test(f) && unexcused.has(f) && ownsPath(area.code, f));
         if (!code.length || changed.some((f) => ownsPath(area.docs, f)))
             continue;
         out.push({
@@ -301,7 +321,7 @@ function growth(root, doc, base, config) {
     return { now, before, flagged };
 }
 /**
- * Size, kinetic's way: structure over limits. Nothing has a fixed length by default. A hub that
+ * Size: structure over limits. Nothing has a fixed length by default. A hub that
  * grew on this branch should have gained a topic file instead; any other doc that grew by more
  * than a quarter is worth a look (split, summarise into an index, or archive what shipped).
  * A project can still set hard caps in `docs.maxLines`.
@@ -329,7 +349,7 @@ export function checkSizes(root, config, base) {
     }
     return out;
 }
-/** Docs under docs/ that no hub reaches by links, or that no area maps (kinetic's orphan check). */
+/** Docs under docs/ that no hub reaches by links, or that no area maps (an orphan check). */
 export function checkOrphans(root, config, areas) {
     const hubs = docFiles(root, config.hubs);
     const reached = new Set(hubs);
@@ -366,7 +386,7 @@ export function checkOrphans(root, config, areas) {
     }
     return out;
 }
-/** Lines, growth since the base, the largest doc, and staleness, as a table (kinetic's docs:size). Informational. */
+/** Lines, growth since the base, the largest doc, and staleness, as a table (like a docs:size script). Informational. */
 export function sizeReport(root, config, areas, base) {
     const b = mergeBase(root, base);
     const stale = new Map();

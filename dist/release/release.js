@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { withViaOrchid } from "../attribution/attribution.js";
 import path from "node:path";
 import { protectedRejection } from "../forge/pulls.js";
+import { inFlightProblem, openReleasePr } from "./through-pr.js";
 import { bumpFor, compareVersions, nextVersion, parseCommit, parsePrerelease, parseVersion, releasable, renderPrerelease, splitVersion, } from "./version.js";
 /**
  * `orchid release`: version, changelog, notes, commit, tag, push and forge release, gated on CI;
@@ -272,6 +274,19 @@ export function checkVersioning(o) {
 function runCheck(shell, root, command) {
     return process.platform === "win32" ? shell.run("cmd", ["/c", command], root) : shell.run("sh", ["-c", command], root);
 }
+/** Write the version files and the changelog in `dir` (the checkout, or a scratch worktree); returns what changed. */
+function writeRelease(dir, config, plan) {
+    const changed = [];
+    for (const f of versionFiles(dir, config))
+        if (writeFileVersion(dir, f, plan.version))
+            changed.push(filePath(f));
+    if (config.changelog && plan.changelogSection) {
+        const file = path.join(dir, config.changelog.file);
+        writeFileSync(file, insertChangelog(existsSync(file) ? readFileSync(file, "utf8") : undefined, plan.changelogSection));
+        changed.push(config.changelog.file);
+    }
+    return changed;
+}
 export async function runRelease(o) {
     const { root, config, shell } = o;
     const steps = [];
@@ -321,28 +336,33 @@ export async function runRelease(o) {
         step(`CI on ${head.slice(0, 7)} is green on the forge.`);
     }
     const bumps = versionFiles(root, config).some((f) => readFileVersion(root, f).version !== plan.version) || !!(config.changelog && plan.changelogSection);
-    if (o.landsThroughPr && config.push && bumps) {
-        const why = `This release would push a version commit straight to ${config.branch}, and here everything reaches ${config.branch} through a PR with green CI. ` +
-            `Cut it with --no-push and land the commit through a PR (push it to a branch; for a stream, orchid stream pr), then push the tag. ` +
-            `Releasing through a PR automatically is follow-up GH-45-release-pr. A release that writes no files (release.files [] and no changelog) tags the green commit and pushes only the tag.`;
+    const viaPr = !!(o.landsThroughPr && config.push && bumps);
+    if (viaPr && !(o.pulls && o.ledger)) {
+        const why = `This release would push a version commit straight to ${config.branch}, and here everything reaches ${config.branch} through a PR with green CI, but no ledger was open to record a release PR. ` +
+            `Run it from the project with Orchid set up, or cut it with --no-push and land the commit through a PR, then push the tag.`;
         if (!o.dryRun)
             throw new Error(why);
         step(`A real run would refuse: ${why}`);
     }
+    if (viaPr && o.ledger) {
+        const busy = inFlightProblem(o.ledger);
+        if (busy)
+            throw new Error(busy);
+    }
+    if (viaPr && o.dryRun && o.pulls && o.ledger)
+        step(`A real run would commit the version on release/${plan.tag} and open a PR into ${config.branch}; ${plan.tag} is tagged once CI is green and it merges.`);
     if (o.dryRun)
         return { plan, released: false, steps };
-    const changed = [];
-    for (const f of versionFiles(root, config))
-        if (writeFileVersion(root, f, plan.version))
-            changed.push(filePath(f));
-    if (config.changelog && plan.changelogSection) {
-        const file = path.join(root, config.changelog.file);
-        writeFileSync(file, insertChangelog(existsSync(file) ? readFileSync(file, "utf8") : undefined, plan.changelogSection));
-        changed.push(config.changelog.file);
+    const message = withViaOrchid(fill(config.commitMessage, { version: plan.version, tag: plan.tag }), { orchid: !!o.viaOrchid });
+    if (viaPr) {
+        const pr = await openReleasePr({ root, shell, config, plan, pulls: o.pulls(), ledger: o.ledger, milestone: o.milestone, write: (dir) => writeRelease(dir, config, plan), commitMessage: message, viaOrchid: !!o.viaOrchid, now: o.now });
+        step(`Opened PR #${pr.number} for ${plan.tag}; it is tagged and published once CI is green and it merges.`);
+        return { plan, released: false, steps, pr: { number: pr.number, url: pr.url } };
     }
+    const changed = writeRelease(root, config, plan);
     if (changed.length) {
         git(shell, root, ["add", "--", ...changed]);
-        git(shell, root, ["commit", "-q", "-m", fill(config.commitMessage, { version: plan.version, tag: plan.tag })]);
+        git(shell, root, ["commit", "-q", "-m", message]);
         step(`Committed ${changed.join(", ")}.`);
     }
     git(shell, root, ["tag", "-a", plan.tag, "-m", `Release ${plan.tag}`]);
@@ -363,7 +383,7 @@ export async function runRelease(o) {
     let url;
     if (config.publish && o.publisher && config.push) {
         try {
-            url = (await o.publisher.create({ tag: plan.tag, name: plan.tag, notes: plan.notes, prerelease: plan.prerelease, target })).url;
+            url = (await o.publisher.create({ tag: plan.tag, name: plan.tag, notes: withViaOrchid(plan.notes, { orchid: !!o.viaOrchid }), prerelease: plan.prerelease, target })).url;
             step(`Published ${url}${plan.prerelease ? " (prerelease)" : ""}.`);
         }
         catch (err) {

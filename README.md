@@ -39,20 +39,29 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
   a project that already exists.
 - [Discord](docs/guide/discord.md): the bot, the channels, the slash commands.
 - [Questions and messages](docs/guide/questions.md): acknowledgements, Waiting on you, how you answer questions, owner actions.
+- [Who may do what](docs/guide/authority.md): you, the orchestrator or a worker; what only you do, who answers questions, the files no agent edits.
 - [Commands](docs/guide/commands.md): every `orchid` command (generated).
 - [Configuration](docs/guide/configuration.md): `orchid.config.json` and its defaults.
 - [Fresh stream worktrees](docs/guide/worktrees.md): dependencies installed once per worktree.
 - [Branch upkeep](docs/guide/branches.md): merged branches deleted, idle ones archived, `orchid branch restore` to undo.
+- [What the work serves](docs/guide/direction.md): release goals only you set, Next release,
+  the evidence rule, Why this why now, Not now, and the precision badge.
 - [How we build here](docs/principles.md): Orchid's own principles for modules, interfaces
   and comments; read before adding a module.
 - [Building well](docs/guide/building-well.md): specs for features, the warn-mode standard,
   modularity and comment checks, and lean doc retrieval.
+- [Credit lines](docs/guide/attribution.md): the `attribution` switches for Claude Code's and
+  Orchid's credit lines.
+- [What acts on its own](docs/guide/actors.md): every autonomous part, its switch and trace, and Idle
+  (the orchestrator chats, nothing develops).
 - [Running a project day to day](docs/guide/operations.md): scheduled jobs, sandboxed streams,
   skill management, archiving instead of deleting, recall, and decisions as data.
 - [Gates, code health and docs](docs/guide/quality.md): gate modes, budgets and ratchets,
   maintenance, standard checks, and docs that stay true.
 - [GitHub as the record](docs/guide/github.md): issues, milestones, epics and PR links, on
   GitHub, GitLab, Gitea or Forgejo.
+- [Built, landed, verified](docs/guide/honesty.md): no bare "done", claims that carry proof, the
+  done self-check, issue verification by a fresh agent, and blind review of landed streams.
 - [Landing streams on main](docs/guide/merging.md): `orchid stream pr`, Orchid merging its own
   PRs, `orchid stream merge` and `revert`, required CI checks, and why a local merge to main is
   refused.

@@ -1,0 +1,167 @@
+import { bugHits, getBug } from "../bugs/bugs.js";
+import { issueAuthor } from "../streams/verify.js";
+import { NEXT_RELEASE, getGoal } from "./goals.js";
+import { getPurpose, shortPurpose } from "./purpose.js";
+import { noteFinding, recordServes, servesOf } from "./record.js";
+/**
+ * Every task names what it serves (owner, 2026-12-05, after the first self-run "worked on the
+ * wrong things": hardening for its own sake, findings from file-size sweeps, follow-ups it gave
+ * itself). One of:
+ *
+ * - `goal:<name>`: a release goal the owner set (goals.ts);
+ * - `request:<link>`: an owner request, linked to their Discord message or issue;
+ * - `bug:<proof>`: an evidenced bug. When Orchid found it, the proof is a reproduced failure: a
+ *   failed `orchid run` (`bug:run:<id>`), a bug class with real hits (`bug:bug#<n>`), or the
+ *   command plus the wrong result it showed (--repro and --observed). Without one, the finding is
+ *   recorded as a note for the weekly report, not as a task.
+ *
+ * An agent's task without a valid `serves`, and every follow-up, waits in the inbox under Next
+ * release until the owner promotes it. The owner adding a task is itself an owner request.
+ */
+export function parseServes(raw) {
+    const m = /^\s*(goal|request|bug)\s*:\s*(.+?)\s*$/i.exec(raw);
+    if (!m)
+        throw new Error(`--serves is goal:<release goal>, request:<link to the owner's message or issue>, or bug:<proof>. Got "${raw}".`);
+    return { kind: m[1].toLowerCase(), ref: m[2] };
+}
+const REQUEST_LINK = /^(https:\/\/(?:\w+\.)?discord(?:app)?\.com\/channels\/\S+|https?:\/\/\S+\/issues\/\d+|#\d+)$/;
+/** Whether `input` names something the task may serve, from an agent (`owner` false) or the owner. */
+export function judgeServes(ledger, input, owner) {
+    if (!input.serves)
+        return { ok: false, hint: "It names nothing it serves (--serves goal:<release goal>, request:<link>, or bug:<proof>)." };
+    const { kind, ref } = parseServes(input.serves);
+    if (kind === "goal") {
+        const goal = getGoal(ledger, ref);
+        if (!goal)
+            return { ok: false, hint: `"${ref}" is not a release goal. Only the owner sets goals; propose one with orchid goal set "${ref}" (it becomes a question).` };
+        return { ok: true, record: { kind, ref: goal.name } };
+    }
+    if (kind === "request") {
+        if (owner)
+            return { ok: true, record: { kind, ref } };
+        if (!REQUEST_LINK.test(ref))
+            return { ok: false, hint: `An owner request links to their Discord message or issue (https://discord.com/channels/..., an issue URL, or #<n>). Got "${ref}".` };
+        const problem = notTheOwners(ledger, ref);
+        if (problem)
+            return { ok: false, hint: problem };
+        return { ok: true, record: { kind, ref } };
+    }
+    const evidence = { ...(input.repro ? { repro: input.repro } : {}), ...(input.observed ? { observed: input.observed } : {}) };
+    if (owner)
+        return { ok: true, record: { kind, ref, ...evidence } };
+    const proof = bugProof(ledger, ref);
+    if (proof.ok)
+        return { ok: true, record: { kind, ref, ...evidence, ...(proof.repro && !input.repro ? { repro: proof.repro } : {}), ...(proof.observed && !input.observed ? { observed: proof.observed } : {}) } };
+    // A command and an output the agent typed are a claim, not proof: the task waits until the
+    // failure is recorded (`orchid run`) or a fresh verifier reproduces it.
+    if (input.repro?.trim() && input.observed?.trim())
+        return { ok: true, record: { kind, ref, ...evidence }, unproven: true };
+    return { note: true, why: proof.why };
+}
+/**
+ * Why a request link does not show the owner asked, or undefined when it does. An issue counts
+ * when the sync saw the owner file it; a Discord message when it is one the owner sent Orchid
+ * (relayed messages are kept as `relay:<id>`, and the bot relays only the owner's). A lookup that
+ * cannot tell sends the task to the inbox, never to ready.
+ */
+function notTheOwners(ledger, ref) {
+    const issue = /(?:^#|\/issues\/)(\d+)$/.exec(ref);
+    if (issue) {
+        const who = issueAuthor(ledger, Number(issue[1]));
+        return who === "owner" ? undefined : `Issue #${issue[1]} is ${who === "unknown" ? "not one Orchid has seen the owner file" : "not the owner's"}, so it is not an owner request.`;
+    }
+    const msg = /\/channels\/[^/]+\/(\d+)\/(\d+)/.exec(ref);
+    const relayed = msg ? ledger.getSetting(`relay:${msg[2]}`) : undefined;
+    if (relayed && JSON.parse(relayed).channelId === msg[1])
+        return undefined;
+    return "That Discord message is not one the owner sent Orchid, so it is not an owner request.";
+}
+/** What a bug's proof reference shows, checked against the ledger. */
+function bugProof(ledger, ref) {
+    const NEED = "no reproduced failure attached: give bug:run:<id> (a failed orchid run), bug:bug#<n> (a bug class with hits), or --repro <command> and --observed <the wrong result>";
+    const run = /^run:(\d+)$/.exec(ref);
+    if (run) {
+        const r = ledger.getRun(Number(run[1]));
+        if (!r)
+            return { ok: false, why: `run ${run[1]} does not exist; ${NEED}` };
+        if (r.exit_code === null || r.exit_code === 0)
+            return { ok: false, why: `run ${run[1]} did not fail (exit ${r.exit_code ?? "unfinished"}); ${NEED}` };
+        return { ok: true, repro: r.command, observed: `exit ${r.exit_code}${r.log_path ? `, log ${r.log_path}` : ""}` };
+    }
+    const bug = /^bug#(\d+)$/.exec(ref);
+    if (bug) {
+        const b = getBug(ledger, Number(bug[1]));
+        // An agent's own report (`orchid bug`) is its word; hits from runs and CI are evidence.
+        const hits = b ? bugHits(ledger, b.id).filter((h) => !h.flaky && (h.run_id !== null || h.source !== "agent")) : [];
+        if (!b || !hits.length)
+            return { ok: false, why: `bug #${bug[1]} has no real hits; ${NEED}` };
+        return { ok: true, observed: `${hits.length} hit(s): ${(b.sample ?? b.title).slice(0, 200)}` };
+    }
+    return { ok: false, why: NEED };
+}
+/**
+ * Where an agent's new task goes. `wanted` is the status it would have had (planned for roadmap
+ * work, else inbox, or what it asked for). Follow-ups and tasks that serve nothing valid wait in
+ * the inbox under Next release; a bug without a reproduced failure is a note.
+ */
+export function admitAgentTask(ledger, input) {
+    const verdict = judgeServes(ledger, input, false);
+    if ("note" in verdict)
+        return { status: "inbox", note: verdict.why };
+    if (!verdict.ok)
+        return { status: "inbox", milestone: NEXT_RELEASE, hint: verdict.hint };
+    if (verdict.unproven)
+        return { status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: `A typed command and output are not proof: run it with orchid run (then --serves bug:run:<id>), or the verifier reproduces it.` };
+    if (input.followUp)
+        return { status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: "Follow-ups wait in Next release until the owner promotes them." };
+    return { status: input.wanted, milestone: input.milestone ?? (verdict.record.kind === "goal" ? verdict.record.ref : undefined), record: verdict.record };
+}
+/** File an agent's finding as a note (the evidence rule). */
+export function noteAgentFinding(ledger, title, actor, why) {
+    noteFinding(ledger, { by: actor, text: title, why, source: "agent" });
+    return `Recorded as a note, not a task: ${why}. Notes go in the weekly report.`;
+}
+/** The owner promoted a task: if it named nothing it serves, it now serves the owner's request. */
+export function markPromoted(ledger, taskId, via) {
+    if (servesOf(ledger, taskId))
+        return;
+    recordServes(ledger, taskId, { kind: "request", ref: `promoted by the owner (${via})` }, "owner");
+}
+// ---- why this, why now ------------------------------------------------------------------------
+/** One task's reason, for people: "release goal M2", "owner request #12", "added by the owner", "bug failed run #42 (exit 1)". */
+export function describeServes(rec) {
+    if (rec.kind === "goal")
+        return `release goal ${rec.ref}`;
+    if (rec.kind === "request")
+        return REQUEST_LINK.test(rec.ref) ? `owner request ${rec.ref}` : rec.ref;
+    const shown = /^run:(\d+)$/.exec(rec.ref) ? `failed run #${rec.ref.slice(4)}` : rec.ref;
+    return `bug ${shown}${rec.observed ? ` (${rec.observed.slice(0, 80)})` : ""}`;
+}
+/** What a task serves: its record, else what its origin says (an issue it came from is the owner's request). */
+export function taskServes(ledger, task) {
+    return servesOf(ledger, task.id) ?? (task.issue ? { kind: "request", ref: `#${task.issue}` } : undefined);
+}
+/**
+ * The line every stream's forum post and its first #orchestrator mention open with (#86), so
+ * work on the wrong thing is caught in seconds: the chain from a task to what it serves, and on
+ * to the project's purpose (short) when it serves a release goal. One chain per distinct reason.
+ */
+export function whyLine(ledger, streamId) {
+    const stream = ledger.getStream(streamId);
+    const purpose = getPurpose(ledger);
+    const toPurpose = purpose ? ` → purpose: ${shortPurpose(purpose)}` : "";
+    const chains = new Map();
+    for (const t of ledger.listTasks().filter((x) => x.stream_id === streamId && x.status !== "dropped")) {
+        const rec = taskServes(ledger, t);
+        if (!rec)
+            continue;
+        const reason = describeServes(rec);
+        if (!chains.has(reason))
+            chains.set(reason, `${t.title} → ${reason}${rec.kind === "goal" ? toPurpose : ""}`);
+    }
+    if (!chains.size && stream?.milestone && getGoal(ledger, stream.milestone))
+        chains.set("goal", `release goal ${getGoal(ledger, stream.milestone).name}${toPurpose}`);
+    const list = [...chains.values()];
+    const named = list.slice(0, 2).join("; ") + (list.length > 2 ? `; and ${list.length - 2} more` : "");
+    return `Why this, why now: ${named || "nothing recorded."}`;
+}

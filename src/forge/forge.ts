@@ -45,14 +45,16 @@ const DEFAULT_HOST: Record<ForgeKind, string> = { github: "github.com", gitlab: 
 export interface ForgeLinks {
   issue(n: number): string;
   pull(n: number): string;
+  /** A commit, for proof that work is on the default branch. */
+  commit?(sha: string): string;
 }
 
 /** The forge's web links. Pure, so code without a checkout (the sync, the Discord bot) can build them. */
 export function forgeLinks(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kind]): ForgeLinks {
   const web = `https://${host}/${repo}`;
-  if (kind === "gitlab") return { issue: (n) => `${web}/-/issues/${n}`, pull: (n) => `${web}/-/merge_requests/${n}` };
-  if (kind === "gitea") return { issue: (n) => `${web}/issues/${n}`, pull: (n) => `${web}/pulls/${n}` };
-  return { issue: (n) => `${web}/issues/${n}`, pull: (n) => `${web}/pull/${n}` };
+  if (kind === "gitlab") return { issue: (n) => `${web}/-/issues/${n}`, pull: (n) => `${web}/-/merge_requests/${n}`, commit: (sha) => `${web}/-/commit/${sha}` };
+  if (kind === "gitea") return { issue: (n) => `${web}/issues/${n}`, pull: (n) => `${web}/pulls/${n}`, commit: (sha) => `${web}/commit/${sha}` };
+  return { issue: (n) => `${web}/issues/${n}`, pull: (n) => `${web}/pull/${n}`, commit: (sha) => `${web}/commit/${sha}` };
 }
 
 export interface Forge {
