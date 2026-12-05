@@ -37,7 +37,7 @@ export function pendingBlindReviews(ledger) {
  * What the blind reviewer is given: the goal and the diff, nothing the author wrote about it.
  * Plans, stream notes, handoffs and agent summaries are left out on purpose.
  */
-export function blindBrief(ledger, stream, cmd = "orchid") {
+export function blindBrief(ledger, stream, cmd = "orchid", dir) {
     const r = blindReview(ledger, stream);
     const s = ledger.getStream(stream);
     if (!s)
@@ -54,7 +54,9 @@ export function blindBrief(ledger, stream, cmd = "orchid") {
         "",
         "## The change",
         `- Diff: \`git diff ${range}\`${pr ? ` (PR #${pr.number}${pr.url ? `, ${pr.url}` : ""})` : ""}.`,
-        `- Work in a scratch clone, never the project's checkout: \`git clone -q --no-local <project root> <tmp dir>\`, then \`git checkout ${r?.head ?? "<head>"}\` and install there.`,
+        dir
+            ? `- Work in your own worktree, ${dir}, detached at ${r?.head?.slice(0, 10) ?? "the landed commit"}: install and run there, and nowhere else (not the project's checkout, no clone elsewhere).`
+            : `- Orchid makes your worktree, detached at the landed commit, when you are registered: \`${cmd} agent register --role worker --kind reviewer --review ${stream}\`. Install and run there, and nowhere else.`,
         "",
         "## Your job",
         "Break it. Run the code with inputs it does not expect, follow the undo and error paths, and check every goal point against what the diff really does.",
