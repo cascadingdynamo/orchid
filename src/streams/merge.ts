@@ -211,8 +211,9 @@ export function landedProblem(root: string, config: LandingConfig, branch: strin
   if (!head) return `${branch} does not exist in this checkout`;
   if (head === pr.headSha) return undefined;
   const remote = remoteOf(config);
-  git(root, ["fetch", "-q", remote, base]);
+  const fetched = git(root, ["fetch", "-q", remote, base]) !== undefined;
   if (git(root, ["merge-base", "--is-ancestor", head, `refs/remotes/${remote}/${base}`]) !== undefined) return undefined;
+  if (!fetched) return `PR #${pr.number} merged ${pr.headSha?.slice(0, 7) ?? "an unknown commit"}, but ${branch} is at ${head.slice(0, 7)}, and fetching ${remote}/${base} to check whether it is on ${base} failed`;
   return `PR #${pr.number} merged ${pr.headSha?.slice(0, 7) ?? "an unknown commit"}, but ${branch} is at ${head.slice(0, 7)}, which is not on ${remote}/${base}`;
 }
 
@@ -241,6 +242,16 @@ export async function ciNotGreen(o: { pulls: PullRequests; ci: CiSource; config:
   if (!required?.length) return `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass`;
   const state = checksState(await o.ci.checkRuns(sha), required);
   return state.green ? undefined : describeChecks(state);
+}
+
+/**
+ * What `runRelease` needs where streams land through PRs (ADR #47): a CI gate on the forge for
+ * the commit it cuts from, and `landsThroughPr` so it never pushes a commit to the branch.
+ * `forge` is called only when the gate runs. `orchid release` and milestone releases share it.
+ */
+export function releaseGates(root: string, config: Config, forge: () => { pulls: PullRequests; ci: CiSource }): { ci?: (sha: string) => Promise<string | undefined>; landsThroughPr: boolean } {
+  if (!prRequired(root, config).on) return { landsThroughPr: false };
+  return { landsThroughPr: true, ci: (sha) => ciNotGreen({ ...forge(), config }, config.release?.branch ?? "main", sha) };
 }
 
 export interface MergeOutcome {

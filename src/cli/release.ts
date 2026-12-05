@@ -1,5 +1,5 @@
 import { projectForge, requireForge } from "../forge/forge.js";
-import { ciNotGreen, prRequired } from "../streams/merge.js";
+import { releaseGates } from "../streams/merge.js";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import type { Command } from "commander";
@@ -55,18 +55,6 @@ export function releaseDocProblems(program: Command, root: string, config: Orchi
     .map((f) => ({ file: f.file, message: f.message }));
 }
 
-/**
- * Where streams land through PRs, a release also needs green CI on the forge for the commit it
- * cuts from (ADR #47): the release branch's required checks, all passed on that exact commit.
- */
-function releaseCi(deps: CliDeps, root: string, config: OrchidConfig): ((sha: string) => Promise<string | undefined>) | undefined {
-  if (!prRequired(root, config).on) return undefined;
-  return async (sha) => {
-    const forge = deps.ci && deps.pulls ? undefined : requireForge(root, config);
-    return ciNotGreen({ pulls: deps.pulls ?? forge!.pulls(), ci: deps.ci ?? forge!.ci(), config }, config.release.branch, sha);
-  };
-}
-
 function override(opts: { version?: string; bump?: string; pre?: string }): ReleaseOverride {
   if (opts.bump && (!BUMPS.includes(opts.bump as never) || opts.bump === "none")) throw new Error("--bump is major, minor or patch.");
   if (opts.version && opts.bump) throw new Error("--version and --bump both choose the version: give one.");
@@ -106,8 +94,10 @@ export function registerReleaseCommands(program: Command, ctx: Ctx): void {
         compare: projectForge(root, config)?.compareUrl,
         publisher: deps.releases ?? projectForge(root, config)?.releases(),
         docs: () => releaseDocProblems(program, root, config),
-        ci: releaseCi(deps, root, config),
-        landsThroughPr: prRequired(root, config).on,
+        ...releaseGates(root, config, () => {
+          const forge = deps.ci && deps.pulls ? undefined : requireForge(root, config);
+          return { pulls: deps.pulls ?? forge!.pulls(), ci: deps.ci ?? forge!.ci() };
+        }),
         dryRun: opts.dryRun,
         now: deps.now?.(),
         log: deps.out,

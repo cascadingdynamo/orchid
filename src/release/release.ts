@@ -407,11 +407,12 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
   // branch directly: it has no PR and no CI of its own. Only a tag on a green commit is pushed.
   const bumps = versionFiles(root, config).some((f) => readFileVersion(root, f).version !== plan.version) || !!(config.changelog && plan.changelogSection);
   if (o.landsThroughPr && config.push && bumps) {
-    throw new Error(
+    const why =
       `This release would push a version commit straight to ${config.branch}, and here everything reaches ${config.branch} through a PR with green CI. ` +
-        `Cut it with --no-push and land the commit through a PR (push it to a branch; for a stream, orchid stream pr), then push the tag. ` +
-        `Releasing through a PR automatically is follow-up GH-45-release-pr. A release that writes no files (release.files [] and no changelog) tags the green commit and pushes only the tag.`,
-    );
+      `Cut it with --no-push and land the commit through a PR (push it to a branch; for a stream, orchid stream pr), then push the tag. ` +
+      `Releasing through a PR automatically is follow-up GH-45-release-pr. A release that writes no files (release.files [] and no changelog) tags the green commit and pushes only the tag.`;
+    if (!o.dryRun) throw new Error(why);
+    step(`A real run would refuse: ${why}`);
   }
   if (o.dryRun) return { plan, released: false, steps };
 

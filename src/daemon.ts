@@ -1,4 +1,7 @@
-import { forgeProblem, projectForge } from "./forge/forge.js";
+import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
+import type { PullRequests } from "./forge/pulls.js";
+import type { CiSource } from "./github/ci.js";
+import { releaseGates } from "./streams/merge.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -94,6 +97,8 @@ export interface DaemonOptions {
   releases?: (repo: string) => ReleasePublisher;
   /** git and the release checks, for milestone releases (tests use real temporary repos). */
   shell?: Shell;
+  /** Pull requests and CI for a project's milestone releases. Default: the project's forge (tests use fakes). */
+  forge?: (root: string) => { pulls(): PullRequests; ci(): CiSource };
   /** The Orchid install the update offer checks (default: the one this code runs from). */
   orchidRoot?: string;
   /** Look for new Orchid releases daily and offer them (`orchid supervise` turns this on; off in tests, which have no network). */
@@ -294,6 +299,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               compare: projectForge(root, cfg)?.compareUrl,
               publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases(),
               docs: () => checkDocs(root, cfg.docs).filter((f) => f.check === "stale" || f.check === "reference").map((f) => ({ file: f.file, message: f.message })),
+              // Like `orchid release`: green CI on the forge, and no commit pushed to main where PRs are required.
+              ...releaseGates(root, cfg, () => {
+                const forge = options.forge?.(root) ?? requireForge(root, cfg);
+                return { pulls: forge.pulls(), ci: forge.ci() };
+              }),
             });
             const text = result.released ? `Released ${result.plan.tag} for milestone "${p.milestone}". ${result.url ?? ""}`.trim() : `Release for milestone "${p.milestone}" did not finish: ${result.steps.at(-1) ?? ""}`;
             settleProposal(r.project.ledger, p.milestone, result.released ? "released" : result.plan.version === "none" ? "nothing" : "failed", text);

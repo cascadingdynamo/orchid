@@ -2,7 +2,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
-import { landsOnBase } from "../../src/streams/landing.js";
+import { homedir } from "node:os";
+import { expandPath, landsOnBase, runsStreamMerge } from "../../src/streams/landing.js";
 import { addWorktree, git, tempRepo } from "../helpers.js";
 
 /** The pre-tool-use hook refuses local landings on main where streams land through PRs (#45). */
@@ -94,9 +95,10 @@ describe("refusing local landings on main", () => {
   it("AC4: refuses the other ways of moving main: pull, rebase, reset, cherry-pick, ref moves, @", () => {
     const repo = tempRepo();
     const wt = addWorktree(repo, "x");
+    git(wt, "commit", "-q", "--allow-empty", "-m", "work on x");
     for (const [cwd, command] of [
-      [repo, "git pull"],
       [repo, "git pull . feat/x"],
+      [repo, "git pull origin feat/x"],
       [repo, "git pull --ff-only origin feat/x"],
       [repo, "git rebase feat/x"],
       [repo, "git reset --hard feat/x"],
@@ -154,6 +156,109 @@ describe("refusing local landings on main", () => {
     for (const command of [`git commit -m "wip; git push origin main"`, `echo 'git push origin main'`, "git log --merges main", `printf "%s" "git merge x" | cat`]) {
       expect(landsOnBase(command, repo, "main", "origin"), command).toBeUndefined();
     }
+  });
+
+  it("AC4: lets everyday commands through (table)", () => {
+    const repo = tempRepo();
+    git(repo, "commit", "-q", "--allow-empty", "-m", "second");
+    const wt = addWorktree(repo, "x");
+    const allowed: [string, string][] = [
+      [repo, "git pull"],
+      [repo, "git pull --ff-only"],
+      [repo, "git pull --ff-only origin main"],
+      [repo, "git merge -X theirs origin/main"],
+      [repo, "git merge --ff-only origin/main"],
+      [repo, "git rebase origin/main"],
+      [repo, "git reset --soft HEAD~1"],
+      [repo, "git reset --hard HEAD~1"],
+      [repo, "git reset --hard origin/main"],
+      [repo, "git status"],
+      [repo, "git log main"],
+      [repo, "git diff main...HEAD"],
+      [repo, "git fetch origin"],
+      [repo, "git stash"],
+      [repo, `git commit -m "wip; git push origin main"`],
+      [repo, "git push origin --tags"],
+      [repo, "git push origin v1.0.0"],
+      [wt, "git rebase --onto origin/main main"],
+      [wt, "git rebase -X ours main"],
+      [wt, `git rebase --exec "npm test" main`],
+      [wt, "git branch -f old main"],
+      [wt, "git merge main"],
+      [wt, "git merge -m 'sync main' main"],
+      [wt, "git rebase origin/main"],
+      [wt, "git cherry-pick abc123"],
+      [wt, "git checkout -b other main"],
+      [wt, "git switch -c other main"],
+      [wt, "git fetch origin main:main"],
+      [wt, "git push origin feat/x"],
+      [wt, "git push -u origin HEAD"],
+      [wt, "git push"],
+      [wt, "git pull"],
+      [wt, "orchid run test --task T -- npm test"],
+    ];
+    for (const [cwd, command] of allowed) expect(landsOnBase(command, cwd, "main", "origin"), command).toBeUndefined();
+  });
+
+  it("AC4: expands ~ and $HOME, and treats an unknown $VAR path as possibly main", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "x");
+    expect(expandPath("/x", "~/a")).toBe(path.join(homedir(), "a"));
+    expect(expandPath("/x", "~")).toBe(homedir());
+    expect(expandPath("/x", "$HOME/a")).toBe(path.join(homedir(), "a"));
+    expect(expandPath("/x", "${HOME}/a")).toBe(path.join(homedir(), "a"));
+    expect(expandPath("/x", "b")).toBe("/x/b");
+    expect(landsOnBase("cd $SOMEWHERE && git merge feat/x", wt, "main", "origin")).toBeDefined();
+    expect(landsOnBase(`git -C "$TOP" merge feat/x`, wt, "main", "origin")).toBeDefined();
+    expect(landsOnBase("cd $SOMEWHERE && git status", wt, "main", "origin")).toBeUndefined();
+    expect(landsOnBase(`git -C "$TOP" push origin feat/x`, wt, "main", "origin")).toBeUndefined();
+  });
+
+  it("AC4: reads push targets from -c, the remote's saved push config, and push.default=upstream", () => {
+    const a = tempRepo();
+    const wtA = addWorktree(a, "x");
+    expect(landsOnBase("git -c remote.origin.push=HEAD:main push origin", wtA, "main", "origin")).toBeDefined();
+    git(a, "config", "remote.origin.push", "refs/heads/feat/x:refs/heads/main");
+    expect(landsOnBase("git push origin", wtA, "main", "origin")).toBeDefined();
+    expect(landsOnBase("git push", wtA, "main", "origin")).toBeDefined();
+
+    const b = tempRepo();
+    const wtB = addWorktree(b, "x");
+    git(b, "config", "push.default", "upstream");
+    git(b, "config", "branch.feat/x.merge", "refs/heads/main");
+    expect(landsOnBase("git push", wtB, "main", "origin")).toBeDefined();
+    git(b, "config", "branch.feat/x.merge", "refs/heads/feat/x");
+    expect(landsOnBase("git push", wtB, "main", "origin")).toBeUndefined();
+  });
+
+  it("AC4: walks $( ) and backticks inside double quotes", () => {
+    const repo = tempRepo();
+    expect(landsOnBase(`echo "$(git merge feat/x)"`, repo, "main", "origin")).toBe("git merge feat/x");
+    expect(landsOnBase('echo "`git push origin main`"', repo, "main", "origin")).toBe("git push origin main");
+    expect(landsOnBase(`echo "$(git status)"`, repo, "main", "origin")).toBeUndefined();
+  });
+
+  it("AC4: fails closed where nesting is too deep: a self-calling alias, or eval upon eval", async () => {
+    const repo = tempRepo();
+    git(repo, "config", "alias.x", "!git x");
+    git(repo, "config", "alias.y", "y");
+    const started = Date.now();
+    expect(landsOnBase("git x", repo, "main", "origin")).toMatch(/nested too deep/);
+    expect(landsOnBase("git y", repo, "main", "origin")).toMatch(/nested too deep/);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(landsOnBase("eval eval eval eval eval eval eval git status", repo, "main", "origin")).toMatch(/nested too deep/);
+    expect(landsOnBase("eval eval git status", repo, "main", "origin")).toBeUndefined();
+    const ci = repoWithCi();
+    git(ci, "config", "alias.x", "!git x");
+    const r = await bash(ci, ci, "git x");
+    expect(r.decision).toBe("deny");
+    expect(r.reason).toContain("too deeply to check");
+  });
+
+  it("recognises orchid run through node and its built CLI", () => {
+    expect(runsStreamMerge("node /opt/orchid/dist/cli.js stream merge s", "/")).toBe(true);
+    expect(runsStreamMerge("node dist/cli/main.js stream merge s", "/")).toBe(true);
+    expect(runsStreamMerge("node scripts/build.js stream merge s", "/")).toBe(false);
   });
 
   it("AC2: refuses orchid stream merge from a worker however it is wrapped", async () => {

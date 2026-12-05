@@ -16,7 +16,7 @@ import { areasFor, docAreas } from "../docs/docs.js";
 import { checkEdit } from "../checks/checks.js";
 import { writeHandoff } from "../streams/heal.js";
 import { activeEditor } from "../streams/next.js";
-import { landsOnBase, runsStreamMerge } from "../streams/landing.js";
+import { landsOnBase, runsStreamMerge, TOO_DEEP } from "../streams/landing.js";
 import { baseOf, prRequired, remoteOf } from "../streams/merge.js";
 import { gateMode, type OrchidConfig } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
@@ -391,6 +391,11 @@ function mainLandingGuard(payload: HookPayload, ctx: HookContext, command: strin
   const hit = landsOnBase(command, payload.cwd ?? root, base, remote);
   if (!hit || !prRequired(root, ctx.config).on) return undefined;
   ctx.project.ledger.logEvent("guard.denied", { tool: "Bash", rule: "main_landing", command: hit.slice(0, 300) }, "hook");
+  if (hit.endsWith(TOO_DEEP))
+    return deny(
+      `Orchid: \`${hit.slice(0, -TOO_DEEP.length).trim()}\` nests shells, evals or aliases too deeply to check whether it lands work on ${base}, so it is refused. ` +
+        `Run the git command directly; streams reach ${base} through \`${cmd} stream pr <stream>\` and \`${cmd} stream merge <stream>\`.`,
+    );
   return deny(
     `Orchid: \`${hit}\` would land work on ${base} without a PR. Here streams reach ${base} only as a PR with green CI ` +
       `(where the forge protects ${base}, a direct push is refused there too). Push the stream and open or update its PR with ` +

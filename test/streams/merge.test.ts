@@ -6,7 +6,7 @@ import { runCli } from "../../src/cli/app.js";
 import { checksState, FakePullRequests } from "../../src/forge/pulls.js";
 import type { CheckRun, CiSource } from "../../src/github/ci.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
-import { missingLinks, prBody, prRequired } from "../../src/streams/merge.js";
+import { landedProblem, missingLinks, prBody, prRequired } from "../../src/streams/merge.js";
 import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 
 /**
@@ -391,5 +391,15 @@ describe("required checks", () => {
     expect(checksState(runs, ["a"]).green).toBe(true);
     expect(checksState(runs)).toMatchObject({ green: false, failed: ["win"] });
     expect(checksState([])).toMatchObject({ green: false });
+  });
+});
+
+describe("checking that a merged PR holds the branch", () => {
+  it("AC3: says so when the fetch it needs fails, rather than calling the branch unmerged", () => {
+    const repo = tempRepo();
+    git(repo, "remote", "add", "origin", path.join(tempDir(), "gone.git"));
+    git(repo, "branch", "orchid/x");
+    const pr = { number: 7, url: "", title: "", body: "", state: "closed" as const, merged: true, head: "orchid/x", base: "main", headSha: "0".repeat(40) };
+    expect(landedProblem(repo, {}, "orchid/x", pr)).toContain("fetching origin/main to check whether it is on main failed");
   });
 });
