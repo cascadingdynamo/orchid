@@ -1389,7 +1389,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   question
     .command("ask <text>")
     .description("Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README). One question per decision: restating an open one, or reusing its --about, updates it.")
-    .option("--agent <agentId>")
+    .option("--agent <agentId>", "the owner only: who the question is from; an agent's question carries its own identity, and Orchid's tags (selfcheck:, plan:, landing: ...) are refused")
     .addOption(new Option("--type <kind>", "confirm (yes/no), choose (1-25 options), text (typed answer), poll (non-urgent, stays open with no votes) or action (a button that runs an owner-only command)").choices([...QUESTION_KINDS]))
     .option("--options <choices>", "comma-separated choices", list)
     .option("--expires <hours>", "poll: hours until it closes (1-168, default 24)", parseIntStrict)
@@ -1424,6 +1424,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   question
     .command("answer <id> <answer>")
+    .description("Owner only: answer a question from your own terminal (agents are refused; the owner answers in #inbox too).")
     .action((id: string, answer: string) => {
       open().ledger.answerQuestion(parseIntStrict(id), answer, me());
       refresh();

@@ -124,6 +124,9 @@ tools (use WebFetch), and gh, glab or tea (use `orchid issues show <n>`, `orchid
 and `orchid stream pr`). The shared shell reader (src/shell) reads every command; anything it
 cannot read is refused.
 
+Edits are checked against one list of protected paths, by the supervisor and the PreToolUse
+hook alike: see [Who may do what](authority.md#files-no-agent-edits).
+
 ## Skills
 
 Agents may write skills for this project's know-how, never general method, and never in

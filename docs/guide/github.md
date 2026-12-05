@@ -61,7 +61,10 @@ past the gate) leaves its issue open, and the sync says which. Landed is not eno
 fresh verifier checks every point of the issue on the default branch first, and until then the
 issue stays open with one comment listing what is left. An issue the verifier could not reproduce
 is labelled `orchid:cant-reproduce`, and one whose reproducing test fails in CI on the default
-branch reopens. See [built, landed, verified](honesty.md#issue-verification).
+branch reopens. The sync keeps each issue's author and labels: a `bug` label makes its task one
+the verifier reproduces first, and only an issue you filed counts as yours (one Orchid filed with
+your login, or with an author it does not know, does not). A stream whose PR was squash-merged
+lands its tasks with the forge's merge commit. See [built, landed, verified](honesty.md#issue-verification).
 
 A roadmap section that names its issue, such as `### Task 1: Seam (#113)`, links the task to
 #113 instead of filing a new issue; tasks that share an issue close it with the last of them to land.

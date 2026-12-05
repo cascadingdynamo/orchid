@@ -55,7 +55,8 @@ you turn it on or off; the state is kept in the ledger, so it survives a restart
 
 While idle, Orchid itself refuses new development, whatever the orchestrator tries:
 
-- The supervisor refuses a new worker (the Agent tool), and the CLI refuses an agent's
+- The supervisor refuses a new worker (the Agent tool), and so does the PreToolUse hook, in
+  case the supervisor's callback is not in the path; the CLI refuses an agent's
   `stream open`, `agent register --role worker` and task starts (`--status running`).
   `orchid next` says Orchid is idle.
 - Auto-land, releases, the health sweep and scheduled sweeps and orchestrator jobs are held;

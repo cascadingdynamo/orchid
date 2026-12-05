@@ -71,6 +71,9 @@ can), then shows the result on the card. If it fails, the card says why and stay
 once: a second press while it runs, or after it ran, is refused; changing a done action's answer
 goes to the orchestrator to undo.
 
+**Only you answer.** An agent's `orchid question answer` is refused, and a gate reads only
+answers recorded as yours; see [Who may do what](authority.md).
+
 **After you answer**, the card shows the answer as a badge (✅ Approved, ❌ Rejected, ✅ Done...);
 there is no separate confirmation message. For `questions.changeWindowMinutes` (5) it keeps a
 Change answer button: the new answer replaces the old, and if Orchid already acted on the old
@@ -99,7 +102,7 @@ feature, maintenance, foundation, spike). A post with a question waiting on you 
 you. Orchid re-tags older posts when it starts, and removes the tags it no longer uses (done,
 waiting) so the forum stays within Discord's 20. Finished work is tagged as far as it has got:
 [built, landed or verified](honesty.md). The orchestrator's answers are checked before they are
-posted: a claim that work is fixed or landed carries its proof, or is rewritten as "built, not
-landed".
+posted: a claim that work is fixed or landed carries its proof, or gets a note such as
+"(#12: built, not landed yet)".
 
 <!-- orchid:verified 2026-12-05 -->

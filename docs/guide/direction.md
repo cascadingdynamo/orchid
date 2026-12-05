@@ -51,7 +51,11 @@ A goal is a milestone or roadmap phase you have said the work is for.
 - `bug:<proof>`: an evidenced bug (see below).
 
 A task you add yourself is your request, so it needs nothing more. A task from an issue serves
-that issue. An agent's task that serves nothing valid, every follow-up, and every task the
+that issue. An agent's `request:` must point at something you wrote: an issue the sync saw you
+file (not one Orchid filed, and not one whose author it does not know), or a Discord message you
+sent Orchid. A link it cannot confirm sends the task to the inbox, never to ready. An agent never
+picks a new task's status (`--status` other than `inbox` is refused): roadmap work for a release
+goal starts planned, everything else in the inbox. An agent's task that serves nothing valid, every follow-up, and every task the
 sweep or the bug tracker files itself go to the inbox under **Next release**, and nothing
 starts them until you promote them (Promote in #inbox, or `orchid task promote`).
 
@@ -59,8 +63,11 @@ starts them until you promote them (Promote in #inbox, or `orchid task promote`)
 
 A problem Orchid finds (an agent, the sweep, a gate, a review) becomes a task only with a
 reproduced failure attached: `bug:run:<id>` (an `orchid run` that failed), `bug:bug#<n>` (a
-bug class with real hits), or `--repro "<command>" --observed "<the wrong result>"`.
-Without one it is recorded as a note: it shows in the weekly report and nowhere else.
+bug class with real hits from runs or CI, not an agent's own `orchid bug` reports). A typed
+`--repro "<command>" --observed "<the wrong result>"` is a claim, not proof: the task waits in
+the inbox under Next release until the failure is recorded with `orchid run` or the verifier
+reproduces it. Without any of these it is recorded as a note: it shows in the weekly report and
+nowhere else.
 
 ## Why this, why now, and Not now
 

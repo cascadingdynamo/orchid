@@ -86,3 +86,11 @@ export function actor(env: NodeJS.ProcessEnv, where: Where = {}): Actor {
 }
 
 export const isOwner = (a: Actor) => a.kind === "owner";
+
+/**
+ * Who sent a Discord interaction: the owner when it is DISCORD_OWNER_ID, else nobody Orchid
+ * obeys, refused by every owner-only check.
+ */
+export function discordActor(userId: string, ownerId: string): Actor {
+  return userId && userId === ownerId ? { kind: "owner", id: "owner (Discord)" } : { kind: "worker", id: `discord:${userId}` };
+}

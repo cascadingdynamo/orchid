@@ -45,10 +45,12 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    `stream merge` from the main checkout; it is refused for a worker (`ORCHID_ROLE`, or a
    worker's session in the ledger), inside `orchid run`, from any other checkout, and, through
    the hook, from any subagent however the command is wrapped. Agents never get `gh`.
-3. **`orchid stream update <stream> --status merged`** is refused unless the stream's PR into
-   main is merged on the forge and holds the branch's head (its merged head is the branch head,
-   or the branch head is on `origin/main`). If you merged it there yourself, this records it.
-   `--force` does not skip that; it only lets a `pr_links` refusal through, logged as forced.
+3. **`orchid stream update <stream> --status merged`** is yours alone (agents are refused), and
+   refused unless the stream's PR into main is merged on the forge and holds the branch's head
+   (its merged head is the branch head, or the branch head is on `origin/main`). Where streams
+   do not need a PR, the branch's head must be on `origin/main` (else the local main). If you
+   merged it yourself, this records it. `--force`, also yours alone, does not skip that; it only
+   lets a `pr_links` refusal through, logged as forced.
 4. **`orchid stream revert <stream>`** undoes a merged stream: it reverts what its PR brought
    into main (the merge commit, or the commits a fast-forward added) on a branch
    `revert/<stream>`, made in a scratch worktree, and opens a PR for it. The revert is a

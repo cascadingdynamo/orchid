@@ -632,7 +632,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 export async function runAsOwner(root: string, argv: string[]): Promise<{ code: number; output: string }> {
   const { runCli } = await import("./cli/app.js");
   const env: NodeJS.ProcessEnv = { ...process.env, ORCHID_ACTOR: "owner (Discord)" };
-  for (const k of ["ORCHID_ROLE", "ORCHID_TASK_ID", "ORCHID_SESSION_ID", "ORCHID_JOB_HELD"]) delete env[k];
+  for (const k of ["ORCHID_ROLE", "ORCHID_TASK_ID", "ORCHID_SESSION_ID", "ORCHID_SUPERVISED", "ORCHID_JOB_HELD"]) delete env[k];
   const lines: string[] = [];
   try {
     const code = await runCli(argv, { cwd: root, env, out: (l) => lines.push(l), err: (l) => lines.push(l) });

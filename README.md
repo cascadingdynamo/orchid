@@ -39,6 +39,7 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
   a project that already exists.
 - [Discord](docs/guide/discord.md): the bot, the channels, the slash commands.
 - [Questions and messages](docs/guide/questions.md): acknowledgements, Waiting on you, how you answer questions, owner actions.
+- [Who may do what](docs/guide/authority.md): you, the orchestrator or a worker; what only you do, who answers questions, the files no agent edits.
 - [Commands](docs/guide/commands.md): every `orchid` command (generated).
 - [Configuration](docs/guide/configuration.md): `orchid.config.json` and its defaults.
 - [Fresh stream worktrees](docs/guide/worktrees.md): dependencies installed once per worktree.

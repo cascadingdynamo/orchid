@@ -3,7 +3,7 @@
  * Discord path, hook and ledger write asks the same question the same way
  * (docs/decisions/2026-12-05-one-authority-check.md).
  */
-export { actor, isAgentEnv, isOwner, OWNER, AGENT_MARKERS, type Actor, type ActorKind, type Where } from "./actor.js";
+export { actor, discordActor, isAgentEnv, isOwner, OWNER, AGENT_MARKERS, type Actor, type ActorKind, type Where } from "./actor.js";
 export { OWNER_ONLY, ownerOnlyProblem, requireOwner, type OwnerOnlyAction } from "./owner-only.js";
 export { askerTag, isReservedTag, ownerAnswered, RESERVED_TAG_PREFIXES } from "./tags.js";
 export { contentAfter, editProblem, OWNER_CONFIG_KEYS, PROTECTED_FILES, type EditRequest } from "./paths.js";

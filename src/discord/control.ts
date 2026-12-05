@@ -8,7 +8,7 @@ import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
 import { progressLine, statusLabel } from "../streams/work-state.js";
 import { proveClaims } from "../streams/claims.js";
-import { OWNER } from "../authority/index.js";
+import { discordActor, OWNER, ownerOnlyProblem } from "../authority/index.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
@@ -1423,7 +1423,7 @@ export class ControlBot {
   }
 
   private async answerFromDiscord(id: number, userId: string, answer: string | undefined, reply: (t: string) => Promise<void>): Promise<void> {
-    if (userId !== this.options.ownerId) return reply("Orchid only takes answers from its owner.");
+    if (ownerOnlyProblem(discordActor(userId, this.options.ownerId), "question.answer")) return reply("Orchid only takes answers from its owner.");
     const q = this.ledger.getQuestion(id);
     const problem = this.answerProblem(q, id) ?? (!answer ? "The answer is empty." : q!.options.length && !q!.options.includes(answer) ? "That option no longer exists." : undefined);
     if (problem) return reply(problem);
@@ -1482,7 +1482,7 @@ export class ControlBot {
 
   private async onButton(press: ButtonPress): Promise<void> {
     const { customId, userId, reply } = press;
-    if (userId !== this.options.ownerId) return reply("Orchid only takes answers from its owner.");
+    if (ownerOnlyProblem(discordActor(userId, this.options.ownerId), "question.answer")) return reply("Orchid only takes answers from its owner.");
     if (customId === IDLE_RESUME) {
       // The notice's edit is the confirmation.
       if (leaveIdle(this.ledger, "owner (Discord)")) this.options.supervisor?.noticeIdle?.();

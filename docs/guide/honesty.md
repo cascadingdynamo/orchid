@@ -13,11 +13,13 @@ The ledger keeps its `done` status (the done gate's evidence is about the branch
 surface shows it as "done". One function, `workState` in `src/streams/work-state.ts`, decides:
 
 - **built**: the done gate passed on the task's branch; the work is not on the default branch.
-- **landed**: the work is on the default branch: its stream merged, or the issue sync saw one of
-  the task's own commits there. The landing is recorded with its proof (the merged PR, or the
+- **landed**: the work is on the default branch: its stream merged, its stream's PR merged on
+  the forge (a squash merge counts; the forge's merge commit is recorded), or the issue sync saw
+  one of the task's own commits there. The landing is recorded with its proof (the merged PR, or the
   commit), so reading the state never runs git.
 - **verified**: landed, and a fresh verifier re-ran the proof on the default branch and checked
-  every point of the task's issue (see below).
+  every point of the task's issue (see below). A report with no proof line, or that checks no
+  point, is not a verification, and every point of the checklist must be covered.
 
 The board (built, landed and verified columns), STATE.md, the forum tags, the Discord board,
 feed and stream lines, `orchid status`, `orchid stream list`, `orchid task show`, the generated
@@ -34,12 +36,16 @@ issue (`#12`, `issue #12`) or PR (`PR #40`) is fixed, landed, done, merged, ship
 finished or resolved is checked (`src/streams/claims.ts`):
 
 - landed work gets its proof added when the sentence has none: `T2 is done (PR #41).`
-- built work is rewritten: `Issue #12 is built, not landed (Orchid: T1 is built on
-  \`orchid/parser\`, not landed).`
-- work not built yet gets a note: `T3 is done (Orchid: T3 is running).`
+- built work gets a note: `Issue #12 is fixed (#12: built on \`orchid/parser\`, not landed yet).`
+- work not built yet gets a note: `T3 is done (T3: running, not built yet).`
 
-Sentences that are hedged or about the future ("once PR #40 is merged", "not done yet"), and
-references Orchid does not know, are left alone. Each rewrite is logged as `claim.checked`.
+The orchestrator's words are never changed, only added to, at the end of the clause that makes
+the claim: `I fixed #12 (#12: built, not landed yet), so you can try it.` A clause is a claim
+when it names the task, issue or PR and a claim verb (also complete and closed); a hedge counts
+only before that verb in the same clause, so "Done with #12 when CI went green" is a claim and
+"Once PR #40 is merged, #12 closes" is not. "Done" followed by another verb ("done reading the
+docs for #13"), questions, and references Orchid does not know are left alone. Each note is
+logged as `claim.checked`.
 
 ## The done self-check
 
@@ -79,16 +85,24 @@ high reading is logged as `stream.rework_high`.
 A fresh agent, the `orchid:verifier` subagent (never the task's implementer), checks an issue
 twice. `orchid next` says when.
 
-- **Before planning.** An issue's task is not ready (gate `repro`) until the verifier reproduces
-  it: `orchid task repro <id> --command "..." --output "<what is wrong>" --test "<test>"`. If it
+- **Before planning.** A bug from an issue (labelled `bug`, in the fix lane, or serving a
+  `bug:`) is not ready (gate `repro`) until the verifier reproduces it; a feature has nothing to
+  reproduce and skips this:
+  `orchid task repro <id> --command "..." --output "<what is wrong>" --test "<test>"`. If it
   cannot, `--cant "<why>"`: someone else's issue is labelled `orchid:cant-reproduce`, gets one
   comment, and is not worked; an issue the owner filed is never dropped, it becomes a question.
+  An issue whose author Orchid cannot tell, or one Orchid filed itself, is not taken as the
+  owner's: it is labelled the same way and its comment says the author is unknown.
 - **Before closing.** The issue body is split into a checklist (bullets, numbered points, "Done
   when" lines, and the plan's Done when lines). `orchid task checklist <id>` prints it with the
   proof to re-run; the verifier checks each point on the default branch and records
-  `orchid task verify <id> --file <report>`. Until every point is checked, the issue stays open
+  `orchid task verify <id> --file <report>`. Nobody who worked on the task (its owner, the agents
+  registered for it, its stream's implementers, by agent or session) may reproduce or verify it,
+  and a checked line must name its point: an empty claim, or one of a few letters, covers
+  nothing. Until every point is checked, the issue stays open
   with one comment listing what is left (gate `close_verify`). When the verifier's report says
-  a point does not hold, the owner is asked whether to close anyway (recommended: no); their yes
+  a point does not hold, the owner is asked whether to close anyway (recommended: no), in one
+  question per issue that is updated in place when the points left change; their yes
   closes it, and the closing comment names the points not verified. In `warn` it closes with that
   comment; `off` closes on landing alone.
 - **After.** The reproducing test stays in the suite. When CI on the default branch fails in it
