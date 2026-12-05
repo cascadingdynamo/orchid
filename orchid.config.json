@@ -1,0 +1,24 @@
+{
+  "enforcement": "warn",
+  "maxStreams": 3,
+  "rules": [
+    "CLAUDE.md"
+  ],
+  "standards": [
+    "risk-review",
+    "conventional-commits",
+    "docs-check"
+  ],
+  "release": {
+    "enabled": true,
+    "preset": "semver",
+    "checks": [
+      "npm run typecheck",
+      "npm test"
+    ]
+  },
+  "github": {
+    "repo": "cascadingdynamo/orchid",
+    "dryRun": false
+  }
+}
