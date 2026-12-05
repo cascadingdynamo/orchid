@@ -27,6 +27,7 @@ import { reportClaim } from "./streams/next.js";
 import { approvedProposals, proposeReleases, settleProposal } from "./release/propose.js";
 import type { ReleasePublisher } from "./release/publisher.js";
 import { runRelease } from "./release/release.js";
+import { completeReleases, pendingReleases } from "./release/through-pr.js";
 import { applyApproved } from "./archive/archive.js";
 import { applyMerges } from "./docs/decisions.js";
 import { recordJobUsage, SIZES, tick, type UsageView } from "./schedule/schedule.js";
@@ -323,9 +324,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
                 const forge = options.forge?.(root) ?? requireForge(root, cfg);
                 return { pulls: forge.pulls(), ci: forge.ci() };
               }),
+              ledger: r.project.ledger,
+              milestone: p.milestone,
             });
-            const text = result.released ? `Released ${result.plan.tag} for milestone "${p.milestone}". ${result.url ?? ""}`.trim() : `Release for milestone "${p.milestone}" did not finish: ${result.steps.at(-1) ?? ""}`;
-            settleProposal(r.project.ledger, p.milestone, result.released ? "released" : result.plan.version === "none" ? "nothing" : "failed", text);
+            const text = result.released
+              ? `Released ${result.plan.tag} for milestone "${p.milestone}". ${result.url ?? ""}`.trim()
+              : result.pr
+                ? `Milestone "${p.milestone}": ${result.steps.at(-1) ?? ""}`
+                : `Release for milestone "${p.milestone}" did not finish: ${result.steps.at(-1) ?? ""}`;
+            settleProposal(r.project.ledger, p.milestone, result.released ? "released" : result.pr ? "pending" : result.plan.version === "none" ? "nothing" : "failed", text);
             act(r, "releases", text, { yes: yesTo(r.project.ledger, p.question) });
             void r.bot?.alert(text);
           } catch (err) {
@@ -511,11 +518,26 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         try {
           const cfg = loadConfig(r.project.paths.root);
           const root = r.project.paths.root;
-          if (!actorRuns(r.project.ledger, cfg, "autoLand")) continue;
+          // Two actors share this pass: auto-land, and the releases actor finishing a release that
+          // waits on its PR (issue #55), only when one does. Both are development, so Idle holds both.
+          const landOn = actorRuns(r.project.ledger, cfg, "autoLand");
+          const releasesOn = actorRuns(r.project.ledger, cfg, "releases") && pendingReleases(r.project.ledger).some((p) => p.status === "open" || p.status === "merged");
+          if (!landOn && !releasesOn) continue;
           const forge = options.forge ? options.forge(root) : projectForge(root, cfg);
           if (!forge) continue;
-          const reports = await landReady({ ledger: r.project.ledger, root, orchidDir: r.project.paths.dir, config: cfg, pulls: forge.pulls(), ci: forge.ci() });
-          for (const x of reports) act(r, "autoLand", `${x.action === "waiting" ? `${x.stream} waits to merge: ` : ""}${x.lines.join(" ")}`);
+          if (landOn) {
+            const reports = await landReady({ ledger: r.project.ledger, root, orchidDir: r.project.paths.dir, config: cfg, pulls: forge.pulls(), ci: forge.ci() });
+            for (const x of reports) act(r, "autoLand", `${x.action === "waiting" ? `${x.stream} waits to merge: ` : ""}${x.lines.join(" ")}`);
+          }
+          if (releasesOn) {
+            // Merged when green, then tagged and published.
+            const repo = cfg.github?.repo;
+            const publisher = options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases();
+            for (const line of await completeReleases({ ledger: r.project.ledger, root, shell: options.shell ?? realShell, config: cfg, pulls: forge.pulls(), ci: forge.ci(), publisher })) {
+              act(r, "releases", line);
+              void r.bot?.alert(line);
+            }
+          }
         } catch (err) {
           log(`[${r.entry.name}] landing pass failed: ${(err as Error).message}`);
         }

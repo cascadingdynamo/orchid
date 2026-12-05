@@ -262,12 +262,13 @@ export async function ciNotGreen(o: { pulls: PullRequests; ci: CiSource; config:
 
 /**
  * What `runRelease` needs where streams land through PRs (ADR #47): a CI gate on the forge for
- * the commit it cuts from, and `landsThroughPr` so it never pushes a commit to the branch.
+ * the commit it cuts from, `landsThroughPr` so it never pushes a commit to the branch, and the
+ * forge's PRs to land its version commit through one (issue #55).
  * `forge` is called only when the gate runs. `orchid release` and milestone releases share it.
  */
-export function releaseGates(root: string, config: Config, forge: () => { pulls: PullRequests; ci: CiSource }): { ci?: (sha: string) => Promise<string | undefined>; landsThroughPr: boolean } {
+export function releaseGates(root: string, config: Config, forge: () => { pulls: PullRequests; ci: CiSource }): { ci?: (sha: string) => Promise<string | undefined>; landsThroughPr: boolean; pulls?: () => PullRequests } {
   if (!prRequired(root, config).on) return { landsThroughPr: false };
-  return { landsThroughPr: true, ci: (sha) => ciNotGreen({ ...forge(), config }, baseOf(config), sha) };
+  return { landsThroughPr: true, ci: (sha) => ciNotGreen({ ...forge(), config }, baseOf(config), sha), pulls: () => forge().pulls };
 }
 
 export interface MergeOutcome {

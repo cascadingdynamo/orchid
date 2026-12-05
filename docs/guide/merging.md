@@ -71,14 +71,12 @@ reads commands: [The main-landing refusal](landing-guard.md).
 
 `orchid release` also asks the forge for CI on the commit it cuts from: every required check
 must have passed on it, on top of `release.checks`. The refusal names the failed, running and
-unreported checks. A release here never pushes a commit to main: one that would write a version
-commit (version files or a changelog) is refused unless cut with `--no-push`, so you can land
-that commit through a PR (for a stream, `orchid stream pr`) and then push the tag. A release
-that writes no files tags the green commit and pushes only the tag. Releasing through a PR by
-itself is a follow-up (GH-45-release-pr). `orchid release --dry-run` previews instead of
-refusing, and says what a real run would refuse. Milestone releases the daemon cuts after your
-approval pass the same gates. If the forge refuses a push because main is protected, that is
-expected and not retried.
+unreported checks. A release here never pushes a commit to main. One that writes the version
+or a changelog opens a PR from `release/<tag>`, and the land pass merges it once its checks are
+green, then tags it and pushes only the tag ([Releases through a PR](releases.md#releases-through-a-pr)).
+A release that writes no files tags the green commit and pushes only the tag.
+`orchid release --dry-run` previews. Milestone releases the daemon cuts after your approval pass
+the same gates.
 
 ## Required checks
 

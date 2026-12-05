@@ -20,6 +20,7 @@ import { accountFromEnv } from "./streams/account.js";
 import { reportClaim } from "./streams/next.js";
 import { approvedProposals, proposeReleases, settleProposal } from "./release/propose.js";
 import { runRelease } from "./release/release.js";
+import { completeReleases } from "./release/through-pr.js";
 import { applyApproved } from "./archive/archive.js";
 import { applyMerges } from "./docs/decisions.js";
 import { recordJobUsage, SIZES, tick } from "./schedule/schedule.js";
@@ -238,9 +239,15 @@ export async function startDaemon(options) {
                                 const forge = options.forge?.(root) ?? requireForge(root, cfg);
                                 return { pulls: forge.pulls(), ci: forge.ci() };
                             }),
+                            ledger: r.project.ledger,
+                            milestone: p.milestone,
                         });
-                        const text = result.released ? `Released ${result.plan.tag} for milestone "${p.milestone}". ${result.url ?? ""}`.trim() : `Release for milestone "${p.milestone}" did not finish: ${result.steps.at(-1) ?? ""}`;
-                        settleProposal(r.project.ledger, p.milestone, result.released ? "released" : result.plan.version === "none" ? "nothing" : "failed", text);
+                        const text = result.released
+                            ? `Released ${result.plan.tag} for milestone "${p.milestone}". ${result.url ?? ""}`.trim()
+                            : result.pr
+                                ? `Milestone "${p.milestone}": ${result.steps.at(-1) ?? ""}`
+                                : `Release for milestone "${p.milestone}" did not finish: ${result.steps.at(-1) ?? ""}`;
+                        settleProposal(r.project.ledger, p.milestone, result.released ? "released" : result.pr ? "pending" : result.plan.version === "none" ? "nothing" : "failed", text);
                         log(`[${r.entry.name}] ${text}`);
                         void r.bot?.alert(text);
                     }
@@ -396,6 +403,13 @@ export async function startDaemon(options) {
                     const reports = await landReady({ ledger: r.project.ledger, root, orchidDir: r.project.paths.dir, config: cfg, pulls: forge.pulls(), ci: forge.ci() });
                     for (const x of reports)
                         log(`[${r.entry.name}] ${x.action === "waiting" ? `${x.stream} waits to merge: ` : ""}${x.lines.join(" ")}`);
+                    // Releases waiting on their PR (issue #55): merged when green, then tagged and published.
+                    const repo = cfg.github?.repo;
+                    const publisher = options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases();
+                    for (const line of await completeReleases({ ledger: r.project.ledger, root, shell: options.shell ?? realShell, config: cfg, pulls: forge.pulls(), ci: forge.ci(), publisher })) {
+                        log(`[${r.entry.name}] ${line}`);
+                        void r.bot?.alert(line);
+                    }
                 }
                 catch (err) {
                     log(`[${r.entry.name}] landing pass failed: ${err.message}`);

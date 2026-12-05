@@ -111,7 +111,7 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid adopt`: Bring Orchid to a project that already exists: read it, and draft a roadmap, doc areas, a release preset and a warn-mode config in .orchid/adopt/ for you to review. --apply copies them into place.
 - `orchid doctor`: Check everything Orchid needs on this machine and in this project, with how to fix each problem.
 - `orchid release`: Versions from Conventional Commits: preview, consistency check, and cutting a release.
-- `orchid release cut`: Release: compute the version, run the checks, write the version files and changelog, tag, push and publish the GitHub release.
+- `orchid release cut`: Release: compute the version, run the checks, write the version files and changelog, tag, push and publish the GitHub release. Where main is protected, the version commit lands through a release PR and is tagged once it merges.
 - `orchid release next`: The version this branch would release, and its notes. Changes nothing.
 - `orchid release check`: Do the version files, the latest release tag and the changelog agree?
 - `orchid schedule`: Jobs at plain-English times: the sweep, a summary to Discord, or a message for the orchestrator.
