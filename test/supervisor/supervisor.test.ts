@@ -4,7 +4,7 @@ import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionRunner, type FakeScript, type FakeSession } from "../../src/supervisor/fake.js";
 import { plainTimestamps, Supervisor, type ClearReason } from "../../src/supervisor/supervisor.js";
-import { FakeSessionProbe, tempRepo } from "../helpers.js";
+import { FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
 
 async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
   const start = Date.now();
@@ -95,6 +95,17 @@ describe("Supervisor", () => {
     await ask("Bash", { command: "npm install left-pad" }, {});
     expect(t.alerts.filter((a) => a.includes("npm install left-pad"))).toHaveLength(1);
     expect(t.ledger.listEvents({ kind: "permission.denied" })).toHaveLength(2);
+    await t.supervisor.stop();
+  });
+
+  it("lets a worker redirect output into its own worktree, found through the ledger", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    const ask = t.runner.current!.options.canUseTool!;
+    const wt = tempDir();
+    t.ledger.registerAgent({ id: "w1", role: "worker", session_id: "sub-1", worktree_path: wt });
+    expect(await ask("Bash", { command: `git log > ${wt}/log.txt` }, { agentId: "sub-1" })).toEqual({ allow: true });
+    expect((await ask("Bash", { command: `git log > ${wt}/log.txt` }, { agentId: "sub-other" })).allow).toBe(false);
     await t.supervisor.stop();
   });
 
