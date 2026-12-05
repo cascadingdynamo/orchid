@@ -480,6 +480,14 @@ export class ControlBot {
         await this.streamLine(String(p.stream), `On GitHub: ${parts.join(" · ")}.`);
         break;
       }
+      case "stream.pr_merged":
+        await this.streamLine(String(p.stream), `Merged PR #${String(p.pr)} into ${String(p.base ?? "main")}.`);
+        break;
+      case "stream.land_waiting": {
+        const why = (p.why ?? []) as string[];
+        await this.streamLine(String(p.stream), `${p.pr ? `PR #${String(p.pr)}` : "The PR"} waits to merge: ${why.join(" ")}`);
+        break;
+      }
       case "inbox.duplicate":
         this.pendingInbox.set(String(p.task), String(p.like));
         break;

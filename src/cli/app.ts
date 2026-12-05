@@ -35,7 +35,9 @@ import { QUESTION_KINDS } from "../ledger/questions.js";
 import { approvalTag, checkMove, enforce, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork } from "../streams/next.js";
-import { afterMerged, currentPr, landedProblem, mergeCallerProblem, mergeStreamPr, openStreamPr, prLinksVerdict, prRequired, syncBase } from "../streams/merge.js";
+import { afterMerged, baseOf, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
+import { cleanupMerged, liveBranches, tidyBranches } from "../git/branches.js";
+import { landStream } from "../streams/land.js";
 import type { PullRequests } from "../forge/pulls.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
 import { ciVerdict, type CiSource } from "../github/ci.js";
@@ -52,7 +54,7 @@ import { registerReleaseCommands } from "./release.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { withOrchidEnv } from "../setup/env.js";
 import type { Ask } from "../setup/wizard.js";
-import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
+import { healthOn, healthRecord, isSpike, ratchetFailures, spikeHold } from "../maintenance/ratchet.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
 import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
 import { pluginHookDuplicate } from "../plugin/plugin.js";
@@ -983,32 +985,23 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (opts.status === "merged") afterMerged(p.ledger, name);
       refresh();
       deps.out(`${updated.id}: ${updated.status}`);
+      const config = opts.status === "merged" ? loadConfig(p.paths.root) : undefined;
+      if (config?.branches.cleanup && updated.branch) {
+        const tidy = cleanupMerged({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, updated.branch);
+        if (tidy.done.length) deps.out(`Cleaned up: ${tidy.done.join("; ")}.`);
+        for (const l of tidy.left) deps.err(l);
+      }
     });
 
   /** A spike skips ratchets while it explores, but cannot reach main until they pass. True when held. */
   const spikeHeld = (name: string, force: boolean): boolean => {
     const p = open();
-    const config = loadConfig(p.paths.root);
-    if (!healthOn(config)) return false;
-    for (const t of p.ledger.listTasks().filter((x) => x.stream_id === name && isSpike(p.ledger, x.id))) {
-      const record = healthRecord(p.ledger, t.id);
-      const findings = record?.findings.filter((f) => !f.allowedBy) ?? [];
-      if (record && !findings.length) continue;
-      const gate = findings.some((f) => f.behavioural) || !record ? "ratchet" : "ratchet_vanity";
-      const mode = effectiveMode(p.ledger, config, gate, t);
-      const what = `${t.id} is a spike and cannot merge until its ratchets pass: ${record ? findings.slice(0, 3).map(formatFinding).join("; ") : "it has no health check"}. Run orchid health --task ${t.id}.`;
-      if ((mode === "block" || mode === "strict") && !force) {
-        p.ledger.logEvent("gate.blocked", { gate, stream: name, task: t.id, reason: what });
-        deps.err(what);
-        taskExit = 1;
-        return true;
-      }
-      if (mode !== "off") {
-        p.ledger.logEvent(force ? "gate.forced" : "gate.would_block", { gate, stream: name, task: t.id, reason: what });
-        deps.err(what);
-      }
-    }
-    return false;
+    const hold = spikeHold(p.ledger, loadConfig(p.paths.root), name, force);
+    for (const n of hold.notes) deps.err(n);
+    if (!hold.block) return false;
+    deps.err(hold.block);
+    taskExit = 1;
+    return true;
   };
 
   const mergeEnv = () => {
@@ -1029,27 +1022,40 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   stream
     .command("merge <name>")
-    .description("Merge the stream's PR through the forge, once its tasks are done and the required CI checks on its head are green; then mark the stream merged.")
+    .description("Merge the stream's PR through the forge now, once its tasks are done, its review is clean and the required CI checks on its head are green; then mark the stream merged and clean up its branch. Orchid also does this by itself.")
     .action(async (name: string) => {
-      // Merging waits for the owner: the orchestrator runs it once they approve, never a worker.
+      // The owner or the orchestrator, from the main checkout; never a worker. High-risk work
+      // waits for the owner's yes unless the owner runs this themselves.
       const caller = mergeCallerProblem(open().ledger, open().paths.root, deps.env, deps.cwd);
-      if (caller) throw new Error(`Refused: ${caller}. Open or update the PR with orchid stream pr ${name}; the orchestrator merges it from the main checkout once the owner approves.`);
+      if (caller) throw new Error(`Refused: ${caller}. Open or update the PR with orchid stream pr ${name}; Orchid merges it once its checks are green.`);
       const { p, env, ci } = mergeEnv();
       if (!p.ledger.getStream(name)) throw new Error(`No stream ${name}.`);
       if (p.ledger.getStream(name)!.status === "merged") return deps.out(`${name}: merged`);
-      if (spikeHeld(name, false)) return;
-      const r = await mergeStreamPr({ ...env, ci: ci() }, name);
+      const r = await landStream({ ...env, ci: ci() }, name, { owner: !deps.env.ORCHID_ROLE });
       for (const w of r.warnings) deps.err(w);
       if (!r.merged) {
         deps.err(`Refused: ${name} is not merged.\n${r.problems.map((x) => `- ${x}`).join("\n")}`);
         taskExit = 1;
         return;
       }
-      p.ledger.updateStream(name, { status: "merged" });
-      afterMerged(p.ledger, name);
       refresh();
-      deps.out(`Merged PR #${r.pr!.number} for ${name}. ${syncBase(p.paths.root, env.config)}`);
+      deps.out(`Merged PR #${r.pr!.number} for ${name}. ${r.after.join(" ")}`);
       deps.out(`${name}: merged`);
+    });
+
+  program
+    .command("branches")
+    .description("Tidy branches: delete merged ones (with their clean worktrees); archive unmerged ones with no commits for branches.archiveAfterDays as refs/archive/<name>, never deleting them. Live streams' branches are left alone.")
+    .option("--days <n>", "archive unmerged branches idle this many days (default branches.archiveAfterDays)", parseIntStrict)
+    .option("--dry-run", "say what would be done, change nothing")
+    .action((opts: { days?: number; dryRun?: boolean }) => {
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      const r = tidyBranches({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, { days: opts.days ?? config.branches.archiveAfterDays, keep: liveBranches(p.ledger), dryRun: opts.dryRun });
+      if (!opts.dryRun && (r.done.length || r.left.length)) p.ledger.logEvent("branches.tidied", { done: r.done, left: r.left });
+      if (!r.done.length && !r.left.length) return deps.out("Nothing to tidy.");
+      for (const l of r.done) deps.out(l);
+      for (const l of r.left) deps.err(l);
     });
 
   stream

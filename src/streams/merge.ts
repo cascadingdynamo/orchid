@@ -6,6 +6,7 @@ import { effectiveMode } from "../ledger/modes.js";
 import { checksState, describeChecks, type PullRequestInfo, type PullRequests } from "../forge/pulls.js";
 import type { CiSource } from "../github/ci.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
+import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
 import { gitWorkProbe, tasksInBranch } from "./landed.js";
 
@@ -41,6 +42,7 @@ export function ciFiles(root: string): string | undefined {
 }
 
 export const remoteOf = (config: LandingConfig) => config.release?.remote ?? "origin";
+/** The default branch streams land on and releases gate on: the one resolver for both. */
 export const baseOf = (config: LandingConfig) => config.merge?.base ?? config.release?.branch ?? "main";
 
 /**
@@ -254,7 +256,7 @@ export async function ciNotGreen(o: { pulls: PullRequests; ci: CiSource; config:
  */
 export function releaseGates(root: string, config: Config, forge: () => { pulls: PullRequests; ci: CiSource }): { ci?: (sha: string) => Promise<string | undefined>; landsThroughPr: boolean } {
   if (!prRequired(root, config).on) return { landsThroughPr: false };
-  return { landsThroughPr: true, ci: (sha) => ciNotGreen({ ...forge(), config }, config.release?.branch ?? "main", sha) };
+  return { landsThroughPr: true, ci: (sha) => ciNotGreen({ ...forge(), config }, baseOf(config), sha) };
 }
 
 export interface MergeOutcome {
@@ -267,10 +269,12 @@ export interface MergeOutcome {
 
 /**
  * Merge the stream's PR through the forge, only when it is open, its head is the branch's
- * head, the stream's tasks are done, its links are there and the required checks passed on
- * that exact commit. Otherwise nothing is merged and `problems` says why.
+ * head, the stream's tasks are done, its links are there, its review is clean (no open review
+ * warning on its tasks, nobody asking for changes on the forge) and the required checks passed
+ * on that exact commit. Otherwise nothing is merged and `problems` says why. `beforeMerge` runs
+ * once all of that holds and may still hold the merge (the owner's yes on high-risk work).
  */
-export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: string): Promise<MergeOutcome> {
+export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: string, beforeMerge?: (pr: PullRequestInfo & { headSha: string }) => string | undefined): Promise<MergeOutcome> {
   const { ledger, root, config, pulls } = env;
   const s = ledger.getStream(stream);
   if (!s) throw new Error(`No stream ${stream}.`);
@@ -294,6 +298,10 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
   const local = s.branch ? git(root, ["rev-parse", `refs/heads/${s.branch}`]) : undefined;
   if (!pr.headSha) out.problems.push(`The forge did not say which commit PR #${pr.number} is at.`);
   else if (local && local !== pr.headSha) out.problems.push(`${s.branch} is at ${local.slice(0, 7)} but PR #${pr.number} is at ${pr.headSha.slice(0, 7)}. Push it with orchid stream pr ${stream}, and wait for CI on the new commit.`);
+  const warned = streamTasks(ledger, stream).flatMap((t) => openWarnings(ledger, t.id).map((w) => `${t.id} (${w.rule})`));
+  if (warned.length) out.problems.push(`Review warnings with no fix or reason yet: ${warned.join(", ")}.`);
+  const changes = pr.state === "open" ? await pulls.changesRequested(pr.number) : [];
+  if (changes.length) out.problems.push(`Changes requested on PR #${pr.number} by ${changes.join(", ")}.`);
   const links = prLinksVerdict(env, stream, pr);
   if (links.block) out.problems.push(links.block);
   if (links.warn) out.warnings.push(links.warn);
@@ -301,12 +309,14 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
     const notGreen = await ciNotGreen({ pulls, ci: env.ci, config }, pr.base, pr.headSha);
     if (notGreen) out.problems.push(`CI on ${pr.headSha.slice(0, 7)} is not green (${notGreen}).`);
   }
+  const held = out.problems.length ? undefined : beforeMerge?.({ ...pr, headSha: pr.headSha! });
+  if (held) out.problems.push(held);
   if (out.problems.length) {
     ledger.logEvent("gate.blocked", { gate: "merge_pr", stream, pr: pr.number, problems: out.problems });
     return out;
   }
   await pulls.merge(pr.number, pr.headSha!);
-  ledger.logEvent("stream.pr_merged", { stream, pr: pr.number, sha: pr.headSha });
+  ledger.logEvent("stream.pr_merged", { stream, pr: pr.number, sha: pr.headSha, base: pr.base });
   return { ...out, merged: true };
 }
 

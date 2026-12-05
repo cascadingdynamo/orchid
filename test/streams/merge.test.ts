@@ -7,6 +7,8 @@ import { checksState, FakePullRequests } from "../../src/forge/pulls.js";
 import type { CheckRun, CiSource } from "../../src/github/ci.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { landedProblem, missingLinks, prBody, prRequired } from "../../src/streams/merge.js";
+import { landReady } from "../../src/streams/land.js";
+import { loadConfig } from "../../src/config.js";
 import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 
 /**
@@ -179,13 +181,18 @@ describe("orchid stream merge", () => {
     await w.orchid("stream", "pr", "parser");
     w.ci.set(w.head(), "success");
 
+    const head = w.head();
     r = await w.orchid("stream", "merge", "parser");
     expect(r).toMatchObject({ code: 0, err: "" });
     expect(r.out).toContain("Merged PR #100 for parser. main is now at origin/main.");
-    expect(w.pulls.calls).toContain(`merge 100 ${w.head()}`);
+    expect(w.pulls.calls).toContain(`merge 100 ${head}`);
     expect(w.pulls.prs[0]!.merged).toBe(true);
     expect(w.ledger().getStream("parser")!.status).toBe("merged");
-    expect(git(w.repo, "rev-parse", "main")).toBe(w.head());
+    expect(git(w.repo, "rev-parse", "main")).toBe(head);
+    // The merged branch is cleaned up, here and on the remote (branches.cleanup is on by default).
+    expect(r.out).toContain("Cleaned up: deleted local branch orchid/parser; deleted origin/orchid/parser.");
+    expect(git(w.repo, "branch", "--list", "orchid/parser")).toBe("");
+    expect(git(w.remote, "branch", "--list", "orchid/parser")).toBe("");
   });
 
   it("AC2: the forge's branch protection names the required checks, over the config's list", async () => {
@@ -263,7 +270,7 @@ describe("marking a stream merged", () => {
     // The owner merged it on the forge: recording it is fine.
     await w.pulls.merge(100, w.head());
     r = await w.orchid("stream", "update", "parser", "--status", "merged");
-    expect(r).toMatchObject({ code: 0, out: "parser: merged" });
+    expect(r).toMatchObject({ code: 0, out: "parser: merged\nCleaned up: deleted local branch orchid/parser; deleted origin/orchid/parser." });
   });
 
   it("AC3: a merged PR does not count once the branch has commits it lacks", async () => {
@@ -403,5 +410,94 @@ describe("checking that a merged PR holds the branch", () => {
     git(repo, "branch", "orchid/x");
     const pr = { number: 7, url: "", title: "", body: "", state: "closed" as const, merged: true, head: "orchid/x", base: "main", headSha: "0".repeat(40) };
     expect(landedProblem(repo, {}, "orchid/x", pr)).toContain("fetching origin/main to check whether it is on main failed");
+  });
+});
+
+describe("one default branch", () => {
+  it("the release CI gate reads the same base branch landing uses (merge.base first)", async () => {
+    const { releaseGates } = await import("../../src/streams/merge.js");
+    const pulls = new FakePullRequests();
+    pulls.protection.set("trunk", ["ci"]);
+    const ci: CiSource = { checkRuns: async () => [{ name: "ci", status: "completed", conclusion: "success" }] };
+    const config = { merge: { requirePr: true, base: "trunk" }, release: { branch: "main" }, enforcement: "warn", gates: {} } as never;
+    const gates = releaseGates(tempDir(), config, () => ({ pulls, ci }));
+    expect(await gates.ci!("abc")).toBeUndefined();
+  });
+});
+
+describe("Orchid lands its own work", () => {
+  const landEnv = (w: World) => {
+    const project = new Project(projectPaths(w.repo, {}), new FakeSessionProbe());
+    return { ledger: project.ledger, root: w.repo, orchidDir: project.paths.dir, config: loadConfig(w.repo), pulls: w.pulls, ci: w.ci };
+  };
+
+  it("opens the PR of a finished stream, then merges it once checks are green, asking nobody", async () => {
+    const w = await world();
+    const env = landEnv(w);
+    // Not finished: nothing happens.
+    expect(await landReady(env)).toEqual([]);
+    finish(w);
+    const opened = await landReady(env);
+    expect(opened).toMatchObject([{ stream: "parser", action: "opened", pr: 100 }]);
+    expect(w.pulls.prs[0]!.body).toContain("Closes #45");
+    const waiting = await landReady(env);
+    expect(waiting).toMatchObject([{ stream: "parser", action: "waiting" }]);
+    expect(waiting[0]!.lines.join(" ")).toContain("is not green");
+    // The same reasons are not reported again on the next pass.
+    expect(await landReady(env)).toEqual([]);
+    w.ci.set(w.head(), "success");
+    const merged = await landReady(env);
+    expect(merged).toMatchObject([{ stream: "parser", action: "merged", pr: 100 }]);
+    expect(merged[0]!.lines.join(" ")).toContain("deleted origin/orchid/parser");
+    expect(env.ledger.getStream("parser")!.status).toBe("merged");
+    expect(env.ledger.listQuestions()).toEqual([]);
+  });
+
+  it("holds a PR someone asked changes on", async () => {
+    const w = await world();
+    const env = landEnv(w);
+    finish(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    w.pulls.reviews.set(100, ["marc"]);
+    const r = await landReady(env);
+    expect(r[0]!.lines).toContain("Changes requested on PR #100 by marc.");
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+    w.pulls.reviews.set(100, []);
+    expect((await landReady(env))[0]!.action).toBe("merged");
+  });
+
+  it("asks the owner once before landing high-risk work, and merges on their yes", async () => {
+    const w = await world();
+    const env = landEnv(w);
+    env.ledger.updateTask("T1", { risk: "high" });
+    finish(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    const first = await landReady(env);
+    expect(first[0]!.action).toBe("waiting");
+    const [q] = env.ledger.listQuestions("open");
+    expect(q!.text).toContain("PR #100 for stream parser is ready to merge into main");
+    expect(q!.kind).toBe("confirm");
+    await landReady(env);
+    expect(env.ledger.listQuestions()).toHaveLength(1);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+    env.ledger.answerQuestion(q!.id, "Approved");
+    expect((await landReady(env))[0]!.action).toBe("merged");
+  });
+
+  it("lets the orchestrator merge high-risk work only with the owner's yes, and the owner merge it directly", async () => {
+    const w = await world();
+    w.ledger().updateTask("T1", { risk: "high" });
+    finish(w);
+    await w.orchid("stream", "pr", "parser");
+    w.ci.set(w.head(), "success");
+    const asOrchestrator = async () => {
+      const err: string[] = [];
+      const code = await runCli(["stream", "merge", "parser"], { cwd: w.repo, env: { ORCHID_ROLE: "orchestrator" }, out: () => undefined, err: (t) => err.push(t), pulls: w.pulls, ci: w.ci });
+      return { code, err: err.join("\n") };
+    };
+    expect(await asOrchestrator()).toMatchObject({ code: 1, err: expect.stringContaining("waits for the owner's yes (question #1)") });
+    expect(await w.orchid("stream", "merge", "parser")).toMatchObject({ code: 0 });
   });
 });

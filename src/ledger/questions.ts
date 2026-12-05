@@ -72,6 +72,11 @@ export function normalizeQuestion(input: QuestionInput, now: number): Normalized
   return { text: input.text.trim(), agent_id: input.agent_id, options, kind, default_answer: def, expires_at: expires, multi: kind === "poll" && !!input.multi };
 }
 
+/** Whether an answer to a confirm question says yes (the Approve button answers "Approved"). */
+export function isApproval(answer: string | null | undefined): boolean {
+  return /^(y|yes|approve|approved|ok)$/i.test((answer ?? "").trim());
+}
+
 /** The one Discord control for a question. */
 export function widgetFor(q: { kind: QuestionKind; options: string[] }): Widget {
   switch (q.kind) {

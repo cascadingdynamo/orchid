@@ -1,7 +1,9 @@
 import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
 import type { PullRequests } from "./forge/pulls.js";
 import type { CiSource } from "./github/ci.js";
-import { releaseGates } from "./streams/merge.js";
+import { baseOf, releaseGates, remoteOf } from "./streams/merge.js";
+import { landReady } from "./streams/land.js";
+import { liveBranches, tidyBranches } from "./git/branches.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -125,6 +127,10 @@ export interface Daemon {
   schedules(now?: number): void;
   /** Act on what the owner approved: archive requests, skill proposals, decision merges; ask about unused skills (also every hour). */
   approvals(now?: Date): void;
+  /** Merge finished streams whose PRs may land (also every 5 minutes). */
+  land(): Promise<void>;
+  /** Delete merged branches and archive idle unmerged ones, at most once a day (checked every hour). */
+  tidyBranches(now?: number): void;
   /** Look for a new Orchid release (at most daily) and offer it; request the update once approved (also every hour). */
   offerUpdates(now?: number): void;
   stop(): Promise<void>;
@@ -423,6 +429,52 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
     }
   };
+  // Orchid lands its own work: finished streams' PRs merge once checks are green and review is clean.
+  let landing = false;
+  const land = async () => {
+    if (landing) return;
+    landing = true;
+    try {
+      for (const r of running) {
+        try {
+          const cfg = loadConfig(r.project.paths.root);
+          const root = r.project.paths.root;
+          const forge = options.forge ? options.forge(root) : projectForge(root, cfg);
+          if (!forge) continue;
+          const reports = await landReady({ ledger: r.project.ledger, root, orchidDir: r.project.paths.dir, config: cfg, pulls: forge.pulls(), ci: forge.ci() });
+          for (const x of reports) log(`[${r.entry.name}] ${x.action === "waiting" ? `${x.stream} waits to merge: ` : ""}${x.lines.join(" ")}`);
+        } catch (err) {
+          log(`[${r.entry.name}] landing pass failed: ${(err as Error).message}`);
+        }
+      }
+    } finally {
+      landing = false;
+    }
+  };
+  const landTimer = setInterval(() => void land(), 5 * 60_000);
+  landTimer.unref?.();
+  timers.push(landTimer);
+
+  // Branch upkeep, once a day where branches.cleanup is on.
+  const tidy = (now = Date.now()) => {
+    for (const r of running) {
+      try {
+        const cfg = loadConfig(r.project.paths.root);
+        if (!cfg.branches.cleanup) continue;
+        const last = r.project.ledger.getSetting("branches.tidied");
+        if (last && now - Date.parse(last) < 86_400_000) continue;
+        r.project.ledger.setSetting("branches.tidied", new Date(now).toISOString());
+        const report = tidyBranches({ root: r.project.paths.root, remote: remoteOf(cfg), base: baseOf(cfg) }, { days: cfg.branches.archiveAfterDays, keep: liveBranches(r.project.ledger), now });
+        if (report.done.length || report.left.length) {
+          r.project.ledger.logEvent("branches.tidied", { done: report.done, left: report.left }, "supervisor");
+          log(`[${r.entry.name}] Branches: ${[...report.done, ...report.left].join("; ")}.`);
+        }
+      } catch (err) {
+        log(`[${r.entry.name}] branch tidy failed: ${(err as Error).message}`);
+      }
+    }
+  };
+
   const scheduleTimer = setInterval(() => {
     schedules();
     approvals();
@@ -434,6 +486,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const sweepTimer = setInterval(() => {
     if (options.checkUpdates) offerUpdates();
     sweep();
+    tidy();
     void releases();
   }, 3_600_000);
   sweepTimer.unref?.();
@@ -447,6 +500,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     offerUpdates,
     schedules,
     approvals,
+    land,
+    tidyBranches: tidy,
     async stop() {
       for (const t of timers) clearInterval(t);
       for (const r of running) {
