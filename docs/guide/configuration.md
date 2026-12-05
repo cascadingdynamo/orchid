@@ -14,8 +14,9 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 `actors` switches off the parts that act on their own, by name: `githubSync`, `autoLand`,
 `branchCleanup`, `branchTidy`, `releases`, `updateOffer`, `updateRestart`, `approvals`,
 `skillRetire`, `schedules`, `healthSweep`, `accountClaims`, `supervisorTimer`, `usageLimit`,
-`crashRestart`, `reconcile`, `discordSync`, `hooks`, `usagePacing` and `idleTrigger`. Each is on
-unless set to `false` (default `{}`); what each does and what off means is in
+`crashRestart`, `reconcile`, `discordSync`, `usagePacing` and `idleTrigger`. Each is on
+unless set to `false` (default `{}`). `hooks` is listed too but is always on: its refusals and
+guards are safety rules, so `actors.hooks: false` is refused; what each does and what off means is in
 [What acts on its own](actors.md). `idle.after` names a release tag
 (such as `"v0.1.0"`): Orchid goes [Idle](actors.md#idle) once it exists (default: unset).
 

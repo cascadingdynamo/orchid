@@ -45,8 +45,8 @@ export function registerActorCommands(program: Command, ctx: Ctx): void {
       const rows = ACTORS.map((a) => ({ ...a, switch: switchKey(a.name), held: actorHeld(p.ledger, config, a.name) ?? null }));
       if (opts.json) return ctx.json(rows);
       for (const r of rows) {
-        const state = r.held === "off" ? "off" : r.held === "idle" ? "held (idle)" : "on";
-        deps.out(`${r.name.padEnd(16)} ${state.padEnd(12)} ${r.kind.padEnd(12)} ${r.every}: ${r.does}`);
+        const state = "safety" in r && r.safety ? "always on (safety)" : r.held === "off" ? "off" : r.held === "idle" ? "held (idle)" : "on";
+        deps.out(`${r.name.padEnd(16)} ${state.padEnd(18)} ${r.kind.padEnd(12)} ${r.every}: ${r.does}`);
       }
     });
 }

@@ -75,7 +75,7 @@ export function generators(program: Command, root: () => string = () => process.
         })
         .join("\n"),
     skills: bundledSkills,
-    actors: () => ACTORS.map((a) => `- \`${switchKey(a.name)}\` (${a.label}; ${a.kind}; ${a.every}): ${a.does} Off: ${a.off}`).join("\n"),
+    actors: () => ACTORS.map((a) => `- \`${switchKey(a.name)}\` (${a.label}; ${a.kind}; ${a.every}): ${a.does} ${"safety" in a && a.safety ? a.off : `Off: ${a.off}`}`).join("\n"),
     "doc-index": () => docIndex(root(), loadConfig(root()).docs),
     "decision-index": () => decisionIndex(root(), loadConfig(root()).docs),
   };

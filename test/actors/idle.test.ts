@@ -240,10 +240,11 @@ describe("Idle and switches in the daemon", () => {
   });
 });
 
-describe("the hooks switch", () => {
-  it("actors.hooks false makes a hook do nothing", async () => {
+describe("hooks are safety rules", () => {
+  it("rejects actors.hooks false, keeps refusing, and lists hooks as always on", async () => {
     const { writeFileSync } = await import("node:fs");
     const path = await import("node:path");
+    const { loadConfig } = await import("../../src/config.js");
     const repo = tempRepo();
     const run = async () => {
       const out: string[] = [];
@@ -253,6 +254,9 @@ describe("the hooks switch", () => {
     };
     expect(await run()).toMatch(/archived, never deleted/);
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ actors: { hooks: false } }));
-    expect(await run()).toBe("");
+    expect(() => loadConfig(repo)).toThrow(/actors\.hooks cannot be turned off: its refusals and guards are safety rules, always on\./);
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ actors: { hooks: true } }));
+    expect(await run()).toMatch(/archived, never deleted/);
+    expect((await orchid(repo, {}, "actors")).out.split("\n").find((l) => l.startsWith("hooks"))).toMatch(/always on \(safety\)/);
   });
 });

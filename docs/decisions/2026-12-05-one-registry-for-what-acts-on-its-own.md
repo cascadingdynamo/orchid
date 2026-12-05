@@ -25,7 +25,8 @@ left no visible trace, several had no off switch, and the approvals loop logged 
   when the actor's result already has its notice, so an event gets one notice.
 - **Honest attribution.** What the approvals loop does is logged as `approvals`, with the
   question and time of the owner's yes; the CLI's `apply` commands log as whoever ran them.
-- **Hooks' switch** turns the hook command off whole, refusals and sandboxing included, since
-  the supervisor's permission policy still answers every tool call; it is for debugging hooks.
+- **Hooks are safety rules, always on.** Their refusals and guards (landing, delete, skill
+  writes, Discord, source edits) and the sandbox rewrite are not convenience actors: the hooks
+  entry is listed as "always on (safety)", and the config refuses `actors.hooks: false`.
 - **Extending.** Add an entry, wrap the entry point, trace what it did. A test checks that
   every actor is named in operations.md (generated from the registry) and configuration.md.

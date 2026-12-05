@@ -1448,9 +1448,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // copies of the plugin. Only one may act (see pluginHookDuplicate).
       if (opts.via === "plugin" && pluginHookDuplicate(name, projectPaths(deps.cwd, deps.env).root, deps.env, opts.pluginRoot)) return;
       const p = open("hook");
-      const config = loadConfig(p.paths.root);
-      if (!actorRuns(p.ledger, config, "hooks")) return;
-      const result = handler(payload, { project: p, config, env: deps.env });
+      const result = handler(payload, { project: p, config: loadConfig(p.paths.root), env: deps.env });
       if (result.stdout) deps.out(result.stdout);
       if (result.stderr) deps.err(result.stderr);
       hookExit = result.exitCode;

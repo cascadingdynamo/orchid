@@ -30,6 +30,8 @@ export interface ActorSpec {
   does: string;
   /** What turning its switch off changes. */
   off: string;
+  /** A safety rule, not a convenience: always on, and its switch cannot be set to false. */
+  safety?: boolean;
 }
 
 export const ACTORS = [
@@ -50,7 +52,7 @@ export const ACTORS = [
   { name: "crashRestart", label: "crash restart", kind: "plumbing", trace: "ledger", every: "after a crash", does: "Restarts a crashed orchestrator with backoff, and clears it after repeated crashes.", off: "A crash halts the orchestrator until /orchid resume." },
   { name: "reconcile", label: "reconcile", kind: "plumbing", trace: "ledger", every: "each orchestrator start", does: "Marks agents whose sessions ended as abandoned or stalled, and reports orphans.", off: "Agents keep the status they had." },
   { name: "discordSync", label: "Discord sync", kind: "plumbing", trace: "ledger", every: "2 seconds", does: "Mirrors the ledger to Discord: questions, polls, tags, archiving, Waiting on you, change windows.", off: "Discord shows no new ledger changes; commands and chat still work." },
-  { name: "hooks", label: "hooks", kind: "plumbing", trace: "ledger", every: "each tool call", does: "Claude Code hooks: refusals, the sandbox rewrite of Bash, agent and task status.", off: "Hooks do nothing (refusals and sandboxing too); the supervisor's own permission policy still applies. Only to debug hooks." },
+  { name: "hooks", label: "hooks", kind: "plumbing", trace: "ledger", every: "each tool call", does: "Claude Code hooks: refusals and guards (landing, delete, skill writes, Discord, source edits), the sandbox rewrite of Bash, agent and task status.", off: "Always on: these are safety rules.", safety: true },
   { name: "usagePacing", label: "usage pacing", kind: "plumbing", trace: "activity", every: "5 minutes", does: "Lowers the stream cap when usage runs ahead of pace.", off: "Streams use maxStreams until the hard limit." },
   { name: "idleTrigger", label: "idle trigger", kind: "plumbing", trace: "ledger", every: "5 minutes", does: "Turns on Idle once the release in idle.after exists.", off: "idle.after is ignored." },
 ] as const satisfies readonly ActorSpec[];
@@ -76,12 +78,13 @@ export function actorSwitches(raw: unknown, file: string): ActorSwitches {
   for (const [k, v] of Object.entries(raw)) {
     if (!(ACTOR_NAMES as readonly string[]).includes(k)) throw new Error(`${file}: actors.${k} is not an actor. Actors: ${ACTOR_NAMES.join(", ")}`);
     if (typeof v !== "boolean") throw new Error(`${file}: actors.${k} must be true or false`);
+    if (v === false && actorSpec(k as ActorName).safety) throw new Error(`${file}: actors.${k} cannot be turned off: its refusals and guards are safety rules, always on.`);
   }
   return raw as ActorSwitches;
 }
 
 export function actorOn(config: { actors?: ActorSwitches }, name: ActorName): boolean {
-  return config.actors?.[name] !== false;
+  return actorSpec(name).safety === true || config.actors?.[name] !== false;
 }
 
 export type Held = "off" | "idle";

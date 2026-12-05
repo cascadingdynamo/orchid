@@ -40,7 +40,7 @@ actors.
 - `actors.crashRestart` (crash restart; plumbing; after a crash): Restarts a crashed orchestrator with backoff, and clears it after repeated crashes. Off: A crash halts the orchestrator until /orchid resume.
 - `actors.reconcile` (reconcile; plumbing; each orchestrator start): Marks agents whose sessions ended as abandoned or stalled, and reports orphans. Off: Agents keep the status they had.
 - `actors.discordSync` (Discord sync; plumbing; 2 seconds): Mirrors the ledger to Discord: questions, polls, tags, archiving, Waiting on you, change windows. Off: Discord shows no new ledger changes; commands and chat still work.
-- `actors.hooks` (hooks; plumbing; each tool call): Claude Code hooks: refusals, the sandbox rewrite of Bash, agent and task status. Off: Hooks do nothing (refusals and sandboxing too); the supervisor's own permission policy still applies. Only to debug hooks.
+- `actors.hooks` (hooks; plumbing; each tool call): Claude Code hooks: refusals and guards (landing, delete, skill writes, Discord, source edits), the sandbox rewrite of Bash, agent and task status. Always on: these are safety rules.
 - `actors.usagePacing` (usage pacing; plumbing; 5 minutes): Lowers the stream cap when usage runs ahead of pace. Off: Streams use maxStreams until the hard limit.
 - `actors.idleTrigger` (idle trigger; plumbing; 5 minutes): Turns on Idle once the release in idle.after exists. Off: idle.after is ignored.
 <!-- /orchid:generated -->
