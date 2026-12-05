@@ -53,4 +53,4 @@ The ledger is `.orchid/orchid.db` under the main worktree, shared by every workt
 
 ## License
 
-Not chosen yet: see [LICENSE](LICENSE).
+MIT: see [LICENSE](LICENSE).

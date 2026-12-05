@@ -1229,3 +1229,5 @@ Marc may make the repository public to share it with a friend, and wants setup s
   keys, Discord user or server IDs, or personal emails. No history rewrite is needed. The
   plugin's author is now the GitHub account instead of a first name. LICENSE is a
   placeholder until Marc picks one, with `"license": "UNLICENSED"` in package.json.
+- **License** (2026-12-05): Marc chose MIT, copyright held by the GitHub account
+  (cascadingdynamo). LICENSE and package.json now say MIT.

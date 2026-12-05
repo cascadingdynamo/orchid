@@ -43,5 +43,5 @@
     "type": "git",
     "url": "https://github.com/cascadingdynamo/orchid.git"
   },
-  "license": "UNLICENSED"
+  "license": "MIT"
 }
