@@ -72,7 +72,7 @@ describe("lean docs", () => {
     const cfg = docsConfig(undefined);
     const rel = writeDecision(r, cfg, { title: "Use `SQLite`", description: "Why the ledger is one file.", body: "## Decision\nOne file.", areas: ["ledger"], date: "2026-12-05" });
     expect(rel).toBe("docs/decisions/2026-12-05-use-sqlite.md");
-    expect(writeDecision(r, cfg, { title: "Use SQLite", description: "again", body: "x", date: "2026-12-05" })).toBe("docs/decisions/2026-12-05-use-sqlite-2.md");
+    expect(writeDecision(r, cfg, { title: "Use SQLite", description: "again", body: "x", date: "2026-12-05", topic: "sqlite settings" })).toBe("docs/decisions/2026-12-05-use-sqlite-2.md");
     commit(r);
     expect(decisionIndex(r, cfg)).toContain("- 2026-12-05 [Use `SQLite`](2026-12-05-use-sqlite.md): Why the ledger is one file. (ledger)");
     expect(docIndex(r, cfg)).toContain("- [parser.md](parser.md): How the parser reads input and reports errors.");
