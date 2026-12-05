@@ -16,6 +16,9 @@ export interface OwnerAction {
 }
 
 const has = (argv: string[], flag: string) => argv.includes(flag);
+/** `rest` is only these flags, each once, each with a value. */
+const onlyFlags = (rest: string[], allowed: string[]) =>
+  rest.length % 2 === 0 && rest.every((w, i) => i % 2 === 1 || (allowed.includes(w) && rest.indexOf(w) === i));
 const TASK_MOVES = ["ready", "done", "update"];
 
 export const OWNER_ACTIONS: OwnerAction[] = [
@@ -46,8 +49,13 @@ export const OWNER_ACTIONS: OwnerAction[] = [
   },
   {
     id: "goal-set",
-    match: (a) => a[0] === "goal" && a[1] === "set" && !!a[2] && (a.length === 3 || (a.length === 5 && a[3] === "--text")),
+    match: (a) => a[0] === "goal" && a[1] === "set" && !!a[2] && onlyFlags(a.slice(3), ["--text", "--serves-purpose"]),
     label: (a) => `Set goal ${a[2]}`,
+  },
+  {
+    id: "purpose-set",
+    match: (a) => a[0] === "purpose" && a[1] === "set" && !!a[2] && onlyFlags(a.slice(3), ["--test"]),
+    label: () => "Set the purpose",
   },
   {
     id: "release",
@@ -72,7 +80,7 @@ export function ownerAction(line: string): { action: OwnerAction; argv: string[]
   const action = OWNER_ACTIONS.find((a) => a.match(argv));
   if (!action) {
     throw new Error(
-      `"orchid ${argv.join(" ")}" is not an owner action. Owner actions: stream open <name> ... --force, stream update <name> --status merged --force, stream merge <name>, task ready|done|update <id> ... --force, task promote <id>, goal set <name> [--text ...], release [cut]. Anything else you can run yourself.`,
+      `"orchid ${argv.join(" ")}" is not an owner action. Owner actions: stream open <name> ... --force, stream update <name> --status merged --force, stream merge <name>, task ready|done|update <id> ... --force, task promote <id>, goal set <name> [--text ...] [--serves-purpose ...], purpose set <sentence> [--test ...], release [cut]. Anything else you can run yourself.`,
     );
   }
   return { action, argv };

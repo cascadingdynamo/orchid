@@ -1,7 +1,10 @@
+import path from "node:path";
 import type { Command } from "commander";
 import { loadConfig } from "../config.js";
 import { dropGoal, listGoals, NEXT_RELEASE, setGoal } from "../direction/goals.js";
 import { notNow, notNowText } from "../direction/not-now.js";
+import { getPurpose, setPurpose } from "../direction/purpose.js";
+import { roadmapView } from "../direction/view.js";
 import { precision, precisionBadge } from "../direction/record.js";
 import type { Project } from "../ledger/project.js";
 import type { CliDeps } from "./app.js";
@@ -13,18 +16,44 @@ interface Ctx {
   setExit: (code: number) => void;
 }
 
-/** `orchid goal` (release goals, owner only) and `orchid stream not-now`. */
-export function registerDirectionCommands(program: Command, stream: Command, ctx: Ctx): void {
+/** `orchid purpose` and `orchid goal` (owner only), `orchid roadmap` (the view), and `orchid stream not-now`. */
+export function registerDirectionCommands(program: Command, stream: Command, roadmap: Command, ctx: Ctx): void {
   const { deps } = ctx;
   const who = () => ({ owner: !deps.env.ORCHID_ROLE, actor: deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner" });
+  const roadmapFile = (p: Project) => path.join(p.paths.root, loadConfig(p.paths.root).roadmap);
+
+  const purpose = program.command("purpose").description("The project's purpose: the long-term goal its release goals serve. Only the owner sets it; an agent's purpose set asks the owner.");
+  purpose
+    .command("set <sentence>")
+    .description("Set or change the purpose (one sentence), kept in the ledger and at the top of ROADMAP.md. From an agent, this asks the owner with a button that sets it.")
+    .option("--test <text>", "a short test for whether work belongs")
+    .action((sentence: string, opts: { test?: string }) => {
+      const p = ctx.open();
+      const r = setPurpose(p.ledger, roadmapFile(p), sentence, opts.test, who());
+      ctx.refresh();
+      deps.out(r.message);
+    });
+  purpose
+    .command("show", { isDefault: true })
+    .description("The purpose, its test, and who set it.")
+    .action(() => {
+      const pur = getPurpose(ctx.open().ledger);
+      deps.out(pur ? [`${pur.sentence} (set by ${pur.set_by}, ${pur.set_at.slice(0, 10)})`, ...(pur.test ? [`Test: ${pur.test}`] : [])].join("\n") : "No purpose yet. The owner sets it: orchid purpose set \"<one sentence>\".");
+    });
+
+  roadmap
+    .command("show", { isDefault: true })
+    .description("The purpose, each release goal with how it serves it and its progress (built, landed, left), and what waits in Next release.")
+    .action(() => deps.out(roadmapView(ctx.open().ledger)));
 
   const goal = program.command("goal").description(`Release goals: the milestones work may serve. Only the owner sets them; an agent's goal set asks the owner. Work that serves none waits in ${NEXT_RELEASE}.`);
   goal
     .command("set <name>")
     .description("Set or change a release goal (a milestone or roadmap phase). From an agent, this asks the owner with a button that sets it.")
     .option("--text <text>", "what the goal is for, in a line")
-    .action((name: string, opts: { text?: string }) => {
-      const r = setGoal(ctx.open().ledger, name, opts.text, who());
+    .option("--serves-purpose <line>", "how it serves the project's purpose (needed once a purpose is set)")
+    .action((name: string, opts: { text?: string; servesPurpose?: string }) => {
+      const r = setGoal(ctx.open().ledger, name, { text: opts.text, servesPurpose: opts.servesPurpose }, who());
       ctx.refresh();
       deps.out(r.message);
     });
@@ -34,9 +63,12 @@ export function registerDirectionCommands(program: Command, stream: Command, ctx
     .action(() => {
       const ledger = ctx.open().ledger;
       const goals = listGoals(ledger);
-      const lines = goals.length ? goals.map((g) => `${g.name}${g.text ? `: ${g.text}` : ""} (set by ${g.set_by}, ${g.set_at.slice(0, 10)})`) : ["No release goals yet. Agent work waits in Next release until you set one: orchid goal set <milestone>."];
+      const pur = getPurpose(ledger);
+      const lines = goals.length
+        ? goals.flatMap((g) => [`${g.name}${g.text ? `: ${g.text}` : ""} (set by ${g.set_by}, ${g.set_at.slice(0, 10)})`, ...(g.serves_purpose ? [`  Serves the purpose: ${g.serves_purpose}`] : [])])
+        : ["No release goals yet. Agent work waits in Next release until you set one: orchid goal set <milestone>."];
       const badge = precisionBadge(precision(ledger));
-      deps.out([...lines, ...(badge ? [`Precision of Orchid-found work: ${badge}`] : [])].join("\n"));
+      deps.out([`Purpose: ${pur ? pur.sentence : "not set (orchid purpose set)"}`, ...lines, ...(badge ? [`Precision of Orchid-found work: ${badge}`] : [])].join("\n"));
     });
   goal
     .command("drop <name>")

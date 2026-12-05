@@ -11,6 +11,10 @@ import { orchidRoot, realShell, type Shell } from "../update/update.js";
 import type { CliDeps } from "./app.js";
 import { kindOfHost, makeForge } from "../forge/forge.js";
 import { applyAdopt, surveyProject, writeAdoptDrafts } from "../setup/adopt.js";
+import { loadConfig } from "../config.js";
+import { findPurpose, proposeFoundPurpose } from "../direction/purpose.js";
+import { Project, projectPaths } from "../ledger/project.js";
+import { PidSessionProbe } from "../ledger/reconcile.js";
 
 /** A terminal prompt; `secret` answers are not echoed. */
 export const terminalAsk: Ask = (question, options) =>
@@ -30,6 +34,22 @@ export const terminalAsk: Ask = (question, options) =>
     });
     muted = Boolean(options?.secret);
   });
+
+/**
+ * A repo that already states its purpose (a Purpose heading or line in ROADMAP.md, README.md or
+ * docs/): ask the owner to confirm it, once. Never set silently. The ledger opens only when there
+ * is something to ask.
+ */
+function offerFoundPurpose(root: string, deps: CliDeps): string | undefined {
+  if (!findPurpose(root)) return undefined;
+  const p = new Project(projectPaths(root, deps.env), new PidSessionProbe(), { actor: "adopt" });
+  try {
+    const r = proposeFoundPurpose(p.ledger, root, path.join(root, loadConfig(root).roadmap));
+    return r ? `${r.file} states a purpose: "${r.sentence}" Asked you to confirm it (question #${r.question}); nothing is set until you do.` : undefined;
+  } finally {
+    p.close();
+  }
+}
 
 function gitRoot(cwd: string): string | undefined {
   try {
@@ -107,6 +127,10 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
         orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin"),
       });
       setExit(code);
+      if (code === 0) {
+        const offered = offerFoundPurpose(root, deps);
+        if (offered) deps.out(offered);
+      }
     });
 
   program
@@ -142,6 +166,8 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
       const r = writeAdoptDrafts(root, survey);
       deps.out(`Read ${survey.name}: ${survey.areas.length} area(s), ${survey.docs.length} doc(s), ${survey.tags.length} release tag(s)${milestones ? `, ${survey.milestones.length} open milestone(s)` : ""}.`);
       deps.out(`Drafted ${r.written.join(", ")}.`);
+      const offered = offerFoundPurpose(root, deps);
+      if (offered) deps.out(offered);
       deps.out("Review .orchid/adopt/PLAN.md and edit the drafts, then run: orchid adopt --apply");
     });
 

@@ -162,7 +162,8 @@ describe("why this, why now, and Not now (#86)", () => {
 
   it("opens every stream's post and first #orchestrator line with what it serves; Not now moves its tasks and keeps its branch", async () => {
     const repo = repoWithRoadmap();
-    await orchid(repo, ["goal", "set", "M3"]);
+    await orchid(repo, ["purpose", "set", "Make a video editor app anyone can script."]);
+    await orchid(repo, ["goal", "set", "M3", "--serves-purpose", "scripts need a parser"]);
     await orchid(repo, ["task", "add", "P1", "Parser", "--ref", "Parser"], AGENT);
     await orchid(repo, ["task", "add", "P2", "Parser errors", "--serves", "request:#12"], AGENT);
     git(repo, "branch", "feat/parser");
@@ -172,11 +173,11 @@ describe("why this, why now, and Not now (#86)", () => {
     t.ledger.updateTask("P2", { stream_id: "parser" });
     await t.bot.sync();
 
-    expect(whyLine(t.ledger, "parser")).toBe("Why this, why now: release goal M3; owner request #12");
+    expect(whyLine(t.ledger, "parser")).toBe("Why this, why now: Parser → release goal M3 → purpose: Make a video editor app anyone can script; Parser errors → owner request #12");
     const post = t.client.posts.find((p) => p.title === "Parser")!;
-    expect(post.messages[0]!.split("\n")[0]).toBe("Why this, why now: release goal M3; owner request #12");
+    expect(post.messages[0]!.split("\n")[0]).toBe("Why this, why now: Parser → release goal M3 → purpose: Make a video editor app anyone can script; Parser errors → owner request #12");
     const first = t.client.inChannel("orchestrator").find((m) => m.content.includes("Started **Parser**"))!;
-    expect(first.content.split("\n")[0]).toBe("Why this, why now: release goal M3; owner request #12");
+    expect(first.content.split("\n")[0]).toBe("Why this, why now: Parser → release goal M3 → purpose: Make a video editor app anyone can script; Parser errors → owner request #12");
 
     // Git commits on the branch, so there is work to keep.
     git(repo, "checkout", "-q", "feat/parser");

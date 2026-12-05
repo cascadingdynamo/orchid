@@ -2,6 +2,7 @@ import { bugHits, getBug } from "../bugs/bugs.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import type { TaskStatus } from "../ledger/schema.js";
 import { NEXT_RELEASE, getGoal } from "./goals.js";
+import { getPurpose, shortPurpose } from "./purpose.js";
 import { noteFinding, recordServes, servesOf, type ServesKind, type ServesRecord } from "./record.js";
 
 /**
@@ -135,14 +136,22 @@ export function taskServes(ledger: Ledger, task: Task): ServesRecord | undefined
 
 /**
  * The line every stream's forum post and its first #orchestrator mention open with (#86), so
- * work on the wrong thing is caught in seconds. Lists each distinct reason of its open tasks.
+ * work on the wrong thing is caught in seconds: the chain from a task to what it serves, and on
+ * to the project's purpose (short) when it serves a release goal. One chain per distinct reason.
  */
 export function whyLine(ledger: Ledger, streamId: string): string {
   const stream = ledger.getStream(streamId);
-  const tasks = ledger.listTasks().filter((t) => t.stream_id === streamId && t.status !== "dropped");
-  const reasons = [...new Set(tasks.flatMap((t) => (taskServes(ledger, t) ? [describeServes(taskServes(ledger, t)!)] : [])))];
-  if (!reasons.length && stream?.milestone && getGoal(ledger, stream.milestone)) reasons.push(`release goal ${getGoal(ledger, stream.milestone)!.name}`);
-  const named = reasons.slice(0, 2).join("; ") + (reasons.length > 2 ? `; and ${reasons.length - 2} more` : "");
+  const purpose = getPurpose(ledger);
+  const toPurpose = purpose ? ` → purpose: ${shortPurpose(purpose)}` : "";
+  const chains = new Map<string, string>();
+  for (const t of ledger.listTasks().filter((x) => x.stream_id === streamId && x.status !== "dropped")) {
+    const rec = taskServes(ledger, t);
+    if (!rec) continue;
+    const reason = describeServes(rec);
+    if (!chains.has(reason)) chains.set(reason, `${t.title} → ${reason}${rec.kind === "goal" ? toPurpose : ""}`);
+  }
+  if (!chains.size && stream?.milestone && getGoal(ledger, stream.milestone)) chains.set("goal", `release goal ${getGoal(ledger, stream.milestone)!.name}${toPurpose}`);
+  const list = [...chains.values()];
+  const named = list.slice(0, 2).join("; ") + (list.length > 2 ? `; and ${list.length - 2} more` : "");
   return `Why this, why now: ${named || "nothing recorded."}`;
 }
-

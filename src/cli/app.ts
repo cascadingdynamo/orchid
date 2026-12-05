@@ -54,6 +54,7 @@ import { registerUpdateCommand } from "./update.js";
 import { registerMaintenanceCommands } from "./maintain.js";
 import { registerDirectionCommands } from "./direction.js";
 import { NEXT_RELEASE } from "../direction/goals.js";
+import { getPurpose, withPurposeSection } from "../direction/purpose.js";
 import { recordServes, setFoundBy, type ServesRecord } from "../direction/record.js";
 import { admitAgentTask, judgeServes, markPromoted, noteAgentFinding } from "../direction/serves.js";
 import { registerDocsCommands } from "./docs.js";
@@ -816,9 +817,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!a.canWrite || !a.hasIssues) taskExit = 1;
     });
 
-  program
-    .command("roadmap")
-    .description("ROADMAP.md as a view of the ledger and GitHub.")
+  const roadmapCommand = program.command("roadmap").description("The direction: purpose, release goals and their progress, and what waits in Next release; render writes ROADMAP.md from the ledger and GitHub.");
+  roadmapCommand
     .command("render")
     .description("Render ROADMAP.md from the tasks, their milestones and issues. Prints it unless --write.")
     .option("--write", "replace ROADMAP.md (its section text is kept under each heading)")
@@ -832,7 +832,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const n = t.milestone ? Number(p.ledger.getSetting(`github.epic:${t.milestone}`) ?? "0") : 0;
         if (n) epics.set(t.milestone!, n);
       }
-      const text = renderRoadmap(p.ledger.listTasks(), { previous, repo: config.github?.repo, epics, kind: (id) => taskKind(p.ledger, id) });
+      const rendered = renderRoadmap(p.ledger.listTasks(), { previous, repo: config.github?.repo, epics, kind: (id) => taskKind(p.ledger, id) });
+      const purpose = getPurpose(p.ledger);
+      const text = purpose ? withPurposeSection(rendered, purpose) : rendered;
       if (!opts.write) return deps.out(text.trimEnd());
       writeFileSync(file, text);
       p.ledger.logEvent("roadmap.rendered", { file: config.roadmap });
@@ -1833,7 +1835,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   registerUpdateCommand(program, deps, (code) => (hookExit = code));
   registerMaintenanceCommands(program, { deps, open, json, refresh, setExit: (code) => (hookExit = code) });
-  registerDirectionCommands(program, stream, { deps, open, refresh, setExit: (code) => (hookExit = code) });
+  registerDirectionCommands(program, stream, roadmapCommand, { deps, open, refresh, setExit: (code) => (hookExit = code) });
   registerDocsCommands(program, deps, (code) => (hookExit = code));
   registerSetupCommands(program, deps, (code) => (hookExit = code));
   registerReleaseCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
