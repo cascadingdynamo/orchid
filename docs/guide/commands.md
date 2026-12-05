@@ -64,7 +64,7 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid bug wontfix <id>`: Owner only: stop tracking a bug; new hits are counted but nothing is filed.
 - `orchid bug report`: Recurring bug classes, the areas they come from, fixes that did not hold, and flaky tests.
 - `orchid discord`: Discord helpers.
-- `orchid discord setup`: Create the channels Orchid needs that your server lacks (#inbox, #orchestrator, #alerts, #activity and the tasks forum). Uses DISCORD_TOKEN and DISCORD_GUILD_ID.
+- `orchid discord setup`: Create the channels Orchid needs that your server lacks (#inbox, #orchestrator, #alerts, #activity and the tasks forum), in an Orchid category, and save their ids. Uses DISCORD_TOKEN and DISCORD_GUILD_ID.
 - `orchid update`: Update Orchid from origin/main: pull, build, smoke test, roll back on failure. With a supervisor running, it waits for a task boundary, checkpoints the orchestrator and restarts it.
 - `orchid health`: Code health: budgets per metric, and ratchets where code is already outside them.
 - `orchid health check`: Judge what this branch touched against the budgets and the baseline's bars, and record it for the done gate.
