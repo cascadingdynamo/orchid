@@ -43,6 +43,11 @@ export function asAgentCall<T>(run: () => T): T {
   return current.exit(() => agentCall.run(true, run));
 }
 
+/** Whether the daemon is carrying out an agent's command right now (src/daemon/agent-call.ts). */
+export function inAgentCall(): boolean {
+  return agentCall.getStore() === true;
+}
+
 /** Note an owner-attributed write to `ledger` made in this process. A no-op unless a watch runs for that ledger here. */
 export function noteOwnerWrite(ledger: string, key: string): OwnerInteraction | null | undefined {
   const mine = notes.get(ledger);

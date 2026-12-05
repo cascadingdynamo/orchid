@@ -269,6 +269,9 @@ describe("agents act through the daemon", () => {
     const socket = agentSocketPath(repo);
     try {
       expect(runner.sessions[0]!.options.env?.ORCHID_DAEMON_SOCKET).toBe(socket);
+      // The daemon's git runs no worktree hooks; the agents' own git keeps them (src/git/safe.ts).
+      expect(Object.values(process.env)).toContain("core.hooksPath");
+      expect(Object.values(runner.sessions[0]!.options.env ?? {})).not.toContain("core.hooksPath");
       expect(existsSync(socket)).toBe(true);
       const out: string[] = [];
       const code = await runThroughDaemon(["task", "add", "T2", "From an agent"], { cwd: repo, env: { ORCHID_DAEMON_SOCKET: socket, ORCHID_ROLE: "orchestrator" }, out: (t) => out.push(t), err: (t) => out.push(t) });

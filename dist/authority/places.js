@@ -10,6 +10,9 @@ import { isAgentEnv } from "./actor.js";
  * after following links, so no command becomes a way around the sandbox.
  */
 export function projectPlaces(root) {
+    const hit = cache.get(root);
+    if (hit && Date.now() - hit.at < 2_000)
+        return hit.places;
     const places = [root];
     try {
         const out = execFileSync("git", ["-C", root, "worktree", "list", "--porcelain"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -20,7 +23,22 @@ export function projectPlaces(root) {
     catch {
         // Not a git repository: only the root.
     }
+    // Checking agents' worktrees live in <project>-checks/ (src/git/check-worktree.ts), next to the
+    // main checkout, which git lists first.
+    const main = places[1] ?? root;
+    places.push(path.join(path.dirname(main), `${path.basename(main)}-checks`));
+    // One command asks many times (every option, every config path): git is asked once a moment.
+    cache.set(root, { at: Date.now(), places });
     return places;
+}
+const cache = new Map();
+/**
+ * The one check for every path an agent hands the daemon: command options and arguments
+ * (src/cli/app.ts) and the paths in a worktree's orchid.config.json (src/config.ts). Undefined
+ * when `file` (relative to `cwd`) lies inside the project, else why not.
+ */
+export function placeProblem(root, cwd, file, what = file) {
+    return insidePlaces(path.resolve(cwd, file), projectPlaces(root)) ? undefined : `${what} is outside the project and its worktrees; agents' commands only read and write files there.`;
 }
 const real = (p) => {
     try {
@@ -31,21 +49,28 @@ const real = (p) => {
     }
 };
 /** Whether `file` (an existing file or folder, or a new one in an existing folder) lies inside one of `places`, links followed. */
-/** The real path of `file`, or of its folder for a new file; undefined for a link to nowhere or a missing folder. */
+/**
+ * The real path of `file`; for a file or folders not made yet, the real path of the nearest folder
+ * that exists, with the rest joined on. Undefined for a link to nowhere, which a later write
+ * would follow.
+ */
 function realTarget(file) {
-    const r = real(file);
-    if (r)
-        return r;
-    // A dangling link would be followed by a later write: it is not a new file.
-    try {
-        lstatSync(file);
-        return undefined;
+    const rest = [];
+    for (let at = path.resolve(file);; at = path.dirname(at)) {
+        const r = real(at);
+        if (r)
+            return path.join(r, ...rest);
+        try {
+            lstatSync(at);
+            return undefined;
+        }
+        catch {
+            // Not there yet: judge it by its folder.
+        }
+        if (path.dirname(at) === at)
+            return undefined;
+        rest.unshift(path.basename(at));
     }
-    catch {
-        // Truly missing: judge it by its folder.
-    }
-    const dir = real(path.dirname(file));
-    return dir ? path.join(dir, path.basename(file)) : undefined;
 }
 export function insidePlaces(file, places) {
     const target = realTarget(file);
@@ -64,8 +89,9 @@ export function agentPath(env, root, cwd, file) {
     const resolved = path.resolve(cwd, file);
     if (!isAgentEnv(env))
         return resolved;
-    if (!insidePlaces(resolved, projectPlaces(root)))
-        throw new Error(`${file} is outside the project and its worktrees; agents' commands only read and write files there.`);
+    const problem = placeProblem(root, cwd, file);
+    if (problem)
+        throw new Error(problem);
     // The path that was checked, links already followed, so a link swapped afterwards is not.
     return realTarget(resolved);
 }

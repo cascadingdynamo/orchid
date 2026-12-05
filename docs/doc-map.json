@@ -20,7 +20,7 @@
     { "name": "actors", "code": ["src/actors/**", "src/discord/trace-batch.ts", "src/discord/idle-notice.ts", "src/cli/actors.ts"], "docs": ["docs/guide/actors.md"] },
     { "name": "updates", "code": ["src/update/**"], "docs": ["docs/guide/updates.md"] },
     { "name": "attribution", "code": ["src/attribution/**"], "docs": ["docs/guide/attribution.md", "docs/guide/setup.md"] },
-    { "name": "authority", "code": ["src/authority/**", "src/daemon/**", "src/cli/agent-client.ts", "src/jobs/exec.ts"], "docs": ["docs/guide/authority.md"] },
+    { "name": "authority", "code": ["src/authority/**", "src/daemon/**", "src/cli/agent-client.ts", "src/jobs/exec.ts", "src/git/safe.ts"], "docs": ["docs/guide/authority.md"] },
     { "name": "honesty", "code": ["src/streams/work-state.ts", "src/streams/claims.ts", "src/streams/verify.ts", "src/streams/checklist.ts", "src/streams/blind-review.ts", "src/streams/rework.ts", "src/ledger/selfcheck.ts", "src/cli/honesty.ts"], "docs": ["docs/guide/honesty.md"] }
   ]
 }

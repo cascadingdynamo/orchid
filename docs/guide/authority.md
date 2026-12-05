@@ -52,8 +52,9 @@ agent's sandbox keeps out of its reach. Over the socket a command is always an a
 is a worker's or the orchestrator's whatever the call claims, so everything below that only you
 do is refused outright, and `supervise`, `update`, `init`, `setup`, `adopt` and `discord` are
 refused by name. It acts only from inside the project or one of its worktrees, and reads or
-writes only files there that an agent names (links followed), so it never reads past the
-sandbox for an agent. The socket cannot tell agents apart (they share a session and your user), so
+writes only files there that an agent names, as an option, an argument or a path in
+orchid.config.json (links followed), so it never reads past the sandbox for an agent. The
+daemon's own git runs no hooks or file monitors, whatever a worktree's config says. The socket cannot tell agents apart (they share a session and your user), so
 the agent it names is a label, as the variables were.
 
 Project code never runs in the daemon: for `orchid run`, worktree setup and the health check's

@@ -20,6 +20,7 @@ import { clearSupervisorLock, ensureSupervisorLock, writeSupervisorLock } from "
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR, type AgentServer } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
+import { makeProcessGitSafe } from "./git/safe.js";
 import { OwnerWatch, type Forgery } from "./authority/watch.js";
 import { enterIdle } from "./actors/index.js";
 import type { SessionRunner } from "./supervisor/session.js";
@@ -179,6 +180,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const accountDb = (options.env ?? process.env).ORCHID_ACCOUNT_DB;
   const discordProjects = options.chat ? (options.discordProjects ?? (accountDb ? new DiscordProjects(accountDb) : undefined)) : undefined;
 
+  // Git this process runs (status, diffs, landing, pushes) runs no hooks or monitors from a worktree.
+  makeProcessGitSafe();
   const checks: (() => void)[] = [];
   for (const [i, entry] of options.projects.entries()) {
     const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });

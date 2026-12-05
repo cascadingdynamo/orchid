@@ -48,7 +48,7 @@ import { clearLanding, landingProof, progressLine, statusLabel } from "../stream
 import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
 import { formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
 import { askOwnerOverride } from "../ledger/override.js";
-import { actor, agentPath, askerTag, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireOwner, supervision, UNCONFIRMED_VAR, withOwnerActionLog } from "../authority/index.js";
+import { actor, agentPath, askerTag, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireOwner, supervision, UNCONFIRMED_VAR, withOwnerActionLog } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
 import { needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
@@ -147,6 +147,9 @@ export function runLocation(p, cwd, taskId, streamId) {
     const dir = taskWorktree(ctx, task);
     return { cwd: dir, stream, note: same(dir, cwd) ? undefined : `Running in ${dir} (${task.id}'s worktree).` };
 }
+/** Options and arguments that name a file or folder, in any command (see the preAction check in runCli). */
+const PATH_OPTIONS = ["worktree", "file", "area"];
+const PATH_ARGUMENTS = ["file", "files", "paths"];
 export async function runCli(argv, deps) {
     // While a supervisor runs here, a shell without an agent's variables may be an agent that
     // dropped them: it gets no owner power, and owner-only commands ask in Discord (src/cli/owner-confirm.ts).
@@ -247,6 +250,26 @@ export async function runCli(argv, deps) {
         .description("Supervisor ledger for a long-running Claude Code orchestrator.")
         .exitOverride()
         .configureOutput({ writeOut: (s) => deps.out(s.trimEnd()), writeErr: (s) => deps.err(s.trimEnd()) });
+    // Every path an agent passes, as an option or an argument, lies inside the project and its
+    // worktrees (links followed), checked once here for all commands: the daemon carries agents'
+    // commands out with the owner's access (src/authority/places.ts).
+    if (isAgentEnv(deps.env)) {
+        program.hook("preAction", (_top, cmd) => {
+            const root = projectPaths(deps.cwd, deps.env).root;
+            const opts = cmd.opts();
+            const given = [
+                ...PATH_OPTIONS.map((o) => [`--${o}`, opts[o]]),
+                ...cmd.registeredArguments.map((a, i) => [a.name(), PATH_ARGUMENTS.includes(a.name()) ? cmd.processedArgs[i] : undefined]),
+            ];
+            for (const [what, value] of given) {
+                for (const v of (Array.isArray(value) ? value : [value]).filter((x) => typeof x === "string" && x !== "-")) {
+                    const problem = placeProblem(root, deps.cwd, v.split(/[*?[{]/)[0] || ".", `${what} ${v}`);
+                    if (problem)
+                        throw new Error(problem);
+                }
+            }
+        });
+    }
     program
         .command("status")
         .description("Reconcile with git and live sessions, refresh STATE.md, and print the state.")
