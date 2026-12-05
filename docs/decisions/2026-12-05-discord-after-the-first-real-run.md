@@ -44,6 +44,10 @@ sign that Orchid had read a message, it felt slow.
 Every consumer of an answer (the supervisor's relay, the daemon's loops, the gates) reads it through
 `consumeAnswer` (src/ledger/answers.ts), which marks it acted on, so a change inside the window always
 becomes an undo request. Relayed owner messages are kept in the ledger (`relay:<id>`, `reply:<id>`,
-`relay.latest:<channel>`), so edits are still followed after a restart.
+`relay.latest:<channel>`), so edits are still followed after a restart. Messages the orchestrator has
+not finished answering are kept too (`owner.queue`, src/discord/owner-queue.ts): an entry is removed
+when the turn that read it ends, and stays when Orchid stops mid-turn. On start they are sent again in
+order, still editable, with one "Picked up after a restart" line in #orchestrator. Delivery is at least
+once: a turn cut off by a stop is read again.
 
 Migration 6 adds `subject`, `action`, `unblocks`, `acted_at` and `notes` to questions.

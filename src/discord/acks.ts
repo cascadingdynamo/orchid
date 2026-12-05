@@ -69,6 +69,7 @@ export class MessageAcks {
       const result = await ticket.done;
       finished = true;
       if (typing) clearInterval(typing);
+      if (result.stopped) return; // Orchid stopped mid-turn: the message is sent again after the restart
       if (result.reply) await (post ? post(result.reply) : this.replyTo(m, result.reply)).catch((err) => console.error("posting the answer failed:", (err as Error).message));
       await this.settle(m, result.ok ? DONE : FAILED);
     })();

@@ -5,6 +5,7 @@ import type { ImagePost } from "../ledger/images.js";
 import { changeable, noteable, pollAnswer, widgetFor } from "../ledger/questions.js";
 import { projectForge } from "../forge/forge.js";
 import type { HumanTicket } from "../supervisor/supervisor.js";
+import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { Links } from "./links.js";
@@ -368,6 +369,8 @@ export class ControlBot {
         ),
     });
 
+    await this.restoreQueue();
+
     if (this.ledger.getSetting("discord.lastEvent") === undefined) {
       // First run: start from now, but still post questions that are already open.
       this.ledger.setSetting("discord.lastEvent", String(this.ledger.lastEventId()));
@@ -456,6 +459,11 @@ export class ControlBot {
     this.relay(m, text, "new");
   }
 
+  /** Relayed messages whose turn has not finished, kept across restarts. */
+  private get queue(): OwnerQueue {
+    return new OwnerQueue(this.ledger);
+  }
+
   /** Tickets of relayed messages still in this process; the rest of a relay's state is in the ledger. */
   private readonly tickets = new Map<string, HumanTicket>();
 
@@ -476,23 +484,34 @@ export class ControlBot {
    * Send the owner's words to the orchestrator and follow them to the answer. "new" posts the
    * answer as a reply; "revise" edits the earlier answer to this message in place.
    */
-  private relay(m: Pick<ChatMessage, "channelId" | "id">, text: string, mode: "new" | "revise", original = text): void {
+  private relay(m: Pick<ChatMessage, "channelId" | "id">, text: string, mode: "new" | "revise", original = text, restored = false): void {
     const sup = this.options.supervisor;
     if (!sup) return;
     const since = this.ledger.lastEventId();
     const ticket = sup.sendFromHuman(text, true);
     this.saveRelay(m.id, { channelId: m.channelId, text: original, done: false });
-    this.ledger.setSetting(`relay.latest:${m.channelId}`, m.id);
+    if (!restored) this.ledger.setSetting(`relay.latest:${m.channelId}`, m.id);
     if (!ticket) return;
+    const seq = this.queue.add({ id: m.id, channelId: m.channelId, text, original, mode });
     this.tickets.set(m.id, ticket);
-    void this.acks
-      .follow(m, ticket, mode === "new" ? this.queuedLine() : undefined, (reply) => this.postAnswer(m, reply, mode, since))
-      .then(() => {
-        if (this.tickets.get(m.id) === ticket) this.tickets.delete(m.id);
-        if (this.stopping) return;
-        const r = this.relayState(m.id);
-        if (r) this.saveRelay(m.id, { ...r, done: true });
-      });
+    void this.acks.follow(m, ticket, mode === "new" && !restored ? this.queuedLine() : undefined, (reply) => this.postAnswer(m, reply, mode, since));
+    void ticket.done.then((result) => {
+      if (this.tickets.get(m.id) === ticket) this.tickets.delete(m.id);
+      // Orchid stopped before the turn finished: the entry stays, and the next start sends it again.
+      if (result.stopped || this.stopping) return;
+      this.queue.remove(m.id, seq);
+      const r = this.relayState(m.id);
+      if (r) this.saveRelay(m.id, { ...r, done: true });
+    });
+  }
+
+  /** Send again, in order, the owner's messages a restart cut off; one line says so. */
+  private async restoreQueue(): Promise<void> {
+    if (!this.options.supervisor) return;
+    const waiting = this.queue.drain();
+    if (!waiting.length) return;
+    await this.post("orchestrator", `Picked up after a restart: ${waiting.length} message${waiting.length === 1 ? "" : "s"} still waiting for the orchestrator.`);
+    for (const w of waiting) this.relay({ id: w.id, channelId: w.channelId }, w.text, w.mode, w.original, true);
   }
 
   /**
@@ -567,7 +586,10 @@ export class ControlBot {
     const text = m.content.trim();
     if (!r || !text || text === r.text) return;
     this.saveRelay(m.id, { ...r, text });
-    if (this.tickets.get(m.id)?.edit(text)) return;
+    if (this.tickets.get(m.id)?.edit(text)) {
+      this.queue.edit(m.id, text);
+      return;
+    }
     await this.acks.again(m);
     const newest = this.ledger.getSetting(`relay.latest:${m.channelId}`) === m.id;
     // After a restart a message that was never answered is gone from the queue: it is answered as a correction.

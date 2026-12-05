@@ -11,6 +11,10 @@ your message you see "Orchid is typing…". Its answer arrives as a reply to you
 turns into ✅ (⚠️ if the turn failed; #alerts says why). Slash commands that take longer than two
 seconds show "Orchid is thinking…" at once.
 
+Messages still waiting when Orchid restarts are not lost. After the restart they go to the
+orchestrator in the order you sent them, and one line in #orchestrator says "Picked up after a
+restart". A message the orchestrator was in the middle of when Orchid stopped is read again.
+
 Edit a message and Orchid follows the edit. If the orchestrator has not read it yet, it reads the
 new text instead. If it already answered your newest message, the reaction goes back to 👀 and it
 revises that answer in place ("Updated for your edit"), saying what it changed or undid; when

@@ -43,17 +43,23 @@ export interface HumanTicket {
   queued: boolean;
   /** The orchestrator started the turn that reads it. */
   started: Promise<void>;
-  /** That turn ended; `reply` is its last text for an owner message. */
-  done: Promise<{ ok: boolean; reply?: string }>;
+  /** That turn ended; `reply` is its last text for an owner message. `stopped`: Orchid stopped before the turn finished. */
+  done: Promise<TurnResult>;
   /** Replace the text while it still waits (the owner edited it). False once the orchestrator has it. */
   edit(text: string): boolean;
+}
+
+export interface TurnResult {
+  ok: boolean;
+  reply?: string;
+  stopped?: boolean;
 }
 
 interface Pending {
   text: string;
   owner: boolean;
   started(): void;
-  done(r: { ok: boolean; reply?: string }): void;
+  done(r: TurnResult): void;
 }
 
 export interface SupervisorOptions {
@@ -722,10 +728,10 @@ export class Supervisor {
    */
   sendFromHuman(text: string, owner = false): HumanTicket {
     let started!: () => void;
-    let done!: (r: { ok: boolean; reply?: string }) => void;
+    let done!: (r: TurnResult) => void;
     const ticket = {
       started: new Promise<void>((r) => (started = r)),
-      done: new Promise<{ ok: boolean; reply?: string }>((r) => (done = r)),
+      done: new Promise<TurnResult>((r) => (done = r)),
     };
     const msg: Pending = { text, owner, started, done };
     const now = this._state === "running" && !this.turnActive && !!this.session;
@@ -997,7 +1003,7 @@ export class Supervisor {
     if (this.idleTimer) clearInterval(this.idleTimer);
     this.idleTimer = undefined;
     this.setState("stopped");
-    this.current?.done({ ok: false });
+    this.current?.done({ ok: false, stopped: true });
     this.current = undefined;
     if (session && this.sessionId) {
       this.intentionalClose.add(session);

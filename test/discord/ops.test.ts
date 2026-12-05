@@ -141,6 +141,40 @@ describe("owner edits", () => {
     await t.supervisor!.stop();
   });
 
+  it("keeps queued messages across a restart, delivered once, still editable", async () => {
+    const t = await setup({ supervised: true });
+    t.hold();
+    const a = await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "hold this turn" });
+    const b = await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "use red" });
+    await t.supervisor!.stop();
+    await t.bot.stop();
+    // A new process: a fresh supervisor, bot and client over the same ledger.
+    const restart = async () => {
+      const client = new FakeChatClient(CHANNELS, ["tasks"]);
+      const supervisor = new Supervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner, checkpointTimeoutMs: 500, idleCheckMs: 10_000 });
+      const bot = new ControlBot(client, { ownerId: OWNER, project: t.project, supervisor, pollMs: 0, typingMs: 5 });
+      await bot.start();
+      return { client, supervisor, bot };
+    };
+    const r = await restart();
+    expect(r.client.inChannel("orchestrator").filter((m) => m.content.startsWith("Picked up after a restart"))).toHaveLength(1);
+    expect(r.client.inChannel("orchestrator").filter((m) => m.content.startsWith("Queued:"))).toEqual([]);
+    await r.client.editIncoming({ id: b, channelId: "c-orch", authorId: OWNER, authorIsBot: false, content: "use blue" });
+    await r.supervisor.start();
+    await waitFor(() => (r.client.reactionsOn.get(b) ?? []).includes("✅"), "b answered");
+    await waitFor(() => (r.client.reactionsOn.get(a) ?? []).includes("✅"), "a answered");
+    const received = t.runner.current!.received;
+    expect(received.filter((m) => m.includes("hold this turn"))).toHaveLength(1);
+    expect(received.filter((m) => m.includes("use blue"))).toHaveLength(1);
+    expect(received.join("\n")).not.toContain("use red");
+    await r.supervisor.stop();
+    await r.bot.stop();
+    // Nothing waits now: the next start says nothing about it.
+    const again = await restart();
+    expect(again.client.inChannel("orchestrator").filter((m) => m.content.startsWith("Picked up after a restart"))).toEqual([]);
+    await again.bot.stop();
+  });
+
   it("has the newest answered message's reply revised in place", async () => {
     const t = await setup({ supervised: true });
     const id = await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "plan the parser" });
