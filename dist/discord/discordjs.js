@@ -1,4 +1,4 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, Events, GatewayIntentBits, GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, ModalBuilder, Partials, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle, MessageFlags, REST, Routes, SlashCommandBuilder, EmbedBuilder, } from "discord.js";
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, Events, GatewayIntentBits, GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, ModalBuilder, Partials, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle, MessageFlags, ActivityType, REST, Routes, SlashCommandBuilder, EmbedBuilder, } from "discord.js";
 import { guildAccessMessage } from "./invite.js";
 /** Every Orchid command is a subcommand of this one. */
 export const COMMAND_GROUP = "orchid";
@@ -14,6 +14,32 @@ function rows(buttons) {
         out.push(new ActionRowBuilder().addComponents(buttons.slice(i, i + 5).map((b) => new ButtonBuilder().setCustomId(b.id).setLabel(b.label).setStyle(STYLES[b.style ?? "secondary"]))));
     }
     return out;
+}
+/**
+ * Discord fails an interaction nobody answers within 3 seconds. Orchid answers a press only when
+ * something went wrong or the owner must act (the pressed message's edit is the confirmation),
+ * and some presses run a command that takes longer. So: acknowledge silently after 2 seconds, or
+ * when the handler ends without a reply, and send a later reply as a follow-up.
+ */
+async function handleInteraction(i, defer, run) {
+    let acked;
+    const ack = () => (acked ??= i.replied || i.deferred ? Promise.resolve() : defer().catch(() => { }));
+    const timer = setTimeout(() => void ack(), 2000);
+    const reply = async (text) => {
+        if (acked)
+            await acked;
+        if (i.replied || i.deferred)
+            await i.followUp({ content: text, flags: MessageFlags.Ephemeral });
+        else
+            await i.reply({ content: text, flags: MessageFlags.Ephemeral });
+    };
+    try {
+        await run(reply);
+    }
+    finally {
+        clearTimeout(timer);
+        await ack();
+    }
 }
 /**
  * ChatClient backed by discord.js. Not covered by the offline tests; exercise it
@@ -83,9 +109,30 @@ export class DiscordJsChatClient {
         }
         return channel;
     }
-    async send(channelId, content) {
-        const sent = await (await this.textChannel(channelId)).send(content);
+    async send(channelId, content, options) {
+        const channel = await this.textChannel(channelId);
+        const sent = await channel.send(options?.replyTo ? { content, reply: { messageReference: options.replyTo, failIfNotExists: false }, allowedMentions: { repliedUser: false } } : content);
         return { id: sent.id };
+    }
+    messageUrl(channelId, messageId) {
+        return `https://discord.com/channels/${this.guildId}/${channelId}/${messageId}`;
+    }
+    async removeReaction(channelId, messageId, emoji) {
+        const me = this.client.user?.id;
+        if (!me)
+            return;
+        await (await this.message(channelId, messageId)).reactions.cache.get(emoji)?.users.remove(me);
+    }
+    async sendTyping(channelId) {
+        await (await this.textChannel(channelId)).sendTyping();
+    }
+    status;
+    setStatus(text) {
+        // Called on every sync; Discord rate-limits presence updates, so only changes go out.
+        if (this.status === text)
+            return;
+        this.status = text;
+        this.client.user?.setActivity({ name: text.slice(0, 128), type: ActivityType.Custom, state: text.slice(0, 128) });
     }
     webhooks = new Map();
     /** Post as a stream: one "Orchid" webhook per channel, with the stream's name as the username. Needs Manage Webhooks. */
@@ -129,22 +176,40 @@ export class DiscordJsChatClient {
                 authorId: message.author.id,
                 authorIsBot: message.author.bot,
                 content: message.content,
+                ...(message.reference?.messageId ? { replyToId: message.reference.messageId } : {}),
             })).catch((err) => console.error("message handler failed:", err));
+        });
+    }
+    onMessageEdit(handler) {
+        this.client.on(Events.MessageUpdate, (before, after) => {
+            if (after.guildId !== this.guildId || !after.author)
+                return;
+            // A link preview or embed arriving is an update too; only a change of text counts.
+            if (before.content !== null && before.content === after.content)
+                return;
+            void Promise.resolve(handler({
+                id: after.id,
+                channelId: after.channelId,
+                authorId: after.author.id,
+                authorIsBot: after.author.bot,
+                content: after.content ?? "",
+                ...(after.reference?.messageId ? { replyToId: after.reference.messageId } : {}),
+            })).catch((err) => console.error("message edit handler failed:", err));
         });
     }
     onButton(handler) {
         this.client.on(Events.InteractionCreate, (interaction) => {
             if (!interaction.isButton() || interaction.guildId !== this.guildId)
                 return;
-            void Promise.resolve(handler({
+            let formShown = false;
+            void handleInteraction(interaction, () => (formShown ? Promise.resolve() : interaction.deferUpdate()), (reply) => Promise.resolve(handler({
                 customId: interaction.customId,
                 userId: interaction.user.id,
                 channelId: interaction.channelId,
                 messageId: interaction.message.id,
-                reply: async (text) => {
-                    await interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
-                },
+                reply,
                 showForm: async (form) => {
+                    formShown = true;
                     const input = new TextInputBuilder()
                         .setCustomId("answer")
                         .setLabel(form.label.slice(0, 45))
@@ -159,7 +224,7 @@ export class DiscordJsChatClient {
                         .addComponents(new ActionRowBuilder().addComponents(input));
                     await interaction.showModal(modal);
                 },
-            })).catch((err) => console.error("button handler failed:", err));
+            }))).catch((err) => console.error("button handler failed:", err));
         });
     }
     async sendWithSelect(channelId, content, select) {
@@ -174,30 +239,27 @@ export class DiscordJsChatClient {
         this.client.on(Events.InteractionCreate, (interaction) => {
             if (!interaction.isStringSelectMenu() || interaction.guildId !== this.guildId)
                 return;
-            void Promise.resolve(handler({
+            void handleInteraction(interaction, () => interaction.deferUpdate(), (reply) => Promise.resolve(handler({
                 customId: interaction.customId,
                 userId: interaction.user.id,
                 channelId: interaction.channelId,
                 messageId: interaction.message.id,
                 values: interaction.values,
-                reply: async (text) => {
-                    await interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
-                },
-            })).catch((err) => console.error("select handler failed:", err));
+                reply,
+            }))).catch((err) => console.error("select handler failed:", err));
         });
     }
     onFormSubmit(handler) {
         this.client.on(Events.InteractionCreate, (interaction) => {
             if (!interaction.isModalSubmit() || interaction.guildId !== this.guildId)
                 return;
-            void Promise.resolve(handler({
+            const defer = () => (interaction.isFromMessage() ? interaction.deferUpdate() : interaction.deferReply({ flags: MessageFlags.Ephemeral }));
+            void handleInteraction(interaction, defer, (reply) => Promise.resolve(handler({
                 customId: interaction.customId,
                 userId: interaction.user.id,
                 value: interaction.fields.getTextInputValue("answer"),
-                reply: async (text) => {
-                    await interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
-                },
-            })).catch((err) => console.error("form handler failed:", err));
+                reply,
+            }))).catch((err) => console.error("form handler failed:", err));
         });
     }
     async sendPoll(channelId, question, answers, hours, multi) {
@@ -286,12 +348,16 @@ export class DiscordJsChatClient {
             const options = {};
             for (const o of sub?.options ?? [])
                 options[o.name] = o.value;
+            // A command that takes over 2 seconds shows "Orchid is thinking…" at once, then its reply.
+            let deferred;
+            const timer = setTimeout(() => (deferred = interaction.deferReply().catch(() => { })), 2000);
             void Promise.resolve(handler({
                 name: interaction.options.getSubcommand(),
                 userId: interaction.user.id,
                 channelId: interaction.channelId,
                 options,
                 reply: async (text, opts) => {
+                    clearTimeout(timer);
                     const flags = opts?.ephemeral ? MessageFlags.Ephemeral : undefined;
                     const pages = (opts?.embeds ?? []).map((e) => {
                         const b = new EmbedBuilder().setTitle(e.title.slice(0, 256)).addFields(e.fields.slice(0, 25).map((f) => ({ name: f.name.slice(0, 256), value: f.value.slice(0, 1024) || "-" })));
@@ -299,11 +365,19 @@ export class DiscordJsChatClient {
                             b.setFooter({ text: e.footer.slice(0, 2048) });
                         return b;
                     });
-                    await interaction.reply({ content: text ? text.slice(0, 2000) : undefined, embeds: pages.slice(0, 1), flags });
+                    const body = { content: text ? text.slice(0, 2000) : undefined, embeds: pages.slice(0, 1) };
+                    if (deferred) {
+                        await deferred;
+                        await interaction.editReply(body);
+                    }
+                    else
+                        await interaction.reply({ ...body, flags });
                     for (const page of pages.slice(1))
                         await interaction.followUp({ embeds: [page], flags });
                 },
-            })).catch((err) => console.error("command handler failed:", err));
+            }))
+                .catch((err) => console.error("command handler failed:", err))
+                .finally(() => clearTimeout(timer));
         });
     }
     async forumChannel(id) {
@@ -385,7 +459,14 @@ export class DiscordJsChatClient {
         return channel;
     }
     async setPostTags(threadId, tagIds) {
-        await (await this.thread(threadId)).setAppliedTags(tagIds);
+        const thread = await this.thread(threadId);
+        // Re-tagging a finished post (the backfill) must not leave it open.
+        const archived = thread.archived;
+        if (archived)
+            await thread.setArchived(false);
+        await thread.setAppliedTags(tagIds);
+        if (archived)
+            await thread.setArchived(true);
     }
     async sendFile(channelId, content, file) {
         const sent = await (await this.textChannel(channelId)).send({ content, files: [{ attachment: file.path, name: file.name }], allowedMentions: { parse: [] } });

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { gateMode } from "../config.js";
+import { fileAt } from "../maintenance/diff.js";
 import { GENERATED_OUTPUT } from "../maintenance/health-config.js";
 import { catalogFiles } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
@@ -65,7 +66,7 @@ export function patternFindings(rules, file, lines, used) {
                 used?.add(`${rule.id}|${key}`);
                 continue;
             }
-            out.push({ gate: "patterns", rule: rule.id, file, line: l.line, text: l.text.trim(), message: rule.message });
+            out.push({ gate: "patterns", rule: rule.id, file, line: l.line, text: l.text.trim(), message: rule.message, spot: l.text.trim() });
         }
     }
     return out;
@@ -95,7 +96,7 @@ export function boundaryFindings(rules, streams, file, lines, used) {
                 used?.add(`${rule.id}|${key}`);
                 continue;
             }
-            out.push({ gate: "boundaries", rule: rule.id, file, line: l.line, text: l.text.trim(), message: rule.message });
+            out.push({ gate: "boundaries", rule: rule.id, file, line: l.line, text: l.text.trim(), message: rule.message, spot: l.text.trim() });
         }
         if (own && spec.startsWith(".")) {
             const other = streams.find((s) => s.id !== own.id && s.owned.length && matchesTarget(s.owned, target));
@@ -107,6 +108,7 @@ export function boundaryFindings(rules, streams, file, lines, used) {
                     line: l.line,
                     text: l.text.trim(),
                     message: `This reaches into stream ${other.id}'s area from stream ${own.id}. Use its public entry, or ask the ${other.id} stream for what you need.`,
+                    spot: l.text.trim(),
                 });
             }
         }
@@ -130,8 +132,12 @@ function windows(lines, size) {
     return out;
 }
 const generated = (file) => ownsPath([...GENERATED_OUTPUT], file);
-/** Blocks of added code that match code already elsewhere in the project. */
-export function duplicateFindings(root, config, added) {
+/**
+ * Blocks of added code that match code already elsewhere in the project. `before` gives a
+ * file's text at the merge base: a block that file already had is not a copy the branch made
+ * (re-indenting or moving code shows up as added lines), so it is not flagged.
+ */
+export function duplicateFindings(root, config, added, before = () => undefined) {
     const size = config.checks.duplicateMinLines;
     if (!size)
         return [];
@@ -160,10 +166,12 @@ export function duplicateFindings(root, config, added) {
     for (const [file, ls] of added) {
         if (generated(file))
             continue;
+        const old = before(file);
+        const had = new Set(old ? windows(old.map((text, i) => ({ line: i + 1, text })), size).map((w) => w.hash) : []);
         let lastReported = -Infinity;
         for (const w of windows(ls, size)) {
             const hit = index.get(w.hash);
-            if (!hit || w.line < lastReported + size)
+            if (!hit || had.has(w.hash) || w.line < lastReported + size)
                 continue;
             lastReported = w.line;
             out.push({
@@ -173,6 +181,7 @@ export function duplicateFindings(root, config, added) {
                 line: w.line,
                 text: `${size}+ lines`,
                 message: `These lines repeat ${hit.file}:${hit.line}. Reuse or extract that code instead of copying it.`,
+                spot: w.hash,
             });
         }
     }
@@ -191,7 +200,7 @@ export function runChecks(cwd, config, streams, base) {
         findings.push(...patternFindings(config.checks.patterns, file, lines, used));
         findings.push(...boundaryFindings(config.checks.boundaries, streams, file, lines, used));
     }
-    findings.push(...duplicateFindings(cwd, config, added));
+    findings.push(...duplicateFindings(cwd, config, added, (file) => (mergeBase ? fileAt(cwd, mergeBase, file) : undefined)));
     // Opt-outs only shrink: one that matches nothing any more is reported.
     const stale = [];
     for (const rule of [...config.checks.patterns, ...config.checks.boundaries]) {
@@ -214,7 +223,13 @@ export function runChecks(cwd, config, streams, base) {
     }
     return { findings, stale, files: [...added.keys()], base: mergeBase };
 }
-/** Log each finding under its gate's mode; true when any gate in block mode has findings. */
+/** The same finding on later runs (lines may have moved) has the same fingerprint. */
+export const findingFingerprint = (f) => createHash("sha1").update([f.gate, f.rule, f.file, f.spot].join("\0")).digest("hex").slice(0, 12);
+/**
+ * Log each finding under its gate's mode; true when any gate in block mode has findings. A
+ * refusal is logged every time, but what warn mode would have refused is logged once per task
+ * and finding: the first real run logged the same 365 findings on every `orchid check`.
+ */
 export function enforceFindings(ledger, config, findings, actor, task) {
     const modes = {};
     let blocked = false;
@@ -222,13 +237,18 @@ export function enforceFindings(ledger, config, findings, actor, task) {
         const mode = (modes[f.gate] ??= gateMode(config, f.gate));
         if (mode === "off")
             continue;
-        const event = { gate: f.gate, rule: f.rule, file: f.file, line: f.line, task: task ?? null };
+        const fingerprint = findingFingerprint(f);
+        const event = { gate: f.gate, rule: f.rule, file: f.file, line: f.line, task: task ?? null, fingerprint };
         if (mode === "block") {
             blocked = true;
             ledger.logEvent("gate.blocked", event, actor);
+            continue;
         }
-        else
-            ledger.logEvent("gate.would_block", event, actor);
+        const seen = `finding.seen:${task ?? "-"}:${fingerprint}`;
+        if (ledger.getSetting(seen))
+            continue;
+        ledger.setSetting(seen, "1");
+        ledger.logEvent("gate.would_block", event, actor);
     }
     return { blocked, modes };
 }

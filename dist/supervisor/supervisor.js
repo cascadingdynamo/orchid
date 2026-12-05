@@ -1,9 +1,10 @@
+import { consumeAnswer } from "../ledger/answers.js";
 import { learnRatio } from "../streams/ratio.js";
 import { SECRET_VARS } from "../setup/env.js";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { readingBudget } from "../streams/usage.js";
+import { LIMIT_RETRY_MS, readingBudget } from "../streams/usage.js";
 import { accountFromEnv } from "../streams/account.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
@@ -29,7 +30,7 @@ export function checkpointInstruction(cmd) {
 const SKILL_WINDOW_MS = 10 * 60_000;
 const FORCED = new Set(["compaction", "manual", "update"]);
 /** When Claude Code gives no reset time, wait 15, then 30, then 60 minutes between tries. */
-const LIMIT_BACKOFF_MS = [15 * 60_000, 30 * 60_000, 60 * 60_000];
+const LIMIT_BACKOFF_MS = [LIMIT_RETRY_MS, 2 * LIMIT_RETRY_MS, 4 * LIMIT_RETRY_MS];
 export const RESUME_NOW = "Resume now (uses extra usage if your plan has it)";
 export const WAIT_FOR_RESET = "Wait for the reset";
 /** Ledger kv keys for the usage-limit pause. The pause survives a restart of Orchid. */
@@ -49,7 +50,8 @@ export function formatResetTime(ms) {
  */
 /** Put before the owner's messages, so the orchestrator knows its last words go back to Discord. */
 export const OWNER_PREFIX = "[From the owner, on Discord. Your final message this turn is posted back to them; nothing else you write is. " +
-    "Answer in at most three short sentences, name tasks by their title (not only the id), and leave out commit hashes and step-by-step narration.]";
+    "Answer in at most three short sentences, name tasks by their title (not only the id), and leave out commit hashes and step-by-step narration. " +
+    "When you ask the owner something, say its question number (#14); Orchid links it. To correct your previous Discord message instead, start your final message with [edit-last].]";
 export class Supervisor {
     options;
     session;
@@ -60,6 +62,8 @@ export class Supervisor {
     turnWaiters = [];
     pendingClear;
     outbox = [];
+    /** The message the current turn answers, if a human's started it. */
+    current;
     /** The current turn answers the owner, so its last text goes back to them. */
     replying = false;
     replyText = "";
@@ -224,7 +228,9 @@ export class Supervisor {
                     this.activeSkills.set(who, { name: String(input.skill ?? input.command ?? "?"), at: this.now() });
                 const active = this.activeSkills.get(who);
                 const skill = active && this.now() - active.at < SKILL_WINDOW_MS ? active.name : undefined;
-                const d = decidePermission(tool, input, { ...ctx, skill }, config);
+                // A worker may write with redirects inside its own worktree, so the policy needs to know where that is.
+                const agent = ctx.agentId ? this.ledger.listAgents().find((a) => a.session_id === ctx.agentId) : undefined;
+                const d = decidePermission(tool, input, { ...ctx, skill, worktree: agent?.worktree_path ?? undefined, cwd: project.paths.root }, config);
                 if (d.allow)
                     return { allow: true };
                 this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, ...(skill ? { skill } : {}) }, "supervisor");
@@ -281,7 +287,8 @@ export class Supervisor {
             case "rate_limit":
                 this.lastLimit = event.limit;
                 {
-                    const reading = JSON.stringify({ ...event.limit, at: new Date(this.now()).toISOString() });
+                    // When and where it was taken, so an old or foreign reading can be told apart (src/streams/usage.ts).
+                    const reading = JSON.stringify({ ...event.limit, at: new Date(this.now()).toISOString(), from: path.basename(this.options.project.paths.root) });
                     this.ledger.setSetting("usage.last", reading);
                     // One reading per window, so the budget can pace the 5-hour and 7-day windows together.
                     if (event.limit.window)
@@ -314,8 +321,16 @@ export class Supervisor {
                 this.turnActive = false;
                 if (event.tokens)
                     this.ledger.setSetting("tokens.total", String(Number(this.ledger.getSetting("tokens.total") ?? 0) + event.tokens));
-                if (this.replying && this.replyText.trim())
-                    this.emit("reply", this.replyText.trim());
+                const reply = this.replying && this.replyText.trim() ? this.replyText.trim() : undefined;
+                if (reply)
+                    this.emit("reply", reply);
+                const answered = this.current;
+                this.current = undefined;
+                // Orchid interrupted the owner's turn itself (to get a message through): it reads it again first.
+                if (answered && !reply && !event.ok && this.interrupting && answered.owner)
+                    this.outbox.unshift(answered);
+                else
+                    answered?.done({ ok: event.ok, reply });
                 this.replying = false;
                 this.replyText = "";
                 this.turnsThisSession++;
@@ -339,6 +354,8 @@ export class Supervisor {
             }
             case "exit":
                 this.turnActive = false;
+                this.current?.done({ ok: false });
+                this.current = undefined;
                 for (const w of this.turnWaiters.splice(0))
                     w(false);
                 if (this.intentionalClose.has(session))
@@ -387,7 +404,7 @@ export class Supervisor {
             }
             const next = this.outbox.shift();
             if (next !== undefined)
-                this.deliver(next.text, next.owner);
+                this.deliver(next);
         }
         finally {
             this.deciding = false;
@@ -468,13 +485,15 @@ export class Supervisor {
         this.interrupting = true;
         await session.interrupt();
     }
-    deliver(text, owner = false) {
+    deliver(msg) {
         if (!this.session)
             return;
         this.turnActive = true;
-        this.replying = owner;
+        this.replying = msg.owner;
         this.replyText = "";
-        this.session.send(owner ? `${OWNER_PREFIX}\n\n${text}` : text);
+        this.current = msg;
+        msg.started();
+        this.session.send(msg.owner ? `${OWNER_PREFIX}\n\n${msg.text}` : msg.text);
     }
     waitForTurn(timeoutMs) {
         return new Promise((resolve) => {
@@ -633,10 +652,29 @@ export class Supervisor {
      * owner typed (in #orchestrator): only the last text of the turn it starts is posted back.
      */
     sendFromHuman(text, owner = false) {
-        if (this._state === "running" && !this.turnActive && this.session)
-            this.deliver(text, owner);
+        let started;
+        let done;
+        const ticket = {
+            started: new Promise((r) => (started = r)),
+            done: new Promise((r) => (done = r)),
+        };
+        const msg = { text, owner, started, done };
+        const now = this._state === "running" && !this.turnActive && !!this.session;
+        if (now)
+            this.deliver(msg);
         else
-            this.outbox.push({ text, owner });
+            this.outbox.push(msg);
+        const edit = (t) => {
+            if (!this.outbox.includes(msg))
+                return false;
+            msg.text = t;
+            return true;
+        };
+        return { queued: !now, ...ticket, edit };
+    }
+    /** How many messages wait ahead of a new one. */
+    get queueLength() {
+        return this.outbox.length;
     }
     /** Ask for a clear at the next turn boundary (Discord /clear). */
     requestClear() {
@@ -663,7 +701,7 @@ export class Supervisor {
         }
         this.setState("running");
         if (!this.turnActive)
-            this.deliver(`Orchid: resumed. Check \`${this.options.config.hookCommand} status\`, then carry on.`);
+            this.sendFromHuman(`Orchid: resumed. Check \`${this.options.config.hookCommand} status\`, then carry on.`);
     }
     /**
      * The subscription's usage limit stopped the orchestrator. Save where things stand,
@@ -742,7 +780,7 @@ export class Supervisor {
         if (!limit || this._state !== "limited")
             return;
         if (limit.questionId !== undefined) {
-            const q = this.ledger.getQuestion(limit.questionId);
+            const q = consumeAnswer(this.ledger, limit.questionId);
             if (q?.status === "answered" && q.answer === RESUME_NOW) {
                 this.resumeFromLimit("manual");
                 return;
@@ -796,8 +834,10 @@ export class Supervisor {
             if (this.reminded.has(q.id) || q.agent_id === "supervisor" || Date.parse(q.created_at) > cutoff)
                 continue;
             this.reminded.add(q.id);
-            this.ledger.logEvent("question.reminded", { id: q.id }, "supervisor");
-            this.emit("alert", `Question #${q.id} has waited ${minutes}+ minutes and the orchestrator is idle: ${q.text}`);
+            // Once per question across restarts. Discord turns it into an edit of "Waiting on you" and one ping, not an alert.
+            if (this.ledger.listEvents({ kind: "question.reminded", limit: 10_000 }).some((e) => e.payload.id === q.id))
+                continue;
+            this.ledger.logEvent("question.reminded", { id: q.id, minutes }, "supervisor");
         }
     }
     /**
@@ -852,8 +892,13 @@ export class Supervisor {
             else if (e.kind === "question.answered") {
                 // Answers reach the orchestrator whether they came from Discord, the CLI or the dashboard.
                 const q = ledger.getQuestion(Number(e.payload.id));
-                if (q?.status === "answered" && q.agent_id !== "supervisor")
-                    messages.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}`);
+                if (q?.status === "answered" && q.agent_id !== "supervisor" && !q.acted_at) {
+                    // The current answer (the owner may have changed it since), with their notes. From now
+                    // on a change goes to the orchestrator as a new decision instead of replacing this.
+                    const notes = q.notes.length ? ` Their note${q.notes.length === 1 ? "" : "s"}: ${q.notes.join(" / ")}` : "";
+                    messages.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}.${notes}`);
+                    consumeAnswer(ledger, q);
+                }
             }
             else if (e.kind === "stream.merge_approved") {
                 const stream = ledger.getStream(String(e.payload.stream));
@@ -888,6 +933,8 @@ export class Supervisor {
             clearInterval(this.idleTimer);
         this.idleTimer = undefined;
         this.setState("stopped");
+        this.current?.done({ ok: false, stopped: true });
+        this.current = undefined;
         if (session && this.sessionId) {
             this.intentionalClose.add(session);
             session.close();

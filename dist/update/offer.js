@@ -1,3 +1,4 @@
+import { consumeAnswer, isYes } from "../ledger/answers.js";
 /**
  * A new Orchid release is offered to the owner as a confirm question, never applied on its own.
  * One question per release, in the first project's #inbox. Approving it requests the update,
@@ -5,7 +6,6 @@
  */
 export const updateTag = (tag) => `orchid-update:${tag}`;
 const HANDLED = (tag) => `update.offer.handled:${tag}`;
-const YES = /^(y|yes|approve|approved|ok)$/i;
 /** Ask about a newer release, once. Returns the question id when one was asked. */
 export function offerUpdate(ledger, check) {
     if (!check.available || !check.latest)
@@ -30,7 +30,7 @@ export function approvedUpdate(ledger) {
         if (ledger.getSetting(HANDLED(tag)))
             continue;
         ledger.setSetting(HANDLED(tag), new Date().toISOString());
-        if (q.status === "answered" && YES.test((q.answer ?? "").trim()))
+        if (isYes(consumeAnswer(ledger, q)))
             return tag;
     }
     return undefined;

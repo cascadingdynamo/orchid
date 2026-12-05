@@ -37,9 +37,24 @@ export function worktreeIdentity(worktree) {
         return `none:${s.ino}:${s.birthtimeNs}`;
     }
 }
-function readRecord(ledger, worktree) {
+/**
+ * The ledger's setup record for this path. A record that does not parse counts as absent, so the
+ * setup runs again and rewrites it, rather than every run in the worktree failing on it.
+ */
+function readRecord(ledger, worktree, onCorrupt) {
     const raw = ledger.getSetting(settingKey(worktree));
-    return raw ? JSON.parse(raw) : undefined;
+    if (!raw)
+        return undefined;
+    try {
+        const r = JSON.parse(raw);
+        if (r && typeof r === "object" && typeof r.status === "string")
+            return r;
+        onCorrupt?.("it has no status");
+    }
+    catch (err) {
+        onCorrupt?.(err.message);
+    }
+    return undefined;
 }
 /** This worktree's finished setup, if it ran here (not in an earlier worktree at the same path). */
 export function setupRecord(ledger, worktree) {
@@ -74,8 +89,16 @@ export async function prepareWorktree(o) {
         return { pid: r.pid, claim: r.claim, at: r.since ?? r.at, staleAt: new Date((Number.isNaN(at) ? 0 : at) + staleMs).toISOString() };
     };
     const tx = (fn) => o.ledger.db.transaction(fn).immediate();
+    let reported = false;
+    const read = () => readRecord(o.ledger, o.worktree, (why) => {
+        if (reported)
+            return;
+        reported = true;
+        o.log?.(`Ignoring an unreadable setup record for ${o.worktree} (${why}); setting the worktree up again.`);
+        o.ledger.logEvent("worktree.setup_unreadable", { worktree: normalizePath(o.worktree), why });
+    });
     const claim = (force) => tx(() => {
-        const r = readRecord(o.ledger, o.worktree);
+        const r = read();
         const mine = r?.identity === identity;
         let over;
         if (mine && r.status === "running") {
@@ -97,7 +120,7 @@ export async function prepareWorktree(o) {
     });
     /** Write only while the record is still this process's claim; another may have taken it over. */
     const whileMine = (write) => tx(() => {
-        const r = readRecord(o.ledger, o.worktree);
+        const r = read();
         if (r?.status !== "running" || r.claim !== myClaim)
             return false;
         write(r);
@@ -108,9 +131,19 @@ export async function prepareWorktree(o) {
         let failed;
         for (const command of commands) {
             // A heartbeat: each command may wait maxWaitMinutes for its slot, so the age counts from the latest one.
-            if (!whileMine((r) => o.ledger.setSetting(key, JSON.stringify({ ...r, at: stamp() }))))
+            const beat = () => whileMine((r) => o.ledger.setSetting(key, JSON.stringify({ ...r, at: stamp() })));
+            if (!beat())
                 return undefined;
-            const result = await runJob({ ...o, kind: SETUP_KIND, command, cwd: o.worktree });
+            // And while it runs: one `npm ci` can outlast the stale age by itself.
+            const timer = setInterval(beat, o.heartbeatMs ?? 60_000);
+            timer.unref();
+            let result;
+            try {
+                result = await runJob({ ...o, kind: SETUP_KIND, command, cwd: o.worktree });
+            }
+            finally {
+                clearInterval(timer);
+            }
             if (result.timedOut) {
                 // No slot in time is not a failed install: put back what was there, so the next open or run tries again.
                 whileMine(() => o.ledger.setSetting(key, before ? JSON.stringify(before) : undefined));

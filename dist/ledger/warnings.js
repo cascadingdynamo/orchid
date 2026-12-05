@@ -12,10 +12,11 @@ export function getWarning(ledger, id) {
 function index(ledger) {
     return JSON.parse(ledger.getSetting(INDEX) ?? "[]");
 }
-export function listWarnings(ledger, task) {
+/** Warnings, without resolved ones unless `resolved` is set. */
+export function listWarnings(ledger, task, options = {}) {
     return index(ledger)
         .map((id) => getWarning(ledger, id))
-        .filter((w) => !!w && (task === undefined || w.task === task));
+        .filter((w) => !!w && (task === undefined || w.task === task) && (options.resolved || !w.resolvedAt));
 }
 const where = (w) => (w.file ? `${w.file}${w.line ? `:${w.line}` : ""}: ` : "");
 export function formatWarning(w, hookCommand = "orchid") {
@@ -28,10 +29,12 @@ export function formatWarning(w, hookCommand = "orchid") {
 export function raiseWarning(ledger, w, options = {}) {
     const id = warningId(w);
     const known = getWarning(ledger, id);
-    if (!known) {
+    // A resolved finding that is back is a new warning: its old reason was about code that changed since.
+    if (!known || known.resolvedAt) {
         const stored = { ...w, id, at: new Date().toISOString() };
         ledger.setSetting(KEY(id), JSON.stringify(stored));
-        ledger.setSetting(INDEX, JSON.stringify([...index(ledger), id]));
+        if (!known)
+            ledger.setSetting(INDEX, JSON.stringify([...index(ledger), id]));
         ledger.logEvent("warning.raised", { id, rule: w.rule, task: w.task ?? null, file: w.file ?? null, line: w.line ?? null }, options.agent ?? "hook");
         if (options.agent)
             ledger.setSetting(`warning.seen:${options.agent}:${id}`, "1");
@@ -43,6 +46,47 @@ export function raiseWarning(ledger, w, options = {}) {
     if (known.reason)
         return { id, show: `Orchid: ${known.id} [${known.rule}] ${where(known)}was let through earlier on this task: "${known.reason}". Keep to that reason or fix it.` };
     return { id, show: formatWarning(known, options.hookCommand) };
+}
+/**
+ * After a check ran again: resolve the task's warnings in `scope` (from that check) that are not
+ * in `current`, the ids it raised this time. Returns the resolved ones.
+ */
+export function settleWarnings(ledger, task, scope, current, by = "hook") {
+    const keep = new Set(current);
+    const gone = listWarnings(ledger, task).filter((w) => scope(w) && !keep.has(w.id));
+    const at = new Date().toISOString();
+    for (const w of gone) {
+        ledger.setSetting(KEY(w.id), JSON.stringify({ ...w, resolvedAt: at }));
+        ledger.logEvent("warning.resolved", { id: w.id, rule: w.rule, task }, by);
+    }
+    return gone;
+}
+/** Open warnings (no reason, not resolved) per rule, and how many went ahead with a reason, for one-line summaries. */
+export function warningCounts(ledger, tasks) {
+    const open = {};
+    let overridden = 0;
+    for (const w of listWarnings(ledger)) {
+        if (tasks && !tasks.has(w.task ?? ""))
+            continue;
+        if (w.reason)
+            overridden++;
+        else
+            open[w.rule] = (open[w.rule] ?? 0) + 1;
+    }
+    return { open, overridden };
+}
+/** "Warnings: 3 open (modularity 2, comments 1), 5 gone past", or undefined when there are none. */
+export function describeWarningCounts(c) {
+    const rules = Object.entries(c.open).sort((a, b) => b[1] - a[1]);
+    const total = rules.reduce((n, [, k]) => n + k, 0);
+    if (!total && !c.overridden)
+        return undefined;
+    return `Warnings: ${total} open${total ? ` (${rules.map(([r, k]) => `${r} ${k}`).join(", ")})` : ""}${c.overridden ? `, ${c.overridden} gone past with a reason` : ""}.`;
+}
+/** Warning counts per gate on tasks still being worked on, in one line: boards and status show counts, not each warning. */
+export function warningLine(ledger) {
+    const live = new Set(ledger.listTasks().filter((t) => t.status !== "done" && t.status !== "dropped").map((t) => t.id));
+    return describeWarningCounts(warningCounts(ledger, live));
 }
 export function acknowledge(ledger, id, reason, by) {
     const w = getWarning(ledger, id);
@@ -63,7 +107,7 @@ export function openWarnings(ledger, task) {
 /** Rules by how often they were overridden, for the owner. */
 export function overrideReport(ledger) {
     const by = new Map();
-    for (const w of listWarnings(ledger)) {
+    for (const w of listWarnings(ledger, undefined, { resolved: true })) {
         const r = by.get(w.rule) ?? { rule: w.rule, raised: 0, overridden: 0, reasons: [] };
         r.raised++;
         if (w.reason) {

@@ -12,6 +12,10 @@ const git = (cwd, ...args) => {
         return undefined;
     }
 };
+/** A file's lines at a commit, or undefined when it did not exist there. */
+export function fileAt(cwd, rev, file) {
+    return git(cwd, "show", `${rev}:${file}`)?.split("\n");
+}
 /** Code files the branch added or modified (tests included), with their changed lines. */
 export function branchChanges(cwd, base) {
     const b = mergeBase(cwd, base);
@@ -34,7 +38,7 @@ export function branchChanges(cwd, base) {
             for (let i = 0; i < count; i++)
                 lines.add(start + i);
         }
-        const before = s === "M" ? git(cwd, "show", `${b}:${file}`)?.split("\n") : undefined;
+        const before = s === "M" ? fileAt(cwd, b, file) : undefined;
         out.push({ file, added: s === "A", lines, text: readFileSync(path.join(cwd, file), "utf8").split("\n"), before });
     }
     return out;

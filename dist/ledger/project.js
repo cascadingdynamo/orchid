@@ -3,6 +3,7 @@ import { GitWorktreeSource, mainRepoRoot } from "../git/worktrees.js";
 import { Ledger } from "./ledger.js";
 import { reconcile, worktreeViews } from "./reconcile.js";
 import { renderStateMarkdown, writeStateFile } from "./state.js";
+import { warningLine } from "./warnings.js";
 /**
  * Where a project's ledger lives. Every worktree of a repository shares the one
  * under the main worktree, so workers and the orchestrator see the same state.
@@ -55,6 +56,7 @@ export class Project {
             tasks: this.ledger.listTasks(),
             openQuestions: this.ledger.listQuestions("open"),
             worktrees: views,
+            warnings: warningLine(this.ledger),
         };
         // STATE.md always uses the default view, whatever the caller asked to print.
         writeStateFile(this.paths.state, renderStateMarkdown(snapshot));

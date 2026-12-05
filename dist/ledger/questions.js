@@ -1,3 +1,4 @@
+import { ownerAction } from "./owner-actions.js";
 /**
  * Question types (Marc: "clearly defined so agents aren't using different ways for me to
  * respond to every question"). The asker says only what kind of answer it needs. Orchid alone
@@ -9,48 +10,152 @@
  * | choose  | 1 to 4         | one button per option, plus Answer later            | the option                |
  * | choose  | 5 to 25        | a dropdown                                          | the option                |
  * | text    | none           | an Answer button that opens a form                  | what you type             |
- * | poll    | 2 to 10        | a Discord poll that closes at the deadline          | the most-voted option(s), |
- * |         | with --default |                                                     | or the default if none    |
+ * | poll    | 2 to 10        | a Discord poll; with no votes it stays open         | the most-voted option(s)  |
+ * | action  | none (--run)   | a button that runs the owner action, and Decline    | "Done: ..." or "Declined" |
  *
  * `/orchid answer` works for every kind. Agents never build components themselves.
+ *
+ * Nothing answers itself: a poll that closes with no votes picks nothing and stays open, and no
+ * question has a default that runs on a timeout (the first real run's maintenance poll did).
  */
-export const QUESTION_KINDS = ["confirm", "choose", "text", "poll"];
+export const QUESTION_KINDS = ["confirm", "choose", "text", "poll", "action"];
 const MAX_OPTION = 80; // Discord's button label, select option and poll answer limits are 80, 100 and 55.
 export function normalizeQuestion(input, now) {
     const options = (input.options ?? []).map((o) => o.trim()).filter(Boolean);
-    const kind = input.kind ?? (options.length ? "choose" : "confirm");
+    const kind = input.kind ?? (input.run ? "action" : options.length ? "choose" : "confirm");
     if (!QUESTION_KINDS.includes(kind))
         throw new Error(`Question type must be one of ${QUESTION_KINDS.join(", ")}.`);
     if (!input.text.trim())
         throw new Error("The question is empty.");
+    const command = asksToRunCommand(input.text);
+    if (command)
+        throw new Error(refuseCommand(command));
     if (new Set(options.map((o) => o.toLowerCase())).size !== options.length)
         throw new Error("The options repeat.");
     const long = options.find((o) => o.length > (kind === "poll" ? 55 : MAX_OPTION));
     if (long)
         throw new Error(`Option "${long.slice(0, 30)}…" is too long (at most ${kind === "poll" ? 55 : MAX_OPTION} characters).`);
-    if ((kind === "confirm" || kind === "text") && options.length)
+    if ((kind === "confirm" || kind === "text" || kind === "action") && options.length)
         throw new Error(`A ${kind} question takes no options.`);
     if (kind === "choose" && (options.length < 1 || options.length > 25))
         throw new Error("A choose question needs 1 to 25 options.");
     if (kind === "poll" && (options.length < 2 || options.length > 10))
         throw new Error("A poll needs 2 to 10 options.");
-    if (kind !== "poll" && (input.default_answer !== undefined || input.expires_hours !== undefined || input.multi)) {
-        throw new Error("--default, --expires and --multi are for polls only.");
+    if (input.default_answer !== undefined) {
+        throw new Error("Questions have no default: nothing is picked for the owner. A poll with no votes stays open until they answer. Leave out --default.");
     }
+    if (kind !== "poll" && (input.expires_hours !== undefined || input.multi))
+        throw new Error("--expires and --multi are for polls only.");
+    if (kind === "action" && !input.run)
+        throw new Error("An action question needs --run <the owner-only orchid command the button runs>.");
+    if (kind !== "action" && input.run)
+        throw new Error("--run is for action questions.");
+    const action = input.run ? ownerAction(input.run).argv : null;
     let expires = null;
-    let def = null;
     if (kind === "poll") {
-        if (input.default_answer === undefined)
-            throw new Error("A poll needs --default: the answer if nobody votes before it closes.");
-        def = options.find((o) => o.toLowerCase() === input.default_answer.trim().toLowerCase()) ?? null;
-        if (!def)
-            throw new Error(`The default "${input.default_answer}" is not one of the options.`);
         const hours = input.expires_hours ?? 24;
         if (!(hours >= 1 && hours <= 168) || !Number.isInteger(hours))
             throw new Error("--expires is a whole number of hours, 1 to 168.");
         expires = new Date(now + hours * 3_600_000).toISOString();
     }
-    return { text: input.text.trim(), agent_id: input.agent_id, options, kind, default_answer: def, expires_at: expires, multi: kind === "poll" && !!input.multi };
+    return {
+        text: stripRestatement(input.text.trim()),
+        agent_id: input.agent_id,
+        options,
+        kind,
+        default_answer: null,
+        expires_at: expires,
+        multi: kind === "poll" && !!input.multi,
+        subject: input.subject?.trim() || null,
+        action,
+        unblocks: input.unblocks?.trim() || null,
+    };
+}
+// ---- one question per decision --------------------------------------------------------------
+/**
+ * A command the text asks the owner to run, if any. The owner is remote and avoids the
+ * terminal, so a question may not ask them to type one (first run: "please run the --force
+ * stream open command").
+ */
+export function asksToRunCommand(text) {
+    const quoted = /`(orchid\s[^`]*)`/.exec(text);
+    if (quoted)
+        return quoted[1];
+    const run = /\b(?:run|type|execute|enter)\b[^.?!\n]*?`?((?:orchid|git|gh|npm|npx)\s[^`.?!\n]*)/i.exec(text);
+    if (run)
+        return run[1].trim();
+    const flag = /(?:^|\s)(--force\b[^.?!\n]*)/.exec(text);
+    return flag ? flag[1].trim() : undefined;
+}
+function refuseCommand(command) {
+    return (`Refused: the question asks the owner to run a command (${command.slice(0, 80)}). The owner is remote and does not use a terminal. ` +
+        'If it is owner-only, ask for it as an owner action: orchid question ask "<why, and what it unblocks>" --type action --run "<orchid command>". Otherwise run it yourself.');
+}
+/** Question numbers the text restates: "Question #7: ...", "#14: how should ...". */
+export function referencedQuestions(text) {
+    const ids = new Set();
+    const lead = /^\s*(?:question\s*)?#(\d+)\s*[:.\-–—]/i.exec(text);
+    if (lead)
+        ids.add(Number(lead[1]));
+    for (const m of text.matchAll(/\bquestions?\s+#(\d+)\b/gi))
+        ids.add(Number(m[1]));
+    return [...ids];
+}
+/** The text without a leading "Question #7:" restating an earlier question. */
+export function stripRestatement(text) {
+    return text.replace(/^\s*(?:question\s*)?#\d+\s*[:.\-–—]\s*/i, "").trim() || text.trim();
+}
+const STOP = new Set(["the", "a", "an", "to", "of", "and", "for", "in", "on", "with", "is", "it", "you", "should", "do", "we", "i"]);
+function words(text) {
+    return new Set(text.toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ").filter((w) => w.length > 1 && !STOP.has(w)));
+}
+/** Most of the words in common (round 3: #3 repeated #2). */
+export function similarText(a, b) {
+    const x = words(a);
+    const y = words(b);
+    if (!x.size || !y.size)
+        return false;
+    const common = [...x].filter((w) => y.has(w)).length;
+    return common / (x.size + y.size - common) >= 0.6;
+}
+/**
+ * The orchestrator asks through `orchid question ask` (no agent id) and through its checkpoint
+ * (`orchestrator`); the first run's duplicates came from the two together. They are one asker.
+ */
+function asker(agentId) {
+    return agentId ?? "orchestrator";
+}
+/**
+ * The rule for one question per decision, applied by the ledger to every new question:
+ * 1. Restating an open question by number ("Question #7: ...") updates #7.
+ * 2. Restating an answered one is refused: act on the answer instead of asking again.
+ * 3. An open question with the same subject is the same decision: it is updated.
+ * 4. An open question from the same asker in much the same words is kept, and no new one is made.
+ */
+export function planAsk(q, existing, rawText = q.text) {
+    for (const id of referencedQuestions(rawText)) {
+        const ref = existing.find((x) => x.id === id);
+        if (!ref)
+            continue;
+        if (ref.status === "open")
+            return { do: "update", id, why: `it restates #${id}` };
+        if (ref.status === "answered") {
+            throw new Error(`Refused: question #${id} is already answered ("${(ref.answer ?? "").slice(0, 120)}"). Act on that answer. If something changed since, ask a new question that says what changed, without restating #${id}.`);
+        }
+    }
+    const open = existing.filter((x) => x.status === "open");
+    if (q.subject) {
+        const same = open.find((x) => x.subject === q.subject);
+        if (same)
+            return { do: "update", id: same.id, why: `it has the same subject (${q.subject})` };
+    }
+    // Orchid's own questions ("approval:T7", "supervisor") are keyed by their tag already, and
+    // differ only in a task id or a number; word likeness would merge different decisions.
+    const tagged = !!q.agent_id && (q.agent_id.includes(":") || q.agent_id === "supervisor");
+    const similar = tagged ? undefined : open.find((x) => asker(x.agent_id) === asker(q.agent_id) && similarText(x.text, q.text));
+    if (similar)
+        return { do: "same", id: similar.id };
+    return { do: "new" };
 }
 /** The one Discord control for a question. */
 export function widgetFor(q) {
@@ -63,14 +168,39 @@ export function widgetFor(q) {
             return "form";
         case "poll":
             return "poll";
+        case "action":
+            return "buttons";
     }
 }
-/** A poll's answer from its vote counts: the top option(s), or the default with no votes. */
+/** A poll's answer from its vote counts: the top option(s), or nothing when nobody voted. */
 export function pollAnswer(q, counts) {
     const max = Math.max(0, ...counts);
     if (max === 0)
-        return { answer: q.default_answer ?? q.options[0], voted: false };
+        return undefined;
     const top = q.options.filter((_, i) => (counts[i] ?? 0) === max);
     const picked = q.multi ? q.options.filter((_, i) => (counts[i] ?? 0) > 0) : top.slice(0, 1);
-    return { answer: picked.join(", "), voted: true };
+    return picked.join(", ");
+}
+/** Orchid's question tags that name the task they are about ("plan:T7", "heal:T7"). */
+const TASK_TAGS = ["plan", "spec", "regression", "followups", "ratchet-escalation", "heal"];
+/** The task a question is about: from its tag, or the asking agent's task. */
+export function questionTaskId(q, agentTask) {
+    if (!q.agent_id)
+        return undefined;
+    const i = q.agent_id.indexOf(":");
+    if (i > 0)
+        return TASK_TAGS.includes(q.agent_id.slice(0, i)) ? q.agent_id.slice(i + 1) : undefined;
+    return agentTask(q.agent_id) ?? undefined;
+}
+/** Whether an answered question is still inside its change window. */
+export function changeable(q, windowMs, now) {
+    if (q.status !== "answered" || !q.answered_at || windowMs <= 0)
+        return false;
+    return now - Date.parse(q.answered_at) <= windowMs;
+}
+/** Whether a note still attaches to a question: always while open, within the window once answered. */
+export function noteable(q, windowMs, now) {
+    if (q.status === "open")
+        return true;
+    return changeable(q, windowMs, now);
 }

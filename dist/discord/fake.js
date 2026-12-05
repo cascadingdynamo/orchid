@@ -109,11 +109,34 @@ export class FakeChatClient {
         if (this.failSends)
             throw new Error("Discord is unavailable");
     }
-    async send(channelId, content) {
+    async send(channelId, content, options) {
         this.check();
         const id = `m${this.nextId++}`;
-        this.sent.push({ id, channelId, content });
+        this.sent.push({ id, channelId, content, ...(options?.replyTo ? { replyTo: options.replyTo } : {}) });
         return { id };
+    }
+    messageUrl(channelId, messageId) {
+        return `https://discord.com/channels/g-fake/${channelId}/${messageId}`;
+    }
+    /** Reactions the bot put on messages it did not send (the owner's), by message id. */
+    reactionsOn = new Map();
+    /** Typing indicators shown, by channel id. */
+    typing = [];
+    /** The bot's status line, latest last. */
+    statuses = [];
+    async removeReaction(_channelId, messageId, emoji) {
+        const m = this.sent.find((x) => x.id === messageId);
+        const list = m ? (m.reactions ??= []) : (this.reactionsOn.get(messageId) ?? []);
+        const i = list.indexOf(emoji);
+        if (i >= 0)
+            list.splice(i, 1);
+    }
+    async sendTyping(channelId) {
+        this.typing.push(channelId);
+    }
+    setStatus(text) {
+        if (this.statuses.at(-1) !== text)
+            this.statuses.push(text);
     }
     async sendAs(channelId, name, content) {
         const sent = await this.send(channelId, content);
@@ -142,6 +165,15 @@ export class FakeChatClient {
     }
     onMessage(handler) {
         this.handlers.push(handler);
+    }
+    editHandlers = [];
+    onMessageEdit(handler) {
+        this.editHandlers.push(handler);
+    }
+    /** Simulate the owner editing a message they sent. */
+    async editIncoming(message) {
+        for (const handler of this.editHandlers)
+            await handler(message);
     }
     onButton(handler) {
         this.buttonHandlers.push(handler);
@@ -177,6 +209,8 @@ export class FakeChatClient {
         const m = this.sent.find((x) => x.id === messageId);
         if (m)
             (m.reactions ??= []).push(emoji);
+        else
+            this.reactionsOn.set(messageId, [...(this.reactionsOn.get(messageId) ?? []), emoji]);
     }
     onReaction(handler) {
         this.reactionHandlers.push(handler);
@@ -303,7 +337,7 @@ export class FakeChatClient {
         this.check();
         this.post(threadId).archived = archived;
     }
-    /** Simulate a message arriving from Discord. Resolves after all handlers finish. */
+    /** Simulate a message arriving from Discord. Resolves after all handlers finish; returns its id. */
     async deliver(message) {
         const full = {
             id: `in${this.nextId++}`,
@@ -313,6 +347,7 @@ export class FakeChatClient {
         };
         for (const handler of this.handlers)
             await handler(full);
+        return full.id;
     }
     /** Simulate a button press on a message the bot sent. */
     async press(messageId, customId, userId) {

@@ -1,4 +1,6 @@
+import { fromRawComment } from "../github/issues.js";
 import { execRunner, firstLine } from "./cli.js";
+import { latestReviewers } from "./pulls.js";
 /**
  * Gitea and Forgejo (Codeberg included) through `tea api`. tea prefixes /api/v1/ and sends
  * -f/-F fields as a JSON body, so GET parameters go in the endpoint's query string. Labels are
@@ -37,6 +39,17 @@ class Tea {
     }
     r(rest = "") {
         return `repos/${this.repo}${rest}`;
+    }
+    /** The last `limit` comments on an issue or pull request (they share the endpoint), oldest first. */
+    async comments(number, limit) {
+        const all = [];
+        for (let page = 1; page <= 20; page++) {
+            const rows = (await this.api("GET", this.r(`/issues/${number}/comments?limit=50&page=${page}`)));
+            all.push(...rows);
+            if (rows.length < 50)
+                break;
+        }
+        return all.slice(-limit).map(fromRawComment);
     }
     async labels(names, make) {
         if (!this.labelIds || names.some((n) => !this.labelIds.has(n))) {
@@ -77,6 +90,9 @@ export class TeaIssueSource {
     t;
     constructor(repo, options = {}) {
         this.t = tea(repo, options);
+    }
+    comments(number, limit) {
+        return this.t.comments(number, limit);
     }
     async list(label) {
         const out = [];
@@ -197,16 +213,27 @@ const teaPull = (r) => ({
     head: r.head.ref,
     base: r.base.ref,
     headSha: r.head.sha,
+    labels: r.labels?.map((l) => l.name),
 });
 export class TeaPullRequests {
     t;
     constructor(repo, options = {}) {
         this.t = tea(repo, options);
     }
+    /**
+     * The list API cannot filter by head branch, so it pages through, newest first, until it finds
+     * one (only the first page missed an older open PR, and `stream pr` opened a duplicate).
+     */
     async find(branch) {
-        const rows = (await this.t.api("GET", this.t.r("/pulls?state=all&sort=recentupdate&limit=50")));
-        const r = rows.find((p) => p.head?.ref === branch);
-        return r ? teaPull(r) : undefined;
+        for (let page = 1; page <= 40; page++) {
+            const rows = (await this.t.api("GET", this.t.r(`/pulls?state=all&sort=recentupdate&limit=50&page=${page}`)));
+            const r = rows.find((p) => p.head?.ref === branch);
+            if (r)
+                return teaPull(r);
+            if (rows.length < 50)
+                break;
+        }
+        return undefined;
     }
     async get(number) {
         try {
@@ -226,6 +253,10 @@ export class TeaPullRequests {
     async merge(number, sha) {
         await this.t.api("POST", this.t.r(`/pulls/${number}/merge`), { Do: "merge", head_commit_id: sha });
     }
+    async changesRequested(number) {
+        const rows = (await this.t.api("GET", this.t.r(`/pulls/${number}/reviews`)));
+        return latestReviewers(rows.filter((r) => !r.dismissed).map((r) => ({ who: r.user?.login ?? "someone", state: r.state })), "REQUEST_CHANGES", ["COMMENT", "PENDING", "REQUEST_REVIEW"]);
+    }
     async requiredChecks(branch) {
         try {
             const p = (await this.t.api("GET", this.t.r(`/branch_protections/${encodeURIComponent(branch)}`)));
@@ -234,6 +265,9 @@ export class TeaPullRequests {
         catch {
             return undefined;
         }
+    }
+    comments(number, limit) {
+        return this.t.comments(number, limit);
     }
 }
 export class TeaReleasePublisher {

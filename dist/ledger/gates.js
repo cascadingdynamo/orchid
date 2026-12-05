@@ -1,7 +1,8 @@
+import { consumeAnswer, isYes } from "./answers.js";
 import { identityGate } from "../identity/identity.js";
 import { acceptanceGate, specGate } from "./spec.js";
 import { reviewGates } from "./review.js";
-import { acknowledge, formatWarning, GATE_FIX, getWarning, raiseWarning } from "./warnings.js";
+import { acknowledge, formatWarning, GATE_FIX, getWarning, raiseWarning, settleWarnings, warningId } from "./warnings.js";
 import { plannedRegressions } from "../maintenance/health.js";
 import { ratchetGate } from "../maintenance/ratchet.js";
 import { docAreas, touchedWithoutDocs } from "../docs/docs.js";
@@ -132,7 +133,7 @@ export function checkMove(ctx, task, to, options = {}) {
                 return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.`, gate: "plan" };
             const patch = { plan_path: file, risk: plan.risk };
             if (plan.risk === "high") {
-                const q = ctx.ledger.listQuestions().filter((x) => x.agent_id === approvalTag(task.id)).at(-1);
+                const q = consumeAnswer(ctx.ledger, ctx.ledger.listQuestions().filter((x) => x.agent_id === approvalTag(task.id)).at(-1));
                 if (!q || q.status !== "answered" || !/^approved?$/i.test(q.answer ?? "")) {
                     return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
                 }
@@ -140,8 +141,8 @@ export function checkMove(ctx, task, to, options = {}) {
             const text = readFileSync(file, "utf8");
             // A planned regression (a refactor that gets worse before it gets better) is approved at planning time.
             if (plannedRegressions(text).length) {
-                const q = ctx.ledger.listQuestions().filter((x) => x.agent_id === regressionTag(task.id)).at(-1);
-                if (!q || q.status !== "answered" || !/^(y|yes|approve|approved|ok)$/i.test((q.answer ?? "").trim())) {
+                const q = consumeAnswer(ctx.ledger, ctx.ledger.listQuestions().filter((x) => x.agent_id === regressionTag(task.id)).at(-1));
+                if (!q || !isYes(q)) {
                     return { ok: false, reason: `${task.id}'s plan declares planned regressions, which need the owner's approval${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
                 }
             }
@@ -223,7 +224,7 @@ export function checkMove(ctx, task, to, options = {}) {
                 if (accepted)
                     return accepted;
                 // Modularity and comment hygiene on what the branch adds.
-                const reviewed = reviewGates(ctx.ledger, ctx.config, task, cwd);
+                const reviewed = reviewGates(ctx.ledger, ctx.config, task, cwd, state.commit);
                 if (reviewed)
                     return reviewed;
                 // Docs: code their docs cover changed, and no doc did (warn by default).
@@ -240,12 +241,19 @@ export function checkMove(ctx, task, to, options = {}) {
     }
     return { ok: true };
 }
+/** A gate's reason without commit hashes, so the same problem on a new commit is the same warning. */
+const stableSpot = (reason) => reason.replace(/\b[0-9a-f]{7,40}\b/g, "<commit>");
 /**
  * Apply the enforcement mode to a gate result: off ignores it, warn logs
  * `gate.would_block` and lets the move through, block refuses. `force` (owner only) always passes and is logged.
+ * Each try of a move settles the warnings earlier tries of it raised: the gates ran again, so a
+ * warning they no longer give is resolved.
  */
 export function enforce(ledger, mode, task, to, result, options = {}) {
-    if (result.ok || mode === "off")
+    const rule = result.gate ?? "gate";
+    const input = result.ok ? undefined : { rule, task: task.id, message: result.reason ?? "", fix: GATE_FIX[rule] ?? "see the message.", spot: stableSpot(result.reason ?? ""), move: to };
+    settleWarnings(ledger, task.id, (w) => w.move === to, input && mode === "warn" ? [warningId(input)] : [], options.actor ?? "agent");
+    if (result.ok || mode === "off" || !input)
         return { ...result, applied: true };
     const payload = { gate: result.gate ?? null, task: task.id, from: task.status, to, reason: result.reason };
     if (options.force) {
@@ -254,8 +262,7 @@ export function enforce(ledger, mode, task, to, result, options = {}) {
     }
     if (mode === "warn") {
         // The warn-mode standard: a specific warning with an id; an agent goes ahead only with a reason.
-        const rule = result.gate ?? "gate";
-        const raised = raiseWarning(ledger, { rule, task: task.id, message: result.reason ?? "", fix: GATE_FIX[rule] ?? "see the message.", spot: result.reason }, { hookCommand: options.hookCommand });
+        const raised = raiseWarning(ledger, input, { hookCommand: options.hookCommand });
         const stored = getWarning(ledger, raised.id);
         if (!stored.reason && options.reason)
             acknowledge(ledger, raised.id, options.reason, options.actor ?? "agent");
