@@ -32,6 +32,15 @@ export function awaitingMerge(ledger: Ledger, stream: Stream): boolean {
   return HOLDS_SLOT.has(stream.status) && !holdsSlot(ledger, stream);
 }
 
+/**
+ * Whether routing by area may give the stream new work: it is not merged or dropped, and not
+ * finished and waiting to merge. A finished stream's PR is what lands next, so new work starts
+ * a stream of its own (first self-run: #62 was routed into a finishing stream's PR).
+ */
+export function takesNewWork(ledger: Ledger, stream: Stream): boolean {
+  return stream.status !== "merged" && stream.status !== "dropped" && !awaitingMerge(ledger, stream);
+}
+
 export { usageBudget, type Budget, type UsageLevel } from "./usage.js";
 
 /**
@@ -245,7 +254,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
   // before a new stream opens for it (round 3: M2 and M3 waited while the math stream sat idle).
   for (const stream of open) {
     const area = streamArea(ledger, stream);
-    if (!area.length || activeEditor(ledger, stream.id)) continue;
+    if (!area.length || activeEditor(ledger, stream.id) || !takesNewWork(ledger, stream)) continue;
     if (tasks.some((t) => t.stream_id === stream.id && t.status !== "done" && t.status !== "dropped")) continue;
     const mine = unstreamedReady(ledger)
       .filter((t) => planFiles(t).some((f) => ownsPath(area, f)))

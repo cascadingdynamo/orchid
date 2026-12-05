@@ -165,6 +165,22 @@ describe("orchid next and the stream cap", () => {
     const note = await orchid(repo, ["stream", "note", "web", "Forms use the shared validator in web/lib."]);
     expect(readFileSync(note.out, "utf8")).toMatch(/- \d{4}-\d{2}-\d{2}: Forms use the shared validator in web\/lib\.\n$/);
   });
+
+  it("never routes new work by area into a stream that is done and waiting to merge", async () => {
+    const repo = repoWith({});
+    await orchid(repo, ["stream", "open", "hooks", "--owns", "src/hooks/**"]);
+    await orchid(repo, ["task", "add", "T1", "Guard main", "--stream", "hooks"]);
+    ledgerOf(repo).updateTask("T1", { status: "done" });
+    // The stream's PR is what lands next: the split starts a stream of its own later.
+    expect((await orchid(repo, ["task", "add", "T2", "Split handlers.ts", "--area", "src/hooks/handlers.ts"])).out).toBe("T2");
+    expect(ledgerOf(repo).getTask("T2")!.stream_id).toBeNull();
+    // A plan naming the area does not pull it in either.
+    const plan = path.join(repo, ".orchid", "T2-plan.md");
+    writeFileSync(plan, "# T2\n\n## Files\n\n- src/hooks/handlers.ts\n");
+    ledgerOf(repo).updateTask("T2", { plan_path: plan });
+    const next = await orchid(repo, ["next", "--json"]);
+    expect(JSON.parse(next.out).action).not.toBe("continue");
+  });
 });
 
 describe("stream helpers", () => {

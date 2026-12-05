@@ -34,7 +34,7 @@ import { postImage } from "../ledger/images.js";
 import { QUESTION_KINDS } from "../ledger/questions.js";
 import { approvalTag, checkMove, enforce, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
-import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
+import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork } from "../streams/next.js";
 import { afterMerged, currentPr, landedProblem, mergeCallerProblem, mergeStreamPr, openStreamPr, prLinksVerdict, prRequired, syncBase } from "../streams/merge.js";
 import type { PullRequests } from "../forge/pulls.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
@@ -485,7 +485,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       let stream: string | undefined = opts.stream;
       if (!stream && opts.area) {
         const rel = path.relative(open().paths.root, path.resolve(deps.cwd, opts.area)).split(path.sep).join("/");
-        stream = open().ledger.listStreams().find((x) => x.status !== "merged" && x.status !== "dropped" && ownsPath(x.owned_paths, rel))?.id;
+        stream = open().ledger.listStreams().find((x) => takesNewWork(open().ledger, x) && ownsPath(x.owned_paths, rel))?.id;
       }
       if (stream && !open().ledger.getStream(stream)) throw new Error(`No stream ${stream}`);
       // An agent filing work while on a task files it as that task's follow-up.
