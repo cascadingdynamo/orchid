@@ -88,8 +88,8 @@ Your project owns its look: the images, icons, tokens and look tests stay in the
 gives any project the habits that keep that look consistent.
 
 - **The catalog lists icons and images too.** `reuse.icons` (default `**/icons/**`) and
-  `reuse.assets` (default `assets/`, `public/`, `static/`, `images/`, `src/assets/`,
-  `resources/`) are indexed alongside components and tokens, with sizes read from PNG, GIF and
+  `reuse.assets` (by default the usual asset folders: `assets/**`, `public/**`, `static/**`,
+  `images/**`, `src/assets/**` and `resources/**`) are indexed alongside components and tokens, with sizes read from PNG, GIF and
   SVG headers. `orchid catalog --kind icon,image` lists them. `orchid catalog --preview` writes
   a page with every icon and image (`--query` narrows it), so an agent or you can look before
   adding a new one.
