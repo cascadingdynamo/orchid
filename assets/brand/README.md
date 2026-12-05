@@ -1,10 +1,14 @@
 # Orchid brand kit
 
-The owner's brand kit, unchanged. Each logo comes in two versions: one with its own light background (`#faf9fc`) and one with a transparent background (`-transparent`). Both come as SVG and PNG; the PNG is twice the size.
+The owner's brand kit, unchanged. Each logo comes in three versions, as SVG and as a PNG at twice the size:
+
+- with its own light background (`#faf9fc`)
+- transparent, for light backgrounds (`-transparent`)
+- transparent with a light wordmark, for dark backgrounds (`-dark`)
 
 | File | Use |
 |---|---|
-| `orchid-horizontal` | Banners and the README header (1200×420). The wordmark is dark ink, so on dark backgrounds use the version with the light background. |
+| `orchid-horizontal` | Banners and the README header (1200×420). On dark backgrounds use `-dark`, whose wordmark is light (`#F5F1FA`, tagline `#C0B5D0`). |
 | `orchid-stacked` | Square-ish spaces such as social cards (760×530). |
 | `orchid-icon` | The flower alone: the Discord bot avatar, the favicon, small marks (360×360). |
 
@@ -24,3 +28,5 @@ The SVG wordmark names the Inter font. Where Inter isn't installed it falls back
 | Gold accent | `#e3c16c` |
 | Ink | `#292039` |
 | Muted text | `#756A83` |
+| Ink on dark backgrounds | `#F5F1FA` |
+| Muted text on dark backgrounds | `#C0B5D0` |
