@@ -81,6 +81,8 @@ Agents should find what they need without loading whole explainers.
   area's code.
 - One decision per file in docs/decisions/; `orchid adr add` writes them that way, and the
   index there is generated. Each has a `topic` and `status`, so duplicates and conflicts are
-  found in code ([decisions as data](operations.md#decisions-as-data)).
+  found in code ([decisions as data](operations.md#decisions-as-data)). Topics compare in lower
+  case, words only; `adr add` refuses a second open one on a topic, so changes go through
+  `orchid adr amend` or `--supersedes`.
 - `orchid docs check` flags a missing description, a section over `docs.sectionLines` (80)
   lines with no subheading, and several decisions in one file. There are no size caps.

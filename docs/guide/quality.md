@@ -83,6 +83,8 @@ and handoffs list "Redo-better candidates".
   example.
 - **Decisions.** Each decision needs a `topic:`; two active decisions on one topic are flagged
   until they are merged or marked distinct ([decisions as data](operations.md#decisions-as-data)).
+  New ones cannot get there through `orchid adr add`: it refuses while one is open for the same
+  task or topic, and points at `orchid adr amend`.
 - **Generated sections.** `<!-- orchid:generated commands|config|skills -->` blocks are
   rewritten by `orchid docs gen` and compared by the check.
 - **Size, without fixed limits.** Hubs (README, CLAUDE.md, docs/README.md) link to topic
