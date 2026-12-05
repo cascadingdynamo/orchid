@@ -43,7 +43,7 @@ references Orchid does not know, are left alone. Each rewrite is logged as `clai
 
 ## The done self-check
 
-The last check at done (gate `selfcheck`, in the project's mode) wants the worker's self-check,
+The last check at done (gate `selfcheck`) wants the worker's self-check,
 recorded with `orchid task selfcheck <id> --file <file>`. `--template` prints one with the task's
 "Done when" lines (from its plan's `## Done when` section and its issue) and changed docs filled in:
 
@@ -59,6 +59,11 @@ recorded with `orchid task selfcheck <id> --file <file>`. `--template` prints on
 An unmapped Done when line, fewer than three failure modes with tests, or a changed guide with
 no promise pinned is a finding (decision records, plugin prompts and the changelog are not
 promise docs). `orchid task show` prints the self-check for the reviewer.
+
+`selfcheck` and `close_verify` block by default, in every project: the first self-run went past
+1,199 warn-mode warnings. An agent's `--reason` does not pass them. It goes to the owner as a
+question about that exact commit, with Orchid's recommendation (no), and only the owner's yes
+lets the task through. A project can set either gate to `warn` or `off` in `gates`.
 
 ## Rework ratio
 
@@ -82,7 +87,10 @@ twice. `orchid next` says when.
   when" lines, and the plan's Done when lines). `orchid task checklist <id>` prints it with the
   proof to re-run; the verifier checks each point on the default branch and records
   `orchid task verify <id> --file <report>`. Until every point is checked, the issue stays open
-  with one comment listing what is left (gate `close_verify`; off closes on landing alone).
+  with one comment listing what is left (gate `close_verify`). When the verifier's report says
+  a point does not hold, the owner is asked whether to close anyway (recommended: no); their yes
+  closes it, and the closing comment names the points not verified. In `warn` it closes with that
+  comment; `off` closes on landing alone.
 - **After.** The reproducing test stays in the suite. When CI on the default branch fails in it
   (read from the failed checks' annotations), the task is planned again and the issue reopens,
   citing the run.

@@ -27,9 +27,11 @@ is docs/guide/honesty.md.
 
 ## Why these shapes
 
-- The new gates (`selfcheck`, `repro`, `close_verify`) follow the warn-mode standard: an agent
-  stops at an unexplained warning, the owner can turn a gate off. `close_verify` holds the issue
-  open in warn and block alike, since nobody is there to give a reason; off closes on landing.
+- `selfcheck` and `close_verify` block by default (`BLOCK_BY_DEFAULT` in src/config.ts), unlike
+  other new gates: the first run went past 1,199 warn-mode warnings, so a reason is not enough
+  here. The owner's way past is a question with Orchid's recommendation, about one exact commit
+  or set of unchecked points (src/ledger/override.ts); an agent's reason only goes into it. A
+  project can still set either to warn or off. `repro` follows the warn-mode standard.
 - Verification is recorded per task, and it also makes the task "verified", so the third state
   and the close check are one fact, not two.
 - The verifier and blind reviewer are plugin subagents like the reviewer, registered with

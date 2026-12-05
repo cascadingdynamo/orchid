@@ -101,6 +101,8 @@ const covers = (line: string, entry: string) => {
 };
 
 const key = (task: string) => `task.selfcheck:${task}`;
+/** The owner's question about going past an incomplete self-check. */
+export const selfcheckTag = (task: string) => `selfcheck:${task}`;
 
 export function recordSelfCheck(ledger: Ledger, taskId: string, check: SelfCheck, actor: string): SelfCheck {
   const full = { ...check, at: new Date().toISOString() };

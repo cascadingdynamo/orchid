@@ -1,4 +1,12 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli/app.js";
+import { DEFAULT_CONFIG, gateMode, type OrchidConfig } from "../../src/config.js";
+import { FakeIssueSource } from "../../src/github/issues.js";
+import { syncGitHub } from "../../src/github/record.js";
+import { JobQueue } from "../../src/jobs/queue.js";
+import { recordLanding, recordVerification } from "../../src/streams/work-state.js";
+import { tempDir, tempRepo } from "../helpers.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { doneWhenLines, isPromiseDoc, parseSelfCheck, selfCheckProblems, taskDoneWhen } from "../../src/ledger/selfcheck.js";
 
@@ -54,5 +62,66 @@ describe("the done self-check", () => {
     expect(isPromiseDoc("docs/guide/honesty.md")).toBe(true);
     expect(isPromiseDoc("docs/decisions/2026-12-05-x.md")).toBe(false);
     expect(isPromiseDoc("CHANGELOG.md")).toBe(false);
+  });
+});
+
+describe("selfcheck and close_verify block by default", () => {
+  async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
+    const out: string[] = [];
+    const err: string[] = [];
+    const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
+    const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t), jobs, jobPollMs: 10, echoRuns: false });
+    jobs.close();
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  }
+
+  it("block even in a warn-mode project, unless the project sets them itself", () => {
+    expect(gateMode(DEFAULT_CONFIG, "selfcheck")).toBe("block");
+    expect(gateMode(DEFAULT_CONFIG, "close_verify")).toBe("block");
+    expect(gateMode({ ...DEFAULT_CONFIG, gates: { selfcheck: "warn" } }, "selfcheck")).toBe("warn");
+  });
+
+  it("an agent's reason does not pass an incomplete self-check; it asks the owner, whose yes does", async () => {
+    const repo = tempRepo();
+    let l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    l.addTask({ id: "T1", title: "Sum", status: "verifying" });
+    l.close();
+    await orchid(repo, ["run", "test", "--task", "T1", "--", "true"]);
+    const agent = { ORCHID_ROLE: "worker", ORCHID_ACTOR: "w1" };
+    const refused = await orchid(repo, ["task", "done", "T1", "--reason", "the tests cover it"], agent);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(/A reason does not pass this gate; the owner is asked \(question #\d+\)/);
+    l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(l.getTask("T1")!.status).toBe("verifying");
+    const q = l.listQuestions("open").find((x) => x.agent_id === "selfcheck:T1")!;
+    expect(q.text).toMatch(/The worker says: "the tests cover it".*Recommended: no\./);
+    // Asked once, however often the agent tries.
+    l.close();
+    await orchid(repo, ["task", "done", "T1", "--reason", "really"], agent);
+    l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(l.listQuestions().filter((x) => x.agent_id === "selfcheck:T1")).toHaveLength(1);
+    l.answerQuestion(q.id, "yes");
+    l.close();
+    expect((await orchid(repo, ["task", "done", "T1"], agent)).out).toBe("T1: built");
+  });
+
+  it("an issue with points the verifier found unchecked stays open and asks the owner; their yes closes it, saying what was not verified", async () => {
+    const ledger = new Ledger(":memory:");
+    const gh = new FakeIssueSource();
+    const n = gh.add({ title: "Tabs", labels: ["orchid"], body: "- tabs count as one column\n- errors name the column\n" }).number;
+    ledger.addTask({ id: "GH-1", title: "Tabs", status: "done", issue: n });
+    const run = ledger.startRun({ task_id: "GH-1", kind: "test", command: "npm test", cwd: "/r", commit_sha: "abc1234567", clean: true });
+    ledger.finishRun(run.id, 0, 1);
+    recordLanding(ledger, "GH-1", { commit: "abc1234567" });
+    recordVerification(ledger, "GH-1", { commit: "abc1234567", proof: "npm test", actor: "v1", points: [{ text: "tabs count as one column", ok: true, evidence: "tab test" }, { text: "errors name the column", ok: false, evidence: "says line only" }] });
+    const config: OrchidConfig = { ...DEFAULT_CONFIG, github: { repo: "me/app", label: "orchid", roadmap: false } };
+    await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(n)!.state).toBe("open");
+    const q = ledger.listQuestions("open").find((x) => x.agent_id === "closecheck:GH-1")!;
+    expect(q.text).toMatch(/"errors name the column".*Recommended: no\./);
+    ledger.answerQuestion(q.id, "yes");
+    await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(n)!.state).toBe("closed");
+    expect(gh.posted.at(-1)!.body).toMatch(/Closed with 1 point\(s\) not verified on main \(the owner said yes\): "errors name the column"\.$/);
   });
 });

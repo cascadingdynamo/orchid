@@ -6,6 +6,12 @@ import { CANT_REPRODUCE_LABEL, cantReproduce, failsReproduction, regressedBy, re
 import { baseHead } from "../streams/landed.js";
 import { evidenceLines } from "../streams/blind-review.js";
 import type { CiSource } from "./ci.js";
+import { askOwnerOverride, ownerOverride } from "../ledger/override.js";
+import { createHash } from "node:crypto";
+
+const closecheckTag = (task: string) => `closecheck:${task}`;
+/** One key per set of unchecked points, so a new verifier report asks again. */
+const closeKey = (points: string[]) => createHash("sha256").update(points.join("\n")).digest("hex").slice(0, 10);
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -380,17 +386,25 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
         continue;
       }
       const issue = await source.get(t.issue);
+      let caveat = "";
       // Landed is not enough: a fresh verifier re-runs the proof on the default branch and checks
       // every point of the issue first. What is left keeps the issue open, said once.
       if (t.status === "done" && gateMode(config, "close_verify") !== "off" && issue?.state === "open") {
         const left = uncheckedPoints(ledger, t, taskChecklist(ledger, t, issue.body));
-        if (left.length) {
+        const mode = gateMode(config, "close_verify");
+        const key = closeKey(left);
+        // In block mode only the owner's yes closes it; the verifier's report saying a point does
+        // not hold is when they are asked, with Orchid's recommendation to keep it open.
+        const v = verification(ledger, t.id);
+        if (left.length && mode === "block" && v) askOwnerOverride(ledger, closecheckTag(t.id), key, `Close issue #${t.issue} (${t.id}) with ${left.length} point(s) the verifier did not check: ${left.map((p) => `"${p}"`).join(", ")}?`, "no. Keep it open until the work does all of it.");
+        if (left.length && (mode === "warn" || ownerOverride(ledger, closecheckTag(t.id), key))) {
+          caveat = ` Closed with ${left.length} point(s) not verified on ${base}${mode === "warn" ? "" : " (the owner said yes)"}: ${left.map((p) => `"${p}"`).join(", ")}.`;
+        } else if (left.length) {
           r.unchecked.push({ task: t.id, points: left });
           const sig = left.join("\n");
           if (ledger.getSetting(`github.unchecked:${t.id}`) !== sig) {
             ledger.setSetting(`github.unchecked:${t.id}`, sig);
             const proof = landingProof(ledger, t, links.commit);
-            const v = verification(ledger, t.id);
             await source.comment(t.issue, `Landed on ${base}${proof ? ` (${proof.label})` : ""}, not verified yet, so this stays open.${v ? ` The verifier checked ${v.commit.slice(0, 10)}.` : ""} Left to check:\n${left.map((p) => `- [ ] ${p}`).join("\n")}`);
           }
           continue;
@@ -402,7 +416,7 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
         const pr = t.stream_id ? prs.get(t.stream_id) : undefined;
         const stream = t.stream_id ? ledger.getStream(t.stream_id) : undefined;
         const where = pr ? ` in PR #${pr.number}` : stream?.branch ? ` from branch \`${stream.branch}\`` : "";
-        await source.comment(t.issue, `Landed on ${base}${where}. \`${evidence.command}\` passed on ${evidence.commit_sha?.slice(0, 10) ?? "an unknown commit"} (orchid run #${evidence.id}, ${evidence.kind}).`);
+        await source.comment(t.issue, `Landed on ${base}${where}. \`${evidence.command}\` passed on ${evidence.commit_sha?.slice(0, 10) ?? "an unknown commit"} (orchid run #${evidence.id}, ${evidence.kind}).${caveat}`);
         await source.update(t.issue, { state: "closed", stateReason: "completed" });
       } else {
         await source.update(t.issue, { state: "closed", stateReason: "not_planned" });

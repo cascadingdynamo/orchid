@@ -488,8 +488,13 @@ export function loadConfig(root: string): OrchidConfig {
  */
 export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments"]);
 
-/** Gates that block unless a project turns them down itself: deleting files needs the owner (Marc, 2026-12-05). */
-export const BLOCK_BY_DEFAULT: ReadonlySet<string> = new Set(["delete"]);
+/**
+ * Gates that block unless a project turns them down itself: deleting files needs the owner (Marc,
+ * 2026-12-05); so does calling work done with an incomplete self-check, or closing an issue with
+ * points the verifier has not checked (the first self-run went past 1,199 warn-mode warnings).
+ * Past these, only the owner decides, through a question; an agent's reason does not count.
+ */
+export const BLOCK_BY_DEFAULT: ReadonlySet<string> = new Set(["delete", "selfcheck", "close_verify"]);
 
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
 export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, gate?: string): Enforcement {

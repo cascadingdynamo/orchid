@@ -2,7 +2,8 @@ import { consumeAnswer, isYes } from "./answers.js";
 import { identityGate } from "../identity/identity.js";
 import { acceptanceGate, specGate } from "./spec.js";
 import { reviewGates } from "./review.js";
-import { selfCheckGate } from "./selfcheck.js";
+import { selfCheckGate, selfcheckTag } from "./selfcheck.js";
+import { ownerOverride } from "./override.js";
 import { needsReproduction } from "../streams/verify.js";
 import { effectiveMode } from "./modes.js";
 import { baseOf } from "../streams/landed.js";
@@ -266,7 +267,8 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         // Last, so it never hides another gate's finding: the worker's self-check (selfcheck.ts).
         if (effectiveMode(ctx.ledger, ctx.config, "selfcheck", task) !== "off") {
           const checked = selfCheckGate(ctx.ledger, task, cwd, baseOf(ctx.config));
-          if (checked) return checked;
+          // Past an incomplete self-check only on the owner's yes for this exact commit.
+          if (checked && !ownerOverride(ctx.ledger, selfcheckTag(task.id), state.commit.slice(0, 10))) return checked;
         }
       }
       return { ok: true };

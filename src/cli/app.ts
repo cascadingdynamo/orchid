@@ -42,7 +42,8 @@ import { afterMerged, baseOf, currentPr, landedProblem, mergeCallerProblem, open
 import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
 import { clearLanding, landingProof, progressLine, statusLabel } from "../streams/work-state.js";
 import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
-import { formatSelfCheck, selfCheck } from "../ledger/selfcheck.js";
+import { formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
+import { askOwnerOverride } from "../ledger/override.js";
 import { needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
@@ -378,6 +379,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         text: `Approve the spec for ${id} (${task.title})? Problem, acceptance criteria and non-goals are in ${result.patch?.plan_path}.`,
       });
       result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
+    }
+    // An incomplete self-check is the owner's call alone: an agent's reason goes to them as a
+    // question, with Orchid's recommendation, and never moves the task by itself.
+    if (!result.ok && to === "done" && result.gate === "selfcheck" && opts.reason) {
+      const head = gitState(taskWorktree(ctx, task)).commit?.slice(0, 10) ?? "unknown";
+      const q = askOwnerOverride(p.ledger, selfcheckTag(id), head, `Call ${id} (${task.title}) built with an incomplete self-check? The worker says: "${opts.reason}". ${result.reason}`, "no. Have the worker map each line to a test first.");
+      result = { ...result, reason: `${result.reason} A reason does not pass this gate; the owner is asked (question #${q.id}).` };
     }
     const mode = effectiveMode(p.ledger, config, result.gate, result.patch?.risk ? { ...task, risk: result.patch.risk } : task);
     const actor = deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? "agent" : "cli");
