@@ -1,17 +1,79 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { normalizeCommand } from "../authority/approval.js";
 import { ORCHID, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
 import { readOnlyProblem } from "./readonly.js";
 /**
- * Commands that run what project files define (scripts, targets, test config), and those files.
- * An owner-listed `npm test` is the owner's yes to the scripts as they are in the main checkout,
- * not to whatever an agent writes into package.json: if the agent's copy of a defining file differs,
- * the command asks again.
+ * Commands that execute project code: package scripts, test/build/lint runners, make and the like,
+ * interpreters given a file, and any program named by a path. Without the OS sandbox each runs, as
+ * the owner, code the agent may have just written (a test file, a script, node_modules/.bin), so
+ * none of them is ever allowed ahead of time: each run asks, and agentSandbox.restricted.allow may
+ * not name one.
  */
-const RUNS_PROJECT = /^(npm|pnpm|yarn|bun|npx|make|just|cargo|go|pytest|python3? -m pytest|tox|nox|gradle|\.\/gradlew|mvn|rake|bundle exec|composer|deno task|turbo|nx)\b/;
-const DEFINING = ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", ".npmrc", ".yarnrc.yml", "Makefile", "makefile", "GNUmakefile", "justfile", "Justfile", "Cargo.toml", "Cargo.lock", ".cargo/config.toml", "go.mod", "pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "noxfile.py", "pytest.ini", "conftest.py", "build.gradle", "build.gradle.kts", "pom.xml", "Rakefile", "Gemfile", "composer.json", "deno.json", "turbo.json", "nx.json"];
+const RUNNERS = /^(npm|pnpm|yarn|bun|npx|pnpx|bunx|corepack|make|gmake|just|cargo|go|rustc|gcc|cc|clang|g\+\+|javac|java|dotnet|pytest|py\.test|tox|nox|hatch|poetry|pipenv|uv|uvx|gradle|gradlew|mvn|mvnw|ant|rake|bundle|rails|rspec|composer|phpunit|deno|turbo|nx|lerna|vitest|jest|mocha|ava|tap|playwright|cypress|eslint|prettier|biome|tsc|tsx|ts-node|esbuild|vite|webpack|rollup|parcel|babel|ruff|mypy|pyright|flake8|pylint|black|isort|cmake|ninja|meson|bazel|bazelisk|scons|node|nodejs|python|python2|python3|ruby|perl|php|lua|Rscript|julia|bash|sh|zsh|dash|fish|ksh|pwsh|powershell|xargs|env|nohup|watch|time|timeout|nice|strace|ltrace|find)$/;
+/** Whether the command's program executes project code (see RUNNERS); `words` are one simple command. */
+export function runsProjectCode(words) {
+    const prog = words[0] ?? "";
+    if (prog.includes("/"))
+        return true;
+    const name = path.basename(prog).replace(/\.(exe|cmd|bat|ps1)$/i, "");
+    if (/^python[0-9.]*$/.test(name))
+        return true;
+    return RUNNERS.test(name);
+}
+/** Why an agentSandbox.restricted.allow entry may not be listed, or undefined. */
+export function allowEntryProblem(entry) {
+    const words = entry.trim().split(/\s+/);
+    if (runsProjectCode(words))
+        return `"${entry}" runs project code (scripts, tests, builds or an interpreter), which an agent can change before each run; without the sandbox such commands are asked every time and cannot be listed`;
+    if (path.basename(words[0] ?? "") === "git" && !/^(status|log|diff|show|branch|rev-parse|ls-files)$/.test(words.find((w, i) => i > 0 && !w.startsWith("-")) ?? ""))
+        return `"${entry}" runs git beyond reading; git can run hooks and programs the repository's config names, so it is asked each time`;
+    return undefined;
+}
+/**
+ * Programs the agent's repository makes git run: hooks (core.hooksPath, .git/hooks), fsmonitor,
+ * filters, textconv and diff/merge drivers, pagers, editors and the like, from the place's own
+ * config (which the agent can write). The owner's global config is the owner's own.
+ */
+const PROGRAM_KEYS = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy|alternaterefscommand)|filter\..+\.(clean|smudge|process)|diff\..+\.(textconv|command)|diff\.external|merge\..+\.driver|gpg(\..+)?\.program|sequence\.editor|credential(\..+)?\.helper|pager\..+|interactive\.difffilter|uploadpack\.packobjectshook|include(if\..+)?\.path|alias\..+)=/i;
+export function gitRunsPrograms(place) {
+    const gitdir = path.join(place, ".git");
+    const found = [];
+    let isDir = false;
+    try {
+        isDir = lstatSync(gitdir).isDirectory();
+    }
+    catch {
+        return [];
+    }
+    if (!isDir)
+        return [`${gitdir} is not a folder, so Orchid cannot tell what git there runs`];
+    for (const f of ["config", "config.worktree"]) {
+        const text = read(path.join(gitdir, f)) ?? "";
+        let section = "";
+        for (const raw of text.split("\n")) {
+            const line = raw.trim();
+            const head = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"(.*)")?\s*\]/.exec(line);
+            if (head) {
+                section = head[2] !== undefined ? `${head[1]}.${head[2]}` : head[1];
+                continue;
+            }
+            const kv = /^([A-Za-z][A-Za-z0-9-]*)\s*(=|$)/.exec(line);
+            if (kv && PROGRAM_KEYS.test(`${section}.${kv[1]}=`))
+                found.push(`${section}.${kv[1]}`);
+        }
+    }
+    try {
+        for (const n of readdirSync(path.join(gitdir, "hooks")))
+            if (!n.endsWith(".sample"))
+                found.push(`hook ${n}`);
+    }
+    catch {
+        // No hooks folder.
+    }
+    return found;
+}
 function read(p) {
     try {
         return readFileSync(p, "utf8");
@@ -19,12 +81,6 @@ function read(p) {
     catch {
         return undefined;
     }
-}
-/** The defining files that differ between the agent's place and the main checkout. */
-export function changedDefinitions(place, root) {
-    if (!root || path.resolve(place) === path.resolve(root))
-        return [];
-    return DEFINING.filter((f) => read(path.join(place, f)) !== read(path.join(root, f)));
 }
 /** Programs that write the files their last operand (or `-t`) names. */
 const WRITERS = new Set(["cp", "mv", "install", "ln", "rsync", "tee", "touch", "mkdir", "dd", "truncate"]);
@@ -60,17 +116,24 @@ function gitReads(words) {
  * with everything the owner's user can reach, so the answer is Deny unless the command only works
  * on the agent's own files with git; the reason says which.
  */
-function risk(text) {
+function risk(words, place) {
+    const text = words.join(" ");
     if (INSTALLS.test(text))
-        return { what: "installs or runs packages from the registry", risk: "downloads code and may run its install scripts, outside any sandbox", recommend: "Deny", why: "Package install scripts run as you with no sandbox; add the exact command to agentSandbox.restricted.allow if you trust it." };
+        return { what: "installs or runs packages from the registry", risk: "downloads code and may run its install scripts, outside any sandbox", recommend: "Deny", why: "Package install scripts run as you with no sandbox." };
     if (INLINE.test(text))
         return { what: "runs a program written inline in the command", risk: "can do anything your user can, and Orchid cannot read what it does", recommend: "Deny", why: "Inline code can do anything as you; Orchid cannot tell what it does." };
     if (NETWORK.test(text))
         return { what: "reaches the network", risk: "can send or fetch data, outside any sandbox", recommend: "Deny", why: "Without the sandbox nothing limits where it connects or what it sends." };
-    if (/^git (add|commit|switch|checkout -b|branch [^-]|stash( push)?$|merge|rebase --continue|restore --staged)\b/.test(text))
-        return { what: "runs git with an effect beyond reading", risk: "changes the agent's own repository, outside any sandbox", recommend: "Allow", why: "Ordinary git work in the agent's own place; destructive git asks separately." };
-    if (/^git /.test(text))
+    if (runsProjectCode(words))
+        return { what: "runs project code (scripts, tests, a build or an interpreter)", risk: "runs, as you and with no sandbox, code the agent can change, including tests, scripts and node_modules", recommend: "Deny", why: "Allow only if you wrote or have read the code it runs, as it is in the agent's place now." };
+    if (/^git /.test(text)) {
+        const programs = gitRunsPrograms(place);
+        if (programs.length)
+            return { what: "runs git in a repository that names programs for git to run", risk: `git here runs ${programs.slice(0, 3).join(", ")}${programs.length > 3 ? ", ..." : ""}, which the agent can write, as you`, recommend: "Deny", why: "The repository's own config or hooks would run a program as you with no sandbox." };
+        if (/^git (add|commit|switch|checkout -b|branch [^-]|stash( push)?$|merge|rebase --continue|restore --staged)\b/.test(text))
+            return { what: "runs git with an effect beyond reading", risk: "changes the agent's own repository, outside any sandbox", recommend: "Allow", why: "Ordinary git work in the agent's own place, with no hooks or programs configured; destructive git asks separately." };
         return { what: "runs git with an effect beyond reading", risk: "changes the repository, outside any sandbox", recommend: "Deny", why: "Not an everyday git step; check what it changes first." };
+    }
     return { what: "runs a program that is not on the read-only list", risk: "runs outside any sandbox, with everything your user can reach", recommend: "Deny", why: "Without the sandbox it runs with everything your user can reach." };
 }
 const within = (dir, p) => {
@@ -78,12 +141,10 @@ const within = (dir, p) => {
     return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 };
 export function restrictedTier(command, scope) {
-    if (scope.allow.some((a) => normalizeCommand(a) === normalizeCommand(command))) {
-        const changed = RUNS_PROJECT.test(normalizeCommand(command)) ? changedDefinitions(scope.place, scope.root) : [];
-        if (!changed.length)
-            return { tier: "auto" };
-        return { tier: "ask", what: `runs what ${changed.join(", ")} define, which differ from the main checkout`, risk: "the agent changed what this listed command runs, outside any sandbox", recommend: "Deny", why: `Your list allows it as defined in the main checkout; here ${changed.join(", ")} changed. Allow only after reading that change.` };
-    }
+    // A listed command never runs project code (allowEntryProblem refuses such entries at load), so
+    // it runs without asking; one that slipped in anyway is asked like any other.
+    if (scope.allow.some((a) => normalizeCommand(a) === normalizeCommand(command) && !allowEntryProblem(a)))
+        return { tier: "auto" };
     const tmp = scope.tmp ?? os.tmpdir();
     const outside = (dir, word) => {
         const p = expandPath(dir, word);
@@ -106,9 +167,12 @@ export function restrictedTier(command, scope) {
             return undefined;
         if (name === "cd")
             return undefined;
-        if (readOnlyProblem(words) === undefined || gitReads(words))
+        // Git reads too run what the repository's config names (fsmonitor, textconv, a pager).
+        if (gitReads(words) && !gitRunsPrograms(scope.place).length)
             return undefined;
-        asks ??= risk(words.join(" "));
+        if (path.basename(words[0] ?? "") !== "git" && !runsProjectCode(words) && readOnlyProblem(words) === undefined)
+            return undefined;
+        asks ??= risk(words, scope.place);
         return undefined;
     }, () => {
         asks ??= { what: "is shell Orchid cannot read", risk: "may do anything, and runs outside any sandbox", recommend: "Deny", why: "Orchid cannot tell what it does." };

@@ -1,6 +1,6 @@
-import { copyFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { makePlace } from "./daemon-git.js";
+import { makePlace, PLACE_NAME } from "./daemon-git.js";
 /**
  * Agents' places under the sandbox (src/authority/sandbox.ts). Agents never write the main
  * repository: each stream, check and the orchestrator works in its own clone, which Orchid makes
@@ -47,18 +47,30 @@ export const SESSION_FILES = [".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local
 export function ensureOrchestratorPlace(root, base, remote) {
     const dir = orchestratorPlace(root);
     try {
-        makePlace(root, dir, { from: baseStart(root, base, remote) });
+        makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: baseStart(root, base, remote), own: true });
     }
     catch {
-        makePlace(root, dir, { from: "HEAD" });
+        makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: "HEAD", own: true });
     }
     mkdirSync(path.join(dir, ".claude"), { recursive: true });
     for (const f of [path.join(".claude", "settings.local.json"), "CLAUDE.local.md"])
         if (existsSync(path.join(root, f)))
             copyFileSync(path.join(root, f), path.join(dir, f));
+    // Every Claude Code file the session reads exists, so the sandbox can keep each read-only (a
+    // denied path that does not exist yet could be created).
+    for (const [f, empty] of [["CLAUDE.md", ""], ["CLAUDE.local.md", ""], [".mcp.json", '{ "mcpServers": {} }\n']])
+        if (!existsSync(path.join(dir, f)))
+            writeFileSync(path.join(dir, f), empty);
     return dir;
 }
-/** Make a stream's clone on `branch` (new, from `from`) at `dir`. */
-export function addStreamWorktree(root, dir, branch, from) {
-    makePlace(root, dir, { branch, from });
+/** The place name in `dir`, which must be `<project>-worktrees/<name>`; else why not. */
+export function streamPlaceName(root, dir) {
+    const name = path.basename(dir);
+    if (path.resolve(path.dirname(dir)) !== path.resolve(worktreesRoot(root)) || !PLACE_NAME.test(name))
+        return { problem: `a stream's worktree is ${worktreesRoot(root)}/<name>, with a name of letters, digits, ".", "-" and "_"; Orchid makes it` };
+    return { name };
+}
+/** Make a stream's clone `<project>-worktrees/<name>` on `branch` (new, from `from`). */
+export function addStreamWorktree(root, name, branch, from) {
+    return makePlace(root, "worktrees", name, { branch, from });
 }

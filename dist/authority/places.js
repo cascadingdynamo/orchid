@@ -1,4 +1,4 @@
-import { execGit } from "../git/daemon-git.js";
+import { execGit, placesIn } from "../git/daemon-git.js";
 import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { isAgentEnv } from "./actor.js";
@@ -25,8 +25,9 @@ export function projectPlaces(root) {
     }
     // Agents' own clones live in <project>-worktrees/ and <project>-checks/ (src/git/admin.ts), next
     // to the main checkout, which git lists first.
+    // Only the places in them, never the areas themselves: an area's top is not an agent's place.
     const main = places[1] ?? root;
-    places.push(path.join(path.dirname(main), `${path.basename(main)}-checks`), path.join(path.dirname(main), `${path.basename(main)}-worktrees`));
+    places.push(...placesIn(main, "worktrees"), ...placesIn(main, "checks"));
     // One command asks many times (every option, every config path): git is asked once a moment.
     cache.set(root, { at: Date.now(), places });
     return places;

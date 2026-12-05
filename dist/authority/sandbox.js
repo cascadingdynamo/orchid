@@ -3,8 +3,18 @@ import os from "node:os";
 import path from "node:path";
 import { agentSocketPath } from "../daemon/rpc.js";
 import { orchestratorPlace, SESSION_FILES, worktreesRoot } from "../git/admin.js";
+import { placesIn } from "../git/daemon-git.js";
+import { allowEntryProblem } from "../supervisor/restricted.js";
 export const DEFAULT_AGENT_SANDBOX = { required: true, extraWrite: [], extraDenyRead: [], restricted: { allow: [] } };
 /** Validate the `agentSandbox` section; `file` names the config in errors. */
+function restrictedAllow(entries, file) {
+    for (const e of entries) {
+        const problem = allowEntryProblem(e);
+        if (problem)
+            throw new Error(`${file}: agentSandbox.restricted.allow: ${problem}.`);
+    }
+    return entries;
+}
 export function agentSandboxConfig(raw, file) {
     if (raw === undefined)
         return { ...DEFAULT_AGENT_SANDBOX, restricted: { allow: [] } };
@@ -34,7 +44,7 @@ export function agentSandboxConfig(raw, file) {
         ...(r.allowedDomains !== undefined ? { allowedDomains: list("allowedDomains", r.allowedDomains, domain, "host names such as registry.npmjs.org (no bare *)") } : {}),
         extraWrite: list("extraWrite", r.extraWrite, absolute, "absolute or ~/ paths"),
         extraDenyRead: list("extraDenyRead", r.extraDenyRead, absolute, "absolute or ~/ paths"),
-        restricted: { allow: list("restricted.allow", restricted.allow, (s) => s.trim() !== "", "exact commands") },
+        restricted: { allow: restrictedAllow(list("restricted.allow", restricted.allow, (s) => s.trim() !== "", "exact commands"), file) },
     };
 }
 /**
@@ -191,11 +201,15 @@ export function sandboxPlan(input) {
     const exists = input.exists ?? existsSync;
     const expand = (p) => expandHome(p, home);
     const wt = worktreesRoot(root);
-    const allowWrite = [wt, checksRoot(root), cache, tmp, ...input.config.extraWrite.map(expand)];
+    // Each place Orchid made, never the areas themselves: only Orchid creates places (a folder an
+    // agent made at an area's top, or its .git, would be somewhere Orchid's git might run). The plan
+    // is made again before every command, so a place made mid-session is writable from then on.
+    const places = input.places ?? [...placesIn(root, "worktrees"), ...placesIn(root, "checks")];
+    const allowWrite = [...places, cache, tmp, ...input.config.extraWrite.map(expand)];
     // The whole main checkout (and its .git, .orchid with the ledger, mirrors and backup.git), and the
     // Claude Code files the orchestrator's session reads from its cwd.
     const place = orchestratorPlace(root);
-    const denyWrite = [root, ...SESSION_FILES.map((f) => path.join(place, f)).filter((p) => exists(p))];
+    const denyWrite = [root, ...SESSION_FILES.map((f) => path.join(place, f))];
     // Other projects next to this one stay unread; this project, its worktrees and checks do not.
     const parent = path.dirname(root);
     // Only a folder of projects inside the home directory (~/Projects): never home itself, /tmp or /.
@@ -205,7 +219,7 @@ export function sandboxPlan(input) {
     const sockets = linux ? socketDenies(input.env ?? process.env).filter((p) => p !== tmp && !tmp.startsWith(p + path.sep)) : [];
     // Claude Code's own folder (transcripts of every session, settings), Orchid's machine state (the
     // job queue, account readings, update requests) and the daemon's mirrors of agents' clones.
-    const private_ = [path.join(home, ".claude"), path.join(home, ".local", "state", "orchid"), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git")];
+    const private_ = [path.join(home, ".claude"), path.join(home, ".local", "state", "orchid"), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git"), path.join(root, ".orchid", "staging")];
     const denyRead = [...CREDENTIAL_PATHS.map(expand), ...private_, ...siblings, ...sockets, ...input.config.extraDenyRead.map(expand)];
     // Claude Code sources its shell snapshot from ~/.claude before each command.
     const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots")];
