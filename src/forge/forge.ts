@@ -65,6 +65,7 @@ export interface Forge {
   notes: string[];
   /** The web page comparing two tags. */
   compareUrl(from: string, to: string): string;
+  /** The web pages of an issue and a pull (merge) request, for links in Discord and the record. */
   links: ForgeLinks;
   issues(): IssueSource;
   ci(): CiSource;

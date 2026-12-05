@@ -1,3 +1,4 @@
+import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { taskKind } from "../ledger/spec.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { execFileSync } from "node:child_process";
@@ -169,12 +170,12 @@ function grantedNotes(ledger: Ledger): Baseline["notes"] {
     let approved: string | undefined;
     if (e.question === undefined) approved = "owner";
     else {
-      const q = ledger.getQuestion(e.question);
+      const q = consumeAnswer(ledger, e.question);
       if (!q || q.status === "open") {
         keep.push(e);
         continue;
       }
-      if (q.status === "answered" && /^(y|yes|approve|approved|ok)$/i.test((q.answer ?? "").trim())) approved = `owner, question #${e.question}`;
+      if (isYes(q)) approved = `owner, question #${e.question}`;
     }
     keep.push(e);
     if (approved) out.push({ metric: e.metric, scope: e.scope, value: e.value, reason: e.reason, ...(e.until ? { until: e.until } : {}), approved, at: new Date().toISOString() });
@@ -251,8 +252,7 @@ export function runHealthCheck(input: HealthCheckInput): HealthCheckResult {
 
 /** A plan's planned regressions count only once the owner approved them at planning (question tagged regression:<task>). */
 export function plannedApproved(ledger: Ledger, task: Task): boolean {
-  const q = ledger.listQuestions().filter((x) => x.agent_id === `regression:${task.id}`).at(-1);
-  return Boolean(q && q.status === "answered" && /^(y|yes|approve|approved|ok)$/i.test((q.answer ?? "").trim()));
+  return isYes(consumeAnswer(ledger, ledger.listQuestions().filter((x) => x.agent_id === `regression:${task.id}`).at(-1)));
 }
 
 /** Failed ratchet checks and flagged gaming for a task: they share the task's retry budget. A missing health check is not a failure. */

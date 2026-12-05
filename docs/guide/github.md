@@ -50,7 +50,8 @@ goes through the same forge layer, so agents never run gh, glab or tea themselve
   epics, each task's status and issue, and each section's text kept. Once generated, edit
   the issues and milestones instead; `next` no longer reads it for gaps.
 - **Stream threads** in Discord get a line with the PR and issue links when they change.
-  Every issue or PR number Orchid posts is a link to its page on your forge.
+  Every issue or PR number Orchid posts is a link to its page on your forge, and every
+  Discord message about a task, PR or issue links to its page there.
 
 A finished task closes its issue only when a passing `orchid run` is recorded for it, and the
 closing comment names that run. A task marked done without one (imported as done, or moved

@@ -1,4 +1,4 @@
-import { isApproval } from "../ledger/questions.js";
+import { consumeAnswer, isYes } from "../ledger/answers.js";
 import type { Ledger } from "../ledger/ledger.js";
 import type { Shell } from "../update/update.js";
 import type { ReleaseConfig } from "./config.js";
@@ -80,9 +80,9 @@ export function approvedProposals(ledger: Ledger): Proposal[] {
   const out: Proposal[] = [];
   for (const p of list) {
     if (p.status !== "asked" || p.question === undefined) continue;
-    const q = ledger.getQuestion(p.question);
+    const q = consumeAnswer(ledger, p.question);
     if (!q || q.status === "open") continue;
-    if (q.status === "answered" && isApproval(q.answer)) {
+    if (isYes(q)) {
       p.status = "approved";
       out.push(p);
     } else p.status = "declined";

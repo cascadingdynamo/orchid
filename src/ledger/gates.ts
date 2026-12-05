@@ -1,3 +1,4 @@
+import { consumeAnswer, isYes } from "./answers.js";
 import { identityGate } from "../identity/identity.js";
 import { acceptanceGate, specGate } from "./spec.js";
 import { reviewGates } from "./review.js";
@@ -160,7 +161,7 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       if (!plan.ok) return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.`, gate: "plan" };
       const patch = { plan_path: file, risk: plan.risk! };
       if (plan.risk === "high") {
-        const q = ctx.ledger.listQuestions().filter((x) => x.agent_id === approvalTag(task.id)).at(-1);
+        const q = consumeAnswer(ctx.ledger, ctx.ledger.listQuestions().filter((x) => x.agent_id === approvalTag(task.id)).at(-1));
         if (!q || q.status !== "answered" || !/^approved?$/i.test(q.answer ?? "")) {
           return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
         }
@@ -168,8 +169,8 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       const text = readFileSync(file, "utf8");
       // A planned regression (a refactor that gets worse before it gets better) is approved at planning time.
       if (plannedRegressions(text).length) {
-        const q = ctx.ledger.listQuestions().filter((x) => x.agent_id === regressionTag(task.id)).at(-1);
-        if (!q || q.status !== "answered" || !/^(y|yes|approve|approved|ok)$/i.test((q.answer ?? "").trim())) {
+        const q = consumeAnswer(ctx.ledger, ctx.ledger.listQuestions().filter((x) => x.agent_id === regressionTag(task.id)).at(-1));
+        if (!q || !isYes(q)) {
           return { ok: false, reason: `${task.id}'s plan declares planned regressions, which need the owner's approval${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
         }
       }

@@ -11,6 +11,8 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 `compactionsAllowed`, `pools`, `jobKinds`, `worktreeSetup`, `retryBudget`, `stallMinutes`,
 `followUpCap`, `github` and `forge` (see the GitHub guide for other hosts), `merge` (how streams land on main: `requirePr`, `requiredChecks`, `base`; see [Landing streams on main](merging.md)), `branches` (`cleanup`, on by default, and `archiveAfterDays`, 14: see [Branch upkeep](branches.md)), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
 
+`questions` sets two windows in minutes after you answer a question in Discord (0 turns each off): `changeWindowMinutes` (5) keeps the Change answer button, and `noteWindowMinutes` (10) lets Note and thread replies attach to the question; see [How you answer questions](questions.md#how-you-answer-questions).
+
 ## Defaults
 
 <!-- orchid:generated config -->
@@ -19,6 +21,7 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 - `contextThreshold`: 0.6
 - `compactionsAllowed`: {"orchestrator":1,"stream":2}
 - `questionReminderMinutes`: 30
+- `questions`: {"changeWindowMinutes":5,"noteWindowMinutes":10}
 - `maxStreams`: 4
 - `lanes`: {"fix":{"min":1},"feature":{"min":2}}
 - `usage`: {"mode":"pace","hardLimit":0.9,"pace":{"ignoreBelow":0.5,"fixOnlyBe...

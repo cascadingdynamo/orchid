@@ -1,3 +1,4 @@
+import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
@@ -14,7 +15,6 @@ import { UNKNOWN, walkCommands } from "../shell/walk.js";
  */
 
 export const ARCHIVE_DIR = ".archive";
-const YES = /^(y|yes|approve|approved|ok)$/i;
 
 export interface ArchiveRequest {
   id: string;
@@ -131,9 +131,9 @@ export function applyApproved(ledger: Ledger, root: string, hooks: { after?: (r:
   const done: ArchiveRequest[] = [];
   for (const r of listArchiveRequests(ledger)) {
     if (r.status !== "asked" || r.question === undefined) continue;
-    const q = ledger.getQuestion(r.question);
+    const q = consumeAnswer(ledger, r.question);
     if (!q || q.status === "open") continue;
-    if (q.status !== "answered" || !YES.test((q.answer ?? "").trim())) {
+    if (!isYes(q)) {
       save(ledger, { ...r, status: "refused" });
       ledger.logEvent("archive.refused", { id: r.id, paths: r.paths }, "owner");
       continue;

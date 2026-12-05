@@ -76,7 +76,7 @@ describe("ControlBot", () => {
     await t.bot.sync();
     const msg = t.client.inChannel("inbox").at(-1)!;
     expect(msg.content).toContain("Question #1");
-    expect(msg.buttons!.map((b) => b.label)).toEqual(["Approve", "Reject", "Answer later"]);
+    expect(msg.buttons!.map((b) => b.label)).toEqual(["Approve", "Reject", "Answer later", "Note"]);
     expect(t.ledger.getQuestion(q.id)!.discord_message_id).toBe(msg.id);
 
     await t.client.press(msg.id, `q:${q.id}:later`, OWNER);
@@ -84,8 +84,10 @@ describe("ControlBot", () => {
 
     await t.client.press(msg.id, `q:${q.id}:approve`, OWNER);
     expect(t.ledger.getQuestion(q.id)).toMatchObject({ status: "answered", answer: "Approved" });
-    expect(msg.content).toContain("Answered: **Approved**");
-    expect(msg.buttons).toEqual([]);
+    expect(msg.content).toMatch(/\n\n✅ Approved$/);
+    // The card's badge is the confirmation: no reply after a press that worked.
+    expect(t.client.replies).toEqual([]);
+    expect(msg.buttons!.map((b) => b.label)).toEqual(["Change answer", "Note"]);
   });
 
   it("uses the question's own options as buttons", async () => {
@@ -93,7 +95,7 @@ describe("ControlBot", () => {
     const q = t.ledger.askQuestion({ text: "Which DB?", options: ["sqlite", "postgres"] });
     await t.bot.sync();
     const msg = t.client.inChannel("inbox").at(-1)!;
-    expect(msg.buttons!.map((b) => b.label)).toEqual(["sqlite", "postgres", "Answer later"]);
+    expect(msg.buttons!.map((b) => b.label)).toEqual(["sqlite", "postgres", "Answer later", "Note"]);
     await t.client.press(msg.id, `q:${q.id}:o1`, OWNER);
     expect(t.ledger.getQuestion(q.id)!.answer).toBe("postgres");
   });
@@ -116,9 +118,12 @@ describe("ControlBot", () => {
     const t = await setup({ supervised: true });
     t.ledger.askQuestion({ text: "Use tabs?" });
     await t.bot.sync();
-    expect(await t.client.command("answer", OWNER, { id: 1, text: "Spaces, two of them" })).toEqual(["Question #1 answered."]);
+    const card = t.ledger.getQuestion(1)!.discord_message_id;
+    expect(await t.client.command("answer", OWNER, { id: 1, text: "Spaces, two of them" })).toEqual([`✅ [#1](<https://discord.com/channels/g-fake/c-inbox/${card}>)`]);
     await waitFor(() => t.runner.current!.received.some((m) => m.includes("Spaces, two of them")), "answer relayed");
-    expect(await t.client.command("answer", OWNER, { id: 1, text: "again" })).toEqual(["Question #1 is already answered."]);
+    // Inside the change window, /answer again changes the answer.
+    await t.client.command("answer", OWNER, { id: 1, text: "Tabs after all" });
+    expect(t.ledger.getQuestion(1)!.answer).toBe("Tabs after all");
     await t.supervisor!.stop();
   });
 
@@ -195,7 +200,7 @@ describe("ControlBot", () => {
     await t.bot.sync();
     const lines = t.client.inChannel("orchestrator").map((m) => m.content);
     expect(lines).toContain("Done: **Add sum.js** (M1) in math.");
-    expect(lines.some((l) => /Stream math has finished all its tasks and waits to be merged \(branch feat\/math\)\. Its slot is free\./.test(l))).toBe(true);
+    expect(lines.some((l) => /Stream \[math\]\(<https:\/\/discord\.com\/channels\/g-fake\/t\d+\/t\d+>\) has finished all its tasks and waits to be merged \(branch feat\/math\)\. Its slot is free\./.test(l))).toBe(true);
     expect(board()[0]!.content).toContain("Stream slots: 0 of");
     expect(board()[0]!.content).toContain("- **math**: done, waiting to merge.");
   });
@@ -226,17 +231,17 @@ describe("ControlBot", () => {
     await t.bot.sync();
     expect(t.client.posts).toHaveLength(1);
     const post = t.client.posts[0]!;
-    expect(post).toMatchObject({ title: "T1: Lexer", tagIds: [], archived: false });
+    expect(post).toMatchObject({ title: "T1: Lexer", tagIds: ["tag-ready", "tag-feature"], archived: false });
 
     t.ledger.updateTask("T1", { status: "running" });
     await t.bot.sync();
-    expect(post.tagIds).toEqual(["tag-running"]);
+    expect(post.tagIds).toEqual(["tag-running", "tag-feature"]);
     t.ledger.updateTask("T1", { status: "blocked" });
     await t.bot.sync();
-    expect(post.tagIds).toEqual(["tag-blocked"]);
+    expect(post.tagIds).toEqual(["tag-blocked", "tag-feature"]);
     t.ledger.updateTask("T1", { status: "done" });
     await t.bot.sync();
-    expect(post).toMatchObject({ tagIds: ["tag-done"], archived: true });
+    expect(post).toMatchObject({ tagIds: ["tag-done", "tag-feature"], archived: true });
     expect(t.client.posts).toHaveLength(1);
   });
 
@@ -329,12 +334,15 @@ describe("ControlBot", () => {
 
     await t.client.press(cards[0]!.id, "t:T2:merge", OWNER);
     expect(t.ledger.getTask("T2")!.status).toBe("dropped");
-    expect(cards[0]!.content).toContain("Merged into T1.");
+    expect(cards[0]!.content).toMatch(/↪️ Merged into T1$/);
     await t.client.press(cards[1]!.id, "t:T3:promote", "stranger");
     expect(t.ledger.getTask("T3")!.status).toBe("inbox");
     await t.client.press(cards[1]!.id, "t:T3:promote", OWNER);
     expect(t.ledger.getTask("T3")!.status).toBe("planned");
     expect(t.ledger.listEvents({ kind: "task.promoted" })[0]!.payload).toMatchObject({ task: "T3", via: "discord" });
+    expect(cards[1]!.content).toMatch(/✅ Promoted$/);
+    // Only the stranger got a reply; the owner's presses are confirmed by the cards' badges.
+    expect(t.client.replies.map((r) => r.text)).toEqual(["Orchid only takes answers from its owner."]);
   });
 
   it("links a stream's PR and issues in its forum thread when GitHub sync finds them", async () => {

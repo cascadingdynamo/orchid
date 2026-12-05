@@ -1,6 +1,6 @@
 # Landing streams on main
 
-<!-- orchid:description How a stream reaches main: orchid stream pr, Orchid merging its own PRs, orchid stream merge and revert, required CI checks, the main-landing refusal and the release CI gate. -->
+<!-- orchid:description How a stream reaches main: orchid stream pr, Orchid merging its own PRs, orchid stream merge and revert, required CI checks and the release CI gate. -->
 
 Where a repository has an `origin` remote, a forge (`github.repo`) and CI files (GitHub
 Actions workflows, GitLab CI, Forgejo or Gitea Actions, or Woodpecker),
@@ -63,57 +63,9 @@ starts a stream of its own, so a PR never carries tasks it did not do.
 
 ## The main-landing refusal
 
-The pre-tool-use hook refuses, for every session, what would move main locally: `git merge`,
-`rebase` and `cherry-pick` of other work while main is checked out, `git pull` from a source
-other than main's upstream, and `reset` of main to a commit that isn't one of its own;
-`branch -f main`, `update-ref refs/heads/main`, `checkout -B main` and `fetch x:main` from
-anywhere; and a `git push` that updates main (`main`, `HEAD:main`, `@`, `x:refs/heads/main`,
-`--all`, a bare `git push` on main, or a push that the remote's `push` config,
-`-c remote.<r>.push=...` or `push.default=upstream` sends to main). It points at
-`orchid stream pr` and `orchid stream merge`. It checks only the project's own repository and
-its worktrees; git in any other repository (a scratch repo under /tmp, say) is not checked.
-
-Everyday commands pass: bringing main up to date (`git pull`, `git pull --ff-only`,
-`git merge --ff-only origin/main`, `git merge -X theirs origin/main`,
-`git reset --hard origin/main`, `git branch -f main origin/main`, and `git merge FETCH_HEAD`
-after `git fetch origin main`, though not after fetching anything else), moving main back
-(`git reset --soft HEAD~1`), merging or
-rebasing main into a stream branch (`git rebase --onto origin/main main`,
-`git rebase --exec "npm test" main`), `git branch -f old main`, and pushing a stream branch or
-tags. The values of flags such as `--onto`, `-X`, `-s`, `-m` and `--exec` are not read as
-branches.
-
-The hook reads the command with Orchid's one shell reader (src/shell, shared with the
-permission policy and the delete guard), the way bash does: quotes and backslashes first (so
-`git commit -m "wip; git push origin main"` is fine, and `gi''t merge` is git), then `;`, `&&`,
-`||`, `|`, `( )` subshells and `{ }` groups, and `$( )`, backticks and expanding heredoc
-bodies, also inside double quotes. Quoted heredoc bodies are data, so the usual
-`git commit -m "$(cat <<'EOF' ... EOF)"` passes whatever the message says; `$(( ))` is
-arithmetic, not a heredoc. It looks through `orchid run ... --` (including `node .../cli.js`),
-`env`, `command`, `timeout`, `nohup`, `sudo`, `xargs`, `flock`, `watch`, `sh -c`, `bash -c`,
-`fish -c` and `eval`, absolute paths to git, `git -C`, `--git-dir`, `--work-tree`, `GIT_DIR=`,
-and git aliases (from `-c alias.x=...` or the repository's config, `!` aliases too).
-
-It follows where each command runs: `cd`, `cd -`, `pushd` and `popd`, and a subshell's or a
-pipeline part's `cd` stays inside it. Paths with `~`, `$HOME` or `${HOME}` are expanded; a path
-with any other variable, a substitution or braces (`cd $SOMEWHERE`,
-`cd "$(git rev-parse --show-toplevel)"`) counts as possibly the main checkout, so a merge there
-is refused with a message asking for a literal path. A branch, ref or command named through an
-expansion (`git push origin HEAD:$B`, `"$(echo main)"`, `ma{in,}`, `xargs git push`,
-`git update-ref --stdin`) is unknown and refused for the commands that can land work, with a
-message asking for it written literally. Shell the reader cannot parse (such as `case`) is
-refused when git may be in it.
-
-### What it is, and what it is not
-
-Owner's decision (ADR #72, amending #57): the hook is a guardrail against an agent landing on
-main by habit or mistake. It is not a sandbox, and it does not chase arbitrary interpreters.
-Where it cannot be sure (nesting of shells, evals or aliases past its depth limit, an alias
-that calls itself, a value only known when it runs) it fails closed: it refuses with a message saying the command is too deeply
-nested to check, and never lets it through. Out of scope, so not checked: piping a script into
-a shell (`echo ... | bash`) or a heredoc into one, `find -exec`, and `python -c`, `node -e` and
-other interpreters. The hard boundary is branch protection on the forge, so protect main there
-too.
+A pre-tool-use hook refuses, for every session, any command that would move main locally, and
+points at `orchid stream pr` and `orchid stream merge`. What it refuses, what passes and how it
+reads commands: [The main-landing refusal](landing-guard.md).
 
 ## Releases
 

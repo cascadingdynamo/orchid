@@ -1,7 +1,7 @@
 import type { CiSource } from "../github/ci.js";
 import { cleanupMerged, ledgerRecorder, type TidyReport } from "../git/branches.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
-import { isApproval } from "../ledger/questions.js";
+import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { spikeHold } from "../maintenance/ratchet.js";
 import type { OrchidConfig } from "../config.js";
 import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStreamPr, prLinks, prRequired, remoteOf, streamTasks, syncBase, type MergeEnv, type MergeOutcome } from "./merge.js";
@@ -47,14 +47,16 @@ export function ownerHold(ledger: Ledger, stream: string, pr: { number: number; 
     const q = ledger.askQuestion({
       agent_id: `land:${stream}`,
       kind: "confirm",
+      subject: `landing:${stream}`,
+      unblocks: `merging stream ${stream}`,
       text: `PR #${pr.number} for stream ${stream} is ready to merge into ${pr.base}: checks are green and the review is clean. It has high-risk work (${risky.map((t) => `${t.id}: ${t.title}`).join("; ")}), so it waits for your yes. Approve to merge it now.`,
     });
     ledger.setSetting(approvalKey(stream), JSON.stringify({ question: q.id, sha: pr.headSha }));
     ledger.logEvent("stream.land_asked", { stream, pr: pr.number, question: q.id }, "supervisor");
     return { hold: `It has high-risk work, so it waits for the owner's yes (question #${q.id}).`, question: q.id };
   }
-  const q = ledger.getQuestion(saved.question);
-  if (q?.status === "answered" && isApproval(q.answer)) return {};
+  const q = consumeAnswer(ledger, saved.question);
+  if (isYes(q)) return {};
   if (!q || q.status === "open") return { hold: `It has high-risk work and waits for the owner's yes (question #${saved.question}).`, question: saved.question };
   return { hold: `The owner said no to merging it (question #${saved.question}). A new push asks again.` };
 }

@@ -60,8 +60,9 @@ reviewer flags gaming (`orchid task review <id> --verdict gaming`), which counts
 
 `orchid sweep` (and the daemon, weekly) files maintenance candidates in the inbox: the largest
 files, hotspots, duplicated code, areas without tests, bugs that keep coming back, and stale
-docs. Each has a cost and a benefit, and a weekly poll lets you rank them. The top picks move
-into the `maintenance` lane, which gets about 20% of stream time (`maintenance.share`). Plans
+docs. Each has a cost and a benefit, and a weekly poll lets you rank them. Your top picks move
+into the `maintenance` lane, which gets about 20% of stream time (`maintenance.share`); with no
+votes nothing is picked and the poll waits for you. Plans
 and handoffs list "Redo-better candidates".
 
 ## Standard checks

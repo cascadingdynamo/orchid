@@ -1,3 +1,4 @@
+import { consumeAnswer } from "../ledger/answers.js";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import type { OrchidConfig } from "../config.js";
@@ -139,10 +140,10 @@ export function postPoll(ledger: Ledger, now = Date.now()): number | undefined {
     agent_id: tag,
     kind: "poll",
     multi: true,
-    text: "Maintenance this week: vote for what to fix first. The top picks go into the maintenance lane. With no votes, the oldest one goes.",
+    text: "Maintenance this week: vote for what to fix first. Your top picks go into the maintenance lane. With no votes nothing is picked, and this waits for you.",
     options,
-    default_answer: options[0]!,
     expires_hours: 48,
+    unblocks: "this week's maintenance work",
   });
   return q.id;
 }
@@ -153,6 +154,7 @@ export function applyPoll(ledger: Ledger, config: OrchidConfig): string[] {
   for (const q of ledger.listQuestions().filter((x) => x.agent_id?.startsWith("maintenance-poll:") && x.status === "answered")) {
     if (ledger.getSetting(`poll.applied:${q.id}`)) continue;
     ledger.setSetting(`poll.applied:${q.id}`, "1");
+    consumeAnswer(ledger, q);
     const closed = ledger.listEvents({ kind: "question.poll_closed", limit: 100_000 }).filter((e) => e.payload.id === q.id).at(-1);
     const counts = (closed?.payload.counts as number[] | undefined) ?? [];
     const picked = (q.answer ?? "").split(",").map((x) => x.trim()).filter(Boolean);

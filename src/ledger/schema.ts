@@ -262,6 +262,16 @@ const MIGRATIONS: string[] = [
   ALTER TABLE questions ADD COLUMN multi INTEGER NOT NULL DEFAULT 0;
   UPDATE questions SET kind = 'choose' WHERE options != '[]';
   `,
+  // 6: one question per decision (subject), owner actions (the command a button runs), what an
+  // answer unblocks, for "Waiting on you", and changing an answer: when it was acted on, and the
+  // owner's notes (see src/ledger/questions.ts).
+  `
+  ALTER TABLE questions ADD COLUMN subject TEXT;
+  ALTER TABLE questions ADD COLUMN action TEXT;
+  ALTER TABLE questions ADD COLUMN unblocks TEXT;
+  ALTER TABLE questions ADD COLUMN acted_at TEXT;
+  ALTER TABLE questions ADD COLUMN notes TEXT NOT NULL DEFAULT '[]';
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

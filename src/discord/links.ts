@@ -2,6 +2,8 @@ import type { ForgeLinks } from "../forge/forge.js";
 import { MAX_MESSAGE, type ChatClient } from "./chat.js";
 
 /**
+ * Every link Orchid puts in Discord is made here, from the forge's one `ForgeLinks`.
+ *
  * Issue and PR numbers in Discord posts become real links to the forge (a bare "#62" means a
  * channel to Discord, and is no help from a phone). Every post goes through the one wrapped
  * client, so task posts, stream threads, questions and alerts all get them, whoever wrote the
@@ -69,4 +71,49 @@ export function linkingClient(client: ChatClient, links: ForgeLinks): ChatClient
       };
     },
   });
+}
+
+/**
+ * Links Orchid writes on purpose: jump links to earlier messages and forum threads, and an
+ * issue or PR under a label of its own. Without a URL (a client or project that has none) the
+ * label stands alone. URLs go in <...> so Discord shows no preview card under them. Plain
+ * numbers in text are linked by `linkRefs` instead.
+ */
+export class Links {
+  constructor(
+    private readonly client: Pick<ChatClient, "messageUrl">,
+    private readonly web?: ForgeLinks,
+  ) {}
+
+  private md(label: string, url: string | undefined): string {
+    return url ? `[${label}](<${url}>)` : label;
+  }
+
+  messageUrl(channelId: string | undefined, messageId: string | null | undefined): string | undefined {
+    if (!channelId || !messageId || messageId === "push-fallback") return undefined;
+    return this.client.messageUrl?.(channelId, messageId);
+  }
+
+  /** A label that jumps to a message. */
+  message(label: string, channelId: string | undefined, messageId: string | null | undefined): string {
+    return this.md(label, this.messageUrl(channelId, messageId));
+  }
+
+  /** A forum thread: its first message has the thread's id. */
+  thread(label: string, threadId: string | undefined): string {
+    return this.message(label, threadId, threadId);
+  }
+
+  issue(n: number, label = `#${n}`): string {
+    return this.md(label, this.web?.issue(n));
+  }
+
+  pr(n: number, label = `PR #${n}`): string {
+    return this.md(label, this.web?.pull(n));
+  }
+
+  /** `text` with issue and PR numbers linked (see `linkRefs`); unchanged without a forge. */
+  refs(text: string): string {
+    return this.web ? linkRefs(text, this.web) : text;
+  }
 }

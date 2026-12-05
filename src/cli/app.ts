@@ -49,7 +49,7 @@ import { formatGatesReport, gatesReport, streamPromotions } from "../ledger/gate
 import { publishPromoted, QUEUED_LABEL, type IssueSource } from "../github/issues.js";
 import { checkAccess, formatRecordResult, previewGitHub, recordOptions, syncGitHub, type ProjectBoard } from "../github/record.js";
 import { ADR_LABEL, adrBody, renderRoadmap } from "../github/roadmap.js";
-import { findDuplicate, findOpenQuestion } from "../ledger/inbox.js";
+import { findDuplicate } from "../ledger/inbox.js";
 import { registerUpdateCommand } from "./update.js";
 import { registerMaintenanceCommands } from "./maintain.js";
 import { registerDocsCommands } from "./docs.js";
@@ -1247,21 +1247,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   question
     .command("ask <text>")
-    .description("Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README).")
+    .description("Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README). One question per decision: restating an open one, or reusing its --about, updates it.")
     .option("--agent <agentId>")
-    .addOption(new Option("--type <kind>", "confirm (yes/no), choose (1-25 options), text (typed answer) or poll (non-urgent, with a default)").choices([...QUESTION_KINDS]))
+    .addOption(new Option("--type <kind>", "confirm (yes/no), choose (1-25 options), text (typed answer), poll (non-urgent, stays open with no votes) or action (a button that runs an owner-only command)").choices([...QUESTION_KINDS]))
     .option("--options <choices>", "comma-separated choices", list)
-    .option("--default <option>", "poll: the answer if nobody votes before it closes")
     .option("--expires <hours>", "poll: hours until it closes (1-168, default 24)", parseIntStrict)
     .option("--multi", "poll: several options may be picked")
+    .option("--about <subject>", "the decision's key (e.g. landing:web); asking again with it updates the open question")
+    .option("--run <command>", "action: the owner-only orchid command the button runs, e.g. \"stream open web --force\"")
+    .option("--unblocks <what>", "what the answer lets go ahead, shown in Waiting on you")
+    .option("--default <option>", "refused: questions have no default")
     .action((text: string, opts) => {
-      const same = findOpenQuestion(open().ledger, text, opts.agent);
-      if (same) {
-        deps.err(`Question #${same.id} already asks this ("${same.text}"); it is still open.`);
-        deps.out(String(same.id));
-        return;
-      }
-      const q = open().ledger.askQuestion({
+      const r = open().ledger.ask({
         text,
         agent_id: opts.agent,
         options: opts.options,
@@ -1269,9 +1266,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         default_answer: opts.default,
         expires_hours: opts.expires,
         multi: opts.multi,
+        subject: opts.about,
+        run: opts.run,
+        unblocks: opts.unblocks,
       });
+      if (r.outcome === "same") deps.err(`Question #${r.question.id} already asks this ("${r.question.text}"); it is still open.`);
+      if (r.outcome === "updated") deps.err(`Updated question #${r.question.id} instead of asking again: ${r.why}.`);
       refresh();
-      deps.out(String(q.id));
+      deps.out(String(r.question.id));
     });
 
   question
@@ -1293,7 +1295,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .action((opts: { note: string; decision: string[]; next: string[]; question: string[]; session?: string }) => {
       const p = open("orchestrator");
       const cp = p.ledger.transaction(() => {
-        for (const text of opts.question) p.ledger.askQuestion({ text, agent_id: "orchestrator" });
+        for (const text of opts.question) {
+          // A checkpoint carries questions over; one that restates an answered question is dropped, not fatal.
+          try {
+            p.ledger.askQuestion({ text, agent_id: "orchestrator" });
+          } catch (err) {
+            deps.err(`Question not carried over: ${(err as Error).message}`);
+          }
+        }
         return p.ledger.addCheckpoint({
           note: opts.note,
           decisions: opts.decision,
