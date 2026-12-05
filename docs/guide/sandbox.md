@@ -1,3 +1,6 @@
+---
+description: What agents' shell commands can write, read and reach under the OS sandbox; restricted mode without one; destructive commands asked one by one with orchid undo; snapshots and orchid restore; and what none of it covers.
+---
 # The agent sandbox, destructive commands and snapshots
 
 Agents run as your Unix user. Three layers keep them from doing damage with that:
@@ -49,7 +52,7 @@ The settings are built in `src/authority/sandbox.ts`:
 - **Network:**
   - Only the project's package registry is reachable. It is found from the lockfile, for example
     `registry.npmjs.org` for package-lock.json.
-  - Set `agentSandbox.allowedDomains` to change the list.
+  - Set allowedDomains under `agentSandbox` to change the list.
   - Forge hosts (GitHub, GitLab) are never on it by default. Pushes and PRs go through the daemon,
     which holds your login ([Agents act through the daemon](authority.md#agents-act-through-the-daemon)).
 - **The daemon socket** (`.orchid/run/agent.sock`) is reachable, so `orchid` commands work.
@@ -59,7 +62,7 @@ The settings are built in `src/authority/sandbox.ts`:
 
 ### Git under the sandbox
 
-Inside its sandbox, Claude Code keeps `.git/worktrees/` read-only, except for worktrees the session
+Inside its sandbox, Claude Code keeps git's worktrees folder (.git/worktrees) read-only, except for worktrees the session
 made itself. That would stop workers committing in stream worktrees Orchid made.
 
 So Orchid moves each stream worktree's git admin folder to `<project>-worktrees/.git-admin/<name>`
