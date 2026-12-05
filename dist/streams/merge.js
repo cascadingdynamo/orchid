@@ -1,3 +1,4 @@
+import { ensureOrchestratorPlace, isMainPlace, orchestratorPlace } from "../git/admin.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
@@ -350,7 +351,7 @@ export function mergeCallerProblem(ledger, root, env, cwd) {
         return "workers do not merge streams";
     const top = git(cwd, ["rev-parse", "--show-toplevel"]);
     const same = (a, b) => path.resolve(a) === path.resolve(b) || (existsSync(a) && existsSync(b) && realpathSync(a) === realpathSync(b));
-    if (top && !same(top, root))
+    if (top && !same(top, root) && !isMainPlace(top, root))
         return `it runs from ${top}, not the main checkout ${root}`;
     return undefined;
 }
@@ -360,6 +361,15 @@ export function syncBase(root, config) {
     const base = baseOf(config);
     if (git(root, ["fetch", "-q", remote, base]) === undefined)
         return `Could not fetch ${remote}/${base}; pull it before merging main into other streams.`;
+    // The orchestrator's place follows the base branch too.
+    if (existsSync(orchestratorPlace(root))) {
+        try {
+            ensureOrchestratorPlace(root, base, remote);
+        }
+        catch {
+            // It has changes of its own (the orchestrator does not edit there): left as it is.
+        }
+    }
     if (git(root, ["rev-parse", "--abbrev-ref", "HEAD"]) !== base || git(root, ["status", "--porcelain", "--untracked-files=no"]))
         return `Fetched ${remote}/${base}; this checkout is not a clean ${base}, so it was left as it is.`;
     return git(root, ["merge", "-q", "--ff-only", `${remote}/${base}`]) === undefined ? `Fetched ${remote}/${base} but could not fast-forward ${base}.` : `${base} is now at ${remote}/${base}.`;

@@ -1,3 +1,4 @@
+import { isMainPlace } from "../git/admin.js";
 import { idleRefusal, isIdle } from "../actors/index.js";
 import { editProblem, isAgentEnv, shellAuthorityProblem, tagWorkerCommand } from "../authority/index.js";
 import { commentsInText } from "../maintenance/comments.js";
@@ -52,7 +53,7 @@ export function hookRole(payload, ctx) {
     const cwd = payload.cwd ?? process.cwd();
     try {
         const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).trim();
-        return normalizePath(top) === ctx.project.paths.root ? "orchestrator" : "worker";
+        return isMainPlace(normalizePath(top), ctx.project.paths.root) ? "orchestrator" : "worker";
     }
     catch {
         return "worker";
@@ -64,7 +65,7 @@ function linkedWorktree(cwd, root) {
         return undefined;
     try {
         const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-        return top && normalizePath(top) !== root ? top : undefined;
+        return top && !isMainPlace(normalizePath(top), root) ? top : undefined;
     }
     catch {
         return undefined;

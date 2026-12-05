@@ -1,3 +1,4 @@
+import { orchestratorPlace } from "../git/admin.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import { withoutSafeGitEnv } from "../git/safe.js";
 import { learnRatio } from "../streams/ratio.js";
@@ -103,6 +104,10 @@ export class Supervisor {
     sandboxPlan;
     backupTimer;
     alerted = new Set();
+    orchestratorCwd() {
+        const root = this.options.project.paths.root;
+        return this.sandboxPlan?.mode === "sandboxed" && existsSync(orchestratorPlace(root)) ? orchestratorPlace(root) : root;
+    }
     alertOnce(key, text) {
         if (this.alerted.has(key))
             return;
@@ -266,7 +271,9 @@ export class Supervisor {
         const prompt = buildOrchestratorPrompt(project, config);
         const binDir = writeOrchidShim(project.paths.dir, config.hookCommand);
         const session = runner.start({
-            cwd: project.paths.root,
+            // Sandboxed, the orchestrator works from its own place, so the main checkout is not the
+            // session's (always writable) cwd (src/git/admin.ts).
+            cwd: this.orchestratorCwd(),
             sessionId: id,
             systemPromptAppend: prompt,
             firstMessage: firstMessage ??
@@ -319,7 +326,7 @@ export class Supervisor {
                 // A worker's command carries its own identity (src/authority/actor.ts); it is judged as the worker wrote it.
                 const ids = ctx.agentId ? { session: ctx.agentId, agent: agent?.id } : undefined;
                 const asked = tool === "Bash" && ids ? { ...input, command: untagWorkerCommand(String(input.command ?? ""), ids) } : input;
-                const cwd = (ctx.agentId ? agent?.worktree_path : undefined) ?? project.paths.root;
+                const cwd = (ctx.agentId ? agent?.worktree_path : undefined) ?? this.orchestratorCwd();
                 if (tool === "Bash")
                     await this.refreshSandbox();
                 // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.

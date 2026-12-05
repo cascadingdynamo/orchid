@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, worktreesRoot } from "../authority/index.js";
 import { backupNow, pruneBackups, snapshotChanges, worktreeBranch, worktreeHead } from "../backup/index.js";
-import { ADMIN_DIR, prepareRepoForSandbox, relocateAdmin } from "../git/admin.js";
+import { ADMIN_DIR, ensureOrchestratorPlace, prepareRepoForSandbox, relocateAdmin } from "../git/admin.js";
 import { checkWorktreePath } from "../git/check-worktree.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { orchidRoot } from "../update/update.js";
@@ -44,6 +44,7 @@ export function prepareSandbox(root, config, support) {
     for (const d of plan.mkdirs)
         mkdirSync(d, { recursive: true });
     relocateAll(root);
+    ensureOrchestratorPlace(root, baseOf(config), remoteOf(config));
     // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
     return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot() });
 }

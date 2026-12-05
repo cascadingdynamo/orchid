@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 /**
  * Git's side of the agent sandbox (src/authority/sandbox.ts).
@@ -12,6 +12,72 @@ import path from "node:path";
  * the main checkout still see it. Commits, refs and objects still go to the shared `.git`.
  */
 export const ADMIN_DIR = ".git-admin";
+/** Where stream worktrees live: `<project>-worktrees/`, beside the project. */
+export function worktreesRoot(root) {
+    return path.join(path.dirname(root), `${path.basename(root)}-worktrees`);
+}
+/**
+ * The orchestrator's own place: a detached worktree of the base branch at
+ * `<project>-worktrees/.orchestrator`. Its session's cwd is here, not the main checkout, because
+ * Claude Code keeps a session's cwd writable inside its sandbox; with the cwd elsewhere the main
+ * checkout gets no write allowance at all. It counts as the main checkout for who-is-calling.
+ */
+export const ORCHESTRATOR_DIR = ".orchestrator";
+export function orchestratorPlace(root) {
+    return path.join(worktreesRoot(root), ORCHESTRATOR_DIR);
+}
+function realOr(p) {
+    try {
+        return realpathSync(p);
+    }
+    catch {
+        return path.resolve(p);
+    }
+}
+/** Whether `dir` (a checkout's top level) is the main checkout or the orchestrator's place. */
+export function isMainPlace(dir, root) {
+    const d = realOr(dir);
+    return d === realOr(root) || d === realOr(orchestratorPlace(root));
+}
+/** The ref the orchestrator's place follows: <remote>/<base>, else <base>, else HEAD. */
+function placeRef(root, base, remote) {
+    for (const ref of [`refs/remotes/${remote}/${base}`, `refs/heads/${base}`]) {
+        try {
+            return git(root, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
+        }
+        catch {
+            // Try the next.
+        }
+    }
+    return git(root, ["rev-parse", "HEAD"]);
+}
+/**
+ * Make the orchestrator's place, or bring it up to the base branch. Git there runs pinned to the
+ * admin folder Orchid made (worktreeGitEnv). The owner's untracked Claude Code settings are linked
+ * in, so the session loads the same local settings as in the main checkout.
+ */
+export function ensureOrchestratorPlace(root, base, remote) {
+    const dir = orchestratorPlace(root);
+    const into = path.join(worktreesRoot(root), ADMIN_DIR);
+    const sha = placeRef(root, base, remote);
+    if (!existsSync(path.join(dir, ".git"))) {
+        mkdirSync(worktreesRoot(root), { recursive: true });
+        git(root, ["worktree", "add", "-q", "--detach", dir, sha]);
+        relocateAdmin(root, dir, into);
+    }
+    else {
+        execFileSync("git", ["checkout", "-q", "--detach", sha], { cwd: dir, env: { ...process.env, ...worktreeGitEnv(root, dir, into) }, stdio: ["ignore", "pipe", "pipe"] });
+    }
+    for (const f of [path.join(".claude", "settings.local.json"), "CLAUDE.local.md"]) {
+        const from = path.join(root, f);
+        const to = path.join(dir, f);
+        if (!existsSync(from) || existsSync(to))
+            continue;
+        mkdirSync(path.dirname(to), { recursive: true });
+        symlinkSync(from, to);
+    }
+    return dir;
+}
 const git = (cwd, args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 /** The admin folder a linked worktree's `.git` file points at, or undefined for a main checkout. */
 export function adminOf(worktree) {
@@ -120,7 +186,7 @@ export function worktreeGitEnv(root, worktree, adminInto) {
 export function worktreePointers(dir) {
     let names = [];
     try {
-        names = readdirSync(dir).filter((n) => !n.startsWith("."));
+        names = readdirSync(dir).filter((n) => !n.startsWith(".") || n === ORCHESTRATOR_DIR);
     }
     catch {
         return [];
