@@ -214,6 +214,15 @@ export class Supervisor {
     if (!session?.updateSandbox || this.sandboxPlan?.mode !== "sandboxed") return;
     const next = prepareSandbox(this.options.project.paths.root, this.options.config, { supported: true, missing: [] });
     if (JSON.stringify(next.settings) === JSON.stringify(this.sandboxPlan.settings)) return;
+    // The main checkout's folder itself stays writable (it is the session's cwd), so a command can
+    // add a new top-level entry there; it is denied from the next command on, and the owner hears of it.
+    const root = this.options.project.paths.root;
+    const was = new Set(this.sandboxPlan.settings?.filesystem.denyWrite ?? []);
+    const added = (next.settings?.filesystem.denyWrite ?? []).filter((d) => !was.has(d) && path.dirname(d) === root);
+    if (added.length) {
+      this.ledger.logEvent("sandbox.new_top_level", { paths: added }, "supervisor");
+      this.emit("alert", `An agent's command made ${added.map((a) => path.basename(a)).join(", ")} at the top of the main checkout. The sandbox cannot stop a new entry there; it is read-only for agents from now on. Check it with git status in ${root}.`);
+    }
     this.sandboxPlan = next;
     try {
       if (next.settings) await session.updateSandbox(next.settings);
