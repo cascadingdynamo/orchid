@@ -3,7 +3,8 @@ import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
-import { cleanupMerged, ledgerRecorder, removedTip, restoreBranch, tidyBranches } from "../../src/git/branches.js";
+import { cleanupMerged, ledgerRecorder, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../../src/git/branches.js";
+import { FakePullRequests } from "../../src/forge/pulls.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
 
@@ -88,11 +89,12 @@ describe("branch upkeep", () => {
     w.branch("live", 40);
     const idleTip = git(w.root, "rev-parse", "idle");
     const merged = git(w.root, "rev-parse", "--short=7", "old-merged");
-    const dry = tidyBranches(w.place, { days: 14, keep: new Set(["live"]), dryRun: true });
+    const owned = new Map([["old-merged", { merged: true }], ["idle", { merged: false }], ["recent", { merged: false }], ["live", { merged: false }]]);
+    const dry = tidyBranches(w.place, { days: 14, owned, keep: new Set(["live"]), dryRun: true });
     expect(dry.done).toEqual(["would archive idle (no commits for 20 days) as refs/archive/idle", "would delete merged branch old-merged"]);
     expect(w.has(w.root, "idle")).toBe(true);
 
-    const r = tidyBranches(w.place, { days: 14, keep: new Set(["live"]) });
+    const r = tidyBranches(w.place, { days: 14, owned, keep: new Set(["live"]) });
     expect(r.done).toEqual(["archived idle (no commits for 20 days) as refs/archive/idle on origin", `deleted local branch old-merged (was at ${merged})`, `deleted origin/old-merged (was at ${merged})`]);
     for (const gone of ["idle", "old-merged"]) {
       expect(w.has(w.root, gone)).toBe(false);
@@ -109,6 +111,36 @@ describe("branch upkeep", () => {
     expect(restoreBranch({ ...w.place, root: clone }, "idle")).toBe(`Restored idle at ${idleTip.slice(0, 7)}, here and on origin.`);
     expect(git(w.remote, "rev-parse", "refs/heads/idle")).toBe(idleTip);
     expect(() => restoreBranch(w.place, "never-there")).toThrow("No record of never-there");
+  });
+
+  it("tidies only branches Orchid made, never one with an open PR, and never calls a branch without commits merged", async () => {
+    const w = world();
+    // Not Orchid's: someone's PR head, gh-pages, a release branch. All old, some merged.
+    w.branch("gh-pages", 40);
+    w.branch("release/1.x", 40, true);
+    w.branch("someone/fix", 40);
+    // Orchid's: a stream branch with an open PR, and a fresh stream branch with no commits yet.
+    w.branch("orchid/open-pr", 40);
+    git(w.root, "branch", "orchid/fresh", "main");
+    git(w.root, "push", "-q", "origin", "orchid/fresh");
+    const ledger = new Ledger(":memory:");
+    ledger.addStream({ id: "open-pr", branch: "orchid/open-pr" });
+    ledger.addStream({ id: "fresh", branch: "orchid/fresh" });
+    ledger.updateStream("open-pr", { status: "dropped" });
+    ledger.updateStream("fresh", { status: "dropped" });
+    const owned = orchidBranches(ledger);
+    expect([...owned.keys()].sort()).toEqual(["orchid/fresh", "orchid/open-pr"]);
+    const pulls = new FakePullRequests();
+    await pulls.create({ head: "orchid/open-pr", base: "main", title: "x", body: "" });
+    const openPr = await openPrBranches(pulls, [...owned.keys()]);
+    expect([...openPr]).toEqual(["orchid/open-pr"]);
+    const r = tidyBranches(w.place, { days: 14, owned, openPr });
+    for (const kept of ["gh-pages", "release/1.x", "someone/fix", "orchid/open-pr", "orchid/fresh"]) {
+      expect(w.has(w.root, kept), kept).toBe(true);
+      expect(w.has(w.remote, kept), kept).toBe(true);
+    }
+    expect(r.done).toEqual([]);
+    expect(r.left).toEqual(["orchid/open-pr: has an open pull request, so kept."]);
   });
 
   it("is on by default, after 14 days, and can be turned off", () => {

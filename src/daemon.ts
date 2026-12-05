@@ -3,7 +3,7 @@ import type { PullRequests } from "./forge/pulls.js";
 import type { CiSource } from "./github/ci.js";
 import { baseOf, releaseGates, remoteOf } from "./streams/merge.js";
 import { landReady } from "./streams/land.js";
-import { ledgerRecorder, liveBranches, tidyBranches } from "./git/branches.js";
+import { ledgerRecorder, liveBranches, openPrBranches, orchidBranches, tidyBranches } from "./git/branches.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -130,7 +130,7 @@ export interface Daemon {
   /** Merge finished streams whose PRs may land (also every 5 minutes). */
   land(): Promise<void>;
   /** Delete merged branches and archive idle unmerged ones, at most once a day (checked every hour). */
-  tidyBranches(now?: number): void;
+  tidyBranches(now?: number): Promise<void>;
   /** Look for a new Orchid release (at most daily) and offer it; request the update once approved (also every hour). */
   offerUpdates(now?: number): void;
   stop(): Promise<void>;
@@ -458,7 +458,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   timers.push(landTimer);
 
   // Branch upkeep, once a day where branches.cleanup is on.
-  const tidy = (now = Date.now()) => {
+  const tidy = async (now = Date.now()) => {
     for (const r of running) {
       try {
         const cfg = loadConfig(r.project.paths.root);
@@ -466,7 +466,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const last = r.project.ledger.getSetting("branches.tidied");
         if (last && now - Date.parse(last) < 86_400_000) continue;
         r.project.ledger.setSetting("branches.tidied", new Date(now).toISOString());
-        const report = tidyBranches({ root: r.project.paths.root, remote: remoteOf(cfg), base: baseOf(cfg) }, { days: cfg.branches.archiveAfterDays, keep: liveBranches(r.project.ledger), now, record: ledgerRecorder(r.project.ledger) });
+        const root = r.project.paths.root;
+        const owned = orchidBranches(r.project.ledger);
+        const forge = options.forge ? options.forge(root) : projectForge(root, cfg);
+        const openPr = forge ? await openPrBranches(forge.pulls(), owned.keys()) : undefined;
+        const report = tidyBranches({ root, remote: remoteOf(cfg), base: baseOf(cfg) }, { days: cfg.branches.archiveAfterDays, owned, openPr, keep: liveBranches(r.project.ledger), now, record: ledgerRecorder(r.project.ledger) });
         if (report.done.length || report.left.length) {
           r.project.ledger.logEvent("branches.tidied", { done: report.done, left: report.left }, "supervisor");
           log(`[${r.entry.name}] Branches: ${[...report.done, ...report.left].join("; ")}.`);
@@ -488,7 +492,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const sweepTimer = setInterval(() => {
     if (options.checkUpdates) offerUpdates();
     sweep();
-    tidy();
+    void tidy();
     void releases();
   }, 3_600_000);
   sweepTimer.unref?.();
