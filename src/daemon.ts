@@ -16,7 +16,7 @@ import type { PushNotifier } from "./discord/notify.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
-import { clearSupervisorLock, writeSupervisorLock } from "./authority/index.js";
+import { clearSupervisorLock, ensureSupervisorLock, writeSupervisorLock } from "./authority/index.js";
 import { ownerInteraction } from "./authority/applied.js";
 import { OwnerWatch, type Forgery } from "./authority/watch.js";
 import { enterIdle } from "./actors/index.js";
@@ -209,11 +209,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (supervisor) {
       // While agents run here, owner authority comes from Discord (docs/guide/authority.md): the
       // lock tells the CLI so, and the watch puts back owner writes the daemon did not make.
-      writeSupervisorLock(project.paths.dir, { discord: !!bot });
+      const lock = writeSupervisorLock(project.paths.dir, { discord: !!bot });
       watch = new OwnerWatch(project.ledger, project.paths.root);
       watch.start();
       const w = watch;
-      const check = () => void w.check((found) => forged(project, bot, (t) => log(`[${entry.name}] ${t}`), found));
+      const say = (t: string) => log(`[${entry.name}] ${t}`);
+      const check = () => {
+        // The lock says agents run here; one deleted or changed would let a shell pass for the owner.
+        const tampered = ensureSupervisorLock(project.paths.dir, lock);
+        if (tampered) lockTampered(project, bot, say, tampered);
+        w.check((found) => forged(project, bot, say, found));
+      };
       checks.push(check);
       if ((options.watchMs ?? 3000) > 0) {
         const timer = setInterval(check, options.watchMs ?? 3000);
@@ -688,6 +694,14 @@ function forged(project: Project, bot: ControlBot | undefined, log: (text: strin
     `Something changed your decisions without you, and Orchid put them back: ${list}. ` +
     `Idle is on, so no new work starts${running.length ? `; running: ${running.join(", ")}` : ""}. ` +
     "An agent may have written the ledger or the config directly. If it was you, do it again from Discord, or stop Orchid first; then turn Idle off.";
+  log(text);
+  void bot?.alert(text);
+}
+
+/** The supervisor lock was deleted or changed: it is back; say so once, in #alerts. */
+function lockTampered(project: Project, bot: ControlBot | undefined, log: (text: string) => void, what: string): void {
+  project.ledger.logEvent("authority.lock_tampered", { what }, "supervisor");
+  const text = `Orchid's lock (.orchid/supervisor.json) was tampered with: ${what}. It is back. Without it a shell could pass for you; owner actions taken meanwhile are checked and put back.`;
   log(text);
   void bot?.alert(text);
 }

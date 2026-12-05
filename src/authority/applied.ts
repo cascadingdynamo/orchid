@@ -70,7 +70,13 @@ export function isOwnerSetting(key: string): boolean {
 /** The actor label only the daemon writes, for what the owner did in Discord. */
 export const DISCORD_OWNER_LABEL = "owner (Discord)";
 
-/** Events that claim to be the owner's Discord decisions, or the daemon's record of one. */
+/** The event a gate writes when it first acts on an owner's answer (src/ledger/answers.ts). */
+export const ANSWER_USED_EVENT = "owner.answer_used";
+
+/**
+ * Events that claim to be the owner's Discord decisions, the daemon's record of one, an owner-only
+ * action (`owner.action`, written by the CLI as it acts) or a gate acting on an owner's answer.
+ */
 export function isOwnerEvent(kind: string, actor: string): boolean {
-  return actor === DISCORD_OWNER_LABEL || kind === "authority.owner_applied";
+  return actor === DISCORD_OWNER_LABEL || kind === "authority.owner_applied" || kind.startsWith("owner.");
 }

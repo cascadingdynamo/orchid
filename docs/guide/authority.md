@@ -11,10 +11,18 @@ write asks it ([the decision](../decisions/2026-12-05-one-authority-check.md)).
 
 You, when the shell has none of the variables Orchid gives its agents (ORCHID_ROLE,
 ORCHID_SESSION_ID, ORCHID_SUPERVISED) and Orchid is not running agents for the project. While the
-daemon supervises the project (it keeps `.orchid/supervisor.json` with its process id), a shell
-without those variables could be an agent that dropped them, so Orchid does not take it for you:
-see [While Orchid runs agents](#while-orchid-runs-agents). In Discord only `DISCORD_OWNER_ID` is
-you.
+daemon supervises the project (it keeps `.orchid/supervisor.json` with its process id and a copy
+in the ledger, and puts either back within seconds if it is deleted or changed, with an alert), a
+shell without those variables could be an agent that dropped them, so Orchid does not take it for
+you: see [While Orchid runs agents](#while-orchid-runs-agents). In Discord only `DISCORD_OWNER_ID`
+is you.
+
+On Linux Orchid also asks the operating system. A process is an agent, whatever its variables
+say, when the daemon is one of its ancestors, when an ancestor was started with an agent's
+variables (a process's starting environment cannot be changed from outside it), or when it runs
+inside the daemon's systemd service (the daemon records its cgroup at start). If Orchid cannot
+read the process's cgroup while agents run, it counts it as an agent. Your terminal is outside all
+of these. On Windows, macOS or without /proc, the variables and the lock decide.
 
 Otherwise it is an agent. A worker is named by its own session: Claude Code runs a subagent's
 tools in the orchestrator's process, so Orchid puts `ORCHID_ROLE=worker`, the worker's session and
@@ -27,8 +35,10 @@ worker the ledger cannot name.
 
 Your decisions come from Discord. An owner-only command typed in a terminal does not act: it posts
 "You ran `<command>` in a terminal. Apply it?" in #inbox and prints "Confirm in Discord". Run
-there applies it, in the daemon's own process; the recommendation is Run when the command came from
-an interactive terminal (agents have none) and Decline otherwise. Without Discord nobody can
+there applies it, in the daemon's own process. The recommendation is Run only when the operating
+system places the shell outside Orchid's agents (above), and only if you typed it in the last two
+minutes; otherwise Decline. A terminal is no sign: an agent can open one. A shell the OS places
+inside an agent is refused outright. Without Discord nobody can
 confirm it, so the command refuses: stop Orchid and run it again, or fix Discord and run it again.
 With no supervisor running there are no agents, and your terminal acts as before.
 
@@ -73,6 +83,21 @@ These are refused before they run, for the orchestrator and workers alike:
   rm, `sed -i`, `perl -i`, or `git checkout|restore <rev> -- <file>` (or `.`), in the main
   checkout or a worktree.
 - A worker leaving its worktree with cd, pushd, `git -C`, `--git-dir`, `--work-tree` or `env -C`.
+- Git options and subcommands that run a program: any option whose name has exec, pager, cmd,
+  command, program, tool, editor, filter, template, upload-pack or receive-pack in it
+  (`--open-files-in-pager`, `rebase --exec`, `--upload-pack`, `difftool --extcmd` ...), `rebase -x`,
+  `grep -O`, `clone -u`, `ext::` remotes, `bisect run`, `submodule foreach`, `filter-branch`,
+  `difftool`, `mergetool`, `daemon`, `instaweb`. `--no-pager`, `--filter` and `--diff-filter` are
+  fine.
+- The orchestrator's git writing the main checkout's files at all: checkout, switch, restore,
+  reset, merge, rebase, cherry-pick, revert, read-tree, stash, am, apply, pull, clean, rm, mv,
+  update-index and checkout-index (their read-only forms, like `stash list` and `apply --check`,
+  are fine). Its work lands through PRs, from a stream's worktree.
+- A PR that changes a protected file landing without you: auto-land, `orchid stream merge` and
+  `orchid stream pr` look at the branch's diff, and a change to `.claude/settings*.json`, the owner
+  keys of orchid.config.json, the purpose, git's config or the ledger asks you once per PR (again
+  only if those changes differ), with the diff summary and Reject recommended. It lands only on
+  your yes.
 
 ## What is detected and put back
 
@@ -86,13 +111,40 @@ not make is put back, logged as `authority.forgery_detected`, reported once in #
 changed and when, and Idle goes on so no new work starts. A gate that read a forged answer in the
 seconds before it was put back may already have moved; the alert names it so you can look.
 
-This also catches you: if you edit the owner keys of orchid.config.json by hand while Orchid runs,
-they are put back. Stop Orchid first, or ask for the change in Discord.
+It watches actions as well as state, so changing a decision, acting on it and changing it back
+between two checks is still seen:
+
+- Every owner-only command the CLI lets through is recorded as an `owner.action` event before it
+  acts. One the daemon did not run itself (from Discord) is forged: the tasks and streams it names
+  go back to their status, a task it created out of the inbox goes back to the inbox, and what
+  cannot be put back (a release, archived files, applied adoption drafts) is named in the alert
+  with how to undo it.
+- Every gate that first acts on one of your answers records `owner.answer_used`. An answer the
+  daemon did not apply from Discord (and that was not there when it started) is forged, even if it
+  was put back before the watch looked; the alert says what the question unblocked.
+- Deleted ledger events (a gap in their ids), and `.claude/settings*.json` in the main checkout,
+  which are put back whole.
+
+This also catches you: if you edit the owner keys of orchid.config.json or Claude Code's settings
+by hand while Orchid runs, they are put back. Stop Orchid first, or ask for the change in Discord.
+
+## At a glance
+
+| What | Enforced (refused before it runs) | Detected and put back | The limit |
+| --- | --- | --- | --- |
+| Owner-only commands from an agent | Yes, by variables, and on Linux by process tree and service | `owner.action` events the daemon did not run | An agent that leaves the tree and the service (`systemd-run --user`, a double fork) and forges the lock is only detected |
+| Your answers | Only you answer; gates read only your answers | Changed answers, and answers acted on that you never gave | A gate may act in the seconds before the check |
+| Idle, purpose, goals, config owner keys, Claude Code settings | Agents' edits and shell writes | Any change the daemon did not make | Same window |
+| Git running programs, or writing the main checkout | Options, subcommands and config keys above | | A program an agent may run (node, python) can run git itself |
+| Protected files on a branch | Held for your yes before landing | | |
+| The lock | | Put back within seconds, with an alert | |
 
 ## The limit, and the sandbox
 
 None of this holds against an agent that sets out to get around it: it runs as you, so it can
-read and write what you can. The aim is that no easy path gives an agent your authority and that
-anything it forges is seen and undone. Keeping agents apart from your user needs an operating
+read and write what you can, including the ledger the watch reads and the events it checks; a
+careful forger can leave no trace in either. The process checks rest on Linux's /proc and cgroups,
+which an agent running as you can also step out of. The aim is that no easy path gives an agent
+your authority and that anything it forges by an ordinary path is seen and undone. Keeping agents apart from your user needs an operating
 system sandbox (a separate user or container), which is
 [issue #80](https://github.com/cascadingdynamo/orchid/issues/80).

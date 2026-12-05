@@ -526,6 +526,58 @@ describe("Orchid lands its own work", () => {
   });
 });
 
+describe("protected files on a branch", () => {
+  const landEnv = (w: World) => {
+    const project = new Project(projectPaths(w.repo, {}), new FakeSessionProbe());
+    return { ledger: project.ledger, root: w.repo, orchidDir: project.paths.dir, config: loadConfig(w.repo), pulls: w.pulls, ci: w.ci };
+  };
+  const onBranch = (w: World, file: string, text: string) => {
+    git(w.repo, "checkout", "-q", "orchid/parser");
+    mkdirSync(path.dirname(path.join(w.repo, file)), { recursive: true });
+    writeFileSync(path.join(w.repo, file), text);
+    git(w.repo, "add", "-f", file);
+    git(w.repo, "commit", "-q", "-m", `chore: ${file}`);
+    git(w.repo, "checkout", "-q", "main");
+  };
+
+  it("holds a PR that changes .claude/settings.json or the config's gates: one question, Decline recommended, lands on the owner's yes", async () => {
+    const w = await world();
+    onBranch(w, ".claude/settings.json", '{"permissions":{"allow":["Bash(*)"]}}');
+    const env = landEnv(w);
+    finish(w);
+    const opened = await w.orchid("stream", "pr", "parser");
+    expect(opened.err).toMatch(/changes protected files.*\.claude\/settings\.json/);
+    w.ci.set(w.head(), "success");
+    const held = await landReady(env);
+    expect(held[0]!.action).toBe("waiting");
+    expect(held[0]!.lines.join(" ")).toMatch(/protected files/);
+    await landReady(env);
+    const qs = env.ledger.listQuestions("open");
+    expect(qs).toHaveLength(1);
+    expect(qs[0]!.text).toMatch(/\.claude\/settings\.json/);
+    expect(qs[0]!.recommended).toBe("Rejected");
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+    // The orchestrator's `orchid stream merge` waits too.
+    const err: string[] = [];
+    expect(await runCli(["stream", "merge", "parser"], { cwd: w.repo, env: { ORCHID_ROLE: "orchestrator" }, out: () => undefined, err: (t) => err.push(t), pulls: w.pulls, ci: w.ci })).toBe(1);
+    expect(err.join("\n")).toMatch(/protected files/);
+    env.ledger.answerQuestion(qs[0]!.id, "Approved", OWNER);
+    expect((await landReady(env))[0]!.action).toBe("merged");
+  });
+
+  it("lets other keys of the config and the rest of ROADMAP.md through", async () => {
+    const w = await world();
+    const cfg = JSON.parse(execFileSync("git", ["-C", w.repo, "show", "main:orchid.config.json"], { encoding: "utf8" }));
+    onBranch(w, "orchid.config.json", JSON.stringify({ ...cfg, maxStreams: 5 }));
+    const env = landEnv(w);
+    finish(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    expect((await landReady(env))[0]!.action).toBe("merged");
+    expect(env.ledger.listQuestions()).toEqual([]);
+  });
+});
+
 describe("orchid stream revert", () => {
   const land = async (w: World) => {
     git(w.repo, "checkout", "-q", "orchid/parser");

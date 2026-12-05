@@ -1,8 +1,8 @@
 ---
-description: One authority module decides who is calling (owner, orchestrator, worker, unconfirmed) and holds the one list of owner-only actions, reserved question tags and protected paths; while agents run, owner authority comes from Discord and the daemon puts back forged owner writes.
+description: One authority module decides who is calling (owner, orchestrator, worker, unconfirmed) and holds the one list of owner-only actions, reserved question tags and protected paths; while agents run, owner authority comes from Discord the OS (process tree, service cgroup) tells agents apart on Linux, and the daemon puts back forged owner writes and actions.
 topic: authority owner-only checks who is calling
 status: active
-areas: src/authority, src/ledger, src/cli, src/hooks, src/supervisor, src/discord
+areas: src/authority, src/ledger, src/cli, src/hooks, src/supervisor, src/discord, src/streams
 ---
 # 2026-12-05: One authority check
 
@@ -89,10 +89,48 @@ owner's user is an OS sandbox, #80, out of scope here.
   ORCHID_AGENT_ID=<ledger id>`, and judge it without the prefix. Workers may not leave their
   worktree; independence uses the resolved agent and refuses an unnamed worker.
 
+## Round 2: the OS, owner actions, and git
+
+A third review got around this by design: an agent deleted `.orchid/supervisor.json`, dropped its
+variables and ran `orchid task promote T13`, which acted and left nothing the watch read; and it
+forged an archive answer in the ledger, ran `orchid archive apply`, and put the answer back before
+the watch looked. It also found git running programs (`grep --open-files-in-pager`, `rebase
+--exec`, `bisect run`, `--upload-pack`, `ext::` ...), the orchestrator rewriting protected files
+through `git checkout <rev> .claude`, `reset --hard` or a merge in the main checkout, and protected
+changes on a branch landing unchecked.
+
+- **Agents are told apart by the OS** (`os.ts`). On Linux a process is an agent when the daemon
+  is an ancestor, an ancestor started with an agent's variables, or it runs in the daemon's
+  systemd service (the daemon records its cgroup in the lock); an unreadable cgroup while agents
+  run counts as an agent. Elsewhere the variables and lock decide. The lock has a ledger copy, and
+  the daemon puts both back every tick (`authority.lock_tampered`).
+- **Owner actions are watched, not only state.** `requireOwner` records each allowed owner-only
+  action as an `owner.action` event (the CLI installs the recorder), and `consumeAnswer` records
+  `owner.answer_used` the first time a gate acts on an answer. The watch checks both against the
+  daemon's memory (what it ran from Discord, the answers it applied or found at start): anything
+  else is forged, alerted, Idle goes on, and what can be put back is (task and stream statuses,
+  besides answers, settings and config); what cannot (a release, archived files) is named with
+  how to undo it. A gap in the event ids and `.claude/settings*.json` are watched too.
+- **Git**: options whose names say they take a program, the subcommands that exist to run one,
+  and every working-tree-writing subcommand for the orchestrator in the main checkout are refused
+  (`bash.ts`). Landing goes through PRs.
+- **Protected changes on a branch** wait for the owner (`protectedHold` in src/streams/land.ts):
+  one question per PR, asked again only if those changes differ, Reject recommended; the check is
+  `protectedChange` on the same list.
+- **The Run recommendation** for a terminal command comes from the OS check, not from whether a
+  terminal is attached (a pseudo-terminal is easy to open).
+
+Limits, stated plainly: an agent runs as the owner's user. It can leave the process tree (double
+fork) and the service (`systemd-run --user`), and it can rewrite or delete the ledger rows and
+events the watch reads, so a careful forger can leave no trace. These checks close the easy paths
+and catch forgery by ordinary means; separating agents from the owner's user is the OS sandbox,
+#80.
+
 ## Extending it
 
 A new owner-only power: add an entry to `OWNER_ONLY` and call `requireOwner` where the power is
-used; from a terminal while agents run it becomes a Discord confirm with no further work. A new
+used; from a terminal while agents run it becomes a Discord confirm, and the watch checks it, with
+no further work (add an undo line to `UNDO` in watch.ts if its effect cannot be put back). A new
 owner-only ledger setting: add it to `isOwnerSetting` (src/authority/applied.ts) so the watch
 guards it. A new Orchid question tag: give it a `:` and it is reserved. A new protected file: add it to
 `src/authority/paths.ts`.

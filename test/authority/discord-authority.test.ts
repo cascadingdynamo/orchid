@@ -57,10 +57,10 @@ describe("A: owner authority comes from Discord while a supervisor runs", () => 
     }
   });
 
-  it("recommends Run when the command came from an interactive terminal", async () => {
+  it("recommends Run only when the OS places the shell outside Orchid's agents", async () => {
     const repo = tempRepo();
     const out: string[] = [];
-    await runCli(["idle"], { cwd: repo, env: {}, out: (t) => out.push(t), err: () => {}, supervision: () => RUNNING, interactive: true });
+    await runCli(["idle"], { cwd: repo, env: {}, out: (t) => out.push(t), err: () => {}, supervision: () => RUNNING, processCheck: () => "outside" });
     const l = ledgerOf(repo);
     expect(l.listQuestions().find((q) => q.agent_id === "terminal:confirm")).toMatchObject({ recommended: "Run" });
     l.close();

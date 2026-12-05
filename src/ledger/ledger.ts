@@ -281,8 +281,13 @@ export interface OwnerQuestionRow {
 export interface OwnerState {
   questions: OwnerQuestionRow[];
   settings: { key: string; value: string }[];
-  events: { id: number; ts: string; actor: string; kind: string }[];
+  events: { id: number; ts: string; actor: string; kind: string; payload: string }[];
   lastEvent: number;
+  /** How many events exist in the window read: fewer than the ids span means some were deleted. */
+  eventCount: number;
+  /** Every task's and stream's status, so the watch can put back what a forged owner action moved. */
+  tasks: { id: string; status: string }[];
+  streams: { id: string; status: string }[];
 }
 
 export class Ledger {
@@ -849,8 +854,16 @@ export class Ledger {
     const lastEvent = this.lastEventId() ?? 0;
     const questions = this.db.prepare("SELECT id, status, answer, answered_by, answered_at FROM questions").all() as unknown as OwnerQuestionRow[];
     const settings = (this.db.prepare("SELECT key, value FROM kv").all() as unknown as { key: string; value: string }[]).filter((r) => isOwnerSetting(r.key));
-    const events = (this.db.prepare("SELECT id, ts, actor, kind FROM events WHERE id > ? AND id <= ? ORDER BY id").all(afterEvent, lastEvent) as unknown as { id: number; ts: string; actor: string; kind: string }[]).filter((e) => isOwnerEvent(e.kind, e.actor));
-    return { questions, settings, events, lastEvent };
+    const all = this.db.prepare("SELECT id, ts, actor, kind, payload FROM events WHERE id > ? AND id <= ? ORDER BY id").all(afterEvent, lastEvent) as unknown as { id: number; ts: string; actor: string; kind: string; payload: string }[];
+    const events = all.filter((e) => isOwnerEvent(e.kind, e.actor));
+    const tasks = this.db.prepare("SELECT id, status FROM tasks").all() as unknown as { id: string; status: string }[];
+    const streams = this.db.prepare("SELECT id, status FROM streams").all() as unknown as { id: string; status: string }[];
+    return { questions, settings, events, lastEvent, eventCount: all.length, tasks, streams };
+  }
+
+  /** Put a task's or stream's status back as it was before a forged owner action. For the watch only. */
+  restoreStatus(table: "tasks" | "streams", id: string, status: string): void {
+    this.db.prepare(`UPDATE ${table} SET status = ? WHERE id = ?`).run(status, id);
   }
 
   /** Put a question's answer fields back as they were (no row before: open, unanswered). For the watch only. */

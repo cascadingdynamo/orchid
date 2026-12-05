@@ -76,6 +76,25 @@ describe("shell authority: the same refusals for both roles", () => {
     ["perl -pi -e s/a/b/ .claude/settings.json", /perl/],
     ["echo x > ROADMAP.md", /purpose section/],
     ["echo x > .orchid/orchid.db", /ledger/],
+    // Round 2: git options and subcommands that run programs.
+    ["git grep --open-files-in-pager='sh -c x' foo", /runs a program/],
+    ["git grep -Ox foo", /runs a program/],
+    ["git rebase --exec 'orchid idle' HEAD~1", /runs a program/],
+    ["git rebase -x 'orchid idle' HEAD~1", /runs a program/],
+    ["git bisect run ./evil.sh", /runs a program/],
+    ["git submodule foreach 'orchid idle'", /runs a program/],
+    ["git difftool -x evil HEAD", /runs a program/],
+    ["git difftool --extcmd=evil HEAD", /runs a program/],
+    ["git filter-branch --tree-filter evil HEAD", /runs a program/],
+    ["git mergetool --tool=evil", /runs a program/],
+    ["git fetch --upload-pack='sh -c x' origin", /runs a program/],
+    ["git push --receive-pack='sh -c x' origin", /runs a program/],
+    ["git clone -u 'sh -c x' origin /tmp/c", /runs a program/],
+    ["git fetch 'ext::sh -c x' main", /runs a program/],
+    ["git daemon --base-path=.", /runs a program/],
+    ["git instaweb", /runs a program/],
+    ["git clone --template=/tmp/t origin /tmp/c", /runs a program/],
+    ["git -c alias.x='!x' x", /run a program/],
   ];
 
   it.each(refused)("refuses `%s` for the orchestrator and for a worker", (command, why) => {
@@ -89,9 +108,10 @@ describe("shell authority: the same refusals for both roles", () => {
     "git -c user.name=x commit -m 'x'",
     "git config --get alias.z",
     "git config user.email",
-    "git checkout -b feature",
-    "git checkout HEAD~1 -- src/a.ts",
-    "git restore src/a.ts",
+    "git --no-pager log",
+    "git log --oneline -5",
+    "git rev-list --filter=blob:none HEAD",
+    "git stash list",
     "echo hi > notes.txt",
     "cp a.txt b.txt",
     "sed -n 1,5p orchid.config.json",
@@ -102,6 +122,40 @@ describe("shell authority: the same refusals for both roles", () => {
   it.each(allowed)("allows `%s`", (command) => {
     expect(work(command)).toBeUndefined();
     expect(orch(command)).toBeUndefined();
+  });
+
+  it("the orchestrator's git writes no working tree in the main checkout: landing goes through PRs", () => {
+    for (const c of [
+      "git checkout evil .claude",
+      "git checkout -b feature",
+      "git switch other",
+      "git restore src/a.ts",
+      "git reset --hard HEAD~1",
+      "git merge evil",
+      "git rebase main",
+      "git cherry-pick abc123",
+      "git revert abc123",
+      "git read-tree -um HEAD evil",
+      "git stash",
+      "git stash pop",
+      "git am x.patch",
+      "git apply x.patch",
+      "git pull",
+      "git clean -fdx",
+      "git rm a.txt",
+      "git mv a.txt b.txt",
+      "git update-index --assume-unchanged a",
+      "git checkout-index -a -f",
+      `cd ${path.join(repo, "src")} && git reset --hard`,
+      `git -C ${repo} merge evil`,
+    ]) {
+      expect(orch(c), c).toMatch(/main checkout/);
+    }
+    // In a worktree it may, and a worker in its own may too.
+    expect(orch(`git -C ${wt} checkout -b feature`)).toBeUndefined();
+    for (const c of ["git checkout -b feature", "git restore src/a.ts", "git checkout HEAD~1 -- src/a.ts", "git merge main", "git stash"]) expect(work(c), c).toBeUndefined();
+    // Reading is fine.
+    for (const c of ["git stash list", "git apply --check x.patch", "git status", "git diff", "git log"]) expect(orch(c), c).toBeUndefined();
   });
 
   it("keeps a worker in its worktree: cd, pushd, git -C, --git-dir and --work-tree", () => {

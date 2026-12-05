@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Actor } from "./actor.js";
 
 /**
@@ -47,9 +48,24 @@ export function ownerOnlyProblem(who: Actor, action: OwnerOnlyAction): string | 
   return who.kind === "owner" ? undefined : OWNER_ONLY[action];
 }
 
-/** Throw the action's refusal unless `who` is the owner. */
+/**
+ * Where an allowed owner-only action is recorded. The CLI records each one as an `owner.action`
+ * event before it acts, so the daemon's watch (watch.ts) can tell an owner action it authorized
+ * (its own process, from Discord) from one taken by a shell that only looked like the owner.
+ */
+const actionLog = new AsyncLocalStorage<(action: OwnerOnlyAction) => void>();
+
+export function withOwnerActionLog<T>(record: (action: OwnerOnlyAction) => void, run: () => T): T {
+  return actionLog.run(record, run);
+}
+
+/** The event kind every allowed owner-only action is recorded under. */
+export const OWNER_ACTION_EVENT = "owner.action";
+
+/** Throw the action's refusal unless `who` is the owner; record it when they are. */
 export function requireOwner(who: Actor, action: OwnerOnlyAction): void {
   if (who.kind === "unconfirmed") throw new ConfirmInDiscord(action);
   const problem = ownerOnlyProblem(who, action);
   if (problem) throw new Error(problem);
+  actionLog.getStore()?.(action);
 }

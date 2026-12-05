@@ -102,6 +102,46 @@ function writeProblem(word: string, dir: string, scope: ShellScope, asTree = fal
 
 const positional = (args: string[]) => args.filter((a) => !a.startsWith("-"));
 
+/**
+ * Git option names that hand git a program to run (`--exec`, `--open-files-in-pager`,
+ * `--upload-pack`, `--extcmd`, `--tool`, `--template` with its hooks ...). Matched by name, so a
+ * new option of the same kind is refused too. `--filter` (partial clone) and `--diff-filter` only
+ * select objects.
+ */
+const EXEC_OPTION = /exec|pager|cmd|command|program|tool|editor|filter|upload-pack|receive-pack|template/;
+const execOption = (name: string) => name !== "--no-pager" && name !== "--filter" && name !== "--diff-filter" && EXEC_OPTION.test(name.toLowerCase());
+/** Short options that take a program, per subcommand. */
+const EXEC_SHORT: Record<string, RegExp> = { rebase: /^-[a-zA-Z]*x/, grep: /^-[a-zA-Z]*O/, clone: /^-u/, fetch: /^-u/, "ls-remote": /^-u/, archive: /^-u/, difftool: /^-[a-zA-Z]*x/ };
+/** Subcommands that exist to run programs or serve the repository. */
+const EXEC_SUBS = new Set(["filter-branch", "difftool", "mergetool", "daemon", "instaweb", "web--browse", "send-email", "http-backend", "shell", "upload-pack", "receive-pack"]);
+const EXEC_SUB_ACTIONS: Record<string, string> = { bisect: "run", submodule: "foreach" };
+
+/**
+ * Subcommands that write the working tree (or index). The orchestrator runs none of them in the
+ * main checkout: `git checkout evil .claude`, `git reset --hard <rev>`, a merge or a stash pop
+ * would rewrite protected files there. Its work lands through PRs.
+ */
+const TREE_WRITERS = new Set(["checkout", "switch", "restore", "reset", "merge", "rebase", "cherry-pick", "revert", "read-tree", "stash", "am", "apply", "pull", "clean", "rm", "mv", "update-index", "checkout-index"]);
+
+/** The read-only forms of those subcommands. */
+function readsOnly(sub: string, args: string[]): boolean {
+  if (sub === "stash") return ["list", "show"].includes(args[0] ?? "");
+  if (sub === "apply") return !args.includes("--apply") && args.some((a) => ["--check", "--stat", "--numstat", "--summary"].includes(a));
+  if (sub === "clean") return args.some((a) => a === "--dry-run" || /^-[a-zA-Z]*n/.test(a)) && !args.some((a) => /^-[a-zA-Z]*f/.test(a) || a === "--force");
+  return false;
+}
+
+/** Whether `dir` is in the main checkout, and not in a worktree nested inside it. Unknown counts as the main checkout. */
+function inMainCheckout(root: string, dir: string): boolean {
+  if (dir === UNKNOWN) return true;
+  if (!insideDir(root, dir)) return false;
+  const top = real(root);
+  for (let d = real(dir); d !== top && d.startsWith(top); d = path.dirname(d)) {
+    if (existsSync(path.join(d, ".git"))) return false;
+  }
+  return true;
+}
+
 /** A worker's directory change that leaves its worktree. */
 function leaves(scope: ShellScope, dir: string, to: string | undefined): string | undefined {
   if (scope.kind !== "worker" || !scope.worktree || to === undefined) return undefined;
@@ -112,12 +152,18 @@ function leaves(scope: ShellScope, dir: string, to: string | undefined): string 
 
 function gitProblem(words: string[], at: Where, scope: ShellScope): string | undefined {
   let dir = at.dir;
+  /** Where git would write the working tree: `-C`, `--work-tree`, or the repository `--git-dir` names. */
+  const trees: string[] = [];
   let i = 1;
   for (; i < words.length && words[i]!.startsWith("-"); i++) {
     const a = words[i]!;
     const [flag, inline] = a.includes("=") ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : [a, undefined];
     const value = () => inline ?? words[++i] ?? "";
-    if (flag === "-c" || flag === "--config-env") {
+    if (flag === "--exec-path" && inline !== undefined) {
+      return "`git --exec-path=<dir>` runs git's programs from another place. Run git without it.";
+    } else if (flag !== "--exec-path" && flag !== "-c" && flag !== "--config-env" && execOption(flag)) {
+      return `\`git ${flag}\` runs a program Orchid never saw. Run git without it.`;
+    } else if (flag === "-c" || flag === "--config-env") {
       const v = value();
       const key = v.split("=")[0]!;
       if (execKey(key)) return `\`git ${flag} ${key}=...\` makes git run a program Orchid never saw. Run git without it.`;
@@ -127,16 +173,32 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
       if (out) return out;
       dir = expandPath(dir, to);
     } else if (flag === "--git-dir" || flag === "--work-tree") {
-      const out = leaves(scope, dir, value());
+      const to = value();
+      const out = leaves(scope, dir, to);
       if (out) return out;
-    } else if (flag === "--exec-path" && inline !== undefined) {
-      return "`git --exec-path=<dir>` runs git's programs from another place. Run git without it.";
+      const p = expandPath(dir, to);
+      trees.push(flag === "--git-dir" && p !== UNKNOWN ? path.dirname(p) : p);
     } else if (flag === "--namespace" || flag === "--super-prefix" || flag === "--list-cmds") {
       if (inline === undefined) i++;
     }
   }
   const sub = words[i];
   const args = words.slice(i + 1);
+  if (sub === undefined) return undefined;
+  const runs = `\`git ${sub}\` runs a program Orchid never saw. Run git without it.`;
+  if (EXEC_SUBS.has(sub) || (EXEC_SUB_ACTIONS[sub] !== undefined && args.includes(EXEC_SUB_ACTIONS[sub]!))) return runs;
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k]!;
+    if (a === "--") break;
+    if (/(^|[^a-z])ext::/i.test(a)) return `\`${a}\`: an ext:: remote runs a program. ${runs}`;
+    if (!a.startsWith("-")) continue;
+    const name = a.includes("=") ? a.slice(0, a.indexOf("=")) : a;
+    if (a.startsWith("--") ? execOption(name) : EXEC_SHORT[sub]?.test(a)) return `\`git ${sub} ${name}\` runs a program Orchid never saw. Run git without it.`;
+    if ((sub === "clone" || sub === "submodule") && (name === "-c" || name === "--config")) {
+      const v = a.includes("=") && name === "--config" ? a.slice(a.indexOf("=") + 1) : (args[++k] ?? "");
+      if (execKey(v.split("=")[0]!)) return `\`git ${sub} ${name} ${v.split("=")[0]}=...\` makes git run a program Orchid never saw. Run git without it.`;
+    }
+  }
   if (sub === "config") {
     const reads = args.some((a) => CONFIG_READS.has(a));
     const key = positional(args).find((a) => !["set", "unset", "get", "list", "edit", "rename-section", "remove-section"].includes(a));
@@ -161,6 +223,9 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
       const problem = writeProblem(p, dir, scope, true);
       if (problem) return `\`git ${sub} ${p}\` rewrites a protected file: ${problem}`;
     }
+  }
+  if (scope.kind === "orchestrator" && TREE_WRITERS.has(sub) && !readsOnly(sub, args) && [dir, ...trees].some((d) => inMainCheckout(scope.root, d))) {
+    return `\`git ${sub}\` rewrites files in the main checkout, which is the owner's. Do the work in a stream's worktree; it lands through a PR (orchid stream pr).`;
   }
   return undefined;
 }
