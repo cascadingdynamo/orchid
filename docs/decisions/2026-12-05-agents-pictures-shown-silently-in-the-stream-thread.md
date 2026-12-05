@@ -32,6 +32,21 @@ Decided:
   `agent.owner_note_delivered`, which turns the owner's 👀 into ✅. With no running agent the
   orchestrator gets the message, like the question-card notes. Subagents cannot be messaged
   mid-run any other way.
+- **Notes are owner events**: logged under `owner (Discord)`, with the Discord message recorded as
+  an applied owner decision, so the daemon's watch reports and drops a note an agent writes into
+  the ledger itself, and the hook hands over only notes under that label. A note the agent never
+  took (it finished, failed, stalled) goes to the orchestrator when the bot sees the agent stop,
+  followed to its answer like any owner message. A thread message without a replied-to picture
+  goes to the stream's editor, never to whichever agent happens to be newest.
+- **One read**: the picture is opened once (non-blocking, so a named pipe cannot hang the hook),
+  its real path taken from the open file (/proc on Linux; elsewhere resolved again and compared by
+  device and inode), and the checked bytes are what is hashed and copied. Swapping the file or a
+  link after the check changes nothing.
+- **Only for pictures**: each picture ending is one PostToolUse handler with an `if` rule such as
+  `Read(//**/*.png)`, so Claude Code does not start Node for other reads (`//**` matches any
+  absolute path, worktrees beside the project and Windows drives included). A Claude Code too old
+  for `if` runs the hook for every Read, which still works.
+- **Retention**: seen-picture marks and post references are dropped after 30 days, daily.
 - **`discord.showAgentImages`** (default true) turns it off per project. It is an owner key: an
   agent cannot hide what it looks at.
 
@@ -40,6 +55,6 @@ Checked 2026-12-05 against code.claude.com/docs/en/hooks: PostToolUse fires insi
 `hookSpecificOutput.additionalContext`, which Claude Code places next to the tool result. The
 note is written as a plain statement, since imperative text there can read as prompt injection.
 
-PostToolUse runs for Read only: look checks save pictures that agents then open with Read, and a
-second hook process on every tool call would cost too much. Replies ride on PreToolUse instead, so
+PostToolUse runs for Read of picture files only: look checks save pictures that agents then open
+with Read, and a second hook process on every tool call would cost too much. Replies ride on PreToolUse instead, so
 they never wait for a Read. A refused call keeps them waiting for the next one.

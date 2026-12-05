@@ -20,8 +20,8 @@ to the PRs and releases Orchid creates. The answers go to `attribution` in
 match (see [Credit lines](attribution.md)).
 
 Setup (and `orchid init`) adds Orchid's Claude Code hooks to `.claude/settings.json`: session
-start and end, compaction, subagent start and stop, every tool call before it runs, and Read
-after it runs, which shows the owner the pictures agents open
+start and end, compaction, subagent start and stop, every tool call before it runs, and Read of
+a picture file after it runs, which shows the owner the pictures agents open
 ([Pictures agents look at](discord.md#pictures-agents-look-at)). Your own hooks are kept, and
 running it again replaces only Orchid's.
 

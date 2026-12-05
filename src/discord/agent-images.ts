@@ -36,6 +36,8 @@ export interface ImagePostRef {
   agent: string;
   stream: string;
   names: string[];
+  /** When it was posted (ms), so old ones can be forgotten (pruneAgentImages). */
+  at: number;
 }
 
 const HOUR = 3_600_000;
@@ -95,8 +97,10 @@ export class AgentImagePosts {
       const hint = ledger.getSetting(hintKey) ? "" : `\nReply to a picture to send ${agent} a note.`;
       const { id } = await client.postFilesInThread!(thread, this.text(chunk) + hint, chunk.map((i) => ({ path: i.file, name: i.name })), { silent: true });
       if (hint) ledger.setSetting(hintKey, "1");
-      ledger.setSetting(`image.post:${id}`, JSON.stringify({ agent, stream, names: chunk.map((i) => i.name) } satisfies ImagePostRef));
+      ledger.setSetting(`image.post:${id}`, JSON.stringify({ agent, stream, names: chunk.map((i) => i.name), at: now } satisfies ImagePostRef));
       rate.shown += chunk.length;
+      // Counted per post, so a later post failing does not hand back what was already shown.
+      ledger.setSetting(rateKey, JSON.stringify(rate));
     }
     if (shown.length < images.length && !rate.said) {
       rate.said = true;

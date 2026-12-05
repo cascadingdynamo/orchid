@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
-import { checkImage, keepImage } from "./images.js";
-import type { Agent, Ledger } from "./ledger.js";
+import { DISCORD_OWNER_LABEL, ownerInteraction } from "../authority/applied.js";
+import { keepImage, readImage } from "./images.js";
+import type { Agent, Ledger, LedgerEvent } from "./ledger.js";
 
 /**
  * The pictures agents open to check their own work, for the owner to see (#91), and the owner's
@@ -15,7 +16,7 @@ import type { Agent, Ledger } from "./ledger.js";
 export const IMAGE_SEEN = "image.seen";
 /** The owner wrote to an agent in its stream's thread; the agent's next tool call delivers it. */
 export const OWNER_NOTE = "agent.owner_note";
-/** The hook handed owner notes to the agent, so the bot can mark them ✅. */
+/** Owner notes handed over: to the agent (the bot marks them ✅) or, when it stopped first, to the orchestrator. */
 export const OWNER_NOTE_DELIVERED = "agent.owner_note_delivered";
 
 export interface SeenImage {
@@ -59,24 +60,24 @@ function inside(file: string, dir: string): string | undefined {
  * agent images, the agent works in a stream, and the file is an image inside that agent's own
  * worktree, not in a credential path. The same picture (by content) is recorded once per stream.
  */
-export function seeAgentImage(ledger: Ledger, orchidDir: string, config: Pick<OrchidConfig, "discord">, agent: Agent, file: string): SeenImage | undefined {
+export function seeAgentImage(ledger: Ledger, orchidDir: string, config: Pick<OrchidConfig, "discord">, agent: Agent, file: string, now = Date.now()): SeenImage | undefined {
   if (!config.discord.showAgentImages || !agent.stream_id || !IMAGE_FILE.test(file)) return undefined;
   const roots = agentPlaces(ledger, agent);
   if (!roots.length) return undefined;
-  let real: string;
+  let image: { real: string; bytes: Buffer };
   try {
-    real = checkImage(file, roots).real;
+    image = readImage(file, roots);
   } catch {
     return undefined;
   }
-  const rel = roots.map((r) => inside(real, safeReal(r))).find((r) => r !== undefined);
+  const rel = roots.map((r) => inside(image.real, safeReal(r))).find((r) => r !== undefined);
   if (!rel || credentialPath(rel)) return undefined;
-  const bytes = readFileSync(real);
-  const key = `image.seen:${agent.stream_id}:${createHash("sha256").update(bytes).digest("hex")}`;
+  const key = `${SEEN_PREFIX}${agent.stream_id}:${createHash("sha256").update(image.bytes).digest("hex")}`;
   if (ledger.getSetting(key)) return undefined;
-  ledger.setSetting(key, "1");
-  const kept = keepImage(ledger, orchidDir, real);
-  const seen: SeenImage = { ...kept, bytes: bytes.length, stream: agent.stream_id, task: agent.task_id, agent: agent.id };
+  const kept = keepImage(ledger, orchidDir, image.real, image.bytes);
+  // Marked seen only once the copy is safe, so a failed copy is tried again on the next Read.
+  ledger.setSetting(key, String(now));
+  const seen: SeenImage = { ...kept, bytes: image.bytes.length, stream: agent.stream_id, task: agent.task_id, agent: agent.id };
   ledger.logEvent(IMAGE_SEEN, { ...seen }, "hook");
   return seen;
 }
@@ -101,30 +102,77 @@ function safeReal(p: string): string {
   }
 }
 
-/** Queue the owner's words for an agent. */
+/**
+ * Queue the owner's words for an agent, under the label only the daemon writes, and record which
+ * Discord message asked for it. A note an agent writes itself is then an owner event the daemon
+ * did not make: the watch (src/authority/watch.ts) reports and drops it, and the hook only hands
+ * over notes under the owner's label.
+ */
 export function queueOwnerNote(ledger: Ledger, note: OwnerNote): void {
-  ledger.logEvent(OWNER_NOTE, { ...note }, "discord");
+  ledger.logEvent(OWNER_NOTE, { ...note }, DISCORD_OWNER_LABEL);
+  const by = ownerInteraction();
+  if (by) ledger.logEvent("authority.owner_applied", { what: `event:${ledger.lastEventId()}`, interaction: by.id, via: by.via }, "supervisor");
+}
+
+/** Notes for `agentId` the owner wrote that are neither handed to it nor passed on yet. */
+function pendingNotes(ledger: Ledger, agentId: string): LedgerEvent[] {
+  const done = new Set(
+    ledger
+      .eventsSince(0, OWNER_NOTE_DELIVERED)
+      .filter((e) => e.payload.agent === agentId)
+      .flatMap((e) => (Array.isArray(e.payload.notes) ? (e.payload.notes as number[]) : [])),
+  );
+  return ledger.eventsSince(0, OWNER_NOTE).filter((e) => e.payload.agent === agentId && e.actor === DISCORD_OWNER_LABEL && !done.has(e.id));
 }
 
 /**
- * The owner's notes for `agentId` not yet handed over, marked handed over. One transaction, so two
- * hooks running at once (parallel tool calls) never both deliver the same note.
+ * The owner's notes for `agentId` not yet handed over, marked handed over: to the agent (the
+ * hook; the bot then marks the owner's messages ✅), or to the orchestrator when the agent stopped
+ * first (the bot relays them). One transaction, so two callers never both take the same note.
  */
-export function takeOwnerNotes(ledger: Ledger, agentId: string): OwnerNote[] {
-  const key = `owner-note.last:${agentId}`;
-  const pending = () => ledger.eventsSince(Number(ledger.getSetting(key) ?? "0"), OWNER_NOTE).filter((e) => e.payload.agent === agentId);
+export function takeOwnerNotes(ledger: Ledger, agentId: string, to: "agent" | "orchestrator" = "agent"): OwnerNote[] {
   // Every tool call asks; only one with notes waiting takes the write lock.
-  if (!pending().length) return [];
+  if (!pendingNotes(ledger, agentId).length) return [];
   return ledger.db
     .transaction(() => {
-      const events = pending();
+      const events = pendingNotes(ledger, agentId);
       if (!events.length) return [];
-      ledger.setSetting(key, String(events.at(-1)!.id));
       const notes = events.map((e) => e.payload as unknown as OwnerNote);
-      ledger.logEvent(OWNER_NOTE_DELIVERED, { agent: agentId, messages: notes.map((n) => ({ channelId: n.channelId, messageId: n.messageId })) }, "hook");
+      ledger.logEvent(
+        OWNER_NOTE_DELIVERED,
+        { agent: agentId, to, notes: events.map((e) => e.id), messages: notes.map((n) => ({ channelId: n.channelId, messageId: n.messageId })) },
+        to === "agent" ? "hook" : "discord",
+      );
       return notes;
     })
     .immediate();
+}
+
+const SEEN_PREFIX = "image.seen:";
+const POST_PREFIX = "image.post:";
+/** How long a picture is not posted again, and a post's reply still reaches its agent. */
+export const IMAGE_MEMORY_MS = 30 * 86_400_000;
+
+/** Forget pictures seen and posts made more than `IMAGE_MEMORY_MS` ago, so the settings do not grow for ever. */
+export function pruneAgentImages(ledger: Ledger, now = Date.now()): number {
+  const rows = ledger.db.prepare("SELECT key, value FROM kv WHERE key LIKE ? OR key LIKE ?").all(`${SEEN_PREFIX}%`, `${POST_PREFIX}%`) as { key: string; value: string }[];
+  let gone = 0;
+  for (const { key, value } of rows) {
+    let at = Number(value);
+    if (key.startsWith(POST_PREFIX)) {
+      try {
+        at = Number((JSON.parse(value) as { at?: number }).at);
+      } catch {
+        at = NaN;
+      }
+    }
+    // Rows from before timestamps were kept count as old.
+    if (!(at > now - IMAGE_MEMORY_MS)) {
+      ledger.setSetting(key, undefined);
+      gone++;
+    }
+  }
+  return gone;
 }
 
 /** The notes as the agent reads them: plain statements next to its tool result. */

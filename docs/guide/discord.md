@@ -88,8 +88,12 @@ such as "a7 looked at `settings-1280.png` while working on **Settings panel** (T
   A file in a credential folder (`.ssh`, `secrets`, `.env…` and the like) or named like a secret
   (`token`, `password`, `api-key`) never is.
 - Reply to a picture and the agent that opened it gets your words with its next tool call; any
-  other message in the thread goes to the stream's running agent the same way. 👀 means Orchid has it, ✅
-  that the agent has. When no agent is working in the stream, the orchestrator gets it.
+  other message in the thread goes to the stream's editor (its implementer) the same way. 👀 means
+  Orchid has it, ✅ that the agent has. When no agent is working in the stream, or the agent stops
+  before its next tool call, the orchestrator gets it instead.
+- The same picture can show again after 30 days, and a reply to a post older than that goes to the
+  stream's editor.
+
 - `discord.showAgentImages: false` in orchid.config.json turns this off for the project.
 
 The pictures are copied into `.orchid/images/` like those from `orchid image`.
