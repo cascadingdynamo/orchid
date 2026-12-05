@@ -113,6 +113,17 @@ describe("stale and expired readings never block", () => {
     ledger.close();
   });
 
+  it("never lets a future-dated reading from another project hide a valid one", () => {
+    const ledger = new Ledger(":memory:");
+    const account = { limitedUntil: () => undefined, readings: () => [{ status: "allowed", utilization: 0.1, window: "seven_day", resetsAt: now + 2 * DAY, at: at(-3 * HOUR), from: "fixture" }] };
+    save(ledger, { status: "allowed", utilization: 0.95, window: "seven_day", resetsAt: now + 2 * DAY, at: at(10 * MIN), from: "orchid" });
+    const b = usageBudget(ledger, config(), now, account as never);
+    expect(b).toMatchObject({ level: "hard", cap: 0 });
+    expect(b.reason).toContain("from orchid");
+    expect(b.stale).toBeUndefined();
+    ledger.close();
+  });
+
   it("still stops at a real, current 90% weekly reading, naming its age and source", () => {
     const ledger = new Ledger(":memory:");
     save(ledger, { status: "allowed_warning", utilization: 0.9, window: "seven_day", resetsAt: now + 2 * DAY, at: at(20 * MIN), from: "orchid" });

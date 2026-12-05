@@ -184,22 +184,24 @@ const RANK: Record<UsageLevel, number> = { limited: 0, hard: 1, soft: 2, ok: 3, 
  * The latest reading for each window, saved by the supervisor. Falls back to the single
  * `usage.last`. With an account (several projects on one login), the newest reading of each
  * window from any project counts, so a quiet project paces by its busy neighbour's readings.
+ * Readings `unusable` flags (stale, future-dated) lose to any usable one of their window, so a bad
+ * reading never hides a good one; a window with only unusable readings keeps its newest, to be reported.
  */
-export function usageReadings(ledger: Ledger, account?: Pick<Account, "readings">): SavedReading[] {
+export function usageReadings(ledger: Ledger, account?: Pick<Account, "readings">, unusable: (r: SavedReading) => boolean = () => false): SavedReading[] {
   const rows = ledger.db.prepare("SELECT value FROM kv WHERE key LIKE 'usage.window.%'").all() as { value: string }[];
-  const out = rows.map((r) => JSON.parse(r.value) as UsageReading & { at?: string });
+  const out = rows.map((r) => JSON.parse(r.value) as SavedReading);
   if (!out.length) {
     const last = ledger.getSetting("usage.last");
-    if (last) out.push(JSON.parse(last) as UsageReading);
+    if (last) out.push(JSON.parse(last) as SavedReading);
   }
-  if (!account) return out;
-  const by = new Map<string, UsageReading & { at?: string }>();
-  for (const r of [...out, ...(account.readings() as (UsageReading & { at?: string })[])]) {
+  const by = new Map<string, { r: SavedReading; ok: boolean }>();
+  for (const r of [...out, ...((account?.readings() ?? []) as SavedReading[])]) {
     const key = r.window ?? "usage";
+    const ok = !unusable(r);
     const had = by.get(key);
-    if (!had || (r.at ?? "") > (had.at ?? "")) by.set(key, r);
+    if (!had || (ok && !had.ok) || (ok === had.ok && (r.at ?? "") > (had.r.at ?? ""))) by.set(key, { r, ok });
   }
-  return [...by.values()];
+  return [...by.values()].map((x) => x.r);
 }
 
 /** Usage reserved for scheduled jobs (`orchid schedule`): a share of the limit, until the job runs. */
@@ -220,7 +222,7 @@ export function usageBudget(ledger: Ledger, config: OrchidConfig, now = Date.now
   let boost: Budget | undefined;
   const stale: string[] = [];
   const reserved = reservations(ledger, now);
-  for (const raw of usageReadings(ledger, account)) {
+  for (const raw of usageReadings(ledger, account, (r) => staleReading(r, config.usage, now) !== undefined)) {
     const old = staleReading(raw, config.usage, now);
     if (old) {
       stale.push(old);
