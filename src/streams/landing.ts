@@ -63,7 +63,6 @@ export function landsOnBase(command: string, cwd: string, base: string, remote: 
       if (currentBranch(at) === base) return raw.trim();
     } else if (sub === "push") {
       if (args.some((a) => a === "--all" || a === "--mirror")) return raw.trim();
-      if (args.includes("--delete") || args.includes("-d")) continue;
       const current = currentBranch(at);
       const specs = plain.slice(1);
       if (!specs.length && args.includes("--tags")) continue;

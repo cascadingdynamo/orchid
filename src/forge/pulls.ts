@@ -149,7 +149,7 @@ export class FakePullRequests implements PullRequests {
     if (this.fresh(pr).headSha !== sha) throw new Error(`Head of #${number} moved`);
     pr.merged = true;
     pr.state = "closed";
-    this.onMerge?.(pr);
+    this.onMerge?.({ ...pr, headSha: sha });
   }
   async requiredChecks(branch: string): Promise<string[] | undefined> {
     return this.protection.get(branch);
