@@ -9,6 +9,8 @@ import { runWizard, type Ask } from "../setup/wizard.js";
 import type { TemplateName } from "../templates.js";
 import { orchidRoot, realShell, type Shell } from "../update/update.js";
 import type { CliDeps } from "./app.js";
+import { GhIssueSource } from "../github/issues.js";
+import { applyAdopt, surveyProject, writeAdoptDrafts } from "../setup/adopt.js";
 
 /** A terminal prompt; `secret` answers are not echoed. */
 export const terminalAsk: Ask = (question, options) =>
@@ -105,6 +107,41 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
         orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin"),
       });
       setExit(code);
+    });
+
+  program
+    .command("adopt")
+    .description("Bring Orchid to a project that already exists: read it, and draft a roadmap, doc areas, a release preset and a warn-mode config in .orchid/adopt/ for you to review. --apply copies them into place.")
+    .option("--apply", "copy the reviewed drafts into the project (never over a file you have)")
+    .action(async (opts: { apply?: boolean }) => {
+      const root = gitRoot(deps.cwd);
+      if (!root) {
+        deps.err("Not in a git repository. Run `orchid setup` here; it offers to make one.");
+        setExit(1);
+        return;
+      }
+      if (opts.apply) {
+        if (deps.env.ORCHID_ROLE) throw new Error("Only the owner applies the adoption drafts.");
+        const r = applyAdopt(root);
+        if (r.copied.length) deps.out(`Applied: ${r.copied.join(", ")}.`);
+        if (r.kept.length) deps.out(`Kept yours (the draft is still in .orchid/adopt/): ${r.kept.join(", ")}.`);
+        deps.out("Next: orchid setup (hooks and plugin), orchid health baseline, then orchid supervise.");
+        return;
+      }
+      let milestones;
+      const remote = surveyProject(root).remote;
+      if (remote && /github\.com$/.test(remote.host)) {
+        try {
+          milestones = await (deps.issues ?? new GhIssueSource(remote.repo)).listMilestones();
+        } catch {
+          milestones = undefined; // gh missing or not logged in: the layout and README still give a draft.
+        }
+      }
+      const survey = surveyProject(root, { milestones });
+      const r = writeAdoptDrafts(root, survey);
+      deps.out(`Read ${survey.name}: ${survey.areas.length} area(s), ${survey.docs.length} doc(s), ${survey.tags.length} release tag(s)${milestones ? `, ${survey.milestones.length} open milestone(s)` : ""}.`);
+      deps.out(`Drafted ${r.written.join(", ")}.`);
+      deps.out("Review .orchid/adopt/PLAN.md and edit the drafts, then run: orchid adopt --apply");
     });
 
   program

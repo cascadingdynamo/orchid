@@ -1,0 +1,113 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli/app.js";
+import { FakeIssueSource } from "../../src/github/issues.js";
+import { applyAdopt, draftConfig, draftRoadmap, parseRemote, releaseFor, surveyProject, writeAdoptDrafts, type ProjectSurvey } from "../../src/setup/adopt.js";
+import { git, tempRepo } from "../helpers.js";
+
+function write(repo: string, file: string, data: string) {
+  mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+  writeFileSync(path.join(repo, file), data);
+}
+
+function existing() {
+  const repo = tempRepo();
+  write(repo, "README.md", "# Widgets\n\n[![ci](x)](y)\n\nWidgets turns gadgets into widgets.\n");
+  write(repo, "package.json", JSON.stringify({ name: "widgets", version: "1.2.0", scripts: { test: "vitest run" } }));
+  write(repo, "src/parser/a.ts", "export {};\n");
+  write(repo, "src/parser/b.ts", "export {};\n");
+  write(repo, "src/parser/b.test.ts", "export {};\n");
+  write(repo, "src/ui/view.tsx", "export {};\n");
+  write(repo, "src/empty/notes.txt", "no code\n");
+  write(repo, "docs/parser.md", "# Parser\n");
+  write(repo, "docs/guide/start.md", "# Start\n");
+  write(repo, ".github/workflows/ci.yml", "on: push\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "feat: widgets");
+  git(repo, "tag", "v1.1.0");
+  git(repo, "tag", "v1.2.0");
+  git(repo, "remote", "add", "origin", "git@github.com:acme/widgets.git");
+  return repo;
+}
+
+const base: ProjectSurvey = { name: "x", template: "default", areas: [], docs: [], ci: [], tags: [], commits: 1, milestones: [] };
+
+describe("orchid adopt", () => {
+  it("parses https and ssh remotes", () => {
+    expect(parseRemote("https://github.com/acme/widgets.git")).toMatchObject({ host: "github.com", repo: "acme/widgets" });
+    expect(parseRemote("git@gitlab.com:group/sub/proj.git")).toMatchObject({ host: "gitlab.com", repo: "group/sub/proj" });
+    expect(parseRemote("ssh://git@codeberg.org:2222/me/thing")).toMatchObject({ host: "codeberg.org", repo: "me/thing" });
+    expect(parseRemote("not a url")).toBeUndefined();
+  });
+
+  it("surveys the layout, docs, tests, CI, tags and remote", () => {
+    const s = surveyProject(existing());
+    expect(s.name).toBe("Widgets");
+    expect(s.description).toBe("Widgets turns gadgets into widgets.");
+    expect(s.template).toBe("node");
+    expect(s.areas).toEqual([
+      { name: "parser", path: "src/parser/", files: 2 },
+      { name: "ui", path: "src/ui/", files: 1 },
+    ]);
+    expect(s.docs).toEqual(["docs/guide/start.md", "docs/parser.md"]);
+    expect(s.testCommand).toBe("npm test");
+    expect(s.ci).toEqual([".github/workflows/ci.yml"]);
+    expect(s.tags).toEqual(["v1.1.0", "v1.2.0"]);
+    expect(s.fileVersion).toBe("1.2.0");
+    expect(s.remote).toMatchObject({ host: "github.com", repo: "acme/widgets" });
+    expect(s.commits).toBe(2);
+    expect(s.openIssues).toBeUndefined();
+  });
+
+  it("picks the release preset from the tags the project already has", () => {
+    expect(releaseFor(base).preset).toBe("semver");
+    expect(releaseFor({ ...base, tags: ["v1.0.0"], fileVersion: "1.0.0" })).toMatchObject({ preset: "semver" });
+    expect(releaseFor({ ...base, tags: ["v1.0.0"] })).toMatchObject({ preset: "tags-only" });
+    expect(releaseFor({ ...base, tags: ["release-2.0.0"], fileVersion: "2.0.0" })).toMatchObject({ preset: "semver", tagPrefix: "release-" });
+    expect(releaseFor({ ...base, tags: ["2026.11.3"] })).toMatchObject({ preset: "calver" });
+    expect(releaseFor({ ...base, tags: ["alpha"] }).reason).toMatch(/not semver or calver/);
+  });
+
+  it("drafts a warn-mode config with the GitHub sync on dry run, and a roadmap from milestones", () => {
+    const s = { ...surveyProject(existing()), milestones: [{ title: "M1", open: 3 }] };
+    expect(draftConfig(s)).toMatchObject({ enforcement: "warn", maxStreams: 2, github: { repo: "acme/widgets", dryRun: true }, release: { preset: "semver", checks: ["npm test"] } });
+    expect(draftConfig({ ...s, remote: { host: "gitlab.com", repo: "a/b", url: "" } })).not.toHaveProperty("github");
+    const roadmap = draftRoadmap(s);
+    expect(roadmap).toContain("## 1. Adopt Orchid");
+    expect(roadmap).toContain('## 2. M1\n\nFrom the open milestone "M1" (3 open issue(s)).');
+    expect(draftRoadmap({ ...s, milestones: [] })).toContain("What Widgets is: Widgets turns gadgets into widgets.");
+  });
+
+  it("writes drafts for review, and applies them without overwriting the owner's files", () => {
+    const repo = existing();
+    const r = writeAdoptDrafts(repo, surveyProject(repo));
+    expect(r.written.sort()).toEqual([".orchid/adopt/PLAN.md", ".orchid/adopt/ROADMAP.md", ".orchid/adopt/docs/doc-map.json", ".orchid/adopt/orchid.config.json"]);
+    expect(readFileSync(path.join(repo, ".orchid/adopt/PLAN.md"), "utf8")).toMatch(/Release preset\*\*: `semver`, because your tags are semver \(v1\.2\.0\)/);
+    expect(JSON.parse(readFileSync(path.join(repo, ".orchid/adopt/docs/doc-map.json"), "utf8"))).toEqual({ areas: [{ name: "parser", code: ["src/parser/**"], docs: ["docs/parser.md"] }] });
+
+    write(repo, "ROADMAP.md", "# Mine\n");
+    const applied = applyAdopt(repo);
+    expect(applied.copied.sort()).toEqual(["docs/doc-map.json", "orchid.config.json"]);
+    expect(applied.kept).toEqual(["ROADMAP.md"]);
+    expect(readFileSync(path.join(repo, "ROADMAP.md"), "utf8")).toBe("# Mine\n");
+    expect(() => applyAdopt(tempRepo())).toThrow(/Run `orchid adopt` first/);
+  });
+
+  it("runs from the command line, reading GitHub milestones through the issue source", async () => {
+    const repo = existing();
+    const issues = new FakeIssueSource();
+    issues.milestones.push({ number: 1, title: "Beta", state: "open" }, { number: 2, title: "Alpha", state: "closed" });
+    const out: string[] = [];
+    const deps = { cwd: repo, env: {}, out: (s: string) => out.push(s), err: (s: string) => out.push(s), issues, echoRuns: false };
+    expect(await runCli(["adopt"], deps)).toBe(0);
+    expect(out.join("\n")).toMatch(/Read Widgets: 2 area\(s\), 2 doc\(s\), 2 release tag\(s\), 1 open milestone\(s\)/);
+    expect(readFileSync(path.join(repo, ".orchid/adopt/ROADMAP.md"), "utf8")).toContain('## 2. Beta\n\nFrom the open milestone "Beta".');
+    expect(existsSync(path.join(repo, "orchid.config.json"))).toBe(false);
+
+    expect(await runCli(["adopt", "--apply"], { ...deps, env: { ORCHID_ROLE: "stream" } })).not.toBe(0);
+    expect(await runCli(["adopt", "--apply"], deps)).toBe(0);
+    expect(existsSync(path.join(repo, "orchid.config.json"))).toBe(true);
+    expect(out.join("\n")).toContain("Applied: orchid.config.json, ROADMAP.md, docs/doc-map.json.");
+  });
+});

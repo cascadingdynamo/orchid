@@ -1333,3 +1333,46 @@ tests, and Orchid provides the mechanism for any project. He asked for icons to 
   They are required on strict UI tasks by default, `always` or `off` by config. Whether a task is
   UI work comes from its diff (`identity.ui`), not a label, so it cannot be skipped by naming.
 - The gate is `identity`, which warns by default (WARN_BY_DEFAULT), like docs.
+
+## 2026-12-05: Git required, setup offers git init
+
+Marc: encourage git at a minimum; GitHub optional. Orchid needs git for branches, worktrees
+and evidence, so `orchid setup` offers `git init -b main` and a first commit in a folder that
+is not a repository (`--yes` accepts). It never writes git identity (that would touch global
+git config): without user.name and user.email, it stops after `git init` and prints the
+commands. `orchid doctor` links the git installer per platform. Without GitHub, the issue sync
+and PR links are off.
+
+## 2026-12-05: Updates follow release tags, offered on Discord
+
+Approved by Marc: a daily check for a new release, a Discord notice with an Update button,
+never automatic, and npm installs supported.
+
+- **Tags, not main.** `orchid update` defaults to the newest `v*` tag on the remote
+  (`git ls-remote --tags --refs`), falling back to origin/main when there are none. Following
+  main would ship unreleased work to every user.
+- **Two install kinds.** A git checkout fetches the tag and fast-forwards as before. An npm
+  install (no `.git` in Orchid's root) reinstalls with `npm install -g github:…#<tag>`,
+  smoke-tests the new version, and reinstalls the previous version on failure.
+- **The check** runs hourly but hits the network at most once a day (a cache file next to the
+  job queue). It is on only under `orchid supervise` (`checkUpdates`), so no test reaches the
+  network. The offer is a confirm question tagged with the tag, so each release is asked once;
+  pressing Update writes a requested update that the keeper applies at a task boundary.
+
+## 2026-12-05: `orchid adopt` for projects that already exist
+
+Kinetic needed hand-written conversion prompts. `orchid adopt` reads the project (README,
+layout, docs, tests, CI, tags, version files, GitHub milestones) and drafts a config, a roadmap
+and a doc map into `.orchid/adopt/` with a PLAN.md explaining each choice. Approved by Marc
+as proposed: the owner reviews before anything takes effect.
+
+- **Warn mode, sync on dry run, 2 streams.** A new project should see what the gates would
+  say before they refuse anything, and preview issue changes before they are made.
+- **Never overwrite.** `--apply` copies a draft only where no file exists and lists what it
+  kept. Agents cannot apply.
+- **Release preset from tags.** Semver tags map to `semver`, or `tags-only` when no file
+  carries the version; calendar tags to `calver`; an unusual prefix is kept. Unrecognized tags
+  fall back to semver, with the reason in the plan.
+- **Milestones only.** Reading every issue needs a label filter the source doesn't have, so
+  open-issue counts are shown only when issues are passed in. gh errors are ignored: the
+  layout and README still give a draft.

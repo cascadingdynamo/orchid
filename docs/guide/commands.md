@@ -65,7 +65,7 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid bug report`: Recurring bug classes, the areas they come from, fixes that did not hold, and flaky tests.
 - `orchid discord`: Discord helpers.
 - `orchid discord setup`: Create the channels Orchid needs that your server lacks (#inbox, #orchestrator, #alerts, #activity and the tasks forum), in an Orchid category, and save their ids. Uses DISCORD_TOKEN and DISCORD_GUILD_ID.
-- `orchid update`: Update Orchid from origin/main: pull, build, smoke test, roll back on failure. With a supervisor running, it waits for a task boundary, checkpoints the orchestrator and restarts it.
+- `orchid update`: Update Orchid to its newest release (a git checkout pulls and builds; an npm install reinstalls), smoke test, roll back on failure. With a supervisor running, it waits for a task boundary, checkpoints the orchestrator and restarts it.
 - `orchid health`: Code health: budgets per metric, and ratchets where code is already outside them.
 - `orchid health check`: Judge what this branch touched against the budgets and the baseline's bars, and record it for the done gate.
 - `orchid health baseline`: Measure this checkout and write the baseline: a bar for everything over budget today.
@@ -82,6 +82,7 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid docs verify <files>`: Mark docs as checked against their code today (<!-- orchid:verified YYYY-MM-DD -->). Commit them.
 - `orchid docs size`: Lines, growth on this branch, the largest doc and staleness. Informational.
 - `orchid setup`: Set Orchid up for this project in a few answers: prerequisites, a preset, the Claude Code plugin, and Discord if you want it.
+- `orchid adopt`: Bring Orchid to a project that already exists: read it, and draft a roadmap, doc areas, a release preset and a warn-mode config in .orchid/adopt/ for you to review. --apply copies them into place.
 - `orchid doctor`: Check everything Orchid needs on this machine and in this project, with how to fix each problem.
 - `orchid release`: Versions from Conventional Commits: preview, consistency check, and cutting a release.
 - `orchid release cut`: Release: compute the version, run the checks, write the version files and changelog, tag, push and publish the GitHub release.

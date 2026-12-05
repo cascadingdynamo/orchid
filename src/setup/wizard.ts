@@ -64,6 +64,9 @@ export async function runWizard(o: WizardOptions): Promise<number> {
   if (existsSync(path.join(o.root, CONFIG_FILE))) {
     o.out(`${CONFIG_FILE} is already here; keeping it. Checking hooks and files.`);
   }
+  if (!existsSync(path.join(o.root, CONFIG_FILE)) && !existsSync(path.join(o.root, ".orchid", "adopt"))) {
+    o.out("If this project already has history, `orchid adopt` drafts a roadmap, doc areas and a release preset from it. You can run it before or after setup.");
+  }
   const detected = o.template ?? detectTemplate(o.root);
   const names = Object.keys(TEMPLATES) as TemplateName[];
   let template = detected;

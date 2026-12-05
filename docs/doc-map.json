@@ -7,7 +7,7 @@
     { "name": "quality", "code": ["src/maintenance/**", "src/docs/**", "src/ledger/gates.ts", "src/ledger/modes.ts", "src/checks/**"], "docs": ["docs/guide/quality.md"] },
     { "name": "identity", "code": ["src/identity/**", "src/reuse/**"], "docs": ["docs/guide/quality.md"] },
     { "name": "release", "code": ["src/release/**", "src/cli/release.ts"], "docs": ["docs/guide/releases.md"] },
-    { "name": "setup", "code": ["src/setup/**", "src/init.ts"], "docs": ["README.md"] },
+    { "name": "setup", "code": ["src/setup/**", "src/init.ts"], "docs": ["README.md", "docs/guide/setup.md"] },
     { "name": "updates", "code": ["src/update/**"], "docs": ["docs/guide/updates.md"] }
   ]
 }

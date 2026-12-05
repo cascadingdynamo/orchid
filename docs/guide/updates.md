@@ -15,3 +15,15 @@ that only touches the plugin reloads plugins in idle sessions without a restart
 
 Claude Code's version is logged at every launch. `claudeCode.minVersion` or
 `claudeCode.pinVersion` stop the supervisor on a version you have not tested.
+
+## Which version, and how you hear about it
+
+Updates follow release tags, not main: `orchid update` moves to the newest `v*` tag on
+Orchid's repository (`orchid update --ref <tag-or-branch>` picks another). A git checkout
+fetches the tag and fast-forwards; an npm install (`npm install -g github:cascadingdynamo/orchid`)
+reinstalls at the tag, smoke-tests it, and reinstalls the old version if that fails.
+
+While `orchid supervise` runs, it checks for a new tag once a day (cached in
+`update-check.json` next to the machine-wide job queue, `~/.local/state/orchid/` on Linux). A new one is posted to Discord as a question with an Update
+button. Nothing updates until you press it, and then the update waits for a task boundary
+like any other.
