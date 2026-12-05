@@ -86,10 +86,7 @@ export interface OrchidConfig {
     fileInbox?: boolean;
     /** Keep roadmap phases as milestones with epic issues (default true). */
     roadmap?: boolean;
-    /**
-     * Preview only: `orchid issues sync` prints what it would do and changes nothing (pass
-     * --apply to write), and the daemon does not sync. For a first run on an existing repo.
-     */
+    /** Preview only: `orchid issues sync` changes nothing without --apply, and the daemon does not sync. */
     dryRun?: boolean;
     /** A GitHub Projects (v2) board to mirror tasks onto. */
     project?: { owner: string; number: number };
@@ -100,6 +97,8 @@ export interface OrchidConfig {
    * name doesn't say. Each CLI keeps its own login, so Orchid stores no token.
    */
   forge?: { kind?: "github" | "gitlab" | "gitea"; host?: string; login?: string };
+  /** How streams land on main: docs/guide/merging.md. */
+  merge?: { requirePr?: boolean; requiredChecks?: string[]; base?: string };
   /** Remind the owner once about a question left open this many minutes while the orchestrator is idle. 0 turns it off. */
   questionReminderMinutes: number;
   /** If set, overrides contextThreshold with an absolute token count (context windows differ by model and plan). */
@@ -335,6 +334,13 @@ export function loadConfig(root: string): OrchidConfig {
     const f = config.forge;
     if (!f || typeof f !== "object" || (f.kind !== undefined && !["github", "gitlab", "gitea"].includes(f.kind))) throw new Error(`${CONFIG_FILE}: forge.kind must be github, gitlab or gitea`);
     if (f.host !== undefined && !/^[\w.-]+(:\d+)?$/.test(f.host)) throw new Error(`${CONFIG_FILE}: forge.host must be a hostname such as git.example.com`);
+  }
+  if (config.merge !== undefined) {
+    const m = config.merge;
+    if (!m || typeof m !== "object" || Array.isArray(m)) throw new Error(`${CONFIG_FILE}: merge must be an object`);
+    if (m.requirePr !== undefined && typeof m.requirePr !== "boolean") throw new Error(`${CONFIG_FILE}: merge.requirePr must be true or false`);
+    if (m.requiredChecks !== undefined && (!Array.isArray(m.requiredChecks) || m.requiredChecks.some((c) => typeof c !== "string"))) throw new Error(`${CONFIG_FILE}: merge.requiredChecks must be a list of check names`);
+    if (m.base !== undefined && (typeof m.base !== "string" || !m.base)) throw new Error(`${CONFIG_FILE}: merge.base must be a branch name`);
   }
   if (config.github !== undefined) {
     if (!config.github || typeof config.github.repo !== "string" || !/^[\w.-]+(\/[\w.-]+)+$/.test(config.github.repo)) {

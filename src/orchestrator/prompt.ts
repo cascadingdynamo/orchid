@@ -4,8 +4,17 @@ import type { OrchidConfig } from "../config.js";
 import type { Project } from "../ledger/project.js";
 import { renderStateMarkdown } from "../ledger/state.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
+import { prRequired } from "../streams/merge.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
+
+function landing(cmd: string, viaPr: boolean): string {
+  if (!viaPr) return `Mark a stream merged with \`${cmd} stream update <s> --status merged\`.`;
+  return (
+    `Streams reach main only as a PR with green CI: \`${cmd} stream pr <s>\` pushes the branch and opens its PR; once the owner ` +
+    `approves, \`${cmd} stream merge <s>\` checks CI and merges through the PR. \`stream update <s> --status merged\` only records a PR already merged. Never merge or push to main yourself.`
+  );
+}
 
 /**
  * The fresh orchestrator's prompt. The supervisor and the SessionStart hook both
@@ -32,7 +41,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     "  stream to open when a slot is free, or why to wait. Work happens in streams: one branch in one worktree,",
     `  at most one editing agent at a time (\`${cmd} stream open|list|update|note\`). Each worker you spawn reads its`,
     "  stream's notes file and its task's plan first; tell it so, and tell it to add what it learns with",
-    `  \`${cmd} stream note <stream> "..."\`. Mark a stream merged with \`${cmd} stream update <s> --status merged\`.`,
+    `  \`${cmd} stream note <stream> "..."\`. ${landing(cmd, prRequired(root, config).on)}`,
     `- Before spawning a worker, register it: \`${cmd} agent register --role worker --task <id> [--worktree <path> --branch <b>]\`.`,
     "  Put the printed id in the Agent tool's prompt as `[orchid:<id>]`, or the spawn is refused. Spawn it with the",
     "  role subagent from Orchid's plugin: `orchid:implementer` for a task, `orchid:reviewer` at verifying (depth by",

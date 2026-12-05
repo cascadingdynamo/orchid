@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import type { CliRunner } from "../../src/forge/cli.js";
 import { detectForge, forgeProblem, kindOfHost, makeForge, projectForge } from "../../src/forge/forge.js";
-import { GlabCiSource, GlabIssueSource, GlabReleasePublisher } from "../../src/forge/gitlab.js";
-import { TeaCiSource, TeaIssueSource, TeaReleasePublisher } from "../../src/forge/gitea.js";
+import { GlabCiSource, GlabIssueSource, GlabPullRequests, GlabReleasePublisher } from "../../src/forge/gitlab.js";
+import { TeaCiSource, TeaIssueSource, TeaPullRequests, TeaReleasePublisher } from "../../src/forge/gitea.js";
+import { GhPullRequests } from "../../src/forge/pulls.js";
 import { releaseNotes } from "../../src/release/release.js";
 import { git, tempRepo } from "../helpers.js";
 import { writeFileSync } from "node:fs";
@@ -139,6 +140,53 @@ describe("GitLab through glab", () => {
     const r = await new GlabReleasePublisher("g/app", undefined, run).create({ tag: "v1.0.0-next.1", name: "v1.0.0-next.1", notes: "n", prerelease: true, target: "abc" });
     expect(r.url).toBe("https://gitlab.com/g/app/-/releases/v1.0.0-next.1");
     expect(has(calls[0]!, "tag_name=v1.0.0-next.1", "ref=abc", "name=v1.0.0-next.1 (prerelease)", "description=n")).toBe(true);
+  });
+});
+
+describe("pull requests on each forge", () => {
+  it("GitHub: finds, opens, updates and merges at a commit, and reads required checks", async () => {
+    const raw = { number: 5, html_url: "u", title: "T", body: null, state: "open", merged_at: null, head: { ref: "feat/x", sha: "abc" }, base: { ref: "main" } };
+    const { run, calls } = fakeCli([
+      [/GET repos\/me\/app\/pulls /, [raw]],
+      [/POST repos\/me\/app\/pulls /, raw],
+      [/required_status_checks/, { contexts: ["ci"], checks: [{ context: "ci" }, { context: "lint" }] }],
+    ]);
+    const prs = new GhPullRequests("me/app", run);
+    expect(await prs.find("feat/x")).toEqual({ number: 5, url: "u", title: "T", body: "", state: "open", merged: false, head: "feat/x", base: "main", headSha: "abc" });
+    expect(has(calls[0]!, "gh", "head=me:feat/x", "state=all")).toBe(true);
+    await prs.create({ head: "feat/x", base: "main", title: "T", body: "Closes #1" });
+    expect(has(calls.at(-1)!, "POST", "head=feat/x", "base=main", "body=Closes #1")).toBe(true);
+    await prs.update(5, { body: "b" });
+    expect(has(calls.at(-1)!, "PATCH", "repos/me/app/pulls/5", "body=b")).toBe(true);
+    await prs.merge(5, "abc");
+    expect(has(calls.at(-1)!, "PUT", "repos/me/app/pulls/5/merge", "sha=abc")).toBe(true);
+    expect(await prs.requiredChecks("main")).toEqual(["ci", "lint"]);
+    const unprotected = fakeCli([[/protection/, new Error("HTTP 404: Branch not protected")]]);
+    expect(await new GhPullRequests("me/app", unprotected.run).requiredChecks("main")).toBeUndefined();
+  });
+
+  it("GitLab: merge requests by source branch, merged at a sha; required checks come from config", async () => {
+    const mr = { iid: 4, web_url: "u", title: "T", description: "d", state: "merged", source_branch: "feat/x", target_branch: "main", sha: "abc" };
+    const { run, calls } = fakeCli([[/merge_requests/, [mr]]]);
+    const prs = new GlabPullRequests("g/app", undefined, run);
+    expect(await prs.find("feat/x")).toMatchObject({ number: 4, merged: true, state: "closed", head: "feat/x", headSha: "abc" });
+    await prs.merge(4, "abc");
+    expect(has(calls.at(-1)!, "PUT", "projects/g%2Fapp/merge_requests/4/merge", "sha=abc")).toBe(true);
+    expect(await prs.requiredChecks()).toBeUndefined();
+  });
+
+  it("Gitea: pulls by head branch, merged at a commit, and status checks from branch protection", async () => {
+    const pr = { number: 8, html_url: "q", title: "T", body: "x", state: "open", merged: false, head: { ref: "feat/x", sha: "abc" }, base: { ref: "main" } };
+    const { run, calls } = fakeCli([
+      [/pulls\?/, [pr]],
+      [/branch_protections/, { enable_status_check: true, status_check_contexts: ["ci/test"] }],
+    ]);
+    const prs = new TeaPullRequests("me/app", { run });
+    expect(await prs.find("feat/x")).toMatchObject({ number: 8, head: "feat/x", headSha: "abc" });
+    await prs.merge(8, "abc");
+    expect(has(calls.at(-1)!, "POST", "repos/me/app/pulls/8/merge", "Do=merge", "head_commit_id=abc")).toBe(true);
+    expect(await prs.requiredChecks("main")).toEqual(["ci/test"]);
+    expect(makeForge("gitea", "me/app").pulls()).toBeInstanceOf(TeaPullRequests);
   });
 });
 

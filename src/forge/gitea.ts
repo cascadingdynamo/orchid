@@ -2,6 +2,7 @@ import type { CheckRun, CiSource } from "../github/ci.js";
 import type { GitHubAccess, Issue, IssueSource, Milestone, PullRequest } from "../github/issues.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { execRunner, firstLine, type CliRunner } from "./cli.js";
+import type { PullRequestInfo, PullRequests } from "./pulls.js";
 
 /**
  * Gitea and Forgejo (Codeberg included) through `tea api`. tea prefixes /api/v1/ and sends
@@ -209,6 +210,71 @@ export class TeaCiSource implements CiSource {
       const [status, conclusion] = TEA_STATE[s.status] ?? ["queued", null];
       return { name: s.context, status, conclusion, url: s.target_url ?? undefined };
     });
+  }
+}
+
+interface RawTeaPull {
+  number: number;
+  html_url: string;
+  title: string;
+  body: string | null;
+  state: "open" | "closed";
+  merged: boolean;
+  head: { ref: string; sha?: string };
+  base: { ref: string };
+}
+
+const teaPull = (r: RawTeaPull): PullRequestInfo => ({
+  number: r.number,
+  url: r.html_url,
+  title: r.title,
+  body: r.body ?? "",
+  state: r.state,
+  merged: !!r.merged,
+  head: r.head.ref,
+  base: r.base.ref,
+  headSha: r.head.sha,
+});
+
+export class TeaPullRequests implements PullRequests {
+  private readonly t: Tea;
+  constructor(repo: string, options: TeaOptions = {}) {
+    this.t = tea(repo, options);
+  }
+
+  async find(branch: string): Promise<PullRequestInfo | undefined> {
+    const rows = (await this.t.api("GET", this.t.r("/pulls?state=all&sort=recentupdate&limit=50"))) as RawTeaPull[];
+    const r = rows.find((p) => p.head?.ref === branch);
+    return r ? teaPull(r) : undefined;
+  }
+
+  async get(number: number): Promise<PullRequestInfo | undefined> {
+    try {
+      return teaPull((await this.t.api("GET", this.t.r(`/pulls/${number}`))) as RawTeaPull);
+    } catch {
+      return undefined;
+    }
+  }
+
+  async create(pr: { head: string; base: string; title: string; body: string }): Promise<PullRequestInfo> {
+    return teaPull((await this.t.api("POST", this.t.r("/pulls"), { head: pr.head, base: pr.base, title: pr.title, body: pr.body })) as RawTeaPull);
+  }
+
+  async update(number: number, patch: { title?: string; body?: string }): Promise<void> {
+    if (patch.title !== undefined || patch.body !== undefined) await this.t.api("PATCH", this.t.r(`/pulls/${number}`), { title: patch.title, body: patch.body });
+  }
+
+  async merge(number: number, sha: string): Promise<void> {
+    await this.t.api("POST", this.t.r(`/pulls/${number}/merge`), { Do: "merge", head_commit_id: sha });
+  }
+
+  async requiredChecks(branch: string): Promise<string[] | undefined> {
+    try {
+      const p = (await this.t.api("GET", this.t.r(`/branch_protections/${encodeURIComponent(branch)}`))) as { enable_status_check?: boolean; status_check_contexts?: string[] | null };
+      return p.enable_status_check && p.status_check_contexts?.length ? p.status_check_contexts : undefined;
+    } catch {
+      return undefined;
+    }
   }
 }
 

@@ -44,6 +44,8 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
   maintenance, standard checks, and docs that stay true.
 - [GitHub as the record](docs/guide/github.md): issues, milestones, epics and PR links, on
   GitHub, GitLab, Gitea or Forgejo.
+- [Landing streams on main](docs/guide/merging.md): `orchid stream pr`, `orchid stream merge`,
+  required CI checks, and why a local merge to main is refused.
 - [Versions and releases](docs/guide/releases.md): versions from commits, presets (semver,
   calver, tags-only, your own template), `orchid release` and milestone releases.
 - [Updating Orchid](docs/guide/updates.md): `orchid update`, rollback, Claude Code versions.

@@ -22,7 +22,10 @@ Orchid uses the `gh` login on your machine and stores no GitHub token. Every
   `pr_links` gate warns (or, in block mode, refuses `stream update --status merged`
   <!-- docs-check: ignore-next-line -->
   without `--force`). `orchid init` writes `.github/pull_request_template.md` asking for
-  the issues, the plan and the decision record.
+  the issues, the plan and the decision record. Where streams land through PRs,
+  `orchid stream pr` opens the PR with those lines written, and the gate reads the PR's body
+  on the forge (also its `Plan:` and `Decision:` lines); see
+  [Landing streams on main](merging.md).
 - **Projects board (optional).** Set `github.project` to `{"owner": "you", "number": 3}`
   and give the board fields named Status, Lane, Stream, Target and Priority (single
   select or text; missing ones are skipped). Needs `gh auth refresh -s project`.

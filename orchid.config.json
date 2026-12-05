@@ -23,5 +23,12 @@
   },
   "worktreeSetup": [
     "npm ci"
-  ]
+  ],
+  "merge": {
+    "requiredChecks": [
+      "ubuntu-latest · Node 22",
+      "ubuntu-latest · Node 24",
+      "ubuntu-latest · Node 26"
+    ]
+  }
 }

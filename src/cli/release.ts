@@ -1,4 +1,5 @@
-import { projectForge } from "../forge/forge.js";
+import { projectForge, requireForge } from "../forge/forge.js";
+import { releaseGates } from "../streams/merge.js";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import type { Command } from "commander";
@@ -61,7 +62,7 @@ function override(opts: { version?: string; bump?: string; pre?: string }): Rele
   return { version: opts.version, bump: opts.bump as ReleaseOverride["bump"], pre: opts.pre };
 }
 
-/** `orchid release`, `orchid release next` and `orchid release check`. */
+/** `orchid release` (gated on forge CI where PRs are required), `orchid release next` and `orchid release check`. */
 export function registerReleaseCommands(program: Command, ctx: Ctx): void {
   const { deps } = ctx;
   const shell = deps.shell ?? realShell;
@@ -93,6 +94,10 @@ export function registerReleaseCommands(program: Command, ctx: Ctx): void {
         compare: projectForge(root, config)?.compareUrl,
         publisher: deps.releases ?? projectForge(root, config)?.releases(),
         docs: () => releaseDocProblems(program, root, config),
+        ...releaseGates(root, config, () => {
+          const forge = deps.ci && deps.pulls ? undefined : requireForge(root, config);
+          return { pulls: deps.pulls ?? forge!.pulls(), ci: deps.ci ?? forge!.ci() };
+        }),
         dryRun: opts.dryRun,
         now: deps.now?.(),
         log: deps.out,
