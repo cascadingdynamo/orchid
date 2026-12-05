@@ -44,7 +44,10 @@ Decided:
   link after the check changes nothing.
 - **Only for pictures**: each picture ending is one PostToolUse handler with an `if` rule such as
   `Read(//**/*.png)`, so Claude Code does not start Node for other reads (`//**` matches any
-  absolute path, worktrees beside the project and Windows drives included). A Claude Code too old
+  absolute path, worktrees beside the project and Windows drives included). Lower case only:
+  Claude Code matches `if` without regard to case (checked on 2.1.337), so a `*.PNG` rule would
+  start a second hook for the same Read. The seen mark is claimed in one transaction before the
+  copy, so even two hooks at once post a picture once. A Claude Code too old
   for `if` runs the hook for every Read, which still works.
 - **Retention**: seen-picture marks and post references are dropped after 30 days, daily.
 - **`discord.showAgentImages`** (default true) turns it off per project. It is an owner key: an

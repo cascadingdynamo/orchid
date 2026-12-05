@@ -7,7 +7,7 @@ import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { checkWorktree } from "../../src/git/check-worktree.js";
 import { HANDLERS, type HookPayload } from "../../src/hooks/handlers.js";
-import { credentialPath, IMAGE_SEEN, OWNER_NOTE, pruneAgentImages } from "../../src/ledger/agent-images.js";
+import { credentialPath, IMAGE_SEEN, OWNER_NOTE, pruneAgentImages, seeAgentImage } from "../../src/ledger/agent-images.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { Supervisor } from "../../src/supervisor/supervisor.js";
@@ -322,13 +322,30 @@ describe("reading and keeping pictures", () => {
   });
 });
 
+describe("one post per picture", () => {
+  it("two hooks reading the same file at once post it once", async () => {
+    const t = await setup();
+    const shot = png(path.join(t.wt, "twice.png"));
+    const other = new Project(projectPaths(t.repo, {}), new FakeSessionProbe()); // a second hook process
+    const agent = t.ledger.getAgent("a7")!;
+    const results = await Promise.all([
+      Promise.resolve().then(() => seeAgentImage(t.ledger, t.project.paths.dir, DEFAULT_CONFIG, agent, shot)),
+      Promise.resolve().then(() => seeAgentImage(other.ledger, other.paths.dir, DEFAULT_CONFIG, agent, shot)),
+    ]);
+    other.close();
+    expect(results.filter(Boolean)).toHaveLength(1);
+    await t.settle();
+    expect(t.uploads().map((u) => u.files)).toEqual([["twice.png"]]);
+  });
+});
+
 describe("hook conditions", () => {
   it("starts the picture hook only for picture files, in settings and the plugin alike", () => {
     const merged = mergeHooks({}, "orchid") as { hooks: Record<string, { matcher?: string; hooks: { if?: string; command: string }[] }[]> };
     const post = merged.hooks.PostToolUse![0]!;
     expect(post.matcher).toBe("Read");
     expect(post.hooks.map((h) => h.if)).toEqual(HOOK_CONDITIONS["post-tool-use"]);
-    expect(post.hooks.map((h) => h.if)).toContain("Read(//**/*.png)");
+    expect(post.hooks.map((h) => h.if)).toEqual(["png", "jpg", "jpeg", "gif", "webp"].map((e) => `Read(//**/*.${e})`)); // Claude Code ignores case
     const plugin = JSON.parse(readFileSync(path.join(orchidRoot(), "plugin", "hooks", "hooks.json"), "utf8")).hooks.PostToolUse[0];
     expect(plugin.hooks.map((h: { if: string }) => h.if)).toEqual(HOOK_CONDITIONS["post-tool-use"]);
   });

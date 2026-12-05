@@ -82,17 +82,7 @@
           },
           {
             "type": "command",
-            "if": "Read(//**/*.PNG)",
-            "command": "orchid hook post-tool-use --via plugin --plugin-root \"${CLAUDE_PLUGIN_ROOT}\""
-          },
-          {
-            "type": "command",
             "if": "Read(//**/*.jpg)",
-            "command": "orchid hook post-tool-use --via plugin --plugin-root \"${CLAUDE_PLUGIN_ROOT}\""
-          },
-          {
-            "type": "command",
-            "if": "Read(//**/*.JPG)",
             "command": "orchid hook post-tool-use --via plugin --plugin-root \"${CLAUDE_PLUGIN_ROOT}\""
           },
           {
@@ -102,27 +92,12 @@
           },
           {
             "type": "command",
-            "if": "Read(//**/*.JPEG)",
-            "command": "orchid hook post-tool-use --via plugin --plugin-root \"${CLAUDE_PLUGIN_ROOT}\""
-          },
-          {
-            "type": "command",
             "if": "Read(//**/*.gif)",
             "command": "orchid hook post-tool-use --via plugin --plugin-root \"${CLAUDE_PLUGIN_ROOT}\""
           },
           {
             "type": "command",
-            "if": "Read(//**/*.GIF)",
-            "command": "orchid hook post-tool-use --via plugin --plugin-root \"${CLAUDE_PLUGIN_ROOT}\""
-          },
-          {
-            "type": "command",
             "if": "Read(//**/*.webp)",
-            "command": "orchid hook post-tool-use --via plugin --plugin-root \"${CLAUDE_PLUGIN_ROOT}\""
-          },
-          {
-            "type": "command",
-            "if": "Read(//**/*.WEBP)",
             "command": "orchid hook post-tool-use --via plugin --plugin-root \"${CLAUDE_PLUGIN_ROOT}\""
           }
         ]
