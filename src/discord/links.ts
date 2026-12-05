@@ -45,6 +45,7 @@ const TEXT_ARG: Record<string, number> = {
   editMessage: 2,
   sendFile: 1,
   postFileInThread: 1,
+  postFilesInThread: 1,
   sendWithSelect: 1,
   createForumPost: 2,
   createForumPostAs: 3,

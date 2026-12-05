@@ -73,6 +73,31 @@ opens with Claude Code's Read tool; videos, archives and other files it only kno
 older than 30 days move to `.orchid/archive/attachments/`. An edit that removes a file is
 followed like any other edit.
 
+## Pictures agents look at
+
+When a stream's agent opens a picture with the Read tool to check its work (a screenshot, a
+look-test image), Orchid posts it in the stream's thread without a notification, so you can see
+what it is working on. Each post has one line: the agent, the picture's file name and the task,
+such as "a7 looked at `settings-1280.png` while working on **Settings panel** (T3)."
+
+- Pictures one agent opens within a minute share one post, up to 10 files.
+- The same picture (by content) is posted once per stream.
+- A stream shows at most 20 pictures an hour. After that one line says when it shows more.
+- Only PNG, JPEG, GIF and WebP files of up to 8 MB inside the agent's own worktree (for a reviewer
+  or verifier, its `<project>-checks/<name>` worktree) are posted.
+  A file in a credential folder (`.ssh`, `secrets`, `.env…` and the like) or named like a secret
+  (`token`, `password`, `api-key`) never is.
+- Reply to a picture and the agent that opened it gets your words with its next tool call; any
+  other message in the thread goes to the stream's editor (its implementer) the same way. 👀 means
+  Orchid has it, ✅ that the agent has. When no agent is working in the stream, or the agent stops
+  before its next tool call, the orchestrator gets it instead.
+- The same picture can show again after 30 days, and a reply to a post older than that goes to the
+  stream's editor.
+
+- `discord.showAgentImages: false` in orchid.config.json turns this off for the project.
+
+The pictures are copied into `.orchid/images/` like those from `orchid image`.
+
 Agents cannot post to Discord themselves: Orchid refuses commands that call Discord's API
 or a webhook, so every message, button and poll comes from Orchid.
 
