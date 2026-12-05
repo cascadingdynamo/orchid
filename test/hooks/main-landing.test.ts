@@ -368,6 +368,44 @@ describe("refusing local landings on main", () => {
     }
   });
 
+  it("refuses each way of landing on main (table, one row per guard rule)", async () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "x");
+    const refused: [string, string, string][] = [
+      ["top-level backticks", repo, "echo `git push origin main`"],
+      ["sudo wrapper", wt, "sudo git push origin main"],
+      ["switch -C onto main", wt, "git switch -C main x"],
+      ["switch --force-create onto main", wt, "git switch --force-create main x"],
+      ["branch -C copies onto main", wt, "git branch -C x main"],
+      ["push --mirror", wt, "git push --mirror origin"],
+      ["octopus merge on main with upstream first", repo, "git merge origin/main feat/x"],
+      ["pull of main plus another branch", repo, "git pull origin main feat/x"],
+    ];
+    for (const [rule, cwd, command] of refused) expect(landsOnBase(command, cwd, "main", "origin"), rule).toBeDefined();
+
+    // Push config: matching pushes every branch, a ":" refspec pushes matching branches too.
+    const m = tempRepo();
+    const wtM = addWorktree(m, "x");
+    git(m, "config", "push.default", "matching");
+    expect(landsOnBase("git push", wtM, "main", "origin"), "push.default=matching").toBeDefined();
+    const c = tempRepo();
+    const wtC = addWorktree(c, "x");
+    git(c, "config", "remote.origin.push", ":");
+    expect(landsOnBase("git push origin", wtC, "main", "origin"), "remote push refspec :").toBeDefined();
+    // An empty FETCH_HEAD says nothing came from main's upstream.
+    const e = tempRepo();
+    writeFileSync(path.join(e, ".git", "FETCH_HEAD"), "");
+    git(e, "remote", "add", "origin", "https://example.com/e.git");
+    expect(landsOnBase("git merge FETCH_HEAD", e, "main", "origin"), "empty FETCH_HEAD").toBeDefined();
+
+    // Nesting past the limit fails closed: a worker's deeply wrapped stream merge is refused.
+    let deep = "orchid stream merge parser";
+    for (let i = 0; i < 8; i++) deep = `sh -c ${JSON.stringify(deep)}`;
+    expect(runsStreamMerge(deep, "/")).toBe(true);
+    const ci = repoWithCi();
+    expect((await bash(ci, ci, deep, { agent_id: "sub-1" })).decision).toBe("deny");
+  });
+
   it("recognises orchid run through node and its built CLI", () => {
     expect(runsStreamMerge("node /opt/orchid/dist/cli.js stream merge s", "/")).toBe(true);
     expect(runsStreamMerge("node dist/cli/main.js stream merge s", "/")).toBe(true);
