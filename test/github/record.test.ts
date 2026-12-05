@@ -10,6 +10,7 @@ import { renderRoadmap } from "../../src/github/roadmap.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { GENERATED_ROADMAP, roadmapPhase, roadmapSection } from "../../src/ledger/plans.js";
 import { git, tempRepo } from "../helpers.js";
+import { afterMerged } from "../../src/streams/merge.js";
 
 const ROADMAP = `# Roadmap
 
@@ -193,6 +194,31 @@ describe("GitHub as the record", () => {
     await syncGitHub(ledger, config, gh, { links: forgeLinks("gitlab", "me/app") });
     const links = ledger.listEvents().filter((e) => e.kind === "stream.links").at(-1)!.payload as { issues: { url: string }[] };
     expect(links.issues[0]!.url).toBe("https://gitlab.com/me/app/-/issues/1");
+  });
+
+  it("reopens the issues of reverted work once, linking the revert PR", async () => {
+    const { ledger, config, gh } = setup({ roadmap: false });
+    ledger.addStream({ id: "parser", branch: "orchid/parser" });
+    ledger.addTask({ id: "T1", title: "Tokenizer", status: "ready", stream_id: "parser" });
+    await syncGitHub(ledger, config, gh);
+    passed(ledger, "T1");
+    ledger.updateTask("T1", { status: "done" });
+    ledger.updateStream("parser", { status: "merged" });
+    await syncGitHub(ledger, config, gh);
+    const n = ledger.getTask("T1")!.issue!;
+    expect(gh.issues.get(n)!.state).toBe("closed");
+    // The revert of parser lands.
+    ledger.addStream({ id: "parser-revert", branch: "revert/parser" });
+    ledger.setSetting("revert.of:parser-revert", JSON.stringify({ of: "parser", pr: 101, url: "https://github.com/me/app/pull/101" }));
+    ledger.updateStream("parser-revert", { status: "merged" });
+    afterMerged(ledger, "parser-revert");
+    expect(ledger.getTask("T1")).toMatchObject({ status: "planned", stream_id: null });
+    await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(n)!.state).toBe("open");
+    const notes = gh.comments.filter((c) => c.number === n && c.body.includes("reverted"));
+    expect(notes).toEqual([{ number: n, body: "Reopened: the work for T1 was reverted in [PR #101](https://github.com/me/app/pull/101), so it is planned again in Orchid." }]);
+    await syncGitHub(ledger, config, gh);
+    expect(gh.comments.filter((c) => c.number === n && c.body.includes("reverted"))).toHaveLength(1);
   });
 
   it("lets GitHub win on title, milestone and priority", async () => {

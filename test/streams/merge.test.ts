@@ -535,6 +535,9 @@ describe("orchid stream revert", () => {
     const landed = await landReady({ ledger: project.ledger, root: w.repo, orchidDir: project.paths.dir, config: loadConfig(w.repo), pulls: w.pulls, ci: w.ci });
     expect(landed).toMatchObject([{ stream: "parser-revert", action: "merged", pr: 101 }]);
     expect(() => git(w.remote, "show", "main:lexer.ts")).toThrow();
+    // The reverted work is not done any more: T1 is planned again, out of the merged stream.
+    expect(project.ledger.getTask("T1")).toMatchObject({ status: "planned", stream_id: null });
+    expect(project.ledger.listEvents({ kind: "task.reopened_by_revert" })[0]!.payload).toMatchObject({ task: "T1", pr: 101 });
     expect((await w.orchid("stream", "revert", "parser")).err).toContain("already exists");
   });
 

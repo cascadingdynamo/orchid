@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { PullRequestInfo } from "../forge/pulls.js";
 import { baseOf, remoteOf, type MergeEnv } from "./merge.js";
+import { revertKey } from "./landed.js";
 
 /**
  * Undoing a landed stream, the git way (owner: nothing Orchid does may be beyond undoing). A
@@ -82,6 +83,7 @@ export async function revertStream(env: MergeEnv, stream: string): Promise<{ pr:
   ledger.addStream({ id, branch, lane: s.lane, display_name: `Revert ${s.display_name || stream}` });
   ledger.addTask({ id: `${id}-task`.slice(0, 64), title, status: "done", stream_id: id, priority: 1 });
   ledger.setSetting(`github.pr:${id}`, JSON.stringify({ number: pr.number, url: pr.url }));
+  ledger.setSetting(revertKey(id), JSON.stringify({ of: stream, pr: pr.number, url: pr.url }));
   ledger.logEvent("stream.revert_opened", { stream, revert: id, pr: pr.number, url: pr.url });
   return { pr, stream: id };
 }

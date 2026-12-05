@@ -54,7 +54,9 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    `revert/<stream>`, made in a scratch worktree, and opens a PR for it. The revert is a
    finished stream of its own, so it lands the same way once its checks are green. Nothing is
    pushed to main directly. If later work on main conflicts with the revert, nothing is opened
-   and it says so.
+   and it says so. When the revert lands, the reverted stream's done tasks go back to
+   planned (out of that stream, so they start a new one), and their issues reopen with one
+   comment linking the revert PR.
 
 Area routing never adds new work to a finished stream that is waiting to merge: that work
 starts a stream of its own, so a PR never carries tasks it did not do.

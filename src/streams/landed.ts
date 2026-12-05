@@ -96,3 +96,37 @@ export function taskLanding(ledger: Ledger, task: Task, o: { probe?: WorkProbe; 
   if (o.pr?.merged && !knownOff) return { landed: true };
   return { landed: false, branch: stream.branch, pr: o.pr?.number };
 }
+
+export const revertKey = (revertStream: string) => `revert.of:${revertStream}`;
+
+/**
+ * Once a revert stream has landed, the work it undid is not done any more: the reverted
+ * stream's done tasks go back to planned, out of that (merged) stream so they start a new one,
+ * each with a note naming the revert PR. The issue sync reopens their issues, citing it.
+ */
+export function afterRevertLanded(ledger: Ledger, revertStream: string): string[] {
+  let r: { of: string; pr: number; url: string } | undefined;
+  try {
+    r = JSON.parse(ledger.getSetting(revertKey(revertStream)) ?? "null") ?? undefined;
+  } catch {
+    r = undefined;
+  }
+  if (!r) return [];
+  const reopened: string[] = [];
+  for (const t of ledger.listTasks().filter((x) => x.stream_id === r!.of && x.status === "done")) {
+    ledger.setSetting(`task.reverted:${t.id}`, JSON.stringify({ pr: r.pr, url: r.url, stream: r.of }));
+    ledger.updateTask(t.id, { status: "planned", stream_id: null });
+    ledger.logEvent("task.reopened_by_revert", { task: t.id, stream: r.of, pr: r.pr, url: r.url, note: `Reverted in PR #${r.pr} (${r.url}); planned again.` });
+    reopened.push(t.id);
+  }
+  return reopened;
+}
+
+/** Why a task was reopened by a revert, if it was: the revert PR. */
+export function revertedBy(ledger: Ledger, taskId: string): { pr: number; url: string } | undefined {
+  try {
+    return JSON.parse(ledger.getSetting(`task.reverted:${taskId}`) ?? "null") ?? undefined;
+  } catch {
+    return undefined;
+  }
+}

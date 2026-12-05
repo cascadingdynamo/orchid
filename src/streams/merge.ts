@@ -8,7 +8,7 @@ import type { CiSource } from "../github/ci.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
-import { gitWorkProbe, tasksInBranch } from "./landed.js";
+import { afterRevertLanded, gitWorkProbe, tasksInBranch } from "./landed.js";
 
 /**
  * How a stream lands on main (issue #45, ADRs #46 and #47): only as a PR on the forge, merged
@@ -352,6 +352,8 @@ export function syncBase(root: string, config: LandingConfig): string {
 
 /** A merged stream frees its waiters, and every open stream with work left gets a task to merge main in. */
 export function afterMerged(ledger: Ledger, name: string): void {
+  // A revert that landed undoes its stream's work: those tasks are planned again.
+  afterRevertLanded(ledger, name);
   for (const other of ledger.listStreams()) {
     if (other.id === name) continue;
     if (other.status === "waiting" && other.depends_on.every((d) => ledger.getStream(d)?.status === "merged")) ledger.updateStream(other.id, { status: "open" });

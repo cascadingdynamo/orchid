@@ -1,6 +1,6 @@
 import { forgeLinks, projectForge, type ForgeLinks } from "../forge/forge.js";
 import { baseOf, remoteOf } from "../streams/merge.js";
-import { gitWorkProbe, taskLanding, tasksInBranch, type Landing, type WorkProbe } from "../streams/landed.js";
+import { gitWorkProbe, revertedBy, taskLanding, tasksInBranch, type Landing, type WorkProbe } from "../streams/landed.js";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -236,12 +236,21 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
   // A task Orchid closed that is open again (a bug that came back, a reverted task): reopen its issue.
   await step("reopening", async () => {
     for (const t of ledger.listTasks()) {
-      if (!t.issue || t.status === "done" || t.status === "dropped" || !ledger.getSetting(`github.closed:${t.id}`)) continue;
+      if (!t.issue || t.status === "done" || t.status === "dropped") continue;
+      // A revert that landed: one comment linking it, whether or not the issue was closed yet.
+      const reverted = revertedBy(ledger, t.id);
+      const revertNote = reverted && ledger.getSetting(`github.revertnote:${t.id}`) !== String(reverted.pr);
+      if (!revertNote && !ledger.getSetting(`github.closed:${t.id}`)) continue;
       ledger.setSetting(`github.closed:${t.id}`, "");
+      if (revertNote) ledger.setSetting(`github.revertnote:${t.id}`, String(reverted.pr));
+      if (ledger.getSetting(`github.waiting:${t.id}`)) {
+        ledger.setSetting(`github.waiting:${t.id}`, "");
+        await source.removeLabel(t.issue, WAITING_LABEL);
+      }
       const issue = await source.get(t.issue);
-      if (issue?.state !== "closed") continue;
-      await source.update(t.issue, { state: "open" });
-      await source.comment(t.issue, `Reopened: ${t.id} is ${t.status} again in Orchid.`);
+      if (issue?.state !== "closed" && !revertNote) continue;
+      if (issue?.state === "closed") await source.update(t.issue, { state: "open" });
+      await source.comment(t.issue, revertNote ? `Reopened: the work for ${t.id} was reverted in [PR #${reverted.pr}](${reverted.url}), so it is ${t.status} again in Orchid.` : `Reopened: ${t.id} is ${t.status} again in Orchid.`);
       r.reopened.push(t.issue);
     }
   });
