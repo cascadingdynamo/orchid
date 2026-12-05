@@ -16,6 +16,8 @@ import { areasFor, docAreas } from "../docs/docs.js";
 import { checkEdit } from "../checks/checks.js";
 import { writeHandoff } from "../streams/heal.js";
 import { activeEditor } from "../streams/next.js";
+import { landsOnBase, runsStreamMerge, TOO_DEEP, UNRESOLVED } from "../streams/landing.js";
+import { baseOf, prRequired, remoteOf } from "../streams/merge.js";
 import { gateMode } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
@@ -331,6 +333,36 @@ function deny(reason) {
         }),
     };
 }
+/** Every role: where streams land through PRs, nothing lands on main locally, and workers never merge streams (#45). */
+function mainLandingGuard(payload, ctx, command) {
+    const root = ctx.project.paths.root;
+    const cmd = ctx.config.hookCommand;
+    if (/stream/.test(command) && runsStreamMerge(command, payload.cwd ?? root) && hookRole(payload, ctx) === "worker") {
+        ctx.project.ledger.logEvent("guard.denied", { tool: "Bash", rule: "stream_merge", command: command.slice(0, 300) }, "hook");
+        return deny(`Orchid: workers do not merge streams. Open or update the PR with \`${cmd} stream pr <stream>\`; the orchestrator merges it once the owner approves.`);
+    }
+    if (!/git/.test(command))
+        return undefined;
+    const base = baseOf(ctx.config);
+    const remote = remoteOf(ctx.config);
+    if (!prRequired(root, ctx.config).on)
+        return undefined;
+    const hit = landsOnBase(command, payload.cwd ?? root, base, remote, { repo: root });
+    if (!hit)
+        return undefined;
+    ctx.project.ledger.logEvent("guard.denied", { tool: "Bash", rule: "main_landing", command: hit.slice(0, 300) }, "hook");
+    if (hit.endsWith(UNRESOLVED))
+        return deny(`Orchid: \`${hit.slice(0, -UNRESOLVED.length).trim()}\` runs in a directory Orchid could not resolve (a variable or a command substitution), ` +
+            `so it might be the main checkout, and there it would land work on ${base} without a PR. Use a literal path (\`cd /path/to/worktree\` or \`git -C /path\`) and rerun. ` +
+            `Streams reach ${base} through \`${cmd} stream pr <stream>\` and \`${cmd} stream merge <stream>\`.`);
+    if (hit.endsWith(TOO_DEEP))
+        return deny(`Orchid: \`${hit.slice(0, -TOO_DEEP.length).trim()}\` nests shells, evals or aliases too deeply to check whether it lands work on ${base}, so it is refused. ` +
+            `Run the git command directly; streams reach ${base} through \`${cmd} stream pr <stream>\` and \`${cmd} stream merge <stream>\`.`);
+    return deny(`Orchid: \`${hit}\` would land work on ${base} without a PR. Here streams reach ${base} only as a PR with green CI ` +
+        `(where the forge protects ${base}, a direct push is refused there too). Push the stream and open or update its PR with ` +
+        `\`${cmd} stream pr <stream>\`; once CI is green and the owner agrees, \`${cmd} stream merge <stream>\` merges it. ` +
+        `To bring ${base} up to date, use \`git fetch ${remote} ${base}\` then \`git merge --ff-only ${remote}/${base}\`.`);
+}
 /** True when `file` (absolute or relative to root) is inside one of the allowed paths. */
 export function isEditable(file, root, allowed) {
     const rel = path.relative(root, path.resolve(root, file)).split(path.sep).join("/");
@@ -379,8 +411,7 @@ export function preToolUse(payload, ctx) {
         if (guarded)
             return guarded;
     }
-    // Every role: Discord is Orchid's. An agent never posts there itself, with its own buttons or
-    // wording; it asks with `orchid question ask --type` and shares with `orchid image`.
+    // Every role: Discord is Orchid's; agents ask through `orchid question ask` and share with `orchid image`.
     if (tool === "Bash" || tool === "WebFetch") {
         const text = String(input.command ?? input.url ?? "");
         if (DISCORD_DIRECT.test(text)) {
@@ -388,6 +419,11 @@ export function preToolUse(payload, ctx) {
             return deny("Orchid: agents do not post to Discord directly. To ask the owner, use " +
                 `\`${ctx.config.hookCommand} question ask "..." --type confirm|choose|text|poll\`; to show a picture, \`${ctx.config.hookCommand} image <file>\`.`);
         }
+    }
+    if (tool === "Bash" && /git|stream/.test(String(input.command ?? ""))) {
+        const refused = mainLandingGuard(payload, ctx, String(input.command));
+        if (refused)
+            return refused;
     }
     const wrapped = tool === "Bash" && payload.agent_id ? sandboxed(payload, ctx, String(input.command ?? "")) : undefined;
     const inSandbox = (w, note) => ({

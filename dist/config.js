@@ -50,6 +50,7 @@ export const DEFAULT_CONFIG = {
     contracts: [],
     release: DEFAULT_RELEASE,
     identity: DEFAULT_IDENTITY,
+    worktreeSetup: [],
     jobKinds: {
         commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
         /** The project's own look tests (identity.lookTests), as evidence for UI work. */
@@ -62,6 +63,13 @@ export const DEFAULT_CONFIG = {
         build: { pool: "heavy", patterns: ["npm run build", "pnpm build", "yarn build", "make build", "make"], minFreeMb: 2400, maxWaitMinutes: 20 },
     },
 };
+/**
+ * The stream slots the lanes are guaranteed between them. `loadConfig` refuses a `maxStreams`
+ * below it, so anything that drafts a config derives its stream count from here (#19).
+ */
+export function laneMinimum(lanes) {
+    return Object.values(lanes).reduce((n, l) => n + (l?.min ?? 0), 0);
+}
 export function loadConfig(root) {
     const file = path.join(root, CONFIG_FILE);
     if (!existsSync(file))
@@ -111,12 +119,26 @@ export function loadConfig(root) {
         if (!Array.isArray(config[key]))
             throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
     }
+    if (!Array.isArray(config.worktreeSetup) || !config.worktreeSetup.every((c) => typeof c === "string" && c.trim() !== "")) {
+        throw new Error(`${CONFIG_FILE}: worktreeSetup must be a list of commands, such as ["npm ci"]`);
+    }
     if (config.forge !== undefined) {
         const f = config.forge;
         if (!f || typeof f !== "object" || (f.kind !== undefined && !["github", "gitlab", "gitea"].includes(f.kind)))
             throw new Error(`${CONFIG_FILE}: forge.kind must be github, gitlab or gitea`);
         if (f.host !== undefined && !/^[\w.-]+(:\d+)?$/.test(f.host))
             throw new Error(`${CONFIG_FILE}: forge.host must be a hostname such as git.example.com`);
+    }
+    if (config.merge !== undefined) {
+        const m = config.merge;
+        if (!m || typeof m !== "object" || Array.isArray(m))
+            throw new Error(`${CONFIG_FILE}: merge must be an object`);
+        if (m.requirePr !== undefined && typeof m.requirePr !== "boolean")
+            throw new Error(`${CONFIG_FILE}: merge.requirePr must be true or false`);
+        if (m.requiredChecks !== undefined && (!Array.isArray(m.requiredChecks) || m.requiredChecks.some((c) => typeof c !== "string")))
+            throw new Error(`${CONFIG_FILE}: merge.requiredChecks must be a list of check names`);
+        if (m.base !== undefined && (typeof m.base !== "string" || !m.base))
+            throw new Error(`${CONFIG_FILE}: merge.base must be a branch name`);
     }
     if (config.github !== undefined) {
         if (!config.github || typeof config.github.repo !== "string" || !/^[\w.-]+(\/[\w.-]+)+$/.test(config.github.repo)) {
@@ -211,7 +233,7 @@ export function loadConfig(root) {
         if (!Number.isInteger(config[key]) || config[key] < 0)
             throw new Error(`${CONFIG_FILE}: ${key} must be a whole number of 0 or more`);
     }
-    const minTotal = Object.values(config.lanes).reduce((n, l) => n + (l?.min ?? 0), 0);
+    const minTotal = laneMinimum(config.lanes);
     if (minTotal > config.maxStreams) {
         throw new Error(`${CONFIG_FILE}: the lanes' minimum slots (${minTotal}) add up to more than maxStreams (${config.maxStreams})`);
     }

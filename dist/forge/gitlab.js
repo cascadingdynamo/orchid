@@ -156,6 +156,48 @@ export class GlabCiSource {
         });
     }
 }
+const glMr = (r) => ({
+    number: r.iid,
+    url: r.web_url,
+    title: r.title,
+    body: r.description ?? "",
+    state: r.state === "opened" ? "open" : "closed",
+    merged: r.state === "merged",
+    head: r.source_branch,
+    base: r.target_branch,
+    headSha: r.sha,
+});
+export class GlabPullRequests {
+    gl;
+    constructor(repo, host, run = execRunner, bin = "glab") {
+        this.gl = new Glab(repo, host, run, bin);
+    }
+    async find(branch) {
+        const rows = (await this.gl.api("GET", `${this.gl.project}/merge_requests`, { source_branch: branch, state: "all", order_by: "created_at", per_page: "5" }));
+        return rows[0] ? glMr(rows[0]) : undefined;
+    }
+    async get(number) {
+        try {
+            return glMr((await this.gl.api("GET", `${this.gl.project}/merge_requests/${number}`)));
+        }
+        catch {
+            return undefined;
+        }
+    }
+    async create(pr) {
+        return glMr((await this.gl.api("POST", `${this.gl.project}/merge_requests`, { source_branch: pr.head, target_branch: pr.base, title: pr.title, description: pr.body })));
+    }
+    async update(number, patch) {
+        if (patch.title !== undefined || patch.body !== undefined)
+            await this.gl.api("PUT", `${this.gl.project}/merge_requests/${number}`, { title: patch.title, description: patch.body });
+    }
+    async merge(number, sha) {
+        await this.gl.api("PUT", `${this.gl.project}/merge_requests/${number}/merge`, { sha });
+    }
+    async requiredChecks() {
+        return undefined;
+    }
+}
 /** GitLab releases have no prerelease flag; a prerelease is marked in its name. */
 export class GlabReleasePublisher {
     gl;

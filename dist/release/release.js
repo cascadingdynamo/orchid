@@ -1,11 +1,10 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { protectedRejection } from "../forge/pulls.js";
 import { bumpFor, compareVersions, nextVersion, parseCommit, parsePrerelease, parseVersion, releasable, renderPrerelease, splitVersion, } from "./version.js";
 /**
- * `orchid release`: the version from the commits since the last release tag, the changelog and
- * notes, the release commit and tag, the push, and the GitHub release. Also the consistency
- * check (version files, tag and changelog agree), which `orchid release check` and the
- * "versioning" standard run.
+ * `orchid release`: version, changelog, notes, commit, tag, push and forge release, gated on CI;
+ * and the consistency check that `orchid release check` and the "versioning" standard run.
  */
 function git(shell, root, args) {
     const r = shell.run("git", args, root);
@@ -236,7 +235,7 @@ export function planRelease(o) {
 }
 // ---------------------------------------------------------------------------------------------
 // Consistency
-/** Where the version files, the latest tag and the changelog disagree, or a tag does not fit the scheme. */
+/** Each disagreement between the version files, the latest tag and the changelog, and a tag that does not fit the scheme. */
 export function checkVersioning(o) {
     const { root, config, shell } = o;
     const out = [];
@@ -314,6 +313,22 @@ export async function runRelease(o) {
             throw new Error(`\`${command}\` failed, so no release:\n${(r.stderr || r.stdout).trim().split("\n").slice(-15).join("\n")}`);
         step(`\`${command}\` passed.`);
     }
+    if (o.ci) {
+        const head = git(shell, root, ["rev-parse", "HEAD"]).trim();
+        const notGreen = await o.ci(head);
+        if (notGreen)
+            throw new Error(`CI on ${head.slice(0, 7)} is not green on the forge, so no release: ${notGreen}`);
+        step(`CI on ${head.slice(0, 7)} is green on the forge.`);
+    }
+    const bumps = versionFiles(root, config).some((f) => readFileVersion(root, f).version !== plan.version) || !!(config.changelog && plan.changelogSection);
+    if (o.landsThroughPr && config.push && bumps) {
+        const why = `This release would push a version commit straight to ${config.branch}, and here everything reaches ${config.branch} through a PR with green CI. ` +
+            `Cut it with --no-push and land the commit through a PR (push it to a branch; for a stream, orchid stream pr), then push the tag. ` +
+            `Releasing through a PR automatically is follow-up GH-45-release-pr. A release that writes no files (release.files [] and no changelog) tags the green commit and pushes only the tag.`;
+        if (!o.dryRun)
+            throw new Error(why);
+        step(`A real run would refuse: ${why}`);
+    }
     if (o.dryRun)
         return { plan, released: false, steps };
     const changed = [];
@@ -334,12 +349,16 @@ export async function runRelease(o) {
     const target = git(shell, root, ["rev-parse", "HEAD"]).trim();
     step(`Tagged ${plan.tag} at ${target.slice(0, 7)}.`);
     if (config.push) {
-        const pushed = shell.run("git", ["push", config.remote, `HEAD:${config.branch}`, plan.tag], root);
+        const pushed = shell.run("git", ["push", config.remote, ...(o.landsThroughPr ? [] : [`HEAD:${config.branch}`]), plan.tag], root);
+        if (pushed.code !== 0 && protectedRejection(pushed.stderr || pushed.stdout)) {
+            step(`${config.branch} is protected on the forge, so the release commit cannot be pushed to it (expected; not retried). The commit and tag ${plan.tag} are local: put the commit on a branch and land it through a PR with green CI (for a stream, orchid stream pr), then push the tag with git push ${config.remote} ${plan.tag}.`);
+            return { plan, released: false, steps };
+        }
         if (pushed.code !== 0) {
             step(`Push failed (${(pushed.stderr || pushed.stdout).trim().split("\n")[0]}). The release commit and tag are local: push them with git push ${config.remote} HEAD:${config.branch} ${plan.tag}.`);
             return { plan, released: false, steps };
         }
-        step(`Pushed ${config.branch} and ${plan.tag} to ${config.remote}.`);
+        step(o.landsThroughPr ? `Pushed ${plan.tag} to ${config.remote}.` : `Pushed ${config.branch} and ${plan.tag} to ${config.remote}.`);
     }
     let url;
     if (config.publish && o.publisher && config.push) {

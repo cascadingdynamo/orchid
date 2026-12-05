@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { CONFIG_FILE } from "../config.js";
+import { CONFIG_FILE, DEFAULT_CONFIG, laneMinimum } from "../config.js";
 import { kindOfHost, parseRemote } from "../forge/remote.js";
 import { RELEASE_PRESETS } from "../release/config.js";
 import { parseVersion, SCHEMES } from "../release/version.js";
 import { foundationSections, hotspots } from "./hotspots.js";
+import { setupFromLockfile } from "./lockfile.js";
 import { PRINCIPLES, PRINCIPLES_FILE } from "./principles.js";
 import { detectTemplate } from "./wizard.js";
 const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", ".orchid", "coverage", ".next", ".turbo", "vendor", "target", ".venv", "venv", "__pycache__"]);
@@ -150,6 +151,7 @@ export function surveyProject(root, extra = {}) {
         milestones: (extra.milestones ?? []).filter((m) => m.state === "open").map((m) => ({ title: m.title, ...(extra.issues ? { open: issues.filter((i) => i.state === "open" && i.milestone === m.title).length } : {}) })),
         openIssues: extra.issues ? issues.filter((i) => i.state === "open").length : undefined,
         hotspots: hotspots(root),
+        worktreeSetup: setupFromLockfile(root),
     };
 }
 /** The release preset and overrides that fit the tags and files the project already has. */
@@ -202,17 +204,23 @@ export function draftRoadmap(s) {
     }
     return lines.join("\n");
 }
+/**
+ * Adopted projects start with as few streams as the default lanes allow: the lanes' guaranteed
+ * slots, never a literal, so the draft can't fall below what `loadConfig` accepts.
+ */
+export const ADOPT_STREAMS = Math.max(1, laneMinimum(DEFAULT_CONFIG.lanes));
 export function draftConfig(s) {
     const release = releaseFor(s);
     const github = s.remote && kindOfHost(s.remote.host) ? { repo: s.remote.repo, dryRun: true } : undefined;
     return {
         enforcement: "warn",
-        maxStreams: 2,
+        maxStreams: ADOPT_STREAMS,
         rules: ["CLAUDE.md"],
         standards: ["risk-review", "conventional-commits", "docs-check"],
         // Off: the project already releases its own way. The preset is ready for when the owner turns it on.
         release: { enabled: false, preset: release.preset, ...(release.tagPrefix !== undefined ? { tagPrefix: release.tagPrefix } : {}), ...(s.testCommand ? { checks: [s.testCommand] } : {}) },
         ...(github ? { github } : {}),
+        ...(s.worktreeSetup?.length ? { worktreeSetup: s.worktreeSetup } : {}),
     };
 }
 export function adoptPlan(s) {
@@ -233,7 +241,8 @@ then run \`orchid adopt --apply\`. Nothing is copied over a file you already hav
 
 ## Drafts
 
-- **orchid.config.json**: warn mode (gates log and warn, nothing is refused), 2 streams${s.remote && kindOfHost(s.remote.host) ? `, the issue sync with ${s.remote.host} on dry run (preview it with \`orchid issues sync\`, then set github.dryRun to false)` : s.remote ? `. Orchid can't tell what ${s.remote.host} runs: add "forge": {"kind": "gitlab"} (or github, gitea) to turn on issues and releases there` : ""}.
+- **orchid.config.json**: warn mode (gates log and warn, nothing is refused), ${ADOPT_STREAMS} streams${s.remote && kindOfHost(s.remote.host) ? `, the issue sync with ${s.remote.host} on dry run (preview it with \`orchid issues sync\`, then set github.dryRun to false)` : s.remote ? `. Orchid can't tell what ${s.remote.host} runs: add "forge": {"kind": "gitlab"} (or github, gitea) to turn on issues and releases there` : ""}.
+- **Stream setup**: ${s.worktreeSetup?.length ? `each new stream worktree runs \`${s.worktreeSetup.join("`, then `")}\` once, from your lockfile, before its first build or test` : "no lockfile found, so new stream worktrees run no install; add `worktreeSetup` (such as [\"npm ci\"]) if they need one"}.
 - **Versioning: off.** Orchid won't cut releases or propose them at milestones; your project keeps releasing its own way. To hand releases to Orchid, set \`release.enabled\` to true. The preset is ready: \`${release.preset}\`${release.tagPrefix !== undefined ? ` with tag prefix "${release.tagPrefix}"` : ""}, because ${release.reason}. Preview with \`orchid release next\` first.
 - **ROADMAP.md**: a first phase that adopts Orchid${s.milestones.length ? `, then one phase per open milestone (${s.milestones.map((m) => m.title).join(", ")})` : ", then a placeholder"}.
 - **docs/principles.md**: "how we build here" (small modules, clear interfaces, comments that say why), tagged for every area. Edit it to fit; the modularity and comment checks follow it.

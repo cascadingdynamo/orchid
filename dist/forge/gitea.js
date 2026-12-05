@@ -187,6 +187,55 @@ export class TeaCiSource {
         });
     }
 }
+const teaPull = (r) => ({
+    number: r.number,
+    url: r.html_url,
+    title: r.title,
+    body: r.body ?? "",
+    state: r.state,
+    merged: !!r.merged,
+    head: r.head.ref,
+    base: r.base.ref,
+    headSha: r.head.sha,
+});
+export class TeaPullRequests {
+    t;
+    constructor(repo, options = {}) {
+        this.t = tea(repo, options);
+    }
+    async find(branch) {
+        const rows = (await this.t.api("GET", this.t.r("/pulls?state=all&sort=recentupdate&limit=50")));
+        const r = rows.find((p) => p.head?.ref === branch);
+        return r ? teaPull(r) : undefined;
+    }
+    async get(number) {
+        try {
+            return teaPull((await this.t.api("GET", this.t.r(`/pulls/${number}`))));
+        }
+        catch {
+            return undefined;
+        }
+    }
+    async create(pr) {
+        return teaPull((await this.t.api("POST", this.t.r("/pulls"), { head: pr.head, base: pr.base, title: pr.title, body: pr.body })));
+    }
+    async update(number, patch) {
+        if (patch.title !== undefined || patch.body !== undefined)
+            await this.t.api("PATCH", this.t.r(`/pulls/${number}`), { title: patch.title, body: patch.body });
+    }
+    async merge(number, sha) {
+        await this.t.api("POST", this.t.r(`/pulls/${number}/merge`), { Do: "merge", head_commit_id: sha });
+    }
+    async requiredChecks(branch) {
+        try {
+            const p = (await this.t.api("GET", this.t.r(`/branch_protections/${encodeURIComponent(branch)}`)));
+            return p.enable_status_check && p.status_check_contexts?.length ? p.status_check_contexts : undefined;
+        }
+        catch {
+            return undefined;
+        }
+    }
+}
 export class TeaReleasePublisher {
     t;
     constructor(repo, options = {}) {

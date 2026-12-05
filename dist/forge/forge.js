@@ -4,8 +4,9 @@ import { GhIssueSource } from "../github/issues.js";
 import { GhReleasePublisher } from "../release/publisher.js";
 import { kindOfHost, parseRemote } from "./remote.js";
 import { execRunner } from "./cli.js";
-import { GlabCiSource, GlabIssueSource, GlabReleasePublisher } from "./gitlab.js";
-import { TeaCiSource, TeaIssueSource, TeaReleasePublisher } from "./gitea.js";
+import { GlabCiSource, GlabIssueSource, GlabPullRequests, GlabReleasePublisher } from "./gitlab.js";
+import { TeaCiSource, TeaIssueSource, TeaPullRequests, TeaReleasePublisher } from "./gitea.js";
+import { GhPullRequests } from "./pulls.js";
 export { kindOfHost, parseRemote } from "./remote.js";
 export const FORGE_KINDS = ["github", "gitlab", "gitea"];
 const DEFAULT_HOST = { github: "github.com", gitlab: "gitlab.com", gitea: "codeberg.org" };
@@ -37,6 +38,7 @@ export function makeForge(kind, repo, host = DEFAULT_HOST[kind], setting = {}, r
             issues: () => new GlabIssueSource(repo, host, run),
             ci: () => new GlabCiSource(repo, host, run),
             releases: () => new GlabReleasePublisher(repo, host, run),
+            pulls: () => new GlabPullRequests(repo, host, run),
         };
     }
     if (kind === "gitea") {
@@ -52,6 +54,7 @@ export function makeForge(kind, repo, host = DEFAULT_HOST[kind], setting = {}, r
             issues: () => new TeaIssueSource(repo, o),
             ci: () => new TeaCiSource(repo, o),
             releases: () => new TeaReleasePublisher(repo, o),
+            pulls: () => new TeaPullRequests(repo, o),
         };
     }
     return {
@@ -65,6 +68,7 @@ export function makeForge(kind, repo, host = DEFAULT_HOST[kind], setting = {}, r
         issues: () => new GhIssueSource(repo),
         ci: () => new GhCiSource(repo),
         releases: () => new GhReleasePublisher(repo),
+        pulls: () => new GhPullRequests(repo, run),
     };
 }
 function originUrl(root) {

@@ -1,4 +1,5 @@
-import { forgeProblem, projectForge } from "./forge/forge.js";
+import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
+import { releaseGates } from "./streams/merge.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -47,7 +48,7 @@ export function loadProjects(file) {
         return { ...p, root: mainRepoRoot(path.resolve(path.dirname(file), root)) };
     });
 }
-/** Default channel names for project `name` when several projects share a server. */
+/** Channel names prefixed with project `name`'s slug (`app-inbox`), for several projects on one server. */
 export function prefixedChannels(name) {
     const slug = name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
     return Object.fromEntries(Object.entries(DEFAULT_CHANNELS).map(([k, v]) => [k, `${slug}-${v}`]));
@@ -230,6 +231,10 @@ export async function startDaemon(options) {
                             compare: projectForge(root, cfg)?.compareUrl,
                             publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases(),
                             docs: () => checkDocs(root, cfg.docs).filter((f) => f.check === "stale" || f.check === "reference").map((f) => ({ file: f.file, message: f.message })),
+                            ...releaseGates(root, cfg, () => {
+                                const forge = options.forge?.(root) ?? requireForge(root, cfg);
+                                return { pulls: forge.pulls(), ci: forge.ci() };
+                            }),
                         });
                         const text = result.released ? `Released ${result.plan.tag} for milestone "${p.milestone}". ${result.url ?? ""}`.trim() : `Release for milestone "${p.milestone}" did not finish: ${result.steps.at(-1) ?? ""}`;
                         settleProposal(r.project.ledger, p.milestone, result.released ? "released" : result.plan.version === "none" ? "nothing" : "failed", text);
