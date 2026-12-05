@@ -1,5 +1,6 @@
 import { identityGate } from "../identity/identity.js";
 import { acceptanceGate, specGate } from "./spec.js";
+import { reviewGates } from "./review.js";
 import { acknowledge, formatWarning, GATE_FIX, getWarning, raiseWarning } from "./warnings.js";
 import { plannedRegressions } from "../maintenance/health.js";
 import { ratchetGate } from "../maintenance/ratchet.js";
@@ -244,6 +245,9 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         // Acceptance criteria in the spec map to tests this branch changed.
         const accepted = acceptanceGate(ctx.ledger, task, task.plan_path ?? planPath(ctx.orchidDir, task.id), cwd);
         if (accepted) return accepted;
+        // Modularity and comment hygiene on what the branch adds.
+        const reviewed = reviewGates(ctx.ledger, ctx.config, task, cwd);
+        if (reviewed) return reviewed;
         // Docs: code their docs cover changed, and no doc did (warn by default).
         const stale = touchedWithoutDocs(cwd, docAreas(cwd, ctx.config.docs));
         if (stale.length) return { ok: false, reason: stale.map((f) => f.message).join(" "), gate: "docs" };

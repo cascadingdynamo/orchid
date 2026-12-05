@@ -1,3 +1,5 @@
+import { commentsInText } from "../maintenance/comments.js";
+import { CODE_FILE } from "../maintenance/diff.js";
 import { raiseWarning } from "../ledger/warnings.js";
 import { areaGuidance, readAdvice } from "../docs/lean.js";
 import { effectiveMode } from "../ledger/modes.js";
@@ -275,6 +277,39 @@ function docsNudge(ctx: HookContext, file: string, session: string): string | un
   return `Orchid: ${rel} is described by ${[...new Set(fresh.flatMap((a) => a.docs))].join(", ")}. If this change alters what they say, update them in this task; if not, add a commit trailer "Docs: unaffected — <reason>".${read}`;
 }
 
+/** Comment problems in the text an Edit or Write is about to put in a code file, as warnings. */
+function commentWarnings(payload: HookPayload, ctx: HookContext, file: string, tool: string, input: Record<string, unknown>): string | undefined {
+  if (!CODE_FILE.test(file) || effectiveMode(ctx.project.ledger, ctx.config, "comments") === "off") return undefined;
+  const root = checkoutRoot(file, ctx.project.paths.root);
+  const rel = relPath(file, root) || file;
+  const edits: { text: string; old?: string }[] =
+    tool === "Write"
+      ? [{ text: String(input.content ?? "") }]
+      : tool === "MultiEdit"
+        ? ((input.edits as { new_string?: string; old_string?: string }[] | undefined) ?? []).map((e) => ({ text: String(e.new_string ?? ""), old: e.old_string }))
+        : [{ text: String(input.new_string ?? ""), old: String(input.old_string ?? "") }];
+  let current = "";
+  try {
+    current = readFileSync(path.resolve(root, file), "utf8");
+  } catch {
+    current = "";
+  }
+  const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+  const shown: string[] = [];
+  for (const e of edits) {
+    // Only lines the edit adds: a comment already there is the stale-comment check's business.
+    const before = new Set((e.old ?? "").split("\n").map((l) => l.trim()));
+    const at = e.old ? current.indexOf(e.old) : -1;
+    const first = at >= 0 ? current.slice(0, at).split("\n").length : 1;
+    for (const f of commentsInText(rel, e.text, first)) {
+      if (before.has(f.spot)) continue;
+      const w = raiseWarning(ctx.project.ledger, { rule: "comments", task: agent?.task_id, file: f.file, line: f.line, message: f.message, fix: f.fix, spot: f.spot }, { agent: agent?.id ?? payload.agent_id ?? payload.session_id, hookCommand: ctx.config.hookCommand });
+      if (w.show) shown.push(w.show);
+    }
+  }
+  return shown.length ? shown.join("\n") : undefined;
+}
+
 /**
  * A whole-file Read of a long doc: answer with its section map so the agent fetches only the
  * part it needs (Read with offset and limit, or `orchid docs find`). Warn adds the map next to
@@ -395,9 +430,11 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     const verdict = checkEdit(ctx.project.ledger, ctx.config, rel, tool, input as Record<string, unknown>);
     if (verdict.deny) return deny(verdict.deny);
     if (verdict.context && hookRole(payload, ctx) !== "orchestrator") return withContext(verdict.context);
+    // Comment hygiene, at the moment of writing: change-log comments, commented-out code, unlinked TODOs.
+    const said = file && hookRole(payload, ctx) !== "orchestrator" ? commentWarnings(payload, ctx, file, tool, input as Record<string, unknown>) : undefined;
     // A worker editing code that docs cover: one nudge per session and area to update them.
     const nudge = file && hookRole(payload, ctx) !== "orchestrator" ? docsNudge(ctx, file, payload.agent_id ?? payload.session_id ?? "") : undefined;
-    if (nudge) return withContext(nudge);
+    if (said || nudge) return withContext([said, nudge].filter(Boolean).join("\n"));
   }
 
   if (hookRole(payload, ctx) !== "orchestrator") return OK;
