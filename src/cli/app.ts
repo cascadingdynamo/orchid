@@ -36,7 +36,7 @@ import { approvalTag, checkMove, enforce, regressionTag, taskWorktree } from "..
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork } from "../streams/next.js";
 import { afterMerged, baseOf, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
-import { cleanupMerged, liveBranches, tidyBranches } from "../git/branches.js";
+import { cleanupMerged, ledgerRecorder, liveBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
 import { landStream } from "../streams/land.js";
 import type { PullRequests } from "../forge/pulls.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
@@ -987,8 +987,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(`${updated.id}: ${updated.status}`);
       const config = opts.status === "merged" ? loadConfig(p.paths.root) : undefined;
       if (config?.branches.cleanup && updated.branch) {
-        const tidy = cleanupMerged({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, updated.branch);
-        if (tidy.done.length) deps.out(`Cleaned up: ${tidy.done.join("; ")}.`);
+        const tidy = cleanupMerged({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, updated.branch, ledgerRecorder(p.ledger, deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner"));
+        if (tidy.done.length) deps.out(`Cleaned up: ${tidy.done.join("; ")}.${tidy.removed.length ? ` Undo with orchid branch restore ${updated.branch}.` : ""}`);
         for (const l of tidy.left) deps.err(l);
       }
     });
@@ -1043,19 +1043,35 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(`${name}: merged`);
     });
 
-  program
-    .command("branches")
-    .description("Tidy branches: delete merged ones (with their clean worktrees); archive unmerged ones with no commits for branches.archiveAfterDays as refs/archive/<name>, never deleting them. Live streams' branches are left alone.")
+  const branch = program.command("branch").description("Branch upkeep: merged branches are deleted, idle unmerged ones archived, and either can be restored.");
+
+  branch
+    .command("tidy")
+    .description("Delete merged branches (with their clean worktrees); archive unmerged ones with no commits for branches.archiveAfterDays as refs/archive/<name>, never deleting them. Live streams' branches are left alone.")
     .option("--days <n>", "archive unmerged branches idle this many days (default branches.archiveAfterDays)", parseIntStrict)
     .option("--dry-run", "say what would be done, change nothing")
     .action((opts: { days?: number; dryRun?: boolean }) => {
       const p = open();
       const config = loadConfig(p.paths.root);
-      const r = tidyBranches({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, { days: opts.days ?? config.branches.archiveAfterDays, keep: liveBranches(p.ledger), dryRun: opts.dryRun });
-      if (!opts.dryRun && (r.done.length || r.left.length)) p.ledger.logEvent("branches.tidied", { done: r.done, left: r.left });
+      const r = tidyBranches(
+        { root: p.paths.root, remote: remoteOf(config), base: baseOf(config) },
+        { days: opts.days ?? config.branches.archiveAfterDays, keep: liveBranches(p.ledger), dryRun: opts.dryRun, record: ledgerRecorder(p.ledger, deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner") },
+      );
       if (!r.done.length && !r.left.length) return deps.out("Nothing to tidy.");
       for (const l of r.done) deps.out(l);
+      if (r.removed.length) deps.out(`Undo any of them with orchid branch restore <name>.`);
       for (const l of r.left) deps.err(l);
+    });
+
+  branch
+    .command("restore <name>")
+    .description("Bring back a branch Orchid removed, at the commit it pointed at (or from refs/archive/<name>), here and on the remote.")
+    .action((name: string) => {
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      const msg = restoreBranch({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, name, removedTip(p.ledger, name));
+      p.ledger.logEvent("branch.restored", { branch: name }, deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner");
+      deps.out(msg);
     });
 
   stream

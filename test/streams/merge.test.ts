@@ -190,7 +190,7 @@ describe("orchid stream merge", () => {
     expect(w.ledger().getStream("parser")!.status).toBe("merged");
     expect(git(w.repo, "rev-parse", "main")).toBe(head);
     // The merged branch is cleaned up, here and on the remote (branches.cleanup is on by default).
-    expect(r.out).toContain("Cleaned up: deleted local branch orchid/parser; deleted origin/orchid/parser.");
+    expect(r.out).toContain(`Cleaned up: deleted local branch orchid/parser (was at ${head.slice(0, 7)}); deleted origin/orchid/parser (was at ${head.slice(0, 7)}). Undo with orchid branch restore orchid/parser.`);
     expect(git(w.repo, "branch", "--list", "orchid/parser")).toBe("");
     expect(git(w.remote, "branch", "--list", "orchid/parser")).toBe("");
   });
@@ -269,8 +269,11 @@ describe("marking a stream merged", () => {
 
     // The owner merged it on the forge: recording it is fine.
     await w.pulls.merge(100, w.head());
+    const head = w.head();
     r = await w.orchid("stream", "update", "parser", "--status", "merged");
-    expect(r).toMatchObject({ code: 0, out: "parser: merged\nCleaned up: deleted local branch orchid/parser; deleted origin/orchid/parser." });
+    expect(r).toMatchObject({ code: 0, out: `parser: merged\nCleaned up: deleted local branch orchid/parser (was at ${head.slice(0, 7)}); deleted origin/orchid/parser (was at ${head.slice(0, 7)}). Undo with orchid branch restore orchid/parser.` });
+    expect((await w.orchid("branch", "restore", "orchid/parser")).out).toBe(`Restored orchid/parser at ${head.slice(0, 7)}, here and on origin.`);
+    expect(w.head()).toBe(head);
   });
 
   it("AC3: a merged PR does not count once the branch has commits it lacks", async () => {

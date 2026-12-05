@@ -1,5 +1,5 @@
 import type { CiSource } from "../github/ci.js";
-import { cleanupMerged, type TidyReport } from "../git/branches.js";
+import { cleanupMerged, ledgerRecorder, type TidyReport } from "../git/branches.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { isApproval } from "../ledger/questions.js";
 import { spikeHold } from "../maintenance/ratchet.js";
@@ -67,8 +67,8 @@ export function finishMerge(env: LandEnv, stream: string): string[] {
   afterMerged(ledger, stream);
   const after = [syncBase(root, config)];
   if (config.branches.cleanup && s.branch) {
-    const r: TidyReport = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch);
-    if (r.done.length) after.push(`Cleaned up: ${r.done.join("; ")}.`);
+    const r: TidyReport = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger));
+    if (r.done.length) after.push(`Cleaned up: ${r.done.join("; ")}.${r.removed.length ? ` Undo with orchid branch restore ${s.branch}.` : ""}`);
     after.push(...r.left);
     if (r.done.length || r.left.length) ledger.logEvent("branches.cleaned", { stream, branch: s.branch, done: r.done, left: r.left }, "supervisor");
   }

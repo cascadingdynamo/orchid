@@ -3,7 +3,7 @@ import type { PullRequests } from "./forge/pulls.js";
 import type { CiSource } from "./github/ci.js";
 import { baseOf, releaseGates, remoteOf } from "./streams/merge.js";
 import { landReady } from "./streams/land.js";
-import { liveBranches, tidyBranches } from "./git/branches.js";
+import { ledgerRecorder, liveBranches, tidyBranches } from "./git/branches.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -464,7 +464,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const last = r.project.ledger.getSetting("branches.tidied");
         if (last && now - Date.parse(last) < 86_400_000) continue;
         r.project.ledger.setSetting("branches.tidied", new Date(now).toISOString());
-        const report = tidyBranches({ root: r.project.paths.root, remote: remoteOf(cfg), base: baseOf(cfg) }, { days: cfg.branches.archiveAfterDays, keep: liveBranches(r.project.ledger), now });
+        const report = tidyBranches({ root: r.project.paths.root, remote: remoteOf(cfg), base: baseOf(cfg) }, { days: cfg.branches.archiveAfterDays, keep: liveBranches(r.project.ledger), now, record: ledgerRecorder(r.project.ledger) });
         if (report.done.length || report.left.length) {
           r.project.ledger.logEvent("branches.tidied", { done: report.done, left: report.left }, "supervisor");
           log(`[${r.entry.name}] Branches: ${[...report.done, ...report.left].join("; ")}.`);
