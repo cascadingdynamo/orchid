@@ -1,3 +1,4 @@
+import { acknowledge, formatWarning, listWarnings, openWarnings, overrideReport } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
 import { writeDecision } from "../docs/lean.js";
 import { projectForge, requireForge } from "../forge/forge.js";
@@ -275,7 +276,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const task = program.command("task").description("Add and update tasks.");
 
   /** Move a task through its gate, in the project's enforcement mode. Returns false if refused. */
-  const move = (id: string, to: TaskStatus, opts: { force?: boolean; promoted?: boolean } = {}): boolean => {
+  const move = (id: string, to: TaskStatus, opts: { force?: boolean; promoted?: boolean; reason?: string } = {}): boolean => {
     const p = open();
     const config = loadConfig(p.paths.root);
     const task = p.ledger.getTask(id);
@@ -312,7 +313,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
     }
     const mode = effectiveMode(p.ledger, config, result.gate, result.patch?.risk ? { ...task, risk: result.patch.risk } : task);
-    const outcome = enforce(p.ledger, mode, task, to, result, { force: opts.force, actor: deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? "agent" : "cli") });
+    const actor = deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? "agent" : "cli");
+    // Warn mode makes an agent think twice: it goes past a warning only with a one-line reason.
+    const outcome = enforce(p.ledger, mode, task, to, result, { force: opts.force, actor, reason: opts.reason, requireReason: Boolean(deps.env.ORCHID_ROLE), hookCommand: config.hookCommand });
+    if (!outcome.applied && outcome.warning) {
+      deps.err(outcome.warning);
+      return false;
+    }
+    // At done, warnings raised while the task was worked on need a reason too, or a fix.
+    if (outcome.applied && to === "done" && !opts.force) {
+      const open_ = openWarnings(p.ledger, id);
+      if (open_.length && opts.reason) for (const w of open_) acknowledge(p.ledger, w.id, opts.reason, actor);
+      else if (open_.length && deps.env.ORCHID_ROLE) {
+        deps.err(`${id} has ${open_.length} warning(s) with no reason given:\n${open_.map((w) => `- ${formatWarning(w, config.hookCommand)}`).join("\n")}\nFix them, give each a reason, or rerun with --reason "<reason>".`);
+        return false;
+      } else if (open_.length) deps.err(`Note: ${open_.length} warning(s) on ${id} had no reason: ${open_.map((w) => `${w.id} [${w.rule}]`).join(", ")}.`);
+    }
     if (!outcome.applied) {
       if (result.gate?.startsWith("ratchet") && !/has no health check/.test(result.reason ?? "")) {
         // Ratchet refusals share the task's retry budget, then go to the owner, so an agent does not loop on a metric.
@@ -482,6 +498,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--milestone <name>")
     .addOption(new Option("--status <status>").choices(TASK_STATUSES))
     .option("--force", "owner only: move past a gate anyway (logged)")
+    .option("--reason <text>", "in warn mode, why it is right to go past the warning (one line, logged)")
     .action((id: string, opts) => {
       const t = open().ledger.updateTask(id, {
         title: opts.title,
@@ -492,7 +509,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         milestone: opts.milestone,
       });
       if (opts.status) {
-        if (!move(id, opts.status as TaskStatus, { force: opts.force })) taskExit = 1;
+        if (!move(id, opts.status as TaskStatus, { force: opts.force, reason: opts.reason })) taskExit = 1;
         return;
       }
       refresh();
@@ -546,16 +563,48 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .command("ready <id>")
     .description("planned → ready: checks .orchid/plans/<id>.md (Scope, Risk, Test plan, Files); high risk needs your approval.")
     .option("--force", "owner only: move past the gate anyway (logged)")
-    .action((id: string, opts: { force?: boolean }) => {
-      if (!move(id, "ready", { force: opts.force })) taskExit = 1;
+    .option("--reason <text>", "in warn mode, why it is right to go past the warning (one line, logged)")
+    .action((id: string, opts: { force?: boolean; reason?: string }) => {
+      if (!move(id, "ready", { force: opts.force, reason: opts.reason })) taskExit = 1;
     });
 
   task
     .command("done <id>")
     .description("verifying → done: needs a passing `orchid run` on the task branch's head commit, from a clean tree.")
     .option("--force", "owner only: move past the gate anyway (logged)")
-    .action((id: string, opts: { force?: boolean }) => {
-      if (!move(id, "done", { force: opts.force })) taskExit = 1;
+    .option("--reason <text>", "in warn mode, why it is right to go past the warnings (one line, logged)")
+    .action((id: string, opts: { force?: boolean; reason?: string }) => {
+      if (!move(id, "done", { force: opts.force, reason: opts.reason })) taskExit = 1;
+    });
+
+  const warn = program.command("warn").description("Warn-mode warnings: each names the file, line, rule and fix; going past one takes a one-line reason.");
+  warn
+    .command("ack <id> <reason...>")
+    .description("Go past a warning with a one-line reason (logged, so the owner sees which rules get overridden).")
+    .action((id: string, reason: string[]) => {
+      const p = open();
+      const w = acknowledge(p.ledger, id, reason.join(" "), deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner");
+      deps.out(`${w.id} [${w.rule}]: going ahead, because "${w.reason}".`);
+    });
+  warn
+    .command("list")
+    .description("Warnings, newest last: the open ones need a fix or a reason before the task is done.")
+    .option("--task <id>")
+    .option("--open", "only those with no reason yet")
+    .action((opts: { task?: string; open?: boolean }) => {
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      const rows = listWarnings(p.ledger, opts.task).filter((w) => !opts.open || !w.reason);
+      if (!rows.length) return deps.out("No warnings.");
+      for (const w of rows) deps.out(w.reason ? `${w.id} [${w.rule}] ${w.task ?? ""} ${w.file ?? ""}: went ahead, "${w.reason}"` : formatWarning(w, config.hookCommand));
+    });
+  warn
+    .command("report")
+    .description("For the owner: which rules get overridden most, with sample reasons.")
+    .action(() => {
+      const rows = overrideReport(open().ledger);
+      if (!rows.length) return deps.out("No warnings yet.");
+      for (const r of rows) deps.out(`${r.rule}: ${r.overridden} of ${r.raised} went ahead${r.reasons.length ? ` (${r.reasons.map((x) => `"${x}"`).join("; ")})` : ""}`);
     });
 
   task

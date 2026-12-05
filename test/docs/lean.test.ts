@@ -103,7 +103,7 @@ describe("lean docs", () => {
     const read = (config: OrchidConfig, input: Record<string, unknown>) => preToolUse({ tool_name: "Read", agent_id: "a1", tool_input: { file_path: path.join(r, "docs/big.md"), ...input } } as never, { project, config, env: {} }).stdout ?? "";
     const warn = JSON.parse(read(DEFAULT_CONFIG, {})).hookSpecificOutput;
     expect(warn.permissionDecision).toBeUndefined();
-    expect(warn.additionalContext).toMatch(/docs\/big.md is \d+ lines\. Next time, read only the section you need/);
+    expect(warn.additionalContext).toMatch(/Orchid warning W\w{6} \[doc_read\] docs\/big.md: is \d+ lines, read whole\. Usual fix: Read only the section you need.*Its sections:\ndocs\/big\.md: big\n- Big/s);
     expect(read(DEFAULT_CONFIG, {})).toBe("");
     expect(read(DEFAULT_CONFIG, { offset: 6, limit: 50 })).toBe("");
     const blocked = JSON.parse(read({ ...DEFAULT_CONFIG, gates: { doc_read: "block" } }, {})).hookSpecificOutput;

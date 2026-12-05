@@ -26,6 +26,10 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid task spike <id>`: Mark a task as a spike: exploratory work that skips the ratchets, but cannot merge to main until they pass.
 - `orchid spec`: Specs for features, foundations and large tasks.
 - `orchid spec template`: The spec sections a plan needs, to paste under the plan's own sections.
+- `orchid warn`: Warn-mode warnings: each names the file, line, rule and fix; going past one takes a one-line reason.
+- `orchid warn ack <id> <reason>`: Go past a warning with a one-line reason (logged, so the owner sees which rules get overridden).
+- `orchid warn list`: Warnings, newest last: the open ones need a fix or a reason before the task is done.
+- `orchid warn report`: For the owner: which rules get overridden most, with sample reasons.
 - `orchid issues`: GitHub issues as intake (needs github.repo in orchid.config.json and a logged-in gh).
 - `orchid issues sync`: Pull issues labelled for Orchid in (queued, closes, retitles, milestones, priority:<n>), then file tasks as issues, keep milestones and epics, close finished issues with the PR linked, and update the Projects board.
 - `orchid github`: GitHub as the record: issues, milestones, epics and the Projects board.

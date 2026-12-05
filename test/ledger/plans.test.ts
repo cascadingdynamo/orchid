@@ -69,16 +69,21 @@ describe("draft plans for roadmap tasks", () => {
     // Block mode: the draft line must go first.
     expect((await orchid(repo, ["task", "ready", "M1"], ORCH)).err).toMatch(/a check of Orchid's draft/);
     writeFileSync(file, draft.split("\n").slice(1).join("\n"));
-    expect((await orchid(repo, ["task", "ready", "M1"], ORCH)).out).toBe("M1: ready");
+    // The draft has no Redo-better section: a warning (redo_better warns by default), so the agent gives a reason.
+    expect((await orchid(repo, ["task", "ready", "M1"], ORCH)).err).toMatch(/Orchid warning W\w{6} \[redo_better\]/);
+    expect((await orchid(repo, ["task", "ready", "M1", "--reason", "nothing in this area to redo yet"], ORCH)).out).toBe("M1: ready");
     expect((await orchid(repo, ["next"], ORCH)).out).toMatch(/^Open a feature stream for M1/);
   });
 
-  it("lets a draft through in warn mode, logged, so roadmap work never stalls on plans", async () => {
+  it("lets a draft through in warn mode once the agent gives a reason, logged", async () => {
     const repo = repoWith("warn");
     await orchid(repo, ["task", "add", "M2", "Add product.js", "--ref", "M2: product"], ORCH);
-    expect((await orchid(repo, ["task", "ready", "M2"], ORCH)).out).toBe("M2: ready");
+    const held = await orchid(repo, ["task", "ready", "M2"], ORCH);
+    expect(held.err).toMatch(/\[plan\].*a check of Orchid's draft.*warn ack W\w{6}/s);
+    expect((await orchid(repo, ["task", "ready", "M2", "--reason", "the roadmap section is the plan"], ORCH)).out).toBe("M2: ready");
     const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
-    expect(l.listEvents({ kind: "gate.would_block" }).length).toBe(1);
+    expect(l.listEvents({ kind: "gate.would_block" }).length).toBe(2);
+    expect(l.listEvents({ kind: "warning.overridden" }).map((e) => e.payload.reason)).toEqual(["the roadmap section is the plan"]);
     expect(l.listEvents({ kind: "plan.drafted" }).length).toBe(1);
     l.close();
   });

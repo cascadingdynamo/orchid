@@ -1,3 +1,4 @@
+import { raiseWarning } from "../ledger/warnings.js";
 import { areaGuidance, readAdvice } from "../docs/lean.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { execFileSync } from "node:child_process";
@@ -298,10 +299,12 @@ function docReadGuard(payload: HookPayload, ctx: HookContext): HookResult | unde
     return deny(`Orchid: ${event.file} is ${advice.lines} lines. ${how} Its sections:\n${advice.map}`);
   }
   ctx.project.ledger.logEvent("gate.would_block", event, "hook");
-  const key = `docs.readmap:${payload.agent_id ?? payload.session_id ?? ""}:${event.file}`;
-  if (ctx.project.ledger.getSetting(key)) return undefined;
-  ctx.project.ledger.setSetting(key, "1");
-  return withContext(`Orchid: ${event.file} is ${advice.lines} lines. Next time, ${how.charAt(0).toLowerCase()}${how.slice(1)} Its sections:\n${advice.map}`);
+  const w = raiseWarning(
+    ctx.project.ledger,
+    { rule: "doc_read", task: task?.id, file: event.file, message: `is ${advice.lines} lines, read whole.`, fix: how, spot: `${event.file}:${advice.lines}` },
+    { agent: agent?.id ?? payload.agent_id ?? payload.session_id, hookCommand: ctx.config.hookCommand },
+  );
+  return w.show ? withContext(`${w.show}\nIts sections:\n${advice.map}`) : undefined;
 }
 
 /** Let the call through, and add a note to the agent's context next to the tool result. */
@@ -369,6 +372,12 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
         return deny(wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined));
       }
       ctx.project.ledger.logEvent("gate.would_block", event, "hook");
+      const w = raiseWarning(
+        ctx.project.ledger,
+        { rule: "unwrapped_run", task: agent?.task_id, message: `\`${command.slice(0, 120)}\` runs ${kind} outside orchid run, so its result is not evidence.`, fix: wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined), spot: command },
+        { agent: agent?.id ?? payload.agent_id ?? payload.session_id, hookCommand: ctx.config.hookCommand },
+      );
+      if (w.show) return withContext(w.show);
     }
   }
 
