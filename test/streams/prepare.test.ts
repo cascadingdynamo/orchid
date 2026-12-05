@@ -5,7 +5,8 @@ import { runCli } from "../../src/cli/app.js";
 import { CONFIG_FILE } from "../../src/config.js";
 import { JobQueue, osProcessProbe, type ProcessProbe } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { EXIT_SETUP_FAILED, settingKey, setupRecord, worktreeIdentity, type SetupRecord } from "../../src/streams/prepare.js";
+import { EXIT_SETUP_FAILED, prepareWorktree, settingKey, setupRecord, worktreeIdentity, type SetupRecord } from "../../src/streams/prepare.js";
+import { loadConfig } from "../../src/config.js";
 import { addWorktree, git, tempDir, tempRepo } from "../helpers.js";
 
 /**
@@ -346,6 +347,50 @@ describe("preparing a fresh stream worktree (bug #1)", () => {
     expect(b.err).not.toContain("Taking over");
     expect((await a).code).toBe(0);
     expect(installs(wt)).toBe(2);
+  });
+
+  it("AC2: a live setup also renews its claim on a timer while one long command runs", async () => {
+    const t = setup({ worktreeSetup: ["node stepped.cjs"] });
+    let offset = 0;
+    const now = () => new Date(Date.now() + offset);
+    const wt = addWorktree(t.repo, "wt-long");
+    const ledger = t.ledger();
+    const run = prepareWorktree({ worktree: wt, project: t.repo, logDir: path.join(t.repo, ".orchid", "runs"), config: loadConfig(t.repo), ledger, queue: t.jobs, env: { PATH: process.env.PATH }, pollMs: 10, echo: false, now, heartbeatMs: 10 });
+    await until(() => installs(wt) === 1, "the setup command");
+    // One `npm ci` runs for an hour, past 2 x 20 + 10 minutes from the claim.
+    offset = 60 * 60_000;
+    const claim = () => JSON.parse(ledger.getSetting(settingKey(wt))!) as SetupRecord;
+    await until(() => Date.parse(claim().at) - Date.parse(claim().since!) >= 60 * 60_000, "a heartbeat during the command");
+    // A live waiter by the same clock sees the fresh heartbeat and does not take over.
+    const lines: string[] = [];
+    const log = (line: string) => {
+      lines.push(line);
+      if (line.includes("waiting up to")) writeFileSync(path.join(wt, "go-1"), "");
+    };
+    const other = await prepareWorktree({ worktree: wt, project: t.repo, logDir: path.join(t.repo, ".orchid", "runs"), config: loadConfig(t.repo), ledger, queue: t.jobs, env: { PATH: process.env.PATH }, pollMs: 10, echo: false, now, probe: fakeProbe(true), log });
+    expect(lines.join("\n")).not.toContain("Taking over");
+    expect(other.state).toBe("recorded");
+    expect(await run).toMatchObject({ state: "ran", record: { status: "passed" } });
+    expect(installs(wt)).toBe(1);
+    ledger.close();
+  });
+
+  it("treats a corrupt setup record as absent, says so, and sets the worktree up", async () => {
+    const t = setup();
+    const wt = addWorktree(t.repo, "wt-corrupt");
+    await orchid(t.repo, t.jobs, "stream", "open", "corrupt");
+    await orchid(t.repo, t.jobs, "stream", "update", "corrupt", "--worktree", wt);
+    let ledger = t.ledger();
+    ledger.setSetting(settingKey(wt), "{not json");
+    expect(setupRecord(ledger, wt)).toBeUndefined();
+    ledger.close();
+    const r = await orchid(t.repo, t.jobs, "run", "test", "--stream", "corrupt", "--", "test", "-d", "node_modules");
+    expect(r.code).toBe(0);
+    expect(r.err).toContain("unreadable setup record");
+    expect(installs(wt)).toBe(1);
+    ledger = t.ledger();
+    expect(setupRecord(ledger, wt)).toMatchObject({ status: "passed" });
+    ledger.close();
   });
 
   it("AC2: a holder whose claim was taken over neither overwrites the new claim nor runs on its result; it waits for the new one", async () => {

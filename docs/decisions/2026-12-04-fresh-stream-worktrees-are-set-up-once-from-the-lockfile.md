@@ -73,3 +73,7 @@ each a different way. Fixed for the class, where worktrees enter Orchid:
 
 Not done: Orchid creating the worktree itself in `stream open` (phase 13), and `orchid doctor`
 suggesting `worktreeSetup` for an existing project that has a lockfile but no key (follow-up).
+
+## Amendments
+
+- 2026-12-05: The heartbeat is also renewed every minute while a command runs, so one long npm ci after a slot wait cannot age out a healthy claim. A setup record that does not parse counts as absent: the run says so, logs worktree.setup_unreadable, and sets the worktree up again.
