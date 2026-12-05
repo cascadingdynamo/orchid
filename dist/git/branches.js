@@ -108,9 +108,39 @@ export function liveBranches(ledger) {
     return new Set(ledger.listStreams().flatMap((s) => (s.branch && s.status !== "merged" && s.status !== "dropped" ? [s.branch] : [])));
 }
 /**
- * The daily pass and `orchid branches tidy`: merged branches are deleted (as after a merge);
- * unmerged ones idle for `days` are archived as refs/archive/<name>, then their name removed.
- * Branches checked out in a worktree, live streams' branches and the base are left alone.
+ * The branches Orchid made: every stream's branch the ledger knows (revert branches are streams
+ * too), with whether its stream merged. Tidying touches no other branch: gh-pages, release
+ * branches and other people's PR heads are not Orchid's to remove.
+ */
+export function orchidBranches(ledger) {
+    const out = new Map();
+    for (const s of ledger.listStreams()) {
+        if (!s.branch)
+            continue;
+        out.set(s.branch, { merged: (out.get(s.branch)?.merged ?? false) || s.status === "merged" });
+    }
+    return out;
+}
+/** Of `names`, those with an open pull request on the forge, or whose lookup failed (unknown is kept). */
+export async function openPrBranches(pulls, names) {
+    const out = new Set();
+    for (const name of names) {
+        try {
+            if ((await pulls.find(name))?.state === "open")
+                out.add(name);
+        }
+        catch {
+            out.add(name);
+        }
+    }
+    return out;
+}
+/**
+ * The daily pass and `orchid branches tidy`, over Orchid's own branches only: a stream's branch
+ * whose stream merged and whose tip is on the base is deleted (as after a merge); any other idle
+ * for `days` is archived as refs/archive/<name>, then its name removed. A branch with no commits
+ * of its own is on the base too, so being on the base alone never counts as merged. Branches
+ * checked out in a worktree, with an open PR, of live streams, and the base are left alone.
  */
 export function tidyBranches(p, o) {
     const report = { done: [], left: [], removed: [] };
@@ -135,12 +165,20 @@ export function tidyBranches(p, o) {
     }
     const cutoff = (o.now ?? Date.now()) - o.days * 24 * 60 * 60 * 1000;
     for (const name of [...names].sort()) {
-        if (name === p.base || o.keep?.has(name))
+        if (name === p.base || o.keep?.has(name) || !o.owned.has(name))
             continue;
+        if (o.openPr?.has(name)) {
+            report.left.push(`${name}: has an open pull request, so kept.`);
+            continue;
+        }
         const local = sha(p.root, `refs/heads/${name}`);
         const tracked = remote ? sha(p.root, `refs/remotes/${p.remote}/${name}`) : undefined;
         const tips = [local, tracked].filter((x) => !!x);
-        if (tips.every((t) => contains(p, base, t))) {
+        const onBase = tips.every((t) => contains(p, base, t));
+        // No commits of its own (just made, or never worked on): nothing to delete as merged or to archive.
+        if (onBase && !o.owned.get(name).merged)
+            continue;
+        if (onBase) {
             if (checkedOut.has(name)) {
                 report.left.push(`${name}: merged, but checked out in a worktree, so kept.`);
                 continue;

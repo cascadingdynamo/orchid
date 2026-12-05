@@ -37,7 +37,7 @@ import { SEVERITIES, STREAM_STATUSES } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
 import { usageLines } from "../streams/usage.js";
 import { afterMerged, baseOf, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
-import { cleanupMerged, ledgerRecorder, liveBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
+import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
 import { landStream } from "../streams/land.js";
 import { revertStream } from "../streams/revert.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
@@ -1105,13 +1105,23 @@ export async function runCli(argv, deps) {
     const branch = program.command("branch").description("Branch upkeep: merged branches are deleted, idle unmerged ones archived, and either can be restored.");
     branch
         .command("tidy")
-        .description("Delete merged branches (with their clean worktrees); archive unmerged ones with no commits for branches.archiveAfterDays as refs/archive/<name>, never deleting them. Live streams' branches are left alone.")
+        .description("Tidy Orchid's own stream branches: delete merged ones (with their clean worktrees); archive unmerged ones with no commits for branches.archiveAfterDays as refs/archive/<name>, never deleting them. Live streams' branches and branches with an open PR are left alone.")
         .option("--days <n>", "archive unmerged branches idle this many days (default branches.archiveAfterDays)", parseIntStrict)
         .option("--dry-run", "say what would be done, change nothing")
-        .action((opts) => {
+        .action(async (opts) => {
         const p = open();
         const config = loadConfig(p.paths.root);
-        const r = tidyBranches({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, { days: opts.days ?? config.branches.archiveAfterDays, keep: liveBranches(p.ledger), dryRun: opts.dryRun, record: ledgerRecorder(p.ledger, deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner") });
+        const owned = orchidBranches(p.ledger);
+        let openPr;
+        try {
+            const pulls = deps.pulls ?? projectForge(p.paths.root, config)?.pulls();
+            if (pulls)
+                openPr = await openPrBranches(pulls, owned.keys());
+        }
+        catch {
+            // No forge to ask: then nothing is known to have an open PR beyond what git shows.
+        }
+        const r = tidyBranches({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, { days: opts.days ?? config.branches.archiveAfterDays, owned, openPr, keep: liveBranches(p.ledger), dryRun: opts.dryRun, record: ledgerRecorder(p.ledger, deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner") });
         if (!r.done.length && !r.left.length)
             return deps.out("Nothing to tidy.");
         for (const l of r.done)

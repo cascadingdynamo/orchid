@@ -109,8 +109,12 @@ export class FakeChatClient {
         if (this.failSends)
             throw new Error("Discord is unavailable");
     }
+    /** When set, a send whose text matches waits for this promise first, as a slow Discord would. */
+    sendGate;
     async send(channelId, content, options) {
         this.check();
+        if (this.sendGate?.match.test(content))
+            await this.sendGate.until;
         const id = `m${this.nextId++}`;
         this.sent.push({ id, channelId, content, ...(options?.replyTo ? { replyTo: options.replyTo } : {}) });
         return { id };
@@ -151,6 +155,7 @@ export class FakeChatClient {
     }
     async editMessage(channelId, messageId, content, buttons) {
         this.check();
+        this.apiError(messageId);
         const msg = this.sent.find((m) => m.id === messageId && m.channelId === channelId);
         if (!msg)
             throw new Error(`No message ${messageId}`);
@@ -296,8 +301,19 @@ export class FakeChatClient {
             throw new Error(`No post ${threadId}`);
         return p;
     }
+    /** Discord API errors to throw for a message or thread id, as discord.js does (code, HTTP status). */
+    apiErrors = new Map();
+    /** Every setPostTags call, by thread id. */
+    tagCalls = [];
+    apiError(id) {
+        const e = this.apiErrors.get(id);
+        if (e)
+            throw Object.assign(new Error(e.message ?? `Discord API error ${e.code ?? e.status}`), { code: e.code, status: e.status });
+    }
     async setPostTags(threadId, tagIds) {
         this.check();
+        this.tagCalls.push(threadId);
+        this.apiError(threadId);
         this.post(threadId).tagIds = tagIds;
     }
     async sendFile(channelId, content, file) {

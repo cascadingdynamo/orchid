@@ -6,7 +6,11 @@
  * the refusal names what to use instead.
  *
  * To add a program: it must not write files, run commands or reach the network with any
- * argument, or its check must refuse the arguments that do.
+ * argument, or its check must allow only options known to be safe (`parseOptions`): GNU tools
+ * take any prefix of a long option, so refusing named options is walked around by abbreviating
+ * them. The programs with `anyArgs` have no option that writes or runs anything, so no
+ * abbreviation can reach one. find's predicates and rg's options are not abbreviated by those
+ * programs, so their refusals are exact.
  */
 const anyArgs = () => undefined;
 /** Refuses any of `flags`, also written `--flag=value` or bundled into short flags (`-ni`). */
@@ -28,35 +32,94 @@ function refuseFlags(flags, advice) {
         return undefined;
     };
 }
+/** The arguments split by `spec`, or the first option it does not list. */
+function parseOptions(args, spec) {
+    const out = { values: [], positional: [] };
+    for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === "--") {
+            out.positional.push(...args.slice(i + 1));
+            break;
+        }
+        if (a.startsWith("--")) {
+            const eq = a.indexOf("=");
+            const name = eq < 0 ? a : a.slice(0, eq);
+            if (spec.longValued.includes(name))
+                out.values.push({ option: name, value: eq < 0 ? (args[++i] ?? "") : a.slice(eq + 1) });
+            else if (spec.longOptional?.includes(name))
+                continue;
+            else if (eq < 0 && spec.long.includes(name))
+                continue;
+            else
+                return { unknown: a };
+        }
+        else if (a.startsWith("-") && a !== "-") {
+            for (let j = 1; j < a.length; j++) {
+                const c = a[j];
+                if (spec.valued.includes(c)) {
+                    out.values.push({ option: `-${c}`, value: j + 1 < a.length ? a.slice(j + 1) : (args[++i] ?? "") });
+                    break;
+                }
+                if (!spec.flags.includes(c))
+                    return { unknown: `-${c}` };
+            }
+        }
+        else
+            out.positional.push(a);
+    }
+    return out;
+}
 /** An address: a line number, `$`, a /regex/, or `first~step`. */
 const ADDR = String.raw `(?:\d+(?:~\d+)?|\$|/(?:[^/\\]|\\.)*/I?)`;
 /** sed commands that only print: p, =, l, q, d, n, and s/// without the w or e flags. */
 const SED_COMMAND = new RegExp(String.raw `^\s*(?:${ADDR}(?:\s*,\s*(?:${ADDR}|\+\d+))?)?\s*!?\s*(?:[p=lqdnN]|s/(?:[^/\\]|\\.)*/(?:[^/\\]|\\.)*/[gpiI0-9]*)?\s*$`);
 const SED_ADVICE = "Use sed only to print, such as `sed -n '1,80p' <file>`; edit files with the Edit tool.";
+// No -i/--in-place (edits), no -f/--file (a script Orchid cannot read first).
+const SED_OPTIONS = {
+    flags: "nErsuz",
+    valued: "el",
+    long: ["--quiet", "--silent", "--regexp-extended", "--separate", "--unbuffered", "--null-data", "--posix", "--debug", "--sandbox", "--help", "--version"],
+    longValued: ["--expression", "--line-length"],
+};
 function sedCheck(args) {
-    const scripts = [];
-    let explicit = false;
-    for (let i = 0; i < args.length; i++) {
-        const a = args[i];
-        if (a === "-e" || a === "--expression") {
-            explicit = true;
-            scripts.push(args[++i] ?? "");
-        }
-        else if (a.startsWith("--expression=")) {
-            explicit = true;
-            scripts.push(a.slice(13));
-        }
-        else if (a === "-f" || a.startsWith("--file") || a.startsWith("-i") || a.startsWith("--in-place") || /^-[a-zA-Z]*[if]/.test(a))
-            return SED_ADVICE;
-        else if (a.startsWith("-") && a !== "-")
-            continue;
-        else if (!explicit && !scripts.length)
-            scripts.push(a);
-    }
+    const parsed = parseOptions(args, SED_OPTIONS);
+    if ("unknown" in parsed)
+        return SED_ADVICE;
+    const scripts = parsed.values.filter((v) => v.option === "-e" || v.option === "--expression").map((v) => v.value);
+    // Without -e the first operand is the script; with it, every operand is a file.
+    if (!scripts.length && parsed.positional.length)
+        scripts.push(parsed.positional[0]);
     if (!scripts.length)
         return SED_ADVICE;
     return scripts.every((s) => s.split(/[;\n]/).every((part) => SED_COMMAND.test(part))) ? undefined : SED_ADVICE;
 }
+const SORT_ADVICE = "Run sort with its ordering options only (no -o, -T or --compress-program); write files with the Write tool.";
+// No -o/--output (writes), -T/--temporary-directory (writes there), --compress-program (runs one).
+const SORT_OPTIONS = {
+    flags: "bdfghiMnRrVcCmsuz",
+    valued: "ktS",
+    long: [
+        "--ignore-leading-blanks", "--dictionary-order", "--ignore-case", "--general-numeric-sort", "--human-numeric-sort",
+        "--ignore-nonprinting", "--month-sort", "--numeric-sort", "--random-sort", "--reverse", "--version-sort", "--check",
+        "--merge", "--stable", "--unique", "--zero-terminated", "--debug", "--help", "--version",
+    ],
+    longValued: ["--key", "--field-separator", "--buffer-size", "--parallel", "--sort", "--random-source", "--files0-from"],
+};
+const sortCheck = (args) => ("unknown" in parseOptions(args, SORT_OPTIONS) ? SORT_ADVICE : undefined);
+const UNIQ_OPTIONS = {
+    flags: "cdDiuz",
+    valued: "fsw",
+    long: ["--count", "--repeated", "--ignore-case", "--unique", "--zero-terminated", "--help", "--version"],
+    longValued: ["--skip-fields", "--skip-chars", "--check-chars"],
+    longOptional: ["--all-repeated", "--group"],
+};
+/** A second file name is where uniq writes. */
+const uniqCheck = (args) => {
+    const parsed = parseOptions(args, UNIQ_OPTIONS);
+    if ("unknown" in parsed)
+        return "Run uniq with its counting and comparing options only.";
+    return parsed.positional.length > 1 ? "Give uniq one input at most; it writes to a second name." : undefined;
+};
 const FIND_ADVICE = "Use find only to list, without -exec, -ok, -delete or -fprint; read what it finds with the Read tool, and remove files with `orchid archive <paths> --reason \"...\"`.";
 export const READ_ONLY = {
     cat: anyArgs,
@@ -74,10 +137,8 @@ export const READ_ONLY = {
     cmp: anyArgs,
     comm: anyArgs,
     jq: anyArgs,
-    // -o writes the result to a file; --compress-program runs one.
-    sort: refuseFlags(["-o", "--output", "--compress-program"], "Run sort without -o; write files with the Write tool."),
-    // A second file name is where uniq writes.
-    uniq: (args) => (args.filter((a) => !a.startsWith("-")).length > 1 ? "Give uniq one input at most; it writes to a second name." : undefined),
+    sort: sortCheck,
+    uniq: uniqCheck,
     sed: sedCheck,
     cut: anyArgs,
     tr: anyArgs,

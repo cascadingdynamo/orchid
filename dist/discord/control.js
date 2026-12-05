@@ -10,7 +10,7 @@ import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from 
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { activeEditor, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { warningLine } from "../ledger/warnings.js";
-import { splitMessage } from "./chat.js";
+import { DISCORD_ERRORS, discordError, splitMessage } from "./chat.js";
 import path from "node:path";
 import { listSkills, skillsEmbeds } from "../skills/skills.js";
 import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
@@ -19,6 +19,8 @@ import { isFromOwner } from "./hello.js";
 import { Links, linkingClient } from "./links.js";
 import { prRequired } from "../streams/merge.js";
 import { projectForge } from "../forge/forge.js";
+/** How long an archived, locked or forbidden forum post is left before tagging it again. */
+const TAG_BACKOFF_MS = 60 * 60_000;
 /** The project's forge links, or none when it has no forge (or its config cannot be read). */
 function projectLinks(root) {
     try {
@@ -203,6 +205,8 @@ export class ControlBot {
     /** Inbox items seen in this sync, with a likely duplicate if one was flagged. */
     pendingInbox = new Map();
     acks;
+    /** Owner actions whose command is running now, by question id. */
+    runningActions = new Set();
     /** Jump links and forge links, from the one links module. */
     links;
     /** The client, with issue and PR numbers linked in everything it posts. */
@@ -423,16 +427,20 @@ export class ControlBot {
                 this.saveRelay(m.id, { ...r, done: true });
         });
     }
-    /** Send again, in order, the owner's messages a restart cut off; one line says so. */
+    /**
+     * Send again, in order, the owner's messages a restart cut off; one line says so. The saved
+     * queue is never cleared here: each message is queued again first (its entry replaced, not
+     * removed), and an entry goes only when its turn finishes, so a stop at any point loses nothing.
+     */
     async restoreQueue() {
         if (!this.options.supervisor)
             return;
-        const waiting = this.queue.drain();
+        const waiting = this.queue.list();
         if (!waiting.length)
             return;
-        await this.post("orchestrator", `Picked up after a restart: ${waiting.length} message${waiting.length === 1 ? "" : "s"} still waiting for the orchestrator.`);
         for (const w of waiting)
             this.relay({ id: w.id, channelId: w.channelId }, w.text, w.mode, w.original, true);
+        await this.post("orchestrator", `Picked up after a restart: ${waiting.length} message${waiting.length === 1 ? "" : "s"} still waiting for the orchestrator.`);
     }
     /**
      * The orchestrator's answer in Discord. Question numbers become jump links, and questions it
@@ -849,15 +857,31 @@ export class ControlBot {
             await this.retag(thread, `forum:tag:${task.id}`, taskTags(this.ledger, task, waiting));
         }
     }
+    /**
+     * Set a post's tags when they differ from what was last set. A deleted post is never tried
+     * again (recorded as gone); an archived or locked thread, or one the bot may not edit, waits
+     * TAG_BACKOFF_MS before the next try, instead of failing on every sync.
+     */
     async retag(thread, key, names) {
         const want = names.join(",");
         if (this.ledger.getSetting(key) === want)
             return;
+        const stopKey = `forum:tagstop:${thread}`;
+        const stopped = this.ledger.getSetting(stopKey);
+        if (stopped === "gone" || (stopped && Date.now() - Date.parse(stopped) < TAG_BACKOFF_MS))
+            return;
         try {
             await this.client.setPostTags(thread, tagIdsFor(this.forum.tags, names));
             this.ledger.setSetting(key, want);
+            if (stopped)
+                this.ledger.setSetting(stopKey, undefined);
         }
         catch (err) {
+            const { code, status } = discordError(err);
+            if (code === DISCORD_ERRORS.unknownChannel)
+                this.ledger.setSetting(stopKey, "gone");
+            else if (code === DISCORD_ERRORS.archivedThread || status === 403)
+                this.ledger.setSetting(stopKey, new Date().toISOString());
             console.error("tagging a forum post failed:", err.message);
         }
     }
@@ -1225,10 +1249,24 @@ export class ControlBot {
             return reply(`Question #${q.id} has no command to run.`);
         if (!this.options.runOwnerCommand)
             return reply("This Orchid cannot run commands from Discord. Answer with Decline, or run it where Orchid runs.");
-        const result = await this.options.runOwnerCommand(q.action);
+        // Once per question: a second press while it runs, or after it ran, never runs it again.
+        // Changing a done action's answer goes the undo way (the orchestrator), not through here.
+        if (this.runningActions.has(q.id))
+            return reply(`Question #${q.id}'s command is already running.`);
+        if (this.ledger.getSetting(`qran:${q.id}`))
+            return reply(`Question #${q.id}'s command already ran. To undo it, pick Decline: the orchestrator undoes it.`);
+        this.runningActions.add(q.id);
+        let result;
+        try {
+            result = await this.options.runOwnerCommand(q.action);
+        }
+        finally {
+            this.runningActions.delete(q.id);
+        }
         const first = result.output.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 300) ?? "";
         this.ledger.logEvent("owner.action", { question: q.id, argv: q.action, code: result.code }, "owner");
         if (result.code === 0) {
+            this.ledger.setSetting(`qran:${q.id}`, new Date().toISOString());
             this.ledger.setSetting(`qnote:${q.id}`, undefined);
             await this.settle(q, `Done${first ? `: ${first}` : ""}`);
             // It ran: a later change is undone by the orchestrator, not by replacing the answer.
@@ -1321,8 +1359,9 @@ export class ControlBot {
                 this.ledger.setSetting("discord.waitingText", text);
             }
             catch (err) {
-                // The message was deleted: post a new one next time.
-                if (id)
+                // Only a deleted message is forgotten (a new one is posted next time). Anything else
+                // (network, rate limit, outage) keeps it, to edit on a later sync instead of reposting.
+                if (id && discordError(err).code === DISCORD_ERRORS.unknownMessage)
                     this.ledger.setSetting("discord.waitingMessage", undefined);
                 console.error("updating Waiting on you failed:", err.message);
             }
@@ -1404,15 +1443,19 @@ export class ControlBot {
         }
         if (!to.status)
             return;
+        // A post Discord says is deleted gets no more updates.
+        if (this.ledger.getSetting(`forum:tagstop:${threadId}`) === "gone")
+            return;
         try {
             await this.client.setPostArchived(threadId, false);
-            await this.client.setPostTags(threadId, this.taskTagIds(task));
-            this.ledger.setSetting(`forum:tag:${task.id}`, taskTags(this.ledger, task).join(","));
+            await this.retag(threadId, `forum:tag:${task.id}`, taskTags(this.ledger, task));
             await this.client.postInThread(threadId, `Status: ${to.status}${task.owner_agent ? ` (owner ${task.owner_agent})` : ""}`);
             if (to.status === "done" || to.status === "dropped")
                 await this.client.setPostArchived(threadId, true);
         }
         catch (err) {
+            if (discordError(err).code === DISCORD_ERRORS.unknownChannel)
+                this.ledger.setSetting(`forum:tagstop:${threadId}`, "gone");
             console.error("updating task post failed:", err.message);
         }
     }

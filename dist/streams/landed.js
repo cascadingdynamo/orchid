@@ -32,6 +32,18 @@ export function gitWorkProbe(root, remote, base) {
             const ref = resolveBase();
             return ref ? isAncestor(root, sha, ref) : undefined;
         },
+        forkPoint: (branch) => {
+            const ref = resolveBase();
+            if (!ref || !refExists(root, `refs/heads/${branch}`))
+                return undefined;
+            const r = spawnSync("git", ["-C", root, "merge-base", ref, `refs/heads/${branch}`], { encoding: "utf8" });
+            return r.status === 0 ? r.stdout.trim() || undefined : undefined;
+        },
+        ahead: (sha, start) => {
+            if (sha === start)
+                return false;
+            return isAncestor(root, start, sha);
+        },
     };
 }
 /** The commits the task's runs were made on, newest first. */
@@ -41,6 +53,32 @@ export function taskCommits(ledger, taskId) {
         .map((r) => r.commit_sha)
         .filter((s) => !!s);
     return [...new Set(shas.reverse())];
+}
+const startKey = (stream) => `stream.start:${stream}`;
+/**
+ * Where the stream's branch began: its merge base with the default branch the first time Orchid
+ * looked (recorded then, so main merged into the branch later does not move it). Undefined when
+ * this checkout cannot tell.
+ */
+export function streamStart(ledger, stream, probe) {
+    const saved = ledger.getSetting(startKey(stream));
+    if (saved)
+        return saved;
+    const branch = ledger.getStream(stream)?.branch;
+    const start = branch ? probe?.forkPoint?.(branch) : undefined;
+    if (start)
+        ledger.setSetting(startKey(stream), start);
+    return start;
+}
+/**
+ * The commits the task made: its runs' commits strictly ahead of where its stream began. A run
+ * records HEAD, so a run before the task's first commit (a TDD red run) names the branch point,
+ * which is on main already and says nothing about the task's work.
+ */
+export function ownCommits(ledger, task, probe) {
+    const all = taskCommits(ledger, task.id);
+    const start = task.stream_id && probe?.ahead ? streamStart(ledger, task.stream_id, probe) : undefined;
+    return start ? all.filter((sha) => probe.ahead(sha, start) !== false) : all;
 }
 /**
  * The stream's tasks whose work is in its branch: done or being verified, and, when the task's
@@ -55,21 +93,21 @@ export function tasksInBranch(ledger, stream, probe) {
         .filter((t) => {
         if (!probe || !branch)
             return true;
-        const answers = taskCommits(ledger, t.id).map((sha) => probe.onBranch(sha, branch));
+        const answers = ownCommits(ledger, t, probe).map((sha) => probe.onBranch(sha, branch));
         // No commit recorded, or none this checkout knows: the status is all there is to go on.
         return !answers.some((a) => a !== undefined) || answers.includes(true);
     });
 }
 /**
  * Whether a done task's work is on the default branch: its stream merged, its stream's PR
- * merged, or one of its commits is on the remote default branch. Without a probe the ledger and
+ * merged, or one of its own commits (`ownCommits`) is on the remote default branch. Without a probe the ledger and
  * the forge decide alone; with one, commits the checkout knows must agree.
  */
 export function taskLanding(ledger, task, o = {}) {
     const stream = task.stream_id ? ledger.getStream(task.stream_id) : undefined;
     if (stream?.status === "merged")
         return { landed: true };
-    const onBase = o.probe ? taskCommits(ledger, task.id).map((sha) => o.probe.onBase(sha)) : [];
+    const onBase = o.probe ? ownCommits(ledger, task, o.probe).map((sha) => o.probe.onBase(sha)) : [];
     if (onBase.includes(true))
         return { landed: true };
     const knownOff = onBase.length > 0 && onBase.every((a) => a === false);
