@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { OWNER } from "../../src/authority/index.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -173,7 +174,7 @@ describe("milestone releases from the daemon", () => {
       recordLanding(ledger, "T1", { commit: "abc1234" });
       await daemon.releases(NOW);
       const asked = ledger.listQuestions().find((q) => q.text.includes('Milestone "M1"'))!;
-      ledger.answerQuestion(asked.id, "Approved");
+      ledger.answerQuestion(asked.id, "Approved", OWNER);
       await daemon.releases(NOW);
       await after?.(daemon, r, pulls);
     } finally {

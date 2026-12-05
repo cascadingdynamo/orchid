@@ -8,6 +8,7 @@ import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
 import { progressLine, statusLabel } from "../streams/work-state.js";
 import { proveClaims } from "../streams/claims.js";
+import { OWNER } from "../authority/index.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
@@ -1323,7 +1324,7 @@ export class ControlBot {
     if (ids && this.client.endPoll) await this.client.endPoll(this.ids.inbox, ids.poll).catch(() => {});
     this.ledger.logEvent("question.poll_closed", { id: q.id, answer: answer ?? null, voted: answer !== undefined, why, counts });
     if (answer !== undefined) {
-      this.ledger.answerQuestion(q.id, answer);
+      this.ledger.answerQuestion(q.id, answer, OWNER);
       this.options.project.snapshot();
       return;
     }
@@ -1371,11 +1372,11 @@ export class ControlBot {
    */
   private async settle(q: Question, answer: string): Promise<void> {
     if (q.status === "open") {
-      this.ledger.answerQuestion(q.id, answer);
+      this.ledger.answerQuestion(q.id, answer, OWNER);
     } else {
       this.ledger.setSetting(`qchange:${q.id}`, undefined);
       if (answer === q.answer) return this.redraw(q);
-      const r = this.ledger.changeAnswer(q.id, answer, this.changeWindowMs());
+      const r = this.ledger.changeAnswer(q.id, answer, this.changeWindowMs(), OWNER);
       if (r.outcome === "relay") {
         this.ledger.setSetting(`qchanged:${q.id}`, r.from);
         this.relayAboutCard(

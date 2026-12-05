@@ -1,4 +1,5 @@
 import { writeFileSync, mkdirSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { OWNER } from "../../src/authority/index.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "../../src/config.js";
@@ -156,7 +157,7 @@ describe("the health check", () => {
     const asked = requestException(t.ledger, { metric: "fileLines", scope: "src/old.ts", task: "T1", reason: "generated table", strict: false, blocks: true }, { owner: false, actor: "a" });
     expect(asked).toMatchObject({ granted: false, question: expect.any(Number) });
     expect(runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, task, all: true }).open).toHaveLength(1);
-    t.ledger.answerQuestion(asked.question!, "yes");
+    t.ledger.answerQuestion(asked.question!, "yes", OWNER);
     const r2 = runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, task, all: true, write: true });
     expect(r2.open).toHaveLength(0);
     const b = readBaseline(r2.baselineFile)!;

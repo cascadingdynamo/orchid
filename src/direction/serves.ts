@@ -1,6 +1,7 @@
 import { bugHits, getBug } from "../bugs/bugs.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import type { TaskStatus } from "../ledger/schema.js";
+import { issueAuthor } from "../streams/verify.js";
 import { NEXT_RELEASE, getGoal } from "./goals.js";
 import { getPurpose, shortPurpose } from "./purpose.js";
 import { noteFinding, recordServes, servesOf, type ServesKind, type ServesRecord } from "./record.js";
@@ -36,7 +37,8 @@ export interface ServesInput {
 }
 
 export type ServesVerdict =
-  | { ok: true; record: ServesRecord }
+  /** `unproven`: a bug whose evidence is only the agent's word; the task waits in the inbox. */
+  | { ok: true; record: ServesRecord; unproven?: boolean }
   /** Not valid: the task waits in Next release. `hint` says how to fix it. */
   | { ok: false; hint: string }
   /** A problem Orchid found with no reproduced failure: a note, not a task. */
@@ -52,15 +54,38 @@ export function judgeServes(ledger: Ledger, input: ServesInput, owner: boolean):
     return { ok: true, record: { kind, ref: goal.name } };
   }
   if (kind === "request") {
-    if (!owner && !REQUEST_LINK.test(ref)) return { ok: false, hint: `An owner request links to their Discord message or issue (https://discord.com/channels/..., an issue URL, or #<n>). Got "${ref}".` };
+    if (owner) return { ok: true, record: { kind, ref } };
+    if (!REQUEST_LINK.test(ref)) return { ok: false, hint: `An owner request links to their Discord message or issue (https://discord.com/channels/..., an issue URL, or #<n>). Got "${ref}".` };
+    const problem = notTheOwners(ledger, ref);
+    if (problem) return { ok: false, hint: problem };
     return { ok: true, record: { kind, ref } };
   }
   const evidence = { ...(input.repro ? { repro: input.repro } : {}), ...(input.observed ? { observed: input.observed } : {}) };
   if (owner) return { ok: true, record: { kind, ref, ...evidence } };
   const proof = bugProof(ledger, ref);
   if (proof.ok) return { ok: true, record: { kind, ref, ...evidence, ...(proof.repro && !input.repro ? { repro: proof.repro } : {}), ...(proof.observed && !input.observed ? { observed: proof.observed } : {}) } };
-  if (input.repro?.trim() && input.observed?.trim()) return { ok: true, record: { kind, ref, ...evidence } };
+  // A command and an output the agent typed are a claim, not proof: the task waits until the
+  // failure is recorded (`orchid run`) or a fresh verifier reproduces it.
+  if (input.repro?.trim() && input.observed?.trim()) return { ok: true, record: { kind, ref, ...evidence }, unproven: true };
   return { note: true, why: proof.why };
+}
+
+/**
+ * Why a request link does not show the owner asked, or undefined when it does. An issue counts
+ * when the sync saw the owner file it; a Discord message when it is one the owner sent Orchid
+ * (relayed messages are kept as `relay:<id>`, and the bot relays only the owner's). A lookup that
+ * cannot tell sends the task to the inbox, never to ready.
+ */
+function notTheOwners(ledger: Ledger, ref: string): string | undefined {
+  const issue = /(?:^#|\/issues\/)(\d+)$/.exec(ref);
+  if (issue) {
+    const who = issueAuthor(ledger, Number(issue[1]));
+    return who === "owner" ? undefined : `Issue #${issue[1]} is ${who === "unknown" ? "not one Orchid has seen the owner file" : "not the owner's"}, so it is not an owner request.`;
+  }
+  const msg = /\/channels\/[^/]+\/(\d+)\/(\d+)/.exec(ref);
+  const relayed = msg ? ledger.getSetting(`relay:${msg[2]}`) : undefined;
+  if (relayed && JSON.parse(relayed).channelId === msg![1]) return undefined;
+  return "That Discord message is not one the owner sent Orchid, so it is not an owner request.";
 }
 
 /** What a bug's proof reference shows, checked against the ledger. */
@@ -76,7 +101,8 @@ function bugProof(ledger: Ledger, ref: string): { ok: true; repro?: string; obse
   const bug = /^bug#(\d+)$/.exec(ref);
   if (bug) {
     const b = getBug(ledger, Number(bug[1]));
-    const hits = b ? bugHits(ledger, b.id).filter((h) => !h.flaky) : [];
+    // An agent's own report (`orchid bug`) is its word; hits from runs and CI are evidence.
+    const hits = b ? bugHits(ledger, b.id).filter((h) => !h.flaky && (h.run_id !== null || h.source !== "agent")) : [];
     if (!b || !hits.length) return { ok: false, why: `bug #${bug[1]} has no real hits; ${NEED}` };
     return { ok: true, observed: `${hits.length} hit(s): ${(b.sample ?? b.title).slice(0, 200)}` };
   }
@@ -103,6 +129,7 @@ export function admitAgentTask(ledger: Ledger, input: ServesInput & { wanted: Ta
   const verdict = judgeServes(ledger, input, false);
   if ("note" in verdict) return { status: "inbox", note: verdict.why };
   if (!verdict.ok) return { status: "inbox", milestone: NEXT_RELEASE, hint: verdict.hint };
+  if (verdict.unproven) return { status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: `A typed command and output are not proof: run it with orchid run (then --serves bug:run:<id>), or the verifier reproduces it.` };
   if (input.followUp) return { status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: "Follow-ups wait in Next release until the owner promotes them." };
   return { status: input.wanted, milestone: input.milestone ?? (verdict.record.kind === "goal" ? verdict.record.ref : undefined), record: verdict.record };
 }

@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { OWNER } from "../../src/authority/index.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyApproved, deletedByCommand, requestArchive } from "../../src/archive/archive.js";
@@ -28,7 +29,7 @@ describe("archive, never delete", () => {
     expect(applyApproved(p.ledger, repo)).toEqual([]);
     expect(existsSync(path.join(repo, "docs/old.md"))).toBe(true);
 
-    p.ledger.answerQuestion(r.question!, "yes");
+    p.ledger.answerQuestion(r.question!, "yes", OWNER);
     const [done] = applyApproved(p.ledger, repo, {}, new Date("2026-12-05T10:00:00Z"));
     expect(done!.archived_to).toBe(".archive/2026-12-05");
     expect(existsSync(path.join(repo, "docs/old.md"))).toBe(false);
@@ -36,7 +37,7 @@ describe("archive, never delete", () => {
     expect(readFileSync(path.join(repo, ".archive/2026-12-05/ARCHIVED.md"), "utf8")).toMatch(/`docs\/old.md`: the plan it describes is finished \(by worker\)/);
 
     const no = requestArchive(p.ledger, repo, { paths: ["src/a.ts"], reason: "nothing imports it anymore", by: "worker" });
-    p.ledger.answerQuestion(no.question!, "no");
+    p.ledger.answerQuestion(no.question!, "no", OWNER);
     applyApproved(p.ledger, repo);
     expect(existsSync(path.join(repo, "src/a.ts"))).toBe(true);
     p.close();

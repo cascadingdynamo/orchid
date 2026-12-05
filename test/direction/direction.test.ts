@@ -94,7 +94,8 @@ describe("every task names what it serves", () => {
   it("parks agent work that serves nothing, and every follow-up, under Next release; the owner's own task is their request", async () => {
     const repo = repoWithRoadmap();
     await orchid(repo, ["goal", "set", "M3"]);
-    await orchid(repo, ["task", "add", "H1", "Harden the config loader", "--status", "ready"], AGENT);
+    expect((await orchid(repo, ["task", "add", "H1", "Harden the config loader", "--status", "ready"], AGENT)).err).toMatch(/do not choose a new task's status/);
+    await orchid(repo, ["task", "add", "H1", "Harden the config loader"], AGENT);
     await orchid(repo, ["task", "add", "F1", "Follow-up polish", "--serves", "goal:M3"], { ...AGENT, ORCHID_TASK_ID: "P1" });
     await orchid(repo, ["task", "add", "O1", "Owner's idea"]);
     const l = ledgerOf(repo);
@@ -170,6 +171,11 @@ describe("why this, why now, and Not now (#86)", () => {
     await orchid(repo, ["purpose", "set", "Make a video editor app anyone can script."]);
     await orchid(repo, ["goal", "set", "M3", "--serves-purpose", "scripts need a parser"]);
     await orchid(repo, ["task", "add", "P1", "Parser", "--ref", "Parser"], AGENT);
+    // #12 is an issue the sync saw the owner file, so it is their request.
+    const seen = ledgerOf(repo);
+    seen.setSetting("github.access", JSON.stringify({ login: "marc" }));
+    seen.setSetting("github.author:12", "marc");
+    seen.close();
     await orchid(repo, ["task", "add", "P2", "Parser errors", "--serves", "request:#12"], AGENT);
     git(repo, "branch", "feat/parser");
     const t = await bot(repo);

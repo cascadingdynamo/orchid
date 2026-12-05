@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { OWNER as OWNER_ACTOR } from "../../src/authority/index.js";
 import { enterIdle, isIdle } from "../../src/actors/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
@@ -210,7 +211,7 @@ describe("Idle and switches in the daemon", () => {
 
       // Plumbing runs in Idle. The archive move is the approvals actor's, on the owner's yes.
       const r = requestArchive(ledger, repo, { paths: ["docs/old.md"], reason: "finished", by: "worker" });
-      ledger.answerQuestion(r.question!, "yes");
+      ledger.answerQuestion(r.question!, "yes", OWNER_ACTOR);
       daemon.approvals();
       const done = ledger.listEvents({ kind: "archive.done" })[0]!;
       expect(done.actor).toBe("approvals");

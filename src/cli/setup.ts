@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { actor as callerOf, requireOwner } from "../authority/index.js";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
@@ -145,7 +146,7 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
         return;
       }
       if (opts.apply) {
-        if (deps.env.ORCHID_ROLE) throw new Error("Only the owner applies the adoption drafts.");
+        requireOwner(callerOf(deps.env), "adopt.apply");
         const r = applyAdopt(root);
         if (r.copied.length) deps.out(`Applied: ${r.copied.join(", ")}.`);
         if (r.kept.length) deps.out(`Kept yours (the draft is still in .orchid/adopt/): ${r.kept.join(", ")}.`);

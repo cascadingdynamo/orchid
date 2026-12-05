@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Ledger, Task } from "../ledger/ledger.js";
+import { foundBy } from "../direction/record.js";
 import type { Severity } from "../ledger/schema.js";
 
 /**
@@ -481,5 +482,16 @@ export async function publishPromoted(ledger: Ledger, source: IssueSource, label
   const labels = [label, QUEUED_LABEL, `lane:${task.lane}`, ...(task.severity !== "normal" ? [`severity:${task.severity}`] : [])];
   const issue = await source.create(task.title, `Filed in Orchid as ${task.id}${task.parent ? ` (follow-up to ${task.parent})` : ""}.`, labels);
   ledger.updateTask(task.id, { issue: issue.number });
+  markCreated(ledger, issue.number, task.id);
   return issue.number;
+}
+
+/**
+ * Orchid filed this issue (as the owner's forge login), so its author says nothing about who
+ * asked. Kept as who the task came from: "owner" for a task the owner added, else "orchid"
+ * (issueAuthor in src/streams/verify.ts reads it).
+ */
+export function markCreated(ledger: Ledger, issue: number, taskId?: string): void {
+  const by = taskId && foundBy(ledger, taskId) === "owner" ? "owner" : "orchid";
+  ledger.setSetting(`github.created:${issue}`, by);
 }

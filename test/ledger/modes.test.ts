@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { OWNER } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { runCli } from "../../src/cli/app.js";
 import { gatesReport, streamPromotions } from "../../src/ledger/gates-report.js";
@@ -41,14 +42,14 @@ describe("gate modes per project, stream and task", () => {
     expect(asked).toMatchObject({ applied: false, question: expect.any(Number) });
     expect(streamMode(t.ledger, t.config, "evidence", "parser")).toBe("block");
     expect(setStreamMode(t.ledger, t.config, "parser", "evidence", "warn", { owner: false, actor: "orchestrator" }).message).toContain("Already waiting");
-    t.ledger.answerQuestion(asked.question!, "yes");
+    t.ledger.answerQuestion(asked.question!, "yes", OWNER);
     expect(streamMode(t.ledger, t.config, "evidence", "parser")).toBe("warn");
     expect(t.ledger.eventsSince(0, "gates.changed").at(-1)!.payload).toMatchObject({ to: "warn", approved: `question #${asked.question}` });
 
     // A no leaves it as it was.
     setStreamMode(t.ledger, t.config, "parser", "plan", "block", { owner: false, actor: "orchestrator" });
     const no = setStreamMode(t.ledger, t.config, "parser", "plan", "off", { owner: false, actor: "orchestrator" });
-    t.ledger.answerQuestion(no.question!, "no");
+    t.ledger.answerQuestion(no.question!, "no", OWNER);
     expect(streamMode(t.ledger, t.config, "plan", "parser")).toBe("block");
 
     expect(setStreamMode(t.ledger, t.config, "parser", "plan", "warn", { owner: true, actor: "owner" }).applied).toBe(true);

@@ -1,5 +1,6 @@
 import Database from "../db/sqlite.js";
 import { changeable, normalizeQuestion, noteable, planAsk, tookRecommendation, type QuestionInput, type QuestionKind } from "./questions.js";
+import { requireOwner, type Actor } from "../authority/index.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import {
@@ -96,6 +97,8 @@ export interface Question {
   recommend_why: string | null;
   /** Whether the owner's answer took the recommendation; null while open or with none. */
   recommend_taken: boolean | null;
+  /** "owner" when the owner answered; null while open, and for answers from before it was recorded. */
+  answered_by: string | null;
 }
 
 export type AskOutcome = "new" | "updated" | "same";
@@ -490,15 +493,17 @@ export class Ledger {
     })();
   }
 
-  answerQuestion(id: number, answer: string): Question {
+  /** The owner answers (src/authority): anyone else is refused here, whatever path they came by. */
+  answerQuestion(id: number, answer: string, by: Actor): Question {
+    requireOwner(by, "question.answer");
     return this.db.transaction(() => {
       const q = this.getQuestion(id);
       if (!q) throw new Error(`No question with id ${id}`);
       if (q.status !== "open") throw new Error(`Question ${id} is already ${q.status}`);
       this.db
-        .prepare("UPDATE questions SET status = 'answered', answer = ?, answered_at = ?, recommend_taken = ? WHERE id = ?")
+        .prepare("UPDATE questions SET status = 'answered', answer = ?, answered_at = ?, recommend_taken = ?, answered_by = 'owner' WHERE id = ?")
         .run(answer, this.ts(), takenFlag(q, answer), id);
-      this.event("question.answered", { id, answer, ...(q.recommended ? { recommended: q.recommended, took: tookRecommendation(q, answer) } : {}) });
+      this.event("question.answered", { id, answer, by: by.id, ...(q.recommended ? { recommended: q.recommended, took: tookRecommendation(q, answer) } : {}) }, by.id);
       return this.getQuestion(id)!;
     })();
   }
@@ -509,7 +514,8 @@ export class Ledger {
    * "relay": the orchestrator undoes it the git way (a revert PR, a restored branch, a superseding
    * release). Reverting an older decision is a new request, not a change.
    */
-  changeAnswer(id: number, answer: string, windowMs: number): { question: Question; outcome: "replaced" | "relay"; from: string } {
+  changeAnswer(id: number, answer: string, windowMs: number, by: Actor): { question: Question; outcome: "replaced" | "relay"; from: string } {
+    requireOwner(by, "question.answer");
     return this.db.transaction(() => {
       const q = this.getQuestion(id);
       if (!q) throw new Error(`No question with id ${id}`);
@@ -519,7 +525,7 @@ export class Ledger {
       }
       const from = q.answer ?? "";
       const outcome = q.acted_at ? ("relay" as const) : ("replaced" as const);
-      this.db.prepare("UPDATE questions SET answer = ?, recommend_taken = ? WHERE id = ?").run(answer, takenFlag(q, answer), id);
+      this.db.prepare("UPDATE questions SET answer = ?, recommend_taken = ?, answered_by = 'owner' WHERE id = ?").run(answer, takenFlag(q, answer), id);
       this.event("question.answer_changed", { id, from, to: answer, outcome });
       return { question: this.getQuestion(id)!, outcome, from };
     })();
@@ -850,6 +856,7 @@ function parseQuestion(row: RawQuestion): Question {
     action: row.action ? (JSON.parse(row.action) as string[]) : null,
     notes: JSON.parse(row.notes ?? "[]") as string[],
     recommend_taken: row.recommend_taken === null || row.recommend_taken === undefined ? null : !!row.recommend_taken,
+    answered_by: row.answered_by ?? null,
   };
 }
 

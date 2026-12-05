@@ -7,6 +7,7 @@ import { baseHead } from "../streams/landed.js";
 import { evidenceLines } from "../streams/blind-review.js";
 import type { CiSource } from "./ci.js";
 import { askOwnerOverride, ownerOverride } from "../ledger/override.js";
+import { markCreated } from "./issues.js";
 import { createHash } from "node:crypto";
 
 const closecheckTag = (task: string) => `closecheck:${task}`;
@@ -227,6 +228,7 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
       const labels = [label, `lane:${t.lane}`, ...(t.severity !== "normal" ? [`severity:${t.severity}`] : []), ...(t.status !== "inbox" ? [QUEUED_LABEL] : []), ...(t.id.startsWith("BUG-") ? ["bug"] : [])];
       const issue = await source.create(`${t.title}`, issueBody(t, evidenceLines(ledger, t.id)), labels, t.milestone ? milestoneNumbers.get(t.milestone) : undefined);
       ledger.updateTask(t.id, { issue: issue.number });
+      markCreated(ledger, issue.number, t.id);
       // So the pull pass doesn't comment on what is already true.
       ledger.setSetting(`github.status:${t.id}`, t.status);
       r.created.push(t.id);
@@ -452,6 +454,7 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
         if (!epic) {
           const issue = await source.create(`Epic: ${phase}`, `Roadmap phase "${phase}". Its tasks are the sub-issues; Orchid keeps them in step.`, [EPIC_LABEL, "epic"], milestoneNumbers.get(phase));
           epic = issue.number;
+          markCreated(ledger, epic);
           ledger.setSetting(`github.epic:${phase}`, String(epic));
           r.epics.push(phase);
         }

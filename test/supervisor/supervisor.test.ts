@@ -1,4 +1,5 @@
 import path from "node:path";
+import { OWNER } from "../../src/authority/index.js";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
@@ -316,11 +317,11 @@ describe("Supervisor", () => {
   it("passes an answer given outside Discord (CLI, dashboard) to the orchestrator, but not an old one", async () => {
     const t = setup();
     const old = t.ledger.askQuestion({ text: "Old?", recommend: "approve", why: "Test reason." });
-    t.ledger.answerQuestion(old.id, "Long ago");
+    t.ledger.answerQuestion(old.id, "Long ago", OWNER);
     await t.supervisor.start();
     await waitFor(() => !t.supervisor.status().turnActive, "idle");
     const q = t.ledger.askQuestion({ text: "Remove the worktrees?", recommend: "approve", why: "Test reason." });
-    t.ledger.answerQuestion(q.id, "Keep them");
+    t.ledger.answerQuestion(q.id, "Keep them", OWNER);
     await waitFor(() => t.runner.current!.received.some((m) => m.includes("Keep them")), "answer relayed");
     expect(t.runner.current!.received.join("\n")).not.toContain("Long ago");
     await t.supervisor.stop();

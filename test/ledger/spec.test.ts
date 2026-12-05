@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { OWNER } from "../../src/authority/index.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -73,7 +74,7 @@ describe("specs", () => {
     expect(first.err).toMatch(/owner approves its spec first\. Asked the owner \(question #(\d+)\)/);
     const id = Number(/question #(\d+)/.exec(first.err)![1]);
     const l = new Ledger(path.join(r, ".orchid", "orchid.db"));
-    l.answerQuestion(id, "yes");
+    l.answerQuestion(id, "yes", OWNER);
     l.close();
     expect((await orchid(r, ["task", "ready", "F1"])).out).toBe("F1: ready");
   });

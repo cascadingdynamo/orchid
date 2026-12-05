@@ -506,6 +506,8 @@ describe("orchid github, roadmap and adr commands", () => {
   it("holds a merge whose PR does not link its issues when pr_links blocks", async () => {
     const dir = repo({ github: { repo: "me/app" }, gates: { pr_links: "block" } });
     const gh = new FakeIssueSource();
+    // The branch is on main, so recording the merge waits only on pr_links.
+    git(dir, "branch", "orchid/parser");
     await orchid(dir, ["stream", "open", "parser", "--branch", "orchid/parser"], gh);
     await orchid(dir, ["task", "add", "T1", "Tokenizer", "--ref", "Tokenizer", "--stream", "parser", "--status", "planned"], gh);
     await orchid(dir, ["task", "add", "T2", "Split the parser", "--ref", "Split", "--stream", "parser", "--status", "planned"], gh);

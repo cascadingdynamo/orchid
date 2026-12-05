@@ -87,12 +87,25 @@ export function cantReproduce(ledger: Ledger, taskId: string): { why: string; ow
   return parse(ledger.getSetting(cantKey(taskId)));
 }
 
-/** Whether the issue's author is the owner: the forge login Orchid works as (`orchid github doctor`). */
-export function ownerFiled(ledger: Ledger, issue: number): boolean {
+/**
+ * Who filed an issue: the owner (the forge login Orchid works as, `orchid github doctor`, on an
+ * issue Orchid did not file itself), someone else, or unknown (no author or login synced yet).
+ * Unknown is never taken as the owner: that let an agent's issue pass as an owner request.
+ */
+export function issueAuthor(ledger: Ledger, issue: number): "owner" | "other" | "unknown" {
   const author = ledger.getSetting(`github.author:${issue}`);
   const login = parse<{ login?: string | null }>(ledger.getSetting("github.access"))?.login;
-  // Unknown author: treat as the owner's, so nothing of theirs is dropped by mistake.
-  return !author || !login || author === login;
+  if (!author || !login) return "unknown";
+  // Orchid files issues as the same login (review findings, inbox tasks): those are its own.
+  const created = ledger.getSetting(`github.created:${issue}`);
+  if (created) return created === "owner" ? "owner" : "other";
+  if (/\[bot\]$/.test(author)) return "other";
+  return author === login ? "owner" : "other";
+}
+
+/** Whether the owner filed the issue; unknown authors and Orchid's own issues are not the owner's. */
+export function ownerFiled(ledger: Ledger, issue: number): boolean {
+  return issueAuthor(ledger, issue) === "owner";
 }
 
 /**

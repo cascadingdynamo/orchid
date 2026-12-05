@@ -1,4 +1,4 @@
-import { consumeAnswer, isYes } from "./answers.js";
+import { isYes, latestOwnerDecision } from "./answers.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -132,7 +132,7 @@ export function specGate(ledger: Ledger, config: OrchidConfig, task: Task, planF
     return { ok: false, gate: "spec", reason: `${task.id} ${why}, so its plan needs a spec: ${spec.missing.join(", ")}. Add the sections to ${planFile} (template: \`orchid spec template\`).` };
   }
   if (effectiveMode(ledger, config, "spec", { ...task, risk: (risk ?? task.risk) as Task["risk"] }) === "strict") {
-    const q = consumeAnswer(ledger, ledger.listQuestions().filter((x) => x.agent_id === specTag(task.id)).at(-1));
+    const q = latestOwnerDecision(ledger, specTag(task.id));
     if (!q || !isYes(q)) {
       return { ok: false, gate: "spec", reason: `${task.id} is strict, so the owner approves its spec first${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.` };
     }

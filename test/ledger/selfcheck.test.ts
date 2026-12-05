@@ -1,4 +1,5 @@
 import path from "node:path";
+import { OWNER } from "../../src/authority/index.js";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG, gateMode, type OrchidConfig } from "../../src/config.js";
@@ -101,7 +102,7 @@ describe("selfcheck and close_verify block by default", () => {
     await orchid(repo, ["task", "done", "T1", "--reason", "really"], agent);
     l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     expect(l.listQuestions().filter((x) => x.agent_id === "selfcheck:T1")).toHaveLength(1);
-    l.answerQuestion(q.id, "yes");
+    l.answerQuestion(q.id, "yes", OWNER);
     l.close();
     expect((await orchid(repo, ["task", "done", "T1"], agent)).out).toBe("T1: built");
   });
@@ -121,7 +122,7 @@ describe("selfcheck and close_verify block by default", () => {
     const q = ledger.listQuestions("open").find((x) => x.agent_id === "closecheck:GH-1")!;
     expect(q.text).toMatch(/"errors name the column"/);
     expect(q).toMatchObject({ recommended: "Rejected", recommend_why: "Keep it open until the work does all of it." });
-    ledger.answerQuestion(q.id, "yes");
+    ledger.answerQuestion(q.id, "yes", OWNER);
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(n)!.state).toBe("closed");
     expect(gh.posted.at(-1)!.body).toMatch(/Closed with 1 point\(s\) not verified on main \(the owner said yes\): "errors name the column"\.$/);

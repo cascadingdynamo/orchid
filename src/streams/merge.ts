@@ -226,6 +226,25 @@ export function landedProblem(root: string, config: LandingConfig, branch: strin
 }
 
 /**
+ * Why `branch` is not on the default branch, or undefined when it is: its head is an ancestor of
+ * the remote's default branch (fetched first) or, without a remote, the local one. Recording a
+ * stream as merged by hand needs this even from the owner: the ledger must not say merged while
+ * the work sits on a branch (a squash-merged PR goes through landedProblem instead).
+ */
+export function branchOffBase(root: string, config: LandingConfig, branch: string): string | undefined {
+  const base = baseOf(config);
+  const head = git(root, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`]);
+  if (!head) return `${branch} does not exist in this checkout`;
+  const remote = remoteOf(config);
+  git(root, ["fetch", "-q", remote, base]);
+  for (const ref of [`refs/remotes/${remote}/${base}`, `refs/heads/${base}`]) {
+    if (!git(root, ["rev-parse", "--verify", "-q", ref])) continue;
+    return git(root, ["merge-base", "--is-ancestor", head, ref]) !== undefined ? undefined : `${branch} is at ${head.slice(0, 7)}, which is not on ${base}`;
+  }
+  return `there is no ${base} branch here to check against`;
+}
+
+/**
  * The pr_links gate on the real PR body: the refusal, a warning, or nothing. It blocks in block
  * or strict mode for the project, the stream or any of its tasks; `force` (the owner) lets a
  * block through as a warning and logs it as forced.

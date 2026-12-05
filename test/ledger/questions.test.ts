@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { OWNER } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { asksToRunCommand, referencedQuestions } from "../../src/ledger/questions.js";
@@ -33,7 +34,7 @@ describe("one question per decision", () => {
   it("refuses to restate an answered question, and a checkpoint drops it without failing", async () => {
     const t = setup();
     t.ledger.askQuestion({ text: "How should finished branches land?", options: ["PR", "Direct"], recommend: "PR", why: "Test reason." });
-    t.ledger.answerQuestion(1, "PR");
+    t.ledger.answerQuestion(1, "PR", OWNER);
     const again = await t.run(["question", "ask", "#1: how should the finished branches land?", "--recommend", "approve", "--why", "Test reason."]);
     expect(again.code).toBe(1);
     expect(again.err).toMatch(/question #1 is already answered \("PR"\)\. Act on that answer/);

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { OWNER } from "../../src/authority/index.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -201,7 +202,7 @@ describe("milestone proposals", () => {
     expect(q.text).toContain('Milestone "M1" is complete. Release v0.1.0');
     expect(proposeReleases(o)).toEqual([]);
     expect(approvedProposals(p.ledger)).toEqual([]);
-    p.ledger.answerQuestion(q.id, "Approved");
+    p.ledger.answerQuestion(q.id, "Approved", OWNER);
     expect(approvedProposals(p.ledger).map((x) => x.milestone)).toEqual(["M1"]);
     expect(proposals(p.ledger)[0]!.status).toBe("approved");
     expect(proposeReleases({ ...o, config: cfg({ proposeOnMilestone: false }) })).toEqual([]);

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { OWNER as OWNER_ACTOR } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
@@ -60,15 +61,15 @@ describe("recommended answers", () => {
     const t = setup();
     const q = t.ledger.askQuestion({ text: "Which DB?", options: ["sqlite", "postgres"], recommend: "sqlite", why: "No server to run." });
     expect(t.ledger.getQuestion(q.id)!.recommend_taken).toBeNull();
-    t.ledger.answerQuestion(q.id, "postgres");
+    t.ledger.answerQuestion(q.id, "postgres", OWNER_ACTOR);
     expect(t.ledger.getQuestion(q.id)!.recommend_taken).toBe(false);
-    t.ledger.changeAnswer(q.id, "sqlite", 60_000);
+    t.ledger.changeAnswer(q.id, "sqlite", 60_000, OWNER_ACTOR);
     expect(t.ledger.getQuestion(q.id)!.recommend_taken).toBe(true);
     const c = t.ledger.askQuestion({ text: "Merge it?", recommend: "approve", why: "Green." });
-    t.ledger.answerQuestion(c.id, "yes");
+    t.ledger.answerQuestion(c.id, "yes", OWNER_ACTOR);
     expect(t.ledger.getQuestion(c.id)!.recommend_taken).toBe(true);
     const free = t.ledger.askQuestion({ text: "Anything else?", kind: "text" });
-    t.ledger.answerQuestion(free.id, "No");
+    t.ledger.answerQuestion(free.id, "No", OWNER_ACTOR);
     expect(t.ledger.getQuestion(free.id)!.recommend_taken).toBeNull();
     expect(t.ledger.listEvents({ kind: "question.answered" })[0]!.payload).toMatchObject({ recommended: "sqlite", took: false });
   });
@@ -97,7 +98,7 @@ describe("recommended answers", () => {
     expect(recommendationLine([])).toBeUndefined();
     const t = setup();
     const q = t.ledger.askQuestion({ text: "Merge it?", recommend: "approve", why: "Green." });
-    t.ledger.answerQuestion(q.id, "Approved");
+    t.ledger.answerQuestion(q.id, "Approved", OWNER_ACTOR);
     expect(buildBoard(t.ledger, loadConfig(t.repo)).recommendations).toEqual([{ kind: "confirm", taken: 1, answered: 1 }]);
   });
 });

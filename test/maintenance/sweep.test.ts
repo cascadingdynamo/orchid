@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { OWNER } from "../../src/authority/index.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
@@ -84,7 +85,7 @@ describe("the weekly health sweep", () => {
     const t = setup({ maintenance: { ...DEFAULT_CONFIG.maintenance, pollWinners: 1 } });
     for (const id of ["MAINT-A", "MAINT-B", "MAINT-C"]) t.ledger.addTask({ id, title: `fix ${id}`, status: "inbox", lane: MAINTENANCE_LANE });
     const q = t.ledger.askQuestion({ agent_id: "maintenance-poll:2026-11-30", kind: "poll", options: ["MAINT-A fix", "MAINT-B fix", "MAINT-C fix"], text: "Maintenance this week: vote.", recommend: "MAINT-A fix", why: "Test reason." });
-    t.ledger.answerQuestion(q.id, `${q.options[1]}, ${q.options[2]}`);
+    t.ledger.answerQuestion(q.id, `${q.options[1]}, ${q.options[2]}`, OWNER);
     t.ledger.logEvent("question.poll_closed", { id: q.id, counts: [0, 1, 3] });
     expect(applyPoll(t.ledger, t.config)).toEqual(["MAINT-C"]);
     expect(t.ledger.getTask("MAINT-C")!.status).toBe("planned");

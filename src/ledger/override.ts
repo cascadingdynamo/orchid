@@ -1,4 +1,4 @@
-import { consumeAnswer, isYes } from "./answers.js";
+import { isYes, latestOwnerDecision } from "./answers.js";
 import type { Ledger, Question } from "./ledger.js";
 
 /**
@@ -11,13 +11,16 @@ const matches = (q: Question, tag: string, key: string) => q.agent_id === tag &&
 
 /** Whether the owner said yes to going past `tag` for `key`. */
 export function ownerOverride(ledger: Ledger, tag: string, key: string): boolean {
-  const q = ledger.listQuestions().filter((x) => matches(x, tag, key)).at(-1);
-  return isYes(consumeAnswer(ledger, q));
+  return isYes(latestOwnerDecision(ledger, tag, (x) => matches(x, tag, key)));
 }
 
-/** Ask the owner once per `tag` and `key`, with Orchid's recommendation and why; returns the question, new or already asked. */
+/**
+ * Ask the owner about `tag` and `key`, with Orchid's recommendation and why; returns the question.
+ * One question per `tag`: while it is open, a new key (the unchecked points changed) updates it
+ * in place instead of asking again, so the owner sees one card per issue or commit.
+ */
 export function askOwnerOverride(ledger: Ledger, tag: string, key: string, text: string, recommend: "approve" | "reject", why: string): Question {
-  const asked = ledger.listQuestions().filter((x) => matches(x, tag, key)).at(-1);
+  const asked = ledger.listQuestions().filter((x) => matches(x, tag, key) && (x.status === "open" || x.answered_by === "owner")).at(-1);
   if (asked) return asked;
-  return ledger.askQuestion({ agent_id: tag, kind: "confirm", text: `${text} [${key}]`, recommend, why });
+  return ledger.askQuestion({ agent_id: tag, subject: tag, kind: "confirm", text: `${text} [${key}]`, recommend, why });
 }

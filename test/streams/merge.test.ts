@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { OWNER } from "../../src/authority/index.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -340,10 +341,15 @@ describe("marking a stream merged", () => {
     expect(r.err).toContain("PR #9 goes into develop, not main");
   });
 
-  it("AC3: is allowed without a PR when merge.requirePr is off", async () => {
+  it("AC3: is allowed without a PR when merge.requirePr is off, once the branch is on main", async () => {
     const w = await world({ merge: { requirePr: false } });
+    const off = await w.orchid("stream", "update", "parser", "--status", "merged");
+    expect(off).toMatchObject({ code: 1, err: expect.stringContaining("is not on main") });
+    git(w.repo, "merge", "-q", "--ff-only", "orchid/parser");
+    git(w.repo, "push", "-q", "origin", "main");
     const r = await w.orchid("stream", "update", "parser", "--status", "merged");
-    expect(r).toMatchObject({ code: 0, out: "parser: merged" });
+    expect(r).toMatchObject({ code: 0, err: "" });
+    expect(r.out).toMatch(/^parser: merged/);
     expect(w.pulls.calls).toEqual([]);
   });
 
@@ -500,7 +506,7 @@ describe("Orchid lands its own work", () => {
     await landReady(env);
     expect(env.ledger.listQuestions()).toHaveLength(1);
     expect(w.pulls.prs[0]!.merged).toBe(false);
-    env.ledger.answerQuestion(q!.id, "Approved");
+    env.ledger.answerQuestion(q!.id, "Approved", OWNER);
     expect((await landReady(env))[0]!.action).toBe("merged");
   });
 
