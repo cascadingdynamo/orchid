@@ -1,3 +1,4 @@
+import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
 import { writeProtected } from "../authority/protected-write.js";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -50,7 +51,7 @@ const CODE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|rb|cs|cpp|c|h|vue|
 
 function git(root: string, ...args: string[]): string | undefined {
   try {
-    return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     return undefined;
   }

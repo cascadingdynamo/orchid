@@ -1,7 +1,12 @@
+import { execGit, spawnGit } from "../git/daemon-git.js";
+import { addStreamWorktree, baseStart, streamPlaceName } from "../git/admin.js";
+import { worktreesRoot } from "../authority/sandbox.js";
+import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
 import { streamSandbox } from "../sandbox/sandbox.js";
 import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
 import { registerActorCommands } from "./actors.js";
+import { registerUndoCommands } from "./undo.js";
 import { actorRuns, idleRefusal, isIdle } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
@@ -50,7 +55,7 @@ import { clearLanding, landingProof, progressLine, statusLabel } from "../stream
 import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
 import { formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
 import { askOwnerOverride } from "../ledger/override.js";
-import { actor, askerTag, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireOwner, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
+import { actor, agentPath, askerTag, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireOwner, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
 import { needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
@@ -201,6 +206,15 @@ export function runLocation(p: Project, cwd: string, taskId: string | undefined,
   return { cwd: dir, stream, note: same(dir, cwd) ? undefined : `Running in ${dir} (${task.id}'s worktree).` };
 }
 
+/** Options and arguments that name a file or folder, in any command (see the preAction check in runCli). */
+const PATH_OPTIONS = ["worktree", "file", "area"];
+
+/** A bare name (no slash) names a place in <project>-worktrees/; anything else is a path from cwd. */
+function placeTarget(root: string, cwd: string, v: string): string {
+  return v.includes("/") || v.includes(path.sep) || v === "." || v === ".." ? path.resolve(cwd, v) : path.join(worktreesRoot(root), v);
+}
+const PATH_ARGUMENTS = ["file", "files", "paths"];
+
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // While a supervisor runs here, a shell without an agent's variables may be an agent that
   // dropped them: it gets no owner power, and owner-only commands ask in Discord (src/cli/owner-confirm.ts).
@@ -292,6 +306,29 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .exitOverride()
     .configureOutput({ writeOut: (s) => deps.out(s.trimEnd()), writeErr: (s) => deps.err(s.trimEnd()) });
 
+  // Every path an agent passes, as an option or an argument, lies inside the project and its
+  // worktrees (links followed), checked once here for all commands: the daemon carries agents'
+  // commands out with the owner's access (src/authority/places.ts).
+  if (isAgentEnv(deps.env)) {
+    program.hook("preAction", (_top, cmd) => {
+      const root = projectPaths(deps.cwd, deps.env).root;
+      const opts = cmd.opts() as Record<string, unknown>;
+      const given: [string, unknown][] = [
+        ...PATH_OPTIONS.map((o) => [`--${o}`, opts[o]] as [string, unknown]),
+        ...cmd.registeredArguments.map((a, i) => [a.name(), PATH_ARGUMENTS.includes(a.name()) ? cmd.processedArgs[i] : undefined] as [string, unknown]),
+      ];
+      for (const [what, value] of given) {
+        for (const v of (Array.isArray(value) ? value : [value]).filter((x): x is string => typeof x === "string" && x !== "-")) {
+          // A place Orchid is to make (stream open --worktree <name>): judged by its name, since it
+          // does not exist yet; the action refuses anything but <project>-worktrees/<valid name>.
+          if (what === "--worktree" && cmd.name() === "open" && cmd.parent?.name() === "stream" && !existsSync(placeTarget(root, deps.cwd, v)) && !("problem" in streamPlaceName(root, placeTarget(root, deps.cwd, v)))) continue;
+          const problem = placeProblem(root, deps.cwd, v.split(/[*?[{]/)[0] || ".", `${what} ${v}`);
+          if (problem) throw new Error(problem);
+        }
+      }
+    });
+  }
+
   program
     .command("status")
     .description("Reconcile with git and live sessions, refresh STATE.md, and print the state.")
@@ -302,10 +339,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const p = open();
       const { snapshot, result } = p.snapshot({ reconcile: opts.reconcile, showAll: opts.all });
       if (opts.json) {
-        json({ ...snapshot, reconcile: result ?? null });
+        json({ ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, reconcile: result ?? null });
         return;
       }
-      const notes = [...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)))];
+      const badge = modeBadge(p.ledger);
+      const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)))];
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
     });
@@ -347,7 +385,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (opts.review || opts.verify || opts.reproduce) {
         const cfg = loadConfig(p.paths.root);
         const landed = `refs/remotes/${remoteOf(cfg)}/${baseOf(cfg)}`;
-        if (!opts.review) spawnSync("git", ["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { stdio: "ignore" });
+        if (!opts.review) spawnGit(["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { stdio: "ignore" });
         const rev = opts.review ? (blindReview(p.ledger, opts.review)?.head ?? landed) : landed;
         const name = opts.review ? `review-${opts.review}` : opts.verify ? `verify-${opts.verify}` : `repro-${opts.reproduce}`;
         opts.worktree = checkWorktree(p.paths.root, name, rev);
@@ -384,7 +422,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Change an agent's fields. Only the options you pass change.")
     .addOption(new Option("--status <status>", "new status").choices(AGENT_STATUSES))
     .option("--task <taskId>")
-    .option("--worktree <path>")
+    .option("--worktree <path>", "the agent's worktree")
     .option("--branch <branch>")
     .option("--session <sessionId>")
     .option("--pid <pid>", "process id", parseIntStrict)
@@ -1072,7 +1110,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--lane <lane>", "fix or feature", "feature")
     .option("--display <name>", "name shown in Discord and the board")
     .option("--branch <branch>")
-    .option("--worktree <path>")
+    .option("--worktree <name|path>", "a place name: with --branch Orchid makes <project>-worktrees/<name>; or an existing worktree")
     .option("--owns <paths>", "comma-separated path globs this stream owns, e.g. web/**", list)
     .option("--depends <ids>", "streams that must merge first; the stream waits until they do", list)
     .option("--milestone <name>")
@@ -1106,13 +1144,26 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           }
         }
       }
+      // Orchid makes the stream's place (agents' sandbox cannot): its own clone under
+      // <project>-worktrees/ (src/git/admin.ts).
+      const worktree: string | undefined = opts.worktree ? normalizePath(placeTarget(p.paths.root, deps.cwd, opts.worktree), deps.cwd) : undefined;
+      if (worktree && opts.branch && !existsSync(worktree)) {
+        // A place Orchid makes: agents choose only its name, and Orchid computes the path.
+        const at = streamPlaceName(p.paths.root, worktree);
+        if ("problem" in at) {
+          deps.err(`Refused: ${at.problem}.`);
+          taskExit = 1;
+          return;
+        }
+        addStreamWorktree(p.paths.root, at.name, opts.branch, baseStart(p.paths.root, baseOf(config), remoteOf(config)));
+      }
       const created = p.ledger.addStream({
         id: name,
         display_name: opts.display,
         lane: opts.lane,
         status: waitingOn.length ? "waiting" : "open",
         branch: opts.branch,
-        worktree: opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined,
+        worktree,
         owned_paths: opts.owns,
         depends_on: opts.depends,
         milestone: opts.milestone,
@@ -1157,7 +1208,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .addOption(new Option("--status <status>").choices(STREAM_STATUSES))
     .option("--owns <paths>", "comma-separated path globs", list)
     .option("--branch <branch>")
-    .option("--worktree <path>")
+    .option("--worktree <path>", "the stream's worktree")
     .option("--force", "mark it merged although its PR does not link every task's issue")
     .action(async (name: string, opts) => {
       const p = open();
@@ -1403,7 +1454,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           deps.out(
             [
               `Open a ${next.lane} stream for ${next.task.id}: ${next.task.title}${next.critical ? " (critical)" : ""}.`,
-              `${cmd} stream open ${next.suggestedName} --lane ${next.lane} --task ${next.task.id} --branch <branch> --worktree <path> [--owns <paths>]`,
+              `${cmd} stream open ${next.suggestedName} --lane ${next.lane} --task ${next.task.id} --branch <branch> --worktree ${next.suggestedName} [--owns <paths>]`,
             ].join("\n"),
           );
           return;
@@ -1882,7 +1933,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .action(async (text: string | undefined, opts: { file?: string; task?: string; stream?: string }) => {
       const p = open();
       const config = loadConfig(p.paths.root);
-      const body = opts.file ? readFileSync(path.resolve(deps.cwd, opts.file), "utf8") : text && text !== "-" ? text : await (deps.stdin ?? readStdin)();
+      const body = opts.file ? readFileSync(agentPath(deps.env, open().paths.root, deps.cwd, opts.file), "utf8") : text && text !== "-" ? text : await (deps.stdin ?? readStdin)();
       const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || undefined);
       const r = recordBug(p.ledger, config, { text: body, kind: "error", source: me().kind === "owner" ? "cli" : "agent", task_id: taskId, stream_id: opts.stream });
       if (r.action === "ignored") throw new Error("Nothing in that looks like an error. Paste the error message or stack trace.");
@@ -2004,6 +2055,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   registerReleaseCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
   registerOpsCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
   registerActorCommands(program, { deps, open, json });
+  registerUndoCommands(program, { deps, open });
 
   program
     .command("skills")
@@ -2167,7 +2219,7 @@ export function orchidVersion(): string {
     // Not next to its package.json.
   }
   try {
-    const sha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const sha = execGit(["rev-parse", "--short", "HEAD"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     if (sha) version += ` (${sha})`;
   } catch {
     // Installed from a package, not a checkout.

@@ -1,0 +1,83 @@
+import { copyFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { backupNow } from "../backup/snapshot.js";
+import { makePlace, PLACE_NAME } from "./daemon-git.js";
+/**
+ * Agents' places under the sandbox (src/authority/sandbox.ts). Agents never write the main
+ * repository: each stream, check and the orchestrator works in its own clone, which Orchid makes
+ * (src/git/daemon-git.ts makePlace) beside the project. Work comes back only by the daemon
+ * fetching from a daemon-owned mirror of the clone (bringBack).
+ */
+/** Where stream clones live: `<project>-worktrees/`, beside the project. */
+export function worktreesRoot(root) {
+    return path.join(path.dirname(root), `${path.basename(root)}-worktrees`);
+}
+/**
+ * The orchestrator's own place: a clone of the base branch at `<project>-worktrees/.orchestrator`.
+ * Its session's cwd is here, not the main checkout, because Claude Code keeps a session's cwd
+ * writable inside its sandbox. It counts as the main checkout for who-is-calling.
+ */
+export const ORCHESTRATOR_DIR = ".orchestrator";
+export function orchestratorPlace(root) {
+    return path.join(worktreesRoot(root), ORCHESTRATOR_DIR);
+}
+function realOr(p) {
+    try {
+        return realpathSync(p);
+    }
+    catch {
+        return path.resolve(p);
+    }
+}
+/** Whether `dir` (a checkout's top level) is the main checkout or the orchestrator's place. */
+export function isMainPlace(dir, root) {
+    const d = realOr(dir);
+    return d === realOr(root) || d === realOr(orchestratorPlace(root));
+}
+/** The full ref a new place starts from: <remote>/<base> when the main repository has it, else <base>. */
+export function baseStart(root, base, remote) {
+    return existsSync(path.join(root, ".git", "refs", "remotes", remote, base)) ? `refs/remotes/${remote}/${base}` : `refs/heads/${base}`;
+}
+/** Snapshot a place (files and tips) just before Orchid makes it again; throws when it cannot. */
+export function snapshotBeforeRemaking(root) {
+    return (place) => {
+        backupNow(root, place, { label: "before Orchid made it again" });
+    };
+}
+/** Claude Code's files the session reads from its cwd: agents may not change them there. */
+export const SESSION_FILES = [".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md"];
+/**
+ * Make the orchestrator's place afresh, before its session starts (never while one runs: it is the
+ * session's cwd). The owner's untracked Claude Code settings are copied in; the sandbox keeps the
+ * place's Claude Code files read-only.
+ */
+export function ensureOrchestratorPlace(root, base, remote) {
+    const dir = orchestratorPlace(root);
+    try {
+        makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: baseStart(root, base, remote), own: true, snapshot: snapshotBeforeRemaking(root) });
+    }
+    catch {
+        makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: "HEAD", own: true, snapshot: snapshotBeforeRemaking(root) });
+    }
+    mkdirSync(path.join(dir, ".claude"), { recursive: true });
+    for (const f of [path.join(".claude", "settings.local.json"), "CLAUDE.local.md"])
+        if (existsSync(path.join(root, f)))
+            copyFileSync(path.join(root, f), path.join(dir, f));
+    // Every Claude Code file the session reads exists, so the sandbox can keep each read-only (a
+    // denied path that does not exist yet could be created).
+    for (const [f, empty] of [["CLAUDE.md", ""], ["CLAUDE.local.md", ""], [".mcp.json", '{ "mcpServers": {} }\n']])
+        if (!existsSync(path.join(dir, f)))
+            writeFileSync(path.join(dir, f), empty);
+    return dir;
+}
+/** The place name in `dir`, which must be `<project>-worktrees/<name>`; else why not. */
+export function streamPlaceName(root, dir) {
+    const name = path.basename(dir);
+    if (path.resolve(path.dirname(dir)) !== path.resolve(worktreesRoot(root)) || !PLACE_NAME.test(name))
+        return { problem: `a stream's worktree is ${worktreesRoot(root)}/<name>, with a name of letters, digits, ".", "-" and "_"; Orchid makes it` };
+    return { name };
+}
+/** Make a stream's clone `<project>-worktrees/<name>` on `branch` (new, from `from`). */
+export function addStreamWorktree(root, name, branch, from) {
+    return makePlace(root, "worktrees", name, { branch, from });
+}

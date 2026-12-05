@@ -13,6 +13,7 @@ const SETTINGS = /(^|\/)\.claude\/settings[^/]*\.json$/;
 export const OWNER_CONFIG_KEYS = [
     "gates", "enforcement", "actors", "attribution", "questions", "idle", "discord",
     "allowedTools", "workerBash", "orchestratorBash", "skillBash", "orchestratorEditable", "permissionMode", "requireLedgerEntryForAgents",
+    "agentSandbox", "backups",
 ];
 export const PURPOSE_START = "<!-- orchid:purpose";
 export const PURPOSE_END = "<!-- /orchid:purpose -->";

@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnGit } from "../git/daemon-git.js";
 /**
  * Rework ratio: how much of a stream's history fixes its own earlier commits. A stream that keeps
  * patching what it just wrote was likely called done too early, so the ratio shows on the stream
@@ -14,7 +14,7 @@ export const HIGH_RATIO = 0.3;
 export const HIGH_MIN = 2;
 const SUBJECT = /^(fixup!|squash!|amend!)|\b(fix(es|ed)?|address(es|ed)?)\b[^\n]*\breview\b|\breview[- ]fix(es)?\b/i;
 function git(cwd, args) {
-    const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
+    const r = spawnGit(["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
     return r.status === 0 ? r.stdout : undefined;
 }
 /** Line ranges of `parent`'s version of each file that `sha` changed or deleted. */

@@ -3,10 +3,14 @@ import { DEFAULT_RELEASE, releaseConfig } from "./release/config.js";
 import { docsConfig } from "./docs/docs.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { inAgentCall } from "./authority/applied.js";
+import { placeProblem } from "./authority/places.js";
 import { DEFAULT_BUGS } from "./bugs/bugs.js";
 import { DEFAULT_REUSE } from "./reuse/catalog.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS } from "./checks/rules.js";
 import { DEFAULT_USAGE } from "./streams/usage.js";
+import { backupsConfig, DEFAULT_BACKUPS } from "./backup/index.js";
+import { agentSandboxConfig, DEFAULT_AGENT_SANDBOX } from "./authority/sandbox.js";
 import { healthConfig } from "./maintenance/health-config.js";
 import { actorSwitches, idleConfig } from "./actors/index.js";
 import { attributionConfig, DEFAULT_ATTRIBUTION } from "./attribution/attribution.js";
@@ -59,6 +63,8 @@ export const DEFAULT_CONFIG = {
     release: DEFAULT_RELEASE,
     identity: DEFAULT_IDENTITY,
     worktreeSetup: [],
+    agentSandbox: DEFAULT_AGENT_SANDBOX,
+    backups: DEFAULT_BACKUPS,
     jobKinds: {
         commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
         /** The project's own look tests (identity.lookTests), as evidence for UI work. */
@@ -99,6 +105,8 @@ export function loadConfig(root) {
     config.docs = docsConfig(raw.docs);
     config.identity = identityConfig(raw.identity);
     config.release = releaseConfig(raw.release);
+    config.agentSandbox = agentSandboxConfig(raw.agentSandbox, CONFIG_FILE);
+    config.backups = backupsConfig(raw.backups, CONFIG_FILE);
     config.attribution = attributionConfig(raw.attribution, CONFIG_FILE);
     try {
         new RegExp(config.health.include);
@@ -301,7 +309,48 @@ export function loadConfig(root) {
         if (!(kind.pool in config.pools))
             throw new Error(`${CONFIG_FILE}: jobKinds.${name} uses pool "${kind.pool}", which is not in pools`);
     }
+    // In an agent's command the daemon reads and writes these with the owner's access: a worktree's
+    // config may not point it outside the project (src/authority/places.ts).
+    if (inAgentCall()) {
+        for (const [key, value] of configPaths(config)) {
+            const problem = placeProblem(root, root, value.split(/[*?[{]/)[0] || ".", `${CONFIG_FILE}: ${key} (${value})`);
+            if (problem)
+                throw new Error(problem);
+        }
+    }
     return config;
+}
+/**
+ * Every file, folder or glob in the config that Orchid reads or writes, by key. Globs are judged
+ * by the part before their first wildcard. `docs.external` is left out: it names paths outside
+ * the repository on purpose, which are never read.
+ */
+export function configPaths(config) {
+    const out = [["roadmap", config.roadmap]];
+    const many = (key, values) => {
+        if (Array.isArray(values))
+            for (const v of values)
+                if (typeof v === "string")
+                    out.push([key, v]);
+    };
+    many("rules", config.rules);
+    out.push(["health.baseline", config.health.baseline]);
+    if (config.health.metrics.coverage.summary)
+        out.push(["health.metrics.coverage.summary", config.health.metrics.coverage.summary]);
+    if (config.release.changelog)
+        out.push(["release.changelog.file", config.release.changelog.file]);
+    if (Array.isArray(config.release.files))
+        for (const f of config.release.files)
+            out.push(["release.files", typeof f === "string" ? f : f.path]);
+    out.push(["docs.decisions", config.docs.decisions]);
+    for (const k of ["scan", "history", "hubs", "describe"])
+        many(`docs.${k}`, config.docs[k]);
+    for (const area of config.docs.map ?? []) {
+        many("docs.map.code", area.code);
+        many("docs.map.docs", area.docs);
+    }
+    many("identity.ui", config.identity.ui);
+    return out.filter(([, v]) => typeof v === "string");
 }
 /**
  * Gates added after the first block-mode projects, which stay in warn until a project sets them

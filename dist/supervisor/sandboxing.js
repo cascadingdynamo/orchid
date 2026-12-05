@@ -1,0 +1,94 @@
+import { existsSync, mkdirSync } from "node:fs";
+import path from "node:path";
+import { awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage } from "../authority/index.js";
+import { backupNow, clonePlaces, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
+import { agentPlaceOf } from "../git/daemon-git.js";
+import { ensureOrchestratorPlace } from "../git/admin.js";
+import { baseOf, remoteOf } from "../streams/landed.js";
+import { orchidRoot } from "../update/update.js";
+/**
+ * The supervisor's side of the agent sandbox, the snapshots and the owner's per-command yes:
+ * what it sets up before a session starts, and what it does around each tool call.
+ */
+export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
+/** Set the project up for a sandboxed session and say how agents will run. */
+export function prepareSandbox(root, config, support) {
+    const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot() });
+    if (plan.mode !== "sandboxed")
+        return plan;
+    for (const d of plan.mkdirs)
+        mkdirSync(d, { recursive: true });
+    ensureOrchestratorPlace(root, baseOf(config), remoteOf(config));
+    // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
+    return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot() });
+}
+/** Snapshot an agent's place before its command and say what is uncommitted there. Fails closed. */
+/** Tools that can change files: before each, every agent place is snapshotted. */
+export const WRITING_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"];
+export function before(root, place, config, onError) {
+    try {
+        const snap = backupNow(root, place, { maxFileMb: config.backups.maxFileMb });
+        // Every other agent's place too (unchanged ones store nothing): agents share one sandbox, so one
+        // can delete another's place; what it held a moment before is kept.
+        for (const other of clonePlaces(root).values()) {
+            if (path.resolve(other) === path.resolve(place))
+                continue;
+            try {
+                snapshotWorktree(root, other, { maxFileMb: config.backups.maxFileMb });
+            }
+            catch (err) {
+                onError(err);
+            }
+        }
+        const head = worktreeHead(root, place);
+        // Commits and branches are read where they are: the clone (through its mirror), or the main repository.
+        const repo = agentPlaceOf(place) ? place : root;
+        return { state: gitWorkState(repo, { head, branch: worktreeBranch(place), changed: snap ? snapshotChanges(root, snap.commit) : [] }), snapshot: snap?.ref };
+    }
+    catch (err) {
+        onError(err);
+        // Without a snapshot Orchid cannot tell what a delete loses, so every delete asks.
+        return { state: gitWorkState(root, { changed: [{ path: "*", status: "A" }] }) };
+    }
+}
+/**
+ * Ask the owner about one command and wait. A yes to a destructive command saves an undo point
+ * first; the returned message tells the agent how it went.
+ */
+export async function approve(ledger, root, ask, options = {}) {
+    const state = await awaitApproval(ledger, ask, options);
+    if (state.status === "pending")
+        return { allow: false, message: waitingMessage(ask, state.question) };
+    if (state.status === "denied")
+        return { allow: false, message: deniedMessage(ask, state.question) };
+    if (ask.kind === "destructive") {
+        const point = saveUndoPoint(ledger, root, { id: state.question.id, command: ask.command, cwd: ask.cwd, agent: ask.agent, place: ask.place });
+        ledger.logEvent("approval.used", { question: state.question.id, undo: point.id }, "supervisor");
+        return { allow: true };
+    }
+    ledger.logEvent("approval.used", { question: state.question.id }, "supervisor");
+    return { allow: true };
+}
+/** Timed snapshots of every worktree agents work in, and the daily prune. */
+export function backupTick(ledger, root, config, now = new Date()) {
+    const places = new Set();
+    for (const a of ledger.listAgents())
+        if (a.worktree_path && (a.status === "running" || a.status === "queued"))
+            places.add(a.worktree_path);
+    for (const s of ledger.listStreams?.() ?? [])
+        if (s.worktree && s.status !== "merged")
+            places.add(s.worktree);
+    let n = 0;
+    for (const p of places) {
+        if (!existsSync(p))
+            continue;
+        if (backupNow(root, p, { now, maxFileMb: config.backups.maxFileMb })?.stored)
+            n++;
+    }
+    const day = now.toISOString().slice(0, 10);
+    if (ledger.getSetting("backups.pruned") !== day) {
+        pruneBackups(root, config.backups.retentionDays, now);
+        ledger.setSetting("backups.pruned", day);
+    }
+    return n;
+}

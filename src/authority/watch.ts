@@ -1,3 +1,4 @@
+import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -89,7 +90,7 @@ export class OwnerWatch {
 
   private git(args: string[]): string | undefined {
     try {
-      return execFileSync("git", ["-C", this.root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      return execGit(["-C", this.root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     } catch {
       return undefined;
     }

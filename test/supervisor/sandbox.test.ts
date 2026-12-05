@@ -1,0 +1,130 @@
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { ALLOW, DENY, OWNER, UNSANDBOXED_BADGE } from "../../src/authority/index.js";
+import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { MODE_SETTING } from "../../src/supervisor/sandboxing.js";
+import { Supervisor } from "../../src/supervisor/supervisor.js";
+import { applyUndo } from "../../src/authority/index.js";
+import { addWorktree, FakeSessionProbe, git, tempRepo } from "../helpers.js";
+
+function setup(config: Partial<OrchidConfig> = {}, supported = true) {
+  const repo = tempRepo();
+  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const runner = new FakeSessionRunner();
+  runner.support = supported ? { supported: true, missing: [] } : { supported: false, missing: ["bwrap"], reason: "the sandbox needs bwrap, which is not installed" };
+  const supervisor = new Supervisor({ project, config: { ...DEFAULT_CONFIG, ...config }, runner, restartDelayMs: 5, idleCheckMs: 50, approvalWaitMs: 300, approvalPollMs: 10 });
+  const alerts: string[] = [];
+  supervisor.on({ alert: (t) => alerts.push(t) });
+  return { repo, project, runner, supervisor, alerts, ledger: project.ledger };
+}
+
+describe("the agent sandbox in the supervisor", () => {
+  it("starts every session sandboxed: no unsandboxed retries, every command through Orchid's checks", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    const sb = t.runner.current!.options.sandbox!;
+    expect(sb).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [] });
+    expect(sb.filesystem.denyWrite).toContain(t.repo);
+    expect(sb.filesystem.allowWrite.some((p) => p === t.repo || p.startsWith(t.repo + path.sep))).toBe(false);
+    // The orchestrator works from its own place, not the main checkout.
+    expect(t.runner.current!.options.cwd).toBe(path.join(`${t.repo}-worktrees`, ".orchestrator"));
+    expect(t.ledger.getSetting(MODE_SETTING)).toBe("sandboxed");
+    await t.supervisor.stop();
+  });
+
+  it("refuses to start agents when the sandbox is missing and required, with one alert naming the install commands", async () => {
+    const t = setup({}, false);
+    await t.supervisor.start();
+    expect(t.runner.current).toBeUndefined();
+    expect(t.supervisor.state).toBe("halted");
+    expect(t.alerts.join("\n")).toContain("sudo pacman -S bubblewrap socat");
+    expect(t.alerts.join("\n")).toContain("sudo apt install bubblewrap socat");
+    expect(t.ledger.getSetting(MODE_SETTING)).toBe("refused");
+    await t.supervisor.stop();
+  });
+
+  it("runs unsandboxed in restricted mode only when the owner turned the requirement off", async () => {
+    const t = setup({ agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false, restricted: { allow: ["npm test"] } } }, false);
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    expect(s.options.sandbox).toBeUndefined();
+    expect(t.ledger.getSetting(MODE_SETTING)).toBe("restricted");
+    const ask = s.options.canUseTool!;
+    // Read-only and Orchid's own commands, and the owner's exact list, run without asking.
+    expect(await ask("Bash", { command: "git status" }, {})).toEqual({ allow: true });
+    expect(await ask("Bash", { command: "orchid status" }, {})).toEqual({ allow: true });
+    // Anything else waits for the owner: one question with the exact command, Allow or Deny.
+    const pending = await ask("Bash", { command: "git fetch origin" }, {});
+    expect(pending).toMatchObject({ allow: false });
+    expect((pending as { message: string }).message).toContain("Waiting for the owner to approve: git fetch origin");
+    const q = t.ledger.listQuestions("open").find((x) => x.text.includes("git fetch origin"))!;
+    expect(q.options).toEqual([ALLOW, DENY]);
+    t.ledger.answerQuestion(q.id, ALLOW, OWNER);
+    expect(await ask("Bash", { command: "git fetch origin" }, {})).toEqual({ allow: true });
+    // The yes covered that one run: the next one asks again.
+    expect((await ask("Bash", { command: "git fetch origin" }, {})).allow).toBe(false);
+    expect(t.ledger.listQuestions("open").filter((x) => x.text.includes("git fetch origin"))).toHaveLength(1);
+    await t.supervisor.stop();
+  });
+
+  it("asks before an agent deletes an uncommitted file, saves an undo point on Allow, and the undo brings it back", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    const ask = t.runner.current!.options.canUseTool!;
+    const wt = addWorktree(t.repo, "w1");
+    t.ledger.registerAgent({ id: "w1", role: "worker", session_id: "sub-1", worktree_path: wt });
+    writeFileSync(path.join(wt, "draft.md"), "only copy\n");
+    const first = await ask("Bash", { command: "git clean -f draft.md" }, { agentId: "sub-1" });
+    expect(first.allow).toBe(false);
+    const q = t.ledger.listQuestions("open").find((x) => x.text.includes("git clean -f draft.md"))!;
+    expect(q.text).toContain("draft.md (never committed)");
+    expect(q.recommended).toBe(ALLOW);
+    t.ledger.answerQuestion(q.id, ALLOW, OWNER);
+    expect((await ask("Bash", { command: "git clean -f draft.md" }, { agentId: "sub-1" })).allow).toBe(true);
+    // The command runs; then the owner undoes it.
+    git(wt, "status");
+    rmSync(path.join(wt, "draft.md"));
+    applyUndo(t.ledger, t.repo, q.id);
+    expect(readFileSync(path.join(wt, "draft.md"), "utf8")).toBe("only copy\n");
+    await t.supervisor.stop();
+  });
+
+  it("returns the owner's Deny to the agent, and never allows deleting the project", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    const ask = t.runner.current!.options.canUseTool!;
+    const wt = addWorktree(t.repo, "w2");
+    t.ledger.registerAgent({ id: "w2", role: "worker", session_id: "sub-2", worktree_path: wt });
+    writeFileSync(path.join(wt, "a.txt"), "x\n");
+    git(wt, "add", "a.txt");
+    git(wt, "commit", "-qm", "a");
+    await ask("Bash", { command: "git commit --amend -m b" }, { agentId: "sub-2" });
+    const q = t.ledger.listQuestions("open").find((x) => x.text.includes("--amend"))!;
+    t.ledger.answerQuestion(q.id, DENY, OWNER);
+    const denied = await ask("Bash", { command: "git commit --amend -m b" }, { agentId: "sub-2" });
+    expect((denied as { message: string }).message).toContain("The owner denied this command");
+    const never = await ask("Bash", { command: `rm -rf ${t.repo}` }, { agentId: "sub-2" });
+    expect(never.allow).toBe(false);
+    expect(t.ledger.listQuestions("open").some((x) => x.text.includes("rm -rf"))).toBe(false);
+    await t.supervisor.stop();
+  });
+
+  it("refuses reading the owner's credentials with the Read tool and a disabled-sandbox retry", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    const ask = t.runner.current!.options.canUseTool!;
+    expect((await ask("Read", { file_path: path.join(homedir(), ".ssh", "id_ed25519") }, {})).allow).toBe(false);
+    expect((await ask("Bash", { command: "cat ~/.config/gh/hosts.yml" }, {})).allow).toBe(false);
+    expect((await ask("Bash", { command: "git status", dangerouslyDisableSandbox: true }, {})).allow).toBe(false);
+    await t.supervisor.stop();
+  });
+
+  it("keeps the restricted badge text in one place", () => {
+    expect(UNSANDBOXED_BADGE).toBe("Unsandboxed: restricted");
+    expect(existsSync).toBeDefined();
+  });
+});

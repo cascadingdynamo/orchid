@@ -1,3 +1,4 @@
+import { spawnGit } from "../git/daemon-git.js";
 import { spawnSync } from "node:child_process";
 import type { Ledger } from "../ledger/ledger.js";
 
@@ -28,7 +29,7 @@ export interface Rework {
 const SUBJECT = /^(fixup!|squash!|amend!)|\b(fix(es|ed)?|address(es|ed)?)\b[^\n]*\breview\b|\breview[- ]fix(es)?\b/i;
 
 function git(cwd: string, args: string[]): string | undefined {
-  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
+  const r = spawnGit(["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
   return r.status === 0 ? r.stdout : undefined;
 }
 

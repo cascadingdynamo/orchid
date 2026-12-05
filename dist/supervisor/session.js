@@ -1,7 +1,3 @@
-/**
- * The slice of a Claude session the supervisor drives. The Agent SDK adapter and
- * the scripted fake both implement it, so the supervisor is tested offline.
- */
 /** An async queue: push values in, iterate them out. Used by both runners. */
 export class AsyncQueue {
     items = [];

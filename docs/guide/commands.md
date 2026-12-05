@@ -3,6 +3,8 @@
 <!-- orchid:description Every orchid command with its one-line description, generated from the CLI. -->
 
 Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid <command> --help` for its options.
+In an agent's session these run in Orchid's daemon, sent over its socket; see
+[Agents act through the daemon](authority.md#agents-act-through-the-daemon).
 
 <!-- orchid:generated commands -->
 - `orchid status`: Reconcile with git and live sessions, refresh STATE.md, and print the state.
@@ -161,6 +163,8 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid decisions backfill`: Give decisions written before topics existed a first topic and status (from the title). Review the topics after.
 - `orchid idle [state]`: Idle: the orchestrator keeps chatting with its context, and no new development starts. `orchid idle` turns it on, `orchid idle off` turns it off, `orchid idle status` shows it.
 - `orchid actors`: What acts on its own: every autonomous part, its switch in orchid.config.json, and whether it runs now.
+- `orchid undo <id>`: Put back what an approved destructive command changed: the files of its agent's place and the branches and tags it moved. The id is the approval question's number.
+- `orchid restore`: Put a worktree's files back as they were in the latest snapshot at or before a time; with --ref, a branch or tag too.
 - `orchid skills`: Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.
 - `orchid supervise`: Run the supervisor and the Discord bot until stopped (Ctrl+C).
 <!-- /orchid:generated -->

@@ -56,6 +56,11 @@ export interface QuestionInput {
   /** What the answer lets go ahead, shown in "Waiting on you". */
   unblocks?: string;
   /**
+   * Set by Orchid itself, never from a flag: the text quotes a command an agent wants to run, for
+   * the owner to allow or deny (src/authority/approval.ts), so it is not refused as asking them to run one.
+   */
+  quotesCommand?: boolean;
+  /**
    * The answer the asker recommends: an option, approve or reject (confirm), run or decline
    * (action). Required for RECOMMEND_KINDS, optional for text. Shown first, never applied.
    */
@@ -88,7 +93,7 @@ export function normalizeQuestion(input: QuestionInput, now: number): Normalized
   if (!QUESTION_KINDS.includes(kind)) throw new Error(`Question type must be one of ${QUESTION_KINDS.join(", ")}.`);
   if (!input.text.trim()) throw new Error("The question is empty.");
   // A terminal confirm names the command that was run; it asks the owner to run nothing.
-  const command = input.terminal ? undefined : asksToRunCommand(input.text);
+  const command = input.terminal || input.quotesCommand ? undefined : asksToRunCommand(input.text);
   if (command) throw new Error(refuseCommand(command));
   if (new Set(options.map((o) => o.toLowerCase())).size !== options.length) throw new Error("The options repeat.");
   const long = options.find((o) => o.length > (kind === "poll" ? 55 : MAX_OPTION));

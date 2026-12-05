@@ -1,4 +1,9 @@
+import { orchestratorPlace } from "../git/admin.js";
+import { readdirSync } from "node:fs";
+import { sandboxPlan } from "../authority/sandbox.js";
+import { baseOf as baseOfCfg, remoteOf as remoteOfCfg } from "../streams/landed.js";
 import { consumeAnswer } from "../ledger/answers.js";
+import { withoutSafeGitEnv } from "../git/safe.js";
 import { learnRatio } from "../streams/ratio.js";
 import { SECRET_VARS } from "../setup/env.js";
 import { randomUUID } from "node:crypto";
@@ -17,6 +22,8 @@ import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
 import { actorRuns, idleRefusal, idleState, isIdle, trace } from "../actors/index.js";
+import { approve, backupTick, before, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
+import { MODE_SETTING } from "../authority/sandbox.js";
 export function checkpointInstruction(cmd) {
     return [
         "Orchid supervisor: checkpoint now. Your context is about to be cleared and a fresh orchestrator",
@@ -96,6 +103,51 @@ export class Supervisor {
     activeSkills = new Map();
     /** Idle as the orchestrator last heard it, so a change is told once. */
     idleTold;
+    /** How the current session's agents run: sandboxed, restricted (no OS sandbox) or refused. */
+    sandboxPlan;
+    backupTimer;
+    alerted = new Set();
+    orchestratorCwd() {
+        const root = this.options.project.paths.root;
+        return this.sandboxPlan?.mode === "sandboxed" && existsSync(orchestratorPlace(root)) ? orchestratorPlace(root) : root;
+    }
+    alertOnce(key, text) {
+        if (this.alerted.has(key))
+            return;
+        this.alerted.add(key);
+        this.emit("alert", text);
+    }
+    /** The main checkout's top-level entries when the session started (the backstop below). */
+    rootEntries;
+    /**
+     * Before each command: the plan again (it reads the disk), pushed to the running session when it
+     * changed; and a backstop alert for anything new at the top of the main checkout, which the
+     * sandbox keeps read-only for agents.
+     */
+    async refreshSandbox() {
+        const session = this.session;
+        if (this.sandboxPlan?.mode !== "sandboxed")
+            return;
+        const root = this.options.project.paths.root;
+        const now = new Set(readdirSync(root));
+        const added = [...now].filter((e) => this.rootEntries && !this.rootEntries.has(e));
+        this.rootEntries = now;
+        if (added.length) {
+            this.ledger.logEvent("sandbox.new_top_level", { paths: added }, "supervisor");
+            this.emit("alert", `Something made ${added.join(", ")} at the top of the main checkout while agents ran. Agents cannot write there; check it with git status in ${root}.`);
+        }
+        const next = sandboxPlan({ root, config: this.options.config.agentSandbox, base: baseOfCfg(this.options.config), remote: remoteOfCfg(this.options.config), support: { supported: true, missing: [] }, orchidRoot: orchidRoot() });
+        if (!session?.updateSandbox || JSON.stringify(next.settings) === JSON.stringify(this.sandboxPlan.settings))
+            return;
+        this.sandboxPlan = next;
+        try {
+            if (next.settings)
+                await session.updateSandbox(next.settings);
+        }
+        catch (err) {
+            this.alertOnce("sandbox-update", `Orchid could not update the running session's sandbox: ${err.message}`);
+        }
+    }
     constructor(options) {
         this.options = options;
         this.now = options.now ?? Date.now;
@@ -150,6 +202,16 @@ export class Supervisor {
             void this.reloadPluginIfChanged();
         }, this.options.idleCheckMs ?? 60_000);
         this.idleTimer.unref?.();
+        // Timed snapshots of agents' worktrees, between the ones taken before each command (src/backup).
+        this.backupTimer = setInterval(() => {
+            try {
+                backupTick(this.ledger, this.options.project.paths.root, this.options.config);
+            }
+            catch (err) {
+                this.alertOnce("backup-timer", `Orchid's timed snapshot failed: ${err.message}`);
+            }
+        }, this.options.config.backups.intervalMinutes * 60_000);
+        this.backupTimer.unref?.();
         // Healing and answer relays look only at events from now on, not at an old ledger's history.
         if (this.ledger.getSetting("heal.lastEvent") === undefined) {
             const row = this.ledger.db.prepare("SELECT MAX(id) AS id FROM events").get();
@@ -196,6 +258,21 @@ export class Supervisor {
                 return;
             }
         }
+        // The OS sandbox (#80): set up for it, or refuse to start agents without it (fail closed).
+        const plan = prepareSandbox(project.paths.root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] });
+        this.ledger.setSetting(MODE_SETTING, plan.mode);
+        this.sandboxPlan = plan;
+        this.rootEntries = new Set(readdirSync(project.paths.root));
+        if (plan.mode === "refused") {
+            this.session = undefined;
+            this.setState("halted");
+            if (this.ledger.getSetting("sandbox.alerted") !== plan.reason) {
+                this.ledger.setSetting("sandbox.alerted", plan.reason);
+                this.emit("alert", `Not starting agents: ${plan.reason}\n${plan.fix.join("\n")}\nThen /orchid resume.`);
+            }
+            return;
+        }
+        this.ledger.setSetting("sandbox.alerted", undefined);
         const pluginDir = this.pluginDir();
         this.pluginPrint = pluginDir ? pluginFingerprint(pluginDir) : undefined;
         this.pluginHeldNoted = false;
@@ -203,15 +280,23 @@ export class Supervisor {
         const prompt = buildOrchestratorPrompt(project, config);
         const binDir = writeOrchidShim(project.paths.dir, config.hookCommand);
         const session = runner.start({
-            cwd: project.paths.root,
+            // Sandboxed, the orchestrator works from its own place, so the main checkout is not the
+            // session's (always writable) cwd (src/git/admin.ts).
+            cwd: this.orchestratorCwd(),
             sessionId: id,
             systemPromptAppend: prompt,
             firstMessage: firstMessage ??
                 (source === "startup"
                     ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
                     : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
+            sandbox: plan.settings,
             env: {
-                ...process.env,
+                // The daemon's git runs no worktree hooks (src/git/safe.ts); agents' own git keeps them.
+                ...withoutSafeGitEnv(process.env),
+                // Agents' own package caches (src/authority/sandbox.ts).
+                ...plan.env,
+                // Only the daemon that serves this session's commands names its socket (options.env).
+                ORCHID_DAEMON_SOCKET: undefined,
                 ...this.options.env,
                 ORCHID_ROLE: "orchestrator",
                 ORCHID_SUPERVISED: "1",
@@ -250,9 +335,22 @@ export class Supervisor {
                 // A worker's command carries its own identity (src/authority/actor.ts); it is judged as the worker wrote it.
                 const ids = ctx.agentId ? { session: ctx.agentId, agent: agent?.id } : undefined;
                 const asked = tool === "Bash" && ids ? { ...input, command: untagWorkerCommand(String(input.command ?? ""), ids) } : input;
-                const d = decidePermission(tool, asked, { ...ctx, skill, worktree: agent?.worktree_path ?? undefined, cwd: (ctx.agentId ? agent?.worktree_path : undefined) ?? project.paths.root, root: project.paths.root }, config);
+                const cwd = (ctx.agentId ? agent?.worktree_path : undefined) ?? this.orchestratorCwd();
+                if (tool === "Bash")
+                    await this.refreshSandbox();
+                // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
+                const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, (err) => this.alertOnce("snapshot", `Orchid could not snapshot ${cwd} before an agent's command: ${err.message}. Every delete asks you until it can.`)) : undefined;
+                const d = decidePermission(tool, asked, { ...ctx, skill, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: this.sandboxPlan?.mode === "restricted" }, config);
+                const allowed = () => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
                 if (d.allow)
-                    return tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true };
+                    return allowed();
+                if (d.ask) {
+                    await this.refreshSandbox();
+                    const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? "orchestrator", stream: agent?.stream_id ?? undefined, cwd, snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs });
+                    if (r.allow)
+                        return allowed();
+                    return { allow: false, message: r.message };
+                }
                 this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, ...(skill ? { skill } : {}) }, "supervisor");
                 const key = `${ctx.agentId ? "worker" : "orchestrator"}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
                 if (!this.deniedKeys.has(key)) {
@@ -994,6 +1092,8 @@ export class Supervisor {
         this.stopLimitTimer();
         if (this.idleTimer)
             clearInterval(this.idleTimer);
+        if (this.backupTimer)
+            clearInterval(this.backupTimer);
         this.idleTimer = undefined;
         this.setState("stopped");
         this.current?.done({ ok: false, stopped: true });

@@ -9,6 +9,7 @@ import { authProblem, parseAuthStatus } from "../supervisor/auth.js";
 import type { Shell } from "../update/update.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile } from "./env.js";
+import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 
 /** Where to get git, by platform. */
 export const GIT_INSTALL =
@@ -41,6 +42,31 @@ export interface DoctorOptions {
   nodeVersion?: string;
   /** Orchid's plugin folder. */
   orchidPlugin?: string;
+  /** The platform the sandbox check reads (default this one). */
+  platform?: NodeJS.Platform;
+}
+
+/**
+ * The OS sandbox around agents' commands (docs/guide/sandbox.md): present, missing and required
+ * (agents do not start), or missing and turned off by the owner (restricted mode, a lasting badge).
+ */
+export function sandboxCheck(o: DoctorOptions, config: OrchidConfig | undefined): Check[] {
+  const platform = o.platform ?? process.platform;
+  const support = sandboxSupport(platform, (n) => Boolean(which(o.shell, n)));
+  const required = config?.agentSandbox.required ?? true;
+  const out: Check[] = [];
+  if (support.supported) out.push({ name: "Agent sandbox", level: "ok", detail: platform === "darwin" ? "macOS Seatbelt" : "bubblewrap and socat found" });
+  else if (required) out.push({ name: "Agent sandbox", level: "fail", detail: `${support.reason}; Orchid starts no agents without it`, fix: [...installHelp(support), ...(support.missing.length ? [] : ["Run Orchid under WSL2 or Linux, or set agentSandbox.required to false in orchid.config.json for restricted mode (every command past reading asks you)."])].join("\n    ") });
+  else out.push({ name: "Agent sandbox", level: "warn", detail: `${UNSANDBOXED_BADGE}: ${support.reason}, and agentSandbox.required is off, so agents run unsandboxed and every command past reading asks you`, fix: installHelp(support).join("\n    ") || undefined });
+  // A user-level excludedCommands entry still takes commands out of the sandbox Orchid starts.
+  try {
+    const user = JSON.parse(readFileSync(path.join(o.home ?? os.homedir(), ".claude", "settings.json"), "utf8")) as { sandbox?: { excludedCommands?: string[] } };
+    const ex = user.sandbox?.excludedCommands ?? [];
+    if (ex.length) out.push({ name: "Agent sandbox exclusions", level: "warn", detail: `~/.claude/settings.json runs ${ex.join(", ")} outside the sandbox, for Orchid's agents too`, fix: "Remove sandbox.excludedCommands from ~/.claude/settings.json." });
+  } catch {
+    // No user settings, or not JSON: nothing excluded.
+  }
+  return out;
 }
 
 const which = (shell: Shell, cmd: string) => {
@@ -108,6 +134,8 @@ export function machineChecks(o: DoctorOptions): Check[] {
           : { name: "Claude login", level: "ok", detail: `${status.authMethod ?? "logged in"} (your subscription)` },
     );
   }
+
+  out.push(...sandboxCheck(o, config));
 
   const gh = which(o.shell, "gh");
   if (!gh) out.push({ name: "GitHub CLI", level: "warn", detail: "not found; only needed for the GitHub sync and `orchid ci sync`", fix: "Install gh (https://cli.github.com) and run `gh auth login`." });

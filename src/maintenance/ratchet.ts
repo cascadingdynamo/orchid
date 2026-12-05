@@ -1,3 +1,5 @@
+import { baseRefs } from "../git/refs.js";
+import { execGit } from "../git/daemon-git.js";
 import { consumeAnswer, isYes, latestOwnerDecision } from "../ledger/answers.js";
 import { taskKind } from "../ledger/spec.js";
 import { effectiveMode } from "../ledger/modes.js";
@@ -89,12 +91,12 @@ interface Touched {
   deletedOnly: Set<string>;
 }
 
-const gitIn = (cwd: string) => (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+const gitIn = (cwd: string) => (...args: string[]) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
 
 /** Where the branch at `cwd` left `base` (main or master by default). */
 export function branchPoint(cwd: string, base?: string): string | undefined {
   const git = gitIn(cwd);
-  for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
+  for (const b of baseRefs(base)) {
     try {
       return git("merge-base", "HEAD", b).trim();
     } catch {
@@ -112,7 +114,7 @@ export function branchPoint(cwd: string, base?: string): string | undefined {
  */
 export function branchStart(cwd: string, base?: string): string | undefined {
   const git = gitIn(cwd);
-  for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
+  for (const b of baseRefs(base)) {
     try {
       git("rev-parse", "--verify", "-q", `${b}^{commit}`);
     } catch {
@@ -309,7 +311,7 @@ export function runHealthCheck(input: HealthCheckInput): HealthCheckResult {
   if (input.task) {
     let commit: string | null = null;
     try {
-      commit = execFileSync("git", ["-C", input.cwd, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      commit = execGit(["-C", input.cwd, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     } catch {
       commit = null;
     }

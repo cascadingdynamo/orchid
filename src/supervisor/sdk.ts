@@ -1,4 +1,5 @@
 import { query, type Options, type PermissionMode, type Query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { sandboxSupport, type SandboxSettings, type SandboxSupport } from "../authority/sandbox.js";
 import {
   AsyncQueue,
   type ContextUsage,
@@ -38,6 +39,8 @@ export function sdkOptions(options: StartOptions): Options {
   if (options.model) sdkOptions.model = options.model;
   if (options.claudeExecutable) sdkOptions.pathToClaudeCodeExecutable = options.claudeExecutable;
   if (options.allowedTools?.length) sdkOptions.allowedTools = options.allowedTools;
+  // Checked against SDK 0.3.336's Options.sandbox (SandboxSettings) and Claude Code 2.1.336 by a real run (scripts/sandbox-real-run.ts).
+  if (options.sandbox) sdkOptions.sandbox = options.sandbox;
   return sdkOptions;
 }
 
@@ -151,6 +154,10 @@ class SdkSession implements OrchestratorSession {
     return { held: Boolean(r.held) };
   }
 
+  async updateSandbox(settings: SandboxSettings): Promise<void> {
+    await this.q.applyFlagSettings({ sandbox: settings });
+  }
+
   close(): void {
     this.closing = true;
     this.input.end();
@@ -161,6 +168,10 @@ class SdkSession implements OrchestratorSession {
 export class SdkSessionRunner implements SessionRunner {
   start(options: StartOptions): OrchestratorSession {
     return new SdkSession(options);
+  }
+
+  sandboxSupport(): SandboxSupport {
+    return sandboxSupport();
   }
 }
 

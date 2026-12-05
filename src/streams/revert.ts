@@ -1,3 +1,4 @@
+import { spawnGit } from "../git/daemon-git.js";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +15,7 @@ import { revertKey } from "./landed.js";
  */
 
 function git(cwd: string, args: string[]): { ok: boolean; out: string; err: string } {
-  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout: 120_000 });
+  const r = spawnGit(["-C", cwd, ...args], { encoding: "utf8", timeout: 120_000 });
   return { ok: r.status === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim() };
 }
 

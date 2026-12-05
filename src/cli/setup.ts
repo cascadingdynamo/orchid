@@ -1,3 +1,4 @@
+import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
 import { actor as callerOf, requireOwner } from "../authority/index.js";
 import path from "node:path";
@@ -54,7 +55,7 @@ function offerFoundPurpose(root: string, deps: CliDeps): string | undefined {
 
 function gitRoot(cwd: string): string | undefined {
   try {
-    return execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     return undefined;
   }

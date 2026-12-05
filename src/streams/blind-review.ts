@@ -1,3 +1,4 @@
+import { spawnGit } from "../git/daemon-git.js";
 import { spawnSync } from "node:child_process";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { streamStart } from "./landed.js";
@@ -43,7 +44,7 @@ export function requestBlindReview(ledger: Ledger, stream: string, root?: string
   const existing = blindReview(ledger, stream);
   if (existing) return existing;
   const branch = ledger.getStream(stream)?.branch;
-  const head = root && branch ? spawnSync("git", ["-C", root, "rev-parse", "--verify", "-q", `refs/heads/${branch}`], { encoding: "utf8" }).stdout?.trim() || undefined : undefined;
+  const head = root && branch ? spawnGit(["-C", root, "rev-parse", "--verify", "-q", `refs/heads/${branch}`], { encoding: "utf8" }).stdout?.trim() || undefined : undefined;
   const r: BlindReview = { stream, start: streamStart(ledger, stream), head, status: "pending", findings: [] };
   save(ledger, r);
   ledger.logEvent("stream.blind_review_requested", { stream, start: r.start ?? null, head: r.head ?? null });

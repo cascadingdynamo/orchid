@@ -477,6 +477,18 @@ describe("Orchid lands its own work", () => {
     expect(env.ledger.listQuestions()).toEqual([]);
   });
 
+  it("merges nothing on its own while agents run unsandboxed (restricted mode)", async () => {
+    const w = await world();
+    const env = landEnv(w);
+    env.ledger.setSetting("sandbox.mode", "restricted");
+    finish(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    const r = await landReady(env);
+    expect(r[0]!.lines.join(" ")).toContain("Unsandboxed: restricted: PR #100 merges only when you say so");
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+  });
+
   it("holds a PR someone asked changes on", async () => {
     const w = await world();
     const env = landEnv(w);

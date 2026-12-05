@@ -1,3 +1,5 @@
+import { baseRefs } from "../git/refs.js";
+import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
 import { closeSync, openSync, readdirSync, readSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -160,14 +162,14 @@ export function writePreview(orchidDir: string, root: string, catalog: Catalog, 
 
 function git(cwd: string, ...args: string[]): string | undefined {
   try {
-    return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+    return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
   } catch {
     return undefined;
   }
 }
 
 function mergeBase(cwd: string): string | undefined {
-  for (const b of ["main", "master", "origin/main", "origin/master"]) {
+  for (const b of baseRefs()) {
     const sha = git(cwd, "merge-base", "HEAD", b)?.trim();
     if (sha) return sha;
   }

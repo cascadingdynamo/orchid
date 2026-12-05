@@ -1,6 +1,7 @@
 import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
 import { baseOf, releaseGates, remoteOf } from "./streams/merge.js";
 import { landReady } from "./streams/land.js";
+import { bringBackStreams } from "./streams/bring-back.js";
 import { ledgerRecorder, liveBranches, openPrBranches, orchidBranches, tidyBranches } from "./git/branches.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -14,6 +15,9 @@ import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
 import { clearSupervisorLock, ensureSupervisorLock, writeSupervisorLock } from "./authority/index.js";
 import { ownerInteraction } from "./authority/applied.js";
+import { agentSocketPath, serveAgents, SOCKET_VAR } from "./daemon/rpc.js";
+import { agentCliHandler } from "./daemon/agent-call.js";
+import { makeProcessGitSafe } from "./git/safe.js";
 import { OwnerWatch } from "./authority/watch.js";
 import { enterIdle } from "./actors/index.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
@@ -79,11 +83,26 @@ export async function startDaemon(options) {
     };
     const accountDb = (options.env ?? process.env).ORCHID_ACCOUNT_DB;
     const discordProjects = options.chat ? (options.discordProjects ?? (accountDb ? new DiscordProjects(accountDb) : undefined)) : undefined;
+    // Git this process runs (status, diffs, landing, pushes) runs no hooks or monitors from a worktree.
+    makeProcessGitSafe();
     const checks = [];
     for (const [i, entry] of options.projects.entries()) {
         const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
         const config = loadConfig(project.paths.root);
-        const supervisor = entry.supervise === false ? undefined : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable });
+        // Agents' orchid commands come here, over a socket only the owner's user can reach; their
+        // sandbox keeps them from the ledger and the owner's logins (src/daemon/rpc.ts).
+        let agents;
+        if (entry.supervise !== false) {
+            try {
+                agents = await serveAgents(agentSocketPath(project.paths.root), agentCliHandler(project.paths.root, options.agentCli), { log: (t) => log(`[${entry.name}] ${t}`) });
+            }
+            catch (err) {
+                log(`[${entry.name}] Agents' orchid commands cannot reach the daemon: ${err.message}`);
+            }
+        }
+        const supervisor = entry.supervise === false
+            ? undefined
+            : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable, env: agents ? { [SOCKET_VAR]: agents.path } : undefined });
         let bot;
         if (options.chat) {
             // The bot finds its channels by saved id, and creates or recreates what is missing, with
@@ -186,7 +205,7 @@ export async function startDaemon(options) {
             timers.push(timer);
             void sync();
         }
-        running.push({ entry, project, supervisor, bot, syncIssues: sync, watch });
+        running.push({ entry, project, supervisor, bot, syncIssues: sync, watch, agents });
         log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
     }
     // Live updates: announce what the last update did, and restart for a requested one at a task boundary.
@@ -521,6 +540,7 @@ export async function startDaemon(options) {
                     if (!forge)
                         continue;
                     if (landOn) {
+                        bringBackStreams(r.project.ledger, root, baseOf(cfg));
                         const reports = await landReady({ ledger: r.project.ledger, root, orchidDir: r.project.paths.dir, config: cfg, pulls: forge.pulls(), ci: forge.ci() });
                         for (const x of reports)
                             act(r, "autoLand", `${x.action === "waiting" ? `${x.stream} waits to merge: ` : ""}${x.lines.join(" ")}`);
@@ -608,6 +628,7 @@ export async function startDaemon(options) {
                 await r.supervisor?.stop();
                 await r.bot?.stop();
                 r.watch?.stop();
+                await r.agents?.close();
                 if (r.supervisor)
                     clearSupervisorLock(r.project.paths.dir);
                 r.project.close();

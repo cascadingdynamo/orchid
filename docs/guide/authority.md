@@ -42,6 +42,29 @@ inside an agent is refused outright. Without Discord nobody can
 confirm it, so the command refuses: stop Orchid and run it again, or fix Discord and run it again.
 With no supervisor running there are no agents, and your terminal acts as before.
 
+## Agents act through the daemon
+
+Agents' `orchid` commands do not run in their own shell. The daemon listens on a socket at
+`<project>/.orchid/run/agent.sock` (a folder only your user can open) and gives each session its
+path in `ORCHID_DAEMON_SOCKET`; with it set, `orchid` sends the command there and the daemon
+carries it out as that agent, in its own process, with the ledger and your forge login that the
+agent's sandbox keeps out of its reach. Over the socket a command is always an agent's: its role
+is a worker's or the orchestrator's whatever the call claims, so everything below that only you
+do is refused outright, and `supervise`, `update`, `init`, `setup`, `adopt` and `discord` are
+refused by name. It acts only from inside the project or one of its worktrees, and reads or
+writes only files there that an agent names, as an option, an argument or a path in
+orchid.config.json (links followed), so it never reads past the sandbox for an agent. The
+daemon's own git runs no hooks or file monitors, whatever a worktree's config says. The socket cannot tell agents apart (they share a session and your user), so
+the agent it names is a label, as the variables were.
+
+Project code never runs in the daemon: for `orchid run`, worktree setup and the health check's
+commands the daemon sends the command back to the agent's shell, which runs it inside its
+sandbox and streams the output back, while the daemon keeps the queue slot, the record and the
+log. Pushing a stream's branch and opening or merging its PR happen in the daemon; workers'
+commits stay in their worktree. If the daemon is not running, agents get "Orchid's daemon is not
+running; agents can't act." Your terminal, without the variable, works as before
+([the decision](../decisions/2026-12-05-agents-act-through-the-daemon.md)).
+
 ## What only you do
 
 Answer questions; `--force` past a gate or the stream cap; promote inbox work; record a stream as
@@ -152,10 +175,10 @@ by hand while Orchid runs, they are put back. Stop Orchid first, or ask for the 
 
 ## The limit, and the sandbox
 
-None of this holds against an agent that sets out to get around it: it runs as you, so it can
-read and write what you can, including the ledger the watch reads and the events it checks; a
-careful forger can leave no trace in either. The process checks rest on Linux's /proc and cgroups,
-which an agent running as you can also step out of. The aim is that no easy path gives an agent
-your authority and that anything it forges by an ordinary path is seen and undone. Keeping agents apart from your user needs an operating
-system sandbox (a separate user or container), which is
-[issue #80](https://github.com/cascadingdynamo/orchid/issues/80).
+None of the checks above hold against an agent that sets out to get around them: it runs as you,
+and the process checks rest on /proc and cgroups, which it can step out of. The operating system
+sandbox ([issue #80](https://github.com/cascadingdynamo/orchid/issues/80)) closes most of that
+gap: agents' shell commands cannot write the ledger, the lock or the main checkout, read your
+logins, or reach sites past the package registry. Acting through the daemon (above) keeps every
+`orchid` command working inside it. In every mode, deleting work and rewriting history ask you
+first, with an undo point. [The agent sandbox](sandbox.md) has what it covers and what it does not.

@@ -1,8 +1,11 @@
+import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { Command } from "commander";
 import { DEFAULT_CONFIG, loadConfig } from "../config.js";
+import { agentPath } from "../authority/index.js";
+import { projectPaths } from "../ledger/project.js";
 import { decisionIndex, docIndex, findSections } from "../docs/lean.js";
 import { checkDocs, docAreas, formatDocFinding, markVerified, regenerate, sizeReport, type Generators } from "../docs/docs.js";
 import { loadCatalog } from "../reuse/catalog.js";
@@ -83,7 +86,7 @@ export function generators(program: Command, root: () => string = () => process.
 
 function gitRoot(cwd: string): string {
   try {
-    return execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     return cwd;
   }
@@ -143,7 +146,7 @@ export function registerDocsCommands(program: Command, deps: CliDeps, setExit: (
     .description("Mark docs as checked against their code today (<!-- orchid:verified YYYY-MM-DD -->). Commit them.")
     .action((files: string[]) => {
       const root = gitRoot(deps.cwd);
-      for (const f of files) markVerified(root, path.relative(root, path.resolve(deps.cwd, f)));
+      for (const f of files) markVerified(root, path.relative(root, agentPath(deps.env, projectPaths(deps.cwd, deps.env).root, deps.cwd, f)));
       deps.out(`Marked ${files.length} doc(s) verified today.`);
     });
   docs

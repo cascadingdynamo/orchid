@@ -1,0 +1,317 @@
+import { execGit } from "../git/daemon-git.js";
+import { worktreesRoot } from "../git/admin.js";
+import { execFileSync } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
+import { UNKNOWN, walkCommands } from "../shell/walk.js";
+
+/**
+ * Commands that lose work for good (owner: "I've seen agents go 'sorry but I can't continue
+ * working on this project because I deleted it'"), one class for every mode, sandboxed or not.
+ * Three kinds: deleting files that hold uncommitted work, discarding uncommitted changes, and
+ * editing history. Each such command is asked of the owner, one question per invocation, and runs
+ * only after Orchid saved an undo point; a few are never allowed (deleting the worktree or the
+ * project itself, anything outside the agent's own place).
+ *
+ * This reads the command, so it is the first layer only: `node -e`, a test script or a git alias
+ * deletes past it. The guarantee is the snapshot taken before every agent command
+ * (src/backup/snapshot.ts), which does not depend on reading anything.
+ */
+
+export type DestructiveKind = "delete" | "discard" | "history";
+
+export type DestructiveVerdict =
+  | { class: "never"; kind: DestructiveKind; problem: string }
+  /** Tracked files in the main checkout: the archive flow (src/archive). */
+  | { class: "archive"; paths: string[] }
+  | { class: "ask"; kind: DestructiveKind; what: string; lost: string[]; ownWork: boolean };
+
+/** What Orchid knows about the place the command runs in, from the latest snapshot (src/backup). */
+export interface WorkState {
+  /** Paths (relative to the boundary) with uncommitted changes: modified, deleted or untracked and not ignored. */
+  changed: { path: string; status: "M" | "D" | "A" }[];
+  /** Whether `rel` (or something under it) is tracked at HEAD. */
+  tracked(rel: string): string[];
+  /** One-line commits a ref range holds (`a..b`), for what a history edit drops. */
+  commits(range: string): string[];
+  /** Whether HEAD is on a remote branch already (pushed). */
+  headPushed(): boolean;
+  /** The branch the boundary has checked out. */
+  branch?: string;
+  /** Whether a stash exists. */
+  hasStash(): boolean;
+}
+
+export interface DestructiveScope {
+  /** The main checkout. */
+  root: string;
+  /** The agent's worktree; the orchestrator's place is the main checkout. */
+  worktree?: string;
+  cwd?: string;
+  base: string;
+  tmp?: string;
+  state: WorkState;
+}
+
+const within = (dir: string, p: string) => {
+  const rel = path.relative(dir, p);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+};
+
+const positional = (args: string[]) => args.filter((a) => !a.startsWith("-"));
+
+function resolvePath(dir: string, word: string): string | undefined {
+  const q = word.replace(/^~(?=\/|$)/, os.homedir());
+  if (q.includes("$") || /[*?[\]{}]/.test(q)) return undefined;
+  if (path.isAbsolute(q)) return path.resolve(q);
+  return dir === UNKNOWN ? undefined : path.resolve(dir, q);
+}
+
+/** The worst of several verdicts: never, then ask, then archive. */
+function worst(vs: DestructiveVerdict[]): DestructiveVerdict | undefined {
+  return vs.find((v) => v.class === "never") ?? mergeAsks(vs.filter((v) => v.class === "ask")) ?? mergeArchive(vs);
+}
+
+function mergeAsks(asks: DestructiveVerdict[]): DestructiveVerdict | undefined {
+  const a = asks as Extract<DestructiveVerdict, { class: "ask" }>[];
+  if (!a.length) return undefined;
+  return { class: "ask", kind: a[0]!.kind, what: a.map((x) => x.what).join("; "), lost: [...new Set(a.flatMap((x) => x.lost))], ownWork: a.every((x) => x.ownWork) };
+}
+
+function mergeArchive(vs: DestructiveVerdict[]): DestructiveVerdict | undefined {
+  const paths = vs.flatMap((v) => (v.class === "archive" ? v.paths : []));
+  return paths.length ? { class: "archive", paths: [...new Set(paths)] } : undefined;
+}
+
+/**
+ * What deleting (or overwriting) `file` loses. The boundary is the agent's worktree, or the main
+ * checkout for the orchestrator: outside it, or the boundary itself, is never allowed.
+ */
+function deleteVerdict(file: string | undefined, word: string, scope: DestructiveScope, how: string): DestructiveVerdict | undefined {
+  const boundary = scope.worktree ?? scope.root;
+  const tmp = scope.tmp ?? os.tmpdir();
+  if (file === undefined) {
+    return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid cannot resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false };
+  }
+  // Scratch space is free, unless it touches the project, its worktrees or the agent's place (a
+  // project kept under /tmp, as in tests).
+  const touches = (place: string) => within(place, file) || within(file, place);
+  if (within(tmp, file) && ![boundary, scope.root, worktreesRoot(scope.root)].some(touches)) return undefined;
+  if (within(file, boundary)) return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes ${file === boundary ? "" : "the folder holding "}${scope.worktree ? "your worktree" : "the project"} (${boundary}). Orchid never lets an agent do that.` };
+  if (!within(boundary, file)) return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes ${file}, outside ${scope.worktree ? "your worktree" : "the project"}. Agents delete only inside their own place.` };
+  const rel = path.relative(boundary, file).split(path.sep).join("/");
+  if (rel === ".git" || rel.startsWith(".git/")) return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes git's own files, which holds the history.` };
+  // "*": the state is unknown (no snapshot), so anything may hold work.
+  const under = (p: string) => p === "*" || p === rel || p.startsWith(`${rel}/`);
+  const lost = scope.state.changed.filter((c) => c.status !== "D" && under(c.path));
+  if (lost.length) {
+    const untracked = lost.filter((c) => c.status === "A").map((c) => c.path);
+    const modified = lost.filter((c) => c.status === "M").map((c) => c.path);
+    return {
+      class: "ask",
+      kind: "delete",
+      what: `${how} ${rel}: ${[untracked.length && `${untracked.length} file(s) never committed`, modified.length && `${modified.length} file(s) with uncommitted changes`].filter(Boolean).join(" and ")}`,
+      lost: lost.map((c) => `${c.path}${c.status === "A" ? " (never committed)" : " (uncommitted changes)"}`),
+      ownWork: Boolean(scope.worktree),
+    };
+  }
+  // Committed files in a worktree come back from git; in the main checkout they go through the archive.
+  if (!scope.worktree) {
+    const tracked = scope.state.tracked(rel);
+    if (tracked.length) return { class: "archive", paths: tracked };
+  }
+  return undefined;
+}
+
+/** The deletes, overwrites and history edits in one simple command. */
+function commandVerdicts(words: string[], dir: string, scope: DestructiveScope): DestructiveVerdict[] {
+  const name = path.basename(words[0] ?? "");
+  const args = words.slice(1);
+  const out: DestructiveVerdict[] = [];
+  const del = (w: string, how = name) => {
+    const v = deleteVerdict(resolvePath(dir, w), w, scope, how);
+    if (v) out.push(v);
+  };
+  if (["rm", "rmdir", "unlink", "shred"].includes(name)) for (const w of positional(args)) del(w);
+  else if (name === "truncate") for (const w of positional(args).filter((_, i, a) => a[i - 1] !== "-s")) del(w);
+  else if (name === "find" && (args.includes("-delete") || args.some((a, i) => (a === "-exec" || a === "-execdir" || a === "-ok") && /(^|\/)(rm|unlink|shred)$/.test(args[i + 1] ?? "")))) {
+    for (const w of args.slice(0, Math.max(1, args.findIndex((a) => a.startsWith("-")))).filter((a) => !a.startsWith("-"))) del(w, "find -delete in");
+  } else if (name === "rsync" && args.some((a) => a.startsWith("--delete") || a === "--remove-source-files")) {
+    const p = positional(args);
+    if (p.length) del(p.at(-1)!, "rsync --delete into");
+  } else if ((name === "mv" || name === "cp") && !args.includes("-n") && !args.includes("--no-clobber")) {
+    const p = positional(args);
+    const target = p.at(-1);
+    if (p.length >= 2 && target) {
+      const file = resolvePath(dir, target);
+      // Overwriting a file that holds uncommitted work loses it; a folder target only receives.
+      if (file === undefined || scope.state.changed.some((c) => c.status !== "D" && path.resolve(scope.worktree ?? scope.root, c.path) === file)) del(target, `${name} over`);
+      else if (file && !within(scope.worktree ?? scope.root, file) && !within(scope.tmp ?? os.tmpdir(), file)) del(target, `${name} over`);
+    }
+    if (name === "mv") for (const w of p.slice(0, -1)) {
+      const file = resolvePath(dir, w);
+      if (file && (within(file, scope.worktree ?? scope.root) || !within(scope.worktree ?? scope.root, file))) del(w, "mv");
+    }
+  } else if (name === "git") out.push(...gitVerdicts(args, dir, scope));
+  return out;
+}
+
+/** History edits and discards, by git subcommand. */
+function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope): DestructiveVerdict[] {
+  let dir = dir0;
+  let i = 0;
+  for (; i < all.length && all[i]!.startsWith("-"); i++) {
+    if (all[i] === "-C") dir = resolvePath(dir, all[++i] ?? "") ?? UNKNOWN;
+    else if (["-c", "--git-dir", "--work-tree", "--namespace"].includes(all[i]!)) i++;
+  }
+  const sub = all[i];
+  const args = all.slice(i + 1);
+  const has = (...flags: string[]) => args.some((a) => flags.includes(a) || flags.some((f) => f.startsWith("--") && a.startsWith(`${f}=`)));
+  const short = (letters: RegExp) => args.some((a) => /^-[a-zA-Z]+$/.test(a) && letters.test(a.slice(1)));
+  const st = scope.state;
+  const own = Boolean(scope.worktree) && st.branch !== undefined && st.branch !== scope.base && !st.headPushed();
+  const history = (what: string, lost: string[], ownWork = own): DestructiveVerdict => ({ class: "ask", kind: "history", what, lost: lost.length ? lost : ["(no commits found that only this holds)"], ownWork });
+  const changedLost = (paths?: string[]) =>
+    st.changed.filter((c) => c.status !== "A" && (!paths || paths.some((p) => p === "." || c.path === p || c.path.startsWith(`${p.replace(/\/$/, "")}/`)))).map((c) => `${c.path} (uncommitted changes)`);
+  const discard = (what: string, lost: string[]): DestructiveVerdict[] => (lost.length ? [{ class: "ask", kind: "discard", what, lost, ownWork: Boolean(scope.worktree) }] : []);
+  const rel = (p: string) => {
+    const abs = resolvePath(dir, p);
+    return abs ? path.relative(scope.worktree ?? scope.root, abs).split(path.sep).join("/") || "." : p;
+  };
+  switch (sub) {
+    case "rm":
+      if (has("--cached")) return [];
+      return positional(args).flatMap((w) => {
+        const v = deleteVerdict(resolvePath(dir, w), w, scope, "git rm");
+        return v ? [v] : [];
+      });
+    case "clean": {
+      if (!(has("-f", "--force") || short(/f/)) || has("-n", "--dry-run") || short(/n/)) return [];
+      const paths = positional(args).map(rel);
+      const lost = st.changed.filter((c) => c.status === "A" && (!paths.length || paths.some((p) => p === "." || c.path === p || c.path.startsWith(`${p}/`)))).map((c) => `${c.path} (never committed)`);
+      return discard("git clean: deletes files that were never committed", lost);
+    }
+    case "reset": {
+      const target = positional(args)[0];
+      const out: DestructiveVerdict[] = [];
+      if (has("--hard", "--merge", "--keep")) out.push(...discard(`git reset ${args.join(" ")}: throws away uncommitted changes`, changedLost()));
+      if (target && target !== "HEAD" && !has("--", "-p", "--patch")) {
+        const dropped = st.commits(`${target}..HEAD`);
+        if (dropped.length) out.push(history(`git reset to ${target}: moves the branch back past ${dropped.length} commit(s)`, dropped));
+      }
+      return out;
+    }
+    case "checkout":
+    case "restore": {
+      if (sub === "restore" && has("--staged", "-S") && !has("--worktree", "-W")) return [];
+      const dash = args.indexOf("--");
+      const paths = dash >= 0 ? args.slice(dash + 1) : sub === "restore" ? positional(args) : [];
+      if (paths.length) return discard(`git ${sub} ${paths.join(" ")}: throws away uncommitted changes there`, changedLost(paths.map(rel)));
+      if (has("-f", "--force", "--discard-changes")) return discard(`git ${sub} --force: throws away uncommitted changes`, changedLost());
+      return [];
+    }
+    case "switch":
+      return has("-f", "--force", "--discard-changes") ? discard("git switch --discard-changes: throws away uncommitted changes", changedLost()) : [];
+    case "stash":
+      return ["drop", "clear"].includes(args[0] ?? "") && st.hasStash() ? [history(`git stash ${args[0]}: deletes saved stash entries`, ["stash entries"], false)] : [];
+    case "worktree":
+      if (args[0] === "prune") return [history("git worktree prune: forgets worktrees whose folders are gone", ["worktree records"], false)];
+      if (args[0] === "remove") {
+        const p = positional(args.slice(1))[0];
+        const file = p ? resolvePath(dir, p) : undefined;
+        if (file && scope.worktree && within(file, scope.worktree)) return [{ class: "never", kind: "delete", problem: "Removing your own worktree loses your place. Orchid never lets an agent do that." }];
+        if (scope.worktree) return [{ class: "never", kind: "delete", problem: `\`git worktree remove ${p ?? ""}\` removes another worktree. Agents act only in their own.` }];
+        return [history(`git worktree remove ${p ?? ""}${has("-f", "--force") ? " --force" : ""}`, [`the worktree at ${p ?? "?"} and anything uncommitted in it`], false)];
+      }
+      return [];
+    case "commit":
+      return has("--amend") ? [history("git commit --amend: rewrites the last commit", st.commits("HEAD~1..HEAD"))] : [];
+    case "rebase":
+      return has("--abort", "--continue", "--skip", "--quit", "--show-current-patch", "--edit-todo") ? [] : [history(`git rebase ${args.join(" ")}: rewrites commits`, st.commits(`${positional(args)[0] ?? "@{upstream}"}..HEAD`))];
+    case "filter-repo":
+    case "filter-branch":
+      return [history(`git ${sub}: rewrites the whole history`, ["every commit"], false)];
+    case "branch": {
+      const force = has("-D", "-f", "--force", "-M", "-C") || (has("-d", "--delete") && has("-f", "--force"));
+      if (!force) return [];
+      const names = positional(args);
+      return [history(`git branch ${args.join(" ")}: deletes or overwrites a branch`, names.flatMap((n) => st.commits(`${scope.base}..${n}`)), names.every((n) => n !== scope.base) && own)];
+    }
+    case "tag":
+      return has("-d", "--delete", "-f", "--force") ? [history(`git tag ${args.join(" ")}: deletes or moves a tag`, positional(args), false)] : [];
+    case "reflog":
+      return ["expire", "delete"].includes(args[0] ?? "") ? [history(`git reflog ${args[0]}: drops the record of old commits`, ["commits only the reflog holds"], false)] : [];
+    case "gc":
+      return args.some((a) => a.startsWith("--prune")) ? [history("git gc --prune: deletes unreachable commits", ["commits nothing names"], false)] : [];
+    case "prune":
+      return [history("git prune: deletes unreachable commits", ["commits nothing names"], false)];
+    case "update-ref":
+      return [history(`git update-ref ${args.join(" ")}: moves or deletes a ref by hand`, positional(args).slice(0, 1), false)];
+    case "replace":
+      return args.length ? [history(`git replace ${args.join(" ")}: swaps one commit for another`, ["the history readers see"], false)] : [];
+    case "notes":
+      return ["remove", "prune"].includes(args[0] ?? "") ? [history(`git notes ${args[0]}`, ["notes on commits"], false)] : [];
+    case "push": {
+      const refspecs = positional(args).slice(1);
+      if (has("-f", "--force", "--force-with-lease", "--force-if-includes", "--mirror", "--delete", "-d", "--prune") || refspecs.some((r) => r.startsWith("+") || r.startsWith(":"))) {
+        return [history(`git push ${args.join(" ")}: overwrites or deletes a branch on the remote`, ["commits on the remote that only it holds"], false)];
+      }
+      return [];
+    }
+    default:
+      return [];
+  }
+}
+
+/**
+ * The destructive class of a shell command: never, ask (with what would be lost), archive
+ * (tracked files of the main checkout), or undefined when it loses nothing.
+ */
+export function destructiveCommand(command: string, scope: DestructiveScope): DestructiveVerdict | undefined {
+  const start = scope.cwd ?? scope.worktree ?? scope.root;
+  const found: DestructiveVerdict[] = [];
+  walkCommands<true>(
+    command,
+    start,
+    (words, at) => {
+      found.push(...commandVerdicts(words, at.dir, scope));
+      return undefined;
+    },
+    () => undefined as unknown as true,
+    0,
+    (r, at) => {
+      // `> file` empties a file: a loss only when it held uncommitted work.
+      if (r.op !== ">" && r.op !== ">|" && r.op !== "&>") return undefined;
+      if (/^\/dev\//.test(r.target.text)) return undefined;
+      const file = resolvePath(at.dir, r.target.text);
+      const boundary = scope.worktree ?? scope.root;
+      if (file && within(boundary, file)) {
+        const relp = path.relative(boundary, file).split(path.sep).join("/");
+        const hit = scope.state.changed.find((c) => c.status !== "D" && c.path === relp);
+        if (hit) found.push({ class: "ask", kind: "delete", what: `> ${relp}: empties a file with ${hit.status === "A" ? "work never committed" : "uncommitted changes"}`, lost: [relp], ownWork: Boolean(scope.worktree) });
+      }
+      return undefined;
+    },
+  );
+  return worst(found);
+}
+
+/** WorkState from the main repository and a snapshot diff (src/backup), without running git in the worktree. */
+export function gitWorkState(root: string, input: { head?: string; branch?: string; changed: WorkState["changed"] }): WorkState {
+  const git = (args: string[]) => {
+    try {
+      return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    } catch {
+      return "";
+    }
+  };
+  const head = input.head;
+  return {
+    changed: input.changed,
+    branch: input.branch,
+    tracked: (rel) => (head ? git(["ls-tree", "-r", "--name-only", head, "--", rel === "." ? "." : rel]).split("\n").filter(Boolean) : []),
+    commits: (range) => (head ? git(["log", "--oneline", "-20", range.replace(/HEAD/g, head)]).split("\n").filter(Boolean) : []),
+    headPushed: () => (head ? git(["branch", "-r", "--contains", head]) !== "" : false),
+    hasStash: () => git(["rev-parse", "-q", "--verify", "refs/stash"]) !== "",
+  };
+}

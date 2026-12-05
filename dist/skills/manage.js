@@ -1,6 +1,6 @@
+import { execGit } from "../git/daemon-git.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { writeProtected } from "../authority/protected-write.js";
-import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { moveToArchive, requestArchive } from "../archive/archive.js";
@@ -146,7 +146,7 @@ export function applyProposals(ledger, root, now = new Date(), by) {
 const KNOWN_OUTPUT = { superpowers: ["docs/superpowers", "docs/plans"] };
 function tracked(root) {
     try {
-        return execFileSync("git", ["-C", root, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\n").filter(Boolean);
+        return execGit(["-C", root, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\n").filter(Boolean);
     }
     catch {
         return [];

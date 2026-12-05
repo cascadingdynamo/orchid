@@ -1,3 +1,5 @@
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { agentPlaceOf, execGit } from "./daemon-git.js";
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import path from "node:path";
@@ -70,12 +72,47 @@ export class GitWorktreeSource implements WorktreeSource {
   constructor(private readonly repoDir: string) {}
 
   list(): Worktree[] {
-    const out = execFileSync("git", ["worktree", "list", "--porcelain"], {
+    const out = execGit(["worktree", "list", "--porcelain"], {
       cwd: this.repoDir,
       encoding: "utf8",
     });
-    return parseWorktreePorcelain(out).map((wt) => ({ ...wt, path: normalizePath(wt.path) }));
+    return [...parseWorktreePorcelain(out).map((wt) => ({ ...wt, path: normalizePath(wt.path) })), ...agentClones(this.repoDir)];
   }
+}
+
+/**
+ * Agents' own clones beside the project (src/git/admin.ts), read as files, never by running git
+ * in them: each place's branch from its HEAD file. The clone's head commit is the mirror's business.
+ */
+export function agentClones(repoDir: string): Worktree[] {
+  const out: Worktree[] = [];
+  let root: string;
+  try {
+    root = mainRepoRoot(repoDir);
+  } catch {
+    return out;
+  }
+  for (const area of [`${path.basename(root)}-worktrees`, `${path.basename(root)}-checks`]) {
+    const dir = path.join(path.dirname(root), area);
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const n of names) {
+      const gitdir = path.join(dir, n, ".git");
+      try {
+        if (!lstatSync(gitdir).isDirectory()) continue;
+        const head = readFileSync(path.join(gitdir, "HEAD"), "utf8");
+        const m = /^ref: refs\/heads\/(.+)$/m.exec(head);
+        out.push({ path: normalizePath(path.join(dir, n)), branch: m?.[1]?.trim(), bare: false, detached: !m, main: false, prunable: false });
+      } catch {
+        // Not a clone.
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -83,7 +120,10 @@ export class GitWorktreeSource implements WorktreeSource {
  * Every worktree of a repository shares one ledger, kept under this root.
  */
 export function mainRepoRoot(cwd: string): string {
-  const commonDir = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+  // An agent's place (its own clone beside the project) belongs to the project by its path.
+  const place = agentPlaceOf(cwd);
+  if (place) return normalizePath(place.root);
+  const commonDir = execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], {
     cwd,
     encoding: "utf8",
   }).trim();
@@ -101,7 +141,7 @@ export interface GitState {
 export function gitState(cwd: string): GitState {
   const git = (args: string[]) => {
     try {
-      return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      return execGit(args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     } catch {
       return undefined;
     }

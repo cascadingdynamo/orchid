@@ -3,12 +3,16 @@ import { DEFAULT_RELEASE, releaseConfig, type ReleaseConfig } from "./release/co
 import { docsConfig, type DocsConfig } from "./docs/docs.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { inAgentCall } from "./authority/applied.js";
+import { placeProblem } from "./authority/places.js";
 import { DEFAULT_BUGS, type BugsConfig } from "./bugs/bugs.js";
 import { DEFAULT_REUSE, type ReuseConfig } from "./reuse/catalog.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS, type ChecksConfig, type PatternRule } from "./checks/rules.js";
 import { DEFAULT_USAGE, type UsageConfig } from "./streams/usage.js";
 import type { ClaudeCodeConfig } from "./update/versions.js";
 import type { SandboxConfig } from "./sandbox/sandbox.js";
+import { backupsConfig, DEFAULT_BACKUPS, type BackupOptions } from "./backup/index.js";
+import { agentSandboxConfig, DEFAULT_AGENT_SANDBOX, type AgentSandboxConfig } from "./authority/sandbox.js";
 import { healthConfig, type HealthConfig } from "./maintenance/health-config.js";
 import { actorSwitches, idleConfig, type ActorSwitches, type IdleConfig } from "./actors/index.js";
 import { attributionConfig, DEFAULT_ATTRIBUTION, type AttributionConfig } from "./attribution/attribution.js";
@@ -214,6 +218,14 @@ export interface OrchidConfig {
   sandboxes?: Record<string, SandboxConfig>;
   /** The sandbox every stream uses unless `orchid stream sandbox` names another or "off". Unset: streams run here. */
   sandbox?: string;
+  /**
+   * The operating-system sandbox around agents' shell commands (docs/guide/sandbox.md): required by
+   * default; the hosts they may reach, extra write and deny-read paths, and the exact commands
+   * restricted mode runs without asking. Owner keys. Not the same as `sandbox` above.
+   */
+  agentSandbox: AgentSandboxConfig;
+  /** Snapshots of agents' worktrees in .orchid/backup.git: how long they are kept, how often, the largest file. Owner keys. */
+  backups: BackupOptions;
   /** Project skills: at most `cap` of them, and a retire question for one unused for `retireAfterDays`. */
   skills: { cap: number; retireAfterDays: number };
   maintenance: {
@@ -303,6 +315,8 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   release: DEFAULT_RELEASE,
   identity: DEFAULT_IDENTITY,
   worktreeSetup: [],
+  agentSandbox: DEFAULT_AGENT_SANDBOX,
+  backups: DEFAULT_BACKUPS,
   jobKinds: {
     commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
     /** The project's own look tests (identity.lookTests), as evidence for UI work. */
@@ -342,6 +356,8 @@ export function loadConfig(root: string): OrchidConfig {
   config.docs = docsConfig((raw as { docs?: Partial<DocsConfig> }).docs);
   config.identity = identityConfig((raw as { identity?: Partial<IdentityConfig> }).identity);
   config.release = releaseConfig((raw as { release?: Partial<ReleaseConfig> }).release);
+  config.agentSandbox = agentSandboxConfig((raw as { agentSandbox?: unknown }).agentSandbox, CONFIG_FILE);
+  config.backups = backupsConfig((raw as { backups?: unknown }).backups, CONFIG_FILE);
   config.attribution = attributionConfig((raw as { attribution?: unknown }).attribution, CONFIG_FILE);
   try {
     new RegExp(config.health.include);
@@ -507,7 +523,40 @@ export function loadConfig(root: string): OrchidConfig {
     }
     if (!(kind.pool in config.pools)) throw new Error(`${CONFIG_FILE}: jobKinds.${name} uses pool "${kind.pool}", which is not in pools`);
   }
+  // In an agent's command the daemon reads and writes these with the owner's access: a worktree's
+  // config may not point it outside the project (src/authority/places.ts).
+  if (inAgentCall()) {
+    for (const [key, value] of configPaths(config)) {
+      const problem = placeProblem(root, root, value.split(/[*?[{]/)[0] || ".", `${CONFIG_FILE}: ${key} (${value})`);
+      if (problem) throw new Error(problem);
+    }
+  }
   return config;
+}
+
+/**
+ * Every file, folder or glob in the config that Orchid reads or writes, by key. Globs are judged
+ * by the part before their first wildcard. `docs.external` is left out: it names paths outside
+ * the repository on purpose, which are never read.
+ */
+export function configPaths(config: OrchidConfig): [string, string][] {
+  const out: [string, string][] = [["roadmap", config.roadmap]];
+  const many = (key: string, values: unknown) => {
+    if (Array.isArray(values)) for (const v of values) if (typeof v === "string") out.push([key, v]);
+  };
+  many("rules", config.rules);
+  out.push(["health.baseline", config.health.baseline]);
+  if (config.health.metrics.coverage.summary) out.push(["health.metrics.coverage.summary", config.health.metrics.coverage.summary]);
+  if (config.release.changelog) out.push(["release.changelog.file", config.release.changelog.file]);
+  if (Array.isArray(config.release.files)) for (const f of config.release.files) out.push(["release.files", typeof f === "string" ? f : f.path]);
+  out.push(["docs.decisions", config.docs.decisions]);
+  for (const k of ["scan", "history", "hubs", "describe"] as const) many(`docs.${k}`, config.docs[k]);
+  for (const area of config.docs.map ?? []) {
+    many("docs.map.code", area.code);
+    many("docs.map.docs", area.docs);
+  }
+  many("identity.ui", config.identity.ui);
+  return out.filter(([, v]) => typeof v === "string");
 }
 
 /**

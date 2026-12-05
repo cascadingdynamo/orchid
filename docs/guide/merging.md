@@ -26,7 +26,9 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    tasks done): it opens the PR if there is none, rewrites its links if a task finished after
    it was opened, and merges it through the forge once the checks below pass. Nobody is asked
    per PR. Only a stream with high-risk work (a task with risk `high`) waits for your yes: Orchid
-   asks once in #inbox, and asks again only after a new push. The stream's thread says what a PR
+   asks once in #inbox, and asks again only after a new push. In restricted mode (agents without
+   the operating system sandbox, [The agent sandbox](sandbox.md#restricted-mode-no-operating-system-sandbox))
+   it merges nothing: every PR waits for `orchid stream merge`. The stream's thread says what a PR
    still waits for, once per change. **`orchid stream merge <stream>`** does the same now; run
    by you it counts as your yes. It merges only when all of these hold, naming each that doesn't:
    - the PR goes into main, is open, and its head is the branch's head (push new commits with

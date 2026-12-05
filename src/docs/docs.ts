@@ -1,3 +1,5 @@
+import { baseRefs } from "../git/refs.js";
+import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -96,7 +98,7 @@ const TRAILER = /^Docs: unaffected[ \t]*[—–-][ \t]*\S/m;
 
 function git(root: string, ...args: string[]): string {
   try {
-    return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+    return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
   } catch {
     return "";
   }
@@ -144,7 +146,7 @@ export function docAreas(root: string, config: DocsConfig): DocArea[] {
  * other people's commits (and their trailers) into the branch, so the check here would differ from CI.
  */
 export function mergeBase(root: string, base?: string): string | undefined {
-  for (const b of base ? [base] : ["origin/main", "origin/master", "main", "master"]) {
+  for (const b of baseRefs(base)) {
     const sha = git(root, "merge-base", "HEAD", b).trim();
     if (sha) return sha;
   }

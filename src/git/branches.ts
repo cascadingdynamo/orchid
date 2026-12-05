@@ -1,3 +1,4 @@
+import { spawnGit } from "./daemon-git.js";
 import { spawnSync } from "node:child_process";
 import type { PullRequests } from "../forge/pulls.js";
 import type { Ledger } from "../ledger/ledger.js";
@@ -40,7 +41,7 @@ export type RecordRemoval = (b: RemovedBranch) => void;
 const short = (tip: string) => tip.slice(0, 7);
 
 function git(root: string, args: string[]): { ok: boolean; out: string; status: number | null } {
-  const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 120_000 });
+  const r = spawnGit(["-C", root, ...args], { encoding: "utf8", timeout: 120_000 });
   return { ok: r.status === 0, out: (r.stdout ?? "").trim(), status: r.status };
 }
 

@@ -1,7 +1,7 @@
+import { execGit } from "../git/daemon-git.js";
 import { projectForge, requireForge } from "../forge/forge.js";
 import { actor as callerOf, requireOwner } from "../authority/index.js";
 import { releaseGates } from "../streams/merge.js";
-import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { loadConfig } from "../config.js";
 import { checkDocs } from "../docs/docs.js";
@@ -13,7 +13,7 @@ import { realShell } from "../update/update.js";
 import { commandPaths, configKeys, generators } from "./docs.js";
 function gitRoot(cwd) {
     try {
-        return execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     }
     catch {
         return cwd;

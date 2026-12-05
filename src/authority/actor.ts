@@ -1,3 +1,5 @@
+import { execGit } from "../git/daemon-git.js";
+import { isMainPlace } from "../git/admin.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -74,7 +76,7 @@ const same = (a: string, b: string) => real(a) === real(b);
 function toplevel(cwd: string): string | undefined {
   if (!existsSync(cwd)) return undefined;
   try {
-    return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+    return execGit(["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
   } catch {
     return undefined;
   }
@@ -86,7 +88,8 @@ export function actor(env: NodeJS.ProcessEnv, where: Where = {}): Actor {
   const agents = where.agents?.() ?? [];
   const bySession = session ? agents.find((a) => a.role === "worker" && (a.session_id === session || a.id === session)) : undefined;
   const top = where.cwd && where.root ? toplevel(where.cwd) : undefined;
-  const elsewhere = !!top && !!where.root && !same(top, where.root);
+  // The orchestrator's own place counts as the main checkout (src/git/admin.ts).
+  const elsewhere = !!top && !!where.root && !isMainPlace(top, where.root);
   const byPlace = elsewhere ? agents.find((a) => a.worktree_path && same(a.worktree_path, top!)) : undefined;
   if (env.ORCHID_ROLE === "worker" || bySession || elsewhere) {
     const agent = bySession ?? byPlace;

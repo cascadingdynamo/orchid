@@ -1,4 +1,5 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { sandboxSupport } from "../authority/sandbox.js";
 import { AsyncQueue, } from "./session.js";
 /**
  * Runs the orchestrator through the Claude Agent SDK. Not covered by the offline
@@ -36,6 +37,9 @@ export function sdkOptions(options) {
         sdkOptions.pathToClaudeCodeExecutable = options.claudeExecutable;
     if (options.allowedTools?.length)
         sdkOptions.allowedTools = options.allowedTools;
+    // Checked against SDK 0.3.336's Options.sandbox (SandboxSettings) and Claude Code 2.1.336 by a real run (scripts/sandbox-real-run.ts).
+    if (options.sandbox)
+        sdkOptions.sandbox = options.sandbox;
     return sdkOptions;
 }
 class SdkSession {
@@ -143,6 +147,9 @@ class SdkSession {
         const r = (await this.q.reloadPlugins(options));
         return { held: Boolean(r.held) };
     }
+    async updateSandbox(settings) {
+        await this.q.applyFlagSettings({ sandbox: settings });
+    }
     close() {
         this.closing = true;
         this.input.end();
@@ -152,6 +159,9 @@ class SdkSession {
 export class SdkSessionRunner {
     start(options) {
         return new SdkSession(options);
+    }
+    sandboxSupport() {
+        return sandboxSupport();
     }
 }
 /**

@@ -8,7 +8,7 @@ description: Report an error or failing test outside your task's scope, so Orchi
 Orchid groups failures by fingerprint: the same failure seen twice is one bug with two hits,
 and a bug class that keeps recurring gets a root-cause task.
 
-1. Save the output, or have it in a file: `orchid bug add --file <log>`
+1. Save the output, or have it in a file inside the project or your worktree: `orchid bug add --file <log>`
    (or `orchid bug add "<the error and stack>"`). Add `--task <id>` and `--stream <s>`
    when you know them.
 2. Read what Orchid answers. If the bug is known, it tells you the lesson recorded for it;

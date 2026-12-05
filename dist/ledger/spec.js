@@ -1,5 +1,6 @@
+import { baseRefs } from "../git/refs.js";
+import { execGit } from "../git/daemon-git.js";
 import { isYes, latestOwnerDecision } from "./answers.js";
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
@@ -111,9 +112,9 @@ export function specGate(ledger, config, task, planFile, planText, risk) {
 const TEST_FILE = /(^|\/)(test|tests|__tests__|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$/;
 /** Test files the branch added or changed since it left main. */
 export function changedTests(cwd, base) {
-    const git = (...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+    const git = (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
     let mergeBase;
-    for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
+    for (const b of baseRefs(base)) {
         try {
             mergeBase = git("merge-base", "HEAD", b).trim();
             break;

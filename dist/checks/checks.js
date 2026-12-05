@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { baseRefs } from "../git/refs.js";
+import { execGit } from "../git/daemon-git.js";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -10,9 +11,9 @@ import { ownsPath } from "../streams/next.js";
 export { DEFAULT_CHECKS, PATTERN_PRESETS } from "./rules.js";
 /** Added lines per file between the merge base and the working tree. */
 export function addedLines(cwd, base) {
-    const git = (...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+    const git = (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
     let mergeBase;
-    for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
+    for (const b of baseRefs(base)) {
         try {
             mergeBase = git("merge-base", "HEAD", b).trim();
             break;

@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { baseRefs } from "../git/refs.js";
+import { execGit } from "../git/daemon-git.js";
 import { addFoundTask } from "../direction/record.js";
 import { createHash } from "node:crypto";
 import { noteStream } from "../streams/heal.js";
@@ -177,9 +178,9 @@ function rootCauseTask(ledger, bug, seenIn, why) {
 }
 /** Files changed on the task's branch since it left the main line. */
 export function changedSinceBase(cwd, base = "main") {
-    const git = (...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const git = (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     let mergeBase;
-    for (const b of [base, "master", "origin/main", "origin/master"]) {
+    for (const b of baseRefs(base === "main" ? undefined : base)) {
         try {
             mergeBase = git("merge-base", "HEAD", b);
             break;

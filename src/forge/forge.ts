@@ -1,3 +1,4 @@
+import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
 import { GhCiSource, type CiSource } from "../github/ci.js";
 import { GhIssueSource, type IssueSource } from "../github/issues.js";
@@ -140,7 +141,7 @@ export function makeForge(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kin
 
 function originUrl(root: string): string | undefined {
   try {
-    return execFileSync("git", ["-C", root, "remote", "get-url", "origin"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+    return execGit(["-C", root, "remote", "get-url", "origin"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
   } catch {
     return undefined;
   }

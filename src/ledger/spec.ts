@@ -1,3 +1,5 @@
+import { baseRefs } from "../git/refs.js";
+import { execGit } from "../git/daemon-git.js";
 import { isYes, latestOwnerDecision } from "./answers.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -144,9 +146,9 @@ const TEST_FILE = /(^|\/)(test|tests|__tests__|spec)\/|\.(test|spec)\.[cm]?[jt]s
 
 /** Test files the branch added or changed since it left main. */
 export function changedTests(cwd: string, base?: string): string[] | undefined {
-  const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+  const git = (...args: string[]) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
   let mergeBase: string | undefined;
-  for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
+  for (const b of baseRefs(base)) {
     try {
       mergeBase = git("merge-base", "HEAD", b).trim();
       break;

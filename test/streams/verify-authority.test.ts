@@ -66,7 +66,8 @@ describe("finding 3: the implementer does not verify its own task", () => {
     l.setSetting("github.body:7", BODY);
     l.addTask({ id: "GH-7", title: "Tabs", status: "done", issue: 7, owner_agent: "w1" });
     l.close();
-    const report = path.join(tempDir(), "report.md");
+    // Inside the project: an agent's --file outside it and its worktrees is refused.
+    const report = path.join(repo, "report.md");
     writeFileSync(report, "## Proof\n- npm test => ok\n## Checklist\n- [x] tabs count as one column => t.test.ts\n- [x] errors name the column => e.test.ts\n");
     const own = await run(["task", "verify", "GH-7", "--file", report, "--commit", "c1"], { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "sub-w1" });
     expect(own.code).toBe(1);

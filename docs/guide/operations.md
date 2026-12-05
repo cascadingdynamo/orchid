@@ -99,7 +99,8 @@ one. Docker runs each command in a fresh `docker run --rm` with the worktree and
 mounted at the same paths. SSH copies the worktree to `path` with rsync before the command and
 copies results back after, never with `--delete`; git commands stay local. `orchid` commands
 always run here, and `orchid run` runs its command in the sandbox and keeps the result as
-evidence. `orchid sandbox show <name> <command>` prints the command Orchid would run.
+evidence. For an agent, that command (`docker run` or `ssh`) starts from the agent's own shell,
+like every command `orchid run` runs for an agent. `orchid sandbox show <name> <command>` prints the command Orchid would run.
 
 ## Agent commands
 
@@ -123,6 +124,11 @@ groups, loops and background jobs, writes elsewhere, `rm` (use `orchid archive`)
 tools (use WebFetch), and gh, glab or tea (use `orchid issues show <n>`, `orchid pr show <n>`
 and `orchid stream pr`). The shared shell reader (src/shell) reads every command; anything it
 cannot read is refused.
+
+An agent's `orchid` command is carried out by the daemon, over the socket named in
+`ORCHID_DAEMON_SOCKET`, and only the project code it runs (`orchid run`, worktree setup, health
+commands) comes back to the agent's shell: see
+[Agents act through the daemon](authority.md#agents-act-through-the-daemon).
 
 Edits are checked against one list of protected paths, by the supervisor and the PreToolUse
 hook alike: see [Who may do what](authority.md#files-no-agent-edits).
