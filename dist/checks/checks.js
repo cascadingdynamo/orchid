@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { gateMode } from "../config.js";
+import { GENERATED_OUTPUT } from "../maintenance/health-config.js";
 import { catalogFiles } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
 export { DEFAULT_CHECKS, PATTERN_PRESETS } from "./rules.js";
@@ -128,6 +129,7 @@ function windows(lines, size) {
     }
     return out;
 }
+const generated = (file) => ownsPath([...GENERATED_OUTPUT], file);
 /** Blocks of added code that match code already elsewhere in the project. */
 export function duplicateFindings(root, config, added) {
     const size = config.checks.duplicateMinLines;
@@ -139,7 +141,7 @@ export function duplicateFindings(root, config, added) {
     // Index every window of existing code that is not itself part of the change.
     const index = new Map();
     for (const file of catalogFiles(root, config.reuse.catalog)) {
-        if (/\.(svg)$/.test(file))
+        if (/\.(svg)$/.test(file) || generated(file))
             continue;
         let text;
         try {
@@ -156,6 +158,8 @@ export function duplicateFindings(root, config, added) {
     }
     const out = [];
     for (const [file, ls] of added) {
+        if (generated(file))
+            continue;
         let lastReported = -Infinity;
         for (const w of windows(ls, size)) {
             const hit = index.get(w.hash);
@@ -176,7 +180,9 @@ export function duplicateFindings(root, config, added) {
 }
 /** Run every check on what the branch in `cwd` adds. */
 export function runChecks(cwd, config, streams, base) {
-    const { base: mergeBase, added } = addedLines(cwd, base);
+    const { base: mergeBase, added: all } = addedLines(cwd, base);
+    // Build output (Orchid commits its own dist/) mirrors the source; checking it repeats every finding.
+    const added = new Map([...all].filter(([file]) => !generated(file)));
     const used = new Set();
     const findings = [];
     for (const [file, lines] of added) {

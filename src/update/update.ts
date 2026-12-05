@@ -7,7 +7,8 @@ import { defaultJobsDbPath } from "../jobs/queue.js";
 
 /**
  * Safe live updates (design doc, "Live updates"). `orchid update` moves the Orchid checkout to
- * origin/main, builds it and smoke tests it. When a supervisor is running, the update waits for a
+ * a release tag (or another ref), reinstalls its dependencies and smoke tests it; dist/ is
+ * committed, so there is no build step. When a supervisor is running, the update waits for a
  * task boundary: the daemon checkpoints the orchestrator, exits with RESTART_CODE, and the keeper
  * process that started it applies the update and starts the new version. A new version that
  * fails its smoke test, or exits soon after starting, is rolled back automatically.

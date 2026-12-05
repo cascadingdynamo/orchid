@@ -3,6 +3,8 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { branchChanges, CODE_FILE, commentText, TEST_FILE } from "./diff.js";
+import { GENERATED_OUTPUT } from "./health-config.js";
+const generated = (file) => ownsPath([...GENERATED_OUTPUT], file);
 const normal = (l) => l.trim().replace(/\s+/g, " ");
 /** Lines too common to mean anything when repeated. */
 const trivial = (l, file) => {
@@ -16,7 +18,7 @@ function trackedCode(cwd) {
     try {
         return execFileSync("git", ["-C", cwd, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
             .split("\n")
-            .filter((f) => CODE_FILE.test(f) && !TEST_FILE.test(f))
+            .filter((f) => CODE_FILE.test(f) && !TEST_FILE.test(f) && !generated(f))
             .slice(0, 5000);
     }
     catch {
@@ -40,7 +42,7 @@ export function duplicates(cwd, changes, size) {
     }
     const out = [];
     for (const c of changes) {
-        if (TEST_FILE.test(c.file))
+        if (TEST_FILE.test(c.file) || generated(c.file))
             continue;
         const m = meaningful(c.text, c.file);
         let skipUntil = 0;
@@ -146,7 +148,7 @@ export function undocumentedInterfaces(changes, decided) {
 }
 /** Every modularity finding on a branch. `decided(name)` says whether a decision names the interface. */
 export function modularityFindings(cwd, options) {
-    const changes = branchChanges(cwd, options.base);
+    const changes = branchChanges(cwd, options.base)?.filter((c) => !generated(c.file));
     if (!changes?.length)
         return [];
     return [...duplicates(cwd, changes, options.window), ...crossAreaImports(cwd, changes, options.areas), ...undocumentedInterfaces(changes, options.decided)];

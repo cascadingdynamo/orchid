@@ -2,11 +2,16 @@
 export const METRICS = ["fileLines", "complexity", "duplication", "coverage", "lintErrors", "lintWarnings", "typeErrors"];
 /** Behavioural metrics may block; the rest are vanity metrics and warn unless health.blockVanity. */
 export const BEHAVIOURAL = new Set(["lintErrors", "typeErrors"]);
+/**
+ * Build output, vendored and generated files: never measured, and never the subject or the corpus
+ * of the code checks (duplicates, patterns, modularity). Orchid commits its own dist/.
+ */
+export const GENERATED_OUTPUT = ["dist/**", "build/**", "node_modules/**", "vendor/**", "**/*.min.js", "**/*.d.ts", "**/generated/**"];
 export const DEFAULT_HEALTH = {
     baseline: "orchid.health.json",
     blockVanity: false,
     include: String.raw `\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|rb|c|cc|cpp|h|hpp|cs|vue|svelte)$`,
-    exclude: ["dist/**", "build/**", "node_modules/**", "vendor/**", "**/*.min.js", "**/*.d.ts", "**/generated/**"],
+    exclude: [...GENERATED_OUTPUT],
     metrics: {
         fileLines: { on: false, budget: 400 },
         complexity: { on: false, budget: 15, pattern: String.raw `(?<file>[\w./-]+\.\w+)\S*\s.*?complexity of (?<value>\d+)` },

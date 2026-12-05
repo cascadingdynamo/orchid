@@ -1,6 +1,9 @@
 {
   "enforcement": "warn",
   "maxStreams": 3,
+  "jobKinds": {
+    "build": { "pool": "heavy", "patterns": ["npm run compile"], "minFreeMb": 2400, "maxWaitMinutes": 20 }
+  },
   "rules": [
     "CLAUDE.md"
   ],

@@ -35,6 +35,11 @@ All are off by default; the node and python presets turn on `fileLines` with a b
 It never runs per commit. Type and lint errors can block; file size, complexity, duplication,
 coverage and lint warnings warn unless `health.blockVanity` is set.
 
+Build output and generated files (`dist/`, `build/`, `vendor/`, `node_modules/`, `*.min.js`,
+`*.d.ts`, `generated/`) are never measured, and `orchid check` and the modularity gate skip them
+too, both as code under review and as the code it is compared against. Orchid commits its own
+`dist/`, which would otherwise repeat every finding in `src/`.
+
 When getting worse is right:
 
 - **A planned regression** in the plan ("## Planned regressions", with a limit, an end date
