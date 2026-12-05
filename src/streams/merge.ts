@@ -1,5 +1,5 @@
 import { execGit } from "../git/daemon-git.js";
-import { ensureOrchestratorPlace, isMainPlace, orchestratorPlace } from "../git/admin.js";
+import { isMainPlace } from "../git/admin.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
@@ -371,14 +371,9 @@ export function syncBase(root: string, config: LandingConfig): string {
   const remote = remoteOf(config);
   const base = baseOf(config);
   if (git(root, ["fetch", "-q", remote, base]) === undefined) return `Could not fetch ${remote}/${base}; pull it before merging main into other streams.`;
-  // The orchestrator's place follows the base branch too.
-  if (existsSync(orchestratorPlace(root))) {
-    try {
-      ensureOrchestratorPlace(root, base, remote);
-    } catch {
-      // It has changes of its own (the orchestrator does not edit there): left as it is.
-    }
-  }
+  // The orchestrator's place is its session's cwd and agent-writable: Orchid neither remakes it
+  // mid-session nor runs git in it. It is made afresh before each session; the orchestrator can
+  // fetch the base into it itself.
   if (git(root, ["rev-parse", "--abbrev-ref", "HEAD"]) !== base || git(root, ["status", "--porcelain", "--untracked-files=no"])) return `Fetched ${remote}/${base}; this checkout is not a clean ${base}, so it was left as it is.`;
   return git(root, ["merge", "-q", "--ff-only", `refs/remotes/${remote}/${base}`]) === undefined ? `Fetched ${remote}/${base} but could not fast-forward ${base}.` : `${base} is now at ${remote}/${base}.`;
 }
