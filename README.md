@@ -1,6 +1,6 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/orchid-horizontal.png">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/orchid-horizontal-dark.png">
     <img src="assets/brand/orchid-horizontal-transparent.png" alt="Orchid: persistent agent orchestration" width="520">
   </picture>
 </p>
