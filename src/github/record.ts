@@ -1,6 +1,7 @@
 import { forgeLinks, projectForge, type ForgeLinks } from "../forge/forge.js";
 import { baseOf, remoteOf } from "../streams/merge.js";
 import { gitWorkProbe, revertedBy, taskLanding, tasksInBranch, type Landing, type WorkProbe } from "../streams/landed.js";
+import { recordLanding } from "../streams/work-state.js";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -283,6 +284,16 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
   // planned. Done work still on its branch keeps the issue open, labelled as waiting to land.
   const base = baseOf(config);
   const landing = (t: Task): Landing => taskLanding(ledger, t, { probe: options.probe, pr: t.stream_id ? prs.get(t.stream_id) : undefined });
+  // What has landed is recorded with its proof, so every surface shows built, landed or verified
+  // without asking git itself (work-state.ts).
+  await step("landings", async () => {
+    for (const t of ledger.listTasks().filter((x) => x.status === "done")) {
+      const l = landing(t);
+      if (!l.landed) continue;
+      const pr = t.stream_id ? prs.get(t.stream_id) : undefined;
+      recordLanding(ledger, t.id, { ...(pr?.merged ? { pr: { number: pr.number, url: pr.url } } : {}), ...(l.commit ? { commit: l.commit } : {}) });
+    }
+  });
   const unfinished = (o: Task) => (o.status !== "done" && o.status !== "dropped") || (o.status === "done" && !landing(o).landed);
   await step("closing", async () => {
     for (const t of ledger.listTasks()) {
@@ -304,7 +315,7 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
           await source.addLabels(t.issue, [WAITING_LABEL]);
           const where = landed.branch ? ` on \`${landed.branch}\`` : "";
           const pr = landed.pr ? ` PR #${landed.pr} carries it.` : "";
-          await source.comment(t.issue, `Done${where}, waiting to land on ${base}.${pr} This issue closes when the work is on ${base}.`);
+          await source.comment(t.issue, `Built${where}, not landed on ${base} yet.${pr} This issue closes when the work is on ${base}.`);
         }
         continue;
       }
@@ -317,7 +328,7 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
       const open = sharing.filter(unfinished);
       if (open.length) {
         ledger.setSetting(`github.closed:${t.id}`, "shared");
-        if (t.status === "done") await source.comment(t.issue, `${t.id} (${t.title}) is done; ${open.map((o) => o.id).join(", ")} still open here.`);
+        if (t.status === "done") await source.comment(t.issue, `${t.id} (${t.title}) landed on ${base}; ${open.map((o) => o.id).join(", ")} still open here.`);
         continue;
       }
       const issue = await source.get(t.issue);
@@ -326,8 +337,8 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
       if (t.status === "done" && evidence) {
         const pr = t.stream_id ? prs.get(t.stream_id) : undefined;
         const stream = t.stream_id ? ledger.getStream(t.stream_id) : undefined;
-        const where = pr ? ` in PR #${pr.number}` : stream?.branch ? ` on branch \`${stream.branch}\`` : "";
-        await source.comment(t.issue, `Done${where}. \`${evidence.command}\` passed on ${evidence.commit_sha?.slice(0, 10) ?? "an unknown commit"} (orchid run #${evidence.id}, ${evidence.kind}).`);
+        const where = pr ? ` in PR #${pr.number}` : stream?.branch ? ` from branch \`${stream.branch}\`` : "";
+        await source.comment(t.issue, `Landed on ${base}${where}. \`${evidence.command}\` passed on ${evidence.commit_sha?.slice(0, 10) ?? "an unknown commit"} (orchid run #${evidence.id}, ${evidence.kind}).`);
         await source.update(t.issue, { state: "closed", stateReason: "completed" });
       } else {
         await source.update(t.issue, { state: "closed", stateReason: "not_planned" });

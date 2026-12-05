@@ -11,7 +11,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
 import { gitState, normalizePath, type WorktreeSource } from "../git/worktrees.js";
-import type { AgentPatch } from "../ledger/ledger.js";
+import type { AgentPatch, Ledger, Task } from "../ledger/ledger.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../ledger/reconcile.js";
 import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES, type AgentRole, type AgentStatus, type TaskStatus } from "../ledger/schema.js";
@@ -39,7 +39,9 @@ import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from ".
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
 import { usageLines } from "../streams/usage.js";
 import { afterMerged, baseOf, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
-import { noteRunBase } from "../streams/landed.js";
+import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
+import { clearLanding, landingProof, progressLine, statusLabel } from "../streams/work-state.js";
+import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
 import { landStream } from "../streams/land.js";
 import { revertStream } from "../streams/revert.js";
@@ -118,6 +120,12 @@ function parseIntStrict(value: string): number {
 }
 
 const collect = (value: string, previous: string[]) => [...previous, value];
+
+/** " (PR #40 https://...)" after a landed task's state: what proves it is on the default branch. */
+const proofNote = (ledger: Ledger, t: Task): string => {
+  const proof = t.status === "done" ? landingProof(ledger, t) : undefined;
+  return proof ? ` (${proof.label}${proof.url ? ` ${proof.url}` : ""})` : "";
+};
 const list = (value: string) => value.split(",").map((s) => s.trim()).filter(Boolean);
 
 function describeReconcile(r: ReconcileResult): string[] {
@@ -417,6 +425,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     if (outcome.warning) deps.err(outcome.warning);
     p.ledger.updateTask(id, { status: to, ...(result.patch ?? {}) });
     if (to === "done") {
+      // A new done is new work on a branch: an older landing or verification no longer speaks for it.
+      clearLanding(p.ledger, id);
+      if (task.stream_id) refreshRework(p.ledger, task.stream_id, taskWorktree(ctx, task), streamStart(p.ledger, task.stream_id, gitWorkProbe(p.paths.root, remoteOf(config), baseOf(config))));
       const fixed = markFixed(p.ledger, id, gitState(taskWorktree(ctx, task)).commit ?? undefined);
       if (fixed) deps.err(`Bug #${fixed.id} is marked fixed. Record what to remember so it does not come back: orchid bug lesson ${fixed.id} "<one line>"`);
       // A stalled agent whose task another agent finished is history, not stuck work.
@@ -699,7 +710,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(
         [
           `${t.id}: ${t.title}`,
-          `Status ${t.status} · lane ${t.lane}${t.stream_id ? ` · stream ${t.stream_id}` : ""}${t.risk ? ` · ${t.risk} risk` : ""}${t.issue ? ` · issue #${t.issue}` : ""}`,
+          `Status ${statusLabel(p.ledger, t)}${proofNote(p.ledger, t)} · lane ${t.lane}${t.stream_id ? ` · stream ${t.stream_id}` : ""}${t.risk ? ` · ${t.risk} risk` : ""}${t.issue ? ` · issue #${t.issue}` : ""}`,
           `Gate mode: ${mode}${mode === "strict" ? " (block, no ratchet exceptions, a clean adversarial review and evidence on the final commit)" : ""}`,
           t.plan_path ? `Plan: ${t.plan_path}` : "",
           t.depends_on.length ? `Depends on: ${t.depends_on.join(", ")}` : "",
@@ -789,7 +800,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const n = t.milestone ? Number(p.ledger.getSetting(`github.epic:${t.milestone}`) ?? "0") : 0;
         if (n) epics.set(t.milestone!, n);
       }
-      const text = renderRoadmap(p.ledger.listTasks(), { previous, repo: config.github?.repo, epics, kind: (id) => taskKind(p.ledger, id) });
+      const text = renderRoadmap(p.ledger.listTasks(), { previous, repo: config.github?.repo, epics, kind: (id) => taskKind(p.ledger, id), label: (t) => statusLabel(p.ledger, t) });
       if (!opts.write) return deps.out(text.trimEnd());
       writeFileSync(file, text);
       p.ledger.logEvent("roadmap.rendered", { file: config.roadmap });
@@ -1185,8 +1196,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       for (const x of streams) {
         const editor = activeEditor(p.ledger, x.id);
         const tasks = p.ledger.listTasks().filter((t) => t.stream_id === x.id);
-        const doneCount = tasks.filter((t) => t.status === "done").length;
-        deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? " (done, waiting to merge; holds no slot)" : ""}  ${x.lane}  ${doneCount}/${tasks.length} tasks done${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
+        const rework = reworkLine(reworkRatio(p.ledger, x.id));
+        deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? " (built, waiting to merge; holds no slot)" : ""}  ${x.lane}  ${progressLine(p.ledger, tasks)} tasks${rework ? `  ${rework}` : ""}${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
       }
     });
 

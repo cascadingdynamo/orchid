@@ -9,6 +9,7 @@ import type { Ledger, Task } from "../ledger/ledger.js";
 import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
 import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
+import { savedPr } from "./work-state.js";
 
 /**
  * How a stream lands on main (issue #45, ADRs #46 and #47): only as a PR on the forge, merged
@@ -135,15 +136,7 @@ export function prTitle(stream: { id: string; display_name: string }, tasks: Tas
 
 const prKey = (stream: string) => `github.pr:${stream}`;
 
-/** The PR saved on the stream, by number. */
-export function savedPr(ledger: Ledger, stream: string): { number: number; url: string } | undefined {
-  try {
-    const v = JSON.parse(ledger.getSetting(prKey(stream)) ?? "null") as { number?: number; url?: string } | null;
-    return v?.number ? { number: v.number, url: v.url ?? "" } : undefined;
-  } catch {
-    return undefined;
-  }
-}
+export { savedPr };
 
 /** The stream's PR: the one saved on it, else the newest from its branch. */
 export async function currentPr(ledger: Ledger, pulls: PullRequests, stream: string): Promise<PullRequestInfo | undefined> {

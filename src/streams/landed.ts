@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import type { Ledger, Task } from "../ledger/ledger.js";
+import { clearLanding } from "./work-state.js";
 
 /**
  * Whether a task's work is in a branch, and whether it is on the default branch yet. The issue
@@ -157,7 +158,7 @@ export function tasksInBranch(ledger: Ledger, stream: string, probe?: WorkProbe)
     });
 }
 
-export type Landing = { landed: true } | { landed: false; branch?: string; pr?: number };
+export type Landing = { landed: true; commit?: string } | { landed: false; branch?: string; pr?: number };
 
 /**
  * Whether a done task's work is on the default branch: its stream merged, its stream's PR
@@ -169,7 +170,7 @@ export function taskLanding(ledger: Ledger, task: Task, o: { probe?: WorkProbe; 
   if (stream?.status === "merged") return { landed: true };
   const own = ownCommits(ledger, task, o.probe);
   const onBase = o.probe ? own.map((sha) => o.probe!.onBase(sha)) : [];
-  if (onBase.includes(true)) return { landed: true };
+  if (onBase.includes(true)) return { landed: true, commit: own[onBase.indexOf(true)] };
   // Runs were recorded, but each on a commit main already had: the task made no commit of its own.
   const noneOwn = own.length === 0 && taskCommits(ledger, task.id).length > 0;
   const knownOff = noneOwn || (onBase.length > 0 && onBase.every((a) => a === false));
@@ -197,6 +198,7 @@ export function afterRevertLanded(ledger: Ledger, revertStream: string): string[
   for (const t of ledger.listTasks().filter((x) => x.stream_id === r!.of && x.status === "done")) {
     ledger.setSetting(`task.reverted:${t.id}`, JSON.stringify({ pr: r.pr, url: r.url, stream: r.of }));
     ledger.updateTask(t.id, { status: "planned", stream_id: null });
+    clearLanding(ledger, t.id);
     ledger.logEvent("task.reopened_by_revert", { task: t.id, stream: r.of, pr: r.pr, url: r.url, note: `Reverted in PR #${r.pr} (${r.url}); planned again.` });
     reopened.push(t.id);
   }

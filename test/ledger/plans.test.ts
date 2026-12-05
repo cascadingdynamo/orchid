@@ -101,7 +101,7 @@ describe("draft plans for roadmap tasks", () => {
     expect((await orchid(repo, ["next"])).out).toMatch(/^Open a feature stream for B/);
     const list = await orchid(repo, ["stream", "list"]);
     expect(list.out).toContain("Stream slots: 0 of 1.");
-    expect(list.out).toContain("first  open (done, waiting to merge; holds no slot)");
+    expect(list.out).toContain("first  open (built, waiting to merge; holds no slot)");
   });
 
   it("tells the orchestrator to add the roadmap's sections when no task covers them, instead of 'the roadmap may be done'", async () => {

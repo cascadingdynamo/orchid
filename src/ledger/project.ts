@@ -4,6 +4,7 @@ import { Ledger, type LedgerOptions } from "./ledger.js";
 import { reconcile, worktreeViews, type ReconcileResult, type SessionProbe } from "./reconcile.js";
 import { renderStateMarkdown, writeStateFile, type Snapshot } from "./state.js";
 import { warningLine } from "./warnings.js";
+import { statusLabel } from "../streams/work-state.js";
 
 export interface ProjectPaths {
   root: string;
@@ -62,10 +63,12 @@ export class Project {
         views = undefined;
       }
     }
+    const tasks = this.ledger.listTasks();
     const snapshot: Snapshot = {
       generatedAt: this.now().toISOString(),
       agents: this.ledger.listAgents(),
-      tasks: this.ledger.listTasks(),
+      tasks,
+      labels: Object.fromEntries(tasks.map((t) => [t.id, statusLabel(this.ledger, t)])),
       openQuestions: this.ledger.listQuestions("open"),
       worktrees: views,
       warnings: warningLine(this.ledger),
