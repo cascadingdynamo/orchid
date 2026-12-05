@@ -99,6 +99,12 @@ export interface OrchidConfig {
   forge?: { kind?: "github" | "gitlab" | "gitea"; host?: string; login?: string };
   /** How streams land on main: docs/guide/merging.md. */
   merge?: { requirePr?: boolean; requiredChecks?: string[]; base?: string };
+  /**
+   * Branch upkeep (docs/guide/worktrees.md): with `cleanup` on, a merged stream's branch and
+   * clean worktree are deleted, and a daily pass archives unmerged branches idle for
+   * `archiveAfterDays` as refs/archive/<name>. Unmerged branches are never deleted.
+   */
+  branches: { cleanup: boolean; archiveAfterDays: number };
   /** Remind the owner once about a question left open this many minutes while the orchestrator is idle. 0 turns it off. */
   questionReminderMinutes: number;
   /** If set, overrides contextThreshold with an absolute token count (context windows differ by model and plan). */
@@ -260,6 +266,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   intake: { specFiles: 5 },
   skills: { cap: 10, retireAfterDays: 30 },
   modularity: { window: 6 },
+  branches: { cleanup: true, archiveAfterDays: 14 },
   comments: { maxRatio: 0.35 },
   maintenance: { share: 0.2, windowDays: 7, sweepDays: 7, pollWinners: 2 },
   standards: ["risk-review"],
@@ -313,6 +320,9 @@ export function loadConfig(root: string): OrchidConfig {
   }
   config.modularity = { ...DEFAULT_CONFIG.modularity, ...((raw as Partial<OrchidConfig>).modularity ?? {}) };
   config.comments = { ...DEFAULT_CONFIG.comments, ...((raw as Partial<OrchidConfig>).comments ?? {}) };
+  config.branches = { ...DEFAULT_CONFIG.branches, ...((raw as Partial<OrchidConfig>).branches ?? {}) };
+  if (typeof config.branches.cleanup !== "boolean") throw new Error(`${CONFIG_FILE}: branches.cleanup must be true or false`);
+  if (!Number.isInteger(config.branches.archiveAfterDays) || config.branches.archiveAfterDays < 1) throw new Error(`${CONFIG_FILE}: branches.archiveAfterDays must be a whole number of days, 1 or more`);
   config.skills = { ...DEFAULT_CONFIG.skills, ...((raw as Partial<OrchidConfig>).skills ?? {}) };
   config.intake = { ...DEFAULT_CONFIG.intake, ...((raw as Partial<OrchidConfig>).intake ?? {}) };
   config.maintenance = { ...DEFAULT_CONFIG.maintenance, ...((raw as Partial<OrchidConfig>).maintenance ?? {}) };
