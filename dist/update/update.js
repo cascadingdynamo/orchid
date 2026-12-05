@@ -1,3 +1,4 @@
+import { spawnGit } from "../git/daemon-git.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -6,7 +7,9 @@ import { fileURLToPath } from "node:url";
 import { defaultJobsDbPath } from "../jobs/queue.js";
 export const realShell = {
     run(cmd, args, cwd, env) {
-        const r = spawnSync(cmd, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15 * 60_000 });
+        const options = { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15 * 60_000 };
+        // git goes through the one safe runner (src/git/daemon-git.ts), like every git Orchid starts.
+        const r = cmd === "git" ? spawnGit(args, options) : spawnSync(cmd, args, options);
         return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? (r.error?.message ?? "") };
     },
 };

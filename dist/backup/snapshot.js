@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { agentPlaceOf, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, RECEIVE_PACK, syncMirror } from "../git/daemon-git.js";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 export const DEFAULT_BACKUPS = { retentionDays: 14, intervalMinutes: 5, maxFileMb: 20 };
@@ -19,7 +19,8 @@ export function backupDir(root) {
 }
 /** A snapshot's name for a worktree path: its folder name, made safe for a ref. */
 export function worktreeKey(worktree) {
-    return path.basename(worktree).replace(/[^A-Za-z0-9._-]/g, "-") || "root";
+    // A ref part may not start with a dot (.orchestrator) or end in .lock.
+    return path.basename(worktree).replace(/[^A-Za-z0-9._-]/g, "-").replace(/^\.+/, "_").replace(/\.lock$/, "_lock") || "root";
 }
 function stamp(now) {
     return now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
@@ -34,7 +35,7 @@ function bgit(root, args, extra = {}, input) {
     for (const [k, v] of Object.entries(process.env))
         if (!k.startsWith("GIT_"))
             env[k] = v;
-    return execFileSync("git", args, {
+    return execGit(args, {
         encoding: "utf8",
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         input,
@@ -48,12 +49,22 @@ export function ensureBackup(root) {
     if (existsSync(path.join(dir, "HEAD")))
         return;
     mkdirSync(dir, { recursive: true });
-    execFileSync("git", ["init", "-q", "--bare", dir], { stdio: "ignore" });
+    execGit(["init", "-q", "--bare", dir], { stdio: "ignore" });
     bgit(root, ["config", "core.hooksPath", "/dev/null"]);
     bgit(root, ["config", "gc.auto", "0"]);
 }
 /** The commit a worktree's HEAD names, read from files (never by running git in the worktree). */
 export function worktreeHead(root, worktree) {
+    const place = agentPlaceOf(worktree);
+    if (place && place.place === path.resolve(worktree)) {
+        try {
+            if (lstatSync(path.join(worktree, ".git")).isDirectory())
+                return execGit(["-C", worktree, "rev-parse", "--verify", "-q", "HEAD^{commit}"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+        }
+        catch {
+            return undefined;
+        }
+    }
     let gitdir;
     const dot = path.join(worktree, ".git");
     try {
@@ -72,7 +83,7 @@ export function worktreeHead(root, worktree) {
         if (!ref)
             return undefined;
         // Resolved in the main repository, whose config agents cannot change.
-        return execFileSync("git", ["-C", root, "rev-parse", "--verify", "-q", `${ref}^{commit}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+        return execGit(["-C", root, "rev-parse", "--verify", "-q", `${ref}^{commit}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
     }
     catch {
         return undefined;
@@ -97,7 +108,21 @@ export function saveTips(root, now = new Date()) {
     if (!changed.length)
         return 0;
     const at = stamp(now);
-    bgit(root, ["fetch", "-q", "--no-tags", "--no-write-fetch-head", path.join(root, ".git"), ...changed.map(([ref]) => `+${ref}:refs/tips/${at}/${ref.slice(5)}`)]);
+    // From the main repository, and from each clone's mirror (daemon-owned): never from a clone itself.
+    const bySource = new Map();
+    const places = clonePlaces(root);
+    for (const [ref] of changed) {
+        const m = /^refs\/places\/([^/]+)\/(heads\/.+)$/.exec(ref);
+        const place = m ? places.get(m[1]) : undefined;
+        const p = place ? agentPlaceOf(place) : undefined;
+        const source = m ? (p ? mirrorDir(p) : undefined) : path.join(root, ".git");
+        if (!source)
+            continue;
+        const spec = `+${m ? `refs/${m[2]}` : ref}:refs/tips/${at}/${ref.slice(5)}`;
+        bySource.set(source, [...(bySource.get(source) ?? []), spec]);
+    }
+    for (const [source, specs] of bySource)
+        bgit(root, ["fetch", "-q", "--no-tags", "--no-write-fetch-head", source, ...specs]);
     writeFileSync(tipsFile(root), JSON.stringify({ ...saved, ...current }));
     return changed.length;
 }
@@ -224,11 +249,26 @@ export function savedTips(root, ref) {
         .sort((a, b) => a.at - b.at)
         .map(({ at, commit, saved }) => ({ at, commit, saved }));
 }
-/** Put a commit from backup.git back into the main repository as `ref`. */
+/**
+ * Put a commit from backup.git back as `ref`: in the main repository, or for
+ * `refs/places/<key>/heads/<b>` as branch <b> of that agent's clone, pushed with its receive side
+ * pinned (no hooks of the clone's run).
+ */
 export function restoreRef(root, ref, commit) {
-    execFileSync("git", ["-C", root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", backupDir(root), `+${commit}:refs/orchid/restored`], { stdio: "ignore" });
-    execFileSync("git", ["-C", root, "update-ref", ref, commit], { stdio: "ignore" });
-    execFileSync("git", ["-C", root, "update-ref", "-d", "refs/orchid/restored"], { stdio: "ignore" });
+    const m = /^refs\/places\/([^/]+)\/heads\/(.+)$/.exec(ref);
+    if (m) {
+        const place = clonePlaces(root).get(m[1]);
+        if (!place)
+            throw new Error(`The clone ${m[1]} is gone; its saved commit ${commit.slice(0, 9)} is in .orchid/backup.git.`);
+        const problem = cloneProblem(place);
+        if (problem)
+            throw new Error(`Not restoring into ${place}: ${problem}.`);
+        bgit(root, [...HARDENED_FETCH, "push", "-q", "--no-verify", RECEIVE_PACK, path.join(place, ".git"), `+${commit}:refs/heads/${m[2]}`]);
+        return;
+    }
+    execGit(["-C", root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", backupDir(root), `+${commit}:refs/orchid/restored`], { stdio: "ignore" });
+    execGit(["-C", root, "update-ref", ref, commit], { stdio: "ignore" });
+    execGit(["-C", root, "update-ref", "-d", "refs/orchid/restored"], { stdio: "ignore" });
 }
 /** Worktrees backed up so far (their keys). */
 export function snapshotKeys(root) {
@@ -273,8 +313,50 @@ export function worktreeBranch(worktree) {
         return undefined;
     }
 }
-/** Every branch and tag tip of the main repository now. */
+/** The agents' clones beside the project (src/git/admin.ts), by snapshot key. */
+export function clonePlaces(root) {
+    const out = new Map();
+    for (const area of [`${path.basename(root)}-worktrees`, `${path.basename(root)}-checks`]) {
+        const dir = path.join(path.dirname(root), area);
+        let names = [];
+        try {
+            names = readdirSync(dir);
+        }
+        catch {
+            continue;
+        }
+        for (const n of names) {
+            try {
+                if (lstatSync(path.join(dir, n, ".git")).isDirectory())
+                    out.set(worktreeKey(path.join(dir, n)), path.join(dir, n));
+            }
+            catch {
+                // Not a clone.
+            }
+        }
+    }
+    return out;
+}
+/** A clone's branches, read through its mirror (never git in the clone): `refs/places/<key>/heads/<b>`. */
+function cloneTips(root, key, place) {
+    const p = agentPlaceOf(place);
+    if (!p)
+        return {};
+    let mirror;
+    try {
+        mirror = syncMirror(p);
+    }
+    catch {
+        return {};
+    }
+    const lines = execGit(["--git-dir", mirror, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"], { encoding: "utf8" }).trim();
+    return Object.fromEntries((lines ? lines.split("\n") : []).map((l) => l.split(" ")).map(([sha, ref]) => [`refs/places/${key}/${ref.slice(5)}`, sha]));
+}
+/** Every branch and tag tip of the main repository now, and every branch of the agents' clones. */
 export function currentTips(root) {
-    const lines = execFileSync("git", ["-C", root, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"], { encoding: "utf8" }).trim();
-    return Object.fromEntries((lines ? lines.split("\n") : []).map((l) => l.split(" ")).map(([sha, ref]) => [ref, sha]));
+    const lines = execGit(["-C", root, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"], { encoding: "utf8" }).trim();
+    const out = Object.fromEntries((lines ? lines.split("\n") : []).map((l) => l.split(" ")).map(([sha, ref]) => [ref, sha]));
+    for (const [key, place] of clonePlaces(root))
+        Object.assign(out, cloneTips(root, key, place));
+    return out;
 }

@@ -25,7 +25,6 @@ function noHooks() {
 export const SAFE_GIT_CONFIG = [
     ["core.hooksPath", noHooks],
     ["core.fsmonitor", () => "false"],
-    ["diff.external", () => ""],
     ["protocol.ext.allow", () => "never"],
 ];
 /** Records how many `GIT_CONFIG_*` entries were there before ours, so they can be taken off again. */

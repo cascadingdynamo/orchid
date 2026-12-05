@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execGit } from "../git/daemon-git.js";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { DEFAULT_CONFIG, loadConfig } from "../config.js";
@@ -80,7 +80,7 @@ export function generators(program, root = () => process.cwd()) {
 }
 function gitRoot(cwd) {
     try {
-        return execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     }
     catch {
         return cwd;

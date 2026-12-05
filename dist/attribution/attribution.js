@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { baseRefs } from "../git/refs.js";
+import { execGit } from "../git/daemon-git.js";
 import { writeProtected } from "../authority/protected-write.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -90,13 +91,13 @@ export function branchCreditLines(cwd, a, base) {
         return [];
     const git = (...args) => {
         try {
-            return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+            return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
         }
         catch {
             return "";
         }
     };
-    const mergeBase = (base ? [base] : ["main", "master", "origin/main", "origin/master"]).map((b) => git("merge-base", "HEAD", b).trim()).find(Boolean);
+    const mergeBase = baseRefs(base).map((b) => git("merge-base", "HEAD", b).trim()).find(Boolean);
     if (!mergeBase)
         return [];
     const out = [];

@@ -280,14 +280,14 @@ function beyondPolicy(command, worker, context, config) {
         }
     }
     if (context.restricted && place) {
-        const t = restrictedTier(command, { place, cwd, allow: config.agentSandbox?.restricted.allow ?? [], hookCommand: config.hookCommand });
+        const t = restrictedTier(command, { place, cwd, allow: config.agentSandbox?.restricted.allow ?? [], hookCommand: config.hookCommand, root: context.root });
         if (t.tier === "never")
             return { allow: false, reason: `Orchid denied this command: ${t.problem}` };
         if (t.tier === "ask") {
             return {
                 allow: false,
                 reason: `In restricted mode \`${command.slice(0, 200)}\` needs the owner's yes.`,
-                ask: { kind: "restricted", command, what: t.what, risk: t.risk, recommend: "Allow", why: "It is the agent's own command in its own place; Deny if you do not expect it.", place },
+                ask: { kind: "restricted", command, what: t.what, risk: t.risk, recommend: t.recommend, why: t.why, place },
             };
         }
     }

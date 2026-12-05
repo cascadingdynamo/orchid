@@ -1,6 +1,7 @@
 import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
 import { baseOf, releaseGates, remoteOf } from "./streams/merge.js";
 import { landReady } from "./streams/land.js";
+import { bringBackStreams } from "./streams/bring-back.js";
 import { ledgerRecorder, liveBranches, openPrBranches, orchidBranches, tidyBranches } from "./git/branches.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -539,6 +540,7 @@ export async function startDaemon(options) {
                     if (!forge)
                         continue;
                     if (landOn) {
+                        bringBackStreams(r.project.ledger, root, baseOf(cfg));
                         const reports = await landReady({ ledger: r.project.ledger, root, orchidDir: r.project.paths.dir, config: cfg, pulls: forge.pulls(), ci: forge.ci() });
                         for (const x of reports)
                             act(r, "autoLand", `${x.action === "waiting" ? `${x.stream} waits to merge: ` : ""}${x.lines.join(" ")}`);

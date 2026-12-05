@@ -1,8 +1,31 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { normalizeCommand } from "../authority/approval.js";
 import { ORCHID, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
 import { readOnlyProblem } from "./readonly.js";
+/**
+ * Commands that run what project files define (scripts, targets, test config), and those files.
+ * An owner-listed `npm test` is the owner's yes to the scripts as they are in the main checkout,
+ * not to whatever an agent writes into package.json: if the agent's copy of a defining file differs,
+ * the command asks again.
+ */
+const RUNS_PROJECT = /^(npm|pnpm|yarn|bun|npx|make|just|cargo|go|pytest|python3? -m pytest|tox|nox|gradle|\.\/gradlew|mvn|rake|bundle exec|composer|deno task|turbo|nx)\b/;
+const DEFINING = ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", ".npmrc", ".yarnrc.yml", "Makefile", "makefile", "GNUmakefile", "justfile", "Justfile", "Cargo.toml", "Cargo.lock", ".cargo/config.toml", "go.mod", "pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "noxfile.py", "pytest.ini", "conftest.py", "build.gradle", "build.gradle.kts", "pom.xml", "Rakefile", "Gemfile", "composer.json", "deno.json", "turbo.json", "nx.json"];
+function read(p) {
+    try {
+        return readFileSync(p, "utf8");
+    }
+    catch {
+        return undefined;
+    }
+}
+/** The defining files that differ between the agent's place and the main checkout. */
+export function changedDefinitions(place, root) {
+    if (!root || path.resolve(place) === path.resolve(root))
+        return [];
+    return DEFINING.filter((f) => read(path.join(place, f)) !== read(path.join(root, f)));
+}
 /** Programs that write the files their last operand (or `-t`) names. */
 const WRITERS = new Set(["cp", "mv", "install", "ln", "rsync", "tee", "touch", "mkdir", "dd", "truncate"]);
 const INSTALLS = /^(npm|pnpm|yarn|bun) (i|install|ci|add|update|upgrade)\b|^(pip|pip3|uv|poetry|cargo|go|gem|brew|apt|apt-get|pacman|dnf) (install|add|get|sync)\b|^npx\b/;
@@ -32,24 +55,35 @@ function gitReads(words) {
         return false;
     return GIT_READS.has(sub) || (GIT_LISTS[sub]?.(args) ?? false);
 }
+/**
+ * What a command does, why it is risky, and what to answer. Without the OS sandbox a command runs
+ * with everything the owner's user can reach, so the answer is Deny unless the command only works
+ * on the agent's own files with git; the reason says which.
+ */
 function risk(text) {
     if (INSTALLS.test(text))
-        return { what: "installs or runs packages from the registry", risk: "downloads code and may run its install scripts, outside any sandbox" };
+        return { what: "installs or runs packages from the registry", risk: "downloads code and may run its install scripts, outside any sandbox", recommend: "Deny", why: "Package install scripts run as you with no sandbox; add the exact command to agentSandbox.restricted.allow if you trust it." };
     if (INLINE.test(text))
-        return { what: "runs a program written inline in the command", risk: "can do anything your user can, and Orchid cannot read what it does" };
+        return { what: "runs a program written inline in the command", risk: "can do anything your user can, and Orchid cannot read what it does", recommend: "Deny", why: "Inline code can do anything as you; Orchid cannot tell what it does." };
     if (NETWORK.test(text))
-        return { what: "reaches the network", risk: "can send or fetch data, outside any sandbox" };
+        return { what: "reaches the network", risk: "can send or fetch data, outside any sandbox", recommend: "Deny", why: "Without the sandbox nothing limits where it connects or what it sends." };
+    if (/^git (add|commit|switch|checkout -b|branch [^-]|stash( push)?$|merge|rebase --continue|restore --staged)\b/.test(text))
+        return { what: "runs git with an effect beyond reading", risk: "changes the agent's own repository, outside any sandbox", recommend: "Allow", why: "Ordinary git work in the agent's own place; destructive git asks separately." };
     if (/^git /.test(text))
-        return { what: "runs git with an effect beyond reading", risk: "changes the repository, outside any sandbox" };
-    return { what: "runs a program that is not on the read-only list", risk: "runs outside any sandbox, with everything your user can reach" };
+        return { what: "runs git with an effect beyond reading", risk: "changes the repository, outside any sandbox", recommend: "Deny", why: "Not an everyday git step; check what it changes first." };
+    return { what: "runs a program that is not on the read-only list", risk: "runs outside any sandbox, with everything your user can reach", recommend: "Deny", why: "Without the sandbox it runs with everything your user can reach." };
 }
 const within = (dir, p) => {
     const rel = path.relative(dir, p);
     return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 };
 export function restrictedTier(command, scope) {
-    if (scope.allow.some((a) => normalizeCommand(a) === normalizeCommand(command)))
-        return { tier: "auto" };
+    if (scope.allow.some((a) => normalizeCommand(a) === normalizeCommand(command))) {
+        const changed = RUNS_PROJECT.test(normalizeCommand(command)) ? changedDefinitions(scope.place, scope.root) : [];
+        if (!changed.length)
+            return { tier: "auto" };
+        return { tier: "ask", what: `runs what ${changed.join(", ")} define, which differ from the main checkout`, risk: "the agent changed what this listed command runs, outside any sandbox", recommend: "Deny", why: `Your list allows it as defined in the main checkout; here ${changed.join(", ")} changed. Allow only after reading that change.` };
+    }
     const tmp = scope.tmp ?? os.tmpdir();
     const outside = (dir, word) => {
         const p = expandPath(dir, word);
@@ -77,7 +111,7 @@ export function restrictedTier(command, scope) {
         asks ??= risk(words.join(" "));
         return undefined;
     }, () => {
-        asks ??= { what: "is shell Orchid cannot read", risk: "may do anything, and runs outside any sandbox" };
+        asks ??= { what: "is shell Orchid cannot read", risk: "may do anything, and runs outside any sandbox", recommend: "Deny", why: "Orchid cannot tell what it does." };
         return true;
     }, 0, (r, at) => {
         const fd = /^\d+$|^-$/.test(r.target.text) && r.op.includes("&");

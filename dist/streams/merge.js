@@ -1,5 +1,5 @@
-import { ensureOrchestratorPlace, isMainPlace, orchestratorPlace } from "../git/admin.js";
-import { execFileSync } from "node:child_process";
+import { execGit } from "../git/daemon-git.js";
+import { isMainPlace } from "../git/admin.js";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/attribution.js";
@@ -14,7 +14,7 @@ import { requestBlindReview } from "./blind-review.js";
 const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", ".gitea/workflows", ".woodpecker.yml", ".woodpecker"];
 function git(cwd, args) {
     try {
-        return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+        return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
     }
     catch {
         return undefined;
@@ -147,7 +147,7 @@ export async function openStreamPr(env, stream) {
         throw new Error(`Stream ${stream} is on ${base} itself; a PR needs a branch of its own.`);
     const remote = remoteOf(config);
     try {
-        execFileSync("git", ["-C", root, "push", remote, `refs/heads/${s.branch}:refs/heads/${s.branch}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        execGit(["-C", root, "push", remote, `refs/heads/${s.branch}:refs/heads/${s.branch}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     }
     catch (err) {
         const text = String(err.stderr || err.message);
@@ -361,18 +361,12 @@ export function syncBase(root, config) {
     const base = baseOf(config);
     if (git(root, ["fetch", "-q", remote, base]) === undefined)
         return `Could not fetch ${remote}/${base}; pull it before merging main into other streams.`;
-    // The orchestrator's place follows the base branch too.
-    if (existsSync(orchestratorPlace(root))) {
-        try {
-            ensureOrchestratorPlace(root, base, remote);
-        }
-        catch {
-            // It has changes of its own (the orchestrator does not edit there): left as it is.
-        }
-    }
+    // The orchestrator's place is its session's cwd and agent-writable: Orchid neither remakes it
+    // mid-session nor runs git in it. It is made afresh before each session; the orchestrator can
+    // fetch the base into it itself.
     if (git(root, ["rev-parse", "--abbrev-ref", "HEAD"]) !== base || git(root, ["status", "--porcelain", "--untracked-files=no"]))
         return `Fetched ${remote}/${base}; this checkout is not a clean ${base}, so it was left as it is.`;
-    return git(root, ["merge", "-q", "--ff-only", `${remote}/${base}`]) === undefined ? `Fetched ${remote}/${base} but could not fast-forward ${base}.` : `${base} is now at ${remote}/${base}.`;
+    return git(root, ["merge", "-q", "--ff-only", `refs/remotes/${remote}/${base}`]) === undefined ? `Fetched ${remote}/${base} but could not fast-forward ${base}.` : `${base} is now at ${remote}/${base}.`;
 }
 /** A merged stream frees its waiters, and every open stream with work left gets a task to merge main in. */
 export function afterMerged(ledger, name, root) {

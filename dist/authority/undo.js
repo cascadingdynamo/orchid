@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { backupNow, currentTips, latestSnapshot, restoreFiles, restoreRef, savedTips, worktreeKey } from "../backup/index.js";
+import { execGit } from "../git/daemon-git.js";
+import { backupDir, backupNow, currentTips, saveTips, latestSnapshot, restoreFiles, restoreRef, savedTips, worktreeKey } from "../backup/index.js";
 const key = (id) => `undo:${id}`;
 export function saveUndoPoint(ledger, root, input, now = new Date()) {
     const snap = backupNow(root, input.place, { now, force: true, label: `undo ${input.id}` });
@@ -12,9 +12,10 @@ export function getUndoPoint(ledger, id) {
     const raw = ledger.getSetting(key(id));
     return raw ? JSON.parse(raw) : undefined;
 }
+/** In backup.git, which holds every saved tip (the clones' commits are not in the main repository). */
 function isAncestor(root, a, b) {
     try {
-        execFileSync("git", ["-C", root, "merge-base", "--is-ancestor", a, b], { stdio: "ignore" });
+        execGit(["--git-dir", backupDir(root), "merge-base", "--is-ancestor", a, b], { stdio: "ignore" });
         return true;
     }
     catch {
@@ -35,6 +36,7 @@ export function applyUndo(ledger, root, id) {
         const n = restoreFiles(root, point.snapshot, point.place);
         done.push(`Put back ${n} file(s) in ${point.place} as they were at ${point.at}.`);
     }
+    saveTips(root);
     const now = currentTips(root);
     for (const [ref, sha] of Object.entries(point.tips)) {
         const cur = now[ref];

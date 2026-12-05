@@ -1,12 +1,12 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execGit, spawnGit } from "../git/daemon-git.js";
 import { clearLanding } from "./work-state.js";
 function isAncestor(root, sha, ref) {
-    const r = spawnSync("git", ["-C", root, "merge-base", "--is-ancestor", sha, ref], { stdio: "ignore" });
+    const r = spawnGit(["-C", root, "merge-base", "--is-ancestor", sha, ref], { stdio: "ignore" });
     // 0 yes, 1 no; anything else means a commit or ref this checkout doesn't have.
     return r.status === 0 ? true : r.status === 1 ? false : undefined;
 }
 function refExists(root, ref) {
-    return spawnSync("git", ["-C", root, "rev-parse", "--verify", "-q", ref], { stdio: "ignore" }).status === 0;
+    return spawnGit(["-C", root, "rev-parse", "--verify", "-q", ref], { stdio: "ignore" }).status === 0;
 }
 /**
  * The probe for a checkout. It fetches `remote`'s `base` once, on first use, so a pass that asks
@@ -18,7 +18,7 @@ export function gitWorkProbe(root, remote, base) {
         if (baseRef !== undefined)
             return baseRef;
         try {
-            execFileSync("git", ["-C", root, "fetch", "-q", remote, base], { stdio: "ignore", timeout: 60_000 });
+            execGit(["-C", root, "fetch", "-q", remote, base], { stdio: "ignore", timeout: 60_000 });
         }
         catch {
             // Offline or no such remote: the last fetched copy, else the local branch, stands in.
@@ -37,7 +37,7 @@ export function gitWorkProbe(root, remote, base) {
             const ref = resolveBase();
             if (!ref || !refExists(root, `refs/heads/${branch}`))
                 return undefined;
-            const r = spawnSync("git", ["-C", root, "merge-base", ref, `refs/heads/${branch}`], { encoding: "utf8" });
+            const r = spawnGit(["-C", root, "merge-base", ref, `refs/heads/${branch}`], { encoding: "utf8" });
             return r.status === 0 ? r.stdout.trim() || undefined : undefined;
         },
         ahead: (sha, start) => {
@@ -63,7 +63,7 @@ export const baseOf = (config) => config.merge?.base ?? config.release?.branch ?
 export function baseHead(root, config) {
     const base = baseOf(config);
     for (const ref of [`refs/remotes/${remoteOf(config)}/${base}`, `refs/heads/${base}`]) {
-        const r = spawnSync("git", ["-C", root, "rev-parse", "--verify", "-q", ref], { encoding: "utf8" });
+        const r = spawnGit(["-C", root, "rev-parse", "--verify", "-q", ref], { encoding: "utf8" });
         if (r.status === 0 && r.stdout.trim())
             return r.stdout.trim();
     }

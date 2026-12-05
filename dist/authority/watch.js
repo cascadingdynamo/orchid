@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execGit } from "../git/daemon-git.js";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applied.js";
@@ -41,7 +41,7 @@ export class OwnerWatch {
     }
     git(args) {
         try {
-            return execFileSync("git", ["-C", this.root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+            return execGit(["-C", this.root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
         }
         catch {
             return undefined;

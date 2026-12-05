@@ -1,5 +1,5 @@
+import { execGit } from "../git/daemon-git.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
-import { execFileSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
@@ -68,7 +68,7 @@ export function requestArchive(ledger, root, input) {
 }
 const tracked = (root, rel) => {
     try {
-        return execFileSync("git", ["-C", root, "ls-files", "--", rel], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().length > 0;
+        return execGit(["-C", root, "ls-files", "--", rel], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().length > 0;
     }
     catch {
         return false;
@@ -88,7 +88,7 @@ export function moveToArchive(root, paths, note, now = new Date()) {
         mkdirSync(path.dirname(path.join(root, target)), { recursive: true });
         if (tracked(root, rel)) {
             try {
-                execFileSync("git", ["-C", root, "mv", "-k", rel, target], { stdio: "ignore" });
+                execGit(["-C", root, "mv", "-k", rel, target], { stdio: "ignore" });
             }
             catch {
                 // git refused (a partly tracked folder, say): move it on disk instead.

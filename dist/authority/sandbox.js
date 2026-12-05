@@ -1,8 +1,8 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { agentSocketPath } from "../daemon/rpc.js";
-import { worktreePointers, worktreesRoot } from "../git/admin.js";
+import { orchestratorPlace, SESSION_FILES, worktreesRoot } from "../git/admin.js";
 export const DEFAULT_AGENT_SANDBOX = { required: true, extraWrite: [], extraDenyRead: [], restricted: { allow: [] } };
 /** Validate the `agentSandbox` section; `file` names the config in errors. */
 export function agentSandboxConfig(raw, file) {
@@ -162,22 +162,11 @@ export function installHelp(support) {
         "On Ubuntu 24.04 and later AppArmor may stop bubblewrap: if `sysctl kernel.apparmor_restrict_unprivileged_userns` prints 1, add the bwrap profile from https://code.claude.com/docs/en/sandboxing (Set up Linux and WSL2), then `sudo systemctl reload apparmor`.",
     ];
 }
-function list(dir) {
-    try {
-        return readdirSync(dir);
-    }
-    catch {
-        return [];
-    }
-}
 /**
- * What the sandbox allows, for one project. The orchestrator's working directory is the main
- * checkout, which Claude Code makes writable by default, so its entries are denied one by one
- * (a deny on the checkout itself would also cover .git, and on Linux a deny wins over every
- * allow beneath it). `.git` stays writable because a stream worktree's commits write its
- * objects, refs and worktrees/<name>; what changes how git runs (config, hooks, info, modules),
- * what moves the base branch (its loose ref, packed-refs, the remote-tracking ref Orchid trusts)
- * and the main checkout's HEAD and index are denied.
+ * What the sandbox allows, for one project. Agents write only their own places (clones beside the
+ * project, src/git/admin.ts), the temp folder and their caches: the main repository, its `.git`
+ * included, is read-only to them, and so is Orchid's machine state. The orchestrator's cwd is its
+ * own place, so Claude Code's always-writable cwd is not the main checkout.
  */
 export function sandboxPlan(input) {
     const home = input.home ?? os.homedir();
@@ -200,23 +189,13 @@ export function sandboxPlan(input) {
         return { mode: "restricted", env, mkdirs: [cache], reason: `${support.reason}; agentSandbox.required is off, so agents run unsandboxed in restricted mode.`, fix };
     }
     const exists = input.exists ?? existsSync;
-    const git = path.join(root, ".git");
-    const entries = (input.entries ?? list(root)).filter((e) => e !== ".git");
     const expand = (p) => expandHome(p, home);
     const wt = worktreesRoot(root);
-    // The orchestrator's cwd is its own worktree (orchestratorPlace), not the main checkout, so the
-    // checkout gets no write allowance: only its .git (objects, refs, logs for commits in worktrees),
-    // whose control files are denied below.
-    const allowWrite = [wt, checksRoot(root), ...(exists(git) ? [git] : []), cache, tmp, path.join(home, ".local", "state", "orchid"), ...input.config.extraWrite.map(expand)];
-    // Inside .git only paths that exist: a deny on a missing one leaves a placeholder git cannot read
-    // (prepareRepoForSandbox in src/git/admin.ts makes the ones that matter real first).
-    const gitDenies = ["config", "config.worktree", "hooks", "info", "modules", "worktrees", "HEAD", "index", "packed-refs", `refs/heads/${input.base}`, `refs/remotes/${input.remote}/${input.base}`, "refs/orchid"]
-        .map((p) => path.join(git, ...p.split("/")))
-        .filter((p) => exists(p));
-    // Each stream worktree's pointers (its .git file, its admin folder's commondir and gitdir): an
-    // agent that rewrote one could make git Orchid runs outside the sandbox read a config it wrote.
-    const pointers = input.pointers ?? worktreePointers(wt);
-    const denyWrite = [...entries.map((e) => path.join(root, e)), path.join(root, ".orchid"), ...gitDenies, ...pointers];
+    const allowWrite = [wt, checksRoot(root), cache, tmp, ...input.config.extraWrite.map(expand)];
+    // The whole main checkout (and its .git, .orchid with the ledger, mirrors and backup.git), and the
+    // Claude Code files the orchestrator's session reads from its cwd.
+    const place = orchestratorPlace(root);
+    const denyWrite = [root, ...SESSION_FILES.map((f) => path.join(place, f)).filter((p) => exists(p))];
     // Other projects next to this one stay unread; this project, its worktrees and checks do not.
     const parent = path.dirname(root);
     // Only a folder of projects inside the home directory (~/Projects): never home itself, /tmp or /.
@@ -224,12 +203,16 @@ export function sandboxPlan(input) {
     const siblings = underHome && !underHome.startsWith("..") && !path.isAbsolute(underHome) && !path.relative(parent, tmp).match(/^(?!\.\.)/) ? [parent] : [];
     const linux = (input.platform ?? process.platform) === "linux";
     const sockets = linux ? socketDenies(input.env ?? process.env).filter((p) => p !== tmp && !tmp.startsWith(p + path.sep)) : [];
-    const denyRead = [...CREDENTIAL_PATHS.map(expand), ...siblings, ...sockets, ...input.config.extraDenyRead.map(expand)];
-    const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : [])];
+    // Claude Code's own folder (transcripts of every session, settings), Orchid's machine state (the
+    // job queue, account readings, update requests) and the daemon's mirrors of agents' clones.
+    const private_ = [path.join(home, ".claude"), path.join(home, ".local", "state", "orchid"), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git")];
+    const denyRead = [...CREDENTIAL_PATHS.map(expand), ...private_, ...siblings, ...sockets, ...input.config.extraDenyRead.map(expand)];
+    // Claude Code sources its shell snapshot from ~/.claude before each command.
+    const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots")];
     return {
         mode: "sandboxed",
         env,
-        mkdirs: [wt, checksRoot(root), cache, path.join(home, ".local", "state", "orchid")].filter((d) => d !== tmp),
+        mkdirs: [wt, checksRoot(root), cache].filter((d) => d !== tmp),
         fix: [],
         settings: {
             enabled: true,

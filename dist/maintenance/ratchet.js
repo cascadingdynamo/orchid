@@ -1,7 +1,8 @@
+import { baseRefs } from "../git/refs.js";
+import { execGit } from "../git/daemon-git.js";
 import { consumeAnswer, isYes, latestOwnerDecision } from "../ledger/answers.js";
 import { taskKind } from "../ledger/spec.js";
 import { effectiveMode } from "../ledger/modes.js";
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { areaOf, emptyBaseline, formatFinding, initialBaseline, judge, measure, plannedRegressions, projectAreas, readBaseline, updateBaseline, writeBaseline, } from "./health.js";
@@ -53,11 +54,11 @@ export function spikeHold(ledger, config, stream, force = false) {
     }
     return { notes };
 }
-const gitIn = (cwd) => (...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+const gitIn = (cwd) => (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
 /** Where the branch at `cwd` left `base` (main or master by default). */
 export function branchPoint(cwd, base) {
     const git = gitIn(cwd);
-    for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
+    for (const b of baseRefs(base)) {
         try {
             return git("merge-base", "HEAD", b).trim();
         }
@@ -75,7 +76,7 @@ export function branchPoint(cwd, base) {
  */
 export function branchStart(cwd, base) {
     const git = gitIn(cwd);
-    for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
+    for (const b of baseRefs(base)) {
         try {
             git("rev-parse", "--verify", "-q", `${b}^{commit}`);
         }
@@ -236,7 +237,7 @@ export function runHealthCheck(input) {
     if (input.task) {
         let commit = null;
         try {
-            commit = execFileSync("git", ["-C", input.cwd, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+            commit = execGit(["-C", input.cwd, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
         }
         catch {
             commit = null;

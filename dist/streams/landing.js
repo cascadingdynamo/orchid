@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execGit } from "../git/daemon-git.js";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseShell } from "../shell/shell.js";
@@ -7,7 +7,7 @@ function gitOut(g, args) {
     if (g.dir === UNKNOWN || g.unknown)
         return undefined;
     try {
-        return execFileSync("git", ["-C", g.dir, ...g.options, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...g.env } }).trim();
+        return execGit(["-C", g.dir, ...g.options, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...g.env } }).trim();
     }
     catch {
         return undefined;

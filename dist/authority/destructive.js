@@ -1,5 +1,5 @@
+import { execGit } from "../git/daemon-git.js";
 import { worktreesRoot } from "../git/admin.js";
-import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
@@ -271,7 +271,7 @@ export function destructiveCommand(command, scope) {
 export function gitWorkState(root, input) {
     const git = (args) => {
         try {
-            return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+            return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
         }
         catch {
             return "";

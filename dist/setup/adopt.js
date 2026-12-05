@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execGit } from "../git/daemon-git.js";
 import { writeProtected } from "../authority/protected-write.js";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -15,7 +15,7 @@ const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", ".orchid",
 const CODE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|rb|cs|cpp|c|h|vue|svelte|php|dart|lua|ex|exs|scala)$/;
 function git(root, ...args) {
     try {
-        return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     }
     catch {
         return undefined;

@@ -1,4 +1,5 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execGit } from "../git/daemon-git.js";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -67,7 +68,7 @@ export function projectAreas(ledger) {
 function listFiles(ctx) {
     let out = "";
     try {
-        out = execFileSync("git", ["ls-files"], { cwd: ctx.cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+        out = execGit(["ls-files"], { cwd: ctx.cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
     }
     catch {
         return [];

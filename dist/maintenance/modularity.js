@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execGit } from "../git/daemon-git.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
@@ -16,7 +16,7 @@ function meaningful(text, file) {
 }
 function trackedCode(cwd) {
     try {
-        return execFileSync("git", ["-C", cwd, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+        return execGit(["-C", cwd, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
             .split("\n")
             .filter((f) => CODE_FILE.test(f) && !TEST_FILE.test(f) && !generated(f))
             .slice(0, 5000);

@@ -1,5 +1,5 @@
+import { execGit } from "../git/daemon-git.js";
 import { isMainPlace } from "../git/admin.js";
-import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 /** Set by the CLI for itself while a supervisor runs (src/cli/app.ts): never inherited as power, only as its lack. */
@@ -24,7 +24,7 @@ function toplevel(cwd) {
     if (!existsSync(cwd))
         return undefined;
     try {
-        return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+        return execGit(["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
     }
     catch {
         return undefined;
