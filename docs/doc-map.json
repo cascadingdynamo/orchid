@@ -16,6 +16,7 @@
     { "name": "merging", "code": ["src/streams/merge.ts", "src/streams/land.ts", "src/streams/landed.ts", "src/streams/revert.ts", "src/forge/pulls.ts"], "docs": ["docs/guide/merging.md"] },
     { "name": "release", "code": ["src/release/**", "src/cli/release.ts"], "docs": ["docs/guide/releases.md"] },
     { "name": "setup", "code": ["src/setup/**", "src/init.ts"], "docs": ["README.md", "docs/guide/setup.md"] },
-    { "name": "updates", "code": ["src/update/**"], "docs": ["docs/guide/updates.md"] }
+    { "name": "updates", "code": ["src/update/**"], "docs": ["docs/guide/updates.md"] },
+    { "name": "honesty", "code": ["src/streams/work-state.ts", "src/streams/claims.ts", "src/streams/verify.ts", "src/streams/blind-review.ts", "src/streams/rework.ts", "src/ledger/selfcheck.ts", "src/cli/honesty.ts"], "docs": ["docs/guide/honesty.md"] }
   ]
 }

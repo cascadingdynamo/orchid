@@ -30,3 +30,5 @@ change code, check the comment above it still holds.
 
 ## Decisions
 One decision per file in docs/decisions/, with a one-line description, so each is read alone.
+
+<!-- orchid:verified 2026-12-05 -->

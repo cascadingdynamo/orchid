@@ -24,7 +24,7 @@ Orchid reads the times in code, so the same words always mean the same times: "e
 `Europe/Berlin`), or the machine's. A job missed while Orchid was down runs once when it is back.
 
 - `sweep` runs the health sweep; `summary` posts what happened since the last summary to #alerts
-  (tasks finished, runs, questions, warnings gone past, held jobs). Both run in Orchid and use
+  (tasks built and landed, runs, questions, warnings gone past, held jobs). Both run in Orchid and use
   no Claude usage.
 - Anything else is sent to the orchestrator as a message, so it uses Claude.
 

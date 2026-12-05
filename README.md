@@ -46,6 +46,8 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
   maintenance, standard checks, and docs that stay true.
 - [GitHub as the record](docs/guide/github.md): issues, milestones, epics and PR links, on
   GitHub, GitLab, Gitea or Forgejo.
+- [Built, landed, verified](docs/guide/honesty.md): no bare "done", claims that carry proof, the
+  done self-check, issue verification by a fresh agent, and blind review of landed streams.
 - [Landing streams on main](docs/guide/merging.md): `orchid stream pr`, Orchid merging its own
   PRs, `orchid stream merge` and `revert`, required CI checks, and why a local merge to main is
   refused.
