@@ -6,7 +6,7 @@
 
 Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 (`off`, `warn` or `block`; default `warn`), `maxStreams`, `lanes`, `usage`,
-`compactionsAllowed`, `pools`, `jobKinds`, `retryBudget`, `stallMinutes`,
+`compactionsAllowed`, `pools`, `jobKinds`, `worktreeSetup`, `retryBudget`, `stallMinutes`,
 `followUpCap`, `github` and `forge` (see the GitHub guide for other hosts), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
 
 ## Defaults
@@ -52,8 +52,30 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 - `contracts`: []
 - `release`: {"enabled":true,"preset":"semver","scheme":"semver","initial":"0.1....
 - `identity`: {"ui":["**/*.css","**/*.scss","**/*.less","**/*.tsx","**/*.jsx","**...
+- `worktreeSetup`: []
 - `jobKinds`: {"commit":{"pool":"test","patterns":[],"maxWaitMinutes":20},"look":...
 <!-- /orchid:generated -->
+
+## Fresh stream worktrees
+
+A worktree made by `git worktree add` has no installed dependencies, so a new stream's first
+build or test would fail on missing packages. `worktreeSetup` lists the commands that install
+them; `orchid init` and `orchid adopt` draft it from the lockfile (`package-lock.json`: `npm ci`;
+`pnpm-lock.yaml` and `yarn.lock`: the frozen-lockfile install; no lockfile: none).
+
+<!-- docs-check: ignore-next-block -->
+```json
+{ "worktreeSetup": ["npm ci"] }
+```
+
+- `orchid stream open <name> --worktree <path>` runs them once in that worktree, as `build` jobs
+  through the `orchid run` queue, and records the outcome in the ledger. A later open or run in
+  the same worktree does not repeat them. The main checkout is never set up this way.
+- `orchid run` in a stream worktree that was never set up (one given later with
+  `orchid stream update --worktree`) sets it up first.
+- If setup failed, the stream stays open, but `orchid run` there refuses (exit 78) and says
+  which command failed, where its log is, and to rerun it with `orchid stream setup <name>` once
+  the cause is fixed. The setup commands themselves still run.
 
 ## Checks for a project like kinetic
 

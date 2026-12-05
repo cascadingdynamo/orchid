@@ -42,6 +42,7 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid adr list`: Decision records on GitHub.
 - `orchid stream`: Streams: one branch in one worktree, one editing agent at a time.
 - `orchid stream open <name>`: Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode.
+- `orchid stream setup <name>`: Run the project's worktreeSetup commands (such as npm ci) in the stream's worktree again, after a failure or a change.
 - `orchid stream update <name>`: Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream.
 - `orchid stream note <name> <text>`: Add a line to the stream's notes, which every fresh agent in it reads.
 - `orchid stream list`
