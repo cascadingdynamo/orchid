@@ -806,7 +806,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // One record per decision: an open one for this task or topic is amended or superseded, never repeated.
       {
         const { openAdrsFor, refusal } = await import("../docs/adr.js");
-        const open = (await openAdrsFor({ ledger: p.ledger, root: p.paths.root, docs: cfg.docs, source: gh?.source, task: opts.task, topic })).filter((a) => !supersedes.includes(a.ref));
+        const look = (source?: IssueSource) => openAdrsFor({ ledger: p.ledger, root: p.paths.root, docs: cfg.docs, source, task: opts.task, topic });
+        // If the forge cannot be read, the record may land in docs/decisions/ (below), so check there.
+        const found = await look(gh?.source).catch((err: Error) => {
+          deps.err(`Could not list ADRs on the forge (${err.message.split("\n")[0]}); checking docs/decisions/ only.`);
+          return look(undefined);
+        });
+        const open = found.filter((a) => !supersedes.includes(a.ref));
         if (open.length) throw new Error(refusal(open));
       }
       // A new decision first looks for the ones it may repeat or contradict.
