@@ -46,7 +46,8 @@ already had at the merge base, and what warn mode would refuse is logged once pe
 finding, not on every run.
 
 `orchid health --task <id>` judges what the branch touched and records it for the done gate.
-It never runs per commit. Type and lint errors can block; file size, complexity, duplication,
+It never runs per commit. For an agent the daemon records it, while the lint, type and complexity
+commands run in the agent's own shell ([agents act through the daemon](authority.md#agents-act-through-the-daemon)). Type and lint errors can block; file size, complexity, duplication,
 coverage and lint warnings warn unless `health.blockVanity` is set.
 
 Build output and generated files (dist, build, vendor and node_modules folders, minified

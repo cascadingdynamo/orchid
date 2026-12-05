@@ -3,6 +3,8 @@
 <!-- orchid:description Every orchid command with its one-line description, generated from the CLI. -->
 
 Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid <command> --help` for its options.
+In an agent's session these run in Orchid's daemon, sent over its socket; see
+[Agents act through the daemon](authority.md#agents-act-through-the-daemon).
 
 <!-- orchid:generated commands -->
 - `orchid status`: Reconcile with git and live sessions, refresh STATE.md, and print the state.
