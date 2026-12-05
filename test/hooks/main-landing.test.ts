@@ -4,7 +4,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { homedir } from "node:os";
-import { expandPath, landsOnBase, runsStreamMerge, stripHeredocs, UNRESOLVED } from "../../src/streams/landing.js";
+import { parseShell } from "../../src/shell/shell.js";
+import { expandPath } from "../../src/shell/walk.js";
+import { landsOnBase, runsStreamMerge, UNRESOLVED } from "../../src/streams/landing.js";
 import { addWorktree, git, tempDir, tempRepo } from "../helpers.js";
 
 /** The pre-tool-use hook refuses local landings on main where streams land through PRs (#45). */
@@ -281,7 +283,8 @@ describe("refusing local landings on main", () => {
     expect(landsOnBase(`cat > notes.txt <<'EOF'\ngit status\nEOF\ngit push origin main`, repo, "main", "origin")).toBe("git push origin main");
     expect(landsOnBase(`git commit -m "$(cat <<'EOF'\nmsg\nEOF\n)" && git push origin main`, repo, "main", "origin")).toBe("git push origin main");
     expect(landsOnBase(`echo "$(cat <<'EOF'\nmsg\nEOF\n)$(git merge feat/x)"`, repo, "main", "origin")).toBe("git merge feat/x");
-    expect(stripHeredocs("cat <<'EOF'\ngit push\nEOF\necho done")).toBe("cat <<'EOF'\necho done");
+    const read = parseShell("cat <<'EOF'\ngit push\nEOF\necho done");
+    expect(read.ok && read.script.list.pipelines.map((p) => (p.items[0] as { words: { text: string }[] }).words.map((w) => w.text))).toEqual([["cat"], ["echo", "done"]]);
 
     const ci = repoWithCi();
     expect((await bash(ci, ci, `git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`)).decision).toBeUndefined();
@@ -333,6 +336,36 @@ describe("refusing local landings on main", () => {
     expect(r.reason).toContain("could not resolve");
     expect(r.reason).toContain("Use a literal path");
     expect((await bash(repo, wt, `cd "$(git rev-parse --show-toplevel)" && git status`)).decision).toBeUndefined();
+  });
+
+  it("reads commands as bash does before matching them, and fails closed on values it cannot know", async () => {
+    const repo = repoWithCi();
+    const wt = addWorktree(repo, "x");
+    // Matched on parsed names, not on the raw text.
+    expect((await bash(repo, repo, "gi''t merge feat/x")).decision).toBe("deny");
+    expect((await bash(repo, wt, "g\\it push origin HEAD:main")).decision).toBe("deny");
+    // Refs and branches named through expansions are unknown.
+    for (const command of ["B=main; git push origin HEAD:$B", `git push origin "$(echo main)"`, "git push origin HEAD:ma{in,}", "for b in main; do git push origin $b; done", "$GIT push origin main"]) {
+      expect(landsOnBase(command, wt, "main", "origin"), command).toContain("could not resolve");
+    }
+    const unknown = await bash(repo, wt, "B=main; git push origin HEAD:$B");
+    expect(unknown.decision).toBe("deny");
+    expect(unknown.reason).toContain("Write the branch or ref literally");
+    // Where commands run: subshells keep their cd, cd - and pushd/popd come back.
+    for (const command of ["(cd /tmp); git merge feat/x", "cd /tmp && cd - && git merge feat/x", "pushd /tmp; popd; git merge feat/x", "cd /tmp | cat; git merge feat/x"]) {
+      expect(landsOnBase(command, repo, "main", "origin"), command).toBeDefined();
+    }
+    // Arithmetic is not a heredoc; wrappers that hide a ref write are seen through or refused.
+    for (const command of ["echo $((1<<2))\ngit push origin main", "echo x | xargs git push", "flock /tmp/l git push origin main", "flock /tmp/l -c 'git push origin main'", "fish -c 'git push origin main'", "echo x | git update-ref --stdin", "watch git push origin main"]) {
+      expect(landsOnBase(command, wt, "main", "origin"), command).toBeDefined();
+    }
+    const unreadable = await bash(repo, repo, "case x in *) git merge feat/x;; esac");
+    expect(unreadable.decision).toBe("deny");
+    expect(unreadable.reason).toContain("cannot read");
+    // Everyday commands with expansions still pass.
+    for (const command of ["B=feat; echo $B", `git log "$X"`, "cd /tmp && cd - && git status", `git commit -m "$(date)"`, "echo $((1<<2))", "case x in *) ls;; esac"]) {
+      expect(landsOnBase(command, wt, "main", "origin"), command).toBeUndefined();
+    }
   });
 
   it("recognises orchid run through node and its built CLI", () => {

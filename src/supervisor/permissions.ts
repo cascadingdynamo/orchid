@@ -4,7 +4,7 @@ import path from "node:path";
 import { gateMode, type OrchidConfig } from "../config.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { READ_ONLY_NAMES, readOnlyProblem } from "./readonly.js";
-import { parseShell, type Redirect, type ShellProblem, type SimpleCommand } from "./shell.js";
+import { parseShell, type Command, type Redirect } from "../shell/shell.js";
 
 /**
  * Orchid's own permission policy for supervised sessions. Claude Code ignores a
@@ -49,15 +49,16 @@ const INSTEAD: [string[], string][] = [
 
 const instead = (name: string) => INSTEAD.find(([names]) => names.includes(name))?.[1];
 
-const PARSE_PROBLEM: Record<ShellProblem, (detail: string, worker: boolean) => string> = {
-  expansion: (d, worker) =>
+const PARSE_PROBLEM = {
+  expansion: (d: string, worker: boolean) =>
     d === "a backtick"
       ? "Backticks run as a command in bash, also inside double quotes: put text that holds backticks in single quotes."
       : `It expands \`${d}\` ($VAR, $( ) or $'...'), which Orchid cannot check before it runs. Put literal text in single quotes` +
         (worker ? "; for a script, write it to a file in your worktree with the Write tool and run that file." : "."),
-  subshell: (d) => `\`${d}\` starts a subshell or process substitution. Run the commands one after another with &&.`,
+  subshell: (d: string) => `\`${d}\` starts a subshell or process substitution. Run the commands one after another with &&.`,
+  group: () => "`{ ...; }` groups are not allowed. Run the commands one after another with &&.",
   background: () => "A lone & runs it in the background: use the Bash tool's run_in_background option instead.",
-  syntax: (d) => `Orchid could not read it (${d}). Write it as plain commands joined by &&.`,
+  syntax: (d: string) => `Orchid could not read it (${d}). Write it as plain commands joined by &&.`,
 };
 
 const startsWith = (words: string[], prefix: string) => {
@@ -96,25 +97,26 @@ const WRITES = new Set<Redirect["op"]>([">", ">>", ">|", "&>", "&>>"]);
 const DEVICES = new Set(["/dev/null", "/dev/stdout", "/dev/stderr"]);
 
 function redirectProblem(r: Redirect, scope: BashScope, cwd: string | undefined): string | undefined {
-  if (!WRITES.has(r.op) || DEVICES.has(r.target)) return undefined;
-  const file = resolveTarget(r.target, cwd);
+  const target = r.target.text;
+  if (!WRITES.has(r.op) || DEVICES.has(target)) return undefined;
+  const file = resolveTarget(target, cwd);
   if (scope.worktree && file && writesInside(scope.worktree, file)) return undefined;
   return scope.worktree
-    ? `\`${r.op} ${r.target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell (use an absolute path, or cd into your worktree first)"}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
-    : `\`${r.op} ${r.target}\` writes a file. Drop the redirect and read the output, or write the file with the Write tool.`;
+    ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell (use an absolute path, or cd into your worktree first)"}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
+    : `\`${r.op} ${target}\` writes a file. Drop the redirect and read the output, or write the file with the Write tool.`;
 }
 
-function commandProblem(c: SimpleCommand, piped: boolean, scope: BashScope): string | undefined {
-  const name = c.words[0];
+function commandProblem(words: string[], piped: boolean, scope: BashScope): string | undefined {
+  const name = words[0];
   if (!name) return "A redirect needs a command.";
   if (/^[A-Za-z_]\w*=/.test(name)) return `\`${name}\` sets a variable for the command: drop it, or ask the human to set it in the environment.`;
   // A program the human allowed runs with any arguments, as before read-only programs existed.
-  const configured = scope.prefixes.some((p) => startsWith(c.words, p));
+  const configured = scope.prefixes.some((p) => startsWith(words, p));
   if (configured && !piped) return undefined;
-  const ro = readOnlyProblem(c.words);
+  const ro = readOnlyProblem(words);
   if (ro === undefined) return undefined;
   if (configured) return `\`${name}\` would act on what is piped into it, which only read-only programs may (${READ_ONLY_NAMES.slice(0, 6).join(", ")} ...). Run it on its own.`;
-  if (ro) return `\`${c.words.join(" ").slice(0, 80)}\`: ${ro}`;
+  if (ro) return `\`${words.join(" ").slice(0, 80)}\`: ${ro}`;
   return `\`${name}\` is not allowed. ${instead(name) ?? ""}`.trim();
 }
 
@@ -126,19 +128,27 @@ function commandProblem(c: SimpleCommand, piped: boolean, scope: BashScope): str
  */
 export function judgeBash(command: string, scope: BashScope, worker = true): BashVerdict {
   const parsed = parseShell(command);
-  if (!parsed.ok) return { ok: false, problem: PARSE_PROBLEM[parsed.problem](parsed.detail, worker) };
+  if (!parsed.ok) return { ok: false, problem: PARSE_PROBLEM.syntax(parsed.error) };
+  const s = parsed.script;
+  // Anything whose effect is only known when it runs, or that hides commands in a subshell, is refused.
+  if (s.expansions.length) return { ok: false, problem: PARSE_PROBLEM.expansion(s.expansions[0]!, worker) };
+  if (s.subshells.length) return { ok: false, problem: PARSE_PROBLEM.subshell(s.subshells[0]!) };
+  if (s.groups) return { ok: false, problem: PARSE_PROBLEM.group() };
+  if (s.background) return { ok: false, problem: PARSE_PROBLEM.background() };
   let cwd = scope.cwd;
-  for (const pipeline of parsed.pipelines) {
-    const first = pipeline[0]!;
-    if (first.words[0] === "cd" && pipeline.length === 1 && !first.redirects.length) {
+  for (const pipeline of s.list.pipelines) {
+    const commands = pipeline.items as Command[];
+    const first = commands[0]!;
+    const words = (c: Command) => c.words.map((w) => w.text);
+    if (first.words[0]?.text === "cd" && commands.length === 1 && !first.redirects.length) {
       if (first.words.length > 2) return { ok: false, problem: "`cd` takes one directory." };
-      const to = first.words[1];
+      const to = first.words[1]?.text;
       cwd = to === undefined ? homedir() : to === "-" ? undefined : resolveTarget(to, cwd);
       continue;
     }
-    for (const [k, c] of pipeline.entries()) {
-      if (c.words[0] === "cd") return { ok: false, problem: "`cd` works only on its own, as in `cd <dir> && <command>`." };
-      const problem = commandProblem(c, k > 0, scope) ?? c.redirects.map((r) => redirectProblem(r, scope, cwd)).find(Boolean);
+    for (const [k, c] of commands.entries()) {
+      if (c.words[0]?.text === "cd") return { ok: false, problem: "`cd` works only on its own, as in `cd <dir> && <command>`." };
+      const problem = commandProblem(words(c), k > 0, scope) ?? c.redirects.map((r) => redirectProblem(r, scope, cwd)).find(Boolean);
       if (problem) return { ok: false, problem };
     }
   }
