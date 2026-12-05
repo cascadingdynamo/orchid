@@ -3,6 +3,7 @@ import { GitWorktreeSource, mainRepoRoot, type WorktreeSource } from "../git/wor
 import { Ledger, type LedgerOptions } from "./ledger.js";
 import { reconcile, worktreeViews, type ReconcileResult, type SessionProbe } from "./reconcile.js";
 import { renderStateMarkdown, writeStateFile, type Snapshot } from "./state.js";
+import { warningLine } from "./warnings.js";
 
 export interface ProjectPaths {
   root: string;
@@ -67,6 +68,7 @@ export class Project {
       tasks: this.ledger.listTasks(),
       openQuestions: this.ledger.listQuestions("open"),
       worktrees: views,
+      warnings: warningLine(this.ledger),
     };
     // STATE.md always uses the default view, whatever the caller asked to print.
     writeStateFile(this.paths.state, renderStateMarkdown(snapshot));

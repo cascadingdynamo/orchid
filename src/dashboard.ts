@@ -77,5 +77,5 @@ function renderBoard(board: Board): string {
   const waiting = `<p>Waiting for a stream: ready ${board.waiting.ready.length}, planned ${board.waiting.planned.length}, inbox ${board.waiting.inbox.length}.</p>`;
   return `<p>Stream slots: ${board.slots} of ${board.budget.cap}${cap}</p>${
     board.rows.length ? `<div class="wrap"><table><tr><th>Stream</th>${BOARD_STAGES.map((s) => `<th>${s}</th>`).join("")}</tr>${rows}</table></div>` : ""
-  }${waiting}`;
+  }${waiting}${board.warnings ? `<p>${escape(board.warnings)}</p>` : ""}`;
 }

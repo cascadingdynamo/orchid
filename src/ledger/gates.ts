@@ -1,7 +1,7 @@
 import { identityGate } from "../identity/identity.js";
 import { acceptanceGate, specGate } from "./spec.js";
 import { reviewGates } from "./review.js";
-import { acknowledge, formatWarning, GATE_FIX, getWarning, raiseWarning } from "./warnings.js";
+import { acknowledge, formatWarning, GATE_FIX, getWarning, raiseWarning, settleWarnings, warningId, type WarningInput } from "./warnings.js";
 import { plannedRegressions } from "../maintenance/health.js";
 import { ratchetGate } from "../maintenance/ratchet.js";
 import { docAreas, touchedWithoutDocs } from "../docs/docs.js";
@@ -246,7 +246,7 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         const accepted = acceptanceGate(ctx.ledger, task, task.plan_path ?? planPath(ctx.orchidDir, task.id), cwd);
         if (accepted) return accepted;
         // Modularity and comment hygiene on what the branch adds.
-        const reviewed = reviewGates(ctx.ledger, ctx.config, task, cwd);
+        const reviewed = reviewGates(ctx.ledger, ctx.config, task, cwd, state.commit);
         if (reviewed) return reviewed;
         // Docs: code their docs cover changed, and no doc did (warn by default).
         const stale = touchedWithoutDocs(cwd, docAreas(cwd, ctx.config.docs));
@@ -267,9 +267,14 @@ export interface GateOutcome extends GateResult {
   warning?: string;
 }
 
+/** A gate's reason without commit hashes, so the same problem on a new commit is the same warning. */
+const stableSpot = (reason: string) => reason.replace(/\b[0-9a-f]{7,40}\b/g, "<commit>");
+
 /**
  * Apply the enforcement mode to a gate result: off ignores it, warn logs
  * `gate.would_block` and lets the move through, block refuses. `force` (owner only) always passes and is logged.
+ * Each try of a move settles the warnings earlier tries of it raised: the gates ran again, so a
+ * warning they no longer give is resolved.
  */
 export function enforce(
   ledger: Ledger,
@@ -279,7 +284,10 @@ export function enforce(
   result: GateResult,
   options: { force?: boolean; actor?: string; reason?: string; requireReason?: boolean; hookCommand?: string } = {},
 ): GateOutcome {
-  if (result.ok || mode === "off") return { ...result, applied: true };
+  const rule = result.gate ?? "gate";
+  const input: WarningInput | undefined = result.ok ? undefined : { rule, task: task.id, message: result.reason ?? "", fix: GATE_FIX[rule] ?? "see the message.", spot: stableSpot(result.reason ?? ""), move: to };
+  settleWarnings(ledger, task.id, (w) => w.move === to, input && mode === "warn" ? [warningId(input)] : [], options.actor ?? "agent");
+  if (result.ok || mode === "off" || !input) return { ...result, applied: true };
   const payload = { gate: result.gate ?? null, task: task.id, from: task.status, to, reason: result.reason };
   if (options.force) {
     ledger.logEvent("gate.forced", payload, options.actor);
@@ -287,8 +295,7 @@ export function enforce(
   }
   if (mode === "warn") {
     // The warn-mode standard: a specific warning with an id; an agent goes ahead only with a reason.
-    const rule = result.gate ?? "gate";
-    const raised = raiseWarning(ledger, { rule, task: task.id, message: result.reason ?? "", fix: GATE_FIX[rule] ?? "see the message.", spot: result.reason }, { hookCommand: options.hookCommand });
+    const raised = raiseWarning(ledger, input, { hookCommand: options.hookCommand });
     const stored = getWarning(ledger, raised.id)!;
     if (!stored.reason && options.reason) acknowledge(ledger, raised.id, options.reason, options.actor ?? "agent");
     const known = getWarning(ledger, raised.id)!;
