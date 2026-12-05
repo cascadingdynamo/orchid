@@ -144,6 +144,9 @@ describe("orchid stream merge", () => {
     let r = await w.orchid("stream", "merge", "parser");
     expect(r.code).toBe(1);
     expect(r.err).toContain("parser has no PR. Open it with orchid stream pr parser.");
+    const worker = await runCli(["stream", "merge", "parser"], { cwd: w.repo, env: { ORCHID_ROLE: "worker" }, out: () => undefined, err: () => undefined, pulls: w.pulls, ci: w.ci }).catch(() => 1);
+    expect(worker).toBe(1);
+    expect(w.pulls.calls).toEqual(["find orchid/parser"]);
 
     await w.orchid("stream", "pr", "parser");
     const sha = w.head();

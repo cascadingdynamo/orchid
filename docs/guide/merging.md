@@ -27,7 +27,7 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    The forge merges only that commit, so a push after the checks can't slip in. Then the stream
    is marked merged, waiting streams open, open streams get a "merge main in" task, and a clean
    main checkout is fast-forwarded to `origin/main`. Merging still waits for your say-so: the
-   orchestrator runs it after you approve, as before.
+   orchestrator runs it after you approve, as before, and a worker is refused.
 3. **`orchid stream update <stream> --status merged`** is refused unless the stream's PR is
    merged on the forge (if you merged it there yourself, this records it). `--force` does not
    skip that; it only passes a `pr_links` refusal.

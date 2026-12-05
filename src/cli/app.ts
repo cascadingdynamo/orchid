@@ -964,6 +964,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .command("merge <name>")
     .description("Merge the stream's PR through the forge, once its tasks are done and the required CI checks on its head are green; then mark the stream merged.")
     .action(async (name: string) => {
+      // Merging waits for the owner: the orchestrator runs it once they approve, never a worker.
+      if (deps.env.ORCHID_ROLE === "worker") throw new Error("Workers do not merge streams. Open or update the PR with orchid stream pr; the orchestrator merges it once the owner approves.");
       const { p, env, ci } = mergeEnv();
       if (!p.ledger.getStream(name)) throw new Error(`No stream ${name}.`);
       if (p.ledger.getStream(name)!.status === "merged") return deps.out(`${name}: merged`);
