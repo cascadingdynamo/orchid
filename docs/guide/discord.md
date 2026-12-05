@@ -12,7 +12,8 @@ Optional: without it Orchid runs in the terminal (`orchid supervise --no-discord
 2. Create text channels `#inbox`, `#orchestrator`, `#alerts`, `#activity`, and a forum
    channel `tasks`, or let Orchid create them: `orchid supervise` creates any that are
    missing when it starts (and `orchid discord setup` does it on its own). Mute `#activity` and `tasks`.
-   They all go in an `Orchid` category (see [Channels by id](#channels-by-id-in-a-category)).
+   They all go in the project's category, `Orchid · <project>` (see [Channels by id](#channels-by-id-in-a-category));
+   Orchid only adopts channels by name inside that category.
 3. In the Discord developer portal, create an application and a bot, and give the bot
    Orchid's icon, `assets/brand/orchid-icon.png`, as its avatar. Turn on the Message
    Content intent (needed to read `#orchestrator`). Invite it with the `bot` and
@@ -118,8 +119,26 @@ rename channels or move them around without breaking anything.
 
 - A saved channel that was deleted is made again, in the category. `#alerts` says which ones,
   and the board is reposted.
-- New channels and channels found by name go into the category: `Orchid`, or `Orchid · <project>`
-  with several projects.
+- Channels are found by name only inside the project's category, `Orchid · <project>`. New
+  channels go there too.
 - If you move a channel out of the category, Orchid leaves it there. `orchid discord setup`
   moves everything back (`--category <name>` picks the category, `--no-category` uses none).
 - If the category is deleted, Orchid makes it again and puts its channels back in it.
+
+## Several projects on one server
+
+Each project can run its own `orchid supervise` on the same machine, with the same bot token and
+server. Each gets its own category, `Orchid · <project>`, with the same channel names inside
+(`#inbox`, `#orchestrator`, `#alerts`, `#activity`, `tasks`).
+
+- A machine-wide record in the account file (`account.db`) says which project claimed which
+  category and channels. A project never takes, uses or moves another project's channel, and
+  finds channels by name only inside its own category.
+- Buttons, forms, replies, reactions and `/orchid` commands are handled by the project whose
+  category they were used in, and by no other. Used anywhere else, `/orchid status` is answered
+  once, and other commands reply "Use this in a project's channels."
+- The bot's status joins the projects: `kinetic: 2 waiting · orchid: idle`.
+- The `/orchid` commands are registered once for the server, not by every start.
+
+The reasons are in [the decision](../decisions/2026-12-05-one-category-per-project-on-a-shared-server.md).
+
