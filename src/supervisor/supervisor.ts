@@ -22,7 +22,8 @@ import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
 import { actorRuns, idleRefusal, idleState, isIdle, trace } from "../actors/index.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, ToolPermission, UsageLimitInfo } from "./session.js";
-import { approve, backupTick, before, MODE_SETTING, prepareSandbox } from "./sandboxing.js";
+import { approve, backupTick, before, prepareSandbox } from "./sandboxing.js";
+import { MODE_SETTING } from "../authority/sandbox.js";
 import type { SandboxPlan } from "../authority/index.js";
 
 export type ClearReason = "task_boundary" | "compaction" | "context" | "manual" | "update";

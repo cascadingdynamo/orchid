@@ -14,12 +14,7 @@ import { orchidRoot } from "../update/update.js";
  * what it sets up before a session starts, and what it does around each tool call.
  */
 
-/** Where the ledger keeps the mode the current session runs in, for `orchid status`, Discord and doctor. */
-export const MODE_SETTING = "sandbox.mode";
-
-/** The lasting label for agents running without the OS sandbox. */
-import { UNSANDBOXED_BADGE } from "../authority/sandbox.js";
-export { UNSANDBOXED_BADGE };
+export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 
 /** Move the admin folders of worktrees Orchid's agents use out of .git/worktrees (src/git/admin.ts). */
 function relocateAll(root: string): void {
@@ -52,12 +47,6 @@ export function prepareSandbox(root: string, config: OrchidConfig, support: Sand
   relocateAll(root);
   // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
   return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot() });
-}
-
-/** One line for status and Discord, or undefined when sandboxed. */
-export function modeBadge(ledger: Ledger): string | undefined {
-  const mode = ledger.getSetting(MODE_SETTING);
-  return mode === "restricted" ? UNSANDBOXED_BADGE : mode === "refused" ? "Unsandboxed: agents stopped" : undefined;
 }
 
 /** Snapshot an agent's place before its command and say what is uncommitted there. Fails closed. */

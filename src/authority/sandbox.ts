@@ -341,3 +341,11 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
 
 /** The lasting label for agents running without the OS sandbox: Discord presence, the board, `orchid status`, doctor. */
 export const UNSANDBOXED_BADGE = "Unsandboxed: restricted";
+
+/** Where the ledger keeps the mode the current session runs in, for `orchid status`, Discord and doctor. */
+export const MODE_SETTING = "sandbox.mode";
+
+/** The lasting badge for status and Discord, or undefined when agents run sandboxed (or not at all). */
+export function modeBadge(ledger: { getSetting(key: string): string | undefined }): string | undefined {
+  return ledger.getSetting(MODE_SETTING) === "restricted" ? UNSANDBOXED_BADGE : undefined;
+}

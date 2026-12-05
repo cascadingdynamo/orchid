@@ -1,3 +1,4 @@
+import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
 import { streamSandbox } from "../sandbox/sandbox.js";
 import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
@@ -326,10 +327,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const p = open();
       const { snapshot, result } = p.snapshot({ reconcile: opts.reconcile, showAll: opts.all });
       if (opts.json) {
-        json({ ...snapshot, reconcile: result ?? null });
+        json({ ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, reconcile: result ?? null });
         return;
       }
-      const notes = [...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)))];
+      const badge = modeBadge(p.ledger);
+      const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)))];
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
     });

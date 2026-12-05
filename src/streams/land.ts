@@ -1,3 +1,4 @@
+import { modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { protectedChange } from "../authority/index.js";
@@ -210,10 +211,15 @@ export async function landReady(env: LandEnv): Promise<LandReport[]> {
           continue;
         }
       }
-      const r = await landStream(env, s.id);
-      report = r.merged
-        ? { stream: s.id, action: "merged", pr: r.pr?.number, lines: [`Merged PR #${r.pr?.number} for ${s.id} into ${baseOf(config)}.`, ...r.after] }
-        : { stream: s.id, action: "waiting", pr: r.pr?.number, lines: r.problems };
+      if (modeBadge(ledger)) {
+        // Restricted mode (no OS sandbox): nothing merges without the owner's yes (docs/guide/sandbox.md).
+        report = { stream: s.id, action: "waiting", pr: pr.number, lines: [`${UNSANDBOXED_BADGE}: PR #${pr.number} merges only when you say so (orchid stream merge ${s.id}).`] };
+      } else {
+        const r = await landStream(env, s.id);
+        report = r.merged
+          ? { stream: s.id, action: "merged", pr: r.pr?.number, lines: [`Merged PR #${r.pr?.number} for ${s.id} into ${baseOf(config)}.`, ...r.after] }
+          : { stream: s.id, action: "waiting", pr: r.pr?.number, lines: r.problems };
+      }
     } catch (err) {
       report = { stream: s.id, action: "waiting", lines: [(err as Error).message.split("\n")[0]!] };
     }
