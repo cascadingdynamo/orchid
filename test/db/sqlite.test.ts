@@ -75,6 +75,18 @@ describe("sqlite wrapper", () => {
     expect(count()).toBe(0);
   });
 
+  it("keeps the original error when the inner work already ended the transaction", () => {
+    expect(() =>
+      db.transaction(() => {
+        db.transaction(() => {
+          db.exec("ROLLBACK");
+          throw new Error("original");
+        })();
+      })(),
+    ).toThrow("original");
+    expect(db.inTransaction).toBe(false);
+  });
+
   it("immediate takes the write lock up front", () => {
     const other = new Database(path.join(dir, "t.db"));
     other.pragma("busy_timeout = 0");

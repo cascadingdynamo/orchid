@@ -92,8 +92,16 @@ export default class Database {
           this.raw.exec(`RELEASE ${name}`);
           return out;
         } catch (err) {
-          this.raw.exec(`ROLLBACK TO ${name}`);
-          this.raw.exec(`RELEASE ${name}`);
+          // SQLite may already have rolled back the whole transaction (SQLITE_FULL, an
+          // interrupt); then the savepoint is gone. Keep the original error either way.
+          if (this.raw.isTransaction) {
+            try {
+              this.raw.exec(`ROLLBACK TO ${name}`);
+              this.raw.exec(`RELEASE ${name}`);
+            } catch {
+              /* the outer transaction's rollback cleans up */
+            }
+          }
           throw err;
         } finally {
           this.savepoints--;
@@ -105,7 +113,13 @@ export default class Database {
         this.raw.exec("COMMIT");
         return out;
       } catch (err) {
-        if (this.raw.isTransaction) this.raw.exec("ROLLBACK");
+        if (this.raw.isTransaction) {
+          try {
+            this.raw.exec("ROLLBACK");
+          } catch {
+            /* keep the original error */
+          }
+        }
         throw err;
       }
     };
