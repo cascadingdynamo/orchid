@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/orchid-horizontal.png">
+    <img src="assets/brand/orchid-horizontal-transparent.png" alt="Orchid: persistent agent orchestration" width="520">
+  </picture>
+</p>
+
 # orchid
 
 Orchid supervises a long-running Claude Code orchestrator so it can be cleared and reloaded at
