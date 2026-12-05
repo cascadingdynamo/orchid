@@ -9,6 +9,7 @@ import { ALL, streamMode } from "./modes.js";
 
 export const KNOWN_GATES = [
   "promote",
+  "docs",
   "plan",
   "approval",
   "order",

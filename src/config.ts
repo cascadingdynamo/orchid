@@ -1,3 +1,4 @@
+import { docsConfig, type DocsConfig } from "./docs/docs.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { DEFAULT_BUGS, type BugsConfig } from "./bugs/bugs.js";
@@ -185,6 +186,8 @@ export interface OrchidConfig {
    * "docs-check", "contract-kits" (with `contracts`), and "risk-review" (review depth by risk).
    */
   standards: string[];
+  /** Doc staleness and size checks (`orchid docs`): which docs cover which code, hubs, history, thresholds. */
+  docs: DocsConfig;
   /** Contract test kits: every file in a registry needs its kit's tests ({name} is the file's base name). */
   contracts: { registry: string; tests: string }[];
   /** Claude Code plugins every session in this project needs, as "name@marketplace". `orchid init` enables them; `orchid skills` flags missing ones. */
@@ -224,6 +227,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   skillBash: ["node", "npx", "python3", "python", "ls", "cat", "head", "tail", "wc", "jq", "grep", "find"],
   requiredPlugins: [],
   health: healthConfig(undefined),
+  docs: docsConfig(undefined),
   maintenance: { share: 0.2, windowDays: 7, sweepDays: 7, pollWinners: 2 },
   standards: ["risk-review"],
   contracts: [],
@@ -253,6 +257,7 @@ export function loadConfig(root: string): OrchidConfig {
     throw new Error(`${CONFIG_FILE}: contextThreshold must be between 0 and 1, got ${config.contextThreshold}`);
   }
   config.health = healthConfig((raw as { health?: Partial<HealthConfig> }).health);
+  config.docs = docsConfig((raw as { docs?: Partial<DocsConfig> }).docs);
   try {
     new RegExp(config.health.include);
   } catch {
@@ -387,7 +392,7 @@ export function loadConfig(root: string): OrchidConfig {
  * Gates added after the first block-mode projects, which stay in warn until a project sets them
  * itself, whatever its `enforcement` (Marc: "keep warn mode as the default for new gates").
  */
-export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better"]);
+export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs"]);
 
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
 export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, gate?: string): Enforcement {

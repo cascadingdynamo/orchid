@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { ownsPath } from "../streams/next.js";
+import { checkOrphans, checkReferences, docAreas } from "../docs/docs.js";
 
 /**
  * kinetic's standard checks, as presets any project can turn on (`standards` in the config):
@@ -48,30 +49,10 @@ function mergeBase(cwd: string, base?: string): string | undefined {
   return undefined;
 }
 
-/** Links and backticked paths in the docs that point at nothing. */
-export function docsCheck(root: string, config: Pick<OrchidConfig, "rules" | "roadmap">): StandardFinding[] {
-  const out: StandardFinding[] = [];
-  const docs = git(root, "ls-files", "*.md").split("\n").filter(Boolean);
-  const named = new Set([...config.rules, config.roadmap]);
-  for (const doc of docs) {
-    const file = path.join(root, doc);
-    if (!existsSync(file)) continue;
-    const text = readFileSync(file, "utf8").replace(/```[\s\S]*?```/g, "");
-    for (const m of text.matchAll(/\]\(([^)\s]+)\)/g)) {
-      const target = m[1]!.split("#")[0]!;
-      if (!target || /^[a-z]+:/i.test(target) || target.startsWith("<")) continue;
-      const resolved = target.startsWith("/") ? path.join(root, target) : path.resolve(path.dirname(file), target);
-      if (!existsSync(resolved)) out.push({ standard: "docs-check", file: doc, message: `links to ${target}, which does not exist` });
-    }
-    // In the rules files and the roadmap, every backticked path must exist.
-    if (named.has(doc)) {
-      for (const m of text.matchAll(/`([\w.@-]+(?:\/[\w.@-]+)+\.\w{1,5})`/g)) {
-        if (/[*{}<>]/.test(m[1]!)) continue;
-        if (!existsSync(path.join(root, m[1]!))) out.push({ standard: "docs-check", file: doc, message: `names ${m[1]}, which does not exist` });
-      }
-    }
-  }
-  return out;
+/** References in the docs that point at nothing, and orphan docs (the full set is `orchid docs check`). */
+export function docsCheck(root: string, config: Pick<OrchidConfig, "docs">): StandardFinding[] {
+  const areas = docAreas(root, config.docs);
+  return [...checkReferences(root, config.docs), ...checkOrphans(root, config.docs, areas)].map((f) => ({ standard: "docs-check", file: f.file, message: `${f.line ? `line ${f.line}: ` : ""}${f.message}` }));
 }
 
 /** Every registry entry needs its kit's tests: `tests` with {name} replaced by the file's base name. */

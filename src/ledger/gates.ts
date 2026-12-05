@@ -1,5 +1,6 @@
 import { plannedRegressions } from "../maintenance/health.js";
 import { ratchetGate } from "../maintenance/ratchet.js";
+import { docAreas, touchedWithoutDocs } from "../docs/docs.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { regressionTestCheck } from "../bugs/bugs.js";
@@ -232,6 +233,9 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       if (ctx.config) {
         const ratchet = ratchetGate(ctx.ledger, ctx.config, task, state.commit);
         if (ratchet) return ratchet;
+        // Docs: code their docs cover changed, and no doc did (warn by default).
+        const stale = touchedWithoutDocs(cwd, docAreas(cwd, ctx.config.docs));
+        if (stale.length) return { ok: false, reason: stale.map((f) => f.message).join(" "), gate: "docs" };
       }
       return { ok: true };
     }

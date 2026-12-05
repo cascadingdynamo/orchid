@@ -4,7 +4,8 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { checkMove, enforce } from "../ledger/gates.js";
-import { relPath, searchBeforeCreate } from "../reuse/guard.js";
+import { checkoutRoot, relPath, searchBeforeCreate } from "../reuse/guard.js";
+import { areasFor, docAreas } from "../docs/docs.js";
 import { checkEdit } from "../checks/checks.js";
 import { writeHandoff } from "../streams/heal.js";
 import { activeEditor } from "../streams/next.js";
@@ -257,6 +258,18 @@ export function subagentStop(payload: HookPayload, ctx: HookContext): HookResult
   return OK;
 }
 
+function docsNudge(ctx: HookContext, file: string, session: string): string | undefined {
+  if (effectiveMode(ctx.project.ledger, ctx.config, "docs") === "off") return undefined;
+  const root = checkoutRoot(file, ctx.project.paths.root);
+  const rel = relPath(file, root);
+  if (!rel || rel.endsWith(".md")) return undefined;
+  const areas = areasFor(rel, docAreas(root, ctx.config.docs));
+  const fresh = areas.filter((a) => !ctx.project.ledger.getSetting(`docs.nudged:${session}:${a.name}`));
+  if (!fresh.length) return undefined;
+  for (const a of fresh) ctx.project.ledger.setSetting(`docs.nudged:${session}:${a.name}`, "1");
+  return `Orchid: ${rel} is described by ${[...new Set(fresh.flatMap((a) => a.docs))].join(", ")}. If this change alters what they say, update them in this task; if not, add a commit trailer "Docs: unaffected — <reason>".`;
+}
+
 /** Let the call through, and add a note to the agent's context next to the tool result. */
 function withContext(text: string): HookResult {
   return { exitCode: 0, stdout: json({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: text } }) };
@@ -333,6 +346,9 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     const verdict = checkEdit(ctx.project.ledger, ctx.config, rel, tool, input as Record<string, unknown>);
     if (verdict.deny) return deny(verdict.deny);
     if (verdict.context && hookRole(payload, ctx) !== "orchestrator") return withContext(verdict.context);
+    // A worker editing code that docs cover: one nudge per session and area to update them.
+    const nudge = file && hookRole(payload, ctx) !== "orchestrator" ? docsNudge(ctx, file, payload.agent_id ?? payload.session_id ?? "") : undefined;
+    if (nudge) return withContext(nudge);
   }
 
   if (hookRole(payload, ctx) !== "orchestrator") return OK;

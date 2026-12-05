@@ -63,8 +63,8 @@ optional dashboard over Tailscale.
 From the design doc "Orchid: work and test scheduling design". Done when the orchestrator
 works through a roadmap in streams via `orchid next`, every task reaches done only with a
 passing `orchid run`, a usage limit pauses and resumes it, and a stalled worker is replaced
-without help. Not built yet: milestones and epics (`orchid plan sync`), aging, 7-day pacing,
-git pre-commit and pre-push hooks.
+without help. Milestones and epics came later, through GitHub (phase 8). Not built yet: aging,
+7-day pacing, git pre-commit and pre-push hooks.
 
 ## Test locally
 

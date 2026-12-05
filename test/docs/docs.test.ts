@@ -1,0 +1,123 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli/app.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { checkGenerated, checkSizes, docAreas, docsConfig, markVerified, regenerate, sizeReport, staleDocs, touchedWithoutDocs } from "../../src/docs/docs.js";
+import { preToolUse } from "../../src/hooks/handlers.js";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+
+function write(repo: string, file: string, text: string) {
+  mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+  writeFileSync(path.join(repo, file), text);
+}
+const commit = (repo: string, msg = "chore: x") => {
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", msg);
+};
+
+function repoWithDocs() {
+  const repo = tempRepo();
+  write(repo, "docs/parser.md", "<!-- orchid:covers src/parser/** -->\n# Parser\n\nHow it parses.\n");
+  write(repo, "README.md", "# App\n\nSee [the parser](docs/parser.md).\n");
+  write(repo, "src/parser/index.ts", "export const a = 1;\n");
+  commit(repo);
+  return repo;
+}
+
+describe("doc staleness", () => {
+  it("flags a branch that changed covered code without its doc, unless a trailer says why", () => {
+    const repo = repoWithDocs();
+    const config = docsConfig(undefined);
+    git(repo, "checkout", "-q", "-b", "feat/x");
+    write(repo, "src/parser/index.ts", "export const a = 2;\n");
+    write(repo, "src/parser/index.test.ts", "test\n");
+    commit(repo);
+    const areas = docAreas(repo, config);
+    expect(areas).toEqual([{ name: "docs/parser.md", code: ["src/parser/**"], docs: ["docs/parser.md"] }]);
+    expect(touchedWithoutDocs(repo, areas)[0]!.message).toContain("src/parser/index.ts");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "chore: y\n\nDocs: unaffected — internal rename");
+    expect(touchedWithoutDocs(repo, areas)).toEqual([]);
+  });
+
+  it("a doc goes stale after enough commits to its code, and verifying it resets the count", () => {
+    const repo = repoWithDocs();
+    const config = docsConfig({ staleAfterCommits: 3 });
+    for (let i = 0; i < 3; i++) {
+      write(repo, "src/parser/index.ts", `export const a = ${i + 10};\n`);
+      commit(repo);
+    }
+    const areas = docAreas(repo, config);
+    expect(staleDocs(repo, areas, config)).toMatchObject([{ file: "docs/parser.md", commits: 3 }]);
+    markVerified(repo, "docs/parser.md", "2999-01-01");
+    expect(readFileSync(path.join(repo, "docs/parser.md"), "utf8")).toContain("<!-- orchid:verified 2999-01-01 -->");
+    expect(staleDocs(repo, areas, config)).toEqual([]);
+  });
+
+  it("regenerates generated sections and reports out-of-date ones", () => {
+    const repo = repoWithDocs();
+    write(repo, "docs/parser.md", "# Parser\n\n<!-- orchid:generated list -->\nold\n<!-- /orchid:generated -->\n");
+    commit(repo);
+    const config = docsConfig(undefined);
+    const gens = { list: () => "- a\n- b" };
+    expect(checkGenerated(repo, config, gens)).toMatchObject([{ file: "docs/parser.md", line: 3 }]);
+    expect(regenerate(repo, config, gens)).toEqual(["docs/parser.md"]);
+    expect(checkGenerated(repo, config, gens)).toEqual([]);
+    expect(checkGenerated(repo, config, {})[0]!.message).toContain('no generator named "list"');
+  });
+
+  it("sizes the kinetic way: hubs that grow, docs that grew by a quarter, optional caps", () => {
+    const repo = repoWithDocs();
+    git(repo, "checkout", "-q", "-b", "feat/x");
+    write(repo, "README.md", "# App\n\nSee [the parser](docs/parser.md).\n" + "more\n".repeat(30));
+    write(repo, "docs/parser.md", "# Parser\n" + "detail\n".repeat(30));
+    commit(repo);
+    const found = checkSizes(repo, docsConfig(undefined));
+    expect(found.find((f) => f.file === "README.md")!.message).toContain("It is a hub");
+    expect(found.find((f) => f.file === "docs/parser.md")!.message).toContain("Split it by topic");
+    expect(checkSizes(repo, docsConfig({ growth: 100, maxLines: { "docs/**": 10 } }))).toMatchObject([{ file: "docs/parser.md", message: expect.stringContaining("cap of 10") }]);
+    const report = sizeReport(repo, docsConfig(undefined), []);
+    expect(report).toContain("| README.md | 33 | 3 | +30 | largest, grew >25%, hub | - |");
+    expect(report).toContain("largest");
+  });
+});
+
+describe("docs in the workflow", () => {
+  it("nudges a worker once per area before it edits covered code", () => {
+    const repo = repoWithDocs();
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const ctx = { project, config: DEFAULT_CONFIG, env: { ORCHID_ROLE: "worker" } };
+    const edit = (agent: string) => preToolUse({ tool_name: "Edit", agent_id: agent, tool_input: { file_path: path.join(repo, "src/parser/index.ts"), old_string: "1", new_string: "2" } } as never, ctx);
+    const first = edit("a1");
+    expect(first.stdout).toContain("docs/parser.md");
+    expect(edit("a1").stdout ?? "").not.toContain("docs/parser.md");
+    expect(edit("a2").stdout).toContain("docs/parser.md");
+    project.close();
+  });
+
+  it("the done gate warns when covered code changed without its doc", async () => {
+    const repo = repoWithDocs();
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement: "block" }));
+    commit(repo);
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    project.ledger.addTask({ id: "T1", title: "x", status: "verifying" });
+    git(repo, "checkout", "-q", "-b", "feat/x");
+    write(repo, "src/parser/index.ts", "export const a = 3;\n");
+    commit(repo);
+    const err: string[] = [];
+    const env = { ORCHID_JOBS_DB: path.join(tempDir(), "jobs.db") };
+    const cli = (...a: string[]) => runCli(a, { cwd: repo, env, out: () => undefined, err: (s) => err.push(s), echoRuns: false });
+    await cli("run", "test", "--task", "T1", "--", "true");
+    expect(await cli("task", "done", "T1")).toBe(0);
+    expect(err.join("\n")).toMatch(/Warning.*none of its docs/);
+    project.close();
+  });
+
+  it("Orchid's own docs pass the check", async () => {
+    const out: string[] = [];
+    const code = await runCli(["docs", "check", "--strict"], { cwd: process.cwd(), env: {}, out: (s) => out.push(s), err: (s) => out.push(s), echoRuns: false });
+    expect(out.join("\n")).toBe("Docs: nothing stale, broken or overgrown.");
+    expect(code).toBe(0);
+  });
+});

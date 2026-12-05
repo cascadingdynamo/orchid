@@ -36,6 +36,7 @@ import { ADR_LABEL, adrBody, renderRoadmap } from "../github/roadmap.js";
 import { findDuplicate, findOpenQuestion } from "../ledger/inbox.js";
 import { registerUpdateCommand } from "./update.js";
 import { registerMaintenanceCommands } from "./maintain.js";
+import { registerDocsCommands } from "./docs.js";
 import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
 import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
@@ -1397,6 +1398,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   registerUpdateCommand(program, deps, (code) => (hookExit = code));
   registerMaintenanceCommands(program, { deps, open, json, refresh, setExit: (code) => (hookExit = code) });
+  registerDocsCommands(program, deps, (code) => (hookExit = code));
 
   program
     .command("skills")

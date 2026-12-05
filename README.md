@@ -141,6 +141,7 @@ Orchid uses the `gh` login on your machine and stores no GitHub token. Every
   is closed as not planned. A bug that comes back gets a comment and its issue reopens.
 - **PRs.** A stream's PR must say `Closes #n` for each of its tasks' issues. The
   `pr_links` gate warns (or, in block mode, refuses `stream update --status merged`
+  <!-- docs-check: ignore-next-line -->
   without `--force`). `orchid init` writes `.github/pull_request_template.md` asking for
   the issues, the plan and the decision record.
 - **Projects board (optional).** Set `github.project` to `{"owner": "you", "number": 3}`
@@ -219,6 +220,7 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 Projects that already have their own architecture and lint commands run them as evidence;
 Orchid adds the rules that were only written in prose. For example:
 
+<!-- docs-check: ignore-next-block -->
 ```json
 {
   "reuse": { "protected": ["apps/desktop/src/ui/look/", "apps/desktop/src/ui/kit/"] },
@@ -238,8 +240,8 @@ Orchid adds the rules that were only written in prose. For example:
 }
 ```
 
-With that, `orchid task done` needs a passing `orchid check`, `orchid run arch -- npm run arch`
-and `orchid run lint -- npm run lint` on the head commit, besides the tests. Move a gate to
+<!-- docs-check: ignore-next-line -->
+With that, `orchid task done` needs a passing `orchid check`, `orchid run arch -- npm run arch` and `orchid run lint -- npm run lint` on the head commit, besides the tests. Move a gate to
 `block` once `orchid gates report` shows it has stopped firing.
 
 The ledger is `.orchid/orchid.db` under the main worktree, shared by every worktree, and

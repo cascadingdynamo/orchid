@@ -105,7 +105,13 @@ describe("standard checks", () => {
     write(repo, "test/contracts/alpha.test.ts", "x\n");
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", "docs: things");
-    expect(docsCheck(repo, DEFAULT_CONFIG).map((f) => `${f.file}: ${f.message}`)).toEqual(["CLAUDE.md: names src/ghost.ts, which does not exist", "docs/a.md: links to missing.md, which does not exist"].sort((a, b) => (a < b ? -1 : 1)));
+    expect(docsCheck(repo, DEFAULT_CONFIG).map((f) => `${f.file}: ${f.message}`)).toEqual([
+      "CLAUDE.md: line 1: path does not exist: `src/ghost.ts`",
+      "docs/a.md: line 1: broken link: missing.md",
+      "docs/a.md: line 1: broken link, no heading for #top: #top",
+      "docs/a.md: no hub links to it. Link it from a hub, merge it into another doc, or delete it.",
+      "docs/b.md: no hub links to it. Link it from a hub, merge it into another doc, or delete it.",
+    ]);
     expect(contractKits(repo, [{ registry: "src/providers/**", tests: "test/contracts/{name}.test.ts" }]).map((f) => f.file)).toEqual(["src/providers/beta.ts"]);
 
     git(repo, "checkout", "-q", "-b", "feat/x");

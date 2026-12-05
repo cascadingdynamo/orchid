@@ -5,6 +5,7 @@ import type { Ledger, Task } from "../ledger/ledger.js";
 import { listBugs, bugHits } from "../bugs/bugs.js";
 import { ownsPath } from "../streams/next.js";
 import { areaOf, measure, projectAreas } from "./health.js";
+import { docAreas, staleDocs } from "../docs/docs.js";
 import { healthConfig } from "./health-config.js";
 
 /**
@@ -87,6 +88,10 @@ export function sweepCandidates(ledger: Ledger, config: OrchidConfig, root: stri
     if (hits.length < Math.max(3, config.bugs.rootCauseAt + 1)) continue;
     const stream = bug.stream_id ?? hits.find((h) => h.stream_id)?.stream_id ?? "";
     out.push({ key: `bug:${bug.id}`, title: `Fix the cause of bug #${bug.id}: ${bug.title.slice(0, 60)}`, why: `seen ${hits.length} times${bug.reopened ? `, reopened ${bug.reopened}×` : ""}`, cost: "a task", benefit: "the class stops recurring", area: stream });
+  }
+  // Docs whose code moved on since they were last changed or verified.
+  for (const d of staleDocs(root, docAreas(root, config.docs), config.docs).slice(0, 3)) {
+    out.push({ key: `doc:${d.file}:${d.commits >= config.docs.staleAfterCommits * 3 ? "3x" : "1x"}`, title: `Update ${d.file}`, why: `${d.commits} commits to ${d.area} code since it was last changed or verified`, cost: "under a task", benefit: "docs agents and people can trust", area: d.area });
   }
   return out;
 }
