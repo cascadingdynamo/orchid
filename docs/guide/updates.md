@@ -35,20 +35,10 @@ is kept beside the backups in `.orchid/backups/replaced-<time>/`, not deleted.
 
 ## One-time manual update to the committed-dist/ release
 
-Orchid commits its built `dist/` and has no prepare or build script, because npm cannot run
-one for `npm install -g github:…` (decision
-[#35](https://github.com/cascadingdynamo/orchid/issues/35)). An Orchid older than that change
-still tries to build after fast-forwarding, finds no build script, and rolls back. Update such
-a git checkout once by hand, with the daemon stopped:
-
-```sh
-git pull --ff-only    # or: git fetch --tags && git merge --ff-only <tag>
-npm install
-orchid --version
-```
-
-Files the old checkout built under `dist/` that the new commit does not have may then show as
-untracked in `git status`; delete them by hand.
-
-From then on `orchid update` works as above. A global npm install of an old tag cannot be
-reinstalled from GitHub (that is the bug this fixed), so install a tag at or after the change.
+Orchid commits its built `dist/` and has no prepare or build script, which npm cannot run for
+`npm install -g github:…` ([#35](https://github.com/cascadingdynamo/orchid/issues/35)). An
+older Orchid still tries to build after fast-forwarding, finds no build script and rolls back,
+so update such a git checkout once by hand, daemon stopped: `git pull --ff-only` (or merge the
+tag), `npm install`, `orchid --version`. Old build output that the new `dist/` lacks may show as
+untracked in `git status`; delete it by hand. A global npm install cannot be reinstalled from
+a tag older than this change.
