@@ -25,6 +25,14 @@ describe("the orchestrator prompt teaches how streams land", () => {
     expect(text).toContain("Never merge or push to main yourself");
   });
 
+  it("says issues close once the work is on main, not when tasks are done", () => {
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ github: { repo: "me/app" } }));
+    const text = prompt(repo);
+    expect(text).toContain("closes each issue once its task's work is on main (its PR merged), not when the task is done");
+    expect(text).not.toContain("closes issues when their tasks are done");
+  });
+
   it("AC1: without a remote and CI, a stream is marked merged directly", () => {
     const text = prompt(tempRepo());
     expect(text).toContain("stream update <s> --status merged`.");

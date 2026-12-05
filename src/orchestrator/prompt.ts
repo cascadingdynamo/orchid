@@ -93,8 +93,8 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     parts.push(
       "",
       `GitHub is the record (${config.github.repo}). Orchid files each task as an issue, keeps each roadmap phase as a milestone`,
-      "with an epic issue, and closes issues when their tasks are done. When you or a worker opens a PR, its description",
-      "must say `Closes #<issue>` for each of the stream's tasks, `Plan: .orchid/plans/<task>.md`, and the decision it follows.",
+      "with an epic issue, and closes each issue once its task's work is on main (its PR merged), not when the task is done.",
+      "Orchid opens each stream's PR and writes its `Closes #<issue>`, `Plan: .orchid/plans/<task>.md` and decision lines itself.",
       `Record a design decision with \`${cmd} adr add "<title>" --decision "..." --context "..." --task <id>\`, not only in a`,
       `markdown file, once: later changes are \`${cmd} adr amend <n> --text "..."\` on that issue, not new ADRs.`,
       "Scope and priority edits made on GitHub win; the ledger follows them on the next sync.",
