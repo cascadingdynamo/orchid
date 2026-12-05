@@ -23,8 +23,12 @@ import {
   type ForumChannel,
   type Message,
 } from "discord.js";
+import { createWriteStream, rmSync } from "node:fs";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import type {
   Button,
+  ChatAttachment,
   ButtonHandler,
   ChannelInfo,
   ChannelKind,
@@ -40,6 +44,13 @@ import type {
   SlashCommand,
 } from "./chat.js";
 import { guildAccessMessage } from "./invite.js";
+import { ATTACHMENT_CAP } from "./attachments.js";
+
+/** A message's files, for ChatMessage. */
+function attachmentsOf(message: { attachments?: Map<string, { id: string; name: string; size: number; url: string; contentType: string | null }> }): { attachments?: ChatAttachment[] } {
+  const list = [...(message.attachments?.values() ?? [])].map((a) => ({ id: a.id, name: a.name, size: a.size, url: a.url, ...(a.contentType ? { contentType: a.contentType } : {}) }));
+  return list.length ? { attachments: list } : {};
+}
 
 /** Every Orchid command is a subcommand of this one. */
 export const COMMAND_GROUP = "orchid";
@@ -277,6 +288,7 @@ export class DiscordJsChatClient implements ChatClient {
           authorIsBot: message.author.bot,
           content: message.content,
           ...(message.reference?.messageId ? { replyToId: message.reference.messageId } : {}),
+          ...attachmentsOf(message),
         }),
       ).catch((err) => console.error("message handler failed:", err));
     });
@@ -285,8 +297,9 @@ export class DiscordJsChatClient implements ChatClient {
   onMessageEdit(handler: MessageHandler): void {
     this.client.on(Events.MessageUpdate, (before, after) => {
       if (after.guildId !== this.guildId || !after.author) return;
-      // A link preview or embed arriving is an update too; only a change of text counts.
-      if (before.content !== null && before.content === after.content) return;
+      // A link preview or embed arriving is an update too; only a change of text or files counts.
+      const files = (m: { attachments?: { keys(): Iterable<string> } }) => [...(m.attachments?.keys() ?? [])].join(",");
+      if (before.content !== null && before.content === after.content && !before.partial && files(before) === files(after)) return;
       void Promise.resolve(
         handler({
           id: after.id,
@@ -295,9 +308,29 @@ export class DiscordJsChatClient implements ChatClient {
           authorIsBot: after.author.bot,
           content: after.content ?? "",
           ...(after.reference?.messageId ? { replyToId: after.reference.messageId } : {}),
+          ...attachmentsOf(after),
         }),
       ).catch((err) => console.error("message edit handler failed:", err));
     });
+  }
+
+  async downloadAttachment(attachment: ChatAttachment, file: string): Promise<void> {
+    const res = await fetch(attachment.url);
+    if (!res.ok || !res.body) throw new Error(`download failed (HTTP ${res.status})`);
+    // Streamed to disk with the cap enforced on the bytes, not only on Discord's stated size.
+    let bytes = 0;
+    const capped = new Transform({
+      transform(chunk: Buffer, _enc, done) {
+        bytes += chunk.length;
+        done(bytes > ATTACHMENT_CAP ? new Error("over the size limit") : null, chunk);
+      },
+    });
+    try {
+      await pipeline(Readable.fromWeb(res.body as import("node:stream/web").ReadableStream), capped, createWriteStream(file));
+    } catch (err) {
+      rmSync(file, { force: true });
+      throw err;
+    }
   }
 
   onButton(handler: ButtonHandler): void {

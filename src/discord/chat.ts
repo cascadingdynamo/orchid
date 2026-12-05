@@ -3,6 +3,16 @@
  * in-memory fake both implement it, so bot logic is tested without a network.
  */
 
+/** A file attached to a message. */
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  /** Bytes. */
+  size: number;
+  url: string;
+  contentType?: string;
+}
+
 export interface ChatMessage {
   id: string;
   channelId: string;
@@ -11,6 +21,8 @@ export interface ChatMessage {
   content: string;
   /** The message this one replies to (Discord's Reply), if any. */
   replyToId?: string;
+  /** Files attached to it (screenshots, logs). */
+  attachments?: ChatAttachment[];
 }
 
 export type MessageHandler = (message: ChatMessage) => void | Promise<void>;
@@ -156,7 +168,9 @@ export interface ChatClient {
    */
   sendAs?(channelId: string, name: string, content: string): Promise<{ id: string }>;
   onMessage(handler: MessageHandler): void;
-  /** A message's text was edited (not an embed or a link preview appearing). Optional. */
+  /** Save an attachment to `file`. Optional: without it attachments are named, not saved. */
+  downloadAttachment?(attachment: ChatAttachment, file: string): Promise<void>;
+  /** A message's text or attachments were edited (not an embed or a link preview appearing). Optional. */
   onMessageEdit?(handler: MessageHandler): void;
 
   sendWithButtons(channelId: string, content: string, buttons: Button[]): Promise<{ id: string }>;

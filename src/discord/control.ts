@@ -23,6 +23,7 @@ import { orchidRoot } from "../update/update.js";
 import { isFromOwner } from "./hello.js";
 import type { PushNotifier } from "./notify.js";
 import { Links, linkingClient } from "./links.js";
+import { archiveOldAttachments, attachmentLines, saveAttachments, tooBigReply, withAttachments, type SavedAttachment } from "./attachments.js";
 import { OUTSIDE_REPLY, ProjectScope, scopedClient, type DiscordProjects } from "./projects.js";
 import { prRequired } from "../streams/merge.js";
 import { projectForge, type ForgeLinks } from "../forge/forge.js";
@@ -322,6 +323,8 @@ export const COMMANDS: SlashCommand[] = [
 ];
 
 type Channel = keyof Omit<ChannelNames, "tasks">;
+/** On the owner's message once its files are saved. */
+const CLIP = "📎";
 const URGENT: ReadonlySet<Channel> = new Set(["inbox", "alerts"]);
 
 /**
@@ -348,6 +351,8 @@ export class ControlBot {
   private readonly links: Links;
   /** The client, with issue and PR numbers linked in everything it posts. */
   private readonly client: ChatClient;
+  /** When old attachment folders were last archived. */
+  private archivedAt = 0;
   /** This project's claims among the projects on the server, when several Orchids may share it. */
   private readonly scope?: ProjectScope;
 
@@ -517,19 +522,22 @@ export class ControlBot {
     const threadOf = this.ledger.listQuestions().find((q) => q.discord_message_id === m.channelId);
     if (threadOf && this.canNote(threadOf)) {
       await this.acks.seen(m);
-      const problem = await this.addNote(threadOf.id, m.content);
+      const problem = await this.addNote(threadOf.id, withAttachments(m.content.trim(), await this.attach(m)));
       if (problem) await this.acks.replyTo(m, problem);
       await this.acks.settle(m, problem ? FAILED : DONE);
       return;
     }
     if (m.channelId !== this.ids.orchestrator && m.channelId !== this.ids.inbox && !threadOf) return;
     const text = m.content.trim();
-    if (!text) return;
+    if (!text && !m.attachments?.length) return;
     await this.acks.seen(m);
+    const files = await this.attach(m);
     const replied = m.replyToId && m.channelId === this.ids.inbox ? this.ledger.listQuestions().find((q) => q.discord_message_id === m.replyToId) : undefined;
     const card = replied && (replied.status === "open" || this.canNote(replied)) ? replied : undefined;
     if (card) {
-      const problem = await this.answerFromReply(card.id, text);
+      // The words answer; the files go with the answer as a note, so "yes" plus a screenshot keeps both.
+      const problem = await this.answerFromReply(card.id, text || attachmentLines(files));
+      if (!problem && text && files.length) await this.addNote(card.id, attachmentLines(files));
       if (problem) await this.acks.replyTo(m, problem);
       await this.acks.settle(m, problem ? FAILED : DONE);
       return;
@@ -540,7 +548,26 @@ export class ControlBot {
       await this.acks.settle(m, FAILED);
       return;
     }
-    this.relay(m, text, "new");
+    if (!text && !files.length) {
+      await this.acks.settle(m, FAILED);
+      return;
+    }
+    this.relay(m, withAttachments(text, files), "new");
+  }
+
+  /**
+   * Save the owner's attachments into the project (src/discord/attachments.ts) and mark the
+   * message 📎. Files over the size cap or that failed get one short reply; `quiet` (an edit)
+   * says nothing again.
+   */
+  private async attach(m: ChatMessage, quiet = false): Promise<SavedAttachment[]> {
+    if (!m.attachments?.length) return [];
+    const r = await saveAttachments(this.client, this.options.project.paths.dir, m.id, m.attachments);
+    if (quiet) return r.saved;
+    if (r.saved.length) await this.client.addReaction?.(m.channelId, m.id, CLIP).catch(() => {});
+    const problems = [r.tooBig.length ? tooBigReply(r.tooBig) : "", ...r.failed.map((f) => `Could not save ${f.name}: ${f.error}.`)].filter(Boolean);
+    if (problems.length) await this.acks.replyTo(m, problems.join("\n"));
+    return r.saved;
   }
 
   /** Relayed messages whose turn has not finished, kept across restarts. */
@@ -671,8 +698,10 @@ export class ControlBot {
   private async onOwnerEdit(m: ChatMessage): Promise<void> {
     if (!isFromOwner(m, this.options.ownerId)) return;
     const r = this.relayState(m.id);
-    const text = m.content.trim();
-    if (!r || !text || text === r.text) return;
+    if (!r) return;
+    // The relayed text carries the files, so removing one is an edit like changing a word.
+    const text = withAttachments(m.content.trim(), await this.attach(m, true));
+    if (!text || text === r.text) return;
     this.saveRelay(m.id, { ...r, text });
     if (this.tickets.get(m.id)?.edit(text)) {
       this.queue.edit(m.id, text);
@@ -708,6 +737,10 @@ export class ControlBot {
   async sync(): Promise<void> {
     if (this.syncing || this.stopping) return;
     this.syncing = true;
+    if (Date.now() - this.archivedAt > 86_400_000) {
+      this.archivedAt = Date.now();
+      archiveOldAttachments(this.options.project.paths.dir);
+    }
     const run = this.syncOnce();
     this.inFlight = run;
     try {

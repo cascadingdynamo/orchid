@@ -1,4 +1,6 @@
+import { writeFileSync } from "node:fs";
 import type {
+  ChatAttachment,
   ChannelInfo,
   ChannelKind,
   Button,
@@ -238,6 +240,16 @@ export class FakeChatClient implements ChatClient {
 
   onMessage(handler: MessageHandler): void {
     this.handlers.push(handler);
+  }
+
+  /** Attachment contents by url, for `downloadAttachment`; any other url saves a short text. */
+  readonly files = new Map<string, string>();
+  /** Attachment urls downloaded, in order. */
+  readonly downloads: string[] = [];
+
+  async downloadAttachment(attachment: ChatAttachment, file: string): Promise<void> {
+    this.downloads.push(attachment.url);
+    writeFileSync(file, this.files.get(attachment.url) ?? `contents of ${attachment.name}`);
   }
 
   private readonly editHandlers: MessageHandler[] = [];
