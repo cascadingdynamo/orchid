@@ -6,7 +6,7 @@
 
 1. fetches and checks that the update is a fast-forward of a clean checkout;
 2. waits for a task boundary, checkpoints the orchestrator and stops it;
-3. installs, builds and smoke-tests the new version;
+3. installs and smoke-tests the new version (there is no build step: `dist/` is committed);
 4. restarts the daemon, and rolls back if any step fails or the new daemon exits within two
    minutes.
 
@@ -24,6 +24,23 @@ Updates follow release tags, not main: `orchid update` moves to the newest `v*` 
 Orchid's repository (`orchid update --ref <tag-or-branch>` picks another). A git checkout
 fetches the tag and fast-forwards; an npm install (`npm install -g github:cascadingdynamo/orchid`)
 reinstalls at the tag, smoke-tests it, and reinstalls the old version if that fails.
+
+## One-time manual update to the committed-dist/ release
+
+Orchid commits its built `dist/` and has no `prepare` or `build` script, because npm cannot run
+one for `npm install -g github:…` (decision
+[#35](https://github.com/cascadingdynamo/orchid/issues/35)). An Orchid older than
+that change still runs `npm run build` after fast-forwarding, finds no `build` script, and rolls
+back. Update such a git checkout once by hand, with the daemon stopped:
+
+```sh
+git pull --ff-only    # or: git fetch --tags && git merge --ff-only <tag>
+npm install
+orchid --version
+```
+
+From then on `orchid update` works as above. A global npm install of an old tag cannot be
+reinstalled from GitHub (that is the bug this fixed), so install a tag at or after the change.
 
 While `orchid supervise` runs, it checks for a new tag once a day (cached in
 `update-check.json` next to the machine-wide job queue, `~/.local/state/orchid/` on Linux). A new one is posted to Discord as a question with an Update

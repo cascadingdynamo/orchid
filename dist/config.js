@@ -1,0 +1,271 @@
+import { DEFAULT_IDENTITY, identityConfig } from "./identity/identity.js";
+import { DEFAULT_RELEASE, releaseConfig } from "./release/config.js";
+import { docsConfig } from "./docs/docs.js";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { DEFAULT_BUGS } from "./bugs/bugs.js";
+import { DEFAULT_REUSE } from "./reuse/catalog.js";
+import { DEFAULT_CHECKS, PATTERN_PRESETS } from "./checks/rules.js";
+import { DEFAULT_USAGE } from "./streams/usage.js";
+import { healthConfig } from "./maintenance/health-config.js";
+export const CONFIG_FILE = "orchid.config.json";
+export const DEFAULT_CONFIG = {
+    roadmap: "ROADMAP.md",
+    rules: ["CLAUDE.md"],
+    contextThreshold: 0.6,
+    compactionsAllowed: { orchestrator: 1, stream: 2 },
+    questionReminderMinutes: 30,
+    maxStreams: 4,
+    lanes: { fix: { min: 1 }, feature: { min: 2 } },
+    usage: DEFAULT_USAGE,
+    stallMinutes: 20,
+    retryBudget: 2,
+    repeatFailureLimit: 3,
+    followUpCap: 3,
+    bugs: DEFAULT_BUGS,
+    orchestratorEditable: [".orchid/", "ROADMAP.md", "docs/"],
+    requireLedgerEntryForAgents: true,
+    hookCommand: "orchid",
+    boundaryMinFraction: 0.15,
+    orchestratorBash: ["git"],
+    workerBash: ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make", "ls", "cat"],
+    allowedTools: [],
+    allowApiBilling: false,
+    enforcement: "warn",
+    gates: {},
+    reuse: DEFAULT_REUSE,
+    checks: DEFAULT_CHECKS,
+    pools: { test: 2, heavy: 1 },
+    updates: { pluginReload: "idle" },
+    skillBash: ["node", "npx", "python3", "python", "ls", "cat", "head", "tail", "wc", "jq", "grep", "find"],
+    requiredPlugins: [],
+    health: healthConfig(undefined),
+    docs: docsConfig(undefined),
+    intake: { specFiles: 5 },
+    skills: { cap: 10, retireAfterDays: 30 },
+    modularity: { window: 6 },
+    comments: { maxRatio: 0.35 },
+    maintenance: { share: 0.2, windowDays: 7, sweepDays: 7, pollWinners: 2 },
+    standards: ["risk-review"],
+    contracts: [],
+    release: DEFAULT_RELEASE,
+    identity: DEFAULT_IDENTITY,
+    jobKinds: {
+        commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
+        /** The project's own look tests (identity.lookTests), as evidence for UI work. */
+        look: { pool: "test", patterns: [], maxWaitMinutes: 20 },
+        test: {
+            pool: "test",
+            patterns: ["npm test", "npm run test", "npx vitest", "vitest", "pnpm test", "yarn test", "pytest", "python -m pytest", "python3 -m pytest", "make test"],
+            maxWaitMinutes: 20,
+        },
+        build: { pool: "heavy", patterns: ["npm run build", "pnpm build", "yarn build", "make build", "make"], minFreeMb: 2400, maxWaitMinutes: 20 },
+    },
+};
+export function loadConfig(root) {
+    const file = path.join(root, CONFIG_FILE);
+    if (!existsSync(file))
+        return { ...DEFAULT_CONFIG };
+    let raw;
+    try {
+        raw = JSON.parse(readFileSync(file, "utf8"));
+    }
+    catch (err) {
+        throw new Error(`${CONFIG_FILE} is not valid JSON: ${err.message}`);
+    }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+        throw new Error(`${CONFIG_FILE} must hold a JSON object`);
+    const config = { ...DEFAULT_CONFIG, ...raw };
+    if (!(config.contextThreshold > 0 && config.contextThreshold < 1)) {
+        throw new Error(`${CONFIG_FILE}: contextThreshold must be between 0 and 1, got ${config.contextThreshold}`);
+    }
+    config.health = healthConfig(raw.health);
+    config.docs = docsConfig(raw.docs);
+    config.identity = identityConfig(raw.identity);
+    config.release = releaseConfig(raw.release);
+    try {
+        new RegExp(config.health.include);
+    }
+    catch {
+        throw new Error(`${CONFIG_FILE}: health.include is not a valid regular expression`);
+    }
+    config.modularity = { ...DEFAULT_CONFIG.modularity, ...(raw.modularity ?? {}) };
+    config.comments = { ...DEFAULT_CONFIG.comments, ...(raw.comments ?? {}) };
+    config.skills = { ...DEFAULT_CONFIG.skills, ...(raw.skills ?? {}) };
+    config.intake = { ...DEFAULT_CONFIG.intake, ...(raw.intake ?? {}) };
+    config.maintenance = { ...DEFAULT_CONFIG.maintenance, ...(raw.maintenance ?? {}) };
+    if (!(config.maintenance.share >= 0 && config.maintenance.share < 1))
+        throw new Error(`${CONFIG_FILE}: maintenance.share must be at least 0 and below 1`);
+    for (const key of ["standards", "contracts"])
+        if (!Array.isArray(config[key]))
+            throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
+    config.updates = { ...DEFAULT_CONFIG.updates, ...(raw.updates ?? {}) };
+    if (!["idle", "idle-force", "next-session"].includes(config.updates.pluginReload))
+        throw new Error(`${CONFIG_FILE}: updates.pluginReload must be idle, idle-force or next-session`);
+    for (const key of ["minVersion", "pinVersion"]) {
+        const v = config.claudeCode?.[key];
+        if (v !== undefined && !/^\d+\.\d+\.\d+$/.test(v))
+            throw new Error(`${CONFIG_FILE}: claudeCode.${key} must look like 2.1.300`);
+    }
+    for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools", "skillBash", "requiredPlugins"]) {
+        if (!Array.isArray(config[key]))
+            throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
+    }
+    if (config.forge !== undefined) {
+        const f = config.forge;
+        if (!f || typeof f !== "object" || (f.kind !== undefined && !["github", "gitlab", "gitea"].includes(f.kind)))
+            throw new Error(`${CONFIG_FILE}: forge.kind must be github, gitlab or gitea`);
+        if (f.host !== undefined && !/^[\w.-]+(:\d+)?$/.test(f.host))
+            throw new Error(`${CONFIG_FILE}: forge.host must be a hostname such as git.example.com`);
+    }
+    if (config.github !== undefined) {
+        if (!config.github || typeof config.github.repo !== "string" || !/^[\w.-]+(\/[\w.-]+)+$/.test(config.github.repo)) {
+            throw new Error(`${CONFIG_FILE}: github.repo must look like "owner/name" (or "group/subgroup/name" on GitLab)`);
+        }
+        const project = config.github.project;
+        if (project !== undefined && (!project || typeof project.owner !== "string" || !Number.isInteger(project.number) || project.number < 1)) {
+            throw new Error(`${CONFIG_FILE}: github.project must be {"owner": "name", "number": n}`);
+        }
+        config.github = { label: "orchid", syncMinutes: 5, ...config.github };
+    }
+    if (config.roadmapTasks !== undefined) {
+        try {
+            new RegExp(config.roadmapTasks);
+        }
+        catch (err) {
+            throw new Error(`${CONFIG_FILE}: roadmapTasks is not a valid regular expression: ${err.message}`);
+        }
+    }
+    config.reuse = { ...DEFAULT_REUSE, ...(raw.reuse ?? {}) };
+    for (const key of ["catalog", "protected"]) {
+        if (!Array.isArray(config.reuse[key]))
+            throw new Error(`${CONFIG_FILE}: reuse.${key} must be a list of globs`);
+    }
+    const rawChecks = (raw.checks ?? {});
+    config.checks = {
+        ...DEFAULT_CHECKS,
+        ...rawChecks,
+        patterns: (rawChecks.patterns ?? []).map((p) => {
+            if (typeof p === "string") {
+                const preset = PATTERN_PRESETS[p];
+                if (!preset)
+                    throw new Error(`${CONFIG_FILE}: checks.patterns: no preset "${p}". Presets: ${Object.keys(PATTERN_PRESETS).join(", ")}`);
+                return preset;
+            }
+            if (!p || typeof p.id !== "string" || typeof p.pattern !== "string" || typeof p.message !== "string") {
+                throw new Error(`${CONFIG_FILE}: each checks.patterns rule needs id, pattern and message`);
+            }
+            try {
+                new RegExp(p.pattern);
+            }
+            catch {
+                throw new Error(`${CONFIG_FILE}: checks.patterns ${p.id}: not a valid regular expression`);
+            }
+            return p;
+        }),
+    };
+    for (const b of config.checks.boundaries) {
+        if (!b || typeof b.id !== "string" || !Array.isArray(b.from) || !Array.isArray(b.to) || typeof b.message !== "string") {
+            throw new Error(`${CONFIG_FILE}: each checks.boundaries rule needs id, from, to and message`);
+        }
+    }
+    if (!Array.isArray(config.checks.requiredKinds))
+        throw new Error(`${CONFIG_FILE}: checks.requiredKinds must be a list`);
+    if (!Number.isInteger(config.checks.duplicateMinLines) || config.checks.duplicateMinLines < 0)
+        throw new Error(`${CONFIG_FILE}: checks.duplicateMinLines must be a whole number`);
+    config.gates = { ...(raw.gates ?? {}) };
+    for (const [gate, mode] of Object.entries(config.gates)) {
+        if (!["off", "warn", "block"].includes(mode))
+            throw new Error(`${CONFIG_FILE}: gates.${gate} must be off, warn or block`);
+    }
+    config.bugs = { ...DEFAULT_BUGS, ...(raw.bugs ?? {}) };
+    if (!Number.isInteger(config.bugs.rootCauseAt) || config.bugs.rootCauseAt < 1)
+        throw new Error(`${CONFIG_FILE}: bugs.rootCauseAt must be a whole number of 1 or more`);
+    try {
+        new RegExp(config.bugs.testPattern);
+    }
+    catch {
+        throw new Error(`${CONFIG_FILE}: bugs.testPattern is not a valid regular expression`);
+    }
+    const rawUsage = (raw.usage ?? {});
+    config.usage = { ...DEFAULT_USAGE, ...rawUsage, pace: { ...DEFAULT_USAGE.pace, ...(rawUsage.pace ?? {}) } };
+    const u = config.usage;
+    if (u.mode !== "pace" && u.mode !== "fixed")
+        throw new Error(`${CONFIG_FILE}: usage.mode must be "pace" or "fixed"`);
+    if (!(u.hardLimit > 0 && u.hardLimit <= 1))
+        throw new Error(`${CONFIG_FILE}: usage.hardLimit must be above 0 and at most 1`);
+    if (!(u.share >= 0))
+        throw new Error(`${CONFIG_FILE}: usage.share must be 0 or more`);
+    if (!Number.isInteger(u.priority))
+        throw new Error(`${CONFIG_FILE}: usage.priority must be a whole number`);
+    if (u.accountStreams !== undefined && !(Number.isInteger(u.accountStreams) && u.accountStreams >= 1))
+        throw new Error(`${CONFIG_FILE}: usage.accountStreams must be a whole number of at least 1`);
+    if (u.softLimit !== undefined && !(u.softLimit > 0 && u.softLimit <= u.hardLimit)) {
+        throw new Error(`${CONFIG_FILE}: usage needs 0 < softLimit <= hardLimit`);
+    }
+    const pc = u.pace;
+    if (![pc.ignoreBelow, pc.fixOnlyBelow, pc.curve, pc.boostAt, pc.boostWithinHours].every((n) => typeof n === "number" && n >= 0) || !Number.isInteger(pc.boostStreams) || pc.boostStreams < 0) {
+        throw new Error(`${CONFIG_FILE}: usage.pace values must be numbers of 0 or more, and boostStreams a whole number`);
+    }
+    for (const key of ["maxStreams", "stallMinutes", "retryBudget", "repeatFailureLimit", "followUpCap"]) {
+        if (!Number.isInteger(config[key]) || config[key] < 0)
+            throw new Error(`${CONFIG_FILE}: ${key} must be a whole number of 0 or more`);
+    }
+    const minTotal = Object.values(config.lanes).reduce((n, l) => n + (l?.min ?? 0), 0);
+    if (minTotal > config.maxStreams) {
+        throw new Error(`${CONFIG_FILE}: the lanes' minimum slots (${minTotal}) add up to more than maxStreams (${config.maxStreams})`);
+    }
+    for (const key of ["contextThresholdTokens", "boundaryMinTokens"]) {
+        const v = config[key];
+        if (v !== undefined && !(Number.isInteger(v) && v > 0))
+            throw new Error(`${CONFIG_FILE}: ${key} must be a whole number of tokens`);
+    }
+    const allowed = raw.compactionsAllowed;
+    config.compactionsAllowed =
+        typeof allowed === "number"
+            ? { orchestrator: allowed, stream: allowed }
+            : { ...DEFAULT_CONFIG.compactionsAllowed, ...(allowed ?? {}) };
+    for (const [role, n] of Object.entries(config.compactionsAllowed)) {
+        if (!Number.isInteger(n) || n < 0) {
+            throw new Error(`${CONFIG_FILE}: compactionsAllowed.${role} must be a whole number of 0 or more, got ${String(n)}`);
+        }
+    }
+    if (!["off", "warn", "block"].includes(config.enforcement)) {
+        throw new Error(`${CONFIG_FILE}: enforcement must be off, warn or block, got ${String(config.enforcement)}`);
+    }
+    // Pools and kinds merge over the defaults, so a project can add one without restating the rest.
+    const userPools = raw.pools ?? {};
+    const userKinds = raw.jobKinds ?? {};
+    config.pools = { ...DEFAULT_CONFIG.pools, ...userPools };
+    config.jobKinds = { ...DEFAULT_CONFIG.jobKinds, ...userKinds };
+    for (const [name, slots] of Object.entries(config.pools)) {
+        if (!Number.isInteger(slots) || slots < 1)
+            throw new Error(`${CONFIG_FILE}: pools.${name} must be a whole number of at least 1`);
+    }
+    for (const [name, kind] of Object.entries(config.jobKinds)) {
+        if (!kind || typeof kind.pool !== "string" || !Array.isArray(kind.patterns)) {
+            throw new Error(`${CONFIG_FILE}: jobKinds.${name} needs a pool and a list of patterns`);
+        }
+        if (!(kind.pool in config.pools))
+            throw new Error(`${CONFIG_FILE}: jobKinds.${name} uses pool "${kind.pool}", which is not in pools`);
+    }
+    return config;
+}
+/**
+ * Gates added after the first block-mode projects, which stay in warn until a project sets them
+ * itself, whatever its `enforcement` (Marc: "keep warn mode as the default for new gates").
+ */
+export const WARN_BY_DEFAULT = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments"]);
+/** Gates that block unless a project turns them down itself: deleting files needs the owner (Marc, 2026-12-05). */
+export const BLOCK_BY_DEFAULT = new Set(["delete"]);
+/** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
+export function gateMode(config, gate) {
+    const own = gate && config.gates?.[gate];
+    if (own)
+        return own;
+    if (gate && BLOCK_BY_DEFAULT.has(gate))
+        return "block";
+    if (gate && WARN_BY_DEFAULT.has(gate) && config.enforcement === "block")
+        return "warn";
+    return config.enforcement;
+}

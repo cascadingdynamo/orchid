@@ -8,13 +8,13 @@ import { runCli } from "../../src/cli/app.js";
 import { git, tempDir } from "../helpers.js";
 
 /** Real git; npm and the smoke test are faked, and fail when told to. */
-function shell(opts: { failBuild?: (cwd: string) => boolean; version?: (cwd: string) => string } = {}) {
+function shell(opts: { failInstall?: (cwd: string) => boolean; version?: (cwd: string) => string } = {}) {
   const calls: string[] = [];
   const s: Shell = {
     run(cmd, args, cwd) {
       if (cmd === "git") return realShell.run(cmd, args, cwd);
       calls.push([path.basename(cmd), ...args.map((a) => (a.includes("/") ? path.basename(a) : a))].join(" "));
-      if (cmd === "npm" && args[1] === "build" && opts.failBuild?.(cwd)) return { code: 2, stdout: "", stderr: "tsc: error TS1005" };
+      if (cmd === "npm" && args[0] === "install" && opts.failInstall?.(cwd)) return { code: 1, stdout: "", stderr: "npm error code ETARGET" };
       if (cmd === process.execPath) return { code: 0, stdout: opts.version?.(cwd) ?? `0.1.0 (${git(cwd, "rev-parse", "--short", "HEAD")})`, stderr: "" };
       return { code: 0, stdout: "", stderr: "" };
     },
@@ -77,7 +77,7 @@ describe("orchid update", () => {
     expect(() => planUpdate(s, c.root)).toThrow(/uncommitted changes/);
   });
 
-  it("applies an update, and rolls back to the old commit when the build fails", () => {
+  it("applies an update without a build step (dist/ is committed), and rolls back when the install fails", () => {
     const c = checkout();
     const before = git(c.root, "rev-parse", "HEAD");
     c.commit("src/a.ts", "export const a = 1;\n", "feature");
@@ -86,14 +86,14 @@ describe("orchid update", () => {
     const r = applyUpdate(ok.s, plan);
     expect(r.ok).toBe(true);
     expect(git(c.root, "rev-parse", "HEAD")).toBe(plan.to);
-    expect(ok.calls).toEqual(["npm install --no-audit --no-fund", "npm run build", "node main.js --version"]);
+    expect(ok.calls).toEqual(["npm install --no-audit --no-fund", "node main.js --version"]);
 
     const to = c.commit("src/b.ts", "broken\n", "broken");
-    const bad = shell({ failBuild: () => git(c.root, "rev-parse", "HEAD") === to });
+    const bad = shell({ failInstall: () => git(c.root, "rev-parse", "HEAD") === to });
     const plan2 = planUpdate(bad.s, c.root);
     const r2 = applyUpdate(bad.s, plan2);
     expect(r2).toMatchObject({ ok: false, rolledBack: true });
-    expect(r2.error).toContain("TS1005");
+    expect(r2.error).toContain("ETARGET");
     expect(git(c.root, "rev-parse", "HEAD")).toBe(plan.to);
     expect(before).not.toBe(plan.to);
   });

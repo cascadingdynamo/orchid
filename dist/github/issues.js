@@ -1,0 +1,335 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+export const QUEUED_LABEL = "orchid:queued";
+const STATUS_LABELS = { running: "orchid:running", blocked: "orchid:blocked" };
+/** The `gh` CLI's REST access. `gh` handles the login, so Orchid stores no GitHub token. */
+export class GhIssueSource {
+    repo;
+    gh;
+    run = promisify(execFile);
+    constructor(repo, gh = "gh") {
+        this.repo = repo;
+        this.gh = gh;
+    }
+    async api(args) {
+        const { stdout } = await this.run(this.gh, ["api", ...args], { maxBuffer: 20 * 1024 * 1024 });
+        return stdout;
+    }
+    async list(label) {
+        const out = [];
+        for (let page = 1; page <= 10; page++) {
+            const raw = await this.api(["-X", "GET", `repos/${this.repo}/issues`, "-f", `labels=${label}`, "-f", "state=all", "-f", "per_page=100", "-f", `page=${page}`, "-f", "sort=updated"]);
+            const rows = JSON.parse(raw);
+            for (const r of rows) {
+                if (r.pull_request)
+                    continue;
+                out.push(fromRaw(r));
+            }
+            if (rows.length < 100)
+                break;
+        }
+        return out;
+    }
+    async addLabels(number, labels) {
+        await this.api(["-X", "POST", `repos/${this.repo}/issues/${number}/labels`, ...labels.flatMap((l) => ["-f", `labels[]=${l}`])]);
+    }
+    async removeLabel(number, label) {
+        try {
+            await this.api(["-X", "DELETE", `repos/${this.repo}/issues/${number}/labels/${encodeURIComponent(label)}`]);
+        }
+        catch {
+            // Not there; nothing to remove.
+        }
+    }
+    async comment(number, body) {
+        await this.api(["-X", "POST", `repos/${this.repo}/issues/${number}/comments`, "-f", `body=${body}`]);
+    }
+    async create(title, body, labels, milestone) {
+        const raw = await this.api([
+            "-X",
+            "POST",
+            `repos/${this.repo}/issues`,
+            "-f",
+            `title=${title}`,
+            "-f",
+            `body=${body}`,
+            ...labels.flatMap((l) => ["-f", `labels[]=${l}`]),
+            ...(milestone ? ["-F", `milestone=${milestone}`] : []),
+        ]);
+        const r = JSON.parse(raw);
+        return { number: r.number, id: r.id, nodeId: r.node_id, title: r.title, state: "open", labels, url: r.html_url, body };
+    }
+    async get(number) {
+        try {
+            const r = JSON.parse(await this.api(["-X", "GET", `repos/${this.repo}/issues/${number}`]));
+            return fromRaw(r);
+        }
+        catch {
+            return undefined;
+        }
+    }
+    async update(number, patch) {
+        const args = [];
+        if (patch.state)
+            args.push("-f", `state=${patch.state}`);
+        if (patch.stateReason)
+            args.push("-f", `state_reason=${patch.stateReason}`);
+        if (patch.title !== undefined)
+            args.push("-f", `title=${patch.title}`);
+        if (patch.body !== undefined)
+            args.push("-f", `body=${patch.body}`);
+        if (patch.milestone !== undefined)
+            args.push(...(patch.milestone === null ? ["-F", "milestone=null"] : ["-F", `milestone=${patch.milestone}`]));
+        if (args.length)
+            await this.api(["-X", "PATCH", `repos/${this.repo}/issues/${number}`, ...args]);
+    }
+    async listMilestones() {
+        const rows = JSON.parse(await this.api(["-X", "GET", `repos/${this.repo}/milestones`, "-f", "state=all", "-f", "per_page=100"]));
+        return rows.map((m) => ({ number: m.number, title: m.title, state: m.state, description: m.description ?? undefined }));
+    }
+    async createMilestone(title, description) {
+        const m = JSON.parse(await this.api(["-X", "POST", `repos/${this.repo}/milestones`, "-f", `title=${title}`, "-f", `description=${description}`]));
+        return { number: m.number, title: m.title, state: m.state };
+    }
+    async addSubIssue(parent, child) {
+        const c = await this.get(child);
+        if (!c?.id)
+            throw new Error(`Issue #${child} not found`);
+        try {
+            await this.api(["-X", "POST", `repos/${this.repo}/issues/${parent}/sub_issues`, "-F", `sub_issue_id=${c.id}`]);
+        }
+        catch (err) {
+            // Already a sub-issue of it: GitHub answers 422.
+            if (!/422|already/i.test(String(err.message)))
+                throw err;
+        }
+    }
+    async findPullRequest(branch) {
+        const owner = this.repo.split("/")[0];
+        const rows = JSON.parse(await this.api(["-X", "GET", `repos/${this.repo}/pulls`, "-f", `head=${owner}:${branch}`, "-f", "state=all", "-f", "per_page=5"]));
+        const r = rows[0];
+        return r ? { number: r.number, url: r.html_url, body: r.body ?? "", state: r.state, merged: !!r.merged_at } : undefined;
+    }
+    async access() {
+        const problems = [];
+        let login = null;
+        let scopes = [];
+        try {
+            const { stdout } = await this.run(this.gh, ["api", "-i", "user"], { maxBuffer: 5 * 1024 * 1024 });
+            const header = /^x-oauth-scopes:\s*(.*)$/im.exec(stdout)?.[1] ?? "";
+            scopes = header.split(",").map((x) => x.trim()).filter(Boolean);
+            login = /"login":\s*"([^"]+)"/.exec(stdout)?.[1] ?? null;
+        }
+        catch (err) {
+            problems.push(`gh is not logged in or not installed (${err.message.split("\n")[0]}). Run: gh auth login`);
+            return { login, scopes, canWrite: false, hasIssues: false, projects: false, problems };
+        }
+        let canWrite = false;
+        let hasIssues = false;
+        try {
+            const repo = JSON.parse(await this.api(["-X", "GET", `repos/${this.repo}`]));
+            canWrite = !!(repo.permissions?.push || repo.permissions?.triage);
+            hasIssues = repo.has_issues;
+            if (!canWrite)
+                problems.push(`${login ?? "This login"} cannot write issues in ${this.repo}.`);
+            if (!hasIssues)
+                problems.push(`Issues are turned off in ${this.repo} (Settings → General → Features).`);
+        }
+        catch (err) {
+            problems.push(`Cannot read ${this.repo}: ${err.message.split("\n")[0]}`);
+        }
+        const projects = scopes.length ? scopes.includes("project") : "unknown";
+        if (projects === false)
+            problems.push("No `project` scope, so the Projects board is off. Add it with: gh auth refresh -s project");
+        return { login, scopes, canWrite, hasIssues, projects, problems };
+    }
+}
+function fromRaw(r) {
+    return {
+        number: r.number,
+        id: r.id,
+        nodeId: r.node_id,
+        title: r.title,
+        body: r.body ?? "",
+        state: r.state,
+        stateReason: r.state_reason,
+        labels: r.labels.map((l) => l.name),
+        milestone: r.milestone?.title ?? null,
+        url: r.html_url,
+    };
+}
+/** In-memory issues for tests. */
+export class FakeIssueSource {
+    issues = new Map();
+    comments = [];
+    nextNumber = 1;
+    add(issue) {
+        const number = issue.number ?? this.nextNumber;
+        const full = { number, nodeId: `I_${number}`, state: "open", labels: [], milestone: null, ...issue };
+        this.nextNumber = Math.max(this.nextNumber, full.number + 1);
+        this.issues.set(full.number, full);
+        return full;
+    }
+    async list(label) {
+        return [...this.issues.values()].filter((i) => i.labels.includes(label)).map((i) => ({ ...i, labels: [...i.labels] }));
+    }
+    async addLabels(number, labels) {
+        const i = this.issues.get(number);
+        for (const l of labels)
+            if (!i.labels.includes(l))
+                i.labels.push(l);
+    }
+    async removeLabel(number, label) {
+        const i = this.issues.get(number);
+        i.labels = i.labels.filter((l) => l !== label);
+    }
+    async comment(number, body) {
+        this.comments.push({ number, body });
+    }
+    async create(title, body, labels, milestone) {
+        const m = milestone ? this.milestones.find((x) => x.number === milestone)?.title : undefined;
+        return this.add({ title, body, labels: [...labels], milestone: m ?? null });
+    }
+    milestones = [];
+    subIssues = [];
+    pulls = new Map();
+    updates = [];
+    accessResult = { login: "owner", scopes: ["repo", "project"], canWrite: true, hasIssues: true, projects: true, problems: [] };
+    async get(number) {
+        const i = this.issues.get(number);
+        return i ? { ...i, labels: [...i.labels] } : undefined;
+    }
+    async update(number, patch) {
+        const i = this.issues.get(number);
+        this.updates.push({ number, patch });
+        if (patch.state)
+            i.state = patch.state;
+        if (patch.stateReason)
+            i.stateReason = patch.stateReason;
+        if (patch.state === "open")
+            i.stateReason = null;
+        if (patch.title !== undefined)
+            i.title = patch.title;
+        if (patch.body !== undefined)
+            i.body = patch.body;
+        if (patch.milestone !== undefined)
+            i.milestone = patch.milestone === null ? null : (this.milestones.find((m) => m.number === patch.milestone)?.title ?? null);
+    }
+    async listMilestones() {
+        return this.milestones.map((m) => ({ ...m }));
+    }
+    async createMilestone(title, description) {
+        const m = { number: this.milestones.length + 1, title, state: "open", description };
+        this.milestones.push(m);
+        return { ...m };
+    }
+    async addSubIssue(parent, child) {
+        if (!this.subIssues.some((x) => x.parent === parent && x.child === child))
+            this.subIssues.push({ parent, child });
+    }
+    async findPullRequest(branch) {
+        return this.pulls.get(branch);
+    }
+    async access() {
+        return this.accessResult;
+    }
+}
+export const issueTaskId = (n) => `GH-${n}`;
+function laneAndSeverity(labels) {
+    const lane = labels.find((l) => l.startsWith("lane:"))?.slice(5);
+    const sev = labels.find((l) => l.startsWith("severity:"))?.slice(9);
+    return { lane, severity: sev === "critical" || sev === "normal" || sev === "minor" ? sev : undefined };
+}
+/**
+ * One sync pass: issues labelled `label` become inbox tasks; `orchid:queued` promotes them;
+ * closed issues finish or drop their task; task progress goes back as a label and a comment.
+ */
+export async function syncIssues(ledger, source, label) {
+    const result = { added: [], promoted: [], closed: [], wroteBack: [] };
+    const issues = await source.list(label);
+    for (const issue of issues) {
+        const id = issueTaskId(issue.number);
+        let task = ledger.getTask(id) ?? ledger.listTasks().find((t) => t.issue === issue.number);
+        const { lane, severity } = laneAndSeverity(issue.labels);
+        if (!task) {
+            if (issue.state === "closed")
+                continue;
+            task = ledger.addTask({ id, title: issue.title, status: "inbox", issue: issue.number, lane, severity, milestone: issue.milestone ?? undefined });
+            const priority = priorityLabel(issue.labels);
+            if (priority !== undefined)
+                task = ledger.updateTask(task.id, { priority });
+            result.added.push(id);
+        }
+        else if (issue.state === "open") {
+            const patch = {};
+            if (task.title !== issue.title)
+                patch.title = issue.title;
+            if (lane && task.lane !== lane)
+                patch.lane = lane;
+            if (severity && task.severity !== severity)
+                patch.severity = severity;
+            // GitHub wins on scope and priority: a retitle, a new milestone, or a priority:<n> label.
+            const priority = priorityLabel(issue.labels);
+            if (priority !== undefined && task.priority !== priority)
+                patch.priority = priority;
+            if (issue.milestone && task.milestone !== issue.milestone)
+                patch.milestone = issue.milestone;
+            if (Object.keys(patch).length) {
+                task = ledger.updateTask(task.id, patch);
+                ledger.logEvent("task.edited_on_github", { task: task.id, issue: issue.number, fields: Object.keys(patch) }, "github");
+            }
+        }
+        if (issue.state === "open" && task.status === "inbox" && issue.labels.includes(QUEUED_LABEL)) {
+            task = ledger.updateTask(task.id, { status: "planned" });
+            ledger.logEvent("task.promoted", { task: task.id, via: "github label" }, "github");
+            result.promoted.push(task.id);
+        }
+        // An issue Orchid closed itself stays closed until the task reopens; then the record pass reopens it.
+        if (issue.state === "closed" && task.status !== "done" && task.status !== "dropped" && !ledger.getSetting(`github.closed:${task.id}`)) {
+            // A merged PR with "Closes #n" closes the issue as completed.
+            const to = issue.stateReason === "not_planned" ? "dropped" : "done";
+            task = ledger.updateTask(task.id, { status: to });
+            ledger.logEvent("task.closed_on_github", { task: task.id, issue: issue.number, status: to }, "github");
+            result.closed.push(task.id);
+        }
+        // Write back: one status label and one comment per change of status.
+        const reported = ledger.getSetting(`github.status:${task.id}`);
+        if (issue.state === "open" && reported !== task.status && ["running", "blocked", "verifying"].includes(task.status)) {
+            const want = STATUS_LABELS[task.status];
+            for (const l of Object.values(STATUS_LABELS))
+                if (l !== want && issue.labels.includes(l))
+                    await source.removeLabel(issue.number, l);
+            if (want && !issue.labels.includes(want))
+                await source.addLabels(issue.number, [want]);
+            const stream = task.stream_id ? ` in stream ${task.stream_id}` : "";
+            const text = {
+                running: `Orchid started work on this${stream}.`,
+                verifying: `The work${stream} is finished and being verified.`,
+                blocked: `Orchid paused this${stream}: it is waiting on a question.`,
+            };
+            await source.comment(issue.number, text[task.status]);
+            ledger.setSetting(`github.status:${task.id}`, task.status);
+            result.wroteBack.push(task.id);
+        }
+    }
+    return result;
+}
+/** A `priority:<n>` label, if the issue has one. Higher runs first, as in the ledger. */
+export function priorityLabel(labels) {
+    for (const l of labels) {
+        const m = /^priority:(-?\d+)$/i.exec(l);
+        if (m)
+            return Number(m[1]);
+    }
+    return undefined;
+}
+/** Owner promotion of an agent-filed inbox item: it becomes a GitHub issue, already queued. */
+export async function publishPromoted(ledger, source, label, taskId) {
+    const task = ledger.getTask(taskId);
+    if (!task || task.issue)
+        return task?.issue ?? undefined;
+    const labels = [label, QUEUED_LABEL, `lane:${task.lane}`, ...(task.severity !== "normal" ? [`severity:${task.severity}`] : [])];
+    const issue = await source.create(task.title, `Filed in Orchid as ${task.id}${task.parent ? ` (follow-up to ${task.parent})` : ""}.`, labels);
+    ledger.updateTask(task.id, { issue: issue.number });
+    return issue.number;
+}

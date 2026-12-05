@@ -1,0 +1,3 @@
+# dist/ is tsc output, committed so `npm install -g github:cascadingdynamo/orchid` needs no build
+# (see docs/decisions). LF everywhere so a rebuild on any OS matches what is committed.
+dist/** linguist-generated=true text eol=lf

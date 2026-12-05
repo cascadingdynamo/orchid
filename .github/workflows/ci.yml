@@ -40,6 +40,16 @@ jobs:
         run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: dist/ matches src/ (it is committed so git installs need no build)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          npm run compile
+          if [ -n "$(git status --porcelain -- dist)" ]; then
+            git status --short -- dist
+            echo "::error::dist/ is stale. Run 'npm run compile' and commit dist/."
+            exit 1
+          fi
       - name: Install the packed CLI like a user would, and run it
         shell: bash
         run: |
@@ -51,3 +61,37 @@ jobs:
           "$bin/orchid" --version 2> err.txt
           "$bin/orchid" --help > /dev/null 2>> err.txt
           if [ -s err.txt ]; then echo "orchid wrote to stderr:"; cat err.txt; exit 1; fi
+
+  # The README's install line, run for the commit under test on a clean runner: no checkout,
+  # no npm ci, just `npm install -g github:<repo>#<sha>`, then `orchid --version` on PATH.
+  readme-install:
+    name: README install · ${{ matrix.os }} · Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    # Windows stays non-blocking until phase 12 (Windows support).
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ["22", "26"]
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: npm install -g github:${{ github.repository }}#<commit>, then orchid --version
+        shell: bash
+        env:
+          SPEC: github:${{ github.repository }}#${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          cd "$RUNNER_TEMP"
+          npm install -g "$SPEC" 2> npm-err.txt || { cat npm-err.txt; exit 1; }
+          cat npm-err.txt
+          if grep -q -e TAR_ENTRY_ERROR -e "dep preparation failed" npm-err.txt; then
+            echo "::error::npm reported a broken git install"; exit 1
+          fi
+          version="$(orchid --version 2> err.txt)"
+          orchid --help > /dev/null 2>> err.txt
+          if [ -s err.txt ]; then echo "orchid wrote to stderr:"; cat err.txt; exit 1; fi
+          if [ -z "$version" ]; then echo "::error::orchid --version printed nothing"; exit 1; fi
+          echo "orchid --version: $version"

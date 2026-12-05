@@ -1,0 +1,159 @@
+import { execFileSync } from "node:child_process";
+import { appendFileSync, cpSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
+import path from "node:path";
+/**
+ * Orchid never deletes a project file. Whatever would be removed (a retired skill, its residue, a
+ * finished plan, a file an agent wants gone) moves to the archive folder instead, and only once the
+ * owner has said yes (Marc, 2026-12-05: "Maybe don't delete at all. Archive folders are friends.").
+ *
+ * An archive request is a confirm question; the move happens when it is approved. The owner's own
+ * `orchid archive` at the terminal is its own approval.
+ */
+export const ARCHIVE_DIR = ".archive";
+const YES = /^(y|yes|approve|approved|ok)$/i;
+const key = (id) => `archive.req:${id}`;
+const INDEX = "archive.index";
+export const archiveTag = (id) => `archive:${id}`;
+function ids(ledger) {
+    return JSON.parse(ledger.getSetting(INDEX) ?? "[]");
+}
+export function listArchiveRequests(ledger) {
+    return ids(ledger).flatMap((id) => {
+        const raw = ledger.getSetting(key(id));
+        return raw ? [JSON.parse(raw)] : [];
+    });
+}
+function save(ledger, r) {
+    ledger.setSetting(key(r.id), JSON.stringify(r));
+    if (!ids(ledger).includes(r.id))
+        ledger.setSetting(INDEX, JSON.stringify([...ids(ledger), r.id]));
+}
+/** Project-relative, inside the project, and existing. Throws otherwise. */
+export function checkPaths(root, paths) {
+    return paths.map((p) => {
+        const rel = path.relative(root, path.resolve(root, p)).split(path.sep).join("/");
+        if (!rel || rel.startsWith("../") || path.isAbsolute(rel))
+            throw new Error(`${p} is outside the project.`);
+        if (rel === ARCHIVE_DIR || rel.startsWith(`${ARCHIVE_DIR}/`))
+            throw new Error(`${p} is already in the archive.`);
+        if (rel === ".git" || rel.startsWith(".git/"))
+            throw new Error(`${p} is git's own.`);
+        if (!existsSync(path.join(root, rel)))
+            throw new Error(`${p} does not exist.`);
+        return rel;
+    });
+}
+/** Ask the owner to archive `paths`. Nothing moves until they say yes. */
+export function requestArchive(ledger, root, input) {
+    const paths = checkPaths(root, input.paths);
+    if (input.reason.trim().length < 8)
+        throw new Error("Give a reason (a short sentence) for archiving.");
+    const open = listArchiveRequests(ledger).find((r) => r.status === "asked" && r.paths.join("\n") === paths.join("\n"));
+    if (open)
+        return open;
+    const id = `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    const shown = paths.slice(0, 15).join(", ") + (paths.length > 15 ? `, and ${paths.length - 15} more` : "");
+    const q = ledger.askQuestion({
+        agent_id: archiveTag(id),
+        kind: "confirm",
+        text: `Archive ${shown}? Reason: ${input.reason.trim()}${input.detail ? `\n${input.detail}` : ""}\nNothing is deleted: the files move to ${ARCHIVE_DIR}/ with a note of why.`,
+    });
+    const r = { id, paths, reason: input.reason.trim(), by: input.by, kind: input.kind ?? "file", after: input.after, question: q.id, status: "asked" };
+    save(ledger, r);
+    ledger.logEvent("archive.requested", { id, paths, reason: r.reason, kind: r.kind, question: q.id }, input.by);
+    return r;
+}
+const tracked = (root, rel) => {
+    try {
+        return execFileSync("git", ["-C", root, "ls-files", "--", rel], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().length > 0;
+    }
+    catch {
+        return false;
+    }
+};
+/** Move files into `.archive/<date>/<their path>` and note why in the folder's ARCHIVED.md. */
+export function moveToArchive(root, paths, note, now = new Date()) {
+    const day = now.toISOString().slice(0, 10);
+    const base = path.join(ARCHIVE_DIR, day);
+    for (const rel of paths) {
+        const from = path.join(root, rel);
+        if (!existsSync(from))
+            continue;
+        let target = path.join(base, rel);
+        for (let n = 2; existsSync(path.join(root, target)); n++)
+            target = path.join(base, `${rel}.${n}`);
+        mkdirSync(path.dirname(path.join(root, target)), { recursive: true });
+        if (tracked(root, rel)) {
+            try {
+                execFileSync("git", ["-C", root, "mv", "-k", rel, target], { stdio: "ignore" });
+            }
+            catch {
+                // git refused (a partly tracked folder, say): move it on disk instead.
+            }
+        }
+        if (existsSync(from)) {
+            try {
+                renameSync(from, path.join(root, target));
+            }
+            catch {
+                cpSync(from, path.join(root, target), { recursive: statSync(from).isDirectory() });
+                // Copied, not moved: the original stays, and the note says so.
+                note = { ...note, reason: `${note.reason} (copied; the original at ${rel} was left in place)` };
+            }
+        }
+    }
+    const manifest = path.join(root, base, "ARCHIVED.md");
+    if (!existsSync(manifest))
+        appendFileSync(manifest, `# Archived on ${day}\n\nWhat moved here, from where, and why. Nothing was deleted; move a file back to restore it.\n\n`);
+    appendFileSync(manifest, paths.map((p) => `- \`${p}\`: ${note.reason} (by ${note.by})\n`).join(""));
+    return base.split(path.sep).join("/");
+}
+/** Carry out the archive requests the owner approved; mark refusals. Returns what moved. */
+export function applyApproved(ledger, root, hooks = {}, now = new Date()) {
+    const done = [];
+    for (const r of listArchiveRequests(ledger)) {
+        if (r.status !== "asked" || r.question === undefined)
+            continue;
+        const q = ledger.getQuestion(r.question);
+        if (!q || q.status === "open")
+            continue;
+        if (q.status !== "answered" || !YES.test((q.answer ?? "").trim())) {
+            save(ledger, { ...r, status: "refused" });
+            ledger.logEvent("archive.refused", { id: r.id, paths: r.paths }, "owner");
+            continue;
+        }
+        const to = moveToArchive(root, r.paths, { reason: r.reason, by: r.by }, now);
+        const next = { ...r, status: "archived", archived_to: to };
+        save(ledger, next);
+        hooks.after?.(next);
+        ledger.logEvent("archive.done", { id: r.id, paths: r.paths, to, kind: r.kind }, "owner");
+        done.push(next);
+    }
+    return done;
+}
+/** Tracked files a shell command would delete, for the hook that turns deletes into archive requests. */
+export function deletedByCommand(command, cwd, root) {
+    const out = [];
+    for (const part of command.split(/&&|\|\||;|\n/)) {
+        const words = part.trim().split(/\s+/);
+        let i = 0;
+        while (words[i] && /^(sudo|command|xargs)$/.test(words[i]))
+            i++;
+        const cmd = words[i];
+        let args = [];
+        if (cmd === "rm" || cmd === "unlink" || cmd === "rmdir" || cmd === "shred")
+            args = words.slice(i + 1);
+        else if (cmd === "git" && words[i + 1] === "rm" && !words.includes("--cached"))
+            args = words.slice(i + 2);
+        else if (cmd === "find" && words.includes("-delete"))
+            out.push(...(words[i + 1] && !words[i + 1].startsWith("-") ? [words[i + 1]] : []));
+        for (const a of args) {
+            if (!a || a.startsWith("-") || /[|<>]/.test(a))
+                continue;
+            out.push(a.replace(/^['"]|['"]$/g, ""));
+        }
+    }
+    return [...new Set(out)]
+        .map((p) => path.relative(root, path.resolve(cwd, p)).split(path.sep).join("/"))
+        .filter((rel) => rel && !rel.startsWith("../") && !rel.startsWith(`${ARCHIVE_DIR}/`) && tracked(root, rel));
+}
