@@ -78,6 +78,8 @@ export function requestArchive(
     agent_id: archiveTag(id),
     kind: "confirm",
     text: `Archive ${shown}? Reason: ${input.reason.trim()}${input.detail ? `\n${input.detail}` : ""}\nNothing is deleted: the files move to ${ARCHIVE_DIR}/ with a note of why.`,
+    recommend: "approve",
+    why: "Nothing is deleted, and the files can be moved back.",
   });
   const r: ArchiveRequest = { id, paths, reason: input.reason.trim(), by: input.by, kind: input.kind ?? "file", after: input.after, question: q.id, status: "asked" };
   save(ledger, r);

@@ -831,6 +831,8 @@ export class Supervisor {
         agent_id: "supervisor",
         text: `The weekly usage limit is reached. Orchid will resume at ${formatResetTime(resumeAt)}. Wait, or resume now?`,
         options: [WAIT_FOR_RESET, RESUME_NOW],
+        recommend: WAIT_FOR_RESET,
+        why: "Resuming now fails again until the limit resets.",
       });
       this.limit.questionId = q.id;
     }

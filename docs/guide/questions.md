@@ -1,6 +1,6 @@
 # Questions and messages
 
-<!-- orchid:description How Orchid acknowledges your Discord messages and edits, Waiting on you, question types, owner actions, changing an answer, notes, links and forum tags. -->
+<!-- orchid:description How Orchid acknowledges your Discord messages and edits, Waiting on you, question types, recommended answers, owner actions, changing an answer, notes, links and forum tags. -->
 
 ## Talking to the orchestrator
 
@@ -51,6 +51,16 @@ Every card also has a Note button. You can answer by replying to the card, or wi
 `/orchid answer id:<n> text:...`. A single-choice poll is settled by your vote; a `--multi` one when
 it closes. Nothing ever answers itself: no question has a default that runs on a timeout, and a
 poll that closes with no votes stays open with its options as buttons.
+
+**Every question says what the asker recommends.** Questions with fixed answers (confirm,
+choose, poll, action) need `--recommend <answer>` and `--why "<one line>"`: an option, approve
+or reject, run or decline. Without them the question is refused, with a message naming the two
+flags; a text question may add them. In #inbox the recommended button comes first, marked ⭐
+("⭐ Approve"), and the reason is one line under the question (a dropdown or poll names the option
+in that line too). It is never picked for you: `--default` stays refused, and nothing answers
+itself. The ledger records the recommendation and whether your answer took it; the board and the
+status page show the rate per kind ("⭐ Recommendations taken: confirm 95% (19/20)"). Orchid's own
+questions (a release, an update, a landing, the maintenance poll...) recommend too.
 
 **One question per decision.** A question that restates an open one ("Question #7: ...") or has
 the same `--about` key updates that card instead of adding another. Restating an answered

@@ -272,6 +272,13 @@ const MIGRATIONS: string[] = [
   ALTER TABLE questions ADD COLUMN acted_at TEXT;
   ALTER TABLE questions ADD COLUMN notes TEXT NOT NULL DEFAULT '[]';
   `,
+  // 7: the asker's recommended answer and its reason, and whether the owner's answer took it
+  // (null when there was no recommendation), for the agreement rate on the board.
+  `
+  ALTER TABLE questions ADD COLUMN recommended TEXT;
+  ALTER TABLE questions ADD COLUMN recommend_why TEXT;
+  ALTER TABLE questions ADD COLUMN recommend_taken INTEGER;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

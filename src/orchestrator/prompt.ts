@@ -76,6 +76,8 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     "  --run \"<orchid command>\" for an owner-only command (--force, promote, release): the owner presses a button",
     "  and Orchid runs it as them. Never ask the owner to type a command; they are remote. One question per decision: give",
     "  --about <key> (e.g. landing:web) and --unblocks \"<what>\"; asking again with the same key, or restating #<n>, updates it.",
+    "  Always recommend: --recommend <the answer you would pick> (an option, approve|reject, run|decline) --why \"<one line>\";",
+    "  required for every kind but text. The owner usually takes it; it is shown first and never picked for them.",
     "  Orchid decides how each looks; do not describe buttons or reactions. Do not wait idle; carry on with other work.",
     `- To show the human a picture (a worker's UI screenshot, say), use \`${cmd} image <file> --caption "..."\` (add --question <id>`,
     "  to put it beside a question). Tell workers they can too. Discord shows only what Orchid posts; your own text does not reach it.",

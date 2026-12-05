@@ -196,10 +196,10 @@ describe("draft plans for roadmap tasks", () => {
 
   it("does not ask the same open question twice", async () => {
     const repo = repoWith("off");
-    expect((await orchid(repo, ["question", "ask", "Merge drill and contributing into main?"], ORCH)).out).toBe("1");
-    const again = await orchid(repo, ["question", "ask", "Merge drill and contributing into main now?"], ORCH);
+    expect((await orchid(repo, ["question", "ask", "Merge drill and contributing into main?", "--recommend", "approve", "--why", "Test reason."], ORCH)).out).toBe("1");
+    const again = await orchid(repo, ["question", "ask", "Merge drill and contributing into main now?", "--recommend", "approve", "--why", "Test reason."], ORCH);
     expect(again.out).toBe("1");
     expect(again.err).toContain("Question #1 already asks this");
-    expect((await orchid(repo, ["question", "ask", "Which colour for the board?"], ORCH)).out).toBe("2");
+    expect((await orchid(repo, ["question", "ask", "Which colour for the board?", "--recommend", "approve", "--why", "Test reason."], ORCH)).out).toBe("2");
   });
 });

@@ -64,7 +64,7 @@ describe("orchid CLI", () => {
   it("tracks tasks and questions", async () => {
     const repo = tempRepo();
     await orchid(repo, "task", "add", "T1", "Build the ledger", "--ref", "Phase 2");
-    const q = await orchid(repo, "question", "ask", "Merge T1?", "--options", "yes,no");
+    const q = await orchid(repo, "question", "ask", "Merge T1?", "--options", "yes,no", "--recommend", "yes", "--why", "Test reason.");
     expect(q.out).toBe("1");
     let status = await orchid(repo, "status");
     expect(status.out).toContain("| T1 | ready | Build the ledger |");

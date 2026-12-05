@@ -2,12 +2,12 @@ import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
 import { eventGate, gatesReport } from "../ledger/gates-report.js";
 import type { ImagePost } from "../ledger/images.js";
-import { changeable, noteable, pollAnswer, widgetFor } from "../ledger/questions.js";
+import { changeable, noteable, pollAnswer, recommendationLine, widgetFor } from "../ledger/questions.js";
 import type { HumanTicket } from "../supervisor/supervisor.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
-import { answerBadge, answerFromReply, questionButtons, questionText } from "./question-view.js";
+import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
 import type { Agent, LedgerEvent, Question, Stream, Task } from "../ledger/ledger.js";
 import type { Project } from "../ledger/project.js";
@@ -996,6 +996,8 @@ export class ControlBot {
     if (rest.length) lines.push(`${rest.join(", ")}.`.replace(/^./, (c) => c.toUpperCase()));
     const warnings = warningLine(this.ledger);
     if (warnings) lines.push(warnings);
+    const taken = recommendationLine(this.ledger.listQuestions("answered"));
+    if (taken) lines.push(taken);
     return lines.join("\n");
   }
 
@@ -1116,7 +1118,7 @@ export class ControlBot {
   private async sendQuestion(q: Question): Promise<{ id: string }> {
     const widget = widgetFor(q);
     if (widget === "select" && this.client.sendWithSelect) {
-      return this.client.sendWithSelect(this.ids.inbox, this.cardText(q), { id: `q:${q.id}:select`, placeholder: "Choose…", options: q.options });
+      return this.client.sendWithSelect(this.ids.inbox, this.cardText(q), { id: `q:${q.id}:select`, placeholder: "Choose…", options: selectOptions(q) });
     }
     if (widget === "poll" && this.client.sendPoll) {
       const card = await this.client.send(this.ids.inbox, this.cardText(q));
@@ -1212,7 +1214,7 @@ export class ControlBot {
   private async onSelect(choice: SelectChoice): Promise<void> {
     const m = /^q:(\d+):select$/.exec(choice.customId);
     if (!m) return;
-    await this.answerFromDiscord(Number(m[1]), choice.userId, choice.values[0], choice.reply);
+    await this.answerFromDiscord(Number(m[1]), choice.userId, fromSelectValue(choice.values[0]), choice.reply);
   }
 
   private async onFormSubmit(form: FormSubmit): Promise<void> {

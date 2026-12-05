@@ -151,6 +151,8 @@ export function requestException(
       agent_id: exceptionTag(input.task, input.metric, input.scope),
       kind: "confirm",
       text: `Allow ${input.metric} in ${input.scope} to be ${finding.value} (bar ${finding.bar}) for ${input.task}? Reason: ${input.reason}`,
+      recommend: "reject",
+      why: "Fixing it keeps the bar; approve only if the reason convinces you.",
     });
     entry.question = q.id;
   }

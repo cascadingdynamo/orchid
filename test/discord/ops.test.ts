@@ -45,7 +45,7 @@ async function setup(o: Options = {}) {
     const last = m.split("\n").at(-1)!;
     if (m.includes("orchid checkpoint")) project.ledger.addCheckpoint({ note: "cp" });
     if (last.includes("hold") && gates.length) await gates.shift();
-    if (last.includes("ask me")) project.ledger.askQuestion({ text: "Which colour for the board?", options: ["Red", "Blue"] });
+    if (last.includes("ask me")) project.ledger.askQuestion({ text: "Which colour for the board?", options: ["Red", "Blue"], recommend: "Red", why: "Test reason." });
     if (last.startsWith("fix:")) s.emit({ type: "text", text: `[edit-last] corrected: ${last.slice(4).trim()}` });
     else s.emit({ type: "text", text: `heard: ${last.slice(0, 60)}` });
   });
@@ -239,7 +239,7 @@ describe("Waiting on you", () => {
     expect(t.client.pinned).toContain(waiting()[0]!.id);
     expect(t.client.statuses.at(-1)).toBe("idle");
     t.ledger.addTask({ id: "T7", title: "Add sum.js" });
-    const q = t.ledger.askQuestion({ text: "Approve the plan for T7?", agent_id: "plan:T7" });
+    const q = t.ledger.askQuestion({ text: "Approve the plan for T7?", agent_id: "plan:T7", recommend: "approve", why: "Test reason." });
     await t.bot.sync();
     const card = t.ledger.getQuestion(q.id)!.discord_message_id!;
     expect(waiting()).toHaveLength(1);
@@ -265,10 +265,10 @@ describe("Waiting on you", () => {
 describe("one card per decision", () => {
   it("edits the existing card when a question is restated", async () => {
     const t = await setup();
-    const q = t.ledger.askQuestion({ text: "Merge parser now?" });
+    const q = t.ledger.askQuestion({ text: "Merge parser now?", recommend: "approve", why: "Test reason." });
     await t.bot.sync();
     const before = t.client.inChannel("inbox").length;
-    t.ledger.askQuestion({ text: `Question #${q.id}: merge the parser now that CI is green?` });
+    t.ledger.askQuestion({ text: `Question #${q.id}: merge the parser now that CI is green?`, recommend: "approve", why: "Test reason." });
     await t.bot.sync();
     expect(t.client.inChannel("inbox")).toHaveLength(before);
     expect(t.client.sent.find((m) => m.id === t.ledger.getQuestion(q.id)!.discord_message_id)!.content).toContain("merge the parser now that CI is green?");
@@ -280,10 +280,10 @@ describe("owner actions", () => {
     const runs: string[][] = [];
     let code = 1;
     const t = await setup({ runOwnerCommand: async (argv) => (runs.push(argv), { code, output: code ? "Refused: no stream slot" : "web: open" }) });
-    const q = t.ledger.askQuestion({ text: "Web is over the cap; opening it lets T7 start.", kind: "action", run: "stream open web --force" });
+    const q = t.ledger.askQuestion({ text: "Web is over the cap; opening it lets T7 start.", kind: "action", run: "stream open web --force", recommend: "run", why: "Test reason." });
     await t.bot.sync();
     const card = t.client.sent.find((m) => m.id === t.ledger.getQuestion(q.id)!.discord_message_id)!;
-    expect(card.buttons!.map((b) => b.label)).toEqual(["Open web over the cap", "Decline", "Answer later", "Note"]);
+    expect(card.buttons!.map((b) => b.label)).toEqual(["⭐ Open web over the cap", "Decline", "Answer later", "Note"]);
     expect(card.content).not.toMatch(/run `orchid|in a terminal/i);
     await t.client.press(card.id, `q:${q.id}:run`, "stranger");
     expect(runs).toEqual([]);
@@ -312,7 +312,7 @@ describe("owner actions run once", () => {
         return { code: 0, output: "web: open" };
       },
     });
-    const q = t.ledger.askQuestion({ text: "Web is over the cap; opening it lets T7 start.", kind: "action", run: "stream open web --force" });
+    const q = t.ledger.askQuestion({ text: "Web is over the cap; opening it lets T7 start.", kind: "action", run: "stream open web --force", recommend: "run", why: "Test reason." });
     await t.bot.sync();
     const card = t.ledger.getQuestion(q.id)!.discord_message_id!;
     const first = t.client.press(card, `q:${q.id}:run`, OWNER);
@@ -339,13 +339,13 @@ describe("owner actions run once", () => {
 describe("changing an answer and adding a note", () => {
   it("offers Change answer inside the window and removes it after", async () => {
     const t = await setup();
-    const q = t.ledger.askQuestion({ text: "Which DB?", options: ["sqlite", "postgres"] });
+    const q = t.ledger.askQuestion({ text: "Which DB?", options: ["sqlite", "postgres"], recommend: "sqlite", why: "Test reason." });
     await t.bot.sync();
     const card = t.client.sent.find((m) => m.id === t.ledger.getQuestion(q.id)!.discord_message_id)!;
     await t.client.press(card.id, `q:${q.id}:o0`, OWNER);
     expect(card.buttons!.map((b) => b.label)).toEqual(["Change answer", "Note"]);
     await t.client.press(card.id, `q:${q.id}:change`, OWNER);
-    expect(card.buttons!.map((b) => b.label)).toEqual(["sqlite", "postgres", "Answer later", "Note"]);
+    expect(card.buttons!.map((b) => b.label)).toEqual(["⭐ sqlite", "postgres", "Answer later", "Note"]);
     await t.client.press(card.id, `q:${q.id}:o1`, OWNER);
     expect(t.ledger.getQuestion(q.id)!.answer).toBe("postgres");
     expect(card.content).toMatch(/✅ postgres$/);
@@ -363,7 +363,7 @@ describe("changing an answer and adding a note", () => {
 
   it("sends a change after the answer was acted on to the orchestrator to undo the git way", async () => {
     const t = await setup({ supervised: true });
-    const q = t.ledger.askQuestion({ text: "Merge parser?" });
+    const q = t.ledger.askQuestion({ text: "Merge parser?", recommend: "approve", why: "Test reason." });
     await t.bot.sync();
     const card = t.ledger.getQuestion(q.id)!.discord_message_id!;
     await t.client.press(card, `q:${q.id}:approve`, OWNER);
@@ -381,7 +381,7 @@ describe("changing an answer and adding a note", () => {
 
   it("marks an answer acted on when the release loop uses it, so a change becomes an undo request", async () => {
     const t = await setup({ supervised: true });
-    const q = t.ledger.askQuestion({ agent_id: "release:M1", kind: "confirm", text: "Milestone M1 is complete. Release v1.2.0?" });
+    const q = t.ledger.askQuestion({ agent_id: "release:M1", kind: "confirm", text: "Milestone M1 is complete. Release v1.2.0?", recommend: "approve", why: "Test reason." });
     t.ledger.setSetting("release.proposals", JSON.stringify([{ milestone: "M1", status: "asked", question: q.id, version: "1.2.0", at: new Date().toISOString() }]));
     await t.bot.sync();
     const card = t.ledger.getQuestion(q.id)!.discord_message_id!;
@@ -420,7 +420,7 @@ describe("changing an answer and adding a note", () => {
 
   it("attaches notes from the form and from the card's thread while the window is open, and relays later ones as new messages", async () => {
     const t = await setup({ supervised: true });
-    const q = t.ledger.askQuestion({ text: "Ship the parser?" });
+    const q = t.ledger.askQuestion({ text: "Ship the parser?", recommend: "approve", why: "Test reason." });
     await t.bot.sync();
     const card = t.ledger.getQuestion(q.id)!.discord_message_id!;
     await t.client.press(card, `q:${q.id}:note`, OWNER);
@@ -446,7 +446,7 @@ describe("Discord errors", () => {
     const waiting = () => t.client.inChannel("inbox").filter((m) => m.content.startsWith("**Waiting on you**"));
     const id = t.ledger.getSetting("discord.waitingMessage")!;
     t.client.apiErrors.set(id, { status: 503, message: "Service Unavailable" });
-    t.ledger.askQuestion({ text: "Ship it?" });
+    t.ledger.askQuestion({ text: "Ship it?", recommend: "approve", why: "Test reason." });
     await t.bot.sync();
     expect(t.ledger.getSetting("discord.waitingMessage")).toBe(id);
     t.client.apiErrors.delete(id);
@@ -454,7 +454,7 @@ describe("Discord errors", () => {
     expect(waiting()).toHaveLength(1);
     expect(waiting()[0]!.content).toContain("Ship it?");
     t.client.apiErrors.set(id, { code: 10008, status: 404, message: "Unknown Message" });
-    t.ledger.askQuestion({ text: "And the docs?" });
+    t.ledger.askQuestion({ text: "And the docs?", recommend: "approve", why: "Test reason." });
     await t.bot.sync();
     expect(t.ledger.getSetting("discord.waitingMessage")).toBeUndefined();
     await t.bot.sync();
@@ -491,7 +491,7 @@ describe("forum tags", () => {
       expect(p.tagIds.every((x) => x.startsWith("tag-")), p.title).toBe(true);
     }
     const ready = TASK_STATUSES.indexOf("ready");
-    t.ledger.askQuestion({ text: "Approve the plan?", agent_id: `plan:T${ready}` });
+    t.ledger.askQuestion({ text: "Approve the plan?", agent_id: `plan:T${ready}`, recommend: "approve", why: "Test reason." });
     await t.bot.sync();
     expect(t.client.posts.find((p) => p.title === `T${ready}: Task ready`)!.tagIds).toEqual(["tag-needs you", "tag-feature"]);
   });
