@@ -56,32 +56,8 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 - `jobKinds`: {"commit":{"pool":"test","patterns":[],"maxWaitMinutes":20},"look":...
 <!-- /orchid:generated -->
 
-## Fresh stream worktrees
-
-A worktree made by `git worktree add` has no installed dependencies, so a new stream's first
-build or test would fail on missing packages. `worktreeSetup` lists the commands that install
-them; `orchid init` and `orchid adopt` draft it from the lockfile (`package-lock.json`: `npm ci`;
-`pnpm-lock.yaml` and `yarn.lock`: the frozen-lockfile install; no lockfile: none).
-
-<!-- docs-check: ignore-next-block -->
-```json
-{ "worktreeSetup": ["npm ci"] }
-```
-
-- `orchid stream open <name> --worktree <path>` runs them once in that worktree, as `build` jobs
-  through the `orchid run` queue, and records the outcome in the ledger. A later open or run in
-  the same worktree does not repeat them; a worktree removed and added again at the same path
-  counts as new and is set up again. The main checkout is never set up this way.
-- `orchid run` in a stream worktree that was never set up (one given later with
-  `orchid stream update --worktree`) sets it up first. Two runs started at once install once:
-  the second waits for the first.
-- If setup failed, the stream stays open, but `orchid run` there refuses (exit 78) and says
-  which command failed, where its log is, and to rerun it with `orchid stream setup <name>` once
-  the cause is fixed. If no build slot came free for the setup, it refuses with exit 75 and says
-  to try again later.
-- The setup commands themselves still run, so you can try a fix by hand with
-  `orchid run build -- npm ci`. A pass that way does not clear the failed record: run
-  `orchid stream setup <name>` afterwards, and other commands run again.
+`worktreeSetup` installs a fresh stream worktree's dependencies once: see
+[Fresh stream worktrees](worktrees.md).
 
 ## Checks for a project like kinetic
 

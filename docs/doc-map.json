@@ -2,6 +2,7 @@
   "areas": [
     { "name": "cli", "code": ["src/cli/**"], "docs": ["README.md", "docs/guide/commands.md"] },
     { "name": "config", "code": ["src/config.ts", "src/templates.ts"], "docs": ["docs/guide/configuration.md"] },
+    { "name": "worktrees", "code": ["src/streams/prepare.ts", "src/setup/lockfile.ts"], "docs": ["docs/guide/worktrees.md"] },
     { "name": "discord", "code": ["src/discord/**"], "docs": ["docs/guide/discord.md"] },
     { "name": "github", "code": ["src/github/**", "src/forge/**"], "docs": ["docs/guide/github.md"] },
     { "name": "quality", "code": ["src/maintenance/**", "src/docs/**", "src/ledger/gates.ts", "src/ledger/modes.ts", "src/checks/**"], "docs": ["docs/guide/quality.md", "docs/principles.md"] },
