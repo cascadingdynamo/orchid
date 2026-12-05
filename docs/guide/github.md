@@ -8,7 +8,9 @@ Orchid uses the `gh` login on your machine and stores no GitHub token. Every
 
 - **In.** Issues labelled `orchid` join the inbox; `orchid:queued` promotes them. Edits on
   GitHub win: a new title, a new milestone, a `priority:<n>` label, `lane:`/`severity:`
-  labels. Closing an issue finishes (completed) or drops (not planned) its task.
+  labels. Closing an issue finishes (completed) or drops (not planned) its task. Issues
+  labelled `adr`, `epic` or `orchid:epic` are records, not work: they never become tasks
+  (one imported before this rule is dropped, and its issue left open).
 - **Out.** Every roadmap task and inbox item gets an issue, labelled `lane:<lane>`,
   `severity:<s>`, `bug` for root-cause bugs, and its phase as the milestone. Inbox items
   are filed without `orchid:queued`, so promoting stays your call (`fileInbox: false`
@@ -16,9 +18,14 @@ Orchid uses the `gh` login on your machine and stores no GitHub token. Every
 - **Roadmap.** Each phase (a `##` heading of ROADMAP.md) is a milestone with an
   `Epic: <phase>` tracking issue whose sub-issues are its tasks. The epic closes when they
   are all done and reopens if one comes back. `roadmap: false` turns this off.
-- **Done.** A finished task's issue is closed with its stream's PR linked; a dropped one
-  is closed as not planned. A bug that comes back gets a comment and its issue reopens.
-- **PRs.** A stream's PR must say `Closes #n` for each of its tasks' issues. The
+- **Done.** A finished task's issue is closed only once its work is on main: its stream is
+  merged, its stream's PR is merged, or one of its commits is on `origin/main`. Until then
+  the issue stays open with the label `orchid:waiting-to-land` and one comment naming the
+  branch and PR; it closes with the PR linked when the work lands. A dropped task's issue is
+  closed as not planned. A bug that comes back gets a comment and its issue reopens.
+- **PRs.** A stream's PR must say `Closes #n` for the issue of each task whose work it
+  carries: done or being verified, with a commit on the branch. A planned or ready task that
+  was only routed to the stream is not named, so merging the PR cannot close it undone. The
   `pr_links` gate warns (or, in block mode, refuses `stream update --status merged`
   <!-- docs-check: ignore-next-line -->
   without `--force`). `orchid init` writes `.github/pull_request_template.md` asking for
@@ -39,13 +46,14 @@ Orchid uses the `gh` login on your machine and stores no GitHub token. Every
   epics, each task's status and issue, and each section's text kept. Once generated, edit
   the issues and milestones instead; `next` no longer reads it for gaps.
 - **Stream threads** in Discord get a line with the PR and issue links when they change.
+  Every issue or PR number Orchid posts is a link to its page on your forge.
 
 A finished task closes its issue only when a passing `orchid run` is recorded for it, and the
 closing comment names that run. A task marked done without one (imported as done, or moved
 past the gate) leaves its issue open, and the sync says which.
 
 A roadmap section that names its issue, such as `### Task 1: Seam (#113)`, links the task to
-#113 instead of filing a new issue; tasks that share an issue close it with the last of them.
+#113 instead of filing a new issue; tasks that share an issue close it with the last of them to land.
 For a plan-shaped roadmap with prose sections, set `"roadmapTasks": "^Task \\d+:"` so only
 those headings count as work.
 

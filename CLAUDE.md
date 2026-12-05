@@ -13,7 +13,10 @@ behaviour: `orchid docs find <topic>` returns only the matching sections.
   Discord (`ChatClient`), Claude sessions (`SessionProbe`, `SessionRunner`),
   git (`WorktreeSource`), push (`PushNotifier`). Tests use the fakes or real temporary git repos. No test may
   need the network, a Discord token, or a Claude login.
-- Never delete a worktree or a branch automatically. Orphans are reported, not removed.
+- A merged stream's branch is deleted, with its worktree only if that is clean; an unmerged
+  branch is never deleted, only archived as `refs/archive/<name>` after it sits idle. Each
+  removal is recorded first and can be undone with `orchid branch restore`. Orphan worktrees are
+  reported, not removed.
 - The Discord bot obeys only `DISCORD_OWNER_ID`. Secrets come from the environment and
   never go in the repo.
 - Keep dependencies small. Ask before adding a runtime dependency beyond discord.js, commander, and the

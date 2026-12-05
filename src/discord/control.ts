@@ -16,6 +16,17 @@ import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
 import { orchidRoot } from "../update/update.js";
 import { isFromOwner } from "./hello.js";
 import type { PushNotifier } from "./notify.js";
+import { linkingClient, linkRefs } from "./links.js";
+import { projectForge, type ForgeLinks } from "../forge/forge.js";
+
+/** The project's forge links, or none when it has no forge (or its config cannot be read). */
+function projectLinks(root: string): ForgeLinks | undefined {
+  try {
+    return projectForge(root, loadConfig(root))?.links;
+  } catch {
+    return undefined;
+  }
+}
 
 /** What the bot needs from the supervisor. Optional: without one the bot only mirrors the ledger. */
 export interface SupervisorControl {
@@ -219,6 +230,8 @@ export interface ControlBotOptions {
   peers?: () => ControlBot[];
   /** The category for this project's channels: default "Orchid" ("Orchid · <label>" with a label); false for none. */
   category?: string | false;
+  /** Web links for issue and PR numbers in posts. Default: the project's forge, if it has one. */
+  links?: ForgeLinks;
 }
 
 export const COMMANDS: SlashCommand[] = [
@@ -294,11 +307,16 @@ export class ControlBot {
   /** Inbox items seen in this sync, with a likely duplicate if one was flagged. */
   private readonly pendingInbox = new Map<string, string | undefined>();
 
+  private readonly client: ChatClient;
+  private readonly links?: ForgeLinks;
+
   constructor(
-    private readonly client: ChatClient,
+    client: ChatClient,
     private readonly options: ControlBotOptions,
   ) {
     if (!options.ownerId) throw new Error("ownerId is required");
+    this.links = options.links ?? projectLinks(options.project.paths.root);
+    this.client = this.links ? linkingClient(client, this.links) : client;
     this.names = { ...DEFAULT_CHANNELS, ...options.channels };
   }
 
@@ -404,7 +422,8 @@ export class ControlBot {
 
   private async post(channel: Channel, text: string, fallback = URGENT.has(channel)): Promise<boolean> {
     try {
-      for (const chunk of splitMessage(text)) await this.client.send(this.ids[channel], chunk);
+      // Linked before splitting, so no chunk grows past the limit afterwards.
+      for (const chunk of splitMessage(this.links ? linkRefs(text, this.links) : text)) await this.client.send(this.ids[channel], chunk);
       return true;
     } catch (err) {
       if (fallback && this.options.notifier) {
@@ -478,6 +497,14 @@ export class ControlBot {
           ...(issues.length ? [`issues ${issues.map((i) => `[#${i.number}](<${i.url}>) (${i.task})`).join(", ")}`] : []),
         ];
         await this.streamLine(String(p.stream), `On GitHub: ${parts.join(" · ")}.`);
+        break;
+      }
+      case "stream.pr_merged":
+        await this.streamLine(String(p.stream), `Merged PR #${String(p.pr)} into ${String(p.base ?? "main")}.`);
+        break;
+      case "stream.land_waiting": {
+        const why = (p.why ?? []) as string[];
+        await this.streamLine(String(p.stream), `${p.pr ? `PR #${String(p.pr)}` : "The PR"} waits to merge: ${why.join(" ")}`);
         break;
       }
       case "inbox.duplicate":

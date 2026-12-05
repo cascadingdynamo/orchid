@@ -48,6 +48,12 @@ it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resu
 `answer`, `next`, `streams`, `priority`. Talk to the orchestrator
 in #orchestrator. Inbox items get Promote, Merge and Drop buttons in #inbox. Each stream gets
 one thread in the `tasks` forum, and its agents post in #activity under the stream's name.
+The thread also says when Orchid merges the stream's PR, or what the PR still waits for.
+
+Issue and PR numbers in any post (task cards, stream threads, questions, alerts) are links
+to their pages on your forge, so `PR #40` or `issue #62` opens on GitHub, GitLab or Gitea in
+one tap. Only numbers marked as an issue or PR are linked; question and run numbers are
+Orchid's own and stay plain.
 
 ## How you answer questions
 

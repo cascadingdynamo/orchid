@@ -47,7 +47,7 @@ When getting worse is right:
 - **An exception:** `orchid ratchet allow <metric> <scope> --task <id> --reason "..."`. An
   agent's request is a yes/no question for you. Strict tasks get none.
 - **A spike:** `orchid task spike <id>` skips the ratchets, but its stream cannot merge until
-  they pass.
+  they pass, whether Orchid merges it or someone runs `orchid stream merge`.
 
 A refused ratchet counts toward the task's retry budget, and then the task comes to you. The
 reviewer flags gaming (`orchid task review <id> --verdict gaming`), which counts the same.

@@ -1,6 +1,6 @@
 # Landing streams on main
 
-<!-- orchid:description How a stream reaches main: orchid stream pr, orchid stream merge, required CI checks, the main-landing refusal and the release CI gate. -->
+<!-- orchid:description How a stream reaches main: orchid stream pr, Orchid merging its own PRs, orchid stream merge and revert, required CI checks, the main-landing refusal and the release CI gate. -->
 
 Where a repository has an `origin` remote, a forge (`github.repo`) and CI files (GitHub
 Actions workflows, GitLab CI, Forgejo or Gitea Actions, or Woodpecker),
@@ -14,31 +14,52 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    branch has commits the local one lacks, it stops and says so) and opens its PR into main, or
    updates the open one. The title comes from the stream's tasks. The body carries, between
    `<!-- orchid:links -->` markers, a line per task and the links the `pr_links` gate wants:
-   `Closes #n` for each task's issue, `Plan: .orchid/plans/<task>.md` for each plan, and
+   `Closes #n` for the issue of each task whose work is on the branch (done or being verified;
+   a planned task only routed to the stream is not named), `Plan: .orchid/plans/<task>.md` for
+   each plan, and
    `Decision: #n` for each decision filed for its tasks (`orchid adr add --task`) or named in
    its plan as "ADR #n". Text you write outside the markers is kept on every rerun. The PR's
    number and link are saved on the stream in the ledger. A PR into another branch is not
    updated: change its base on the forge. A merged PR that doesn't hold the branch's head
    (commits added after the merge, or an old PR from a reused branch name) gets a new PR.
-2. **`orchid stream merge <stream>`** merges the PR through the forge, and only when all of
-   these hold, naming each that doesn't:
+2. **Orchid merges it.** Every 5 minutes the daemon looks at each finished stream (all its
+   tasks done): it opens the PR if there is none, rewrites its links if a task finished after
+   it was opened, and merges it through the forge once the checks below pass. Nobody is asked
+   per PR. Only a stream with high-risk work (a task with risk `high`) waits for your yes: Orchid
+   asks once in #inbox, and asks again only after a new push. The stream's thread says what a PR
+   still waits for, once per change. **`orchid stream merge <stream>`** does the same now; run
+   by you it counts as your yes. It merges only when all of these hold, naming each that doesn't:
    - the PR goes into main, is open, and its head is the branch's head (push new commits with
      `stream pr`, and wait for CI on them);
    - every task in the stream is done;
+   - the review is clean: no review warning on its tasks without a fix or reason, and nobody
+     has asked for changes on the PR (GitHub and Gitea reviews; GitLab's merge status);
    - the PR body has its links (the `pr_links` gate, read from the PR on the forge; it blocks in
      block or strict mode, including the strict mode of a high-risk task);
    - the required checks passed on that exact commit.
 
    The forge merges only that commit, so a push after the checks makes the merge fail. Then the
-   stream is marked merged, waiting streams open, open streams get a "merge main in" task, and a
-   clean main checkout is fast-forwarded to `origin/main`. Merging still waits for your say-so:
-   the orchestrator runs it from the main checkout after you approve. It is refused for a worker
-   (`ORCHID_ROLE`, or a worker's session in the ledger), inside `orchid run`, from any other
-   checkout, and, through the hook, from any subagent however the command is wrapped.
+   stream is marked merged, waiting streams open, open streams get a "merge main in" task, a
+   clean main checkout is fast-forwarded to `origin/main`, and the stream's branch and worktree
+   are cleaned up ([Branch upkeep](branches.md)). The orchestrator may run
+   `stream merge` from the main checkout; it is refused for a worker (`ORCHID_ROLE`, or a
+   worker's session in the ledger), inside `orchid run`, from any other checkout, and, through
+   the hook, from any subagent however the command is wrapped. Agents never get `gh`.
 3. **`orchid stream update <stream> --status merged`** is refused unless the stream's PR into
    main is merged on the forge and holds the branch's head (its merged head is the branch head,
    or the branch head is on `origin/main`). If you merged it there yourself, this records it.
    `--force` does not skip that; it only lets a `pr_links` refusal through, logged as forced.
+4. **`orchid stream revert <stream>`** undoes a merged stream: it reverts what its PR brought
+   into main (the merge commit, or the commits a fast-forward added) on a branch
+   `revert/<stream>`, made in a scratch worktree, and opens a PR for it. The revert is a
+   finished stream of its own, so it lands the same way once its checks are green. Nothing is
+   pushed to main directly. If later work on main conflicts with the revert, nothing is opened
+   and it says so. When the revert lands, the reverted stream's done tasks go back to
+   planned (out of that stream, so they start a new one), and their issues reopen with one
+   comment linking the revert PR.
+
+Area routing never adds new work to a finished stream that is waiting to merge: that work
+starts a stream of its own, so a PR never carries tasks it did not do.
 
 ## The main-landing refusal
 
@@ -99,6 +120,7 @@ expected and not retried.
 
 ## Required checks
 
+Landing and releases read the same branch: `merge.base`, else `release.branch`, else `main`.
 The checks that must pass come from the forge's branch protection on main when it can be read
 (GitHub's required status checks, Gitea and Forgejo's status check contexts). Otherwise they
 come from `merge.requiredChecks`. With neither, nothing is green: Orchid refuses and asks you to

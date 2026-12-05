@@ -6,7 +6,9 @@ import { effectiveMode } from "../ledger/modes.js";
 import { checksState, describeChecks, type PullRequestInfo, type PullRequests } from "../forge/pulls.js";
 import type { CiSource } from "../github/ci.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
+import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
+import { afterRevertLanded, gitWorkProbe, tasksInBranch } from "./landed.js";
 
 /**
  * How a stream lands on main (issue #45, ADRs #46 and #47): only as a PR on the forge, merged
@@ -40,6 +42,7 @@ export function ciFiles(root: string): string | undefined {
 }
 
 export const remoteOf = (config: LandingConfig) => config.release?.remote ?? "origin";
+/** The default branch streams land on and releases gate on: the one resolver for both. */
 export const baseOf = (config: LandingConfig) => config.merge?.base ?? config.release?.branch ?? "main";
 
 /**
@@ -69,10 +72,11 @@ export function streamTasks(ledger: Ledger, stream: string): Task[] {
 }
 
 /**
- * What the stream's PR must link: the issue each task closes, each task's plan, and each
+ * What the stream's PR must link: the issue of each task whose work is on the branch (done or
+ * being verified; a task only routed here would be closed undone), each task's plan, and each
  * decision filed for its tasks (`orchid adr add --task`) or named in its plan as "ADR #n".
  */
-export function prLinks(ledger: Ledger, root: string, orchidDir: string, stream: string): PrLinks {
+export function prLinks(ledger: Ledger, root: string, orchidDir: string, stream: string, config: LandingConfig = {}): PrLinks {
   const tasks = streamTasks(ledger, stream);
   const ids = new Set(tasks.map((t) => t.id));
   const decisions = new Set<number>();
@@ -87,7 +91,8 @@ export function prLinks(ledger: Ledger, root: string, orchidDir: string, stream:
     plans.push(path.relative(root, file).split(path.sep).join("/"));
     for (const m of readFileSync(file, "utf8").matchAll(/\bADR #(\d+)\b/g)) decisions.add(Number(m[1]));
   }
-  const closes = [...new Set(tasks.filter((t) => t.issue).map((t) => t.issue!))];
+  const carried = tasksInBranch(ledger, stream, gitWorkProbe(root, remoteOf(config), baseOf(config)));
+  const closes = [...new Set(carried.filter((t) => t.issue).map((t) => t.issue!))];
   return { closes: closes.sort((a, b) => a - b), plans, decisions: [...decisions].sort((a, b) => a - b) };
 }
 
@@ -177,7 +182,7 @@ export async function openStreamPr(env: MergeEnv, stream: string): Promise<{ pr:
     throw new Error(`Could not push ${s.branch} to ${remote}: ${why}`);
   }
   const tasks = streamTasks(ledger, stream);
-  const links = prLinks(ledger, root, env.orchidDir, stream);
+  const links = prLinks(ledger, root, env.orchidDir, stream, config);
   const title = prTitle(s, tasks);
   const existing = await currentPr(ledger, pulls, stream);
   if (existing && existing.base !== base && existing.state === "open") throw new Error(`PR #${existing.number} for ${stream} goes into ${existing.base}, not ${base}. Change its base to ${base} on the forge, or close it, then rerun.`);
@@ -223,7 +228,7 @@ export function landedProblem(root: string, config: LandingConfig, branch: strin
  * block through as a warning and logs it as forced.
  */
 export function prLinksVerdict(env: Omit<MergeEnv, "pulls">, stream: string, pr: PullRequestInfo, force = false): { block?: string; warn?: string } {
-  const missing = missingLinks(pr.body, prLinks(env.ledger, env.root, env.orchidDir, stream));
+  const missing = missingLinks(pr.body, prLinks(env.ledger, env.root, env.orchidDir, stream, env.config));
   const modes = [effectiveMode(env.ledger, env.config, "pr_links", undefined, stream), ...streamTasks(env.ledger, stream).map((t) => effectiveMode(env.ledger, env.config, "pr_links", t, stream))];
   if (!missing.length || modes.every((m) => m === "off")) return {};
   const blocks = modes.some((m) => m === "block" || m === "strict");
@@ -251,7 +256,7 @@ export async function ciNotGreen(o: { pulls: PullRequests; ci: CiSource; config:
  */
 export function releaseGates(root: string, config: Config, forge: () => { pulls: PullRequests; ci: CiSource }): { ci?: (sha: string) => Promise<string | undefined>; landsThroughPr: boolean } {
   if (!prRequired(root, config).on) return { landsThroughPr: false };
-  return { landsThroughPr: true, ci: (sha) => ciNotGreen({ ...forge(), config }, config.release?.branch ?? "main", sha) };
+  return { landsThroughPr: true, ci: (sha) => ciNotGreen({ ...forge(), config }, baseOf(config), sha) };
 }
 
 export interface MergeOutcome {
@@ -264,10 +269,12 @@ export interface MergeOutcome {
 
 /**
  * Merge the stream's PR through the forge, only when it is open, its head is the branch's
- * head, the stream's tasks are done, its links are there and the required checks passed on
- * that exact commit. Otherwise nothing is merged and `problems` says why.
+ * head, the stream's tasks are done, its links are there, its review is clean (no open review
+ * warning on its tasks, nobody asking for changes on the forge) and the required checks passed
+ * on that exact commit. Otherwise nothing is merged and `problems` says why. `beforeMerge` runs
+ * once all of that holds and may still hold the merge (the owner's yes on high-risk work).
  */
-export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: string): Promise<MergeOutcome> {
+export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: string, beforeMerge?: (pr: PullRequestInfo & { headSha: string }) => string | undefined): Promise<MergeOutcome> {
   const { ledger, root, config, pulls } = env;
   const s = ledger.getStream(stream);
   if (!s) throw new Error(`No stream ${stream}.`);
@@ -291,6 +298,10 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
   const local = s.branch ? git(root, ["rev-parse", `refs/heads/${s.branch}`]) : undefined;
   if (!pr.headSha) out.problems.push(`The forge did not say which commit PR #${pr.number} is at.`);
   else if (local && local !== pr.headSha) out.problems.push(`${s.branch} is at ${local.slice(0, 7)} but PR #${pr.number} is at ${pr.headSha.slice(0, 7)}. Push it with orchid stream pr ${stream}, and wait for CI on the new commit.`);
+  const warned = streamTasks(ledger, stream).flatMap((t) => openWarnings(ledger, t.id).map((w) => `${t.id} (${w.rule})`));
+  if (warned.length) out.problems.push(`Review warnings with no fix or reason yet: ${warned.join(", ")}.`);
+  const changes = pr.state === "open" ? await pulls.changesRequested(pr.number) : [];
+  if (changes.length) out.problems.push(`Changes requested on PR #${pr.number} by ${changes.join(", ")}.`);
   const links = prLinksVerdict(env, stream, pr);
   if (links.block) out.problems.push(links.block);
   if (links.warn) out.warnings.push(links.warn);
@@ -298,12 +309,18 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
     const notGreen = await ciNotGreen({ pulls, ci: env.ci, config }, pr.base, pr.headSha);
     if (notGreen) out.problems.push(`CI on ${pr.headSha.slice(0, 7)} is not green (${notGreen}).`);
   }
+  const held = out.problems.length ? undefined : beforeMerge?.({ ...pr, headSha: pr.headSha! });
+  if (held) out.problems.push(held);
   if (out.problems.length) {
     ledger.logEvent("gate.blocked", { gate: "merge_pr", stream, pr: pr.number, problems: out.problems });
     return out;
   }
+  // Where the base was just before: with a fast-forward merge there is no merge commit, and a
+  // revert (orchid stream revert) needs this to know which commits the stream brought.
+  git(root, ["fetch", "-q", remoteOf(config), pr.base]);
+  const before = git(root, ["rev-parse", "--verify", "-q", `refs/remotes/${remoteOf(config)}/${pr.base}`]) ?? null;
   await pulls.merge(pr.number, pr.headSha!);
-  ledger.logEvent("stream.pr_merged", { stream, pr: pr.number, sha: pr.headSha });
+  ledger.logEvent("stream.pr_merged", { stream, pr: pr.number, sha: pr.headSha, base: pr.base, before });
   return { ...out, merged: true };
 }
 
@@ -335,6 +352,8 @@ export function syncBase(root: string, config: LandingConfig): string {
 
 /** A merged stream frees its waiters, and every open stream with work left gets a task to merge main in. */
 export function afterMerged(ledger: Ledger, name: string): void {
+  // A revert that landed undoes its stream's work: those tasks are planned again.
+  afterRevertLanded(ledger, name);
   for (const other of ledger.listStreams()) {
     if (other.id === name) continue;
     if (other.status === "waiting" && other.depends_on.every((d) => ledger.getStream(d)?.status === "merged")) ledger.updateStream(other.id, { status: "open" });

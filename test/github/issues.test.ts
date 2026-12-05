@@ -52,6 +52,27 @@ describe("GitHub issues sync", () => {
     expect(ledger.getTask("GH-7")!.status).toBe("done");
   });
 
+  it("never makes a task of a decision record or an epic, and drops one made before", async () => {
+    const ledger = new Ledger(":memory:");
+    const gh = new FakeIssueSource();
+    gh.add({ number: 46, title: "ADR: PR-only landing", labels: ["adr", "orchid"] });
+    gh.add({ number: 50, title: "Epic: Phase 1", labels: ["orchid:epic", "epic", "orchid"] });
+    gh.add({ number: 51, title: "Real work", labels: ["orchid"] });
+    // Imported by an older Orchid, before the rule.
+    ledger.addTask({ id: "GH-47", title: "ADR: Main landing guard", status: "planned", issue: 47 });
+    gh.add({ number: 47, title: "ADR: Main landing guard", labels: ["adr", "orchid"] });
+    const r = await syncIssues(ledger, gh, "orchid");
+    expect(r.added).toEqual(["GH-51"]);
+    expect(r.dropped).toEqual(["GH-47"]);
+    expect(ledger.getTask("GH-46")).toBeUndefined();
+    expect(ledger.getTask("GH-47")!.status).toBe("dropped");
+    // The record pass leaves the decision record open: Orchid did not file it as work.
+    const { syncGitHub } = await import("../../src/github/record.js");
+    const { DEFAULT_CONFIG } = await import("../../src/config.js");
+    await syncGitHub(ledger, { ...DEFAULT_CONFIG, github: { repo: "me/app", roadmap: false } }, gh);
+    expect(gh.issues.get(47)!.state).toBe("open");
+  });
+
   it("drops the task when the issue is closed as not planned", async () => {
     const ledger = new Ledger(":memory:");
     const gh = new FakeIssueSource();

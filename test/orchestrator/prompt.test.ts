@@ -19,7 +19,8 @@ describe("the orchestrator prompt teaches how streams land", () => {
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ github: { repo: "me/app" } }));
     const text = prompt(repo);
     expect(text).toContain("stream pr <s>` pushes the branch and opens its PR");
-    expect(text).toContain("stream merge <s>` checks CI and merges through the PR");
+    expect(text).toContain("Orchid merges a finished stream's PR itself once CI is green and the review is clean");
+    expect(text).toContain("Don't ask the owner to merge");
     expect(text).toContain("only records a PR already merged");
     expect(text).toContain("Never merge or push to main yourself");
   });

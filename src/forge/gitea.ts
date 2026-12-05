@@ -2,7 +2,7 @@ import type { CheckRun, CiSource } from "../github/ci.js";
 import type { GitHubAccess, Issue, IssueSource, Milestone, PullRequest } from "../github/issues.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { execRunner, firstLine, type CliRunner } from "./cli.js";
-import type { PullRequestInfo, PullRequests } from "./pulls.js";
+import { latestReviewers, type PullRequestInfo, type PullRequests } from "./pulls.js";
 
 /**
  * Gitea and Forgejo (Codeberg included) through `tea api`. tea prefixes /api/v1/ and sends
@@ -242,10 +242,18 @@ export class TeaPullRequests implements PullRequests {
     this.t = tea(repo, options);
   }
 
+  /**
+   * The list API cannot filter by head branch, so it pages through, newest first, until it finds
+   * one (only the first page missed an older open PR, and `stream pr` opened a duplicate).
+   */
   async find(branch: string): Promise<PullRequestInfo | undefined> {
-    const rows = (await this.t.api("GET", this.t.r("/pulls?state=all&sort=recentupdate&limit=50"))) as RawTeaPull[];
-    const r = rows.find((p) => p.head?.ref === branch);
-    return r ? teaPull(r) : undefined;
+    for (let page = 1; page <= 40; page++) {
+      const rows = (await this.t.api("GET", this.t.r(`/pulls?state=all&sort=recentupdate&limit=50&page=${page}`))) as RawTeaPull[];
+      const r = rows.find((p) => p.head?.ref === branch);
+      if (r) return teaPull(r);
+      if (rows.length < 50) break;
+    }
+    return undefined;
   }
 
   async get(number: number): Promise<PullRequestInfo | undefined> {
@@ -266,6 +274,11 @@ export class TeaPullRequests implements PullRequests {
 
   async merge(number: number, sha: string): Promise<void> {
     await this.t.api("POST", this.t.r(`/pulls/${number}/merge`), { Do: "merge", head_commit_id: sha });
+  }
+
+  async changesRequested(number: number): Promise<string[]> {
+    const rows = (await this.t.api("GET", this.t.r(`/pulls/${number}/reviews`))) as { user?: { login: string } | null; state: string; dismissed?: boolean; stale?: boolean }[];
+    return latestReviewers(rows.filter((r) => !r.dismissed).map((r) => ({ who: r.user?.login ?? "someone", state: r.state })), "REQUEST_CHANGES", ["COMMENT", "PENDING", "REQUEST_REVIEW"]);
   }
 
   async requiredChecks(branch: string): Promise<string[] | undefined> {

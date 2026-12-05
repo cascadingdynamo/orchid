@@ -30,6 +30,8 @@ export interface PullRequests {
   merge(number: number, sha: string): Promise<void>;
   /** The checks branch protection requires on `branch`, or undefined when the forge won't say. */
   requiredChecks(branch: string): Promise<string[] | undefined>;
+  /** Who has asked for changes on the PR and not since approved: a review that is not clean. */
+  changesRequested(number: number): Promise<string[]>;
 }
 
 interface RawGhPull {
@@ -97,6 +99,11 @@ export class GhPullRequests implements PullRequests {
     await this.api(["-X", "PUT", `repos/${this.repo}/pulls/${number}/merge`, "-f", `sha=${sha}`, "-f", "merge_method=merge"]);
   }
 
+  async changesRequested(number: number): Promise<string[]> {
+    const rows = (await this.api(["-X", "GET", `repos/${this.repo}/pulls/${number}/reviews`, "-f", "per_page=100"])) as { user: { login: string } | null; state: string }[];
+    return latestReviewers(rows.map((r) => ({ who: r.user?.login ?? "someone", state: r.state })), "CHANGES_REQUESTED", ["COMMENTED", "PENDING"]);
+  }
+
   async requiredChecks(branch: string): Promise<string[] | undefined> {
     try {
       const r = (await this.api(["-X", "GET", `repos/${this.repo}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`])) as { contexts?: string[]; checks?: { context: string }[] };
@@ -155,10 +162,25 @@ export class FakePullRequests implements PullRequests {
   async requiredChecks(branch: string): Promise<string[] | undefined> {
     return this.protection.get(branch);
   }
+  /** Reviewers asking for changes, by PR number. */
+  readonly reviews = new Map<number, string[]>();
+  async changesRequested(number: number): Promise<string[]> {
+    return this.reviews.get(number) ?? [];
+  }
   /** An open PR follows its branch; a merged or closed one keeps the head it had. */
   private fresh(pr: PullRequestInfo): PullRequestInfo {
     return { ...pr, headSha: pr.state === "open" ? (this.headOf(pr.head) ?? pr.headSha) : pr.headSha };
   }
+}
+
+/**
+ * The reviewers whose latest say is `blocking`. Only a review that decides (approve, request
+ * changes, dismiss) replaces an earlier one; a comment does not.
+ */
+export function latestReviewers(reviews: { who: string; state: string }[], blocking: string, ignore: string[]): string[] {
+  const last = new Map<string, string>();
+  for (const r of reviews) if (!ignore.includes(r.state)) last.set(r.who, r.state);
+  return [...last].filter(([, state]) => state === blocking).map(([who]) => who);
 }
 
 /** A push the forge refused because the branch is protected: expected for main, never retried. */

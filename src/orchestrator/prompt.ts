@@ -11,8 +11,9 @@ export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 function landing(cmd: string, viaPr: boolean): string {
   if (!viaPr) return `Mark a stream merged with \`${cmd} stream update <s> --status merged\`.`;
   return (
-    `Streams reach main only as a PR with green CI: \`${cmd} stream pr <s>\` pushes the branch and opens its PR; once the owner ` +
-    `approves, \`${cmd} stream merge <s>\` checks CI and merges through the PR. \`stream update <s> --status merged\` only records a PR already merged. Never merge or push to main yourself.`
+    `Streams reach main only as a PR with green CI: \`${cmd} stream pr <s>\` pushes the branch and opens its PR. Orchid merges a finished ` +
+    `stream's PR itself once CI is green and the review is clean; \`${cmd} stream merge <s>\` does it now. Don't ask the owner to merge: ` +
+    `only high-risk work waits for their yes, and Orchid asks for it. \`stream update <s> --status merged\` only records a PR already merged. Never merge or push to main yourself.`
   );
 }
 
