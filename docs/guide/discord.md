@@ -13,7 +13,8 @@ Optional: without it Orchid runs in the terminal (`orchid supervise --no-discord
    channel `tasks`, or let Orchid create them: `orchid supervise` creates any that are
    missing when it starts (and `orchid discord setup` does it on its own). Mute `#activity` and `tasks`.
    They all go in an `Orchid` category (see [Channels by id](#channels-by-id-in-a-category)).
-3. In the Discord developer portal, create an application and a bot. Turn on the Message
+3. In the Discord developer portal, create an application and a bot, and give the bot
+   Orchid's icon, `assets/brand/orchid-icon.png`, as its avatar. Turn on the Message
    Content intent (needed to read `#orchestrator`). Invite it with the `bot` and
    `applications.commands` scopes and these permissions: View Channels, Read
    Message History, Manage Channels, Manage Threads, Manage Webhooks, Send Messages,
