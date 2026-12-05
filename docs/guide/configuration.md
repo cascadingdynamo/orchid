@@ -7,7 +7,7 @@
 Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 (`off`, `warn` or `block`; default `warn`), `maxStreams`, `lanes`, `usage`,
 `compactionsAllowed`, `pools`, `jobKinds`, `worktreeSetup`, `retryBudget`, `stallMinutes`,
-`followUpCap`, `github` and `forge` (see the GitHub guide for other hosts), `merge` (how streams land on main: `requirePr`, `requiredChecks`, `base`; see [Landing streams on main](merging.md)), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
+`followUpCap`, `github` and `forge` (see the GitHub guide for other hosts), `merge` (how streams land on main: `requirePr`, `requiredChecks`, `base`; see [Landing streams on main](merging.md)), `branches` (`cleanup`, on by default, and `archiveAfterDays`, 14: see [Branch upkeep](branches.md)), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
 
 ## Defaults
 
@@ -46,6 +46,7 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 - `intake`: {"specFiles":5}
 - `skills`: {"cap":10,"retireAfterDays":30}
 - `modularity`: {"window":6}
+- `branches`: {"cleanup":true,"archiveAfterDays":14}
 - `comments`: {"maxRatio":0.35}
 - `maintenance`: {"share":0.2,"windowDays":7,"sweepDays":7,"pollWinners":2}
 - `standards`: ["risk-review"]
