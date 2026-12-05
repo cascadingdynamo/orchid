@@ -22,13 +22,31 @@ each a different way. Fixed for the class, where worktrees enter Orchid:
   run ids), plus a `worktree.setup` event. A setting rather than a new table: it is one small
   record per worktree, and a migration would cost a schema version for it. Keyed by worktree,
   not stream, so a second stream on the same worktree does not install again.
-- `orchid run` in a stream worktree with no record sets it up first (covers a worktree given
-  later with `stream update --worktree`). With a failed record it refuses with exit 78
-  (EX_CONFIG), naming the command, its log and `orchid stream setup <name>`, the rerun. The
-  setup commands themselves are let through, so the owner can run them by hand. A failed setup
-  is not retried automatically; the rerun is explicit.
-- A wait timeout for a slot leaves no record, so the next open or run tries again.
+- The record carries the worktree's identity: the inode and mtime of its `.git` file, which
+  `git worktree add` writes once and nothing rewrites (for a `.git` folder, its birth time). A
+  worktree removed and added again at the same path, or a new stream on an old stream's path
+  after that, gets a new identity and is set up again, instead of inheriting an old pass (no
+  install: bug #1 again) or an old failure (a wrong exit 78).
+- Two runs in a fresh worktree at once must not both install: the second `npm ci` would delete
+  node_modules under the first one's command. The first takes a claim (status `running`, with
+  its pid) in one immediate transaction; the others wait for its outcome. A claim whose process
+  died is taken over.
+- `orchid run` gates on the folder the command runs in. In a stream worktree with no record it
+  sets it up first (covers a worktree given later with `stream update --worktree`). With a
+  failed record it refuses with exit 78 (EX_CONFIG), naming the command, its log and
+  `orchid stream setup <name>`, the rerun. If no build slot came free for the setup (or another
+  process is still setting it up), it refuses with exit 75 and says to try again, rather than
+  run into missing packages. The setup commands themselves are let through, so the owner can
+  run them by hand; a pass that way leaves the failed record, so `orchid stream setup` is still
+  the way to clear it. A failed setup is not retried automatically.
+- A slot timeout puts back the record that was there, so the next open or run tries again. A
+  setup command that itself exits 75 is a failed setup, not a timeout.
 - The main checkout is never set up this way, and nothing is deleted.
+- On this repo, until install-readme merges, `npm ci` also runs the `prepare` script (`tsc`), so
+  a type error on the branch marks setup failed, and the gate then refuses `npm run typecheck`
+  too; `orchid stream setup` after the fix clears it. Once install-readme merges, `npm ci` only
+  installs. Typecheck commands are not let through the gate: they are the commands that failed
+  with TS2688, and the gate exists to stop that.
 
 Not done: Orchid creating the worktree itself in `stream open` (phase 13), and `orchid doctor`
 suggesting `worktreeSetup` for an existing project that has a lockfile but no key (follow-up).

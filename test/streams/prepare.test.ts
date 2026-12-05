@@ -9,13 +9,15 @@ import { EXIT_SETUP_FAILED, setupRecord } from "../../src/streams/prepare.js";
 import { addWorktree, git, tempDir, tempRepo } from "../helpers.js";
 
 /**
- * A stand-in for `npm ci`: counts its runs in node_modules/count, and fails while the worktree
- * holds a file named "broken". Real git worktrees, a real shell, no network.
+ * A stand-in for `npm ci`: counts its runs in node_modules/count, takes a moment (so two runs can
+ * overlap), and fails while the worktree holds a file named "broken", with the exit code written in
+ * it (2 if empty). Real git worktrees, a real shell, no network.
  */
 const FAKE_INSTALL = `const fs = require("fs");
 fs.mkdirSync("node_modules", { recursive: true });
 fs.appendFileSync("node_modules/count", "x");
-if (fs.existsSync("broken")) { console.error("npm ERR! cannot install"); process.exit(2); }
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+if (fs.existsSync("broken")) { console.error("npm ERR! cannot install"); process.exit(Number(fs.readFileSync("broken", "utf8")) || 2); }
 `;
 
 async function orchid(cwd: string, jobs: JobQueue, ...argv: string[]) {
@@ -25,10 +27,10 @@ async function orchid(cwd: string, jobs: JobQueue, ...argv: string[]) {
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 
-function setup(config: Record<string, unknown> = { worktreeSetup: ["node setup.cjs"] }) {
+function setup(config: Record<string, unknown> = { worktreeSetup: ["node setup.cjs"] }, build: Record<string, unknown> = {}) {
   const repo = tempRepo();
   // The build kind without its free-memory floor, so the test never waits on this machine's RAM.
-  writeFileSync(path.join(repo, CONFIG_FILE), JSON.stringify({ ...config, jobKinds: { build: { pool: "heavy", patterns: [] } } }));
+  writeFileSync(path.join(repo, CONFIG_FILE), JSON.stringify({ ...config, jobKinds: { build: { pool: "heavy", patterns: [], ...build } } }));
   writeFileSync(path.join(repo, "setup.cjs"), FAKE_INSTALL);
   writeFileSync(path.join(repo, ".gitignore"), "node_modules/\n.orchid/\n");
   git(repo, "add", ".");
@@ -145,5 +147,101 @@ describe("preparing a fresh stream worktree (bug #1)", () => {
     expect(installs(t.repo)).toBe(0);
     await orchid(t.repo, t.jobs, "stream", "open", "nowt");
     expect(installs(t.repo)).toBe(0);
+  });
+
+  it("never sets up the main checkout, even when a stream is opened on it", async () => {
+    const t = setup();
+    const opened = await orchid(t.repo, t.jobs, "stream", "open", "here", "--worktree", t.repo);
+    expect(opened.code).toBe(0);
+    expect(opened.err).not.toMatch(/Set up stream/);
+    expect(installs(t.repo)).toBe(0);
+    expect((await orchid(t.repo, t.jobs, "run", "test", "--stream", "here", "--", "true")).code).toBe(0);
+    expect(installs(t.repo)).toBe(0);
+    const ledger = t.ledger();
+    expect(setupRecord(ledger, t.repo)).toBeUndefined();
+    ledger.close();
+  });
+
+  it("AC2: two runs started at once in a fresh worktree set it up once, and both run after it", async () => {
+    const t = setup();
+    const wt = addWorktree(t.repo, "wt-race");
+    await orchid(t.repo, t.jobs, "stream", "open", "race");
+    await orchid(t.repo, t.jobs, "stream", "update", "race", "--worktree", wt);
+    const [a, b] = await Promise.all([
+      orchid(t.repo, t.jobs, "run", "test", "--stream", "race", "--", "test", "-d", "node_modules"),
+      orchid(t.repo, t.jobs, "run", "test", "--stream", "race", "--", "test", "-d", "node_modules"),
+    ]);
+    expect([a.code, b.code]).toEqual([0, 0]);
+    expect(installs(wt)).toBe(1);
+    expect(`${a.err}\n${b.err}`).toContain("Another orchid process is setting up");
+  });
+
+  it("AC2: a worktree removed and added again at the same path is set up again, whatever the old record said", async () => {
+    const t = setup();
+    const wt = addWorktree(t.repo, "wt-again");
+    await orchid(t.repo, t.jobs, "stream", "open", "again", "--worktree", wt);
+    expect(installs(wt)).toBe(1);
+    git(t.repo, "worktree", "remove", "--force", wt);
+    git(t.repo, "worktree", "add", "-q", wt, "feat/wt-again");
+    // An old pass does not stand for the new worktree: it has no node_modules.
+    const run = await orchid(t.repo, t.jobs, "run", "test", "--stream", "again", "--", "test", "-d", "node_modules");
+    expect(run.code).toBe(0);
+    expect(run.err).toMatch(/Set up stream again's worktree/);
+
+    // Nor does an old failure.
+    writeFileSync(path.join(wt, "broken"), "");
+    expect((await orchid(t.repo, t.jobs, "stream", "setup", "again")).code).toBe(1);
+    git(t.repo, "worktree", "remove", "--force", wt);
+    git(t.repo, "worktree", "add", "-q", wt, "feat/wt-again");
+    const reopened = await orchid(t.repo, t.jobs, "stream", "open", "again-two", "--worktree", wt);
+    expect(reopened.err).toMatch(/Set up stream again-two's worktree/);
+    expect((await orchid(t.repo, t.jobs, "run", "test", "--stream", "again-two", "--", "true")).code).toBe(0);
+  });
+
+  it("AC3: when no build slot frees up for the setup, orchid run says setup is still waiting instead of running unprepared", async () => {
+    const t = setup(undefined, { maxWaitMinutes: 0.001 });
+    const wt = addWorktree(t.repo, "wt-busy");
+    const holder = t.jobs.enqueue({ pool: "heavy", slots: 1, kind: "build", project: "/other", command: "make", cwd: "/other" });
+    expect(t.jobs.tryAcquire(holder)).toBe(true);
+
+    const opened = await orchid(t.repo, t.jobs, "stream", "open", "busy", "--worktree", wt);
+    expect(opened.code).toBe(0);
+    expect(opened.err).toContain("found no build slot in time");
+    const run = await orchid(t.repo, t.jobs, "run", "test", "--stream", "busy", "--", "touch", "ran");
+    expect(run.code).toBe(75);
+    expect(run.err).toContain('orchid run: not running "touch ran". Setting up stream busy\'s worktree found no build slot in time');
+    expect(run.err).toContain("orchid stream setup busy");
+    expect(existsSync(path.join(wt, "ran"))).toBe(false);
+
+    // Once the slot is free, the next run sets it up and runs.
+    t.jobs.release(holder);
+    expect((await orchid(t.repo, t.jobs, "run", "test", "--stream", "busy", "--", "touch", "ran")).code).toBe(0);
+    expect(installs(wt)).toBe(1);
+  });
+
+  it("AC3: a setup command that itself exits 75 is a failed setup, not a slot timeout", async () => {
+    const t = setup();
+    const wt = addWorktree(t.repo, "wt-75");
+    writeFileSync(path.join(wt, "broken"), "75");
+    const opened = await orchid(t.repo, t.jobs, "stream", "open", "s75", "--worktree", wt);
+    expect(opened.err).toContain('"node setup.cjs" exited 75');
+    expect((await orchid(t.repo, t.jobs, "run", "test", "--stream", "s75", "--", "true")).code).toBe(EXIT_SETUP_FAILED);
+    const ledger = t.ledger();
+    expect(setupRecord(ledger, wt)).toMatchObject({ status: "failed", failed: { exitCode: 75 } });
+    ledger.close();
+  });
+
+  it("AC3: the gate checks the folder the command runs in, not another worktree of the task's stream", async () => {
+    const t = setup();
+    const good = addWorktree(t.repo, "wt-good");
+    const bad = addWorktree(t.repo, "wt-bad");
+    writeFileSync(path.join(bad, "broken"), "");
+    await orchid(t.repo, t.jobs, "stream", "open", "good", "--worktree", good);
+    await orchid(t.repo, t.jobs, "stream", "open", "bad", "--worktree", bad);
+    await orchid(t.repo, t.jobs, "task", "add", "T1", "In bad", "--stream", "bad");
+    // Started inside good's worktree, with a task of stream bad: it runs (and is checked) here.
+    const run = await orchid(good, t.jobs, "run", "test", "--task", "T1", "--", "test", "-d", "node_modules");
+    expect(run.code).toBe(0);
+    expect(run.err).not.toContain("not running");
   });
 });

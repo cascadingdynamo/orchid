@@ -163,10 +163,7 @@ export interface OrchidConfig {
   pools: Record<string, number>;
   /** Job kinds for `orchid run <kind>`. */
   jobKinds: Record<string, JobKind>;
-  /**
-   * Commands that install a fresh stream worktree's dependencies (`npm ci`), run once per worktree
-   * through `orchid run`'s build queue when a stream opens on it (src/streams/prepare.ts). Empty: none.
-   */
+  /** Installs a fresh stream worktree needs, since `git worktree add` copies no node_modules (src/streams/prepare.ts). */
   worktreeSetup: string[];
   /** Claude Code CLI version rules for new sessions: a minimum, or a pinned version. Default: any. */
   claudeCode?: ClaudeCodeConfig;

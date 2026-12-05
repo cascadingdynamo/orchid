@@ -134,7 +134,7 @@ function writeIfMissing(file: string, content: string, report: InitReport, root:
   report.created.push(rel);
 }
 
-/** Set up a repository for Orchid. Never overwrites a file the user already has, except to merge hooks. */
+/** Set up a repository for Orchid. Overwrites nothing: .gitignore and Claude settings are merged into, an existing config is kept. */
 export function initProject(options: InitOptions): InitReport {
   const { root } = options;
   const report: InitReport = { created: [], updated: [], unchanged: [], notes: [] };
@@ -150,7 +150,6 @@ export function initProject(options: InitOptions): InitReport {
     release: template.config.release ?? { preset: "semver" },
     hookCommand: command,
     rules: options.rules ?? template.config.rules ?? DEFAULT_CONFIG.rules,
-    // Stream worktrees start without dependencies; install them the way the lockfile says.
     worktreeSetup: template.config.worktreeSetup ?? setupFromLockfile(root),
   };
   writeIfMissing(path.join(root, CONFIG_FILE), JSON.stringify(config, null, 2) + "\n", report, root);

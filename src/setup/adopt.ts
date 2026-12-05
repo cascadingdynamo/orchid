@@ -40,7 +40,6 @@ export interface ProjectSurvey {
   openIssues?: number;
   /** The worst spots, ranked by how much they block future work. */
   hotspots: Hotspot[];
-  /** The install a fresh stream worktree needs, from the lockfile (none without one). */
   worktreeSetup?: string[];
 }
 

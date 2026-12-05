@@ -16,7 +16,7 @@ import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../led
 import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES, type AgentRole, type AgentStatus, type TaskStatus } from "../ledger/schema.js";
 import { renderStateMarkdown } from "../ledger/state.js";
 import { gateMode, loadConfig, type OrchidConfig } from "../config.js";
-import { describeFailedSetup, EXIT_SETUP_FAILED, prepareWorktree, rerunHint, setupRecord, streamWorktreeFor, type PrepareOutcome } from "../streams/prepare.js";
+import { describeFailedSetup, describeSetupTimeout, EXIT_SETUP_FAILED, prepareWorktree, streamWorktreeFor, type PrepareOutcome } from "../streams/prepare.js";
 import { HANDLERS, type HookName } from "../hooks/handlers.js";
 import { initProject } from "../init.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
@@ -35,7 +35,7 @@ import { QUESTION_KINDS } from "../ledger/questions.js";
 import { approvalTag, checkMove, enforce, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
-import { joinCommand, runJob } from "../jobs/run.js";
+import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
 import { ciVerdict, type CiSource } from "../github/ci.js";
 import { formatGatesReport, gatesReport, streamPromotions } from "../ledger/gates-report.js";
 import { publishPromoted, QUEUED_LABEL, type IssueSource } from "../github/issues.js";
@@ -163,7 +163,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   };
   const json = (value: unknown) => deps.out(JSON.stringify(value, null, 2));
   const refresh = () => open().snapshot();
-  /** Run the project's worktreeSetup in a stream's worktree, once (see src/streams/prepare.ts). */
   const prepareStream = async (p: Project, config: OrchidConfig, at: { worktree: string; stream: string }, opts: { queue?: JobQueue; force?: boolean } = {}): Promise<PrepareOutcome> => {
     if (!config.worktreeSetup.length) return { state: "none" };
     const queue = opts.queue ?? deps.jobs ?? new JobQueue(defaultJobsDbPath(deps.env));
@@ -189,10 +188,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
   };
   const reportSetup = (p: Project, outcome: PrepareOutcome, stream: string): boolean => {
-    if (outcome.state === "timeout") deps.err(`Stream ${stream}'s worktree setup found no build slot in time; it runs before the next orchid run there, or now with: ${rerunHint(stream)}`);
-    if (outcome.state !== "ran") return true;
+    if (outcome.state === "timeout") {
+      deps.err(describeSetupTimeout(outcome.why, stream));
+      return false;
+    }
+    if (outcome.state !== "ran" && outcome.state !== "recorded") return true;
     if (outcome.record.status === "passed") {
-      deps.err(`Set up stream ${stream}'s worktree: ${outcome.record.commands.join(", then ")} (run${outcome.record.runs.length > 1 ? "s" : ""} #${outcome.record.runs.join(", #")}).`);
+      if (outcome.state === "ran") deps.err(`Set up stream ${stream}'s worktree: ${outcome.record.commands.join(", then ")} (run${outcome.record.runs.length > 1 ? "s" : ""} #${outcome.record.runs.join(", #")}).`);
       return true;
     }
     deps.err(describeFailedSetup(p.ledger, outcome.record, stream));
@@ -889,7 +891,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       refresh();
       deps.out(`${name}: ${created.status}${waitingOn.length ? ` (waiting for ${waitingOn.join(", ")} to merge)` : ""}`);
-      // A fresh worktree has no dependencies: install them once. A failure leaves the stream open.
+      // A failed setup leaves the stream open; orchid run there says so.
       if (created.worktree) reportSetup(p, await prepareStream(p, config, { worktree: created.worktree, stream: name }), name);
     });
 
@@ -905,7 +907,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const outcome = await prepareStream(p, config, { worktree: s.worktree, stream: name }, { force: true });
       if (outcome.state === "none") return deps.out("No worktreeSetup commands in orchid.config.json; nothing to run.");
       if (outcome.state === "skipped") return deps.out(`Nothing to set up: ${outcome.reason}.`);
-      if (!reportSetup(p, outcome, name) || outcome.state === "timeout") taskExit = 1;
+      if (!reportSetup(p, outcome, name)) taskExit = 1;
     });
 
   stream
@@ -1182,19 +1184,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const where = runLocation(p, deps.cwd, taskId, opts.stream);
         if (where.note) deps.err(where.note);
         const joined = joinCommand(command);
-        // A stream worktree that was never set up is set up first; one whose setup failed is not
-        // run in, since the command would only fail on missing packages. Setup commands themselves pass.
+        // Without its dependencies the command would only fail on missing packages, so it does not
+        // run until the setup has passed. The setup commands themselves pass, to allow fixing by hand.
         const wt = config.worktreeSetup.includes(joined) ? undefined : streamWorktreeFor(p.ledger, where.cwd, where.stream);
         if (wt) {
-          let record = setupRecord(p.ledger, wt.worktree);
-          if (!record) {
-            const outcome = await prepareStream(p, config, wt, { queue });
-            reportSetup(p, outcome, wt.stream);
-            if (outcome.state === "ran") record = outcome.record;
-          }
-          if (record?.status === "failed") {
-            deps.err(`orchid run: not running "${joined}". ${describeFailedSetup(p.ledger, record, wt.stream)}`);
-            hookExit = EXIT_SETUP_FAILED;
+          const outcome = await prepareStream(p, config, wt, { queue });
+          if (outcome.state === "ran") reportSetup(p, outcome, wt.stream);
+          const refusal =
+            outcome.state === "timeout" ? { code: EXIT_WAIT_TIMEOUT, why: describeSetupTimeout(outcome.why, wt.stream) }
+            : (outcome.state === "ran" || outcome.state === "recorded") && outcome.record.status === "failed" ? { code: EXIT_SETUP_FAILED, why: describeFailedSetup(p.ledger, outcome.record, wt.stream) }
+            : undefined;
+          if (refusal) {
+            deps.err(`orchid run: not running "${joined}". ${refusal.why}`);
+            hookExit = refusal.code;
             return;
           }
         }
