@@ -559,3 +559,60 @@ describe("orchid stream revert", () => {
     expect(git(w.remote, "log", "-1", "--format=%s", "revert/parser")).toBe("Revert parser (PR #100)");
   });
 });
+
+describe("landing rules at their edges", () => {
+  it("a cancelled check is not green, and a pass with a rerun still running is pending", () => {
+    expect(checksState([{ name: "ci", status: "completed", conclusion: "cancelled" }], ["ci"])).toMatchObject({ green: false, failed: ["ci"] });
+    const rerun = checksState(
+      [
+        { name: "ci", status: "completed", conclusion: "success" },
+        { name: "ci", status: "in_progress", conclusion: null },
+      ],
+      ["ci"],
+    );
+    expect(rerun).toMatchObject({ green: false, pending: ["ci"], passed: [] });
+  });
+
+  it("Closes #123 does not count as Closes #12", () => {
+    expect(missingLinks("Closes #123", { closes: [12], plans: [], decisions: [] })).toEqual(["Closes #12"]);
+  });
+
+  it("needs a PR with a forge setting alone, no github.repo", () => {
+    const remote = path.join(tempDir(), "r.git");
+    execFileSync("git", ["init", "-q", "--bare", remote]);
+    const repo = tempRepo();
+    git(repo, "remote", "add", "origin", remote);
+    writeFileSync(path.join(repo, ".gitlab-ci.yml"), "test:\n  script: true\n");
+    expect(prRequired(repo, { forge: { kind: "gitlab" } })).toMatchObject({ on: true });
+    expect(prRequired(repo, {})).toMatchObject({ on: false, why: "no forge (github.repo is not set)" });
+  });
+
+  it("a saved PR from another branch is ignored, and the branch's own PR is found", async () => {
+    const w = await world();
+    await w.pulls.create({ head: "someone/else", base: "main", title: "x", body: "" });
+    w.ledger().setSetting("github.pr:parser", JSON.stringify({ number: 100, url: "u" }));
+    const mine = await w.pulls.create({ head: "orchid/parser", base: "main", title: "y", body: "" });
+    const { currentPr } = await import("../../src/streams/merge.js");
+    expect((await currentPr(w.ledger(), w.pulls, "parser"))!.number).toBe(mine.number);
+  });
+
+  it("refuses a caller whose session id is a worker's agent id", async () => {
+    const w = await world();
+    const { mergeCallerProblem } = await import("../../src/streams/merge.js");
+    w.ledger().registerAgent({ id: "w7", role: "worker" });
+    expect(mergeCallerProblem(w.ledger(), w.repo, { ORCHID_SESSION_ID: "w7" }, w.repo)).toBe("workers do not merge streams");
+    expect(mergeCallerProblem(w.ledger(), w.repo, {}, w.repo)).toBeUndefined();
+  });
+
+  it("leaves a dirty main checkout alone after a merge", async () => {
+    const w = await world();
+    const { syncBase } = await import("../../src/streams/merge.js");
+    git(w.repo, "push", "-q", "origin", "orchid/parser:main");
+    writeFileSync(path.join(w.repo, "README.md"), "edited\n");
+    const before = git(w.repo, "rev-parse", "main");
+    expect(syncBase(w.repo, {})).toBe("Fetched origin/main; this checkout is not a clean main, so it was left as it is.");
+    expect(git(w.repo, "rev-parse", "main")).toBe(before);
+    git(w.repo, "checkout", "-q", "--", "README.md");
+    expect(syncBase(w.repo, {})).toBe("main is now at origin/main.");
+  });
+});

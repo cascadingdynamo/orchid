@@ -124,6 +124,21 @@ describe("orchid release and forge CI", () => {
     expect(git(remote, "rev-parse", "main")).toBe(tagged);
   });
 
+  it("a tag-only release from a main that is ahead of origin pushes the tag, never main", async () => {
+    const r = repoWithCi({ push: true, publish: false, files: [], changelog: false, checks: [] });
+    const remote = git(r, "remote", "get-url", "origin");
+    const remoteMain = git(remote, "rev-parse", "main");
+    git(r, "commit", "-q", "--allow-empty", "-m", "fix: local only");
+    const head = git(r, "rev-parse", "HEAD");
+    const ci = new FakeCi();
+    ci.runs.set(head, [{ name: "ubuntu", status: "completed", conclusion: "success" }]);
+    const res = await release(r, ci);
+    expect(res).toMatchObject({ code: 0 });
+    expect(res.out).toContain("to origin.");
+    expect(git(remote, "rev-parse", `${git(r, "tag", "--list")}^{commit}`)).toBe(head);
+    expect(git(remote, "rev-parse", "main")).toBe(remoteMain);
+  });
+
   it("AC6: --dry-run previews, saying what a real run would refuse", async () => {
     const r = repoWithCi({ push: true });
     const head = git(r, "rev-parse", "HEAD");
