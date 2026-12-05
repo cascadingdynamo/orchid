@@ -980,3 +980,252 @@ Files and stream lines), and its issues are already linked from those plans.
   started it with. An agent cannot run `orchid discord setup` because it needs the token, and
   a safety rule rightly stops an agent from sourcing `.env`; the owner no longer has to run it
   either.
+
+## 2026-12-04: Safe live updates
+
+Design doc, "Live updates". Checked against Agent SDK 0.3.336 (`reloadPlugins` with
+`refuseIfBusy` and `holdOnCacheImpact`, `settingSources`, `plugins`, the init message's
+`claude_code_version`) and the Claude Code docs on plugins and settings (settings and hooks are
+reloaded when their files change; plugin changes need `/reload-plugins` or a new session;
+`claude --version` prints "2.1.211 (Claude Code)").
+
+The doc left six questions open. The defaults chosen, each configurable:
+
+- **When to restart: at a task boundary**, meaning no orchestrator turn running and no worker
+  queued, running or blocked. Workers are subagents of the orchestrator's session, so a
+  restart any sooner kills them mid-task. The daemon checks every 30 seconds and says once in
+  #alerts what it is waiting for.
+- **How it restarts: a keeper.** `orchid supervise` now runs the daemon as a child process.
+  When an update is due, the daemon checkpoints the orchestrator (an automatic checkpoint if
+  it does not write one), stops, and exits with code 75. The keeper then fast-forwards the
+  checkout, runs `npm install` and `npm run build`, smoke tests `orchid --version`, and starts
+  the new version. `--no-keeper` runs the old single-process way.
+- **Rollback: automatic.** A failed build or smoke test resets the checkout to the old commit
+  (`git reset --keep`) and rebuilds. A new version that exits with an error within 2 minutes
+  of starting is rolled back in the same way. Ledgers it migrated meanwhile are restored from
+  their backups.
+- **Schema changes wait for the owner.** An update that touches `src/ledger/schema.ts` needs
+  `orchid update --allow-migration`. Every migration of an existing ledger now backs it up
+  first to `.orchid/backups/orchid-v<old>-<time>.db`, because a migration cannot be undone in
+  place.
+- **How Orchid learns of an update: the owner runs `orchid update`.** It fetches, says what
+  would change (`--check`), and then applies the update now, or hands it to the running
+  supervisor. Nothing polls git on a timer, because an unattended update is not what this is
+  for.
+- **Plugin updates reload when idle.** An update that changes only `plugin/` or docs needs
+  no build and no restart. Each supervised session loads Orchid's plugin from the checkout,
+  and the supervisor reloads it once the session is idle (`refuseIfBusy`). A reload that
+  would change the tool list, and so cost the prompt cache, is held until the next clear
+  (`updates.pluginReload`: `idle`, `idle-force` or `next-session`).
+- **Claude Code CLI updates roll forward.** Each session logs the version it runs on, and
+  #alerts says when it changes. New sessions use whatever `claude` is installed, and running
+  ones keep theirs. `claudeCode.minVersion` or `claudeCode.pinVersion` stops the supervisor
+  before it starts a session on another version.
+
+Supervised sessions now pass `settingSources: ["user", "project", "local"]` explicitly. The SDK
+loads all three when the option is omitted today, but saying so keeps the user's and the
+project's skills, plugins, MCP servers and CLAUDE.md loading if that default changes. The
+permission handler allows the Skill tool (and ToolSearch and MCP resource reads). While a
+session is using a skill, `skillBash` adds the programs skills commonly run, and a refusal
+inside a skill names the skill in #alerts and the ledger.
+
+## 2026-12-04: Orchid as a Claude Code plugin, and skills
+
+Checked against the Claude Code plugin docs (plugins reference, marketplaces, settings) on
+2026-12-04: `.claude-plugin/plugin.json` needs only `name`; `hooks/hooks.json`, `skills/<name>/SKILL.md`
+and `agents/*.md` sit at the plugin root; `${CLAUDE_PLUGIN_ROOT}` is the plugin's folder; a
+marketplace lists plugins with relative sources; a project enables one with
+`extraKnownMarketplaces` and `enabledPlugins` ("name@marketplace"), and each person still runs
+`claude plugin install` once.
+
+- **The plugin lives in this repository** (`plugin/`), and the repository is its marketplace
+  (`.claude-plugin/marketplace.json`). It carries the hooks, five skills (plan, handoff,
+  stream notes, bug by class, redo-better candidates) and three role subagents (implementer,
+  reviewer with depth by risk, diagnoser).
+- **Supervised sessions load it from the Orchid checkout** through the SDK's `plugins` option,
+  so they always match the installed Orchid, and a plugin-only update reloads without a
+  restart. Plain `claude` sessions get it from the marketplace once installed.
+- **Hooks are not run twice.** Each plugin hook passes `--via plugin`, and stands down when the
+  project's settings already run the same Orchid hook, or when the supervisor loaded its own
+  copy of the plugin and this call comes from another copy. `orchid init` keeps writing hooks
+  into settings.json by default, because a hook only in the plugin does nothing until each
+  person installs the plugin, and kinetic decided to commit its hooks file. `--hooks plugin`
+  moves them into the plugin only.
+- **Plugin source.** `orchid init` registers the marketplace from GitHub
+  (cascadingdynamo/orchid) in the committed settings. `--plugin-source local` registers this
+  checkout instead, in settings.local.json, because an absolute path is one machine's.
+- **Required plugins** (`requiredPlugins`, as "name@marketplace") are enabled by init, and
+  `orchid skills` flags any that are not installed or not enabled. The TypeScript language
+  server stays on for JavaScript and TypeScript projects.
+- **Permissions for plugins' commands.** The doc suggested init allow the commands of plugins
+  named in the config. Instead, `skillBash` covers what skills run, for every skill, because a
+  plugin's commands cannot be read from its manifest.
+- **`orchid skills` and `/orchid skills`** list every skill by source (Orchid, project, user,
+  enabled plugins) with its description, and the plugins with their state. The list is read
+  from disk (SKILL.md frontmatter, `~/.claude/plugins/installed_plugins.json`, the three
+  settings files), so it is a close view of what a session loads, not Claude Code's own list.
+  On Discord it is a compact embed, one field per source, paged when long.
+
+## 2026-12-04: Gate modes per stream and per task
+
+Marc asked for gate modes per stream, set by the orchestrator, and settled on this shape.
+
+- **Layers.** Project default and per-gate modes, then the stream's, then the task's. Each
+  layer can only tighten what is below it, except a stream loosened with the owner's yes.
+- **Levels.** The project and its streams are off, warn or block. **Strict** exists only for
+  one task. It means block, plus no ratchet exceptions, a clean adversarial review of the
+  final commit (`orchid task review <id> --adversarial --verdict clean`), and evidence re-run
+  on that commit (which the done gate already demands).
+- **Risk tiers tighten.** Low follows the stream, medium is at least block, and high is
+  strict. The orchestrator or the owner can also make one task strict
+  (`orchid gates set all strict --task <id>`). A task never loosens.
+- **Loosening needs the owner.** `orchid gates set <gate|all> <mode> --stream <s>` tightens at
+  once. Loosening run by an agent becomes a confirm question, applied when the owner says yes
+  and dropped on a no. Run by the owner directly, it applies at once. Every change is a
+  `gates.changed` event.
+- **Shown where work is watched.** The board (dashboard and `/orchid streams`) shows each
+  stream's modes and each open task's effective mode when it is block or strict.
+  `orchid gates show` lists them all. `orchid gates report` adds a per-stream section: a
+  stream still in warn whose tasks finished with nothing that would have been refused is
+  "ready for block".
+- **A project's "off" stays off.** A high-risk task does not switch on a gate the project
+  disabled.
+- Modes are stored in the ledger's settings table (`gates.stream:<id>`, `gates.task:<id>`), so
+  this needed no schema change.
+
+## 2026-12-04: Maintenance: budgets plus ratchets, the sweep and the share
+
+From the design doc's "Maintenance" section, with Marc's answers on how ratchets should work
+and his list of ways ratchets harm development.
+
+- **Budgets plus ratchets.** A pure ratchet starts at zero on a fresh project, so each metric
+  has an absolute budget (`health.metrics.<m>.budget`). New code and new areas are judged
+  against the budget. Only where existing code is already outside its budget does a bar hold
+  it: it cannot get worse, and each improvement tightens the bar until it reaches the budget,
+  when the bar is removed. Kinetic's current numbers become bars for what is over budget.
+- **Where bars live.** In a committed `orchid.health.json`, not in the ledger, so a bar
+  travels with the branch that changed it and merges with it. The first `orchid health` (or
+  `orchid health baseline`) measures the main checkout and writes bars for what is over
+  budget, so nothing is flagged retroactively. `--write` tightens improved bars and keeps
+  granted exceptions; committing the file is how "the baseline updates when a merged change
+  improves a metric".
+- **Metrics.** Per file: `fileLines`, `complexity` (from a command's output and a pattern).
+  Per area (a stream's owned paths, else the folder): `duplication`, `coverage` (from
+  istanbul's json-summary, judged once an area has `minLines`, 200), `lintErrors`,
+  `lintWarnings`, `typeErrors`. Each is on or off per project. **All are off by default**,
+  because measuring runs project commands; the node and python templates turn on `fileLines`
+  with a 400-line budget.
+- **Mitigations** (Marc's list):
+  1. Judged only at the done gate and the stream merge, never per commit. A **spike** task
+     (`orchid task spike <id>`) skips the ratchets, but its stream cannot be marked merged
+     until its health check is clean.
+  2. **Behavioural** metrics (type and lint errors) can block. **Vanity** metrics (coverage,
+     file size, complexity, duplication, lint warnings) warn even in block streams unless the
+     project sets `health.blockVanity`. Risk tiers do not tighten them.
+  3. A plan can declare **planned regressions** ("## Planned regressions": metric, scope,
+     limit, end date, reason). The owner approves them at planning time (a confirm question at
+     planned → ready). Once one lands, `--write` sets the bar to the new value. Coverage in an
+     area where the change only deleted files is not judged.
+  4. Ratchet refusals count toward the task's retry budget (`retryBudget`, 2), then the task
+     is blocked and the owner gets a choice (re-plan, exception, spike, drop). The refusal
+     says to rethink rather than retry. A missing health check is not a failure.
+  5. The reviewer looks for gaming (meaningless assertions, arbitrary file splits, silenced
+     rules) and records `--verdict gaming`, which counts as a failure.
+  6. Ratchets complement review: risk tiers and review depth are unchanged.
+- **Exceptions.** `orchid ratchet allow <metric> <scope> --task <id> --reason ...` from an
+  agent becomes a yes/no question for the owner; the owner's own applies at once. Granted
+  ones are kept in the baseline with their reason. Strict tasks get none.
+- **Redo-better candidates** are a section of every plan (the ready gate's `redo_better`) and
+  of every handoff (a `gate.would_block` from the SubagentStop hook). Both warn by default,
+  even when the project's enforcement is block (`WARN_BY_DEFAULT`).
+- **Scout rule** is a nudge in `orchid health`'s output, never a gate: it is easy to fake.
+- **The weekly sweep** (`orchid sweep`, and the daemon every `maintenance.sweepDays`) files
+  candidates in the inbox, lane `maintenance`, routed to the owning stream, each with cost and
+  benefit: the five largest files over budget, hotspots (changed 5+ times in 90 days and at
+  least half the budget long), duplicated code, areas with code and no tests, and bugs seen
+  more than `bugs.rootCauseAt` times. It uses built-in measures only and never runs project
+  commands. It then posts a poll (at most 10 candidates, 48 hours, default the oldest) and
+  promotes the `maintenance.pollWinners` (2) most-voted to planned on the next sweep.
+- **The 20% share** (`maintenance.share`) is measured in stream-hours over `windowDays`. While
+  the week is below it, `orchid next` opens a ready maintenance task before other lanes'.
+  Maintenance may also open in fix-only usage mode. It is a preference, not a reserved slot,
+  so it never leaves a slot idle.
+- **Standard checks as presets** (`standards`): `conventional-commits` (the branch's
+  commits; `orchid standards commit-msg` for a hook), `docs-check` (links in tracked .md files
+  resolve, and backticked paths in the rules files and roadmap exist), `contract-kits`
+  (`contracts`: every file in a registry has its kit's tests), and `risk-review`, which is
+  review depth by risk. `orchid standards` runs them; wrap it to count as evidence.
+
+## 2026-12-04: Docs that stay true, kinetic's way
+
+Marc: kinetic did doc staleness well and kept docs from getting too long, but "length budget
+was something that it didn't do plainly". What kinetic does (scripts/docs and its decision
+0003, "structure over limits", read on 2026-12-04):
+
+- `docs/doc-map.json` maps code areas to docs; a PR that changes an area's code needs one of
+  its docs to change, or a `Docs: unaffected — <reason>` trailer.
+- `docs:check` fails on paths, `npm run` scripts, links, anchors and CLI commands that do not
+  exist (history folders exempt, `<!-- docs-check: ignore-next-line -->` for examples), on
+  orphans (not linked from a hub, or not mapped), on map globs matching nothing, and on
+  generated docs that differ from their generators.
+- Length has no limit. Hubs (README, CLAUDE.md, docs/README.md) only link out, and growth
+  means a new topic file. `docs:size` is posted on every PR and flags the largest doc, docs
+  that grew more than 25% against main, and docs with 10+ commits to their code since they
+  changed. It never blocks. Shipped plans move to `docs/archive/<version>/`.
+
+Orchid's `orchid docs` carries this over, for any project:
+
+- **Areas** come from `docs.map`, kinetic's `docs/doc-map.json` (read as is), or an
+  `<!-- orchid:covers globs -->` line in the doc itself.
+- **Staleness** counts commits to the area's code since the doc last changed, or since its
+  `<!-- orchid:verified YYYY-MM-DD -->` marker (`orchid docs verify`), which kinetic lacks.
+  At `docs.staleAfterCommits` (10, kinetic's number) the doc is stale and becomes a
+  maintenance candidate.
+- **References** add `orchid` commands, config keys, and `name()` symbols checked against the
+  reuse catalog when it was built with the TypeScript parser (the "LSP catalog"). Bare file
+  names are not checked, since Orchid's docs name files in the reader's project;
+  `docs.external` lists paths that live there (`.orchid/`, `.claude/`).
+  `ignore-next-block` skips a fenced example of another project's setup.
+- **Generated sections** live inside any doc (`<!-- orchid:generated commands|config|skills -->`)
+  rather than in a generated folder, so a guide can hold both prose and the generated list.
+- **Size** follows kinetic, not fixed budgets: hubs that grew get "move it to a topic file",
+  other docs that grew by more than a quarter (and 20 lines) get "split, summarise into an
+  index, or archive", orphans are flagged, and `orchid docs size` is the report. Fixed caps
+  are opt-in (`docs.maxLines`). The stream-notes skill's "about 150 lines" stays guidance, not
+  a check, for the same reason.
+- **Where it applies.** The done gate's `docs` gate warns by default (WARN_BY_DEFAULT) when the
+  branch changed covered code without its doc. Workers get one nudge per area before editing
+  covered code. `orchid docs check` warns and exits 0 unless `--strict`. The `docs-check`
+  standard now runs these reference and orphan checks.
+- **Orchid's own docs.** The README is now a hub with a quickstart; the rest moved into
+  `docs/guide/` topic files, mapped in `docs/doc-map.json`. A test runs `orchid docs check
+  --strict` on this repository. The check found one real stale line on its first run
+  (ROADMAP.md named an `orchid plan sync` that was never built).
+
+## 2026-12-04: Quick setup, and ready to go public
+
+Marc may make the repository public to share it with a friend, and wants setup short.
+
+- **Install.** `npm install -g github:cascadingdynamo/orchid`. `prepare` builds it, so
+  `.npmrc` no longer sets `ignore-scripts`. That setting was there because npm compiled
+  better-sqlite3; version 13 ships prebuilt binaries and declares `"gypfile": false`, and the
+  only remaining install script (esbuild's, a dev dependency) is harmless. Checked with
+  `npm pack` and a global install of the tarball. A git install could not be tested
+  end to end here, because the repository is private.
+- **`orchid setup`** runs the doctor's machine checks, stopping on Node, git, Claude Code or a
+  non-subscription login. It detects the preset, runs init, installs the plugin with
+  `claude plugin marketplace add` and `claude plugin install --scope project`, and optionally
+  walks through Discord: application ID, invite link, server and user IDs, then the token
+  read without echo. `--yes` takes the defaults (no Discord).
+- **Secrets file.** The token goes in `~/.config/orchid/.env` (`ORCHID_ENV_FILE` overrides),
+  mode 0600, outside every repository. `orchid supervise`, `orchid discord setup` and
+  `orchid doctor` read it for variables the environment lacks. `SECRET_VARS` (the bot token,
+  webhook and ntfy URLs) are now removed from every agent session's environment; until now
+  a token exported in the supervisor's shell reached the orchestrator.
+- **`orchid doctor`** reports Node, git, `orchid` on PATH, Claude Code and its version, the
+  login, gh, Discord settings (set or missing, never the values), and for a project the
+  config, `.gitignore`, hooks and plugins, each with a fix.
+- **Public-release audit** (all branches, 63 commits, PR bodies and comments): no tokens,
+  keys, Discord user or server IDs, or personal emails. No history rewrite is needed. The
+  plugin's author is now the GitHub account instead of a first name. LICENSE is a
+  placeholder until Marc picks one, with `"license": "UNLICENSED"` in package.json.

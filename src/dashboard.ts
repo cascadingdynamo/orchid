@@ -65,13 +65,13 @@ table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #d
 }
 
 function renderBoard(board: Board): string {
-  const cards = (list: { id: string; title: string; severity: string; status: string }[]) =>
-    list.map((c) => `<span class="card${c.severity === "critical" ? " crit" : ""}" title="${escape(c.status)}">${escape(c.id)} ${escape(c.title)}</span>`).join("");
+  const cards = (list: { id: string; title: string; severity: string; status: string; mode: string }[]) =>
+    list.map((c) => `<span class="card${c.severity === "critical" ? " crit" : ""}" title="${escape(c.status)}, gates ${escape(c.mode)}">${escape(c.id)} ${escape(c.title)}${c.mode === "strict" || c.mode === "block" ? ` <small>[${escape(c.mode)}]</small>` : ""}</span>`).join("");
   const cap = board.budget.cap !== board.maxStreams ? ` (your cap ${board.maxStreams}; ${escape(board.budget.reason ?? "")})` : "";
   const rows = board.rows
     .map(
       (r) =>
-        `<tr><th>${escape(r.display)}<br><small>${escape(r.lane)}, ${escape(r.status)}${r.editor ? `<br>${escape(r.editor.id)} on ${escape(r.editor.task ?? "?")}` : ""}</small></th>${BOARD_STAGES.map((st) => `<td>${cards(r.stages[st])}</td>`).join("")}</tr>`,
+        `<tr><th>${escape(r.display)}<br><small>${escape(r.lane)}, ${escape(r.status)}<br>gates: ${escape(r.gates)}${r.editor ? `<br>${escape(r.editor.id)} on ${escape(r.editor.task ?? "?")}` : ""}</small></th>${BOARD_STAGES.map((st) => `<td>${cards(r.stages[st])}</td>`).join("")}</tr>`,
     )
     .join("");
   const waiting = `<p>Waiting for a stream: ready ${board.waiting.ready.length}, planned ${board.waiting.planned.length}, inbox ${board.waiting.inbox.length}.</p>`;

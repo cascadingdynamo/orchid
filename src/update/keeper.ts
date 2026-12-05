@@ -1,0 +1,89 @@
+import { copyFileSync, existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import path from "node:path";
+import { applyUpdate, readUpdateState, RESTART_CODE, rollback, writeUpdateState, type Shell, type UpdateState } from "./update.js";
+
+/**
+ * The keeper: `orchid supervise` starts the daemon as a child process and stays out of the way.
+ * When the child exits with RESTART_CODE (an update is ready and the orchestrator checkpointed),
+ * the keeper applies the update and starts the new version. When the new version exits with an
+ * error within `healthyMs`, the keeper rolls the checkout back, restores ledger backups taken
+ * since the update, and starts the old version again. Its own code is the version it started
+ * with, which is fine: it only spawns, waits and runs git and npm.
+ */
+
+export interface KeeperDeps {
+  /** Start the daemon child and resolve with its exit code (null for a signal). */
+  spawnChild(): Promise<number | null>;
+  shell: Shell;
+  root: string;
+  env: NodeJS.ProcessEnv;
+  log(text: string): void;
+  now?: () => number;
+  /** A new version that exits with an error sooner than this after an update is rolled back. Default 2 minutes. */
+  healthyMs?: number;
+  /** Stop after this many restarts without an update (a crash loop). Default 5. */
+  maxCrashRestarts?: number;
+}
+
+/** Copy back the newest backup of each ledger taken after `since` (a migration the old version cannot read). */
+export function restoreLedgerBackups(projects: string[], since: number, log: (t: string) => void): void {
+  for (const root of projects) {
+    const dir = path.join(root, ".orchid", "backups");
+    if (!existsSync(dir)) continue;
+    const newest = readdirSync(dir)
+      .filter((f) => f.endsWith(".db"))
+      .map((f) => ({ f, t: statSync(path.join(dir, f)).mtimeMs }))
+      .filter((b) => b.t >= since)
+      .sort((a, b) => b.t - a.t)[0];
+    if (!newest) continue;
+    const db = path.join(root, ".orchid", "orchid.db");
+    for (const ext of ["-wal", "-shm"]) rmSync(db + ext, { force: true });
+    copyFileSync(path.join(dir, newest.f), db);
+    log(`Restored ${root}'s ledger from ${newest.f}.`);
+  }
+}
+
+export async function runKeeper(deps: KeeperDeps): Promise<number> {
+  const now = deps.now ?? Date.now;
+  const healthyMs = deps.healthyMs ?? 120_000;
+  let crashes = 0;
+  for (;;) {
+    const started = now();
+    const code = await deps.spawnChild();
+    const state = readUpdateState(deps.env);
+    // The update just applied failed early: roll back.
+    if (state?.status === "applied" && code !== 0 && code !== RESTART_CODE && now() - started < healthyMs) {
+      deps.log(`Orchid ${state.to.slice(0, 7)} exited with ${code} right after the update; rolling back to ${state.from.slice(0, 7)}.`);
+      const back = rollback(deps.shell, deps.root, state.from, state.pluginOnly);
+      for (const l of back.log) deps.log(l);
+      if (state.appliedAt) restoreLedgerBackups(state.projects ?? [], Date.parse(state.appliedAt), deps.log);
+      writeUpdateState({ ...state, status: back.ok ? "rolled-back" : "failed", error: `exited with ${code} after starting${back.ok ? "" : `; rollback failed: ${back.error}`}`, announced: false }, deps.env);
+      if (!back.ok) return 1;
+      continue;
+    }
+    if (state?.status === "applied" && now() - started >= healthyMs) writeUpdateState({ ...state, status: "done" }, deps.env);
+    if (code === RESTART_CODE) {
+      crashes = 0;
+      if (state?.status === "ready") applyReady(state, deps);
+      continue;
+    }
+    if (code === 0 || code === null) return 0;
+    // A crash with no update in flight: restart a few times, then give up.
+    if (++crashes > (deps.maxCrashRestarts ?? 5)) {
+      deps.log(`Orchid exited with ${code} ${crashes} times in a row; the keeper stops. Check the log above.`);
+      return code;
+    }
+    deps.log(`Orchid exited with ${code}; restarting (${crashes}).`);
+  }
+}
+
+/** Apply a ready update and record the outcome for the next daemon to announce. */
+export function applyReady(state: UpdateState, deps: Pick<KeeperDeps, "shell" | "root" | "env" | "log">): void {
+  deps.log(`Applying the Orchid update ${state.from.slice(0, 7)} → ${state.to.slice(0, 7)}.`);
+  const r = applyUpdate(deps.shell, { root: deps.root, from: state.from, to: state.to, pluginOnly: state.pluginOnly });
+  for (const l of r.log) deps.log(l);
+  const next: UpdateState = r.ok
+    ? { ...state, status: "applied", appliedAt: new Date().toISOString(), announced: false }
+    : { ...state, status: r.rolledBack ? "rolled-back" : "failed", error: r.error, announced: false };
+  writeUpdateState(next, deps.env);
+}

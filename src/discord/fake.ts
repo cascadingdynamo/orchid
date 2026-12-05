@@ -48,7 +48,7 @@ export interface FakePost {
 export class FakeChatClient implements ChatClient {
   readonly sent: SentMessage[] = [];
   readonly posts: FakePost[] = [];
-  readonly replies: { text: string; ephemeral: boolean }[] = [];
+  readonly replies: { text: string; ephemeral: boolean; embeds?: import("./chat.js").Embed[] }[] = [];
   commands: SlashCommand[] = [];
   connected = false;
   /** When set, every send fails, as if Discord were down. */
@@ -344,7 +344,7 @@ export class FakeChatClient implements ChatClient {
         channelId: this.channels.get(channel) ?? "",
         options,
         reply: async (text, opts) => {
-          this.replies.push({ text, ephemeral: Boolean(opts?.ephemeral) });
+          this.replies.push({ text, ephemeral: Boolean(opts?.ephemeral), ...(opts?.embeds ? { embeds: opts.embeds } : {}) });
         },
       });
     }

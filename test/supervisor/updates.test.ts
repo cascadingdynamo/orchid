@@ -1,0 +1,198 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
+import { startDaemon } from "../../src/daemon.js";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { FakeSession, FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { decidePermission } from "../../src/supervisor/permissions.js";
+import { sdkOptions } from "../../src/supervisor/sdk.js";
+import { Supervisor } from "../../src/supervisor/supervisor.js";
+import { readUpdateState, writeUpdateState } from "../../src/update/update.js";
+import { FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
+
+async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
+  const start = Date.now();
+  while (!cond()) {
+    if (Date.now() - start > ms) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+function plugin(): string {
+  const dir = path.join(tempDir(), "plugin");
+  mkdirSync(path.join(dir, ".claude-plugin"), { recursive: true });
+  writeFileSync(path.join(dir, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "orchid" }));
+  return dir;
+}
+
+function setup(config: Partial<OrchidConfig> = {}, extra: Partial<ConstructorParameters<typeof Supervisor>[0]> = {}) {
+  const repo = tempRepo();
+  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const runner = new FakeSessionRunner(async (message, session) => {
+    if (message.includes("checkpoint now")) project.ledger.addCheckpoint({ note: `Checkpoint from ${session.options.sessionId}` });
+  });
+  const supervisor = new Supervisor({ project, config: { ...DEFAULT_CONFIG, ...config }, runner, checkpointTimeoutMs: 500, idleCheckMs: 60_000, ...extra });
+  const alerts: string[] = [];
+  supervisor.on({ alert: (t) => alerts.push(t) });
+  return { repo, project, runner, supervisor, alerts, ledger: project.ledger };
+}
+
+afterEach(() => {
+  FakeSession.claudeVersion = undefined;
+});
+
+describe("live updates in the supervisor", () => {
+  it("loads Orchid's plugin and every settings source, and reloads a changed plugin when idle", async () => {
+    const dir = plugin();
+    const t = setup({}, { pluginDir: dir });
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    expect(s.options.plugins).toEqual([dir]);
+    expect(s.options.settingSources).toEqual(["user", "project", "local"]);
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+
+    // Unchanged: nothing to do.
+    await t.supervisor.reloadPluginIfChanged();
+    expect(s.reloads).toHaveLength(0);
+
+    // Busy: refused, and asked again next time.
+    writeFileSync(path.join(dir, "new-skill.md"), "x");
+    s.reloadResult = "busy";
+    await t.supervisor.reloadPluginIfChanged();
+    s.reloadResult = "ok";
+    await t.supervisor.reloadPluginIfChanged();
+    expect(s.reloads).toEqual([
+      { refuseIfBusy: true, holdOnCacheImpact: true },
+      { refuseIfBusy: true, holdOnCacheImpact: true },
+    ]);
+    expect(t.ledger.eventsSince(0, "plugin.reloaded")).toHaveLength(1);
+    await t.supervisor.reloadPluginIfChanged();
+    expect(s.reloads).toHaveLength(2);
+    await t.supervisor.stop();
+  });
+
+  it("leaves a cache-costly reload for the next session, and next-session mode never reloads", async () => {
+    const dir = plugin();
+    const t = setup({}, { pluginDir: dir });
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    const s = t.runner.current!;
+    s.reloadResult = "held";
+    writeFileSync(path.join(dir, "x.md"), "x");
+    await t.supervisor.reloadPluginIfChanged();
+    expect(t.ledger.eventsSince(0, "plugin.changed")[0]!.payload).toMatchObject({ applies: "next clear" });
+    await t.supervisor.stop();
+
+    const n = setup({ updates: { pluginReload: "next-session" } }, { pluginDir: dir });
+    await n.supervisor.start();
+    await waitFor(() => !n.supervisor.status().turnActive, "first turn");
+    writeFileSync(path.join(dir, "y.md"), "y");
+    await n.supervisor.reloadPluginIfChanged();
+    expect(n.runner.current!.reloads).toHaveLength(0);
+    await n.supervisor.stop();
+  });
+
+  it("logs the Claude Code version and refuses to start below the minimum", async () => {
+    FakeSession.claudeVersion = "2.1.100";
+    const t = setup({}, { pluginDir: false });
+    await t.supervisor.start();
+    await waitFor(() => t.ledger.getSetting("claude.version") === "2.1.100", "version");
+    await t.supervisor.stop();
+    FakeSession.claudeVersion = "2.1.200";
+    await t.supervisor.start();
+    await waitFor(() => t.alerts.some((a) => a.includes("moved from 2.1.100 to 2.1.200")), "version alert");
+    await t.supervisor.stop();
+
+    const old = setup({ claudeCode: { minVersion: "2.2.0" } }, { pluginDir: false, claudeVersion: () => "2.1.200" });
+    await old.supervisor.start();
+    expect(old.supervisor.state).toBe("halted");
+    expect(old.runner.sessions).toHaveLength(0);
+    expect(old.alerts[0]).toContain("older than the minimum 2.2.0");
+  });
+
+  it("restarts only at a task boundary, after a checkpoint", async () => {
+    const t = setup({}, { pluginDir: false });
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.ledger.registerAgent({ id: "w1", role: "worker", status: "running" });
+    expect(t.supervisor.atRestartBoundary()).toMatchObject({ ok: false, reason: expect.stringContaining("w1") });
+    t.ledger.updateAgent("w1", { status: "done" });
+    expect(t.supervisor.atRestartBoundary().ok).toBe(true);
+    const before = t.ledger.latestCheckpoint()?.id ?? 0;
+    await t.supervisor.checkpointForRestart();
+    expect(t.ledger.latestCheckpoint()!.id).toBeGreaterThan(before);
+    expect(t.supervisor.state).toBe("stopped");
+  });
+});
+
+describe("the daemon and a requested update", () => {
+  it("waits for the boundary, checkpoints, hands over to the keeper, and announces the result", async () => {
+    const repo = tempRepo();
+    const env = { ORCHID_JOBS_DB: path.join(tempDir(), "jobs.db") };
+    const runner = new FakeSessionRunner();
+    let restarted = 0;
+    const logs: string[] = [];
+    const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner, log: (t) => logs.push(t), env, onRestart: () => restarted++, updateCheckMs: 60_000 });
+    try {
+      const ledger = daemon.projects[0]!.project.ledger;
+      await waitFor(() => !daemon.projects[0]!.supervisor!.status().turnActive, "first turn");
+      ledger.registerAgent({ id: "w1", role: "worker", status: "running" });
+      writeUpdateState({ status: "requested", from: "a".repeat(40), to: "b".repeat(40), allowMigration: false, pluginOnly: false, requestedAt: "" }, env);
+      await daemon.checkUpdate();
+      expect(restarted).toBe(0);
+      expect(logs.join("\n")).toContain("waiting for a task boundary");
+      ledger.updateAgent("w1", { status: "done" });
+      await daemon.checkUpdate();
+      expect(restarted).toBe(1);
+      expect(readUpdateState(env)).toMatchObject({ status: "ready", projects: [repo] });
+    } finally {
+      await daemon.stop();
+    }
+    // The keeper applied it; the new daemon announces it once.
+    writeUpdateState({ ...readUpdateState(env)!, status: "applied", announced: false }, env);
+    const next = await startDaemon({ projects: [{ name: "app", root: repo }], runner, log: (t) => logs.push(t), env, updateCheckMs: 60_000 });
+    try {
+      await waitFor(() => logs.some((l) => l.includes("Orchid updated to bbbbbbb")), "announcement");
+      expect(readUpdateState(env)!.announced).toBe(true);
+      expect(next.projects[0]!.project.ledger.eventsSince(0, "orchid.update").length).toBeGreaterThan(0);
+    } finally {
+      await next.stop();
+    }
+  });
+});
+
+describe("skills in supervised sessions", () => {
+  it("passes every settings source to the SDK, so project and user skills load", () => {
+    const opts = sdkOptions({ cwd: "/r", sessionId: "s", systemPromptAppend: "", firstMessage: "", env: {}, plugins: ["/orchid/plugin"] });
+    expect(opts.settingSources).toEqual(["user", "project", "local"]);
+    expect(opts.plugins).toEqual([{ type: "local", path: "/orchid/plugin" }]);
+  });
+
+  it("allows the Skill tool, and a skill's commands through skillBash", () => {
+    const config = { ...DEFAULT_CONFIG, skillBash: ["python3"] };
+    expect(decidePermission("Skill", { skill: "release-notes" }, { agentId: "w1" }, config)).toEqual({ allow: true });
+    expect(decidePermission("Bash", { command: "python3 scripts/notes.py" }, {}, config).allow).toBe(false);
+    expect(decidePermission("Bash", { command: "python3 scripts/notes.py" }, { skill: "release-notes" }, config).allow).toBe(true);
+    const refused = decidePermission("Bash", { command: "ruby x.rb" }, { skill: "release-notes" }, config);
+    expect(refused.allow).toBe(false);
+    expect(!refused.allow && refused.reason).toContain("skillBash");
+  });
+
+  it("a supervised worker can use a project skill, and a refusal inside it names the skill", async () => {
+    const t = setup({ skillBash: ["python3"] }, { pluginDir: false });
+    mkdirSync(path.join(t.repo, ".claude", "skills", "release-notes"), { recursive: true });
+    writeFileSync(path.join(t.repo, ".claude", "skills", "release-notes", "SKILL.md"), "---\nname: release-notes\ndescription: Write release notes\n---\nRun python3 scripts/notes.py\n");
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    // The session reads the project's settings, where its skills live.
+    expect(s.options.settingSources).toContain("project");
+    const can = s.options.canUseTool!;
+    expect(await can("Skill", { skill: "release-notes" }, { agentId: "w1" })).toEqual({ allow: true });
+    expect(await can("Bash", { command: "python3 scripts/notes.py" }, { agentId: "w1" })).toEqual({ allow: true });
+    expect((await can("Bash", { command: "ruby notes.rb" }, { agentId: "w1" })).allow).toBe(false);
+    expect(t.alerts.some((a) => a.includes("While running the release-notes skill") && a.includes("skillBash"))).toBe(true);
+    expect(t.ledger.eventsSince(0, "permission.denied").at(-1)!.payload).toMatchObject({ skill: "release-notes", agent: "w1" });
+    await t.supervisor.stop();
+  });
+});

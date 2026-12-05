@@ -1,3 +1,4 @@
+import { MAINTENANCE_LANE, maintenanceShare } from "../maintenance/sweep.js";
 import { existsSync, readFileSync } from "node:fs";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import path from "node:path";
@@ -81,7 +82,8 @@ export function canOpen(ledger: Ledger, config: OrchidConfig, lane: string, opti
   // Critical work may open a fix stream even over the cap, if none is open.
   if (options.critical && lane === "fix" && inLane("fix") === 0 && budget.level !== "limited") return { ok: true, budget };
   if (budget.level === "limited" || budget.level === "hard") return { ok: false, reason: budget.reason, budget };
-  if (budget.fixOnly && lane !== "fix") return { ok: false, reason: budget.reason, budget };
+  // Maintenance keeps its share in fix-only mode: it is small and pays down what causes fixes.
+  if (budget.fixOnly && lane !== "fix" && lane !== MAINTENANCE_LANE) return { ok: false, reason: budget.reason, budget };
   if (streams.length >= budget.cap) {
     return { ok: false, reason: `${streams.length} of ${budget.cap} stream slots in use${budget.reason ? ` (${budget.reason})` : ""}`, budget };
   }
@@ -218,7 +220,13 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
   }
 
   // 2. Otherwise open a stream for the best ready task that has a slot in its lane.
+  // Maintenance gets its reserved share (maintenance.share, 20% of stream-hours by default):
+  // while the week is below it, a ready maintenance task goes first.
   const ready = unstreamedReady(ledger).sort(byRank);
+  if (config.maintenance.share > 0 && ready.some((t) => t.lane === MAINTENANCE_LANE)) {
+    const share = maintenanceShare(ledger, config);
+    if (share.used < share.target) ready.sort((a, b) => Number(b.lane === MAINTENANCE_LANE) - Number(a.lane === MAINTENANCE_LANE));
+  }
   const refusals: string[] = [];
   for (const task of ready) {
     const critical = task.severity === "critical";

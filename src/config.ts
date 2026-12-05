@@ -1,9 +1,12 @@
+import { docsConfig, type DocsConfig } from "./docs/docs.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { DEFAULT_BUGS, type BugsConfig } from "./bugs/bugs.js";
 import { DEFAULT_REUSE, type ReuseConfig } from "./reuse/catalog.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS, type ChecksConfig, type PatternRule } from "./checks/rules.js";
 import { DEFAULT_USAGE, type UsageConfig } from "./streams/usage.js";
+import type { ClaudeCodeConfig } from "./update/versions.js";
+import { healthConfig, type HealthConfig } from "./maintenance/health-config.js";
 
 /** A kind of test, build or check run through `orchid run`. */
 export interface JobKind {
@@ -22,8 +25,11 @@ export interface CompactionsAllowed {
   stream: number;
 }
 
-/** How strictly the gates and the test-scheduling rule are applied. */
-export type Enforcement = "off" | "warn" | "block";
+/**
+ * How strictly a gate is applied. Projects and streams use off, warn or block; strict is for one
+ * task only (block, no ratchet exceptions, a clean adversarial review, evidence on the final commit).
+ */
+export type Enforcement = "off" | "warn" | "block" | "strict";
 
 /** Project settings, read from `orchid.config.json` at the repository root. */
 export interface OrchidConfig {
@@ -147,6 +153,45 @@ export interface OrchidConfig {
   pools: Record<string, number>;
   /** Job kinds for `orchid run <kind>`. */
   jobKinds: Record<string, JobKind>;
+  /** Claude Code CLI version rules for new sessions: a minimum, or a pinned version. Default: any. */
+  claudeCode?: ClaudeCodeConfig;
+  /** Live updates (`orchid update`). */
+  updates: {
+    /**
+     * When a changed plugin reaches a running session: "idle" reloads it when the session is idle
+     * unless that would change the tool list and cost the prompt cache (then at the next clear),
+     * "idle-force" reloads when idle regardless, "next-session" only in new sessions.
+     */
+    pluginReload: "idle" | "idle-force" | "next-session";
+  };
+  /**
+   * Programs a session may run with Bash while it is using a skill (up to 10 minutes after the
+   * Skill call), on top of its role's list. Projects add the commands their own skills run.
+   */
+  skillBash: string[];
+  /** Code health: budgets per metric, and ratchets for code already outside them (src/maintenance/health.ts). */
+  health: HealthConfig;
+  /** The maintenance lane: its share of stream time, the weekly sweep and the candidate poll. */
+  maintenance: {
+    /** Fraction of stream-hours over the window kept for maintenance work. Default 0.2. */
+    share: number;
+    windowDays: number;
+    /** Days between health sweeps (`orchid sweep`) the daemon runs. 0 turns it off. */
+    sweepDays: number;
+    /** Candidates promoted from each weekly poll. */
+    pollWinners: number;
+  };
+  /**
+   * kinetic's standard checks, as presets `orchid standards` runs: "conventional-commits",
+   * "docs-check", "contract-kits" (with `contracts`), and "risk-review" (review depth by risk).
+   */
+  standards: string[];
+  /** Doc staleness and size checks (`orchid docs`): which docs cover which code, hubs, history, thresholds. */
+  docs: DocsConfig;
+  /** Contract test kits: every file in a registry needs its kit's tests ({name} is the file's base name). */
+  contracts: { registry: string; tests: string }[];
+  /** Claude Code plugins every session in this project needs, as "name@marketplace". `orchid init` enables them; `orchid skills` flags missing ones. */
+  requiredPlugins: string[];
 }
 
 export const CONFIG_FILE = "orchid.config.json";
@@ -178,6 +223,14 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   reuse: DEFAULT_REUSE,
   checks: DEFAULT_CHECKS,
   pools: { test: 2, heavy: 1 },
+  updates: { pluginReload: "idle" },
+  skillBash: ["node", "npx", "python3", "python", "ls", "cat", "head", "tail", "wc", "jq", "grep", "find"],
+  requiredPlugins: [],
+  health: healthConfig(undefined),
+  docs: docsConfig(undefined),
+  maintenance: { share: 0.2, windowDays: 7, sweepDays: 7, pollWinners: 2 },
+  standards: ["risk-review"],
+  contracts: [],
   jobKinds: {
     commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
     test: {
@@ -203,7 +256,23 @@ export function loadConfig(root: string): OrchidConfig {
   if (!(config.contextThreshold > 0 && config.contextThreshold < 1)) {
     throw new Error(`${CONFIG_FILE}: contextThreshold must be between 0 and 1, got ${config.contextThreshold}`);
   }
-  for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools"] as const) {
+  config.health = healthConfig((raw as { health?: Partial<HealthConfig> }).health);
+  config.docs = docsConfig((raw as { docs?: Partial<DocsConfig> }).docs);
+  try {
+    new RegExp(config.health.include);
+  } catch {
+    throw new Error(`${CONFIG_FILE}: health.include is not a valid regular expression`);
+  }
+  config.maintenance = { ...DEFAULT_CONFIG.maintenance, ...((raw as Partial<OrchidConfig>).maintenance ?? {}) };
+  if (!(config.maintenance.share >= 0 && config.maintenance.share < 1)) throw new Error(`${CONFIG_FILE}: maintenance.share must be at least 0 and below 1`);
+  for (const key of ["standards", "contracts"] as const) if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
+  config.updates = { ...DEFAULT_CONFIG.updates, ...((raw as Partial<OrchidConfig>).updates ?? {}) };
+  if (!["idle", "idle-force", "next-session"].includes(config.updates.pluginReload)) throw new Error(`${CONFIG_FILE}: updates.pluginReload must be idle, idle-force or next-session`);
+  for (const key of ["minVersion", "pinVersion"] as const) {
+    const v = config.claudeCode?.[key];
+    if (v !== undefined && !/^\d+\.\d+\.\d+$/.test(v)) throw new Error(`${CONFIG_FILE}: claudeCode.${key} must look like 2.1.300`);
+  }
+  for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools", "skillBash", "requiredPlugins"] as const) {
     if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
   }
   if (config.github !== undefined) {
@@ -319,7 +388,16 @@ export function loadConfig(root: string): OrchidConfig {
   return config;
 }
 
+/**
+ * Gates added after the first block-mode projects, which stay in warn until a project sets them
+ * itself, whatever its `enforcement` (Marc: "keep warn mode as the default for new gates").
+ */
+export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs"]);
+
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
 export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, gate?: string): Enforcement {
-  return (gate && config.gates?.[gate]) || config.enforcement;
+  const own = gate && config.gates?.[gate];
+  if (own) return own;
+  if (gate && WARN_BY_DEFAULT.has(gate) && config.enforcement === "block") return "warn";
+  return config.enforcement;
 }

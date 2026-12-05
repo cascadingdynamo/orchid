@@ -1,3 +1,4 @@
+import { SECRET_VARS } from "../setup/env.js";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -10,9 +11,13 @@ import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { API_KEY_VARS } from "./auth.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
+import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
+import { orchidRoot } from "../update/update.js";
+import { pluginFingerprint } from "../plugin/plugin.js";
+import { existsSync } from "node:fs";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, UsageLimitInfo } from "./session.js";
 
-export type ClearReason = "task_boundary" | "compaction" | "context" | "manual";
+export type ClearReason = "task_boundary" | "compaction" | "context" | "manual" | "update";
 export type SupervisorState = "stopped" | "running" | "paused" | "clearing" | "halted" | "limited";
 
 export interface SupervisorListener {
@@ -51,6 +56,10 @@ export interface SupervisorOptions {
   /** How often to look for questions the idle orchestrator is waiting on. */
   idleCheckMs?: number;
   now?: () => number;
+  /** Orchid's Claude Code plugin folder, loaded into every session. Default: plugin/ in the Orchid checkout. */
+  pluginDir?: string | false;
+  /** `claude --version`, for the claudeCode minimum or pin. Default: runs the CLI. */
+  claudeVersion?: () => string | undefined;
 }
 
 export function checkpointInstruction(cmd: string): string {
@@ -65,7 +74,9 @@ export function checkpointInstruction(cmd: string): string {
   ].join("\n");
 }
 
-const FORCED: ReadonlySet<ClearReason> = new Set(["compaction", "manual"]);
+/** Bash calls within this long after a Skill call count as the skill's. */
+const SKILL_WINDOW_MS = 10 * 60_000;
+const FORCED: ReadonlySet<ClearReason> = new Set(["compaction", "manual", "update"]);
 
 /** When Claude Code gives no reset time, wait 15, then 30, then 60 minutes between tries. */
 const LIMIT_BACKOFF_MS = [15 * 60_000, 30 * 60_000, 60 * 60_000];
@@ -140,6 +151,10 @@ export class Supervisor {
   private warnedLimitWindow?: string;
   private limit?: LimitState;
   private limitTimer?: ReturnType<typeof setInterval>;
+  private pluginPrint?: string;
+  private pluginHeldNoted = false;
+  private reloadingPlugin = false;
+  private readonly activeSkills = new Map<string, { name: string; at: number }>();
 
   constructor(private readonly options: SupervisorOptions) {
     this.now = options.now ?? Date.now;
@@ -193,6 +208,7 @@ export class Supervisor {
     this.idleTimer = setInterval(() => {
       this.remindOpenQuestions();
       void this.healStreams();
+      void this.reloadPluginIfChanged();
     }, this.options.idleCheckMs ?? 60_000);
     this.idleTimer.unref?.();
     // Healing and answer relays look only at events from now on, not at an old ledger's history.
@@ -226,6 +242,21 @@ export class Supervisor {
     const result = project.reconcile();
     if (result.abandoned.length || result.stalled.length || result.orphans.length) this.emit("reconciled", result);
 
+    // Claude Code CLI rules: a running session keeps its CLI, so check before each new one.
+    if (config.claudeCode?.minVersion || config.claudeCode?.pinVersion) {
+      const version = (this.options.claudeVersion ?? (() => readClaudeVersion(this.options.claudeExecutable)))();
+      const problem = claudeVersionProblem(version, config.claudeCode);
+      if (problem) {
+        this.session = undefined;
+        this.setState("halted");
+        this.emit("alert", `Not starting the orchestrator: ${problem} Then /orchid resume.`);
+        return;
+      }
+    }
+    const pluginDir = this.pluginDir();
+    this.pluginPrint = pluginDir ? pluginFingerprint(pluginDir) : undefined;
+    this.pluginHeldNoted = false;
+
     const id = randomUUID();
     const prompt = buildOrchestratorPrompt(project, config);
     const binDir = writeOrchidShim(project.paths.dir, config.hookCommand);
@@ -245,23 +276,34 @@ export class Supervisor {
         ORCHID_SUPERVISED: "1",
         ORCHID_SESSION_ID: id,
         ORCHID_ROOT: project.paths.root,
+        // The plugin copy this session loads; hooks from any other copy stand down.
+        ...(pluginDir ? { ORCHID_PLUGIN_DIR: pluginDir } : {}),
         // A bare `orchid` works in the session even when it is not installed on PATH.
         PATH: binDir ? `${binDir}${path.delimiter}${process.env.PATH ?? ""}` : process.env.PATH,
         // Run on the Claude Code subscription login, not API billing (see auth.ts).
         ...(config.allowApiBilling ? {} : Object.fromEntries(API_KEY_VARS.map((k) => [k, undefined]))),
+        // Orchid's own secrets (the bot token, the push URL) never reach an agent.
+        ...Object.fromEntries(SECRET_VARS.map((k) => [k, undefined])),
       },
       claudeExecutable: this.options.claudeExecutable,
       permissionMode: config.permissionMode,
       model: config.model,
       allowedTools: config.allowedTools,
+      plugins: pluginDir ? [pluginDir] : undefined,
+      settingSources: ["user", "project", "local"],
       canUseTool: async (tool, input, ctx) => {
-        const d = decidePermission(tool, input, ctx, config);
+        const who = ctx.agentId ?? "orchestrator";
+        // Remember which skill a session is using, so the commands it runs get skillBash and a refusal names the skill.
+        if (tool === "Skill") this.activeSkills.set(who, { name: String(input.skill ?? input.command ?? "?"), at: this.now() });
+        const active = this.activeSkills.get(who);
+        const skill = active && this.now() - active.at < SKILL_WINDOW_MS ? active.name : undefined;
+        const d = decidePermission(tool, input, { ...ctx, skill }, config);
         if (d.allow) return { allow: true };
-        this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: ctx.agentId ?? "orchestrator" }, "supervisor");
-        const key = `${ctx.agentId ? "worker" : "orchestrator"}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
+        this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, ...(skill ? { skill } : {}) }, "supervisor");
+        const key = `${ctx.agentId ? "worker" : "orchestrator"}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
         if (!this.deniedKeys.has(key)) {
           this.deniedKeys.add(key);
-          this.emit("alert", `${d.reason}`);
+          this.emit("alert", skill ? `While running the ${skill} skill: ${d.reason} If the skill needs it, add the program to skillBash in orchid.config.json.` : `${d.reason}`);
         }
         return { allow: false, message: d.reason };
       },
@@ -292,6 +334,7 @@ export class Supervisor {
   private handle(session: OrchestratorSession, event: SessionEvent): void {
     switch (event.type) {
       case "init":
+        if (event.claudeVersion) this.noteClaudeVersion(event.claudeVersion);
         break;
       case "text":
         this.lastText = event.text;
@@ -501,6 +544,21 @@ export class Supervisor {
     const session = this.session;
     if (!session || !this.sessionId) return false;
     this.setState("clearing");
+    const checkpoint = await this.checkpointNow(session, reason);
+    if (!checkpoint) return false;
+    const from = this.sessionId;
+    const usage = (await session.contextUsage()) ?? this.lastUsage;
+    this.intentionalClose.add(session);
+    session.close();
+    this.ledger.endSession(from, "clear", usage?.totalTokens);
+    this.launch("clear");
+    this.emit("cleared", { reason, from, to: this.sessionId!, checkpoint });
+    // Messages that arrived during the clear go to the fresh orchestrator after its first turn.
+    return true;
+  }
+
+  /** Have the orchestrator write a checkpoint (or write an automatic one when forced). Undefined: not saved, not cleared. */
+  private async checkpointNow(session: OrchestratorSession, reason: ClearReason): Promise<"agent" | "auto" | undefined> {
     const before = this.ledger.latestCheckpoint({ source: "agent" })?.id ?? 0;
     const timeout = this.options.checkpointTimeoutMs ?? 10 * 60_000;
 
@@ -514,7 +572,7 @@ export class Supervisor {
       );
       await this.waitForTurn(timeout);
       saved = (this.ledger.latestCheckpoint({ source: "agent" })?.id ?? 0) > before;
-      if (this.session !== session || this.limit) return false; // crashed or hit the usage limit meanwhile
+      if (this.session !== session || this.limit) return undefined; // crashed or hit the usage limit meanwhile
     }
 
     let checkpoint: "agent" | "auto" = "agent";
@@ -524,7 +582,7 @@ export class Supervisor {
       if (!force) {
         this.emit("alert", `The orchestrator did not write a checkpoint, so it was not cleared (trigger: ${reason}). Will try again after its next turn.`);
         this.setState("running");
-        return false;
+        return undefined;
       }
       checkpoint = "auto";
       this.ledger.addCheckpoint({
@@ -534,16 +592,81 @@ export class Supervisor {
       });
       this.emit("alert", `The orchestrator did not write a checkpoint; cleared anyway (trigger: ${reason}) with an automatic one.`);
     }
+    return checkpoint;
+  }
 
-    const from = this.sessionId;
-    const usage = (await session.contextUsage()) ?? this.lastUsage;
-    this.intentionalClose.add(session);
-    session.close();
-    this.ledger.endSession(from, "clear", usage?.totalTokens);
-    this.launch("clear");
-    this.emit("cleared", { reason, from, to: this.sessionId!, checkpoint });
-    // Messages that arrived during the clear go to the fresh orchestrator after its first turn.
-    return true;
+  /** Orchid's plugin folder, if there is one. */
+  private pluginDir(): string | undefined {
+    if (this.options.pluginDir === false) return undefined;
+    const dir = this.options.pluginDir ?? path.join(orchidRoot(), "plugin");
+    return existsSync(path.join(dir, ".claude-plugin", "plugin.json")) ? dir : undefined;
+  }
+
+  /** Log the Claude Code version each session runs on, and say when it changes. */
+  private noteClaudeVersion(version: string): void {
+    const last = this.ledger.getSetting("claude.version");
+    if (last === version) return;
+    this.ledger.setSetting("claude.version", version);
+    this.ledger.logEvent("claude.version", { from: last ?? null, to: version, session: this.sessionId ?? null }, "supervisor");
+    if (last) this.emit("alert", `Claude Code moved from ${last} to ${version}. New sessions use it; running workers keep the version they started with.`);
+  }
+
+  /**
+   * The plugin changed on disk (an \`orchid update\` that touched only plugin/, say): reload it into
+   * the running session once it is idle. A busy session refuses and is asked again on the next
+   * tick; a reload that would cost the prompt cache waits for the next clear (pluginReload "idle").
+   */
+  async reloadPluginIfChanged(): Promise<void> {
+    const dir = this.pluginDir();
+    const session = this.session;
+    if (!dir || !session || this.reloadingPlugin || this._state !== "running" || this.turnActive) return;
+    const print = pluginFingerprint(dir);
+    if (print === this.pluginPrint) return;
+    const mode = this.options.config.updates?.pluginReload ?? "idle";
+    if (mode === "next-session" || !session.reloadPlugins) {
+      if (!this.pluginHeldNoted) this.ledger.logEvent("plugin.changed", { applies: "next session" }, "supervisor");
+      this.pluginHeldNoted = true;
+      return;
+    }
+    this.reloadingPlugin = true;
+    try {
+      const r = await session.reloadPlugins({ refuseIfBusy: true, holdOnCacheImpact: mode === "idle" });
+      if (r.held) {
+        if (!this.pluginHeldNoted) this.ledger.logEvent("plugin.changed", { applies: "next clear", why: "reloading now would change the tool list and cost the prompt cache" }, "supervisor");
+        this.pluginHeldNoted = true;
+        return;
+      }
+      this.pluginPrint = print;
+      this.ledger.logEvent("plugin.reloaded", { dir }, "supervisor");
+    } catch (err) {
+      // Busy: a turn or a worker started meanwhile. Try again on the next tick.
+      if ((err as { errorCode?: string }).errorCode !== "reload_plugins_busy") this.ledger.logEvent("plugin.reload_failed", { error: (err as Error).message }, "supervisor");
+    } finally {
+      this.reloadingPlugin = false;
+    }
+  }
+
+  /**
+   * A safe moment to restart Orchid for an update: no orchestrator turn running and no worker
+   * queued, running or blocked. Running workers are subagents of the orchestrator's session, so a
+   * restart before then would kill them mid-task.
+   */
+  atRestartBoundary(): { ok: boolean; reason?: string } {
+    if (this._state === "clearing") return { ok: false, reason: "the orchestrator is being cleared" };
+    if (this.turnActive) return { ok: false, reason: "the orchestrator is mid-turn" };
+    const busy = this.ledger.listAgents().filter((a) => a.status === "queued" || a.status === "running" || a.status === "blocked");
+    if (busy.length) return { ok: false, reason: `${busy.length} worker(s) still at work (${busy.map((a) => a.id).join(", ")})` };
+    return { ok: true };
+  }
+
+  /** Checkpoint the orchestrator and stop, for a restart onto a new Orchid version. */
+  async checkpointForRestart(): Promise<void> {
+    const session = this.session;
+    if (session && this.sessionId && this._state === "running") {
+      this.setState("clearing");
+      await this.checkpointNow(session, "update");
+    }
+    await this.stop();
   }
 
   /**

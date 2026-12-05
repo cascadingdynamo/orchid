@@ -1,0 +1,489 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { ownsPath } from "../streams/next.js";
+
+/**
+ * Doc staleness and size, after kinetic's `docs:check` and `docs:size` (Marc, 2026-12-04):
+ *
+ * - Areas say which docs cover which code (`docs.map` in the config, kinetic's
+ *   `docs/doc-map.json`, or an `<!-- orchid:covers globs -->` line in the doc). A branch that
+ *   changes covered code without touching one of its docs is flagged, unless a commit carries
+ *   `Docs: unaffected — <reason>`. Over time, a doc is stale once its area's code has had
+ *   `docs.staleAfterCommits` commits since the doc last changed or was verified
+ *   (`<!-- orchid:verified YYYY-MM-DD -->`, written by `orchid docs verify`).
+ * - References must exist: backticked repo paths, links and their anchors, `npm run` scripts,
+ *   `orchid` commands, config keys, and `name()` symbols where the reuse catalog knows the code.
+ * - Generated sections (`<!-- orchid:generated <name> -->` … `<!-- /orchid:generated -->`) are
+ *   regenerated and compared; `orchid docs gen` rewrites them.
+ * - Size, as kinetic does it: structure over limits. Hubs (README, CLAUDE.md, docs/README.md)
+ *   link to topic files and do not grow; docs no hub reaches are orphans; a doc that grew by a
+ *   quarter on a branch is flagged with what to do (split, summarise into an index, archive
+ *   what shipped). No fixed caps unless a project sets `docs.maxLines`. Size never blocks.
+ */
+
+export interface DocArea {
+  name: string;
+  code: string[];
+  docs: string[];
+}
+
+export interface DocsConfig {
+  /** Which docs describe which code. Kinetic's docs/doc-map.json is read too. */
+  map: DocArea[];
+  /** Docs scanned for references and size. */
+  scan: string[];
+  /** History: references there are not checked (they describe the past). */
+  history: string[];
+  /** Paths that live in the reader's project or machine, not in this repo (never checked). */
+  external: string[];
+  /** Hubs: short docs that link to topic files. Growth means a new topic file, not a bigger hub. */
+  hubs: string[];
+  /** Commits to an area's code since its doc last changed or was verified before the doc is stale. */
+  staleAfterCommits: number;
+  /** A doc that grew by more than this fraction on a branch (and by `growthMinLines`) is flagged. */
+  growth: number;
+  growthMinLines: number;
+  /** Optional hard caps by glob, for a project that wants them. None by default (kinetic: structure over limits). */
+  maxLines: Record<string, number>;
+}
+
+export const DEFAULT_DOCS: DocsConfig = {
+  map: [],
+  scan: ["README.md", "CLAUDE.md", "AGENTS.md", "ROADMAP.md", "docs/**/*.md", ".orchid/streams/*/NOTES.md", ".orchid/plans/*.md"],
+  history: ["docs/decisions.md", "docs/decisions/**", "docs/archive/**", "docs/superpowers/**", "CHANGELOG.md"],
+  hubs: ["README.md", "CLAUDE.md", "AGENTS.md", "docs/README.md"],
+  external: [".orchid/**", ".claude/**"],
+  staleAfterCommits: 10,
+  growth: 0.25,
+  growthMinLines: 20,
+  maxLines: {},
+};
+
+export function docsConfig(raw: Partial<DocsConfig> | undefined): DocsConfig {
+  return { ...DEFAULT_DOCS, ...(raw ?? {}) };
+}
+
+export interface DocFinding {
+  check: "touched" | "stale" | "reference" | "generated" | "size" | "orphan";
+  file: string;
+  line?: number;
+  message: string;
+}
+
+export const formatDocFinding = (f: DocFinding) => `${f.file}${f.line ? `:${f.line}` : ""}: ${f.message}`;
+
+export const IGNORE_LINE = "<!-- docs-check: ignore-next-line -->";
+/** Before a fenced example of another project's setup: skip the whole block. */
+export const IGNORE_BLOCK = "<!-- docs-check: ignore-next-block -->";
+const COVERS = /<!--\s*orchid:covers\s+(.+?)\s*-->/;
+const VERIFIED = /<!--\s*orchid:verified\s+(\d{4}-\d{2}-\d{2})\s*-->/;
+const GENERATED = /<!--\s*orchid:generated\s+([\w-]+)\s*-->[\s\S]*?<!--\s*\/orchid:generated\s*-->/g;
+const TRAILER = /^Docs: unaffected[ \t]*[—–-][ \t]*\S/m;
+
+function git(root: string, ...args: string[]): string {
+  try {
+    return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+  } catch {
+    return "";
+  }
+}
+
+const lineCount = (text: string) => (text === "" ? 0 : text.replace(/\n$/, "").split("\n").length);
+
+/** Tracked files, plus Orchid's own untracked docs (.orchid is usually ignored). */
+function docFiles(root: string, globs: string[]): string[] {
+  const tracked = git(root, "ls-files").split("\n").filter(Boolean);
+  const out = new Set(tracked.filter((f) => f.endsWith(".md") && ownsPath(globs, f)));
+  const orchid = path.join(root, ".orchid");
+  for (const sub of ["streams", "plans"]) {
+    const dir = path.join(orchid, sub);
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir)) {
+      const candidates = sub === "plans" ? [`.orchid/plans/${name}`] : [`.orchid/streams/${name}/NOTES.md`, `.orchid/streams/${name}/HANDOFF.md`];
+      for (const c of candidates) if (c.endsWith(".md") && existsSync(path.join(root, c)) && ownsPath(globs, c)) out.add(c);
+    }
+  }
+  return [...out].sort();
+}
+
+/** Areas from the config, kinetic's docs/doc-map.json, and `orchid:covers` lines in docs. */
+export function docAreas(root: string, config: DocsConfig): DocArea[] {
+  const areas = [...config.map];
+  const mapFile = path.join(root, "docs/doc-map.json");
+  if (existsSync(mapFile)) {
+    try {
+      areas.push(...((JSON.parse(readFileSync(mapFile, "utf8")) as { areas?: DocArea[] }).areas ?? []));
+    } catch {
+      // A broken map is reported by the reference check of the JSON's own consumers.
+    }
+  }
+  for (const doc of docFiles(root, config.scan)) {
+    const m = COVERS.exec(readFileSync(path.join(root, doc), "utf8"));
+    if (m) areas.push({ name: doc, code: m[1]!.split(/[,\s]+/).filter(Boolean), docs: [doc] });
+  }
+  return areas;
+}
+
+/** The base a branch left from: main or master by default. */
+export function mergeBase(root: string, base?: string): string | undefined {
+  for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
+    const sha = git(root, "merge-base", "HEAD", b).trim();
+    if (sha) return sha;
+  }
+  return undefined;
+}
+
+const TEST_FILE = /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
+
+/** Areas whose code the branch changed while none of their docs changed (kinetic's check-docs-touched). */
+export function touchedWithoutDocs(root: string, areas: DocArea[], base?: string): DocFinding[] {
+  const b = mergeBase(root, base);
+  if (!b) return [];
+  const changed = git(root, "diff", "--name-only", `${b}...HEAD`).split("\n").filter(Boolean);
+  if (git(root, "log", "--format=%B%x00", `${b}..HEAD`).split("\0").some((m) => TRAILER.test(m))) return [];
+  const out: DocFinding[] = [];
+  for (const area of areas) {
+    const code = changed.filter((f) => !TEST_FILE.test(f) && ownsPath(area.code, f));
+    if (!code.length || changed.some((f) => ownsPath(area.docs, f))) continue;
+    out.push({
+      check: "touched",
+      file: area.docs[0] ?? area.name,
+      message: `"${area.name}" code changed (${code.slice(0, 3).join(", ")}${code.length > 3 ? ", ..." : ""}) but none of its docs (${area.docs.join(", ")}). Update one, or add a commit trailer "Docs: unaffected — <reason>".`,
+    });
+  }
+  return out;
+}
+
+/** Areas a set of changed files falls in, for a nudge before editing. */
+export function areasFor(file: string, areas: DocArea[]): DocArea[] {
+  return areas.filter((a) => ownsPath(a.code, file));
+}
+
+/** Docs whose area's code moved on since the doc last changed or was verified. */
+export function staleDocs(root: string, areas: DocArea[], config: DocsConfig): (DocFinding & { commits: number; area: string })[] {
+  const out: (DocFinding & { commits: number; area: string })[] = [];
+  const seen = new Set<string>();
+  for (const area of areas) {
+    const specs = area.code.map((g) => `:(glob)${g}`);
+    for (const doc of git(root, "ls-files", "--", ...area.docs.map((g) => `:(glob)${g}`)).split("\n").filter(Boolean)) {
+      if (seen.has(`${doc}\0${area.name}`)) continue;
+      seen.add(`${doc}\0${area.name}`);
+      const last = git(root, "log", "-1", "--format=%H", "--", doc).trim();
+      const verified = VERIFIED.exec(readFileSync(path.join(root, doc), "utf8"))?.[1];
+      const verifiedAt = verified ? Date.parse(`${verified}T23:59:59Z`) / 1000 : 0;
+      const commits = git(root, "log", "--format=%ct", last ? `${last}..HEAD` : "HEAD", "--", ...specs)
+        .split("\n")
+        .filter(Boolean)
+        .filter((t) => Number(t) > verifiedAt).length;
+      if (commits >= config.staleAfterCommits) {
+        out.push({ check: "stale", file: doc, area: area.name, commits, message: `${commits} commits to "${area.name}" code since this doc last changed or was verified. Update it, then \`orchid docs verify ${doc}\`.` });
+      }
+    }
+  }
+  return out;
+}
+
+export interface ReferenceContext {
+  /** `orchid` subcommands, as "task" or "task done". */
+  commands?: Set<string>;
+  /** Config keys as dotted paths ("health.metrics.fileLines.budget"). */
+  configKeys?: Set<string>;
+  /** Names the reuse catalog knows; `name()` references are checked against it. */
+  symbols?: Set<string>;
+}
+
+interface Line {
+  n: number;
+  text: string;
+  fenced: boolean;
+}
+
+function lines(text: string): Line[] {
+  let fenced = false;
+  return text.split("\n").map((raw, i) => {
+    if (/^\s*(```|~~~)/.test(raw)) {
+      fenced = !fenced;
+      return { n: i + 1, text: raw, fenced: true };
+    }
+    return { n: i + 1, text: raw, fenced };
+  });
+}
+
+/** GitHub's heading anchor. */
+export function slug(heading: string): string {
+  return heading
+    .trim()
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\*+/g, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+    .replace(/\s/g, "-");
+}
+
+function anchors(text: string): Set<string> {
+  const set = new Set<string>();
+  const seen = new Map<string, number>();
+  for (const l of lines(text)) {
+    const m = l.fenced ? null : /^#{1,6}\s+(.*?)\s*#*$/.exec(l.text);
+    if (!m?.[1]) continue;
+    const base = slug(m[1]);
+    const n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    set.add(n === 0 ? base : `${base}-${n}`);
+  }
+  return set;
+}
+
+const EXT = /\.(ts|tsx|js|jsx|mjs|cjs|json|md|sh|ya?ml|toml|py|css|html)$/;
+
+function looksLikePath(token: string): boolean {
+  if (/[\s*<>{}$|()=,]|:\/\/|^[@~$-]|^node:|^\.\.\.|^#/.test(token)) return false;
+  if (/^\d/.test(token)) return false;
+  if (token.startsWith(".") && !token.includes("/")) return /^\.[\w-]+\.(ts|js|json|md|ya?ml)$/.test(token);
+  // A bare file name may name a file in the reader's project, not this repo: only paths are checked.
+  if (!token.includes("/")) return false;
+  return /^[\w.@/-]+$/.test(token) && (EXT.test(token) || token.endsWith("/"));
+}
+
+function scripts(root: string): Set<string> {
+  const names = new Set<string>();
+  for (const p of git(root, "ls-files", "package.json", "*/package.json", "*/*/package.json").split("\n").filter(Boolean)) {
+    try {
+      for (const k of Object.keys((JSON.parse(readFileSync(path.join(root, p), "utf8")) as { scripts?: Record<string, string> }).scripts ?? {})) names.add(k);
+    } catch {
+      // Not JSON: skip.
+    }
+  }
+  return names;
+}
+
+/** References in the docs that point at nothing. History is exempt. */
+export function checkReferences(root: string, config: DocsConfig, ctx: ReferenceContext = {}): DocFinding[] {
+  const out: DocFinding[] = [];
+  const tracked = new Set(git(root, "ls-files").split("\n").filter(Boolean));
+  const dirs = new Set<string>();
+  for (const f of tracked) for (let d = path.posix.dirname(f); d !== "."; d = path.posix.dirname(d)) dirs.add(d);
+  const exists = (rel: string) => {
+    const n = path.posix.normalize(rel).replace(/\/+$/, "");
+    return tracked.has(n) || dirs.has(n) || (tracked.size === 0 && existsSync(path.join(root, n))) || ownsPath(config.external, n) || ownsPath(config.external, `${n}/x`);
+  };
+  const npm = scripts(root);
+  const anchorCache = new Map<string, Set<string>>();
+  for (const doc of docFiles(root, config.scan)) {
+    if (ownsPath(config.history, doc)) continue;
+    const dir = path.posix.dirname(doc);
+    let skip = false;
+    let skipBlock: "waiting" | "inside" | undefined;
+    for (const l of lines(readFileSync(path.join(root, doc), "utf8"))) {
+      if (skipBlock) {
+        if (/^\s*(```|~~~)/.test(l.text)) skipBlock = skipBlock === "waiting" ? "inside" : undefined;
+        continue;
+      }
+      if (skip) {
+        skip = false;
+        continue;
+      }
+      if (l.text.includes(IGNORE_BLOCK)) {
+        skipBlock = "waiting";
+        continue;
+      }
+      if (l.text.includes(IGNORE_LINE)) {
+        skip = true;
+        continue;
+      }
+      const add = (message: string) => out.push({ check: "reference", file: doc, line: l.n, message });
+      for (const m of l.text.matchAll(/npm run (?:-[\w-]+ )*([\w:.-]+)/g)) if (npm.size && !npm.has(m[1]!)) add(`unknown npm script \`${m[1]}\``);
+      if (ctx.commands && (l.fenced || l.text.includes("`"))) {
+        for (const m of l.text.matchAll(/(?:^|[\s`(])orchid ([a-z][\w-]*)(?: ([a-z][\w-]*))?/g)) {
+          const one = m[1]!;
+          const two = m[2] ? `${one} ${m[2]}` : undefined;
+          if (!ctx.commands.has(one)) add(`unknown command \`orchid ${one}\``);
+          else if (two && [...ctx.commands].some((c) => c.startsWith(`${one} `)) && !ctx.commands.has(two) && /^[a-z]+$/.test(m[2]!) && !/^(<|--)/.test(m[2]!)) {
+            // Only subcommand-shaped words after a command that has subcommands.
+            if (!looksLikeArgument(m[2]!)) add(`unknown command \`orchid ${two}\``);
+          }
+        }
+      }
+      if (l.fenced) continue;
+      for (const m of l.text.matchAll(/`([^`]+)`/g)) {
+        const token = m[1]!;
+        if (looksLikePath(token)) {
+          const clean = token.replace(/#.*$/, "").replace(/:\d+(-\d+)?$/, "");
+          if (!exists(clean) && !exists(path.posix.join(dir, clean))) add(`path does not exist: \`${token}\``);
+          continue;
+        }
+        if (ctx.configKeys && /^[a-z]\w*(\.[a-zA-Z]\w*)+$/.test(token)) {
+          const top = token.split(".")[0]!;
+          if ([...ctx.configKeys].some((k) => k === top) && !ctx.configKeys.has(token) && ![...ctx.configKeys].some((k) => token.startsWith(`${k}.`) && ctx.configKeys!.has(`${k}.*`))) add(`unknown config key \`${token}\``);
+          continue;
+        }
+        const sym = /^([A-Za-z_$][\w$]*)\(\)$/.exec(token)?.[1];
+        if (sym && ctx.symbols?.size && !ctx.symbols.has(sym)) add(`no symbol \`${sym}\` in the code (orchid catalog)`);
+      }
+      for (const m of l.text.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)) {
+        const target = m[1]!;
+        if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("<")) continue;
+        const [p = "", anchor] = target.split("#");
+        const resolved = p === "" ? doc : p.startsWith("/") ? p.slice(1) : path.posix.join(dir, p);
+        if (p !== "" && !exists(resolved)) {
+          add(`broken link: ${target}`);
+          continue;
+        }
+        if (anchor && resolved.endsWith(".md") && existsSync(path.join(root, resolved))) {
+          const a = anchorCache.get(resolved) ?? anchors(readFileSync(path.join(root, resolved), "utf8"));
+          anchorCache.set(resolved, a);
+          if (!a.has(anchor.toLowerCase())) add(`broken link, no heading for #${anchor}: ${target}`);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+const looksLikeArgument = (w: string) => /^(a|an|the|to|for|with|and|or|on|in|is|it|then|run|again|first|once|its|their|that|this|now|when|after|before)$/.test(w);
+
+/** How far a doc grew on this branch, and whether that is worth a word. */
+function growth(root: string, doc: string, base: string | undefined, config: DocsConfig): { now: number; before?: number; flagged: boolean } {
+  const now = lineCount(readFileSync(path.join(root, doc), "utf8"));
+  const was = base ? git(root, "show", `${base}:${doc}`) : "";
+  const before = was ? lineCount(was) : undefined;
+  const flagged = before !== undefined && now - before >= config.growthMinLines && (now - before) / Math.max(before, 1) > config.growth;
+  return { now, before, flagged };
+}
+
+/**
+ * Size, kinetic's way: structure over limits. Nothing has a fixed length by default. A hub that
+ * grew on this branch should have gained a topic file instead; any other doc that grew by more
+ * than a quarter is worth a look (split, summarise into an index, or archive what shipped).
+ * A project can still set hard caps in `docs.maxLines`.
+ */
+export function checkSizes(root: string, config: DocsConfig, base?: string): DocFinding[] {
+  const out: DocFinding[] = [];
+  const b = mergeBase(root, base);
+  for (const doc of docFiles(root, config.scan)) {
+    if (ownsPath(config.history, doc)) continue;
+    const g = growth(root, doc, b, config);
+    if (g.flagged) {
+      const pct = Math.round(((g.now - g.before!) / g.before!) * 100);
+      out.push({
+        check: "size",
+        file: doc,
+        message: ownsPath(config.hubs, doc)
+          ? `grew ${pct}% on this branch (${g.before} → ${g.now} lines). It is a hub: hubs link, they do not grow. Move the new part into a topic file (docs/guide/<topic>.md), link it from here and map it.`
+          : `grew ${pct}% on this branch (${g.before} → ${g.now} lines). Split it by topic, summarise into an index, or archive what has shipped.`,
+      });
+    }
+    const cap = Object.entries(config.maxLines).find(([glob]) => ownsPath([glob], doc))?.[1];
+    if (cap !== undefined && g.now > cap) out.push({ check: "size", file: doc, message: `${g.now} lines, over this project's cap of ${cap} (docs.maxLines).` });
+  }
+  return out;
+}
+
+/** Docs under docs/ that no hub reaches by links, or that no area maps (kinetic's orphan check). */
+export function checkOrphans(root: string, config: DocsConfig, areas: DocArea[]): DocFinding[] {
+  const hubs = docFiles(root, config.hubs);
+  const reached = new Set(hubs);
+  const queue = [...hubs];
+  for (let f = queue.pop(); f !== undefined; f = queue.pop()) {
+    const dir = path.posix.dirname(f);
+    for (const l of lines(readFileSync(path.join(root, f), "utf8"))) {
+      if (l.fenced) continue;
+      const targets = [...[...l.text.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)].map((m) => m[1]!), ...[...l.text.matchAll(/`([^`]+)`/g)].map((m) => m[1]!)];
+      for (const t of targets) {
+        const p = t.replace(/#.*$/, "");
+        if (!p.endsWith(".md") || /[\s*<>:]/.test(p)) continue;
+        for (const cand of [path.posix.join(dir, p), p]) {
+          if (existsSync(path.join(root, cand)) && !reached.has(cand)) {
+            reached.add(cand);
+            queue.push(cand);
+            break;
+          }
+        }
+      }
+    }
+  }
+  const mapped = areas.flatMap((a) => a.docs);
+  const out: DocFinding[] = [];
+  for (const doc of git(root, "ls-files", "docs/*.md", "docs/**/*.md").split("\n").filter(Boolean)) {
+    if (ownsPath(config.hubs, doc) || ownsPath(config.history, doc) || doc.startsWith("docs/generated/")) continue;
+    if (!reached.has(doc)) out.push({ check: "orphan", file: doc, message: "no hub links to it. Link it from a hub, merge it into another doc, or delete it." });
+    else if (areas.length && !ownsPath(mapped, doc)) out.push({ check: "orphan", file: doc, message: "no area maps it (docs.map or docs/doc-map.json). Map it, merge it, or delete it." });
+  }
+  return out;
+}
+
+/** Lines, growth since the base, the largest doc, and staleness, as a table (kinetic's docs:size). Informational. */
+export function sizeReport(root: string, config: DocsConfig, areas: DocArea[], base?: string): string {
+  const b = mergeBase(root, base);
+  const stale = new Map<string, number>();
+  for (const s of staleDocs(root, areas, { ...config, staleAfterCommits: 0 })) stale.set(s.file, Math.max(stale.get(s.file) ?? 0, s.commits));
+  const docs = docFiles(root, config.scan).map((doc) => ({ doc, ...growth(root, doc, b, config) }));
+  const largest = Math.max(0, ...docs.map((d) => d.now));
+  const rows = docs.map((d) => {
+    const flags = [d.now === largest && largest > 0 ? "largest" : "", d.flagged ? `grew >${Math.round(config.growth * 100)}%` : "", ownsPath(config.hubs, d.doc) ? "hub" : "", (stale.get(d.doc) ?? 0) >= config.staleAfterCommits ? "stale" : ""].filter(Boolean).join(", ");
+    return `| ${d.doc} | ${d.now} | ${d.before ?? "new"} | ${d.before === undefined ? "-" : `${d.now - d.before >= 0 ? "+" : ""}${d.now - d.before}`} | ${flags || "-"} | ${stale.get(d.doc) ?? "-"} |`;
+  });
+  return ["| Doc | Lines | At base | Change | Flags | Commits since verified |", "|---|---|---|---|---|---|", ...rows, "", "Informational: size never blocks."].join("\n");
+}
+
+export type Generators = Record<string, () => string>;
+
+/** Generated sections that differ from what their generator makes now. */
+export function checkGenerated(root: string, config: DocsConfig, generators: Generators): DocFinding[] {
+  const out: DocFinding[] = [];
+  for (const doc of docFiles(root, config.scan)) {
+    const text = readFileSync(path.join(root, doc), "utf8");
+    for (const m of text.matchAll(GENERATED)) {
+      const gen = generators[m[1]!];
+      const line = text.slice(0, m.index).split("\n").length;
+      if (!gen) out.push({ check: "generated", file: doc, line, message: `no generator named "${m[1]}" (known: ${Object.keys(generators).join(", ")})` });
+      else if (m[0] !== section(m[1]!, gen())) out.push({ check: "generated", file: doc, line, message: `the "${m[1]}" section is out of date. Run \`orchid docs gen\`.` });
+    }
+  }
+  return out;
+}
+
+const section = (name: string, body: string) => `<!-- orchid:generated ${name} -->\n${body.trim()}\n<!-- /orchid:generated -->`;
+
+/** Rewrite every generated section; returns the files changed. */
+export function regenerate(root: string, config: DocsConfig, generators: Generators): string[] {
+  const changed: string[] = [];
+  for (const doc of docFiles(root, config.scan)) {
+    const file = path.join(root, doc);
+    const text = readFileSync(file, "utf8");
+    const next = text.replace(GENERATED, (whole, name: string) => (generators[name] ? section(name, generators[name]()) : whole));
+    if (next !== text) {
+      writeFileSync(file, next);
+      changed.push(doc);
+    }
+  }
+  return changed;
+}
+
+/** Mark a doc as checked against its code today. */
+export function markVerified(root: string, doc: string, today = new Date().toISOString().slice(0, 10)): void {
+  const file = path.resolve(root, doc);
+  if (!existsSync(file) || !statSync(file).isFile()) throw new Error(`No doc ${doc}.`);
+  const text = readFileSync(file, "utf8");
+  const marker = `<!-- orchid:verified ${today} -->`;
+  writeFileSync(file, VERIFIED.test(text) ? text.replace(VERIFIED, marker) : `${text.replace(/\n*$/, "\n")}\n${marker}\n`);
+}
+
+export interface DocsCheck {
+  findings: DocFinding[];
+}
+
+/** Every docs check that needs no generators: touched (against a base), stale, references, size. */
+export function checkDocs(root: string, config: DocsConfig, ctx: ReferenceContext & { base?: string; generators?: Generators } = {}): DocFinding[] {
+  const areas = docAreas(root, config);
+  return [
+    ...touchedWithoutDocs(root, areas, ctx.base),
+    ...staleDocs(root, areas, config).map(({ check, file, message }) => ({ check, file, message })),
+    ...checkReferences(root, config, ctx),
+    ...(ctx.generators ? checkGenerated(root, config, ctx.generators) : []),
+    ...checkOrphans(root, config, areas),
+    ...checkSizes(root, config, ctx.base),
+  ];
+}

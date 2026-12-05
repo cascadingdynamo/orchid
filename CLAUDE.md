@@ -26,6 +26,9 @@ you change behaviour.
   met and tested.
 - Record every design decision or deviation from the plan in docs/decisions.md, with the
   date and the reason.
+- README.md and CLAUDE.md are hubs: new detail goes in a `docs/guide/` topic file linked from
+  the README and mapped in `docs/doc-map.json`. `orchid docs check` must pass (a test runs it);
+  `orchid docs gen` refreshes the generated sections.
 - Update ROADMAP.md when a phase's status changes. Commit after each working step.
 - Claude Code hook names and payloads, and the Agent SDK API, change between releases.
   Check the current docs before relying on them, and note what you checked in
@@ -43,4 +46,9 @@ you change behaviour.
 - `src/daemon.ts` runs supervisors and bots for one or more projects; `src/dashboard.ts`
   the read-only status page.
 - `src/cli/` the `orchid` command.
+- `src/update/` live updates and the keeper; `src/plugin/` and `plugin/` Orchid's Claude Code
+  plugin; `src/skills/` the skills list.
+- `src/maintenance/` code health (budgets, ratchets), the weekly sweep, standard checks;
+  `src/docs/` doc staleness and size; `src/setup/` `orchid setup`, `orchid doctor`, the
+  secrets file.
 - `test/` vitest suites, mirroring `src/`.

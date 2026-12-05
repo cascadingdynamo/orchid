@@ -1,0 +1,136 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import type { Command } from "commander";
+import { DEFAULT_CONFIG, loadConfig } from "../config.js";
+import { checkDocs, docAreas, formatDocFinding, markVerified, regenerate, sizeReport, type Generators } from "../docs/docs.js";
+import { loadCatalog } from "../reuse/catalog.js";
+import { orchidRoot } from "../update/update.js";
+import type { CliDeps } from "./app.js";
+
+/** `orchid <path>` for every visible command, with its description. */
+export function commandPaths(program: Command): { path: string; usage: string; description: string }[] {
+  const out: { path: string; usage: string; description: string }[] = [];
+  const walk = (cmd: Command, prefix: string[]) => {
+    for (const sub of cmd.commands) {
+      if ((sub as unknown as { _hidden?: boolean })._hidden) continue;
+      const p = [...prefix, sub.name()];
+      const args = sub.registeredArguments.map((a) => (a.required ? `<${a.name()}>` : `[${a.name()}]`)).join(" ");
+      out.push({ path: p.join(" "), usage: `orchid ${p.join(" ")}${args ? ` ${args}` : ""}`, description: sub.description().split("\n")[0] ?? "" });
+      walk(sub, p);
+    }
+  };
+  walk(program, []);
+  return out;
+}
+
+/** Every config key as a dotted path; open records (gates, lanes, ...) as `key.*`. */
+export function configKeys(): Set<string> {
+  const keys = new Set<string>();
+  const open = new Set(["gates", "lanes", "pools", "jobKinds", "health.metrics", "maintenance", "github", "claudeCode", "docs.maxLines", "usage"]);
+  const walk = (obj: unknown, prefix: string) => {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return;
+    for (const [k, v] of Object.entries(obj)) {
+      const key = prefix ? `${prefix}.${k}` : k;
+      keys.add(key);
+      if (open.has(key)) keys.add(`${key}.*`);
+      walk(v, key);
+    }
+  };
+  walk(DEFAULT_CONFIG, "");
+  for (const k of ["github", "claudeCode", "claudePath", "roadmapTasks"]) {
+    keys.add(k);
+    keys.add(`${k}.*`);
+  }
+  return keys;
+}
+
+function bundledSkills(): string {
+  const dir = path.join(orchidRoot(), "plugin", "skills");
+  if (!existsSync(dir)) return "";
+  return readdirSync(dir)
+    .sort()
+    .map((name) => {
+      const text = readFileSync(path.join(dir, name, "SKILL.md"), "utf8");
+      const description = /^description:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? "";
+      return `- \`orchid:${name}\`: ${description}`;
+    })
+    .join("\n");
+}
+
+export function generators(program: Command): Generators {
+  return {
+    commands: () =>
+      commandPaths(program)
+        .filter((c) => c.path !== "help")
+        .map((c) => `- \`${c.usage}\`${c.description ? `: ${c.description}` : ""}`)
+        .join("\n"),
+    config: () =>
+      Object.entries(DEFAULT_CONFIG)
+        .map(([k, v]) => {
+          const json = JSON.stringify(v);
+          return `- \`${k}\`: ${json.length > 70 ? `${json.slice(0, 67)}...` : json}`;
+        })
+        .join("\n"),
+    skills: bundledSkills,
+  };
+}
+
+function gitRoot(cwd: string): string {
+  try {
+    return execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return cwd;
+  }
+}
+
+/** `orchid docs check|gen|verify|size`. Reads the checkout only, so it runs without a ledger. */
+export function registerDocsCommands(program: Command, deps: CliDeps, setExit: (code: number) => void): void {
+  const docs = program.command("docs").description("Doc staleness and size: covered code, references, generated sections, last-verified markers.");
+  docs
+    .command("check", { isDefault: true })
+    .description("Flag docs whose code moved on, references to nothing, out-of-date generated sections, orphans and hubs that grew.")
+    .option("--base <ref>", "compare with this ref (default: main or master)")
+    .option("--json", "print JSON")
+    .option("--strict", "exit 1 on any finding (for CI); by default it only warns")
+    .action((opts: { base?: string; json?: boolean; strict?: boolean }) => {
+      const root = gitRoot(deps.cwd);
+      const config = loadConfig(root);
+      const catalog = loadCatalog(path.join(root, ".orchid"));
+      const found = checkDocs(root, config.docs, {
+        base: opts.base,
+        commands: new Set(commandPaths(program).map((c) => c.path)),
+        configKeys: configKeys(),
+        symbols: catalog?.source === "typescript" ? new Set(catalog.entries.map((e) => e.name)) : undefined,
+        generators: generators(program),
+      });
+      if (opts.json) deps.out(JSON.stringify(found, null, 2));
+      else deps.out(found.length ? found.map(formatDocFinding).join("\n") : "Docs: nothing stale, broken or overgrown.");
+      if (found.length && opts.strict) setExit(1);
+    });
+  docs
+    .command("gen")
+    .description("Rewrite the generated sections (<!-- orchid:generated commands|config|skills -->).")
+    .action(() => {
+      const root = gitRoot(deps.cwd);
+      const changed = regenerate(root, loadConfig(root).docs, generators(program));
+      deps.out(changed.length ? `Regenerated: ${changed.join(", ")}.` : "Every generated section is up to date.");
+    });
+  docs
+    .command("verify <files...>")
+    .description("Mark docs as checked against their code today (<!-- orchid:verified YYYY-MM-DD -->). Commit them.")
+    .action((files: string[]) => {
+      const root = gitRoot(deps.cwd);
+      for (const f of files) markVerified(root, path.relative(root, path.resolve(deps.cwd, f)));
+      deps.out(`Marked ${files.length} doc(s) verified today.`);
+    });
+  docs
+    .command("size")
+    .description("Lines, growth on this branch, the largest doc and staleness. Informational.")
+    .option("--base <ref>", "compare with this ref (default: main or master)")
+    .action((opts: { base?: string }) => {
+      const root = gitRoot(deps.cwd);
+      const config = loadConfig(root);
+      deps.out(sizeReport(root, config.docs, docAreas(root, config.docs), opts.base));
+    });
+}

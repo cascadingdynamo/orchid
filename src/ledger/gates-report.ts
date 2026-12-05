@@ -1,5 +1,6 @@
 import { gateMode, type Enforcement, type OrchidConfig } from "../config.js";
 import type { Ledger, LedgerEvent } from "./ledger.js";
+import { ALL, streamMode } from "./modes.js";
 
 /**
  * Per-gate promotion (research round 2): each gate starts in warn mode, and the report says
@@ -8,6 +9,7 @@ import type { Ledger, LedgerEvent } from "./ledger.js";
 
 export const KNOWN_GATES = [
   "promote",
+  "docs",
   "plan",
   "approval",
   "order",
@@ -22,6 +24,9 @@ export const KNOWN_GATES = [
   "duplicates",
   "boundaries",
   "pr_links",
+  "review",
+  "ratchet",
+  "redo_better",
 ] as const;
 
 export interface GateRow {
@@ -104,11 +109,52 @@ export function gatesReport(ledger: Ledger, config: OrchidConfig, days: number, 
   return rows.sort((a, c) => c.wouldBlock + c.blocked - (a.wouldBlock + a.blocked) || a.gate.localeCompare(c.gate));
 }
 
-export function formatGatesReport(rows: GateRow[], days: number): string {
+export interface StreamRow {
+  stream: string;
+  mode: Enforcement;
+  wouldBlock: number;
+  tasksDone: number;
+  advice: string;
+}
+
+/**
+ * Per stream: a stream still in warn whose tasks finished without a single would-have-blocked
+ * event in the window is ready for block (`orchid gates set all block --stream <id>`).
+ */
+export function streamPromotions(ledger: Ledger, config: OrchidConfig, days: number, now = Date.now()): StreamRow[] {
+  const since = now - days * 86_400_000;
+  const tasks = new Map(ledger.listTasks().map((t) => [t.id, t]));
+  const would = ledger.listEvents({ kind: "gate.would_block", limit: 100_000 }).filter((e) => Date.parse(e.ts) >= since);
+  const done = ledger.listEvents({ kind: "task.updated", limit: 100_000 }).filter((e) => Date.parse(e.ts) >= since && (e.payload.to as { status?: string } | undefined)?.status === "done");
+  return ledger
+    .listStreams()
+    .filter((s) => s.status !== "dropped" && s.status !== "merged")
+    .map((s) => {
+      const mode = streamMode(ledger, config, ALL, s.id);
+      const mine = (taskId: unknown) => tasks.get(String(taskId))?.stream_id === s.id;
+      const w = would.filter((e) => mine(e.payload.task)).length;
+      const d = new Set(done.filter((e) => mine(e.payload.id ?? e.payload.task)).map((e) => String(e.payload.id ?? e.payload.task))).size;
+      const advice =
+        mode !== "warn"
+          ? `in ${mode} mode`
+          : w === 0 && d > 0
+            ? `ready for block: ${d} task(s) done, nothing would have been refused (orchid gates set all block --stream ${s.id})`
+            : w === 0
+              ? "no finished tasks yet to judge by"
+              : `keep warning: block mode would have refused ${w} time${w === 1 ? "" : "s"}`;
+      return { stream: s.id, mode, wouldBlock: w, tasksDone: d, advice };
+    });
+}
+
+export function formatGatesReport(rows: GateRow[], days: number, streams: StreamRow[] = []): string {
   const lines = [`Gates, last ${days} days:`];
   for (const r of rows) {
     lines.push(`- ${r.gate} (${r.mode}): ${r.advice}.${r.blocked ? ` Refused ${r.blocked}.` : ""}${r.forced ? ` Forced ${r.forced}.` : ""}`);
     for (const t of r.top) lines.push(`    ${t.count}× ${t.what}`);
+  }
+  if (streams.length) {
+    lines.push("", "Streams (warn, block; strict is set per task, and high risk is always strict):");
+    for (const s of streams) lines.push(`- ${s.stream} (${s.mode}): ${s.advice}.`);
   }
   return lines.join("\n");
 }

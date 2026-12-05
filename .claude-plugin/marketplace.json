@@ -1,0 +1,12 @@
+{
+  "name": "orchid",
+  "owner": { "name": "cascadingdynamo" },
+  "description": "Orchid, a supervisor for long-running Claude Code work.",
+  "plugins": [
+    {
+      "name": "orchid",
+      "source": "./plugin",
+      "description": "Orchid's hooks, skills and role subagents."
+    }
+  ]
+}

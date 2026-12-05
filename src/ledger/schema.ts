@@ -266,14 +266,24 @@ const MIGRATIONS: string[] = [
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
-/** Bring the ledger up to `target` (the latest by default; tests pass a lower one to build an old ledger). */
-export function migrate(db: Database.Database, target: number = MIGRATIONS.length): void {
-  const current = db.pragma("user_version", { simple: true }) as number;
+/** The ledger's schema version, without migrating it. */
+export function schemaVersionOf(db: Database.Database): number {
+  return db.pragma("user_version", { simple: true }) as number;
+}
+
+/**
+ * Bring the ledger up to `target` (the latest by default; tests pass a lower one to build an old
+ * ledger). `backup` runs first when an existing ledger is about to change, so a failed update can
+ * be rolled back to it (a migration cannot be undone in place).
+ */
+export function migrate(db: Database.Database, target: number = MIGRATIONS.length, backup?: (from: number) => void): void {
+  const current = schemaVersionOf(db);
   if (current > MIGRATIONS.length) {
     throw new Error(
-      `Ledger schema version ${current} is newer than this Orchid (${MIGRATIONS.length}). Upgrade Orchid.`,
+      `Ledger schema version ${current} is newer than this Orchid (${MIGRATIONS.length}). Upgrade Orchid, or run \`orchid update\`; if an update was just rolled back, restore the ledger from .orchid/backups/.`,
     );
   }
+  if (backup && current > 0 && current < target) backup(current);
   for (let v = current; v < target; v++) {
     db.transaction(() => {
       db.exec(MIGRATIONS[v]!);

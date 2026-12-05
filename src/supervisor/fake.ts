@@ -21,6 +21,11 @@ export class FakeSession implements OrchestratorSession {
   usage: ContextUsage = { fraction: 0.1, totalTokens: 20_000, maxTokens: 200_000 };
   closed = false;
   interrupted = 0;
+  /** What reloadPlugins does: apply, hold for the prompt cache, or refuse as busy. */
+  reloadResult: "ok" | "held" | "busy" = "ok";
+  readonly reloads: { refuseIfBusy?: boolean; holdOnCacheImpact?: boolean }[] = [];
+  /** The Claude Code version the init event reports. */
+  static claudeVersion: string | undefined;
   private inbox: string[] = [];
   private busy = false;
   private turnEnded = false;
@@ -29,13 +34,19 @@ export class FakeSession implements OrchestratorSession {
     readonly options: StartOptions,
     private readonly script: FakeScript,
   ) {
-    this.queue.push({ type: "init", sessionId: options.sessionId });
+    this.queue.push({ type: "init", sessionId: options.sessionId, ...(FakeSession.claudeVersion ? { claudeVersion: FakeSession.claudeVersion } : {}) });
     this.inbox.push(options.firstMessage);
     queueMicrotask(() => void this.pump());
   }
 
   get events(): AsyncIterable<SessionEvent> {
     return this.queue;
+  }
+
+  async reloadPlugins(options: { refuseIfBusy?: boolean; holdOnCacheImpact?: boolean }): Promise<{ held: boolean }> {
+    this.reloads.push(options);
+    if (this.reloadResult === "busy") throw Object.assign(new Error("session busy"), { errorCode: "reload_plugins_busy" });
+    return { held: this.reloadResult === "held" };
   }
 
   emit(event: SessionEvent): void {
