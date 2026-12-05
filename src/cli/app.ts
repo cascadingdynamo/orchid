@@ -339,18 +339,20 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .addOption(new Option("--kind <kind>", "implementer edits; reviewer only reads").choices(["implementer", "reviewer"]).default("implementer"))
     .option("--review <stream>", "a blind reviewer of this landed stream: Orchid makes its worktree, detached at the landed commit")
     .option("--verify <task>", "a verifier of this task: Orchid makes its worktree, detached at the default branch")
+    .option("--reproduce <task>", "a verifier reproducing this task's issue: Orchid makes its worktree, detached at the default branch, where it writes the failing test")
     .option("--json", "print the agent as JSON")
     .action((opts) => {
       const p = open();
       // A checking agent works in a worktree of its own, never the main checkout or a clone elsewhere.
-      if (opts.review || opts.verify) {
+      if (opts.review || opts.verify || opts.reproduce) {
         const cfg = loadConfig(p.paths.root);
         const landed = `refs/remotes/${remoteOf(cfg)}/${baseOf(cfg)}`;
-        if (opts.verify) spawnSync("git", ["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { stdio: "ignore" });
+        if (!opts.review) spawnSync("git", ["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { stdio: "ignore" });
         const rev = opts.review ? (blindReview(p.ledger, opts.review)?.head ?? landed) : landed;
-        opts.worktree = checkWorktree(p.paths.root, opts.review ? `review-${opts.review}` : `verify-${opts.verify}`, rev);
+        const name = opts.review ? `review-${opts.review}` : opts.verify ? `verify-${opts.verify}` : `repro-${opts.reproduce}`;
+        opts.worktree = checkWorktree(p.paths.root, name, rev);
         opts.kind = "reviewer";
-        if (opts.verify) opts.task ??= opts.verify;
+        opts.task ??= opts.verify ?? opts.reproduce;
       }
       if (opts.role === "worker" && idleHeld("starting a worker")) {
         taskExit = 1;
@@ -1411,7 +1413,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           deps.out(
             [
               ...(needsReproduction(p.ledger, t)
-                ? [`Reproduce issue #${t.issue} first: register an agent (\`${cmd} agent register --role worker --kind reviewer --verify ${t.id}\`) and spawn the orchid:verifier subagent, never the implementer. It records \`${cmd} task repro ${t.id} --command "..." --output "..." --test "..."\`, or \`--cant "<why>"\`.`]
+                ? [`Reproduce issue #${t.issue} first: register an agent (\`${cmd} agent register --role worker --kind reviewer --reproduce ${t.id}\`: Orchid makes its worktree on the default branch) and spawn the orchid:verifier subagent there, never the implementer. It records \`${cmd} task repro ${t.id} --command "..." --output "..." --test "..."\`, or \`--cant "<why>"\`.`]
                 : []),
               `Plan ${t.id}: ${t.title}${next.waiting ? ` (meanwhile ${next.waiting})` : ""}.`,
               `${next.exists ? "Its plan" : "Orchid drafted its plan from the roadmap"}: ${file}. Check Scope, Risk, Test plan and Files, delete the draft line if there is one, then run:`,

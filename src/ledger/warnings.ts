@@ -174,7 +174,7 @@ export const GATE_FIX: Record<string, string> = {
   plan: "write the plan file with Scope, Risk, Test plan and Files.",
   spec: "add the spec sections to the plan (orchid spec template).",
   acceptance: "put each AC id in the name or a comment of the test that checks it.",
-  repro: "have the orchid:verifier subagent reproduce the issue and record it with orchid task repro.",
+  repro: "register the orchid:verifier subagent with orchid agent register --role worker --kind reviewer --reproduce <task> (its own worktree on the default branch), have it reproduce the issue there and record it with orchid task repro.",
   selfcheck: "record a self-check: each Done when line with its test, three failure modes with tests, changed docs' promises with tests (orchid task selfcheck <id> --template).",
   evidence: "commit, then run the tests through orchid run on that commit.",
   docs: 'update the doc that covers the code, or add a commit trailer "Docs: unaffected — <reason>".',

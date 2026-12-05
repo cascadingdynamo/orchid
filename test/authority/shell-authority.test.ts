@@ -233,6 +233,34 @@ describe("shell authority: the same refusals for both roles", () => {
     }
   });
 
+  it("a verifier reproducing an issue gets a worktree on the default branch and may write the failing test and run it there", async () => {
+    const { existsSync } = await import("node:fs");
+    const { git } = await import("../helpers.js");
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+    const orchEnv = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s1", ORCHID_SUPERVISED: "1" };
+    const out: string[] = [];
+    const code = await runCli(["agent", "register", "--role", "worker", "--reproduce", "T7", "--session", "sub-r", "--json"], { cwd: repo, env: orchEnv, out: (t) => out.push(t), err: (t) => out.push(t) });
+    expect(code, out.join("\n")).toBe(0);
+    const agent = JSON.parse(out.join("\n"));
+    const dir = agent.worktree_path as string;
+    expect(agent).toMatchObject({ kind: "reviewer", task_id: "T7" });
+    expect(existsSync(path.join(dir, ".git"))).toBe(true);
+    expect(git(dir, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "HEAD"));
+    const ctx = { agentId: "sub-r", worktree: dir, root: repo, cwd: dir };
+    for (const c of [
+      "mkdir -p test && printf 'it(\"fails\", () => { throw 1 })\\n' > test/repro.test.ts",
+      "orchid run -- npx vitest run test/repro.test.ts",
+      `orchid task repro T7 --command "npx vitest run test/repro.test.ts" --output "1 failed" --test test/repro.test.ts`,
+      "git status",
+      "git diff",
+    ]) {
+      expect(shellAuthorityProblem(c, { kind: "worker", root: repo, worktree: dir, cwd: dir }), c).toBeUndefined();
+      expect(decidePermission("Bash", { command: c }, ctx, { ...DEFAULT_CONFIG, workerBash: ["mkdir", "printf", "git", "npx"] }), c).toMatchObject({ allow: true });
+    }
+    // It stays there.
+    expect(shellAuthorityProblem(`cd ${repo} && orchid task repro T7 --cant x`, { kind: "worker", root: repo, worktree: dir, cwd: dir })).toMatch(/outside your worktree/);
+  });
+
   it("the PreToolUse hook refuses them too", async () => {
     const env = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s1", ORCHID_SUPERVISED: "1" };
     expect((await hook(repo, { tool_name: "Bash", tool_input: { command: ALIAS } }, env))?.permissionDecision).toBe("deny");

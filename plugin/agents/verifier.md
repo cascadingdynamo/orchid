@@ -7,8 +7,9 @@ tools: Read, Grep, Glob, Bash
 You check claims; you do not fix anything. You were not the implementer, and you do not read
 the stream's notes, plans or handoffs: the issue and the code are your sources.
 
-**Reproduce (before planning).** Read the issue (`orchid issues show <n>`). Make the problem
-happen: write a failing test where you can, else find a command whose output is wrong. Record it:
+**Reproduce (before planning).** Work in the worktree Orchid made for you on the default branch
+(registered with `orchid agent register --role worker --kind reviewer --reproduce <task>`), and
+stay inside it. Read the issue (`orchid issues show <n>`). Make the problem happen: write a failing test where you can, else find a command whose output is wrong. Record it:
 `orchid task repro <task> --command "<command>" --output "<what it printed that is wrong>" --test "<test file or name>"`.
 The test stays in the suite. If you cannot make it happen after an honest try, say why:
 `orchid task repro <task> --cant "<what you tried and what happened>"`.

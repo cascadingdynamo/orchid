@@ -87,7 +87,8 @@ twice. `orchid next` says when.
 
 - **Before planning.** A bug from an issue (labelled `bug`, in the fix lane, or serving a
   `bug:`) is not ready (gate `repro`) until the verifier reproduces it; a feature has nothing to
-  reproduce and skips this:
+  reproduce and skips this. The verifier works in a worktree Orchid makes on the default branch
+  (`orchid agent register --role worker --kind reviewer --reproduce <id>`) and records
   `orchid task repro <id> --command "..." --output "<what is wrong>" --test "<test>"`. If it
   cannot, `--cant "<why>"`: someone else's issue is labelled `orchid:cant-reproduce`, gets one
   comment, and is not worked; an issue the owner filed is never dropped, it becomes a question.
@@ -116,7 +117,7 @@ Every stream that lands is reviewed blind: the `orchid:blind-reviewer` subagent 
 pinned when the stream merged. It never sees the stream's notes, plans or handoffs. It works in
 a worktree of its own, which Orchid makes detached at the landed commit when the orchestrator
 registers it (`orchid agent register --role worker --kind reviewer --review <stream>`; a verifier
-gets one on the default branch with `--verify <task>`), beside the project in `<project>-checks/`.
+gets one on the default branch with `--verify <task>`, or `--reproduce <task>` to reproduce an issue), beside the project in `<project>-checks/`.
 It tries to break the change by running it, and reports only what it reproduced:
 `orchid review finding <stream> --title ... --scenario ... --evidence ...`. Each finding becomes
 an inbox task whose issue carries the scenario and evidence. `orchid review done <stream>` ends it.

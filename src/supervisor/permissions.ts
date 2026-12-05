@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { editProblem, shellAuthorityProblem } from "../authority/index.js";
@@ -87,12 +87,14 @@ function writesInside(worktree: string, file: string): boolean {
   let real: string;
   try {
     root = realpathSync(worktree);
-    real = path.join(realpathSync(path.dirname(file)), path.basename(file));
-    try {
-      real = realpathSync(real);
-    } catch {
-      // A new file: its folder decides.
+    // The nearest part that exists decides (a new file, or one in a folder `mkdir -p` makes first).
+    let dir = path.resolve(file);
+    const rest: string[] = [];
+    while (!existsSync(dir) && path.dirname(dir) !== dir) {
+      rest.unshift(path.basename(dir));
+      dir = path.dirname(dir);
     }
+    real = path.join(realpathSync(dir), ...rest);
   } catch {
     return false;
   }
