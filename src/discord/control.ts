@@ -534,13 +534,17 @@ export class ControlBot {
     });
   }
 
-  /** Send again, in order, the owner's messages a restart cut off; one line says so. */
+  /**
+   * Send again, in order, the owner's messages a restart cut off; one line says so. The saved
+   * queue is never cleared here: each message is queued again first (its entry replaced, not
+   * removed), and an entry goes only when its turn finishes, so a stop at any point loses nothing.
+   */
   private async restoreQueue(): Promise<void> {
     if (!this.options.supervisor) return;
-    const waiting = this.queue.drain();
+    const waiting = this.queue.list();
     if (!waiting.length) return;
-    await this.post("orchestrator", `Picked up after a restart: ${waiting.length} message${waiting.length === 1 ? "" : "s"} still waiting for the orchestrator.`);
     for (const w of waiting) this.relay({ id: w.id, channelId: w.channelId }, w.text, w.mode, w.original, true);
+    await this.post("orchestrator", `Picked up after a restart: ${waiting.length} message${waiting.length === 1 ? "" : "s"} still waiting for the orchestrator.`);
   }
 
   /**

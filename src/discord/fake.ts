@@ -154,8 +154,12 @@ export class FakeChatClient implements ChatClient {
     if (this.failSends) throw new Error("Discord is unavailable");
   }
 
+  /** When set, a send whose text matches waits for this promise first, as a slow Discord would. */
+  sendGate?: { match: RegExp; until: Promise<void> };
+
   async send(channelId: string, content: string, options?: { replyTo?: string }): Promise<{ id: string }> {
     this.check();
+    if (this.sendGate?.match.test(content)) await this.sendGate.until;
     const id = `m${this.nextId++}`;
     this.sent.push({ id, channelId, content, ...(options?.replyTo ? { replyTo: options.replyTo } : {}) });
     return { id };

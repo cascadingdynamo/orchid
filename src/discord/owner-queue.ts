@@ -47,13 +47,6 @@ export class OwnerQueue {
     if (kept.length !== items.length) this.save(kept);
   }
 
-  /** Take every entry, for sending again after a restart. */
-  drain(): QueuedOwnerMessage[] {
-    const items = this.list();
-    if (items.length) this.save([]);
-    return items;
-  }
-
   private save(items: QueuedOwnerMessage[]): void {
     this.ledger.setSetting(KEY, items.length ? JSON.stringify(items) : undefined);
   }

@@ -11,6 +11,7 @@ import { Supervisor } from "../../src/supervisor/supervisor.js";
 import { FakeSessionProbe, tempRepo } from "../helpers.js";
 import { approvedProposals } from "../../src/release/propose.js";
 import { ownerHold } from "../../src/streams/land.js";
+import { OwnerQueue } from "../../src/discord/owner-queue.js";
 
 const OWNER = "owner-1";
 const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-act" };
@@ -174,6 +175,29 @@ describe("owner edits", () => {
     const again = await restart();
     expect(again.client.inChannel("orchestrator").filter((m) => m.content.startsWith("Picked up after a restart"))).toEqual([]);
     await again.bot.stop();
+  });
+
+  it("keeps the saved queue while the restart notice is posted, so a stop then loses nothing", async () => {
+    const t = await setup({ supervised: true });
+    t.hold();
+    await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "hold this turn" });
+    await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "use red" });
+    await t.supervisor!.stop();
+    await t.bot.stop();
+    const client = new FakeChatClient(CHANNELS, ["tasks"]);
+    let open!: () => void;
+    client.sendGate = { match: /^Picked up after a restart/, until: new Promise<void>((r) => (open = r)) };
+    const supervisor = new Supervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner, checkpointTimeoutMs: 500, idleCheckMs: 10_000 });
+    const bot = new ControlBot(client, { ownerId: OWNER, project: t.project, supervisor, pollMs: 0, typingMs: 5 });
+    const started = bot.start();
+    await waitFor(() => client.sent.length > 0 && !!t.ledger.getSetting("discord.waitingMessage"), "start under way");
+    await new Promise((r) => setTimeout(r, 50));
+    // The notice is still on its way: both messages are still saved.
+    expect(new OwnerQueue(t.ledger).list().map((m) => m.original)).toEqual(["hold this turn", "use red"]);
+    open();
+    await started;
+    expect(new OwnerQueue(t.ledger).list().map((m) => m.original)).toEqual(["hold this turn", "use red"]);
+    await bot.stop();
   });
 
   it("has the newest answered message's reply revised in place", async () => {
