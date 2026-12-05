@@ -1,5 +1,7 @@
 ---
 description: Git required, setup offers git init. Marc: encourage git at a minimum; GitHub optional.
+topic: git required setup offers git
+status: active
 ---
 # 2026-12-05: Git required, setup offers git init
 

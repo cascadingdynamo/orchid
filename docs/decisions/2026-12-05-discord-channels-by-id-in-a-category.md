@@ -1,5 +1,7 @@
 ---
 description: Discord channels by id, in a category. Marc asked whether Orchid uses channel ids and wanted its channels in a category.
+topic: discord channels id category
+status: active
 ---
 # 2026-12-05: Discord channels by id, in a category
 

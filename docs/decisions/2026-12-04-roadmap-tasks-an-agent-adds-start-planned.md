@@ -1,5 +1,7 @@
 ---
 description: Roadmap tasks an agent adds start planned. A task an agent (ORCHID_ROLE set) adds with --ref "<roadmap section>" starts as planned, because the roadmap is already approved by the owner.
+topic: roadmap tasks agent adds start
+status: active
 ---
 # 2026-12-04: Roadmap tasks an agent adds start planned
 

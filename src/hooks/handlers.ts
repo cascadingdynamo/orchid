@@ -1,4 +1,7 @@
 import { commentsInText } from "../maintenance/comments.js";
+import { deletedByCommand } from "../archive/archive.js";
+import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
+import { DRAFTS, recordSkillUse, recordSkillWrite } from "../skills/manage.js";
 import { CODE_FILE } from "../maintenance/diff.js";
 import { raiseWarning } from "../ledger/warnings.js";
 import { areaGuidance, readAdvice } from "../docs/lean.js";
@@ -342,6 +345,18 @@ function docReadGuard(payload: HookPayload, ctx: HookContext): HookResult | unde
   return w.show ? withContext(`${w.show}\nIts sections:\n${advice.map}`) : undefined;
 }
 
+/** The command rewritten to run in the agent's stream's sandbox, if it has one. */
+function sandboxed(payload: HookPayload, ctx: HookContext, command: string): { name: string; command: string } | undefined {
+  const agent = ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id);
+  if (!agent?.stream_id || !command.trim()) return undefined;
+  const sb = streamSandbox(ctx.project.ledger, ctx.config, agent.stream_id);
+  if (!sb || staysLocal(sb.sandbox, command, ctx.config.hookCommand)) return undefined;
+  const stream = ctx.project.ledger.getStream(agent.stream_id);
+  const worktree = agent.worktree_path ?? stream?.worktree ?? ctx.project.paths.root;
+  ctx.project.ledger.logEvent("sandbox.command", { agent: agent.id, stream: agent.stream_id, sandbox: sb.name, command: command.slice(0, 300) }, "hook");
+  return { name: sb.name, command: wrapCommand(sb.sandbox, command, { cwd: payload.cwd ?? worktree, worktree, repo: ctx.project.paths.root }) };
+}
+
 /** Let the call through, and add a note to the agent's context next to the tool result. */
 function withContext(text: string): HookResult {
   return { exitCode: 0, stdout: json({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: text } }) };
@@ -376,6 +391,37 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     if (agent) ctx.project.ledger.setSetting(`heartbeat:${agent.id}`, new Date().toISOString());
   }
 
+  // Every role: which skills get used (for retiring unused ones), and what they write (their residue).
+  if (tool === "Skill") {
+    const name = String(input.skill ?? input.name ?? input.command ?? "").replace(/^\//, "").split(/\s/)[0];
+    if (name) recordSkillUse(ctx.project.ledger, name, payload.agent_id ?? payload.session_id);
+  }
+  if ((tool === "Write" || tool === "Edit" || tool === "MultiEdit") && input.file_path) {
+    recordSkillWrite(ctx.project.ledger, payload.agent_id ?? payload.session_id, String(input.file_path));
+    // Skills are proposed to the owner, never written in place.
+    const rel = relPath(String(input.file_path), ctx.project.paths.root);
+    if (/^\.claude\/(skills|commands)\//.test(rel)) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "skill_write", file: rel }, "hook");
+      const name = rel.split("/")[2] ?? "orchid-<name>";
+      return deny(
+        `Orchid: skills are proposed, not written in place. Write the draft at ${DRAFTS}/${name.startsWith("orchid-") ? name : `orchid-${name}`}/SKILL.md, ` +
+          `then run \`${ctx.config.hookCommand} skills propose <name> --extends <skill> | --none-fits "why"\`; the owner approves it on Discord.`,
+      );
+    }
+  }
+
+  // Every role: Orchid never deletes a tracked file; it archives it once the owner says yes.
+  if (tool === "Bash" && gateMode(ctx.config, "delete") !== "off") {
+    const gone = deletedByCommand(String(input.command ?? ""), payload.cwd ?? ctx.project.paths.root, ctx.project.paths.root);
+    if (gone.length) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "delete", paths: gone }, "hook");
+      return deny(
+        `Orchid: files are archived, never deleted. Ask the owner instead: \`${ctx.config.hookCommand} archive ${gone.slice(0, 5).join(" ")} --reason "..."\`. ` +
+          `They move to .archive/ once approved. (Untracked scratch files are fine to remove.)`,
+      );
+    }
+  }
+
   // Every role: long docs are read by section, not whole.
   if (tool === "Read") {
     const guarded = docReadGuard(payload, ctx);
@@ -395,6 +441,12 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     }
   }
 
+  const wrapped = tool === "Bash" && payload.agent_id ? sandboxed(payload, ctx, String(input.command ?? "")) : undefined;
+  const inSandbox = (w: { name: string; command: string }, note?: string): HookResult => ({
+    exitCode: 0,
+    stdout: json({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...input, command: w.command }, additionalContext: [note, `Orchid: this command ran in the ${w.name} sandbox.`].filter(Boolean).join("\n") } }),
+  });
+
   // Every role: tests and builds go through `orchid run`, so their results are evidence.
   if (tool === "Bash" && gateMode(ctx.config, "unwrapped_run") !== "off") {
     const command = String(input.command ?? "");
@@ -412,9 +464,12 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
         { rule: "unwrapped_run", task: agent?.task_id, message: `\`${command.slice(0, 120)}\` runs ${kind} outside orchid run, so its result is not evidence.`, fix: wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined), spot: command },
         { agent: agent?.id ?? payload.agent_id ?? payload.session_id, hookCommand: ctx.config.hookCommand },
       );
-      if (w.show) return withContext(w.show);
+      if (w.show) return wrapped ? inSandbox(wrapped, w.show) : withContext(w.show);
     }
   }
+
+  // A sandboxed stream's commands run in its container or on its host, not here.
+  if (wrapped) return inSandbox(wrapped);
 
   // Every role: a new file in a shared area needs a search first.
   if (tool === "Write") {

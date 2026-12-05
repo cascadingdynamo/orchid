@@ -1,6 +1,8 @@
 ---
 description: Agents find docs by description and section instead of loading whole files; one decision per file.
 areas: docs
+topic: lean doc retrieval find file
+status: active
 ---
 # 2026-12-05: Lean doc retrieval: find the part, not the file
 

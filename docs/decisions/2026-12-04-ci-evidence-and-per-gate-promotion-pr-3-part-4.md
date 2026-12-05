@@ -1,5 +1,7 @@
 ---
 description: CI evidence and per-gate promotion (PR 3, part 4). Every gate is named, and each has its own mode.
+topic: ci evidence per-gate promotion
+status: active
 ---
 # 2026-12-04: CI evidence and per-gate promotion (PR 3, part 4)
 

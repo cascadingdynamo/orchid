@@ -1,5 +1,7 @@
 ---
 description: PreToolUse runs for every tool. orchid init registered PreToolUse only for edit and spawn tools, so in a real session the hook never saw Bash (the orchid run rule for unwrapped...
+topic: pretooluse runs every tool
+status: active
 ---
 # 2026-12-04: PreToolUse runs for every tool
 

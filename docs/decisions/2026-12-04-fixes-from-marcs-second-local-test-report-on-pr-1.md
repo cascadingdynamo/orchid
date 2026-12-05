@@ -1,5 +1,7 @@
 ---
 description: Fixes from Marc's second local test (report on PR 1). The window was 400k tokens, not 200k, so the 25 percent test threshold was never reached.
+topic: fixes marc s second local
+status: active
 ---
 # 2026-12-04: Fixes from Marc's second local test (report on PR 1)
 

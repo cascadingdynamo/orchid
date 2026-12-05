@@ -1,5 +1,7 @@
 ---
 description: Usage paced against time left, not a fixed line. Marc: "90% with 1 day remaining is different than 80% with 4 days remaining." This replaces the fixed soft limit in the design doc's usage section...
+topic: usage paced against time left
+status: active
 ---
 # 2026-12-04: Usage paced against time left, not a fixed line
 

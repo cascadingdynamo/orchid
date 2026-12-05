@@ -104,19 +104,24 @@ class SdkSession implements OrchestratorSession {
         if (text) this.output.push({ type: "text", text });
         break;
       }
-      case "result":
+      case "result": {
+        // Tokens the turn processed, cache reads left out (they cost little); a fallback measure for scheduled jobs.
+        const u = message.usage as { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number } | undefined;
+        const tokens = u ? (u.input_tokens ?? 0) + (u.output_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) : undefined;
         this.output.push(
           message.subtype === "success" && !this.rateLimited
-            ? { type: "turn_end", ok: true }
+            ? { type: "turn_end", ok: true, tokens }
             : {
                 type: "turn_end",
                 ok: false,
+                tokens,
                 error: this.rateLimited ? "usage limit reached" : message.subtype,
                 ...(this.rateLimited ? { rateLimited: true } : {}),
               },
         );
         this.rateLimited = false;
         break;
+      }
     }
   }
 

@@ -1,5 +1,7 @@
 ---
 description: Updates follow release tags, offered on Discord. Approved by Marc: a daily check for a new release, a Discord notice with an Update button, never automatic, and npm installs supported.
+topic: updates follow release tags offered
+status: active
 ---
 # 2026-12-05: Updates follow release tags, offered on Discord
 

@@ -1,3 +1,5 @@
+import { streamSandbox } from "../sandbox/sandbox.js";
+import { registerOpsCommands } from "./ops.js";
 import { acknowledge, formatWarning, listWarnings, openWarnings, overrideReport } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
 import { writeDecision } from "../docs/lean.js";
@@ -744,8 +746,26 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .addOption(new Option("--status <status>").choices(["proposed", "accepted", "superseded"]).default("accepted"))
     .option("--task <id>", "the task it belongs to")
     .option("--link <url>", "a related issue, PR or doc (repeatable)", (v: string, prev: string[] = []) => [...prev, v])
-    .action(async (title: string, opts: { decision: string; description?: string; area?: string[]; context?: string; consequences?: string; status: string; task?: string; link?: string[] }) => {
+    .option("--topic <words>", "what it decides about, shared by decisions on the same question (default: the title)")
+    .option("--reason <text>", "why it is not a duplicate of, or in conflict with, the similar decisions Orchid names")
+    .action(async (title: string, opts: { decision: string; description?: string; area?: string[]; context?: string; consequences?: string; status: string; task?: string; link?: string[]; topic?: string; reason?: string }) => {
       const p = open();
+      // A new decision first looks for the ones it may repeat or contradict.
+      {
+        const { activeDecisions, similarTo } = await import("../docs/decisions.js");
+        const cfg = loadConfig(p.paths.root);
+        const near = similarTo(activeDecisions(p.paths.root, cfg.docs), { title, description: opts.description, body: `${opts.decision}\n${opts.context ?? ""}`, topic: opts.topic });
+        if (near.length) {
+          const lines = near.map((n) => `- ${n.decision.name} (${n.why === "same-topic" ? `same topic "${n.decision.topic}"` : `${Math.round(n.score * 100)}% similar`}): ${n.decision.description ?? n.decision.title}`);
+          deps.err(`Orchid warning [decisions] "${title}" may repeat or contradict:\n${lines.join("\n")}\nRead them (orchid decisions pair <a> <b>). If one already covers it, extend that one with a merge (orchid decisions merge); if this replaces one, merge them; else add it with --reason "...".`);
+          if (!opts.reason) {
+            if (deps.env.ORCHID_ROLE) {
+              hookExit = 1;
+              return;
+            }
+          } else p.ledger.logEvent("warning.overridden", { rule: "decisions", reason: opts.reason, message: `new decision ${title} near ${near.map((n) => n.decision.name).join(", ")}` }, deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner");
+        }
+      }
       const links = [...(opts.task ? [`Task ${opts.task}${p.ledger.getTask(opts.task)?.issue ? ` (#${p.ledger.getTask(opts.task)!.issue})` : ""}`] : []), ...(opts.link ?? [])];
       const body = adrBody({ ...opts, links });
       const gh = issueSource();
@@ -760,7 +780,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       const config = loadConfig(p.paths.root);
       const description = opts.description ?? (/^[^.!?\n]+[.!?]?/.exec(opts.decision.trim())?.[0] ?? title).slice(0, 160);
-      const rel = writeDecision(p.paths.root, config.docs, { title, description, body, areas: opts.area });
+      const rel = writeDecision(p.paths.root, config.docs, { title, description, body, areas: opts.area, topic: opts.topic });
       p.ledger.logEvent("adr.filed", { file: rel, title, task: opts.task ?? null });
       deps.out(`Recorded "${title}" in ${rel}.`);
     });
@@ -1110,6 +1130,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (where.note) deps.err(where.note);
         const times = Math.max(1, opts.repeat ?? 1);
         const codes: number[] = [];
+        const sb = streamSandbox(p.ledger, config, where.stream);
+        const runSandbox = sb ? { ...sb, worktree: p.ledger.getStream(where.stream!)?.worktree ?? where.cwd, repo: p.paths.root } : undefined;
         for (let i = 0; i < times; i++) {
         const result = await runJob({
           kind,
@@ -1127,6 +1149,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           log: deps.err,
           echo: deps.echoRuns,
           repeating: times > 1,
+          sandbox: runSandbox,
         });
         codes.push(result.exitCode);
         }
@@ -1517,13 +1540,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   registerDocsCommands(program, deps, (code) => (hookExit = code));
   registerSetupCommands(program, deps, (code) => (hookExit = code));
   registerReleaseCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
+  registerOpsCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
 
   program
     .command("skills")
     .description("Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.")
     .option("--filter <name>", "only skills whose name contains this")
+    .option("--usage", "how often agents used each skill, and when last (from the hook)")
     .option("--json", "print JSON")
-    .action(async (opts: { filter?: string; json?: boolean }) => {
+    .action(async (opts: { filter?: string; json?: boolean; usage?: boolean }) => {
       const { listSkills, formatSkills } = await import("../skills/skills.js");
       const { orchidRoot } = await import("../update/update.js");
       const root = projectPaths(deps.cwd, deps.env).root;
@@ -1534,6 +1559,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         required: loadConfig(root).requiredPlugins,
         filter: opts.filter,
       });
+      if (opts.usage) {
+        const { usageLines, markSeen } = await import("../skills/manage.js");
+        const p = open();
+        markSeen(p.ledger, report.skills);
+        return deps.out(usageLines(p.ledger, report).join("\n") || "No skills.");
+      }
       if (opts.json) return json(report);
       deps.out(formatSkills(report));
       if (report.missing.length) hookExit = 1;

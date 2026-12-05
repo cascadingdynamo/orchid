@@ -1,5 +1,7 @@
 ---
 description: Part 4b: stream self-healing (approved by Marc). A stream's state lives in Orchid (branch, worktree, tasks, notes, handoff, runs), so its agent is disposable.
+topic: 4b stream self-healing
+status: active
 ---
 # 2026-12-04: Part 4b: stream self-healing (approved by Marc)
 

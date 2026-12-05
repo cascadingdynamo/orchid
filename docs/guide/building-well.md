@@ -79,6 +79,7 @@ Agents should find what they need without loading whole explainers.
 - Docs and decisions tagged `areas:` are offered as one line each to a worker editing that
   area's code.
 - One decision per file in docs/decisions/; `orchid adr add` writes them that way, and the
-  index there is generated.
+  index there is generated. Each has a `topic` and `status`, so duplicates and conflicts are
+  found in code ([decisions as data](operations.md#decisions-as-data)).
 - `orchid docs check` flags a missing description, a section over `docs.sectionLines` (80)
   lines with no subheading, and several decisions in one file. There are no size caps.

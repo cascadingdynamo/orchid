@@ -1,5 +1,7 @@
 ---
 description: One account across projects. Marc approved multi-project hardening.
+topic: account across projects
+status: active
 ---
 # 2026-12-05: One account across projects
 

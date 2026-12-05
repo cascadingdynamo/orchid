@@ -1,5 +1,7 @@
 ---
 description: Scheduling design, part 3: task gates (warn mode first). enforcement is off, warn (default) or block.
+topic: scheduling design task gates
+status: active
 ---
 # 2026-12-04: Scheduling design, part 3: task gates (warn mode first)
 

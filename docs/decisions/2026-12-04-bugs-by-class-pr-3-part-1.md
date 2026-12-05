@@ -1,5 +1,7 @@
 ---
 description: Bugs by class (PR 3, part 1). Marc: "same issue coming up multiple times".
+topic: bugs class
+status: active
 ---
 # 2026-12-04: Bugs by class (PR 3, part 1)
 

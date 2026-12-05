@@ -1,5 +1,7 @@
 ---
 description: The supervisor alone labels its sessions. Marc's local re-run showed every supervised session recorded as startup, even those launched after a clear.
+topic: supervisor alone labels sessions
+status: active
 ---
 # 2026-12-04: The supervisor alone labels its sessions
 

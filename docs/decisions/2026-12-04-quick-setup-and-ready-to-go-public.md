@@ -1,5 +1,7 @@
 ---
 description: Quick setup, and ready to go public. Marc may make the repository public to share it with a friend, and wants setup short.
+topic: quick setup ready go public
+status: active
 ---
 # 2026-12-04: Quick setup, and ready to go public
 

@@ -1,5 +1,7 @@
 ---
 description: Scheduling design, part 6: stream feed and board. Posting as a stream: ChatClient.sendAs posts through one "Orchid" webhook per channel with the stream's display name plus the agent's kind ("Parser ·...
+topic: scheduling design stream feed board
+status: active
 ---
 # 2026-12-04: Scheduling design, part 6: stream feed and board
 

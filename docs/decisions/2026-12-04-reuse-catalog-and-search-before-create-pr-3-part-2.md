@@ -1,5 +1,7 @@
 ---
 description: Reuse catalog and search before create (PR 3, part 2). Marc: AI "tends to make its own solution a lot", such as a new icon or its own styling.
+topic: reuse catalog search before create
+status: active
 ---
 # 2026-12-04: Reuse catalog and search before create (PR 3, part 2)
 

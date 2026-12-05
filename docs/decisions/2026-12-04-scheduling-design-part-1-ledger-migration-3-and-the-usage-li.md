@@ -1,5 +1,7 @@
 ---
 description: Scheduling design, part 1: ledger migration 3 and the usage-limit pause. Source: the design doc "Orchid: work and test scheduling design".
+topic: scheduling design ledger migration 3
+status: active
 ---
 # 2026-12-04: Scheduling design, part 1: ledger migration 3 and the usage-limit pause
 

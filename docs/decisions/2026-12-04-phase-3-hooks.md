@@ -1,5 +1,7 @@
 ---
 description: Phase 3 hooks. One entry point, orchid hook <name>, for session-start, pre-compact, post-compact, subagent-start, subagent-stop and pre-tool-use.
+topic: phase 3 hooks
+status: active
 ---
 # 2026-12-04: Phase 3 hooks
 

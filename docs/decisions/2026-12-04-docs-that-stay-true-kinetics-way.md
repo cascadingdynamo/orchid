@@ -1,5 +1,7 @@
 ---
 description: Docs that stay true, kinetic's way. Marc: kinetic did doc staleness well and kept docs from getting too long, but "length budget was something that it didn't do plainly".
+topic: docs stay true kinetic s
+status: active
 ---
 # 2026-12-04: Docs that stay true, kinetic's way
 

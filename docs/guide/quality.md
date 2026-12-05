@@ -76,6 +76,8 @@ and handoffs list "Redo-better candidates".
   config keys and `name()` symbols must exist. History (docs/decisions/, and any docs/archive folder)
   is exempt. Put `<!-- docs-check: ignore-next-line -->` (or `ignore-next-block`) before an
   example.
+- **Decisions.** Each decision needs a `topic:`; two active decisions on one topic are flagged
+  until they are merged or marked distinct ([decisions as data](operations.md#decisions-as-data)).
 - **Generated sections.** `<!-- orchid:generated commands|config|skills -->` blocks are
   rewritten by `orchid docs gen` and compared by the check.
 - **Size, without fixed limits.** Hubs (README, CLAUDE.md, docs/README.md) link to topic

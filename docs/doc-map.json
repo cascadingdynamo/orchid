@@ -6,6 +6,7 @@
     { "name": "github", "code": ["src/github/**", "src/forge/**"], "docs": ["docs/guide/github.md"] },
     { "name": "quality", "code": ["src/maintenance/**", "src/docs/**", "src/ledger/gates.ts", "src/ledger/modes.ts", "src/checks/**"], "docs": ["docs/guide/quality.md"] },
     { "name": "identity", "code": ["src/identity/**", "src/reuse/**"], "docs": ["docs/guide/quality.md"] },
+    { "name": "operations", "code": ["src/schedule/**", "src/sandbox/**", "src/archive/**", "src/recall/**", "src/skills/manage.ts", "src/docs/decisions.ts", "src/cli/ops.ts"], "docs": ["docs/guide/operations.md"] },
     { "name": "building", "code": ["src/ledger/spec.ts", "src/ledger/warnings.ts", "src/ledger/review.ts", "src/maintenance/comments.ts", "src/maintenance/modularity.ts", "src/maintenance/diff.ts", "src/docs/lean.ts", "src/setup/principles.ts", "src/setup/hotspots.ts"], "docs": ["docs/guide/building-well.md"] },
     { "name": "release", "code": ["src/release/**", "src/cli/release.ts"], "docs": ["docs/guide/releases.md"] },
     { "name": "setup", "code": ["src/setup/**", "src/init.ts"], "docs": ["README.md", "docs/guide/setup.md"] },

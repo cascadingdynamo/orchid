@@ -371,6 +371,7 @@ export class Supervisor {
         break;
       case "turn_end": {
         this.turnActive = false;
+        if (event.tokens) this.ledger.setSetting("tokens.total", String(Number(this.ledger.getSetting("tokens.total") ?? 0) + event.tokens));
         if (this.replying && this.replyText.trim()) this.emit("reply", this.replyText.trim());
         this.replying = false;
         this.replyText = "";

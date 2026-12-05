@@ -1,5 +1,7 @@
 ---
 description: Scheduling design, part 2: `orchid run`. orchid run <kind> [--task T] -- <command> waits for a slot, runs the command, and records the run in the project ledger's runs table: task, kind,...
+topic: scheduling design run
+status: active
 ---
 # 2026-12-04: Scheduling design, part 2: `orchid run`
 

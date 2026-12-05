@@ -1,5 +1,7 @@
 ---
 description: Two fixes from the PR 2 test round. The soft limit is the owner's setting.
+topic: fixes test round
+status: active
 ---
 # 2026-12-04: Two fixes from the PR 2 test round
 

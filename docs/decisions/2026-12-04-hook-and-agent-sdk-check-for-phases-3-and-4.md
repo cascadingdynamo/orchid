@@ -1,5 +1,7 @@
 ---
 description: Hook and Agent SDK check (for phases 3 and 4). Checked against code.claude.com/docs/en/hooks and the Agent SDK TypeScript, sessions and hooks pages on 2026-12-04.
+topic: hook agent sdk check
+status: active
 ---
 # 2026-12-04: Hook and Agent SDK check (for phases 3 and 4)
 

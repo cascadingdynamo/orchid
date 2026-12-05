@@ -1,5 +1,7 @@
 ---
 description: `orchid adopt` for projects that already exist. Kinetic needed hand-written conversion prompts.
+topic: adopt projects already exist
+status: active
 ---
 # 2026-12-05: `orchid adopt` for projects that already exist
 

@@ -1,5 +1,7 @@
 ---
 description: Scheduling design, part 4: streams, the cap, lanes and `orchid next`. Streams live in the streams table: a short slug name (the doc's default), display name, lane, status (waiting → open → review → merged | dropped),...
+topic: scheduling design streams cap lanes
+status: active
 ---
 # 2026-12-04: Scheduling design, part 4: streams, the cap, lanes and `orchid next`
 

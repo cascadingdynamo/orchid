@@ -1,5 +1,7 @@
 ---
 description: Scheduling design, part 5: intake inbox and GitHub issues. Inbox.
+topic: scheduling design intake inbox github
+status: active
 ---
 # 2026-12-04: Scheduling design, part 5: intake inbox and GitHub issues
 

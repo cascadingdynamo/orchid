@@ -1,5 +1,7 @@
 ---
 description: Versioning starts off for adopted projects. Marc: "Versioning from adopting probably should be off.
+topic: versioning starts off adopted projects
+status: active
 ---
 # 2026-12-05: Versioning starts off for adopted projects
 

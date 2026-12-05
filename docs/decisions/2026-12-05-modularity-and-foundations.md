@@ -1,6 +1,8 @@
 ---
 description: Duplicate logic, cross-area internal imports and undocumented interfaces are flagged; foundations get budget room.
 areas: all
+topic: modularity checks foundation tasks
+status: active
 ---
 # 2026-12-05: Modularity checks and foundation tasks
 

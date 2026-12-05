@@ -1,5 +1,7 @@
 ---
 description: Maintenance: budgets plus ratchets, the sweep and the share. From the design doc's "Maintenance" section, with Marc's answers on how ratchets should work and his list of ways ratchets harm development.
+topic: maintenance budgets plus ratchets sweep
+status: active
 ---
 # 2026-12-04: Maintenance: budgets plus ratchets, the sweep and the share
 

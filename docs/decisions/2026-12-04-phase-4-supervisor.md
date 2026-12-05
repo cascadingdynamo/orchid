@@ -1,5 +1,7 @@
 ---
 description: Phase 4 supervisor. A session runner interface (SessionRunner/OrchestratorSession) with two implementations: the Agent SDK adapter and a scripted fake.
+topic: phase 4 supervisor
+status: active
 ---
 # 2026-12-04: Phase 4 supervisor
 

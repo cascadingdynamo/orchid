@@ -9,7 +9,7 @@ export type SessionEvent =
   /** Assistant text from the orchestrator itself (not from its subagents). */
   | { type: "text"; text: string }
   /** A turn finished, successfully or not. `rateLimited` is set when a usage limit stopped it. */
-  | { type: "turn_end"; ok: boolean; error?: string; rateLimited?: boolean }
+  | { type: "turn_end"; ok: boolean; error?: string; rateLimited?: boolean; tokens?: number }
   /** Claude Code reported the subscription usage limit state. */
   | { type: "rate_limit"; limit: UsageLimitInfo }
   /** Claude Code compacted the conversation. */

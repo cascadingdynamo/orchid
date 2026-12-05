@@ -288,7 +288,7 @@ describe("orchid github, roadmap and adr commands", () => {
     const date = new Date().toISOString().slice(0, 10);
     expect(local.out).toBe(`Recorded "Use SQLite" in docs/decisions/${date}-use-sqlite.md.`);
     const note = readFileSync(path.join(plain, "docs", "decisions", `${date}-use-sqlite.md`), "utf8");
-    expect(note).toMatch(/^---\ndescription: One file, no server\.\n---\n# \d{4}-\d{2}-\d{2}: Use SQLite\n/);
+    expect(note).toMatch(/^---\ndescription: One file, no server\.\ntopic: use sqlite\nstatus: active\n---\n# \d{4}-\d{2}-\d{2}: Use SQLite\n/);
     expect(note).toContain("## Decision\nOne file, no server.");
   });
 

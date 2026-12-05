@@ -22,6 +22,13 @@ import { reportClaim } from "./streams/next.js";
 import { approvedProposals, proposeReleases, settleProposal } from "./release/propose.js";
 import type { ReleasePublisher } from "./release/publisher.js";
 import { runRelease } from "./release/release.js";
+import { applyApproved } from "./archive/archive.js";
+import { applyMerges } from "./docs/decisions.js";
+import { recordJobUsage, SIZES, tick, type UsageView } from "./schedule/schedule.js";
+import { takeSummary } from "./schedule/summary.js";
+import { afterRetire, applyProposals, suggestRetirements } from "./skills/manage.js";
+import { listSkills } from "./skills/skills.js";
+import { usageBudget, usageReadings } from "./streams/usage.js";
 
 export interface ProjectEntry {
   name: string;
@@ -108,6 +115,10 @@ export interface Daemon {
   sweep(now?: number): void;
   /** Propose releases for finished milestones, and cut the ones the owner approved (also every hour). */
   releases(now?: Date): Promise<void>;
+  /** Run the scheduled jobs that are due (also every minute). */
+  schedules(now?: number): void;
+  /** Act on what the owner approved: archive requests, skill proposals, decision merges; ask about unused skills (also every hour). */
+  approvals(now?: Date): void;
   /** Look for a new Orchid release (at most daily) and offer it; request the update once approved (also every hour). */
   offerUpdates(now?: number): void;
   stop(): Promise<void>;
@@ -339,6 +350,70 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       log(`Orchid update check failed: ${(err as Error).message}`);
     }
   };
+  // Scheduled jobs: the owner's plain-English times. Jobs that use Claude check usage first.
+  const usageView = (r: RunningProject, cfg: ReturnType<typeof loadConfig>, now: number): UsageView => {
+    const b = usageBudget(r.project.ledger, cfg, now, accountFromEnv(env));
+    const readings = usageReadings(r.project.ledger).filter((x) => !x.resetsAt || x.resetsAt > now);
+    const top = readings.filter((x) => typeof x.utilization === "number").sort((a, c) => c.utilization! - a.utilization!)[0];
+    return { level: b.level, reason: b.reason, used: top?.utilization, resetsAt: top?.resetsAt };
+  };
+  const schedules = (now = Date.now()) => {
+    for (const r of running) {
+      try {
+        const cfg = loadConfig(r.project.paths.root);
+        const result = tick(r.project.ledger, now, () => usageView(r, cfg, now), cfg.timeZone);
+        for (const x of recordJobUsage(r.project.ledger, now, usageView(r, cfg, now).used)) {
+          const up = SIZES.indexOf(x.to) > SIZES.indexOf(x.from ?? "medium");
+          const text = `Scheduled job "${x.schedule.id}" is now ${x.to} (was ${x.from}): ${up ? "its last run used more than that size" : "its last five runs all used less"}.`;
+          log(`[${r.entry.name}] ${text}`);
+          void r.bot?.alert(text);
+        }
+        for (const a of result.asked) log(`[${r.entry.name}] Scheduled job ${a.schedule.id}: usage is tight, asked whether to run it (question #${a.question}).`);
+        for (const s of result.skipped) log(`[${r.entry.name}] Scheduled job ${s.id} skipped, as the owner chose.`);
+        for (const s of result.deferred) log(`[${r.entry.name}] Scheduled job ${s.id} waits for the usage reset.`);
+        for (const s of result.run) {
+          if (s.what === "sweep") log(`[${r.entry.name}] Scheduled sweep: ${formatSweep(runSweep(r.project.ledger, cfg, r.project.paths.root, { now })).replace(/\n/g, " ")}`);
+          else if (s.what === "summary") {
+            const text = takeSummary(r.project.ledger, now);
+            log(`[${r.entry.name}] ${text.replace(/\n/g, " ")}`);
+            void r.bot?.alert(text);
+          } else if (r.supervisor) {
+            r.supervisor.sendFromHuman(`[Scheduled job "${s.id}", set by ${s.by} to run ${s.when}] ${s.what}`);
+            log(`[${r.entry.name}] Scheduled job ${s.id} sent to the orchestrator.`);
+          } else log(`[${r.entry.name}] Scheduled job ${s.id} is due, but this project has no orchestrator running.`);
+        }
+      } catch (err) {
+        log(`[${r.entry.name}] scheduled jobs failed: ${(err as Error).message}`);
+      }
+    }
+  };
+  // What the owner approved on Discord: archive moves, new skills, decision merges. Nothing is deleted.
+  const approvals = (now = new Date()) => {
+    for (const r of running) {
+      try {
+        const cfg = loadConfig(r.project.paths.root);
+        const root = r.project.paths.root;
+        for (const a of applyApproved(r.project.ledger, root, { after: (x) => afterRetire(r.project.ledger, root, x) }, now)) log(`[${r.entry.name}] Archived ${a.paths.join(", ") || a.kind} to ${a.archived_to ?? ".archive"}, as approved.`);
+        for (const p of applyProposals(r.project.ledger, root, now)) log(`[${r.entry.name}] Skill ${p.extends ?? p.name} ${p.extends ? "updated" : "added"}, as approved.`);
+        for (const m of applyMerges(r.project.ledger, root, cfg.docs, now)) log(`[${r.entry.name}] Decisions ${m.supersedes.join(", ")} merged into ${m.file}, as approved.`);
+        const last = r.project.ledger.getSetting("skills.retire.checked");
+        if (!last || now.getTime() - Date.parse(last) >= 86_400_000) {
+          r.project.ledger.setSetting("skills.retire.checked", now.toISOString());
+          const report = listSkills({ root, home: env.HOME, required: cfg.requiredPlugins });
+          for (const n of suggestRetirements(r.project.ledger, root, report, cfg.skills.retireAfterDays, now)) log(`[${r.entry.name}] ${n} has not been used in ${cfg.skills.retireAfterDays} days; asked whether to retire it.`);
+        }
+      } catch (err) {
+        log(`[${r.entry.name}] approvals failed: ${(err as Error).message}`);
+      }
+    }
+  };
+  const scheduleTimer = setInterval(() => {
+    schedules();
+    approvals();
+  }, 60_000);
+  scheduleTimer.unref?.();
+  timers.push(scheduleTimer);
+
   if (options.checkUpdates) offerUpdates();
   const sweepTimer = setInterval(() => {
     if (options.checkUpdates) offerUpdates();
@@ -354,6 +429,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     sweep,
     releases,
     offerUpdates,
+    schedules,
+    approvals,
     async stop() {
       for (const t of timers) clearInterval(t);
       for (const r of running) {

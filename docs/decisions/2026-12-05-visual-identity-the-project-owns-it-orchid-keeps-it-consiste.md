@@ -1,5 +1,7 @@
 ---
 description: Visual identity: the project owns it, Orchid keeps it consistent. Marc confirmed the split.
+topic: visual identity project owns keeps
+status: active
 ---
 # 2026-12-05: Visual identity: the project owns it, Orchid keeps it consistent
 

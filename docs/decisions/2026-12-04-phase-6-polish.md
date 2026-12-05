@@ -1,5 +1,7 @@
 ---
 description: Phase 6 polish. orchid init --template default|node|python; node and python add a worker rules file and list it in rules.
+topic: phase 6 polish
+status: active
 ---
 # 2026-12-04: Phase 6 polish
 

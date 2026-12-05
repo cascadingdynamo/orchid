@@ -1,5 +1,7 @@
 ---
 description: GitHub as the record. Marc: "I honestly just want to encourage proper documentation, and to not just rely on md documents.
+topic: github record
+status: active
 ---
 # 2026-12-04: GitHub as the record
 

@@ -1,5 +1,7 @@
 ---
 description: Safe live updates. Design doc, "Live updates".
+topic: safe live updates
+status: active
 ---
 # 2026-12-04: Safe live updates
 

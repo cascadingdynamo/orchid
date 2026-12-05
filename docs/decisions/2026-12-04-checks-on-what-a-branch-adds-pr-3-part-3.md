@@ -1,5 +1,7 @@
 ---
 description: Checks on what a branch adds (PR 3, part 3). Kinetic already enforces much of its look and module rules with code: dependency-cruiser (npm run arch: no deep imports, extensions only through the...
+topic: checks branch adds
+status: active
 ---
 # 2026-12-04: Checks on what a branch adds (PR 3, part 3)
 

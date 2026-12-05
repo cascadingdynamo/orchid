@@ -1,5 +1,7 @@
 ---
 description: Compactions are allowed before a clear (orchestrator 1, stream agents 2). Marc: one or two compactions are usually fine, and one context window is not enough for real progress.
+topic: compactions allowed before clear
+status: active
 ---
 # 2026-12-04: Compactions are allowed before a clear (orchestrator 1, stream agents 2)
 

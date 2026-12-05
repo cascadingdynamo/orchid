@@ -1,5 +1,7 @@
 ---
 description: `orchid discord setup`. Marc's step 5 stopped on a server with no #inbox.
+topic: discord setup
+status: active
 ---
 # 2026-12-04: `orchid discord setup`
 

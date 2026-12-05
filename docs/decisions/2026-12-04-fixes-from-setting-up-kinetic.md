@@ -1,5 +1,7 @@
 ---
 description: Fixes from setting up kinetic. No "tests passed" without a run.
+topic: fixes setting up kinetic
+status: active
 ---
 # 2026-12-04: Fixes from setting up kinetic
 

@@ -1,5 +1,7 @@
 ---
 description: Fitting a repository that already has issues and plans (kinetic). Marc asked how to move kinetic onto Orchid.
+topic: fitting repository already has issues
+status: active
 ---
 # 2026-12-04: Fitting a repository that already has issues and plans (kinetic)
 

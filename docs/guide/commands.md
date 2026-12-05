@@ -98,6 +98,39 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid release cut`: Release: compute the version, run the checks, write the version files and changelog, tag, push and publish the GitHub release.
 - `orchid release next`: The version this branch would release, and its notes. Changes nothing.
 - `orchid release check`: Do the version files, the latest release tag and the changelog agree?
+- `orchid schedule`: Jobs at plain-English times: the sweep, a summary to Discord, or a message for the orchestrator.
+- `orchid schedule add <when> <what>`: Add a job. <when> like "every friday at 5pm", "every night", "weekdays at 9:30", "every 6 hours". <what> is sweep or summary, or what to tell the orchestrator.
+- `orchid schedule list`: The jobs, when each runs next, and their size (yours, or Orchid's from 5+ runs).
+- `orchid schedule remove <id>`: Stop a job (it is removed from the list; its history stays in the ledger).
+- `orchid schedule pause <id>`: Pause a job.
+- `orchid schedule resume <id>`: Resume a job.
+- `orchid schedule set <id>`: Change a job's size or priority.
+- `orchid schedule try <when>`: How Orchid reads a time, and its next three runs, without adding anything.
+- `orchid schedule summary`: Print the work summary the summary job posts (since the last one).
+- `orchid archive`: Orchid deletes nothing: files move to .archive/ once the owner approves.
+- `orchid archive request <paths>`: Ask the owner to archive these files or folders. They move to .archive/<date>/ when approved.
+- `orchid archive list`: Archive requests and what became of them.
+- `orchid archive apply`: Carry out approved requests now (the daemon does this every minute).
+- `orchid sandbox`: Run a stream's commands in Docker or on an SSH host (`sandboxes` in orchid.config.json).
+- `orchid sandbox set <stream> <name>`: Give a stream a sandbox by name, "off" to run it here, or "default" for the project's.
+- `orchid sandbox list`: The sandboxes, and which streams use them.
+- `orchid sandbox show <name> <command>`: The command Orchid would run instead, for checking a sandbox by hand.
+- `orchid skill`: Manage the project's skills: propose, retire (to the archive), turn off or on.
+- `orchid skill propose <name>`: Ask the owner to add the draft at .orchid/skills/drafts/<name>/SKILL.md. Names start orchid-; extend a skill when one fits.
+- `orchid skill retire <name>`: Ask the owner to retire a project skill or a plugin: the skill and what it left behind move to .archive/; a plugin is turned off for the project.
+- `orchid skill merge <from> <into>`: Fold one project skill into another: propose the merged <into> first (skill propose --extends), then this asks to retire <from>.
+- `orchid skill residue <name>`: What a skill left in the project: files, mentions in docs, settings.
+- `orchid skill disable <name>`: Turn one skill off for this project (skillOverrides in .claude/settings.local.json; plugin skills go by their plugin).
+- `orchid skill enable <name>`: Turn one skill on for this project (skillOverrides in .claude/settings.local.json; plugin skills go by their plugin).
+- `orchid skill apply`: Add the skills the owner approved now (the daemon does this every minute).
+- `orchid recall [topic]`: What the project already knows about a topic: tasks and specs, the owner's answers, reasons given past warnings, runs, checkpoints, stream notes and active decisions. Short entries, each with where to read more.
+- `orchid decisions`: Decisions as data: find duplicates and conflicts, merge with the owner's approval.
+- `orchid decisions check`: Pairs to look at: active decisions on one topic (always), and ones with much the same text.
+- `orchid decisions pair <a> <b>`: The two decisions side by side, short: what each decided, so an agent can judge only this pair.
+- `orchid decisions distinct <a> <b>`: Record that two decisions were checked and are not duplicates, so the pair stops being flagged.
+- `orchid decisions merge <names>`: Ask the owner to replace these decisions with the merged draft. When approved, the draft becomes the decision and the old ones are marked superseded and archived.
+- `orchid decisions apply`: Carry out approved merges now (the daemon does this every minute).
+- `orchid decisions backfill`: Give decisions written before topics existed a first topic and status (from the title). Review the topics after.
 - `orchid skills`: Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.
 - `orchid supervise`: Run the supervisor and the Discord bot until stopped (Ctrl+C).
 <!-- /orchid:generated -->

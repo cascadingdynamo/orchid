@@ -1,5 +1,7 @@
 ---
 description: More fixes from the PR 2 test report. Answers reach the orchestrator without Discord.
+topic: more fixes test report
+status: active
 ---
 # 2026-12-04: More fixes from the PR 2 test report
 

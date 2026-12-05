@@ -1,6 +1,8 @@
 ---
 description: Feature requests become a short spec in the plan; acceptance criteria must map to changed tests.
 areas: building
+topic: specs features foundations large tasks
+status: active
 ---
 # 2026-12-05: Specs for features, foundations and large tasks
 

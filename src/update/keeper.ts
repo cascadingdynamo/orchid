@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
 import { applyUpdate, readUpdateState, RESTART_CODE, rollback, writeUpdateState, type Shell, type UpdateState } from "./update.js";
 
@@ -37,7 +37,10 @@ export function restoreLedgerBackups(projects: string[], since: number, log: (t:
       .sort((a, b) => b.t - a.t)[0];
     if (!newest) continue;
     const db = path.join(root, ".orchid", "orchid.db");
-    for (const ext of ["-wal", "-shm"]) rmSync(db + ext, { force: true });
+    // The ledger being replaced is kept, with its WAL, beside the backups (Orchid deletes nothing).
+    const kept = path.join(dir, `replaced-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+    mkdirSync(kept, { recursive: true });
+    for (const ext of ["", "-wal", "-shm"]) if (existsSync(db + ext)) renameSync(db + ext, path.join(kept, path.basename(db) + ext));
     copyFileSync(path.join(dir, newest.f), db);
     log(`Restored ${root}'s ledger from ${newest.f}.`);
   }

@@ -1,5 +1,7 @@
 ---
 description: Phase 5 Discord control. The bot mirrors the ledger by polling its events (every 2 seconds) and remembers the last event it handled, so a restart does not repost history.
+topic: phase 5 discord control
+status: active
 ---
 # 2026-12-04: Phase 5 Discord control
 

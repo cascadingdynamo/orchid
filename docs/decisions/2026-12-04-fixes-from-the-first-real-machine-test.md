@@ -1,5 +1,7 @@
 ---
 description: Fixes from the first real-machine test. The first local run (report on PR 1) found the supervised orchestrator blocked on every command, because Claude Code ignores a project's permission...
+topic: fixes first real-machine test
+status: active
 ---
 # 2026-12-04: Fixes from the first real-machine test
 

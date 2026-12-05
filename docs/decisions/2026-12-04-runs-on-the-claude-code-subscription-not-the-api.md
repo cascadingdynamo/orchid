@@ -1,5 +1,7 @@
 ---
 description: Runs on the Claude Code subscription, not the API. Marc asked that Orchid be a Claude Code tool on his subscription, not an API application.
+topic: runs claude code subscription api
+status: active
 ---
 # 2026-12-04: Runs on the Claude Code subscription, not the API
 

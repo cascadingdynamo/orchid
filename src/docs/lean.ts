@@ -1,3 +1,4 @@
+import { checkDecisions } from "./decisions.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
@@ -178,6 +179,7 @@ export function checkStructure(root: string, config: DocsConfig): DocFinding[] {
       out.push({ check: "structure", file, message: `${dated.length} decisions in one file. Keep one decision per file in ${config.decisions}/, so each is read alone (\`orchid adr add\` writes them that way).` });
     }
   }
+  out.push(...checkDecisions(root, config));
   return out;
 }
 
@@ -242,13 +244,14 @@ export const slugify = (title: string) =>
     .slice(0, 60);
 
 /** Write a new decision note, one decision per file. Returns its path relative to root. */
-export function writeDecision(root: string, config: DocsConfig, note: { title: string; description: string; body: string; areas?: string[]; date?: string }): string {
+export function writeDecision(root: string, config: DocsConfig, note: { title: string; description: string; body: string; areas?: string[]; date?: string; topic?: string }): string {
   const date = note.date ?? new Date().toISOString().slice(0, 10);
   const dir = path.join(root, config.decisions);
   mkdirSync(dir, { recursive: true });
   let rel = `${config.decisions}/${date}-${slugify(note.title)}.md`;
   for (let n = 2; existsSync(path.join(root, rel)); n++) rel = `${config.decisions}/${date}-${slugify(note.title)}-${n}.md`;
-  const fm = ["---", `description: ${note.description.replace(/\n/g, " ")}`, ...(note.areas?.length ? [`areas: ${note.areas.join(", ")}`] : []), "---", ""];
+  const topic = note.topic ?? note.title.toLowerCase().replace(/[^a-z0-9 -]+/g, " ").trim();
+  const fm = ["---", `description: ${note.description.replace(/\n/g, " ")}`, `topic: ${topic}`, "status: active", ...(note.areas?.length ? [`areas: ${note.areas.join(", ")}`] : []), "---", ""];
   writeFileSync(path.join(root, rel), `${fm.join("\n")}# ${date}: ${note.title}\n\n${note.body.trim()}\n`);
   return rel;
 }

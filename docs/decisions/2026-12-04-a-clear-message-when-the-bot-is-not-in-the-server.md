@@ -1,5 +1,7 @@
 ---
 description: A clear message when the bot is not in the server. Marc's step 5 hit Unknown Guild (10004) and got a raw discord.js stack trace.
+topic: clear message bot server
+status: active
 ---
 # 2026-12-04: A clear message when the bot is not in the server
 

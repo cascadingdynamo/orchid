@@ -1,5 +1,7 @@
 ---
 description: A forge interface: GitHub, GitLab, Gitea and Forgejo. Marc asked about GitLab and "other git sites", approved a forge interface with GitHub first and GitLab after adopt, then approved Gitea/Forgejo...
+topic: forge interface github gitlab gitea
+status: active
 ---
 # 2026-12-05: A forge interface: GitHub, GitLab, Gitea and Forgejo
 

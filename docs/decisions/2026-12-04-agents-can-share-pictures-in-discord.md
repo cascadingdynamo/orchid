@@ -1,5 +1,7 @@
 ---
 description: Agents can share pictures in Discord. Marc: "make it possible for an agent to pass a picture to discord".
+topic: agents can share pictures discord
+status: active
 ---
 # 2026-12-04: Agents can share pictures in Discord
 

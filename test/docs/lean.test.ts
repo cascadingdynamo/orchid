@@ -121,6 +121,6 @@ describe("lean docs", () => {
     expect(await cli("adr", "add", "Parse lazily", "--decision", "Parse on first use. It saves startup.", "--area", "parser")).toBe(0);
     const date = new Date().toISOString().slice(0, 10);
     const note = readFileSync(path.join(r, `docs/decisions/${date}-parse-lazily.md`), "utf8");
-    expect(note).toMatch(/^---\ndescription: Parse on first use\.\nareas: parser\n---\n/);
+    expect(note).toMatch(/^---\ndescription: Parse on first use\.\ntopic: parse lazily\nstatus: active\nareas: parser\n---\n/);
   });
 });

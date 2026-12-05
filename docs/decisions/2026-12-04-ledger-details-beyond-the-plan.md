@@ -1,5 +1,7 @@
 ---
 description: Ledger details beyond the plan. stalled is a real agent status.
+topic: ledger details beyond plan
+status: active
 ---
 # 2026-12-04: Ledger details beyond the plan
 

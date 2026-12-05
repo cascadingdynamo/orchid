@@ -1,6 +1,8 @@
 ---
 description: Warnings fire at the moment of action with file, line, rule and fix; going past one takes a logged reason.
 areas: all
+topic: warn-mode standard every gate
+status: active
 ---
 # 2026-12-05: The warn-mode standard for every gate
 

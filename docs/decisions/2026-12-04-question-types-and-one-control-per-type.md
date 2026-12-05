@@ -1,5 +1,7 @@
 ---
 description: Question types, and one control per type. Marc wanted polls, dropdowns, forms, reaction shortcuts, forum tags and a weekly review event (not voice notes), "clearly defined so agents aren't...
+topic: question types control per type
+status: active
 ---
 # 2026-12-04: Question types, and one control per type
 

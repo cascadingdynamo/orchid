@@ -1,5 +1,7 @@
 ---
 description: Orchid as a Claude Code plugin, and skills. Checked against the Claude Code plugin docs (plugins reference, marketplaces, settings) on 2026-12-04: .claude-plugin/plugin.json needs only name;...
+topic: claude code plugin skills
+status: active
 ---
 # 2026-12-04: Orchid as a Claude Code plugin, and skills
 

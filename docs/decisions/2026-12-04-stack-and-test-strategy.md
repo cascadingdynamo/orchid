@@ -1,5 +1,7 @@
 ---
 description: Stack and test strategy. TypeScript on Node 20+, ESM.
+topic: stack test strategy
+status: active
 ---
 # 2026-12-04: Stack and test strategy
 

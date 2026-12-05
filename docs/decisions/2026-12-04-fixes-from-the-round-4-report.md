@@ -1,5 +1,7 @@
 ---
 description: Fixes from the round 4 report. Round 4 tested 0b894d3, one commit before the round 3 fixes (395f516).
+topic: fixes round 4 report
+status: active
 ---
 # 2026-12-04: Fixes from the round 4 report
 

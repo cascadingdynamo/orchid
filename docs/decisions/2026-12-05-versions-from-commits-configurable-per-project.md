@@ -1,5 +1,7 @@
 ---
 description: Versions from commits, configurable per project. Marc approved versioning enforcement and asked that it be customizable ("Versions through orchid need to be customizable").
+topic: versions commits configurable per project
+status: active
 ---
 # 2026-12-05: Versions from commits, configurable per project
 

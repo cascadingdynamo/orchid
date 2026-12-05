@@ -1,5 +1,7 @@
 ---
 description: Fixes from the round 3 report. Marc's report (PR 2 comment) was from commit 1b24552, before the plan, slot and feed fixes above.
+topic: fixes round 3 report
+status: active
 ---
 # 2026-12-04: Fixes from the round 3 report
 

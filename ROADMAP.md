@@ -75,6 +75,8 @@ without help. Milestones and epics came later, through GitHub (phase 8). Not bui
   hosts. Each would be another adapter behind the forge interface.
 - **ChatGPT and Codex as a backend.** Deprioritized; the session runner interface stays clean
   for it.
+- **Telegram and other chat apps.** An alternative to Discord for some owners, in the same
+  bucket as ChatGPT for now; the chat interface (`ChatClient`) stays clean for it.
 
 ## Test locally
 

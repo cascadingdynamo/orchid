@@ -8,6 +8,7 @@ import { DEFAULT_REUSE, type ReuseConfig } from "./reuse/catalog.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS, type ChecksConfig, type PatternRule } from "./checks/rules.js";
 import { DEFAULT_USAGE, type UsageConfig } from "./streams/usage.js";
 import type { ClaudeCodeConfig } from "./update/versions.js";
+import type { SandboxConfig } from "./sandbox/sandbox.js";
 import { healthConfig, type HealthConfig } from "./maintenance/health-config.js";
 
 /** A kind of test, build or check run through `orchid run`. */
@@ -187,6 +188,14 @@ export interface OrchidConfig {
   comments: { maxRatio: number };
   /** Feature intake: plans that touch this many files (or more) need a spec, like features and foundations. */
   intake: { specFiles: number };
+  /** The time zone schedules read their times in (an IANA name such as "Europe/Berlin"). Default: the machine's. */
+  timeZone?: string;
+  /** Places stream commands can run instead of here: Docker images or SSH hosts, by name (src/sandbox/sandbox.ts). */
+  sandboxes?: Record<string, SandboxConfig>;
+  /** The sandbox every stream uses unless `orchid stream sandbox` names another or "off". Unset: streams run here. */
+  sandbox?: string;
+  /** Project skills: at most `cap` of them, and a retire question for one unused for `retireAfterDays`. */
+  skills: { cap: number; retireAfterDays: number };
   maintenance: {
     /** Fraction of stream-hours over the window kept for maintenance work. Default 0.2. */
     share: number;
@@ -248,6 +257,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   health: healthConfig(undefined),
   docs: docsConfig(undefined),
   intake: { specFiles: 5 },
+  skills: { cap: 10, retireAfterDays: 30 },
   modularity: { window: 6 },
   comments: { maxRatio: 0.35 },
   maintenance: { share: 0.2, windowDays: 7, sweepDays: 7, pollWinners: 2 },
@@ -293,6 +303,7 @@ export function loadConfig(root: string): OrchidConfig {
   }
   config.modularity = { ...DEFAULT_CONFIG.modularity, ...((raw as Partial<OrchidConfig>).modularity ?? {}) };
   config.comments = { ...DEFAULT_CONFIG.comments, ...((raw as Partial<OrchidConfig>).comments ?? {}) };
+  config.skills = { ...DEFAULT_CONFIG.skills, ...((raw as Partial<OrchidConfig>).skills ?? {}) };
   config.intake = { ...DEFAULT_CONFIG.intake, ...((raw as Partial<OrchidConfig>).intake ?? {}) };
   config.maintenance = { ...DEFAULT_CONFIG.maintenance, ...((raw as Partial<OrchidConfig>).maintenance ?? {}) };
   if (!(config.maintenance.share >= 0 && config.maintenance.share < 1)) throw new Error(`${CONFIG_FILE}: maintenance.share must be at least 0 and below 1`);
@@ -433,10 +444,14 @@ export function loadConfig(root: string): OrchidConfig {
  */
 export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments"]);
 
+/** Gates that block unless a project turns them down itself: deleting files needs the owner (Marc, 2026-12-05). */
+export const BLOCK_BY_DEFAULT: ReadonlySet<string> = new Set(["delete"]);
+
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
 export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, gate?: string): Enforcement {
   const own = gate && config.gates?.[gate];
   if (own) return own;
+  if (gate && BLOCK_BY_DEFAULT.has(gate)) return "block";
   if (gate && WARN_BY_DEFAULT.has(gate) && config.enforcement === "block") return "warn";
   return config.enforcement;
 }

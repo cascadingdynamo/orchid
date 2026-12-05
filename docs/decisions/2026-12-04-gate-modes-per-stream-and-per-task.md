@@ -1,5 +1,7 @@
 ---
 description: Gate modes per stream and per task. Marc asked for gate modes per stream, set by the orchestrator, and settled on this shape.
+topic: gate modes per stream per
+status: active
 ---
 # 2026-12-04: Gate modes per stream and per task
 

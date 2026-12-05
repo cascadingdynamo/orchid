@@ -1,5 +1,7 @@
 ---
 description: Round 3 fixes: plans, slots, and a readable #orchestrator. From Marc's round 3 run.
+topic: round 3 fixes plans slots
+status: active
 ---
 # 2026-12-04: Round 3 fixes: plans, slots, and a readable #orchestrator
 

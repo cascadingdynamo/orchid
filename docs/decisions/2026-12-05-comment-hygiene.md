@@ -1,6 +1,8 @@
 ---
 description: Change-log comments, commented-out code, unlinked TODOs, stale comments and comment growth are flagged.
 areas: all
+topic: comment hygiene comments say why
+status: active
 ---
 # 2026-12-05: Comment hygiene: comments say why
 
