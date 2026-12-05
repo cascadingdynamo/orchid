@@ -19,17 +19,24 @@ Decision:
 - **vitest `globalSetup` (test/global-setup.ts)** runs once in the main process before any
   worker. It records the real paths (`~/.local/state/orchid`, `~/.config/orchid`, the XDG and
   Windows equivalents, the files the parent's `ORCHID_ACCOUNT_DB`, `ORCHID_JOBS_DB`,
-  `ORCHID_ENV_FILE` name, and `<ORCHID_ROOT>/.orchid`) in `VITEST_ORCHID_PROTECTED`, deletes
-  every `ORCHID_*` variable, and points `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `LOCALAPPDATA` and
-  `APPDATA` at one temporary folder, removed at teardown. Workers and anything a test spawns
-  inherit that environment.
+  `ORCHID_ENV_FILE` name, `<ORCHID_ROOT>/.orchid`, and the main checkout's `.orchid`, which
+  `projectPaths(cwd, {})` finds even from a worktree) in `VITEST_ORCHID_PROTECTED`, as canonical
+  paths (symlinks resolved, lower case where the file system ignores case). It deletes every
+  `ORCHID_*` variable and points `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `LOCALAPPDATA`, `APPDATA`,
+  `HOME` and `USERPROFILE` at one temporary folder, removed at teardown. Moving `HOME` matters for
+  calls given a bare env object (`runCli(..., { env: {} })`): they fall back to `os.homedir()`,
+  which then lies inside the sandbox too, so plain file writes (the secrets file, update.json)
+  cannot reach the real home either. Workers and anything a test spawns inherit that environment.
+  Git in tests reads no global config any more; temp repos set their own user (test/helpers.ts).
 - **vitest `setupFiles` (test/setup-env.ts)** re-applies the same isolation before every test
   file and wraps `src/db/sqlite.ts` with `vi.mock`, so opening a database at a recorded real
   path throws "Test isolation: ...". A test that resolves the real state path fails loudly
   instead of writing it.
 - **Proof**: test/env/isolation.test.ts starts a nested vitest with a poisoned parent
-  environment (all six variables, a fake `XDG_STATE_HOME`) over test/env/isolation-probe.test.ts
-  and limit.test.ts, and checks the poisoned paths were never created.
+  environment (all six variables, a fake `XDG_STATE_HOME` and `HOME`) over
+  test/env/isolation-probe.test.ts and limit.test.ts, and checks the poisoned paths were never
+  created. The probe also runs `orchid run --queue` through `runCli` with `{ PATH }` only and
+  finds the job queue inside the sandbox.
 - **Not taken: stripping `ORCHID_*` in `orchid run` (src/jobs/run.ts).** The plan's
   redo-better item. Jobs are often `orchid` commands themselves (`orchid run look -- orchid
   check`), and those need `ORCHID_ROLE` (agent restrictions: `--force`, who may promote or
@@ -39,5 +46,7 @@ Decision:
   another Orchid-aware test suite appears.
 
 Consequences: the suite gives the same result inside and outside a supervised session, with no
-`env -u` wrapper. A test that needs an `ORCHID_*` variable passes it in an explicit `env`
-object (as the CLI tests already do) or sets it inside the test.
+`env -u` wrapper. A test that needs an `ORCHID_*` variable spreads `process.env` into an
+explicit env object and adds it there (`{ ...process.env, ORCHID_SUPERVISED: "1" }`, as
+test/hooks/hooks.test.ts does), so the sandboxed `XDG_*` and `HOME` come along, or sets it
+inside the test.

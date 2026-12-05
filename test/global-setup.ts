@@ -1,6 +1,7 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { mainRepoRoot } from "../src/git/worktrees.js";
 
 /**
  * Keep the test suite away from the owner's real Orchid state (bug #3).
@@ -11,8 +12,8 @@ import path from "node:path";
  * ~/.local/state/orchid/account.db, which the live supervisor reads for its stream cap.
  *
  * Vitest's global setup runs once, in the main process, before any worker starts: it notes the
- * real paths, removes every `ORCHID_*` variable and points the state and config folders at one
- * temporary folder. Workers inherit that environment; test/setup-env.ts re-applies it per file
+ * real paths, removes every `ORCHID_*` variable and points the state, config and home folders at
+ * one temporary folder. Workers inherit that environment; test/setup-env.ts re-applies it per file
  * and refuses to open a SQLite database at a real path.
  */
 
@@ -21,11 +22,50 @@ export const PROTECTED_VAR = "VITEST_ORCHID_PROTECTED";
 /** The suite's own state folder, standing in for ~/.local/state and ~/.config. */
 export const SANDBOX_VAR = "VITEST_ORCHID_SANDBOX";
 
-/** Folders and files holding real Orchid state for this environment and home folder. */
-export function protectedPaths(env: NodeJS.ProcessEnv, home = os.homedir()): string[] {
+/** The home folder the suite started with, before HOME pointed at the sandbox. */
+export const REAL_HOME_VAR = "VITEST_ORCHID_REAL_HOME";
+
+/** The home folder `env` names (HOME, or USERPROFILE on Windows), else the process's. */
+export function homeOf(env: NodeJS.ProcessEnv): string {
+  return (process.platform === "win32" ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) || os.homedir();
+}
+
+/** The project the suite runs in: its main checkout's root, as projectPaths(cwd, {}) finds it. */
+export function mainCheckout(cwd: string): string | undefined {
+  try {
+    return mainRepoRoot(cwd);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * One spelling per place on disk: symlinks resolved (through the deepest folder that exists, so
+ * a file not yet created still compares) and, where the file system ignores case, lower case.
+ */
+export function canonical(p: string): string {
+  let head = path.resolve(p);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      head = realpathSync.native(head);
+      break;
+    } catch {
+      const up = path.dirname(head);
+      if (up === head) break;
+      rest.unshift(path.basename(head));
+      head = up;
+    }
+  }
+  const out = path.join(head, ...rest);
+  return process.platform === "win32" || process.platform === "darwin" ? out.toLowerCase() : out;
+}
+
+/** Folders and files holding real Orchid state for this environment, home folder and project. */
+export function protectedPaths(env: NodeJS.ProcessEnv, home = homeOf(env), cwd?: string): string[] {
   const out = new Set<string>();
   const add = (p: string | undefined) => {
-    if (p) out.add(path.resolve(p));
+    if (p) out.add(canonical(p));
   };
   add(path.join(home, ".local", "state", "orchid"));
   add(path.join(home, ".config", "orchid"));
@@ -37,31 +77,40 @@ export function protectedPaths(env: NodeJS.ProcessEnv, home = os.homedir()): str
   add(env.ORCHID_JOBS_DB);
   add(env.ORCHID_ENV_FILE);
   if (env.ORCHID_ROOT) add(path.join(env.ORCHID_ROOT, ".orchid"));
+  // Without ORCHID_ROOT, projectPaths(process.cwd(), {}) finds the real ledger even from a worktree.
+  const project = cwd ? mainCheckout(cwd) : undefined;
+  if (project) add(path.join(project, ".orchid"));
   return [...out];
 }
 
-/** True when `file` is one of `guarded` or inside one of them. */
+/** True when `file` is one of `guarded` (canonical paths) or inside one of them. */
 export function isProtected(file: string, guarded: string[]): boolean {
   if (file === ":memory:" || file === "") return false;
-  const abs = path.resolve(file);
+  const abs = canonical(file);
   return guarded.some((g) => abs === g || abs.startsWith(g + path.sep));
 }
 
-/** Remove every ORCHID_* variable and send state and config lookups to `sandbox`. Changes `env`. */
+/**
+ * Remove every ORCHID_* variable and send state, config and home lookups to `sandbox`, so even a
+ * call given a bare env object ({} or {PATH}) resolves os.homedir() inside it. Changes `env`.
+ */
 export function isolateEnv(env: NodeJS.ProcessEnv, sandbox: string): NodeJS.ProcessEnv {
   for (const key of Object.keys(env)) if (key.startsWith("ORCHID_")) delete env[key];
   env.XDG_STATE_HOME = path.join(sandbox, "state");
   env.XDG_CONFIG_HOME = path.join(sandbox, "config");
   env.LOCALAPPDATA = path.join(sandbox, "localappdata");
   env.APPDATA = path.join(sandbox, "appdata");
+  env.HOME = path.join(sandbox, "home");
+  env.USERPROFILE = env.HOME;
+  mkdirSync(env.HOME, { recursive: true });
   env[SANDBOX_VAR] = sandbox;
   return env;
 }
 
-/** The real paths recorded so far, plus the ones `env` points at now. */
-export function guardedPaths(env: NodeJS.ProcessEnv): string[] {
+/** The real paths recorded so far, plus the ones `env` and `cwd` point at now. */
+export function guardedPaths(env: NodeJS.ProcessEnv, cwd?: string): string[] {
   const before = env[PROTECTED_VAR] ? (JSON.parse(env[PROTECTED_VAR]) as string[]) : [];
-  return [...new Set([...before, ...protectedPaths(env)])];
+  return [...new Set([...before, ...protectedPaths(env, homeOf(env), cwd)])];
 }
 
 /**
@@ -70,7 +119,10 @@ export function guardedPaths(env: NodeJS.ProcessEnv): string[] {
  */
 export function prepare(env: NodeJS.ProcessEnv, fresh = false): string {
   // A worker's XDG folders already point at the sandbox: only the global setup reads them as real.
-  if (fresh || !env[PROTECTED_VAR]) env[PROTECTED_VAR] = JSON.stringify(guardedPaths(env));
+  if (fresh || !env[PROTECTED_VAR]) {
+    env[REAL_HOME_VAR] = homeOf(env);
+    env[PROTECTED_VAR] = JSON.stringify(guardedPaths(env, process.cwd()));
+  }
   const sandbox = (!fresh && env[SANDBOX_VAR]) || mkdtempSync(path.join(os.tmpdir(), "orchid-test-state-"));
   isolateEnv(env, sandbox);
   return sandbox;
