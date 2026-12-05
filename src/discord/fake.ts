@@ -202,6 +202,7 @@ export class FakeChatClient implements ChatClient {
 
   async editMessage(channelId: string, messageId: string, content: string, buttons?: Button[]): Promise<void> {
     this.check();
+    this.apiError(messageId);
     const msg = this.sent.find((m) => m.id === messageId && m.channelId === channelId);
     if (!msg) throw new Error(`No message ${messageId}`);
     msg.content = content;
@@ -359,8 +360,20 @@ export class FakeChatClient implements ChatClient {
     return p;
   }
 
+  /** Discord API errors to throw for a message or thread id, as discord.js does (code, HTTP status). */
+  readonly apiErrors = new Map<string, { code?: number; status?: number; message?: string }>();
+  /** Every setPostTags call, by thread id. */
+  readonly tagCalls: string[] = [];
+
+  private apiError(id: string): void {
+    const e = this.apiErrors.get(id);
+    if (e) throw Object.assign(new Error(e.message ?? `Discord API error ${e.code ?? e.status}`), { code: e.code, status: e.status });
+  }
+
   async setPostTags(threadId: string, tagIds: string[]): Promise<void> {
     this.check();
+    this.tagCalls.push(threadId);
+    this.apiError(threadId);
     this.post(threadId).tagIds = tagIds;
   }
 

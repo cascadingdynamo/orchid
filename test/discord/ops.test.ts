@@ -416,6 +416,45 @@ describe("changing an answer and adding a note", () => {
   });
 });
 
+describe("Discord errors", () => {
+  it("forgets the Waiting on you message only when Discord says it is gone (10008)", async () => {
+    const t = await setup();
+    const waiting = () => t.client.inChannel("inbox").filter((m) => m.content.startsWith("**Waiting on you**"));
+    const id = t.ledger.getSetting("discord.waitingMessage")!;
+    t.client.apiErrors.set(id, { status: 503, message: "Service Unavailable" });
+    t.ledger.askQuestion({ text: "Ship it?" });
+    await t.bot.sync();
+    expect(t.ledger.getSetting("discord.waitingMessage")).toBe(id);
+    t.client.apiErrors.delete(id);
+    await t.bot.sync();
+    expect(waiting()).toHaveLength(1);
+    expect(waiting()[0]!.content).toContain("Ship it?");
+    t.client.apiErrors.set(id, { code: 10008, status: 404, message: "Unknown Message" });
+    t.ledger.askQuestion({ text: "And the docs?" });
+    await t.bot.sync();
+    expect(t.ledger.getSetting("discord.waitingMessage")).toBeUndefined();
+    await t.bot.sync();
+    expect(waiting()).toHaveLength(2);
+    expect(t.ledger.getSetting("discord.waitingMessage")).toBe(waiting()[1]!.id);
+  });
+
+  it("stops tagging a deleted post and backs off from an archived or forbidden one", async () => {
+    const t = await setup();
+    t.ledger.addTask({ id: "T1", title: "Lexer", status: "planned" });
+    t.ledger.addTask({ id: "T2", title: "Parser", status: "planned" });
+    t.ledger.addTask({ id: "T3", title: "Docs", status: "planned" });
+    await t.bot.sync();
+    const thread = (id: string) => t.ledger.getSetting(`forum:${id}`)!;
+    t.client.apiErrors.set(thread("T1"), { code: 10003, status: 404, message: "Unknown Channel" });
+    t.client.apiErrors.set(thread("T2"), { code: 50083, status: 400, message: "Thread is archived" });
+    t.client.apiErrors.set(thread("T3"), { code: 50013, status: 403, message: "Missing Permissions" });
+    for (const id of ["T1", "T2", "T3"]) t.ledger.updateTask(id, { status: "ready" });
+    t.client.tagCalls.length = 0;
+    for (let i = 0; i < 5; i++) await t.bot.sync();
+    for (const id of ["T1", "T2", "T3"]) expect(t.client.tagCalls.filter((x) => x === thread(id)), id).toHaveLength(1);
+  });
+});
+
 describe("forum tags", () => {
   it("give every task and stream status a state tag and a kind tag, and 'needs you' with an open question", async () => {
     const t = await setup();
