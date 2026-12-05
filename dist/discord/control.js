@@ -17,6 +17,8 @@ import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
 import { orchidRoot } from "../update/update.js";
 import { isFromOwner } from "./hello.js";
 import { Links, linkingClient } from "./links.js";
+import { archiveOldAttachments, attachmentLines, saveAttachments, tooBigReply, withAttachments } from "./attachments.js";
+import { OUTSIDE_REPLY, ProjectScope, scopedClient } from "./projects.js";
 import { prRequired } from "../streams/merge.js";
 import { projectForge } from "../forge/forge.js";
 /** How long an archived, locked or forbidden forum post is left before tagging it again. */
@@ -61,8 +63,21 @@ export async function setupChannels(client, names = DEFAULT_CHANNELS, opts = {})
     const ids = {};
     const byId = Boolean(client.channelInfo);
     let regather = false;
+    const others = opts.others;
+    // Name lookup when other projects may share the server: the channel list, read once.
+    let listed;
+    const findScoped = async (name, kind, parentId) => {
+        if (!client.listChannels)
+            return undefined;
+        const all = await (listed ??= client.listChannels());
+        const mine = (c) => (kind === "category" ? true : opts.category ? c.parentId === parentId : !(c.parentId && others.has(c.parentId)));
+        return all.find((c) => c.kind === kind && c.name === name && !others.has(c.id) && mine(c))?.id;
+    };
     // A saved id that still points at a channel of the right kind, the channel's details, or "gone".
     const check = async (id, kind) => {
+        // Another project's channel (saved before #22 was fixed) is not this project's to use.
+        if (id && others?.has(id))
+            return undefined;
         if (!id || !client.channelInfo)
             return undefined;
         const info = await client.channelInfo(id);
@@ -76,7 +91,7 @@ export async function setupChannels(client, names = DEFAULT_CHANNELS, opts = {})
             else {
                 let found;
                 try {
-                    found = known === "gone" ? undefined : await client.resolveCategory?.(opts.category);
+                    found = known === "gone" ? undefined : others ? await findScoped(opts.category, "category", undefined) : await client.resolveCategory?.(opts.category);
                 }
                 catch {
                     found = undefined;
@@ -115,7 +130,17 @@ export async function setupChannels(client, names = DEFAULT_CHANNELS, opts = {})
                 continue;
             }
             let found;
-            if (known !== "gone") {
+            if (known !== "gone" && others) {
+                // Inside the category it needs no move; with no category there is none to move into.
+                if (!opts.category || ids.category)
+                    found = await findScoped(name, kind, ids.category).catch(() => undefined);
+                if (found) {
+                    ids[key] = found;
+                    result.existing.push(label);
+                    continue;
+                }
+            }
+            else if (known !== "gone") {
                 try {
                     found = kind === "text" ? await client.resolveChannel(name) : (await client.resolveForum(name, [])).id;
                 }
@@ -185,6 +210,8 @@ export const COMMANDS = [
         ],
     },
 ];
+/** On the owner's message once its files are saved. */
+const CLIP = "📎";
 const URGENT = new Set(["inbox", "alerts"]);
 /**
  * Phase 5: Discord as the whole remote interface. Mirrors the ledger into channels
@@ -211,12 +238,18 @@ export class ControlBot {
     links;
     /** The client, with issue and PR numbers linked in everything it posts. */
     client;
+    /** When old attachment folders were last archived. */
+    archivedAt = 0;
+    /** This project's claims among the projects on the server, when several Orchids may share it. */
+    scope;
     constructor(client, options) {
         this.options = options;
         if (!options.ownerId)
             throw new Error("ownerId is required");
         const web = options.links ?? projectLinks(options.project.paths.root);
-        this.client = web ? linkingClient(client, web) : client;
+        this.scope = options.projects ? new ProjectScope(options.projects, client, options.project.paths.root, this.projectName) : undefined;
+        const events = this.scope ? scopedClient(client, this.scope) : client;
+        this.client = web ? linkingClient(events, web) : events;
         this.names = { ...DEFAULT_CHANNELS, ...options.channels };
         this.acks = new MessageAcks(client, { typingMs: options.typingMs });
         this.links = new Links(client, web);
@@ -241,14 +274,24 @@ export class ControlBot {
         // Channels by saved id; names matter only the first time (or for a client that cannot look ids up).
         const setup = await setupChannels(this.client, this.names, {
             store: ledgerChannelStore(this.ledger),
-            category: this.options.category ?? categoryName(this.options.label),
+            category: this.options.category ?? categoryName(this.scope ? this.projectName : this.options.label),
+            others: this.scope?.others(),
         });
         this.setup = setup;
+        this.scope?.claim(setup.ids);
+        // A name lookup across the whole server could find another project's channel: with others around, saved ids only.
         for (const key of ["inbox", "orchestrator", "alerts", "activity"]) {
-            this.ids[key] = setup.ids[key] ?? (await this.client.resolveChannel(this.names[key]));
+            const id = setup.ids[key] ?? (this.scope ? undefined : await this.client.resolveChannel(this.names[key]));
+            if (id)
+                this.ids[key] = id;
         }
         try {
-            this.forum = setup.ids.tasks && this.client.forumById ? await this.client.forumById(setup.ids.tasks, [...FORUM_TAGS]) : await this.client.resolveForum(this.names.tasks, [...FORUM_TAGS]);
+            if (setup.ids.tasks && this.client.forumById)
+                this.forum = await this.client.forumById(setup.ids.tasks, [...FORUM_TAGS]);
+            else if (this.scope)
+                throw new Error("it could not be set up");
+            else
+                this.forum = await this.client.resolveForum(this.names.tasks, [...FORUM_TAGS]);
         }
         catch (err) {
             await this.post("alerts", `No forum channel named ${this.names.tasks} (${err.message}). Task posts are off.`);
@@ -260,8 +303,11 @@ export class ControlBot {
         }
         for (const f of setup.failed)
             await this.post("alerts", `Could not set up ${f.name}: ${f.error}`);
-        if (this.options.shared?.registerCommands ?? true)
+        // Several Orchids on one server share one command set: register it only when it changed or is old.
+        if ((this.options.shared?.registerCommands ?? true) && (this.scope?.commandsDue(COMMANDS) ?? true)) {
             await this.client.registerCommands(COMMANDS);
+            this.scope?.commandsRegistered(COMMANDS);
+        }
         this.client.onMessage((m) => this.onOwnerMessage(m));
         this.client.onMessageEdit?.((m) => this.onOwnerEdit(m));
         this.client.onButton((press) => {
@@ -273,7 +319,18 @@ export class ControlBot {
         this.client.onFormSubmit?.((form) => this.onFormSubmit(form));
         this.client.onPollVote?.((vote) => (vote.channelId === this.ids.inbox ? this.onPollVote(vote) : undefined));
         this.client.onReaction?.((r) => this.onReaction(r));
-        this.client.onCommand((c) => {
+        this.client.onCommand(async (c) => {
+            if (this.scope) {
+                const where = await this.scope.route(c.channelId);
+                if (where === "mine")
+                    return this.onCommand(c.name, c.userId, c.options, c.reply, true);
+                // Used outside every project's channels: exactly one running Orchid answers.
+                if (where === "other" || !this.scope.answersOutside())
+                    return;
+                if (c.name !== "status" && this.scope.liveProjects().length > 1)
+                    return c.reply(OUTSIDE_REPLY, { ephemeral: true });
+                return this.onCommand(c.name, c.userId, c.options, c.reply, false);
+            }
             if (this.options.shared && !this.owns(c.channelId)) {
                 // A channel no project owns: the bot that registered the commands answers /orchid status for all.
                 const owned = (this.options.peers?.() ?? []).some((b) => b.owns(c.channelId));
@@ -303,6 +360,7 @@ export class ControlBot {
             clearInterval(this.timer);
         // Let a sync that is under way finish before the daemon closes the ledger (round 3 crash).
         await this.inFlight?.catch(() => { });
+        this.scope?.leave();
         // A shared client belongs to the daemon, which disconnects it once.
         if (!this.options.shared)
             await this.client.disconnect();
@@ -351,7 +409,7 @@ export class ControlBot {
         const threadOf = this.ledger.listQuestions().find((q) => q.discord_message_id === m.channelId);
         if (threadOf && this.canNote(threadOf)) {
             await this.acks.seen(m);
-            const problem = await this.addNote(threadOf.id, m.content);
+            const problem = await this.addNote(threadOf.id, withAttachments(m.content.trim(), await this.attach(m)));
             if (problem)
                 await this.acks.replyTo(m, problem);
             await this.acks.settle(m, problem ? FAILED : DONE);
@@ -360,13 +418,17 @@ export class ControlBot {
         if (m.channelId !== this.ids.orchestrator && m.channelId !== this.ids.inbox && !threadOf)
             return;
         const text = m.content.trim();
-        if (!text)
+        if (!text && !m.attachments?.length)
             return;
         await this.acks.seen(m);
+        const files = await this.attach(m);
         const replied = m.replyToId && m.channelId === this.ids.inbox ? this.ledger.listQuestions().find((q) => q.discord_message_id === m.replyToId) : undefined;
         const card = replied && (replied.status === "open" || this.canNote(replied)) ? replied : undefined;
         if (card) {
-            const problem = await this.answerFromReply(card.id, text);
+            // The words answer; the files go with the answer as a note, so "yes" plus a screenshot keeps both.
+            const problem = await this.answerFromReply(card.id, text || attachmentLines(files));
+            if (!problem && text && files.length)
+                await this.addNote(card.id, attachmentLines(files));
             if (problem)
                 await this.acks.replyTo(m, problem);
             await this.acks.settle(m, problem ? FAILED : DONE);
@@ -378,7 +440,29 @@ export class ControlBot {
             await this.acks.settle(m, FAILED);
             return;
         }
-        this.relay(m, text, "new");
+        if (!text && !files.length) {
+            await this.acks.settle(m, FAILED);
+            return;
+        }
+        this.relay(m, withAttachments(text, files), "new");
+    }
+    /**
+     * Save the owner's attachments into the project (src/discord/attachments.ts) and mark the
+     * message 📎. Files over the size cap or that failed get one short reply; `quiet` (an edit)
+     * says nothing again.
+     */
+    async attach(m, quiet = false) {
+        if (!m.attachments?.length)
+            return [];
+        const r = await saveAttachments(this.client, this.options.project.paths.dir, m.id, m.attachments);
+        if (quiet)
+            return r.saved;
+        if (r.saved.length)
+            await this.client.addReaction?.(m.channelId, m.id, CLIP).catch(() => { });
+        const problems = [r.tooBig.length ? tooBigReply(r.tooBig) : "", ...r.failed.map((f) => `Could not save ${f.name}: ${f.error}.`)].filter(Boolean);
+        if (problems.length)
+            await this.acks.replyTo(m, problems.join("\n"));
+        return r.saved;
     }
     /** Relayed messages whose turn has not finished, kept across restarts. */
     get queue() {
@@ -511,8 +595,11 @@ export class ControlBot {
         if (!isFromOwner(m, this.options.ownerId))
             return;
         const r = this.relayState(m.id);
-        const text = m.content.trim();
-        if (!r || !text || text === r.text)
+        if (!r)
+            return;
+        // The relayed text carries the files, so removing one is an edit like changing a word.
+        const text = withAttachments(m.content.trim(), await this.attach(m, true));
+        if (!text || text === r.text)
             return;
         this.saveRelay(m.id, { ...r, text });
         if (this.tickets.get(m.id)?.edit(text)) {
@@ -553,6 +640,10 @@ export class ControlBot {
         if (this.syncing || this.stopping)
             return;
         this.syncing = true;
+        if (Date.now() - this.archivedAt > 86_400_000) {
+            this.archivedAt = Date.now();
+            archiveOldAttachments(this.options.project.paths.dir);
+        }
         const run = this.syncOnce();
         this.inFlight = run;
         try {
@@ -1375,12 +1466,19 @@ export class ControlBot {
         this.updateStatus(items.length);
     }
     updateStatus(mine) {
+        const sup = this.options.supervisor?.status();
+        const state = sup?.limit ? "waiting for the usage limit" : sup?.state === "paused" ? "paused" : sup && sup.state !== "stopped" && sup.state !== "halted" ? "working" : "idle";
+        if (this.scope) {
+            // Each Orchid reports its own line; the presence joins every project's (one bot user for all).
+            // Reported even without a status line: it is also the project's heartbeat.
+            const presence = this.scope.presence(mine ? `${mine} waiting on you` : state);
+            this.client.setStatus?.(presence);
+            return;
+        }
         if (!this.client.setStatus)
             return;
         const peers = this.options.peers?.() ?? [this];
         const total = peers.reduce((n, b) => n + (b === this ? mine : b.waitingCount()), 0);
-        const sup = this.options.supervisor?.status();
-        const state = sup?.limit ? "waiting for the usage limit" : sup?.state === "paused" ? "paused" : sup && sup.state !== "stopped" && sup.state !== "halted" ? "working" : "idle";
         this.client.setStatus(total ? `${total} waiting on you` : state);
     }
     // ---- forum ----------------------------------------------------------------------

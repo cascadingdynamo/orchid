@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { loadConfig } from "./config.js";
 import { ControlBot, DEFAULT_CHANNELS } from "./discord/control.js";
+import { DiscordProjects } from "./discord/projects.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
@@ -65,6 +66,8 @@ export async function startDaemon(options) {
     const multi = options.projects.length > 1;
     const running = [];
     const timers = [];
+    const accountDb = (options.env ?? process.env).ORCHID_ACCOUNT_DB;
+    const discordProjects = options.chat ? (options.discordProjects ?? (accountDb ? new DiscordProjects(accountDb) : undefined)) : undefined;
     for (const [i, entry] of options.projects.entries()) {
         const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
         const config = loadConfig(project.paths.root);
@@ -85,6 +88,7 @@ export async function startDaemon(options) {
                 category: entry.category,
                 peers: multi ? () => running.flatMap((r) => (r.bot ? [r.bot] : [])) : undefined,
                 runOwnerCommand: (argv) => runAsOwner(project.paths.root, argv),
+                projects: discordProjects,
             });
             await bot.start();
             const setup = bot.setup;
@@ -472,6 +476,9 @@ export async function startDaemon(options) {
             }
             if (multi)
                 await options.chat?.client.disconnect();
+            // A record the daemon opened itself is closed with it; one passed in belongs to the caller.
+            if (discordProjects && !options.discordProjects)
+                discordProjects.close();
         },
     };
 }
