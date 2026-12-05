@@ -1,3 +1,4 @@
+import { consumeAnswer } from "../ledger/answers.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { DEFAULT_RATIO, translate } from "../streams/ratio.js";
 import { describeWhen, nextRun, parseWhen, type When } from "./when.js";
@@ -224,7 +225,7 @@ export function tick(ledger: Ledger, now: number, usage: () => UsageView, timeZo
     if (occ && occ.due !== next && !occ.deferUntil) occ = null;
     // An answer to the question for this occurrence decides it.
     if (occ?.question !== undefined) {
-      const q = ledger.getQuestion(occ.question);
+      const q = consumeAnswer(ledger, occ.question);
       if (q && q.status !== "open") {
         const answer = (q.answer ?? "").toLowerCase();
         if (answer.startsWith("skip") || q.status !== "answered") {

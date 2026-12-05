@@ -1,3 +1,4 @@
+import { consumeAnswer } from "../ledger/answers.js";
 import { learnRatio } from "../streams/ratio.js";
 import { SECRET_VARS } from "../setup/env.js";
 import { randomUUID } from "node:crypto";
@@ -854,7 +855,7 @@ export class Supervisor {
     const limit = this.limit;
     if (!limit || this._state !== "limited") return;
     if (limit.questionId !== undefined) {
-      const q = this.ledger.getQuestion(limit.questionId);
+      const q = consumeAnswer(this.ledger, limit.questionId);
       if (q?.status === "answered" && q.answer === RESUME_NOW) {
         this.resumeFromLimit("manual");
         return;
@@ -964,7 +965,7 @@ export class Supervisor {
           // on a change goes to the orchestrator as a new decision instead of replacing this.
           const notes = q.notes.length ? ` Their note${q.notes.length === 1 ? "" : "s"}: ${q.notes.join(" / ")}` : "";
           messages.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}.${notes}`);
-          ledger.markActed(q.id);
+          consumeAnswer(ledger, q);
         }
       } else if (e.kind === "stream.merge_approved") {
         const stream = ledger.getStream(String(e.payload.stream));

@@ -1,3 +1,4 @@
+import { consumeAnswer } from "../ledger/answers.js";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import type { OrchidConfig } from "../config.js";
@@ -153,6 +154,7 @@ export function applyPoll(ledger: Ledger, config: OrchidConfig): string[] {
   for (const q of ledger.listQuestions().filter((x) => x.agent_id?.startsWith("maintenance-poll:") && x.status === "answered")) {
     if (ledger.getSetting(`poll.applied:${q.id}`)) continue;
     ledger.setSetting(`poll.applied:${q.id}`, "1");
+    consumeAnswer(ledger, q);
     const closed = ledger.listEvents({ kind: "question.poll_closed", limit: 100_000 }).filter((e) => e.payload.id === q.id).at(-1);
     const counts = (closed?.payload.counts as number[] | undefined) ?? [];
     const picked = (q.answer ?? "").split(",").map((x) => x.trim()).filter(Boolean);

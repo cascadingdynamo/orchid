@@ -41,4 +41,9 @@ sign that Orchid had read a message, it felt slow.
   reverting is a new request. Notes attach for `questions.noteWindowMinutes` (10); later words are new
   input for the orchestrator.
 
+Every consumer of an answer (the supervisor's relay, the daemon's loops, the gates) reads it through
+`consumeAnswer` (src/ledger/answers.ts), which marks it acted on, so a change inside the window always
+becomes an undo request. Relayed owner messages are kept in the ledger (`relay:<id>`, `reply:<id>`,
+`relay.latest:<channel>`), so edits are still followed after a restart.
+
 Migration 6 adds `subject`, `action`, `unblocks`, `acted_at` and `notes` to questions.

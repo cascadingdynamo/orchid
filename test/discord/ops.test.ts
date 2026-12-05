@@ -9,6 +9,7 @@ import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { Supervisor } from "../../src/supervisor/supervisor.js";
 import { FakeSessionProbe, tempRepo } from "../helpers.js";
+import { approvedProposals } from "../../src/release/propose.js";
 
 const OWNER = "owner-1";
 const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-act" };
@@ -122,6 +123,21 @@ describe("owner edits", () => {
     const received = t.runner.current!.received.join("\n");
     expect(received).toContain("use blue");
     expect(received).not.toContain("use red");
+    await t.supervisor!.stop();
+  });
+
+  it("follows an edit after a restart, from what the ledger kept", async () => {
+    const t = await setup({ supervised: true });
+    const id = await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "plan the parser" });
+    await waitFor(() => reactionsOn(t, id).includes("✅"), "answered");
+    await t.bot.stop();
+    // A new process: a fresh bot and client over the same ledger.
+    const client = new FakeChatClient(CHANNELS, ["tasks"]);
+    const bot = new ControlBot(client, { ownerId: OWNER, project: t.project, supervisor: t.supervisor, pollMs: 0, typingMs: 5 });
+    await bot.start();
+    await client.editIncoming({ id, channelId: "c-orch", authorId: OWNER, authorIsBot: false, content: "plan the lexer" });
+    await waitFor(() => (client.reactionsOn.get(id) ?? []).includes("✅"), "revised");
+    expect(t.runner.current!.received.at(-1)).toContain("The owner edited their last message (you already answered it): plan the lexer");
     await t.supervisor!.stop();
   });
 
@@ -265,6 +281,24 @@ describe("changing an answer and adding a note", () => {
     const msg = t.client.sent.find((m) => m.id === card)!;
     expect(msg.content).toContain("↪️ Changed from **Approved** after it was acted on");
     await waitFor(() => t.client.inChannel("inbox").some((m) => m.replyTo === card), "answer under the card");
+    await t.supervisor!.stop();
+  });
+
+  it("marks an answer acted on when the release loop uses it, so a change becomes an undo request", async () => {
+    const t = await setup({ supervised: true });
+    const q = t.ledger.askQuestion({ agent_id: "release:M1", kind: "confirm", text: "Milestone M1 is complete. Release v1.2.0?" });
+    t.ledger.setSetting("release.proposals", JSON.stringify([{ milestone: "M1", status: "asked", question: q.id, version: "1.2.0", at: new Date().toISOString() }]));
+    await t.bot.sync();
+    const card = t.ledger.getQuestion(q.id)!.discord_message_id!;
+    await t.client.press(card, `q:${q.id}:approve`, OWNER);
+    expect(t.ledger.getQuestion(q.id)!.acted_at).toBeNull();
+    expect(approvedProposals(t.ledger).map((p) => p.milestone)).toEqual(["M1"]);
+    expect(t.ledger.getQuestion(q.id)!.acted_at).not.toBeNull();
+    await t.client.press(card, `q:${q.id}:change`, OWNER);
+    await t.client.press(card, `q:${q.id}:reject`, OWNER);
+    expect(t.ledger.listEvents({ kind: "question.answer_changed" }).at(-1)!.payload).toMatchObject({ from: "Approved", to: "Rejected", outcome: "relay" });
+    await waitFor(() => t.runner.current!.received.some((m) => m.includes("changed their answer")), "undo request");
+    expect(t.runner.current!.received.find((m) => m.includes("changed their answer"))).toMatch(/a published release is marked superseded/);
     await t.supervisor!.stop();
   });
 

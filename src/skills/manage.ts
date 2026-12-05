@@ -1,3 +1,4 @@
+import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -20,7 +21,6 @@ import { readSkill, type Skill, type SkillsReport } from "./skills.js";
 
 export const SKILL_PREFIX = "orchid-";
 export const DRAFTS = ".orchid/skills/drafts";
-const YES = /^(y|yes|approve|approved|ok)$/i;
 
 // ---- usage ------------------------------------------------------------------
 
@@ -137,7 +137,8 @@ export function applyProposals(ledger: Ledger, root: string, now = new Date()): 
     if (!q.agent_id?.startsWith("skill-proposal:") || q.status === "open") continue;
     const p = getProposal(ledger, q.agent_id.slice("skill-proposal:".length));
     if (!p || p.status !== "asked" || p.question !== q.id) continue;
-    if (q.status !== "answered" || !YES.test((q.answer ?? "").trim())) {
+    consumeAnswer(ledger, q);
+    if (!isYes(q)) {
       ledger.setSetting(proposalKey(p.name), JSON.stringify({ ...p, status: "refused" }));
       ledger.logEvent("skill.refused", { name: p.name }, "owner");
       continue;

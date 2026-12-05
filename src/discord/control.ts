@@ -456,10 +456,21 @@ export class ControlBot {
     this.relay(m, text, "new");
   }
 
-  /** Owner messages relayed to the orchestrator, by message id: to follow edits of them. */
-  private readonly relayed = new Map<string, { channelId: string; text: string; ticket?: HumanTicket; done: boolean }>();
-  /** The newest relayed owner message in each channel. */
-  private readonly latest = new Map<string, string>();
+  /** Tickets of relayed messages still in this process; the rest of a relay's state is in the ledger. */
+  private readonly tickets = new Map<string, HumanTicket>();
+
+  /**
+   * A relayed owner message, kept in the ledger (`relay:<message id>`, with `reply:<id>` for the
+   * answer and `relay.latest:<channel>`), so an edit after a restart is still followed.
+   */
+  private relayState(id: string): { channelId: string; text: string; done: boolean } | undefined {
+    const raw = this.ledger.getSetting(`relay:${id}`);
+    return raw ? (JSON.parse(raw) as { channelId: string; text: string; done: boolean }) : undefined;
+  }
+
+  private saveRelay(id: string, state: { channelId: string; text: string; done: boolean }): void {
+    this.ledger.setSetting(`relay:${id}`, JSON.stringify(state));
+  }
 
   /**
    * Send the owner's words to the orchestrator and follow them to the answer. "new" posts the
@@ -470,14 +481,17 @@ export class ControlBot {
     if (!sup) return;
     const since = this.ledger.lastEventId();
     const ticket = sup.sendFromHuman(text, true);
-    this.relayed.set(m.id, { channelId: m.channelId, text: original, ticket: ticket ?? undefined, done: false });
-    this.latest.set(m.channelId, m.id);
+    this.saveRelay(m.id, { channelId: m.channelId, text: original, done: false });
+    this.ledger.setSetting(`relay.latest:${m.channelId}`, m.id);
     if (!ticket) return;
+    this.tickets.set(m.id, ticket);
     void this.acks
       .follow(m, ticket, mode === "new" ? this.queuedLine() : undefined, (reply) => this.postAnswer(m, reply, mode, since))
       .then(() => {
-        const r = this.relayed.get(m.id);
-        if (r) r.done = true;
+        if (this.tickets.get(m.id) === ticket) this.tickets.delete(m.id);
+        if (this.stopping) return;
+        const r = this.relayState(m.id);
+        if (r) this.saveRelay(m.id, { ...r, done: true });
       });
   }
 
@@ -549,17 +563,18 @@ export class ControlBot {
    */
   private async onOwnerEdit(m: ChatMessage): Promise<void> {
     if (!isFromOwner(m, this.options.ownerId)) return;
-    const r = this.relayed.get(m.id);
+    const r = this.relayState(m.id);
     const text = m.content.trim();
     if (!r || !text || text === r.text) return;
-    r.text = text;
-    if (r.ticket?.edit(text)) return;
+    this.saveRelay(m.id, { ...r, text });
+    if (this.tickets.get(m.id)?.edit(text)) return;
     await this.acks.again(m);
-    const newest = this.latest.get(m.channelId) === m.id;
+    const newest = this.ledger.getSetting(`relay.latest:${m.channelId}`) === m.id;
+    // After a restart a message that was never answered is gone from the queue: it is answered as a correction.
     if (r.done && newest) {
       this.relay(m, `The owner edited their last message (you already answered it): ${text}\nRevise your answer. If you already acted on the old text, say what you changed or undid, or ask if undoing it is not safe. If your answer stands, reply only: No change.`, "revise", text);
     } else {
-      this.relay(m, `${r.done ? "The owner corrected an earlier message" : "The owner edited the message you are answering"}: ${text}`, "new", text);
+      this.relay(m, `${this.tickets.has(m.id) ? "The owner edited the message you are answering" : "The owner corrected an earlier message"}: ${text}`, "new", text);
     }
   }
 
