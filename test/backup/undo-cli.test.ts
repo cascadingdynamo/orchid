@@ -28,7 +28,7 @@ describe("orchid undo and orchid restore", () => {
     git(wt, "commit", "-qm", "first");
     const before = git(wt, "rev-parse", "HEAD").trim();
     const snap = backupNow(repo, wt, {});
-    const ask = { kind: "destructive" as const, command: "git commit --amend -m second", cwd: wt, agent: "w1", what: "rewrites the last commit", risk: "rewrites git history", recommend: ALLOW, why: "own unpushed work", snapshot: snap?.ref };
+    const ask = { kind: "destructive" as const, command: "git commit --amend -m second", cwd: wt, agent: "w1", what: "rewrites the last commit", risk: "rewrites git history", recommend: ALLOW as typeof ALLOW, why: "own unpushed work", snapshot: snap?.ref };
     const q = requestApproval(project.ledger, ask).question;
     expect(q.text).toContain("Latest snapshot: refs/snapshots/");
     project.ledger.answerQuestion(q.id, ALLOW, OWNER);

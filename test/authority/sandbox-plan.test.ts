@@ -1,0 +1,140 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { agentSandboxConfig, ALLOW, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, sandboxPlan, sandboxSupport, worktreesRoot } from "../../src/authority/index.js";
+import { addStreamWorktree, adminOf, prepareRepoForSandbox, worktreeGitEnv } from "../../src/git/admin.js";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { restrictedTier } from "../../src/supervisor/restricted.js";
+import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+
+const supported = { supported: true, missing: [] };
+
+describe("the sandbox options", () => {
+  it("allows writes only to worktrees, checks, caches and tmp; denies the main checkout, .orchid and git's control files", () => {
+    const home = tempDir();
+    const root = path.join(home, "code", "proj");
+    mkdirSync(path.join(root, ".git", "hooks"), { recursive: true });
+    writeFileSync(path.join(root, ".git", "config"), "");
+    writeFileSync(path.join(root, "README.md"), "");
+    writeFileSync(path.join(root, "package-lock.json"), "{}");
+    mkdirSync(worktreesRoot(root));
+    const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home, tmp: "/tmp", platform: "linux", support: supported, env: {}, pointers: [] });
+    const s = plan.settings!;
+    expect(plan.mode).toBe("sandboxed");
+    expect(s).toMatchObject({ enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false, excludedCommands: [] });
+    expect(s.filesystem.allowWrite).toEqual(expect.arrayContaining([worktreesRoot(root), `${root}-checks`, "/tmp"]));
+    expect(s.filesystem.denyWrite).toEqual(expect.arrayContaining([path.join(root, "README.md"), path.join(root, ".orchid"), path.join(root, ".git", "config"), path.join(root, ".git", "hooks")]));
+    // A deny on a path that does not exist leaves a placeholder git cannot read: only real paths.
+    expect(s.filesystem.denyWrite).not.toContain(path.join(root, ".git", "packed-refs"));
+    expect(s.filesystem.denyRead).toEqual(expect.arrayContaining([path.join(home, ".ssh"), path.join(home, ".config", "gh"), path.join(home, "code")]));
+    expect(s.filesystem.allowRead).toEqual(expect.arrayContaining([root, worktreesRoot(root)]));
+    expect(s.network.allowedDomains).toEqual(["registry.npmjs.org"]);
+    expect(s.network.allowedDomains.some((d) => /github|gitlab/.test(d))).toBe(false);
+    expect(plan.env.npm_config_cache).toContain(".agent-cache");
+  });
+
+  it("takes the owner's domains, extra writes and denied reads", () => {
+    const root = tempRepo();
+    const config = agentSandboxConfig({ allowedDomains: ["pypi.org"], extraWrite: ["/opt/data"], extraDenyRead: ["~/secrets"] }, "c.json");
+    const s = sandboxPlan({ root, config, base: "main", remote: "origin", support: supported, pointers: [] }).settings!;
+    expect(s.network.allowedDomains).toEqual(["pypi.org"]);
+    expect(s.filesystem.allowWrite).toContain("/opt/data");
+    expect(s.filesystem.denyRead.some((p) => p.endsWith("/secrets"))).toBe(true);
+  });
+
+  it("validates the owner's keys", () => {
+    expect(() => agentSandboxConfig({ allowedDomains: ["*"] }, "c.json")).toThrow();
+    expect(() => agentSandboxConfig({ extraWrite: ["relative/path"] }, "c.json")).toThrow();
+    expect(() => agentSandboxConfig({ unknown: 1 }, "c.json")).toThrow();
+    expect(agentSandboxConfig({ required: false, restricted: { allow: ["npm test"] } }, "c.json")).toMatchObject({ required: false, restricted: { allow: ["npm test"] } });
+  });
+
+  it("refuses where there is no sandbox unless the owner turned the requirement off", () => {
+    const root = tempRepo();
+    const none = { supported: false, missing: [], reason: "native Windows has no sandbox" };
+    expect(sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", support: none }).mode).toBe("refused");
+    const restricted = sandboxPlan({ root, config: { ...DEFAULT_AGENT_SANDBOX, required: false }, base: "main", remote: "origin", support: none });
+    expect(restricted.mode).toBe("restricted");
+    expect(restricted.settings).toBeUndefined();
+  });
+
+  it("knows which platforms have a sandbox and how to install the missing parts", () => {
+    expect(sandboxSupport("darwin", () => false).supported).toBe(true);
+    expect(sandboxSupport("win32", () => true).supported).toBe(false);
+    const linux = sandboxSupport("linux", (n) => n === "bwrap");
+    expect(linux).toMatchObject({ supported: false, missing: ["socat"] });
+    expect(installHelp(linux).join("\n")).toMatch(/pacman -S bubblewrap socat[\s\S]*apt install bubblewrap socat[\s\S]*AppArmor/);
+  });
+});
+
+describe("stream worktrees under the sandbox", () => {
+  it("moves the admin folder where agents can write, and pins Orchid's own git to the folders it made", () => {
+    const root = tempRepo();
+    prepareRepoForSandbox(root, "main", "origin");
+    const into = path.join(worktreesRoot(root), ".git-admin");
+    const wt = path.join(worktreesRoot(root), "s1");
+    addStreamWorktree(root, wt, "orchid/s1", "HEAD", into);
+    expect(path.dirname(adminOf(wt)!)).toBe(into);
+    git(wt, "status");
+    expect(git(root, "worktree", "list")).toContain(wt);
+    expect(worktreeGitEnv(root, wt, into)).toEqual({ GIT_DIR: path.join(into, "s1"), GIT_COMMON_DIR: path.join(root, ".git"), GIT_WORK_TREE: wt });
+    // An agent pointing its .git file elsewhere does not get Orchid's git to follow.
+    const evil = tempDir();
+    writeFileSync(path.join(wt, ".git"), `gitdir: ${evil}\n`);
+    expect(() => worktreeGitEnv(root, wt, into)).toThrow(/refusing/);
+    const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", support: supported });
+    expect(plan.settings!.filesystem.denyWrite).toContain(path.join(wt, ".git"));
+  });
+});
+
+describe("restricted mode tiers", () => {
+  const scope = (place: string) => ({ place, cwd: place, allow: ["npm test"], hookCommand: "orchid" });
+  it("runs reads, Orchid and the owner's exact list without asking", () => {
+    const place = tempDir();
+    expect(restrictedTier("git status && ls -la", scope(place))).toEqual({ tier: "auto" });
+    expect(restrictedTier("orchid task list", scope(place))).toEqual({ tier: "auto" });
+    expect(restrictedTier("npm   test", scope(place))).toEqual({ tier: "auto" });
+    // Exact match only: no prefixes.
+    expect(restrictedTier("npm test -- --update", scope(place)).tier).toBe("ask");
+  });
+  it("asks for the rest, with what it does and why it is risky", () => {
+    const place = tempDir();
+    expect(restrictedTier("npm install left-pad", scope(place))).toMatchObject({ tier: "ask", what: expect.stringContaining("installs") });
+    expect(restrictedTier("node -e 'x'", scope(place))).toMatchObject({ tier: "ask", what: expect.stringContaining("inline") });
+    expect(restrictedTier("curl https://example.com", scope(place))).toMatchObject({ tier: "ask", what: expect.stringContaining("network") });
+  });
+  it("never writes outside the agent's place, even with a yes", () => {
+    const place = tempDir();
+    expect(restrictedTier("echo x > /etc/passwd", scope(place)).tier).toBe("never");
+    expect(restrictedTier("cp a.txt /var/b.txt", scope(place)).tier).toBe("never");
+    expect(restrictedTier("echo x > out.txt 2>&1", scope(place)).tier).not.toBe("never");
+  });
+});
+
+describe("per-command approvals", () => {
+  const ask = (command: string) => ({ kind: "restricted" as const, command, cwd: "/w", agent: "w1", what: "x", risk: "y", recommend: DENY as typeof DENY, why: "z" });
+  it("asks once per invocation, covers one run, and asks again for the next", () => {
+    const project = new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe());
+    const l = project.ledger;
+    const first = requestApproval(l, ask("make deploy"));
+    expect(first.status).toBe("pending");
+    expect(first.question.options).toEqual([ALLOW, DENY]);
+    expect(first.question.text).toContain("make deploy");
+    expect(first.question.text).toContain("In: /w");
+    expect(requestApproval(l, ask("make deploy")).question.id).toBe(first.question.id);
+    l.answerQuestion(first.question.id, ALLOW, OWNER);
+    expect(requestApproval(l, ask("make deploy")).status).toBe("approved");
+    expect(requestApproval(l, ask("make deploy")).status).toBe("pending");
+    // A different folder or agent is a different invocation.
+    expect(approvalTag({ command: "make deploy", cwd: "/w", agent: "w1" })).not.toBe(approvalTag({ command: "make deploy", cwd: "/w", agent: "w2" }));
+  });
+  it("returns a Deny, and an agent's own answer approves nothing", async () => {
+    const project = new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe());
+    const l = project.ledger;
+    const q = requestApproval(l, ask("rm -rf build")).question;
+    expect(() => l.answerQuestion(q.id, ALLOW, { kind: "agent", id: "w1" } as never)).toThrow(/Only the owner/);
+    expect((await awaitApproval(l, ask("rm -rf build"), { waitMs: 30, pollMs: 5 })).status).toBe("pending");
+    l.answerQuestion(q.id, DENY, OWNER);
+    expect((await awaitApproval(l, ask("rm -rf build"), { waitMs: 30, pollMs: 5 })).status).toBe("denied");
+  });
+});
