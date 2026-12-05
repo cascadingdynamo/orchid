@@ -93,6 +93,31 @@ Each project then uses prefixed channels (`#app-inbox`, `app-tasks`, and so on) 
 its entry sets `channels`, and its own category, `Orchid · app`, unless its entry sets
 `category` (a name, or `false` for none).
 
+One bot serves every project, and each project's commands work in its own channels.
+`/orchid status` shows the project whose channel you are in, then a line for every project.
+`/orchid status project:site` shows one project in full, from any channel. Used in a channel no
+project owns, it lists every project.
+
+### One Claude account across projects
+
+Usage limits belong to your Claude login, not to a project, so `orchid supervise` keeps an
+account file next to the job queue (`~/.local/state/orchid/account.db`, or `ORCHID_ACCOUNT_DB`).
+Every project reads and writes the same file:
+
+- **Readings and limits are shared.** A quiet project paces by its busy neighbour's usage
+  readings. When one project hits the usage limit, the others open no new streams until it
+  resets.
+- **Slots are shared.** The account's total is `usage.accountStreams`, or by default the
+  largest `maxStreams` of the running projects, lowered by the usage budget. Each project still
+  keeps its own `maxStreams` as well.
+- **Fair shares.** Free slots go first to the waiting projects furthest below their fair share
+  (by `usage.share`, default 1), and between equals to the higher `usage.priority` (default 0).
+  A project alone can use every free slot. Nothing is taken back from it: slots return to the
+  line as its streams end. So a busy project cannot starve a waiting one, but nothing is wasted
+  while the others are idle.
+- **The job queue** (`orchid run`) has always been machine-wide, so test runs and the one heavy
+  slot are shared by every project.
+
 ## Channels by id, in a category
 
 Orchid finds each channel by name only the first time. It then saves the ids of the category,

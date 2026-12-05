@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
-import { readingBudget } from "../streams/usage.js";
+import { readingBudget, type UsageReading } from "../streams/usage.js";
+import { accountFromEnv } from "../streams/account.js";
 import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
@@ -354,6 +355,8 @@ export class Supervisor {
           this.ledger.setSetting("usage.last", reading);
           // One reading per window, so the budget can pace the 5-hour and 7-day windows together.
           if (event.limit.window) this.ledger.setSetting(`usage.window.${event.limit.window}`, reading);
+          // The account is shared by every project on this login: other projects pace by this too.
+          accountFromEnv(this.options.env ?? process.env)?.saveReading(JSON.parse(reading) as UsageReading);
         }
         if (event.limit.status === "allowed_warning" && this.warnedLimitWindow !== event.limit.window) {
           // Claude Code warns early; tell the owner only when the budget (pace, limits in the config) actually slows Orchid.
@@ -770,6 +773,7 @@ export class Supervisor {
 
   private saveLimit(): void {
     this.ledger.setSetting(LIMIT_KEY, this.limit ? JSON.stringify(this.limit) : undefined);
+    accountFromEnv(this.options.env ?? process.env)?.setLimit(this.limit?.resumeAt);
   }
 
   private startLimitTimer(): void {

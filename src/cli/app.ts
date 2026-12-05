@@ -710,7 +710,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const critical = tasks.some((t) => p.ledger.getTask(t)?.severity === "critical");
       const waitingOn = (opts.depends ?? []).filter((d: string) => p.ledger.getStream(d)?.status !== "merged");
       if (!waitingOn.length) {
-        const check = canOpen(p.ledger, config, opts.lane, { critical });
+        const check = canOpen(p.ledger, config, opts.lane, { critical, root: p.paths.root });
         if (!check.ok) {
           if (opts.force && deps.env.ORCHID_ROLE) throw new Error("--force is for the owner, not for agents.");
           const event = { gate: "slots", stream: name, lane: opts.lane, reason: check.reason };
@@ -1478,6 +1478,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return;
       }
       const { startDaemon, loadProjects } = await import("../daemon.js");
+      // One Claude login is shared by every project on the machine: pace and cap across them all.
+      // Sessions inherit this, so `orchid stream open` in any project sees the same account.
+      if (!deps.env.ORCHID_ACCOUNT_DB) {
+        const { defaultAccountDbPath } = await import("../streams/account.js");
+        deps.env.ORCHID_ACCOUNT_DB = defaultAccountDbPath(deps.env);
+      }
+      process.env.ORCHID_ACCOUNT_DB ??= deps.env.ORCHID_ACCOUNT_DB;
       const projects = opts.projects
         ? loadProjects(path.resolve(deps.cwd, opts.projects))
         : [{ name: path.basename(projectPaths(deps.cwd, deps.env).root), root: projectPaths(deps.cwd, deps.env).root }];

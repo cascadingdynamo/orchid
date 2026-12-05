@@ -15,6 +15,8 @@ import { GhIssueSource, type IssueSource } from "./github/issues.js";
 import { formatRecordResult, recordOptions, syncGitHub, type ProjectBoard } from "./github/record.js";
 import { readUpdateState, realShell, writeUpdateState, type Shell } from "./update/update.js";
 import { checkDocs } from "./docs/docs.js";
+import { accountFromEnv } from "./streams/account.js";
+import { reportClaim } from "./streams/next.js";
 import { approvedProposals, proposeReleases, settleProposal } from "./release/propose.js";
 import { GhReleasePublisher, type ReleasePublisher } from "./release/publisher.js";
 import { runRelease } from "./release/release.js";
@@ -133,6 +135,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         pollMs: options.pollMs,
         shared: multi ? { registerCommands: i === 0 } : undefined,
         category: entry.category,
+        peers: multi ? () => running.flatMap((r) => (r.bot ? [r.bot] : [])) : undefined,
       });
       await bot.start();
       const setup = bot.setup;
@@ -284,6 +287,23 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
     }
   };
+  // Each project's claim on the account's shared slots, kept fresh so a project with open
+  // streams is not mistaken for a stopped one (claims expire after 15 minutes).
+  const claims = () => {
+    const account = accountFromEnv(options.env ?? process.env);
+    if (!account) return;
+    for (const r of running) {
+      try {
+        reportClaim(r.project.ledger, loadConfig(r.project.paths.root), r.project.paths.root, account);
+      } catch (err) {
+        log(`[${r.entry.name}] account claim failed: ${(err as Error).message}`);
+      }
+    }
+  };
+  claims();
+  const claimTimer = setInterval(claims, 5 * 60_000);
+  claimTimer.unref?.();
+  timers.push(claimTimer);
   const sweepTimer = setInterval(() => {
     sweep();
     void releases();

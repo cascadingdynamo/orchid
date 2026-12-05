@@ -215,12 +215,18 @@ export interface ControlBotOptions {
    * commands and buttons used in its own channels.
    */
   shared?: { registerCommands: boolean };
+  /** Every project's bot, this one included, when several projects share the client: for /orchid status across them. */
+  peers?: () => ControlBot[];
   /** The category for this project's channels: default "Orchid" ("Orchid · <label>" with a label); false for none. */
   category?: string | false;
 }
 
 export const COMMANDS: SlashCommand[] = [
-  { name: "status", description: "Orchestrator state, context use, agents and open questions" },
+  {
+    name: "status",
+    description: "Orchestrator state, context use, agents and open questions (every project, or one)",
+    options: [{ name: "project", description: "Only this project (with several projects)", type: "string" }],
+  },
   { name: "agents", description: "List active agents" },
   { name: "pause", description: "Pause the orchestrator" },
   { name: "resume", description: "Resume the orchestrator" },
@@ -345,8 +351,12 @@ export class ControlBot {
     this.client.onPollVote?.((vote) => (vote.channelId === this.ids.inbox ? this.onPollVote(vote) : undefined));
     this.client.onReaction?.((r) => this.onReaction(r));
     this.client.onCommand((c) => {
-      if (this.options.shared && !Object.values(this.ids).includes(c.channelId)) return;
-      return this.onCommand(c.name, c.userId, c.options, c.reply);
+      if (this.options.shared && !this.owns(c.channelId)) {
+        // A channel no project owns: the bot that registered the commands answers /orchid status for all.
+        const owned = (this.options.peers?.() ?? []).some((b) => b.owns(c.channelId));
+        if (owned || !this.options.shared.registerCommands || c.name !== "status") return;
+      }
+      return this.onCommand(c.name, c.userId, c.options, c.reply, this.owns(c.channelId));
     });
 
     this.options.supervisor?.on({
@@ -977,13 +987,14 @@ export class ControlBot {
     userId: string,
     options: Record<string, string | number | undefined>,
     reply: (t: string, o?: ReplyOptions) => Promise<void>,
+    fromOwnChannel = true,
   ): Promise<void> {
     if (userId !== this.options.ownerId) return reply("Orchid only takes commands from its owner.", { ephemeral: true });
     const sup = this.options.supervisor;
     const needSup = () => reply("No supervisor is running.", { ephemeral: true });
     switch (name) {
       case "status":
-        return reply(this.statusText());
+        return reply(this.statusAcross(typeof options.project === "string" ? options.project : undefined, fromOwnChannel));
       case "agents":
         return reply(this.agentsText());
       case "pause":
@@ -1304,6 +1315,39 @@ export class ControlBot {
     const cp = this.ledger.latestCheckpoint();
     if (cp) lines.push(`Last checkpoint ${cp.ts}: ${cp.note.split("\n")[0]!.slice(0, 200)}`);
     return lines.join("\n");
+  }
+
+  /** Whether a channel is one of this project's. */
+  owns(channelId: string): boolean {
+    return Object.values(this.ids).includes(channelId) || this.forum?.id === channelId;
+  }
+
+  /** The project's name in messages. */
+  get projectName(): string {
+    return this.options.label ?? path.basename(this.options.project.paths.root);
+  }
+
+  /** One line for the cross-project status. */
+  summaryLine(): string {
+    const sup = this.options.supervisor?.status();
+    const state = sup ? (sup.limit ? "waiting for the usage limit" : sup.state) : "not supervised";
+    const streams = this.ledger.listStreams().filter((x) => holdsSlot(this.ledger, x)).length;
+    const running = this.ledger.listAgents().filter((a) => a.status === "running").length;
+    const questions = this.ledger.listQuestions("open").length;
+    return `**${this.projectName}**: ${state}; ${streams} stream(s), ${running} agent(s) running, ${questions ? `${questions} open question(s)` : "no open questions"}.`;
+  }
+
+  /** /orchid status: this project in full, then a line per project; or one named project in full. */
+  statusAcross(project?: string, fromOwnChannel = true): string {
+    const peers = this.options.peers?.() ?? [this];
+    if (project) {
+      const match = peers.find((b) => b.projectName.toLowerCase() === project.trim().toLowerCase());
+      if (!match) return `No project named ${project}. Projects: ${peers.map((b) => b.projectName).join(", ")}.`;
+      return `**${match.projectName}**\n${match.statusText()}`;
+    }
+    if (peers.length <= 1) return this.statusText();
+    const mine = fromOwnChannel ? `**${this.projectName}**\n${this.statusText()}\n\n` : "";
+    return `${mine}All projects:\n${peers.map((b) => b.summaryLine()).join("\n")}`;
   }
 
   agentsText(): string {

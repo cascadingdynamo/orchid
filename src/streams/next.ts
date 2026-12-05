@@ -4,6 +4,7 @@ import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { type Budget, usageBudget } from "./usage.js";
+import { accountAllows, accountFromEnv, type Account, type ProjectClaim } from "./account.js";
 import type { Agent, Ledger, Stream, Task } from "../ledger/ledger.js";
 
 /**
@@ -75,8 +76,35 @@ export function activeEditor(ledger: Ledger, streamId: string, except?: string):
 }
 
 /** Whether a new stream may open in `lane` now, and why not. */
-export function canOpen(ledger: Ledger, config: OrchidConfig, lane: string, options: { critical?: boolean } = {}): { ok: boolean; reason?: string; budget: Budget } {
-  const budget = usageBudget(ledger, config);
+/** This project's claim on the account's slots, saved so other projects see it. */
+export function reportClaim(ledger: Ledger, config: OrchidConfig, root: string, account: Account, now = Date.now()): ProjectClaim {
+  const claim = {
+    root,
+    name: path.basename(root),
+    open: ledger.listStreams().filter((s) => holdsSlot(ledger, s)).length,
+    wanting: unstreamedReady(ledger).length > 0,
+    share: config.usage.share,
+    priority: config.usage.priority,
+    maxStreams: config.maxStreams,
+  };
+  account.claim(claim, now);
+  return { ...claim, updated: new Date(now).toISOString() };
+}
+
+/** The account's total slots now: usage.accountStreams (or the largest maxStreams of the running projects), lowered by the shared usage budget. */
+export function accountTotal(ledger: Ledger, config: OrchidConfig, claims: ProjectClaim[], account: Account): number {
+  const total = config.usage.accountStreams ?? Math.max(config.maxStreams, ...claims.map((c) => c.maxStreams));
+  return usageBudget(ledger, { ...config, maxStreams: total }, Date.now(), account).cap;
+}
+
+export function canOpen(
+  ledger: Ledger,
+  config: OrchidConfig,
+  lane: string,
+  options: { critical?: boolean; root?: string; account?: Account } = {},
+): { ok: boolean; reason?: string; budget: Budget } {
+  const account = options.root ? (options.account ?? accountFromEnv()) : undefined;
+  const budget = usageBudget(ledger, config, Date.now(), account);
   const streams = ledger.listStreams().filter((s) => holdsSlot(ledger, s));
   const inLane = (l: string) => streams.filter((s) => s.lane === l).length;
   // Critical work may open a fix stream even over the cap, if none is open.
@@ -98,6 +126,12 @@ export function canOpen(ledger: Ledger, config: OrchidConfig, lane: string, opti
   }
   if (budget.cap - streams.length - reserved <= 0) {
     return { ok: false, reason: `the free slot is kept for another lane's waiting work (lane minimums: ${JSON.stringify(config.lanes)})`, budget };
+  }
+  if (account && options.root) {
+    const me = reportClaim(ledger, config, options.root, account);
+    const claims = account.claims();
+    const shared = accountAllows(me, claims, accountTotal(ledger, config, claims, account));
+    if (!shared.ok) return { ok: false, reason: shared.reason, budget };
   }
   return { ok: true, budget };
 }
@@ -231,7 +265,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
   for (const task of ready) {
     const critical = task.severity === "critical";
     const lane = critical ? "fix" : task.lane;
-    const check = canOpen(ledger, config, lane, { critical });
+    const check = canOpen(ledger, config, lane, { critical, root });
     if (check.ok) return { action: "open", lane, task, suggestedName: suggestName(ledger, task), critical };
     refusals.push(`${lane}: ${check.reason}`);
   }

@@ -345,6 +345,9 @@ export function loadConfig(root: string): OrchidConfig {
   const u = config.usage;
   if (u.mode !== "pace" && u.mode !== "fixed") throw new Error(`${CONFIG_FILE}: usage.mode must be "pace" or "fixed"`);
   if (!(u.hardLimit > 0 && u.hardLimit <= 1)) throw new Error(`${CONFIG_FILE}: usage.hardLimit must be above 0 and at most 1`);
+  if (!(u.share >= 0)) throw new Error(`${CONFIG_FILE}: usage.share must be 0 or more`);
+  if (!Number.isInteger(u.priority)) throw new Error(`${CONFIG_FILE}: usage.priority must be a whole number`);
+  if (u.accountStreams !== undefined && !(Number.isInteger(u.accountStreams) && u.accountStreams >= 1)) throw new Error(`${CONFIG_FILE}: usage.accountStreams must be a whole number of at least 1`);
   if (u.softLimit !== undefined && !(u.softLimit > 0 && u.softLimit <= u.hardLimit)) {
     throw new Error(`${CONFIG_FILE}: usage needs 0 < softLimit <= hardLimit`);
   }
