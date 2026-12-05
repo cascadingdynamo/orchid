@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CONFIG_FILE, loadConfig } from "../config.js";
+import { CONFIG_FILE, loadConfig, type OrchidConfig } from "../config.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
 import { listSkills } from "../skills/skills.js";
 import { authProblem, parseAuthStatus } from "../supervisor/auth.js";
@@ -47,8 +47,23 @@ const which = (shell: Shell, cmd: string) => {
   return r.code === 0 ? r.stdout.split(/\r?\n/)[0]?.trim() : undefined;
 };
 
+/** The project's config as the checks see it: absent, loaded, or the reason it would not load. */
+type ConfigRead = { config?: OrchidConfig; check?: Check };
+
+function readConfig(root: string | undefined): ConfigRead {
+  if (!root || !existsSync(path.join(root, CONFIG_FILE))) return {};
+  try {
+    return { config: loadConfig(root) };
+  } catch (err) {
+    return { check: { name: "Config", level: "fail", detail: (err as Error).message, fix: `Correct ${path.join(root, CONFIG_FILE)} (\`orchid doctor\` again to check).` } };
+  }
+}
+
 export function machineChecks(o: DoctorOptions): Check[] {
   const out: Check[] = [];
+  // Read the project config once, in its own try: a bad config is its own line, never a login or version problem.
+  const { config, check: configCheck } = readConfig(o.root);
+  if (configCheck) out.push(configCheck);
   const node = o.nodeVersion ?? process.version;
   const [major = 0, minor = 0] = (/^v?(\d+)\.(\d+)/.exec(node)?.slice(1) ?? []).map(Number);
   // node:sqlite (the ledger and job queue) is unflagged from 22.13.
@@ -70,27 +85,26 @@ export function machineChecks(o: DoctorOptions): Check[] {
     out.push({ name: "Claude Code", level: "fail", detail: "the `claude` CLI is not on PATH", fix: "Install Claude Code (https://code.claude.com) and run `claude` once to log in." });
   } else {
     const version = parseClaudeVersion(o.shell.run(claude, ["--version"], os.tmpdir()).stdout);
-    let problem: string | undefined;
-    try {
-      problem = o.root && existsSync(path.join(o.root, CONFIG_FILE)) ? claudeVersionProblem(version, loadConfig(o.root).claudeCode) : undefined;
-    } catch {
-      problem = undefined;
-    }
+    const problem = config ? claudeVersionProblem(version, config.claudeCode) : undefined;
     out.push(problem ? { name: "Claude Code", level: "fail", detail: problem } : { name: "Claude Code", level: "ok", detail: `${version ?? "unknown version"} at ${claude}` });
     const env = { ...o.env };
     delete env.ANTHROPIC_API_KEY;
     delete env.ANTHROPIC_AUTH_TOKEN;
     const auth = o.shell.run(claude, ["auth", "status"], os.tmpdir());
-    let login: Check;
+    let status: ReturnType<typeof parseAuthStatus> | undefined;
     try {
-      const status = parseAuthStatus(auth.stdout);
-      const allowApi = o.root && existsSync(path.join(o.root, CONFIG_FILE)) ? loadConfig(o.root).allowApiBilling : false;
-      const p = authProblem(status, allowApi);
-      login = p ? { name: "Claude login", level: "fail", detail: p } : { name: "Claude login", level: "ok", detail: `${status.authMethod ?? "logged in"} (your subscription)` };
+      status = parseAuthStatus(auth.stdout);
     } catch {
-      login = { name: "Claude login", level: "fail", detail: "could not read `claude auth status`", fix: "Run `claude` once and log in with your Claude account." };
+      status = undefined;
     }
-    out.push(login);
+    const p = status && authProblem(status, config?.allowApiBilling ?? false);
+    out.push(
+      !status
+        ? { name: "Claude login", level: "fail", detail: "could not read `claude auth status`", fix: "Run `claude` once and log in with your Claude account." }
+        : p
+          ? { name: "Claude login", level: "fail", detail: p }
+          : { name: "Claude login", level: "ok", detail: `${status.authMethod ?? "logged in"} (your subscription)` },
+    );
   }
 
   const gh = which(o.shell, "gh");
@@ -122,14 +136,12 @@ export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
     out.push({ name: "Project", level: "fail", detail: `no ${CONFIG_FILE}`, fix: "orchid setup (or orchid init)" });
     return out;
   }
-  let config;
-  try {
-    config = loadConfig(root);
-    out.push({ name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` });
-  } catch (err) {
-    out.push({ name: "Project", level: "fail", detail: (err as Error).message });
+  const { config, check } = readConfig(root);
+  if (!config) {
+    if (check) out.push(check);
     return out;
   }
+  out.push({ name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` });
   const ignore = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";
   out.push(/^\/?\.orchid\/?$/m.test(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" });
 
@@ -147,7 +159,10 @@ export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
 }
 
 export function runDoctor(o: DoctorOptions): Check[] {
-  return [...machineChecks(o), ...(o.root ? projectChecks({ ...o, root: o.root }) : [])];
+  const machine = machineChecks(o);
+  // Both halves report a bad config as a "Config" line; doctor shows it once. Setup stops on the machine one.
+  const project = o.root ? projectChecks({ ...o, root: o.root }).filter((c) => !(c.name === "Config" && machine.some((m) => m.name === "Config"))) : [];
+  return [...machine, ...project];
 }
 
 export function formatChecks(checks: Check[]): string {
