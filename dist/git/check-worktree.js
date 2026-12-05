@@ -1,3 +1,4 @@
+import { snapshotBeforeRemaking } from "./admin.js";
 import { execGit, makePlace } from "./daemon-git.js";
 import path from "node:path";
 /**
@@ -15,5 +16,5 @@ export function checkWorktree(root, name, rev) {
     const sha = execGit(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", `${rev}^{commit}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
     // Made afresh each time, as a clone of its own (src/git/daemon-git.ts): Orchid runs no git in a
     // place an agent already had.
-    return makePlace(root, "checks", placeName(name), { from: sha });
+    return makePlace(root, "checks", placeName(name), { from: sha, snapshot: snapshotBeforeRemaking(root) });
 }

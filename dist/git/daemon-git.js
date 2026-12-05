@@ -417,7 +417,26 @@ export function makePlace(root, area, name, opts) {
         const expected = path.join(real(path.dirname(root)), path.basename(areaPath));
         if (!lstatSync(areaPath).isDirectory() || realpathSync(areaPath) !== expected)
             throw new Error(`${areaPath} is not the agents' area folder Orchid made.`);
-        // rmSync removes a link itself, never what it points to.
+        // An earlier place of this name may hold an agent's uncommitted work: it is snapshotted right
+        // before it goes, and stays if that fails. (A link or a file there is not work; rmSync removes
+        // a link itself, never what it points to.)
+        let there;
+        try {
+            there = lstatSync(dest);
+        }
+        catch {
+            there = undefined;
+        }
+        if (there?.isDirectory()) {
+            if (!opts.snapshot)
+                throw new Error(`${dest} exists, and Orchid replaces a place only after snapshotting it.`);
+            try {
+                opts.snapshot(dest);
+            }
+            catch (err) {
+                throw new Error(`Could not snapshot ${dest} before making it again, so it was left as it is: ${err.message}`);
+            }
+        }
         rmSync(dest, { recursive: true, force: true });
         if (realpathSync(areaPath) !== expected)
             throw new Error(`${areaPath} changed while Orchid made ${name}.`);

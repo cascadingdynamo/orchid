@@ -1,5 +1,6 @@
 import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, baseStart, streamPlaceName } from "../git/admin.js";
+import { worktreesRoot } from "../authority/sandbox.js";
 import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
 import { streamSandbox } from "../sandbox/sandbox.js";
 import { registerForgeShowCommands } from "./forge-show.js";
@@ -152,6 +153,10 @@ export function runLocation(p, cwd, taskId, streamId) {
 }
 /** Options and arguments that name a file or folder, in any command (see the preAction check in runCli). */
 const PATH_OPTIONS = ["worktree", "file", "area"];
+/** A bare name (no slash) names a place in <project>-worktrees/; anything else is a path from cwd. */
+function placeTarget(root, cwd, v) {
+    return v.includes("/") || v.includes(path.sep) || v === "." || v === ".." ? path.resolve(cwd, v) : path.join(worktreesRoot(root), v);
+}
 const PATH_ARGUMENTS = ["file", "files", "paths"];
 export async function runCli(argv, deps) {
     // While a supervisor runs here, a shell without an agent's variables may be an agent that
@@ -266,6 +271,10 @@ export async function runCli(argv, deps) {
             ];
             for (const [what, value] of given) {
                 for (const v of (Array.isArray(value) ? value : [value]).filter((x) => typeof x === "string" && x !== "-")) {
+                    // A place Orchid is to make (stream open --worktree <name>): judged by its name, since it
+                    // does not exist yet; the action refuses anything but <project>-worktrees/<valid name>.
+                    if (what === "--worktree" && cmd.name() === "open" && cmd.parent?.name() === "stream" && !existsSync(placeTarget(root, deps.cwd, v)) && !("problem" in streamPlaceName(root, placeTarget(root, deps.cwd, v))))
+                        continue;
                     const problem = placeProblem(root, deps.cwd, v.split(/[*?[{]/)[0] || ".", `${what} ${v}`);
                     if (problem)
                         throw new Error(problem);
@@ -368,7 +377,7 @@ export async function runCli(argv, deps) {
         .description("Change an agent's fields. Only the options you pass change.")
         .addOption(new Option("--status <status>", "new status").choices(AGENT_STATUSES))
         .option("--task <taskId>")
-        .option("--worktree <path>", "made with --branch when it does not exist yet (use <project>-worktrees/<name>)")
+        .option("--worktree <path>", "the agent's worktree")
         .option("--branch <branch>")
         .option("--session <sessionId>")
         .option("--pid <pid>", "process id", parseIntStrict)
@@ -1081,7 +1090,7 @@ export async function runCli(argv, deps) {
         .option("--lane <lane>", "fix or feature", "feature")
         .option("--display <name>", "name shown in Discord and the board")
         .option("--branch <branch>")
-        .option("--worktree <path>", "made with --branch when it does not exist yet (use <project>-worktrees/<name>)")
+        .option("--worktree <name|path>", "a place name: with --branch Orchid makes <project>-worktrees/<name>; or an existing worktree")
         .option("--owns <paths>", "comma-separated path globs this stream owns, e.g. web/**", list)
         .option("--depends <ids>", "streams that must merge first; the stream waits until they do", list)
         .option("--milestone <name>")
@@ -1120,7 +1129,7 @@ export async function runCli(argv, deps) {
         }
         // Orchid makes the stream's place (agents' sandbox cannot): its own clone under
         // <project>-worktrees/ (src/git/admin.ts).
-        const worktree = opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined;
+        const worktree = opts.worktree ? normalizePath(placeTarget(p.paths.root, deps.cwd, opts.worktree), deps.cwd) : undefined;
         if (worktree && opts.branch && !existsSync(worktree)) {
             // A place Orchid makes: agents choose only its name, and Orchid computes the path.
             const at = streamPlaceName(p.paths.root, worktree);
@@ -1188,7 +1197,7 @@ export async function runCli(argv, deps) {
         .addOption(new Option("--status <status>").choices(STREAM_STATUSES))
         .option("--owns <paths>", "comma-separated path globs", list)
         .option("--branch <branch>")
-        .option("--worktree <path>", "made with --branch when it does not exist yet (use <project>-worktrees/<name>)")
+        .option("--worktree <path>", "the stream's worktree")
         .option("--force", "mark it merged although its PR does not link every task's issue")
         .action(async (name, opts) => {
         const p = open();
@@ -1446,7 +1455,7 @@ export async function runCli(argv, deps) {
             case "open":
                 deps.out([
                     `Open a ${next.lane} stream for ${next.task.id}: ${next.task.title}${next.critical ? " (critical)" : ""}.`,
-                    `${cmd} stream open ${next.suggestedName} --lane ${next.lane} --task ${next.task.id} --branch <branch> --worktree <path> [--owns <paths>]`,
+                    `${cmd} stream open ${next.suggestedName} --lane ${next.lane} --task ${next.task.id} --branch <branch> --worktree ${next.suggestedName} [--owns <paths>]`,
                 ].join("\n"));
                 return;
             case "plan": {
