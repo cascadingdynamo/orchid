@@ -24,6 +24,13 @@ export interface Issue {
   nodeId?: string;
 }
 
+/** One comment on an issue or pull request. */
+export interface IssueComment {
+  author: string;
+  at: string;
+  body: string;
+}
+
 export interface Milestone {
   number: number;
   title: string;
@@ -67,7 +74,32 @@ export interface IssueSource {
   addSubIssue(parent: number, child: number): Promise<void>;
   /** The newest pull request from `branch`, if any. */
   findPullRequest(branch: string): Promise<PullRequest | undefined>;
+  /** The last `limit` comments on an issue, oldest first. */
+  comments(number: number, limit: number): Promise<IssueComment[]>;
   access(): Promise<GitHubAccess>;
+}
+
+/** GitHub and Gitea comment rows (Gitea copies GitHub's shape). */
+export interface RawComment {
+  user?: { login?: string } | null;
+  created_at: string;
+  body?: string | null;
+}
+
+export const fromRawComment = (c: RawComment): IssueComment => ({ author: c.user?.login ?? "unknown", at: c.created_at, body: c.body ?? "" });
+
+/**
+ * The last `limit` comments on GitHub issue or pull request `number` (they share the issues
+ * endpoint), read page by page because GitHub lists them oldest first.
+ */
+export async function ghComments(api: (args: string[]) => Promise<string>, repo: string, number: number, limit: number): Promise<IssueComment[]> {
+  const all: RawComment[] = [];
+  for (let page = 1; page <= 10; page++) {
+    const rows = JSON.parse(await api(["-X", "GET", `repos/${repo}/issues/${number}/comments`, "-f", "per_page=100", "-f", `page=${page}`])) as RawComment[];
+    all.push(...rows);
+    if (rows.length < 100) break;
+  }
+  return all.slice(-limit).map(fromRawComment);
 }
 
 export const QUEUED_LABEL = "orchid:queued";
@@ -182,6 +214,10 @@ export class GhIssueSource implements IssueSource {
     return r ? { number: r.number, url: r.html_url, body: r.body ?? "", state: r.state, merged: !!r.merged_at } : undefined;
   }
 
+  comments(number: number, limit: number): Promise<IssueComment[]> {
+    return ghComments((args) => this.api(args), this.repo, number, limit);
+  }
+
   async access(): Promise<GitHubAccess> {
     const problems: string[] = [];
     let login: string | null = null;
@@ -244,7 +280,8 @@ function fromRaw(r: RawIssue): Issue {
 /** In-memory issues for tests. */
 export class FakeIssueSource implements IssueSource {
   readonly issues = new Map<number, Issue>();
-  readonly comments: { number: number; body: string }[] = [];
+  /** Comments Orchid wrote, and any a test adds with an author. */
+  readonly posted: { number: number; body: string; author?: string; at?: string }[] = [];
   private nextNumber = 1;
 
   add(issue: Partial<Issue> & { title: string }): Issue {
@@ -266,7 +303,13 @@ export class FakeIssueSource implements IssueSource {
     i.labels = i.labels.filter((l) => l !== label);
   }
   async comment(number: number, body: string): Promise<void> {
-    this.comments.push({ number, body });
+    this.posted.push({ number, body });
+  }
+  async comments(number: number, limit: number): Promise<IssueComment[]> {
+    return this.posted
+      .filter((c) => c.number === number)
+      .slice(-limit)
+      .map((c) => ({ author: c.author ?? "orchid", at: c.at ?? "", body: c.body }));
   }
   async create(title: string, body: string, labels: string[], milestone?: number): Promise<Issue> {
     const m = milestone ? this.milestones.find((x) => x.number === milestone)?.title : undefined;

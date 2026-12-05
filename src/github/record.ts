@@ -10,7 +10,7 @@ import { roadmapPhase } from "../ledger/plans.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { Ledger as LedgerClass } from "../ledger/ledger.js";
-import { QUEUED_LABEL, syncIssues, type GitHubAccess, type Issue, type IssueSource, type Milestone, type PullRequest, type SyncResult } from "./issues.js";
+import { QUEUED_LABEL, syncIssues, type GitHubAccess, type Issue, type IssueComment, type IssueSource, type Milestone, type PullRequest, type SyncResult } from "./issues.js";
 
 /**
  * GitHub as the durable record (Marc: "encourage proper documentation, and not just rely on
@@ -478,6 +478,9 @@ export class DryRunIssueSource implements IssueSource {
   }
   findPullRequest(branch: string): Promise<PullRequest | undefined> {
     return this.real.findPullRequest(branch);
+  }
+  comments(number: number, limit: number): Promise<IssueComment[]> {
+    return this.real.comments(number, limit);
   }
   access(): Promise<GitHubAccess> {
     return this.real.access();

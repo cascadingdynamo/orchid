@@ -41,9 +41,9 @@ describe("GitHub issues sync", () => {
     ledger.updateTask("GH-7", { status: "running", stream_id: undefined });
     await syncIssues(ledger, gh, "orchid");
     expect(gh.issues.get(7)!.labels).toContain("orchid:running");
-    expect(gh.comments).toEqual([{ number: 7, body: "Orchid started work on this." }]);
+    expect(gh.posted).toEqual([{ number: 7, body: "Orchid started work on this." }]);
     await syncIssues(ledger, gh, "orchid"); // no repeat comment
-    expect(gh.comments).toHaveLength(1);
+    expect(gh.posted).toHaveLength(1);
 
     gh.issues.get(7)!.state = "closed";
     gh.issues.get(7)!.stateReason = "completed";

@@ -1,4 +1,5 @@
 import { streamSandbox } from "../sandbox/sandbox.js";
+import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
 import { acknowledge, formatWarning, listWarnings, openWarnings, overrideReport } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
@@ -715,9 +716,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(`${id}: ${opts.adversarial ? "adversarial " : ""}review ${opts.verdict} on ${commit?.slice(0, 10) ?? "an unknown commit"}.`);
     });
 
-  program
-    .command("issues")
-    .description("GitHub issues as intake (needs github.repo in orchid.config.json and a logged-in gh).")
+  const issuesCommand = program.command("issues").description("Issues on the forge: read one, or sync them as intake (needs github.repo in orchid.config.json and a logged-in gh, glab or tea).");
+  registerForgeShowCommands(program, issuesCommand, { deps, open });
+  issuesCommand
     .command("sync")
     .description("Pull issues labelled for Orchid in (queued, closes, retitles, milestones, priority:<n>), then file tasks as issues, keep milestones and epics, close finished issues with the PR linked, and update the Projects board.")
     .option("--dry-run", "show what it would create, change and close, and change nothing")

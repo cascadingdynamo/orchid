@@ -74,7 +74,7 @@ describe("GitHub as the record", () => {
     // A second pass changes nothing and does not comment on what it just filed.
     const again = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
     expect([again.created, again.milestones, again.epics, again.closedIssues, again.wroteBack]).toEqual([[], [], [], [], []]);
-    expect(gh.comments).toEqual([]);
+    expect(gh.posted).toEqual([]);
 
     // The stream's PR shows up, missing one of its issues.
     const [n1, n2] = [ledger.getTask("T1")!.issue!, ledger.getTask("T2")!.issue!];
@@ -87,7 +87,7 @@ describe("GitHub as the record", () => {
     expect(done.prLinks).toEqual([{ stream: "parser", pr: 40, missing: [n2] }]);
     expect(done.closedIssues.sort()).toEqual(["T1", "T2"]);
     expect(gh.issues.get(n1)).toMatchObject({ state: "closed", stateReason: "completed" });
-    expect(gh.comments).toContainEqual({ number: n1, body: "Done in PR #40. `npm test` passed on abcdef1234 (orchid run #1, test)." });
+    expect(gh.posted).toContainEqual({ number: n1, body: "Done in PR #40. `npm test` passed on abcdef1234 (orchid run #1, test)." });
     // Every task in phase 1 is done, so its epic closes.
     expect(gh.issues.get(epic1)!.state).toBe("closed");
     expect(ledger.listEvents().some((e) => e.kind === "gate.would_block" && (e.payload as { gate: string }).gate === "pr_links")).toBe(true);
@@ -113,7 +113,7 @@ describe("GitHub as the record", () => {
     ledger.updateTask("K1", { status: "done" });
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(113)!.state).toBe("open");
-    expect(gh.comments.at(-1)!.body).toBe("K1 (One file-I/O seam) is done; K2 still open here.");
+    expect(gh.posted.at(-1)!.body).toBe("K1 (One file-I/O seam) is done; K2 still open here.");
     ledger.updateTask("K2", { status: "done" });
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(113)!.state).toBe("closed");
@@ -126,7 +126,7 @@ describe("GitHub as the record", () => {
     const r = await syncGitHub(ledger, config, gh);
     expect(r.unverified).toEqual(["K1"]);
     expect(gh.issues.get(113)!.state).toBe("open");
-    expect(gh.comments).toEqual([]);
+    expect(gh.posted).toEqual([]);
     expect(formatRecordResult(r)).toContain("Left open: the issues of K1, marked done with no passing `orchid run` recorded.");
     // A failing or dirty run is not evidence either.
     const dirty = ledger.startRun({ task_id: "K1", kind: "test", command: "npm test", cwd: "/r", commit_sha: "f00", clean: false });
@@ -169,7 +169,7 @@ describe("GitHub as the record", () => {
     const r = await syncGitHub(ledger, cfg, gh);
     expect(r.reopened).toEqual([n]);
     expect(gh.issues.get(n)!.state).toBe("open");
-    expect(gh.comments.some((c) => c.number === n && c.body.startsWith("Seen again"))).toBe(true);
+    expect(gh.posted.some((c) => c.number === n && c.body.startsWith("Seen again"))).toBe(true);
   });
 
   it("mirrors tasks onto the Projects board", async () => {
