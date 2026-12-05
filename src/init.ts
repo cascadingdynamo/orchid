@@ -156,7 +156,7 @@ export function initProject(options: InitOptions): InitReport {
     writeIfMissing(path.join(root, file), content, report, root);
   }
 
-  // Plans live next to the ledger, shared by every worktree (see docs/decisions.md, "Task gates").
+  // Plans live next to the ledger, shared by every worktree (see docs/decisions/, "Task gates").
   writeIfMissing(path.join(root, ".orchid", "plans", "TEMPLATE.md"), PLAN_TEMPLATE, report, root);
 
   // Pull requests link their issue, plan and decision (the pr_links gate checks the Closes line).

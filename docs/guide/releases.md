@@ -1,5 +1,7 @@
 # Versions and releases
 
+<!-- orchid:description Versions from commits: presets, settings, orchid release, changelogs and milestone releases. -->
+
 Version numbers come from Conventional Commits and are never typed by hand. The idea comes from
 kinetic (its decision 0002). Every part of it can be set per project, in the `release` block of
 `orchid.config.json`: you pick a preset and override any key.

@@ -1,5 +1,7 @@
 # Commands
 
+<!-- orchid:description Every orchid command with its one-line description, generated from the CLI. -->
+
 Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid <command> --help` for its options.
 
 <!-- orchid:generated commands -->
@@ -11,6 +13,7 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid agent show <id>`: Print one agent as JSON.
 - `orchid task`: Add and update tasks.
 - `orchid task add <id> <title>`
+- `orchid task kind <id> <kind>`: Set a task's kind: feature or foundation (both need a spec in the plan; a foundation also says what it unblocks and may go over new-code budgets), spike, or normal.
 - `orchid task update <id>`
 - `orchid task promote <id>`: Owner only: take a task out of the inbox (inbox → planned).
 - `orchid task drop <id>`: Owner: drop a task (an inbox item not worth doing, for example).
@@ -21,6 +24,8 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid task show <id>`: A task: status, stream, plan, risk, its effective gate mode, and its last runs and reviews.
 - `orchid task review <id>`: Record a review of the task's head commit (the orchid:reviewer subagent runs this). A strict task needs a clean adversarial one to be done; gaming flagged by a review counts as a failed attempt.
 - `orchid task spike <id>`: Mark a task as a spike: exploratory work that skips the ratchets, but cannot merge to main until they pass.
+- `orchid spec`: Specs for features, foundations and large tasks.
+- `orchid spec template`: The spec sections a plan needs, to paste under the plan's own sections.
 - `orchid issues`: GitHub issues as intake (needs github.repo in orchid.config.json and a logged-in gh).
 - `orchid issues sync`: Pull issues labelled for Orchid in (queued, closes, retitles, milestones, priority:<n>), then file tasks as issues, keep milestones and epics, close finished issues with the PR linked, and update the Projects board.
 - `orchid github`: GitHub as the record: issues, milestones, epics and the Projects board.
@@ -29,7 +34,7 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid roadmap`: ROADMAP.md as a view of the ledger and GitHub.
 - `orchid roadmap render`: Render ROADMAP.md from the tasks, their milestones and issues. Prints it unless --write.
 - `orchid adr`: Decision records as GitHub issues (label adr), linked from the PRs that carry them out.
-- `orchid adr add <title>`: File a decision record. Without GitHub it is appended to docs/decisions.md instead.
+- `orchid adr add <title>`: File a decision record. Without GitHub it is written to its own file in docs/decisions/ instead.
 - `orchid adr list`: Decision records on GitHub.
 - `orchid stream`: Streams: one branch in one worktree, one editing agent at a time.
 - `orchid stream open <name>`: Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode.
@@ -78,6 +83,7 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid standards commit-msg <file>`: Check one commit message file; call it from a commit-msg hook.
 - `orchid docs`: Doc staleness and size: covered code, references, generated sections, last-verified markers.
 - `orchid docs check`: Flag docs whose code moved on, references to nothing, out-of-date generated sections, orphans and hubs that grew.
+- `orchid docs find <topic>`: Only the doc sections about a topic, with their file and lines; never whole files. For agents: read this instead of a long explainer.
 - `orchid docs gen`: Rewrite the generated sections (<!-- orchid:generated commands|config|skills -->).
 - `orchid docs verify <files>`: Mark docs as checked against their code today (<!-- orchid:verified YYYY-MM-DD -->). Commit them.
 - `orchid docs size`: Lines, growth on this branch, the largest doc and staleness. Informational.

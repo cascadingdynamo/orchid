@@ -1,3 +1,5 @@
+import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
+import { writeDecision } from "../docs/lean.js";
 import { projectForge, requireForge } from "../forge/forge.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -300,6 +302,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       });
       result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
     }
+    // A strict task's spec is approved by the owner, asked once like a high-risk plan.
+    if (!result.ok && to === "ready" && result.gate === "spec" && /approves its spec/.test(result.reason ?? "") && !p.ledger.listQuestions().some((q) => q.agent_id === specTag(id))) {
+      const q = p.ledger.askQuestion({
+        agent_id: specTag(id),
+        kind: "confirm",
+        text: `Approve the spec for ${id} (${task.title})? Problem, acceptance criteria and non-goals are in ${result.patch?.plan_path}.`,
+      });
+      result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
+    }
     const mode = effectiveMode(p.ledger, config, result.gate, result.patch?.risk ? { ...task, risk: result.patch.risk } : task);
     const outcome = enforce(p.ledger, mode, task, to, result, { force: opts.force, actor: deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? "agent" : "cli") });
     if (!outcome.applied) {
@@ -343,7 +354,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const p = open();
     const task = p.ledger.getTask(id);
     if (!task) return undefined;
-    const r = draftPlan(p.paths.dir, p.paths.root, loadConfig(p.paths.root).roadmap, task);
+    const r = draftPlan(p.paths.dir, p.paths.root, loadConfig(p.paths.root).roadmap, task, taskKind(p.ledger, id));
     if (r.created) p.ledger.logEvent("plan.drafted", { task: id, path: r.path });
     return r.path;
   };
@@ -401,6 +412,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--area <path>", "a file or folder it touches; routes it to the stream that owns that area")
     .option("--issue <n>", "an existing GitHub issue this task works on (the sync files none for it)", parseIntStrict)
     .option("--milestone <name>", "the roadmap phase or GitHub milestone it belongs to")
+    .addOption(new Option("--kind <kind>", "feature (needs a spec), foundation (structure later work leans on; needs a spec and Unblocks), spike, or normal").choices(TASK_KINDS))
     .addOption(new Option("--status <status>", "default: ready when you add it; for an agent, planned with --ref (roadmap work), else inbox").choices(TASK_STATUSES))
     .action((id: string, title: string, opts) => {
       // Work an agent finds goes to the inbox; you decide whether it is worth doing. Roadmap
@@ -434,11 +446,31 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         open().ledger.logEvent("inbox.duplicate", { task: id, like: dup.id, title: dup.title });
         deps.err(`Note: this looks like ${dup.id} ("${dup.title}"). The owner can merge it.`);
       }
+      if (opts.kind) setTaskKind(open().ledger, id, opts.kind as TaskKind);
       if (parent) checkFollowUpCap(parent);
       if (status === "planned") draftFor(id);
       refresh();
       deps.out(stream && !opts.stream ? `${id} (routed to stream ${stream})` : id);
     });
+
+  task
+    .command("kind <id> <kind>")
+    .description("Set a task's kind: feature or foundation (both need a spec in the plan; a foundation also says what it unblocks and may go over new-code budgets), spike, or normal.")
+    .action((id: string, kind: string) => {
+      if (!(TASK_KINDS as string[]).includes(kind)) throw new Error(`kind must be one of ${TASK_KINDS.join(", ")}`);
+      const p = open();
+      if (!p.ledger.getTask(id)) throw new Error(`No task with id ${id}`);
+      setTaskKind(p.ledger, id, kind as TaskKind);
+      refresh();
+      deps.out(`${id} is a ${kind} task.${kind === "feature" || kind === "foundation" ? " Its plan needs a spec: orchid spec template." : ""}`);
+    });
+
+  program
+    .command("spec")
+    .description("Specs for features, foundations and large tasks.")
+    .command("template")
+    .description("The spec sections a plan needs, to paste under the plan's own sections.")
+    .action(() => deps.out(SPEC_TEMPLATE.trimEnd()));
 
   task
     .command("update <id>")
@@ -652,14 +684,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   adr
     .command("add <title>")
-    .description("File a decision record. Without GitHub it is appended to docs/decisions.md instead.")
+    .description("File a decision record. Without GitHub it is written to its own file in docs/decisions/ instead.")
     .requiredOption("--decision <text>", "what was decided")
+    .option("--description <line>", "one line saying when to read it (default: the decision's first sentence)")
+    .option("--area <name>", "an area it applies to, so workers there are pointed at it (repeatable; `all` for every area)", (v: string, prev: string[] = []) => [...prev, v])
     .option("--context <text>", "why it came up")
     .option("--consequences <text>", "what changes, and what it rules out")
     .addOption(new Option("--status <status>").choices(["proposed", "accepted", "superseded"]).default("accepted"))
     .option("--task <id>", "the task it belongs to")
     .option("--link <url>", "a related issue, PR or doc (repeatable)", (v: string, prev: string[] = []) => [...prev, v])
-    .action(async (title: string, opts: { decision: string; context?: string; consequences?: string; status: string; task?: string; link?: string[] }) => {
+    .action(async (title: string, opts: { decision: string; description?: string; area?: string[]; context?: string; consequences?: string; status: string; task?: string; link?: string[] }) => {
       const p = open();
       const links = [...(opts.task ? [`Task ${opts.task}${p.ledger.getTask(opts.task)?.issue ? ` (#${p.ledger.getTask(opts.task)!.issue})` : ""}`] : []), ...(opts.link ?? [])];
       const body = adrBody({ ...opts, links });
@@ -670,15 +704,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           p.ledger.logEvent("adr.filed", { issue: issue.number, title, task: opts.task ?? null });
           return deps.out(`Filed ADR #${issue.number}${issue.url ? ` (${issue.url})` : ""}. Link it from the PR: "Decision: #${issue.number}".`);
         } catch (err) {
-          deps.err(`Could not file the ADR on GitHub (${(err as Error).message.split("\n")[0]}); writing it to docs/decisions.md instead.`);
+          deps.err(`Could not file the ADR on GitHub (${(err as Error).message.split("\n")[0]}); writing it to docs/decisions/ instead.`);
         }
       }
-      const file = path.join(p.paths.root, "docs", "decisions.md");
-      mkdirSync(path.dirname(file), { recursive: true });
-      const date = new Date().toISOString().slice(0, 10);
-      appendFileSync(file, `\n## ${date}: ${title}\n\n${body.replace(/^## /gm, "### ")}\n`);
-      p.ledger.logEvent("adr.filed", { file: "docs/decisions.md", title, task: opts.task ?? null });
-      deps.out(`Recorded "${title}" in docs/decisions.md.`);
+      const config = loadConfig(p.paths.root);
+      const description = opts.description ?? (/^[^.!?\n]+[.!?]?/.exec(opts.decision.trim())?.[0] ?? title).slice(0, 160);
+      const rel = writeDecision(p.paths.root, config.docs, { title, description, body, areas: opts.area });
+      p.ledger.logEvent("adr.filed", { file: rel, title, task: opts.task ?? null });
+      deps.out(`Recorded "${title}" in ${rel}.`);
     });
 
   adr
@@ -686,7 +719,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Decision records on GitHub.")
     .action(async () => {
       const gh = issueSource();
-      if (!gh) throw new Error("GitHub sync is off. Set github.repo in orchid.config.json; decisions are in docs/decisions.md.");
+      if (!gh) throw new Error("GitHub sync is off. Set github.repo in orchid.config.json; decisions are in docs/decisions/.");
       const issues = await gh.source.list(ADR_LABEL);
       if (!issues.length) return deps.out("No decision records yet. Add one with: orchid adr add <title> --decision <text>");
       for (const i of issues) deps.out(`#${i.number} ${i.state === "closed" ? "(closed) " : ""}${i.title}`);

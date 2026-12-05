@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
+import { checkStructure } from "./lean.js";
 
 /**
  * Doc staleness and size, after kinetic's `docs:check` and `docs:size` (Marc, 2026-12-04):
@@ -46,6 +47,14 @@ export interface DocsConfig {
   growthMinLines: number;
   /** Optional hard caps by glob, for a project that wants them. None by default (kinetic: structure over limits). */
   maxLines: Record<string, number>;
+  /** Docs that need a one-line description (frontmatter `description:` or `<!-- orchid:description ... -->`), so the index and `orchid docs find` can choose without opening them. */
+  describe: string[];
+  /** Where decision notes live, one decision per file. */
+  decisions: string;
+  /** A section this long with no subheading is flagged: split it so a reader can fetch a part. */
+  sectionLines: number;
+  /** Reading a doc longer than this whole (no offset or limit) is steered to its sections (gate doc_read). */
+  readLines: number;
 }
 
 export const DEFAULT_DOCS: DocsConfig = {
@@ -58,6 +67,10 @@ export const DEFAULT_DOCS: DocsConfig = {
   growth: 0.25,
   growthMinLines: 20,
   maxLines: {},
+  describe: ["docs/**/*.md"],
+  decisions: "docs/decisions",
+  sectionLines: 80,
+  readLines: 150,
 };
 
 export function docsConfig(raw: Partial<DocsConfig> | undefined): DocsConfig {
@@ -65,7 +78,7 @@ export function docsConfig(raw: Partial<DocsConfig> | undefined): DocsConfig {
 }
 
 export interface DocFinding {
-  check: "touched" | "stale" | "reference" | "generated" | "size" | "orphan";
+  check: "touched" | "stale" | "reference" | "generated" | "size" | "orphan" | "structure";
   file: string;
   line?: number;
   message: string;
@@ -92,9 +105,9 @@ function git(root: string, ...args: string[]): string {
 const lineCount = (text: string) => (text === "" ? 0 : text.replace(/\n$/, "").split("\n").length);
 
 /** Tracked files, plus Orchid's own untracked docs (.orchid is usually ignored). */
-function docFiles(root: string, globs: string[]): string[] {
+export function docFiles(root: string, globs: string[]): string[] {
   const tracked = git(root, "ls-files").split("\n").filter(Boolean);
-  const out = new Set(tracked.filter((f) => f.endsWith(".md") && ownsPath(globs, f)));
+  const out = new Set(tracked.filter((f) => f.endsWith(".md") && ownsPath(globs, f) && existsSync(path.join(root, f))));
   const orchid = path.join(root, ".orchid");
   for (const sub of ["streams", "plans"]) {
     const dir = path.join(orchid, sub);
@@ -485,5 +498,6 @@ export function checkDocs(root: string, config: DocsConfig, ctx: ReferenceContex
     ...(ctx.generators ? checkGenerated(root, config, ctx.generators) : []),
     ...checkOrphans(root, config, areas),
     ...checkSizes(root, config, ctx.base),
+    ...checkStructure(root, config),
   ];
 }

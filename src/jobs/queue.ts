@@ -6,7 +6,7 @@ import Database from "better-sqlite3";
 /**
  * The machine-wide queue behind `orchid run`. Memory and CPU are shared by every
  * project on the machine, so the queue lives in one database outside any project
- * (see docs/decisions.md, "orchid run"). Each project's ledger keeps the results.
+ * (see docs/decisions/, "orchid run"). Each project's ledger keeps the results.
  */
 export function defaultJobsDbPath(env: NodeJS.ProcessEnv = process.env): string {
   if (env.ORCHID_JOBS_DB) return env.ORCHID_JOBS_DB;

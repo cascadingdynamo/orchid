@@ -1,5 +1,7 @@
 # Updating Orchid
 
+<!-- orchid:description Updating Orchid: the keeper, rollback, release tags, npm installs and Discord update offers. -->
+
 `orchid supervise` runs a small keeper process around the daemon. `orchid update` then:
 
 1. fetches and checks that the update is a fast-forward of a clean checkout;

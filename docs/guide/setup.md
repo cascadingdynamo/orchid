@@ -1,5 +1,7 @@
 # Setting up a project
 
+<!-- orchid:description Setting up a new project (git init) or adopting an existing one with orchid adopt. -->
+
 ## A new project
 
 `orchid setup` in the project's folder checks the machine and writes `orchid.config.json` from

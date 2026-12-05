@@ -48,7 +48,7 @@ export function releaseDocProblems(program: Command, root: string, config: Orchi
     commands: new Set(commandPaths(program).map((c) => c.path)),
     configKeys: configKeys(),
     symbols: catalog?.source === "typescript" ? new Set(catalog.entries.map((e) => e.name)) : undefined,
-    generators: generators(program),
+    generators: generators(program, () => root),
   })
     .filter((f) => f.check === "stale" || f.check === "reference" || f.check === "generated")
     .map((f) => ({ file: f.file, message: f.message }));

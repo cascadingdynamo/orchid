@@ -274,7 +274,7 @@ describe("orchid github, roadmap and adr commands", () => {
     expect(r.out).toContain("- me cannot write issues in me/app.");
   });
 
-  it("files a decision record as an issue, or in docs/decisions.md without GitHub", async () => {
+  it("files a decision record as an issue, or in its own file in docs/decisions/ without GitHub", async () => {
     const dir = repo({ github: { repo: "me/app" } });
     const gh = new FakeIssueSource();
     const r = await orchid(dir, ["adr", "add", "Use SQLite", "--decision", "One file, no server.", "--context", "Disk is the memory."], gh);
@@ -285,8 +285,11 @@ describe("orchid github, roadmap and adr commands", () => {
 
     const plain = repo({});
     const local = await orchid(plain, ["adr", "add", "Use SQLite", "--decision", "One file, no server."]);
-    expect(local.out).toBe('Recorded "Use SQLite" in docs/decisions.md.');
-    expect(readFileSync(path.join(plain, "docs", "decisions.md"), "utf8")).toContain("### Decision\nOne file, no server.");
+    const date = new Date().toISOString().slice(0, 10);
+    expect(local.out).toBe(`Recorded "Use SQLite" in docs/decisions/${date}-use-sqlite.md.`);
+    const note = readFileSync(path.join(plain, "docs", "decisions", `${date}-use-sqlite.md`), "utf8");
+    expect(note).toMatch(/^---\ndescription: One file, no server\.\n---\n# \d{4}-\d{2}-\d{2}: Use SQLite\n/);
+    expect(note).toContain("## Decision\nOne file, no server.");
   });
 
   it("renders ROADMAP.md, and next stops reading it for gaps", async () => {

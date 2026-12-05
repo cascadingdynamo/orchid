@@ -1,3 +1,4 @@
+import { areaGuidance, readAdvice } from "../docs/lean.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -17,7 +18,7 @@ import { AGENT_TAG_PATTERN, buildOrchestratorPrompt } from "../orchestrator/prom
 
 /**
  * Claude Code hook handlers. Payload shapes follow code.claude.com/docs/en/hooks as
- * checked on 2026-12-04 (see docs/decisions.md). Every field is treated as optional,
+ * checked on 2026-12-04 (see docs/decisions/). Every field is treated as optional,
  * because payloads change between releases.
  */
 export interface HookPayload {
@@ -267,7 +268,40 @@ function docsNudge(ctx: HookContext, file: string, session: string): string | un
   const fresh = areas.filter((a) => !ctx.project.ledger.getSetting(`docs.nudged:${session}:${a.name}`));
   if (!fresh.length) return undefined;
   for (const a of fresh) ctx.project.ledger.setSetting(`docs.nudged:${session}:${a.name}`, "1");
-  return `Orchid: ${rel} is described by ${[...new Set(fresh.flatMap((a) => a.docs))].join(", ")}. If this change alters what they say, update them in this task; if not, add a commit trailer "Docs: unaffected — <reason>".`;
+  // Principles and decisions tagged for these areas: one line each, never their text.
+  const guidance = areaGuidance(root, ctx.config.docs, fresh.map((a) => a.name)).filter((g) => !fresh.some((a) => a.docs.includes(g.file)));
+  const read = guidance.length ? ` Before you change it, the notes for this area (read only what applies; \`orchid docs find <topic>\` returns one section):\n${guidance.map((g) => `- ${g.file}: ${g.description}`).join("\n")}` : "";
+  return `Orchid: ${rel} is described by ${[...new Set(fresh.flatMap((a) => a.docs))].join(", ")}. If this change alters what they say, update them in this task; if not, add a commit trailer "Docs: unaffected — <reason>".${read}`;
+}
+
+/**
+ * A whole-file Read of a long doc: answer with its section map so the agent fetches only the
+ * part it needs (Read with offset and limit, or `orchid docs find`). Warn adds the map next to
+ * the file once per session; block (or a strict task) refuses the whole-file read.
+ */
+function docReadGuard(payload: HookPayload, ctx: HookContext): HookResult | undefined {
+  const input = payload.tool_input ?? {};
+  if (input.offset !== undefined || input.limit !== undefined) return undefined;
+  const file = String(input.file_path ?? "");
+  if (!file) return undefined;
+  const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+  const task = agent?.task_id ? ctx.project.ledger.getTask(agent.task_id) : undefined;
+  const mode = effectiveMode(ctx.project.ledger, ctx.config, "doc_read", task);
+  if (mode === "off") return undefined;
+  const root = checkoutRoot(file, ctx.project.paths.root);
+  const advice = readAdvice(root, ctx.config.docs, file);
+  if (!advice) return undefined;
+  const event = { gate: "doc_read", file: relPath(file, root), lines: advice.lines, agent: agent?.id ?? null };
+  const how = `Read only the section you need with offset and limit, or run \`${ctx.config.hookCommand} docs find <topic>\`.`;
+  if (mode === "block" || mode === "strict") {
+    ctx.project.ledger.logEvent("gate.blocked", event, "hook");
+    return deny(`Orchid: ${event.file} is ${advice.lines} lines. ${how} Its sections:\n${advice.map}`);
+  }
+  ctx.project.ledger.logEvent("gate.would_block", event, "hook");
+  const key = `docs.readmap:${payload.agent_id ?? payload.session_id ?? ""}:${event.file}`;
+  if (ctx.project.ledger.getSetting(key)) return undefined;
+  ctx.project.ledger.setSetting(key, "1");
+  return withContext(`Orchid: ${event.file} is ${advice.lines} lines. Next time, ${how.charAt(0).toLowerCase()}${how.slice(1)} Its sections:\n${advice.map}`);
 }
 
 /** Let the call through, and add a note to the agent's context next to the tool result. */
@@ -302,6 +336,12 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
   if (payload.agent_id) {
     const agent = ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id);
     if (agent) ctx.project.ledger.setSetting(`heartbeat:${agent.id}`, new Date().toISOString());
+  }
+
+  // Every role: long docs are read by section, not whole.
+  if (tool === "Read") {
+    const guarded = docReadGuard(payload, ctx);
+    if (guarded) return guarded;
   }
 
   // Every role: Discord is Orchid's. An agent never posts there itself, with its own buttons or

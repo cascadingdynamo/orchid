@@ -1,5 +1,7 @@
 # GitHub as the record
 
+<!-- orchid:description GitHub, GitLab, Gitea or Forgejo as the record: issue sync, milestones, epics, PR links, CI and ADRs. -->
+
 With `github.repo` set, GitHub holds the durable record and markdown files are views of it.
 Orchid uses the `gh` login on your machine and stores no GitHub token. Every
 `syncMinutes` (default 5) the daemon, or `orchid issues sync` by hand, does one pass:
@@ -25,8 +27,8 @@ Orchid uses the `gh` login on your machine and stores no GitHub token. Every
   and give the board fields named Status, Lane, Stream, Target and Priority (single
   select or text; missing ones are skipped). Needs `gh auth refresh -s project`.
 - **Decisions.** `orchid adr add` files an issue labelled `adr` (Context, Decision,
-  Consequences); link it from the PR as `Decision: #n`. Without GitHub it goes to
-  docs/decisions.md.
+  Consequences); link it from the PR as `Decision: #n`. Without GitHub it is written to its own file in
+  docs/decisions/.
 - **ROADMAP.md.** `orchid roadmap render --write` regenerates it from the ledger: phases,
   epics, each task's status and issue, and each section's text kept. Once generated, edit
   the issues and milestones instead; `next` no longer reads it for gaps.

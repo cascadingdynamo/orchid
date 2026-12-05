@@ -181,6 +181,8 @@ export interface OrchidConfig {
   /** Code health: budgets per metric, and ratchets for code already outside them (src/maintenance/health.ts). */
   health: HealthConfig;
   /** The maintenance lane: its share of stream time, the weekly sweep and the candidate poll. */
+  /** Feature intake: plans that touch this many files (or more) need a spec, like features and foundations. */
+  intake: { specFiles: number };
   maintenance: {
     /** Fraction of stream-hours over the window kept for maintenance work. Default 0.2. */
     share: number;
@@ -241,6 +243,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   requiredPlugins: [],
   health: healthConfig(undefined),
   docs: docsConfig(undefined),
+  intake: { specFiles: 5 },
   maintenance: { share: 0.2, windowDays: 7, sweepDays: 7, pollWinners: 2 },
   standards: ["risk-review"],
   contracts: [],
@@ -282,6 +285,7 @@ export function loadConfig(root: string): OrchidConfig {
   } catch {
     throw new Error(`${CONFIG_FILE}: health.include is not a valid regular expression`);
   }
+  config.intake = { ...DEFAULT_CONFIG.intake, ...((raw as Partial<OrchidConfig>).intake ?? {}) };
   config.maintenance = { ...DEFAULT_CONFIG.maintenance, ...((raw as Partial<OrchidConfig>).maintenance ?? {}) };
   if (!(config.maintenance.share >= 0 && config.maintenance.share < 1)) throw new Error(`${CONFIG_FILE}: maintenance.share must be at least 0 and below 1`);
   for (const key of ["standards", "contracts"] as const) if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
@@ -419,7 +423,7 @@ export function loadConfig(root: string): OrchidConfig {
  * Gates added after the first block-mode projects, which stay in warn until a project sets them
  * itself, whatever its `enforcement` (Marc: "keep warn mode as the default for new gates").
  */
-export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs", "identity"]);
+export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity"]);
 
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
 export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, gate?: string): Enforcement {

@@ -1,6 +1,8 @@
 # Configuration
 
-`orchid.config.json` at the repository root. `orchid init` and `orchid setup` write one from a preset; every key has a default, so a file may hold only what differs. Why each setting exists is in [decisions.md](../decisions.md).
+<!-- orchid:description orchid.config.json: every key, its default, and where each setting is explained. -->
+
+`orchid.config.json` at the repository root. `orchid init` and `orchid setup` write one from a preset; every key has a default, so a file may hold only what differs. Why each setting exists is in [the decisions](../decisions/README.md).
 
 Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 (`off`, `warn` or `block`; default `warn`), `maxStreams`, `lanes`, `usage`,
@@ -41,6 +43,7 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 - `requiredPlugins`: []
 - `health`: {"baseline":"orchid.health.json","blockVanity":false,"include":"\\....
 - `docs`: {"map":[],"scan":["README.md","CLAUDE.md","AGENTS.md","ROADMAP.md",...
+- `intake`: {"specFiles":5}
 - `maintenance`: {"share":0.2,"windowDays":7,"sweepDays":7,"pollWinners":2}
 - `standards`: ["risk-review"]
 - `contracts`: []

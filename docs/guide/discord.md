@@ -1,5 +1,7 @@
 # Discord
 
+<!-- orchid:description The Discord bot: setup, channels and the category, slash commands, and how you answer questions. -->
+
 Optional: without it Orchid runs in the terminal (`orchid supervise --no-discord`). `orchid setup --discord` walks through these steps, prints the invite link and saves the token outside every repository.
 
 ## Manual setup

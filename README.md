@@ -41,7 +41,7 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
   calver, tags-only, your own template), `orchid release` and milestone releases.
 - [Updating Orchid](docs/guide/updates.md): `orchid update`, rollback, Claude Code versions.
 - [ROADMAP.md](ROADMAP.md): build phases and what still needs a real-machine test.
-- [docs/decisions.md](docs/decisions.md): why each choice was made.
+- [Decisions](docs/decisions/README.md): why each choice was made, one decision per file.
 
 ## Developing Orchid
 

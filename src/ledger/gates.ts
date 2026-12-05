@@ -1,4 +1,5 @@
 import { identityGate } from "../identity/identity.js";
+import { acceptanceGate, specGate } from "./spec.js";
 import { plannedRegressions } from "../maintenance/health.js";
 import { ratchetGate } from "../maintenance/ratchet.js";
 import { docAreas, touchedWithoutDocs } from "../docs/docs.js";
@@ -170,6 +171,11 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
           return { ok: false, reason: `${task.id}'s plan declares planned regressions, which need the owner's approval${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
         }
       }
+      // Features, foundations and large tasks carry a spec in the plan.
+      if (ctx.config) {
+        const spec = specGate(ctx.ledger, ctx.config, task, file, text, plan.risk);
+        if (spec) return { ...spec, patch };
+      }
       if (!/^#{1,3}\s+redo-better candidates\s*$/im.test(text)) {
         return { ok: false, reason: `The plan for ${task.id} has no "## Redo-better candidates" section. List what in this area should be redone better, with cost, benefit and a decision ("None found" is an answer).`, patch, gate: "redo_better" };
       }
@@ -234,6 +240,9 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       if (ctx.config) {
         const ratchet = ratchetGate(ctx.ledger, ctx.config, task, state.commit);
         if (ratchet) return ratchet;
+        // Acceptance criteria in the spec map to tests this branch changed.
+        const accepted = acceptanceGate(ctx.ledger, task, task.plan_path ?? planPath(ctx.orchidDir, task.id), cwd);
+        if (accepted) return accepted;
         // Docs: code their docs cover changed, and no doc did (warn by default).
         const stale = touchedWithoutDocs(cwd, docAreas(cwd, ctx.config.docs));
         if (stale.length) return { ok: false, reason: stale.map((f) => f.message).join(" "), gate: "docs" };
