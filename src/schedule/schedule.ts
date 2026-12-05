@@ -1,4 +1,5 @@
 import type { Ledger } from "../ledger/ledger.js";
+import { DEFAULT_RATIO, translate } from "../streams/ratio.js";
 import { describeWhen, nextRun, parseWhen, type When } from "./when.js";
 
 /**
@@ -117,6 +118,17 @@ export interface UsageView {
   used?: number;
   /** When the window that binds resets (ms), when known. */
   resetsAt?: number;
+  /** Every window Claude Code reported: the 5-hour session, the week, per-model weeks. */
+  windows?: WindowReading[];
+}
+
+export interface WindowReading {
+  /** Claude Code's rateLimitType: five_hour, seven_day, seven_day_opus, ... */
+  window: string;
+  used: number;
+  resetsAt: number;
+  /** The window's length (ms). */
+  length: number;
 }
 
 /**
@@ -139,17 +151,25 @@ export function usageConcern(s: Schedule, u: UsageView): string | undefined {
 }
 
 const occKey = (id: string) => `schedule.occurrence:${id}`;
-interface Occurrence {
+export interface Occurrence {
   /** The fire time this is about (ms). */
   due: number;
   question?: number;
   /** Run at this time instead (after a reset). */
   deferUntil?: number;
+  /** The owner reserved usage for it: at due time it runs unless usage is at the limit. */
+  reserved?: boolean;
+  /** For a forecast warning: the reset it is about, and how bad it looked. */
+  resetsAt?: number;
+  risk?: number;
 }
-const getOcc = (ledger: Ledger, id: string) => JSON.parse(ledger.getSetting(occKey(id)) ?? "null") as Occurrence | null;
-const setOcc = (ledger: Ledger, id: string, o: Occurrence | null) => ledger.setSetting(occKey(id), o ? JSON.stringify(o) : undefined);
+export const getOcc = (ledger: Ledger, id: string) => JSON.parse(ledger.getSetting(occKey(id)) ?? "null") as Occurrence | null;
+export const setOcc = (ledger: Ledger, id: string, o: Occurrence | null) => ledger.setSetting(occKey(id), o ? JSON.stringify(o) : undefined);
 export const scheduleTag = (id: string) => `schedule:${id}`;
-export const CHOICES = ["Run anyway", "Wait for the reset", "Skip this time"] as const;
+/** Asked at due time, when usage is tight now. */
+export const CHOICES = ["Run anyway", "Move it after the reset", "Skip this time"] as const;
+/** Asked ahead, when the forecast says the job may not fit before the reset. */
+export const AHEAD_CHOICES = ["Run anyway", "Reserve usage for it", "Move it after the reset", "Skip this time"] as const;
 
 export interface TickResult {
   run: Schedule[];
@@ -171,11 +191,15 @@ function ask(ledger: Ledger, s: Schedule, due: number, concern: string, timeZone
   return q.id;
 }
 
+/** Rough share of the weekly limit each size stands for, for forecasts and reservations (a 5-hour window translates it). */
+export const SIZE_SHARE: Record<JobSize, number> = { small: 0.02, medium: 0.06, large: 0.15, "extra-large": 0.3 };
+
 function fire(ledger: Ledger, s: Schedule, now: number, u: UsageView | undefined): void {
+  ledger.setSetting(`usage.reserve:${s.id}`, undefined);
   ledger.setSetting(lastKey(s.id), new Date(now).toISOString());
   setOcc(ledger, s.id, null);
   ledger.logEvent("schedule.fired", { id: s.id, what: s.what }, "schedule");
-  if (!isBuiltin(s)) ledger.setSetting(`schedule.started:${s.id}`, JSON.stringify({ at: now, used: u?.used, tokens: tokensSoFar(ledger) }));
+  if (!isBuiltin(s)) ledger.setSetting(`schedule.started:${s.id}`, JSON.stringify({ at: now, windows: u?.windows ?? [], tokens: tokensSoFar(ledger) }));
 }
 
 /**
@@ -206,17 +230,25 @@ export function tick(ledger: Ledger, now: number, usage: () => UsageView, timeZo
         if (answer.startsWith("skip") || q.status !== "answered") {
           ledger.setSetting(lastKey(s.id), new Date(Math.max(now, occ.due)).toISOString());
           setOcc(ledger, s.id, null);
+          ledger.setSetting(`usage.reserve:${s.id}`, undefined);
           ledger.logEvent("schedule.skipped", { id: s.id, due: new Date(occ.due).toISOString(), by: "owner" }, "schedule");
           out.skipped.push(s);
           continue;
         }
-        if (answer.startsWith("wait") && !occ.deferUntil) {
-          occ = { ...occ, deferUntil: u().resetsAt ?? occ.due + 5 * 3_600_000 };
+        if (answer.startsWith("reserve") && !occ.reserved) {
+          occ = { ...occ, reserved: true };
+          setOcc(ledger, s.id, occ);
+          ledger.setSetting(`usage.reserve:${s.id}`, JSON.stringify({ share: SIZE_SHARE[s.size ?? "medium"], until: occ.due }));
+          ledger.logEvent("schedule.reserved", { id: s.id, share: SIZE_SHARE[s.size ?? "medium"], due: new Date(occ.due).toISOString() }, "schedule");
+        }
+        if ((answer.startsWith("wait") || answer.startsWith("move")) && !occ.deferUntil) {
+          occ = { ...occ, deferUntil: Math.max(occ.due, occ.resetsAt ?? u().resetsAt ?? occ.due + 5 * 3_600_000) };
           setOcc(ledger, s.id, occ);
           ledger.logEvent("schedule.deferred", { id: s.id, until: new Date(occ.deferUntil!).toISOString() }, "schedule");
           out.deferred.push(s);
         }
-        if (answer.startsWith("run") && now >= occ.due) {
+        if ((answer.startsWith("run") || occ.reserved) && now >= occ.due) {
+          if (occ.reserved && (u().level === "hard" || u().level === "limited")) continue;
           fire(ledger, s, now, u());
           out.run.push(s);
           continue;
@@ -230,20 +262,10 @@ export function tick(ledger: Ledger, now: number, usage: () => UsageView, timeZo
       }
       continue;
     }
-    // An hour ahead: ask early, so the owner has time to answer.
-    if (next > now) {
-      if (!isBuiltin(s) && next - now <= 3_600_000 && !occ) {
-        const concern = usageConcern(s, u());
-        if (concern) {
-          const question = ask(ledger, s, next, concern, timeZone);
-          setOcc(ledger, s.id, { due: next, question });
-          out.asked.push({ schedule: s, question });
-        }
-      }
-      continue;
-    }
-    // Due now.
-    if (occ?.question !== undefined) {
+    // Not due yet: the forecast (forecast.ts) warns ahead when it may not fit.
+    if (next > now) continue;
+    // Due now. Still waiting on an answer to a question about it: hold the run.
+    if (occ?.question !== undefined && occ.due === next && ledger.getQuestion(occ.question)?.status === "open") {
       // Still waiting on the owner; hold the run (it is in the summary as held).
       continue;
     }
@@ -267,7 +289,10 @@ export function takeDue(ledger: Ledger, now: number, timeZone?: string): Schedul
 
 /** What one run of a job used: its share of the plan's limit (the rise in the busiest window), and tokens. */
 export interface JobRun {
+  /** The run's cost in weekly terms: the larger of the weekly rise and the 5-hour rise translated. */
   share?: number;
+  /** The window that rose most in those terms: the one the job strains. */
+  window?: string;
   tokens?: number;
 }
 
@@ -308,18 +333,25 @@ export function relabel(current: JobSize, runs: JobRun[]): JobSize | undefined {
  * up after one run clearly over, down only after five runs well under. It never skips a job on it.
  * Returns the jobs it relabelled, for a note in Discord.
  */
-export function recordJobUsage(ledger: Ledger, now: number, used: number | undefined): { schedule: Schedule; from?: JobSize; to: JobSize }[] {
+export function recordJobUsage(ledger: Ledger, now: number, windows: WindowReading[], ratio = DEFAULT_RATIO): { schedule: Schedule; from?: JobSize; to: JobSize }[] {
   const relabelled: { schedule: Schedule; from?: JobSize; to: JobSize }[] = [];
   for (const s of listSchedules(ledger)) {
     const raw = ledger.getSetting(`schedule.started:${s.id}`);
     if (!raw) continue;
-    const start = JSON.parse(raw) as { at: number; used?: number; tokens?: number };
+    const start = JSON.parse(raw) as { at: number; windows?: WindowReading[]; tokens?: number };
     if (now - start.at < 3_600_000) continue;
     ledger.setSetting(`schedule.started:${s.id}`, undefined);
-    // A reset in between makes the rise in share meaningless; tokens still count.
-    const share = used !== undefined && start.used !== undefined && used >= start.used ? used - start.used : undefined;
+    // Each window on its own; one that reset in between says nothing (tokens still count).
+    let share: number | undefined;
+    let window: string | undefined;
+    for (const w of windows) {
+      const before = start.windows?.find((x) => x.window === w.window);
+      if (!before || before.resetsAt !== w.resetsAt || w.used < before.used) continue;
+      const weekly = translate(w.used - before.used, w.window, "seven_day", ratio);
+      if (share === undefined || weekly > share) (share = weekly), (window = w.window);
+    }
     const tokens = start.tokens !== undefined ? tokensSoFar(ledger) - start.tokens : undefined;
-    const run: JobRun = { ...(share !== undefined ? { share } : {}), ...(tokens ? { tokens } : {}) };
+    const run: JobRun = { ...(share !== undefined ? { share, window } : {}), ...(tokens ? { tokens } : {}) };
     const runs = [...(JSON.parse(ledger.getSetting(`schedule.usage:${s.id}`) ?? "[]") as JobRun[]), run].slice(-20);
     ledger.setSetting(`schedule.usage:${s.id}`, JSON.stringify(runs));
     const size = relabel(s.size ?? "medium", runs);

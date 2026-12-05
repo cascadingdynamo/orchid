@@ -28,7 +28,9 @@ import { recordJobUsage, SIZES, tick, type UsageView } from "./schedule/schedule
 import { takeSummary } from "./schedule/summary.js";
 import { afterRetire, applyProposals, suggestRetirements } from "./skills/manage.js";
 import { listSkills } from "./skills/skills.js";
-import { usageBudget, usageReadings } from "./streams/usage.js";
+import { usageBudget, usageReadings, WINDOW_MS } from "./streams/usage.js";
+import { warnAhead } from "./schedule/forecast.js";
+import { weekPerSession } from "./streams/ratio.js";
 
 export interface ProjectEntry {
   name: string;
@@ -354,15 +356,21 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const usageView = (r: RunningProject, cfg: ReturnType<typeof loadConfig>, now: number): UsageView => {
     const b = usageBudget(r.project.ledger, cfg, now, accountFromEnv(env));
     const readings = usageReadings(r.project.ledger).filter((x) => !x.resetsAt || x.resetsAt > now);
-    const top = readings.filter((x) => typeof x.utilization === "number").sort((a, c) => c.utilization! - a.utilization!)[0];
-    return { level: b.level, reason: b.reason, used: top?.utilization, resetsAt: top?.resetsAt };
+    const windows = readings.flatMap((x) => (typeof x.utilization === "number" && x.resetsAt && x.window && WINDOW_MS[x.window] ? [{ window: x.window, used: x.utilization, resetsAt: x.resetsAt, length: WINDOW_MS[x.window]! }] : []));
+    const top = [...windows].sort((a, c) => c.used - a.used)[0];
+    return { level: b.level, reason: b.reason, used: top?.used, resetsAt: top?.resetsAt, windows };
   };
   const schedules = (now = Date.now()) => {
     for (const r of running) {
       try {
         const cfg = loadConfig(r.project.paths.root);
         const result = tick(r.project.ledger, now, () => usageView(r, cfg, now), cfg.timeZone);
-        for (const x of recordJobUsage(r.project.ledger, now, usageView(r, cfg, now).used)) {
+        const view = usageView(r, cfg, now);
+        const { ratio } = weekPerSession(r.project.ledger);
+        for (const a of warnAhead(r.project.ledger, now, view.windows ?? [], cfg.usage.hardLimit, cfg.timeZone, ratio)) {
+          log(`[${r.entry.name}] Scheduled job ${a.risk.schedule.id} may not have the usage to run (the ${a.risk.window} limit); asked what to do (question #${a.question}).`);
+        }
+        for (const x of recordJobUsage(r.project.ledger, now, view.windows ?? [], ratio)) {
           const up = SIZES.indexOf(x.to) > SIZES.indexOf(x.from ?? "medium");
           const text = `Scheduled job "${x.schedule.id}" is now ${x.to} (was ${x.from}): ${up ? "its last run used more than that size" : "its last five runs all used less"}.`;
           log(`[${r.entry.name}] ${text}`);

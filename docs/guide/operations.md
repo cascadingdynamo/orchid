@@ -30,9 +30,23 @@ Orchid reads the times in code, so the same words always mean the same times: "e
 
 ### Usage
 
-A job that uses Claude checks usage an hour before it is due, and again when it is due. When
-usage is tight, Orchid asks in Discord: run anyway, wait for the reset, or skip. Nothing runs
-until you answer. You set how a job weighs against streams:
+Orchid looks ahead. Each minute, for every limit window Claude Code reports (the 5-hour
+session, the week, and per-model weeks), it projects usage at each job's due time before that
+window resets: what is used now, plus the burn rate so far in the window (streams included),
+plus the jobs due before it, plus the job's own size. If a job would cross the hard limit in any
+window, possibly days ahead (90% of the week used on Friday, reset on Sunday, a job on
+Saturday), it asks in Discord: run anyway, reserve usage for it (streams slow down to leave
+room until it has run), move it after that window resets, or skip. It asks once per job per
+reset, and again only if the outlook gets worse. A job at risk in the 5-hour window can usually
+just move to after that window resets.
+
+At due time there is a last check: when usage is tight then, it asks run anyway, move it after
+the reset, or skip. Nothing runs or is skipped without an answer.
+
+Sizes are shares of the weekly limit. A full 5-hour window starts out as about a seventh of the
+week (one session a day), and Orchid measures the real ratio from how the weekly reading moves
+against the 5-hour one, since Anthropic can change it. That ratio translates between windows: a
+job's size weighs about seven times as much in a 5-hour window as in the week.
 
 - `--priority high` asks only at the usage limit; `normal` (default) when usage is behind pace;
   `low` also when a window is past 60%.
@@ -41,9 +55,10 @@ until you answer. You set how a job weighs against streams:
   normal one only at the limit.
 
 Orchid labels and relabels a repeating job's size from its runs, whoever set it, and notes
-each change in #alerts. It measures each run first by the share of your plan's usage limit it
-used (the rise in the busiest window over the hour after it ran), so sizes are relative to your
-plan, and by the tokens the orchestrator processed when there is no share to go by. Going up is
+each change in #alerts. It measures each run first by the share of your plan's limit it used
+(the rise over the hour after it ran, in whichever window it strained most, in weekly terms), so
+sizes are relative to your plan, and by the tokens the orchestrator processed when there is no
+share to go by. Going up is
 easy: one run clearly over the current size. Going down needs more: the last five runs all at
 least a size under it. Other work shares that hour, so the figures are rough: they are not
 shown, and never used to skip a job. Skipped and deferred runs are logged and appear in the

@@ -1,3 +1,4 @@
+import { learnRatio } from "../streams/ratio.js";
 import { SECRET_VARS } from "../setup/env.js";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
@@ -355,6 +356,15 @@ export class Supervisor {
           this.ledger.setSetting("usage.last", reading);
           // One reading per window, so the budget can pace the 5-hour and 7-day windows together.
           if (event.limit.window) this.ledger.setSetting(`usage.window.${event.limit.window}`, reading);
+          // How the weekly limit moves against the 5-hour one, to translate between them.
+          {
+            const read = (w: string) => {
+              const v = this.ledger.getSetting(`usage.window.${w}`);
+              const r = v ? (JSON.parse(v) as UsageReading) : undefined;
+              return r && typeof r.utilization === "number" ? { used: r.utilization, resetsAt: r.resetsAt } : undefined;
+            };
+            learnRatio(this.ledger, read("five_hour"), read("seven_day"));
+          }
           // The account is shared by every project on this login: other projects pace by this too.
           accountFromEnv(this.options.env ?? process.env)?.saveReading(JSON.parse(reading) as UsageReading);
         }

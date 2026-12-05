@@ -146,6 +146,14 @@ export function usageReadings(ledger: Ledger, account?: Pick<Account, "readings"
   return [...by.values()];
 }
 
+/** Usage reserved for scheduled jobs (`orchid schedule`): a share of the limit, until the job runs. */
+export function reservations(ledger: Ledger, now: number): { job: string; share: number; until: number }[] {
+  const rows = ledger.db.prepare("SELECT key, value FROM kv WHERE key LIKE 'usage.reserve:%'").all() as { key: string; value: string }[];
+  return rows
+    .map((r) => ({ job: r.key.slice("usage.reserve:".length), ...(JSON.parse(r.value) as { share: number; until: number }) }))
+    .filter((r) => r.until + 6 * HOUR > now);
+}
+
 /** What the usage budget allows right now: the strictest of the windows. */
 export function usageBudget(ledger: Ledger, config: OrchidConfig, now = Date.now(), account: Account | undefined = accountFromEnv()): Budget {
   const max = config.maxStreams;
@@ -154,7 +162,11 @@ export function usageBudget(ledger: Ledger, config: OrchidConfig, now = Date.now
   if (until) return { cap: 0, level: "limited", reason: `the account reached its usage limit (another project hit it); it resets ${new Date(until).toISOString().slice(0, 16).replace("T", " ")} UTC` };
   let best: Budget = { cap: max, level: "ok" };
   let boost: Budget | undefined;
-  for (const r of usageReadings(ledger, account)) {
+  const reserved = reservations(ledger, now);
+  for (const raw of usageReadings(ledger, account)) {
+    // Usage the owner reserved for a scheduled job counts as used, so streams leave room for it.
+    const held = reserved.filter((x) => !raw.resetsAt || x.until < raw.resetsAt).reduce((n, x) => n + x.share, 0);
+    const r = held && typeof raw.utilization === "number" ? { ...raw, utilization: raw.utilization + held } : raw;
     const b = readingBudget(r, config.usage, max, now);
     if (!b) continue;
     if (b.level === "boost") {

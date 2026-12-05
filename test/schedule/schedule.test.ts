@@ -50,17 +50,17 @@ describe("scheduled jobs", () => {
     const p = project();
     addSchedule(p.ledger, { when: "every friday at 5pm", what: "review the open PRs", by: "owner", id: "prs", now: new Date("2026-12-01T00:00:00Z") });
     const tight = () => ({ level: "soft" as const, reason: "usage is ahead of pace", resetsAt: at("2026-12-04T20:00:00Z") });
-    // 16:10, under an hour before: one question.
-    const early = tick(p.ledger, at("2026-12-04T16:10:00Z"), tight, "UTC");
-    expect(early.asked).toHaveLength(1);
-    const q = p.ledger.getQuestion(early.asked[0]!.question)!;
+    // Not due yet: nothing at due-time (the forecast warns ahead).
+    expect(tick(p.ledger, at("2026-12-04T16:10:00Z"), tight, "UTC").asked).toEqual([]);
+    // Due with usage tight: one question, and the run is held.
+    const due = tick(p.ledger, at("2026-12-04T17:00:00Z"), tight, "UTC");
+    expect(due.asked).toHaveLength(1);
+    const q = p.ledger.getQuestion(due.asked[0]!.question)!;
     expect(q.options).toEqual([...CHOICES]);
     expect(q.text).toMatch(/"prs".*usage is ahead of pace/);
-    expect(tick(p.ledger, at("2026-12-04T16:20:00Z"), tight, "UTC").asked).toEqual([]);
-    // Due, unanswered: held.
-    expect(tick(p.ledger, at("2026-12-04T17:00:00Z"), tight, "UTC").run).toEqual([]);
-    // "Wait for the reset": runs after it.
-    p.ledger.answerQuestion(q.id, "Wait for the reset");
+    expect(tick(p.ledger, at("2026-12-04T17:01:00Z"), tight, "UTC")).toMatchObject({ run: [], asked: [] });
+    // "Move it after the reset": runs after it.
+    p.ledger.answerQuestion(q.id, "Move it after the reset");
     expect(tick(p.ledger, at("2026-12-04T17:05:00Z"), tight, "UTC").deferred).toHaveLength(1);
     expect(tick(p.ledger, at("2026-12-04T19:00:00Z"), tight, "UTC").run).toEqual([]);
     expect(tick(p.ledger, at("2026-12-04T20:01:00Z"), tight, "UTC").run.map((s) => s.id)).toEqual(["prs"]);
@@ -102,8 +102,9 @@ describe("scheduled jobs", () => {
     const run = (rise: number) => {
       p.ledger.setSetting("tokens.total", String(Number(p.ledger.getSetting("tokens.total") ?? 0) + 1000));
       t += 6 * 3_600_000;
-      tick(p.ledger, t, () => ({ level: "ok", used: 0.2 }), "UTC");
-      return recordJobUsage(p.ledger, t + 3_600_000, 0.2 + rise).map((x) => `${x.from}->${x.to}`);
+      const week = (used: number) => [{ window: "seven_day", used, resetsAt: at("2026-12-31T00:00:00Z"), length: 168 * 3_600_000 }];
+      tick(p.ledger, t, () => ({ level: "ok", used: 0.2, windows: week(0.2) }), "UTC");
+      return recordJobUsage(p.ledger, t + 3_600_000, week(0.2 + rise)).map((x) => `${x.from}->${x.to}`);
     };
     expect(run(0.12)).toEqual(["small->large"]);
     expect(usageHint(p.ledger, "prs")).toBe("sized large by Orchid from its runs (1 so far)");
