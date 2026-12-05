@@ -79,8 +79,10 @@ in **its own clone**:
 Orchid makes every clone:
 
 - It builds each one in `.orchid/staging`, where agents cannot write, and moves it into place.
-- `orchid stream open <name> --branch <b> --worktree <project>-worktrees/<name>` makes a stream's
-  clone.
+- `orchid stream open <name> --branch <b> --worktree <name>` makes a stream's clone at
+  `<project>-worktrees/<name>`. Agents give only the name; the full path is accepted too.
+- Before Orchid makes a place again (a check's clone, the orchestrator's place each session), it
+  snapshots the old one. If the snapshot fails, the old place stays as it is.
 - A check's clone is made afresh each time.
 
 Agents commit in their clone. They can fetch from the main repository, which they can read.

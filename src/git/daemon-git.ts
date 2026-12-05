@@ -388,7 +388,7 @@ export function bringBack(root: string, place: string, branch: string, base: str
  * it is), so nothing can swap a link in on the way, and the area's real path is checked again just
  * before the move. `branch` is checked out (made from `from` when new), else `from` detached.
  */
-export function makePlace(root: string, area: AgentPlace["area"], name: string, opts: { branch?: string; from: string; own?: boolean }): string {
+export function makePlace(root: string, area: AgentPlace["area"], name: string, opts: { branch?: string; from: string; own?: boolean; snapshot?: (place: string) => void }): string {
   const valid = PLACE_NAME.test(name) || (opts.own === true && /^\.[a-z][a-z0-9-]{0,40}$/.test(name));
   if (!valid) throw new Error(`"${name}" is not a place name: use letters, digits, ".", "-" and "_", with no slashes.`);
   const areaPath = areaDir(root, area);
@@ -408,7 +408,23 @@ export function makePlace(root: string, area: AgentPlace["area"], name: string, 
     if (!existsSync(areaPath)) mkdirSync(areaPath);
     const expected = path.join(real(path.dirname(root)), path.basename(areaPath));
     if (!lstatSync(areaPath).isDirectory() || realpathSync(areaPath) !== expected) throw new Error(`${areaPath} is not the agents' area folder Orchid made.`);
-    // rmSync removes a link itself, never what it points to.
+    // An earlier place of this name may hold an agent's uncommitted work: it is snapshotted right
+    // before it goes, and stays if that fails. (A link or a file there is not work; rmSync removes
+    // a link itself, never what it points to.)
+    let there: ReturnType<typeof lstatSync> | undefined;
+    try {
+      there = lstatSync(dest);
+    } catch {
+      there = undefined;
+    }
+    if (there?.isDirectory()) {
+      if (!opts.snapshot) throw new Error(`${dest} exists, and Orchid replaces a place only after snapshotting it.`);
+      try {
+        opts.snapshot(dest);
+      } catch (err) {
+        throw new Error(`Could not snapshot ${dest} before making it again, so it was left as it is: ${(err as Error).message}`);
+      }
+    }
     rmSync(dest, { recursive: true, force: true });
     if (realpathSync(areaPath) !== expected) throw new Error(`${areaPath} changed while Orchid made ${name}.`);
     // Beside the project, as a rule on the same disk; a move across disks fails rather than copy.

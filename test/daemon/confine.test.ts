@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { asAgentCall } from "../../src/authority/applied.js";
@@ -11,7 +11,7 @@ import { agentSocketPath, serveAgents, type AgentServer } from "../../src/daemon
 import { localExec } from "../../src/jobs/exec.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { addWorktree, git, tempDir, tempRepo } from "../helpers.js";
+import { addWorktree, FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 import { execFileSync } from "node:child_process";
 
 const servers: AgentServer[] = [];
@@ -114,5 +114,37 @@ describe("the daemon's git runs no code from a worktree", () => {
     expect(env.GIT_CONFIG_KEY_0).toBe("user.name");
     expect(Number(env.GIT_CONFIG_COUNT)).toBeGreaterThan(1);
     expect(withoutSafeGitEnv(env)).toEqual({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "user.name", GIT_CONFIG_VALUE_0: "Me" });
+  });
+
+  it("makes places over the agent socket: stream open by path or by name, and checking agents' places", async () => {
+    const t = await project();
+    const byPath = path.join(`${t.repo}-worktrees`, "s1");
+    const r1 = await t.agent(["stream", "open", "s1", "--branch", "feat1", "--worktree", byPath]);
+    expect(r1.code, r1.text).toBe(0);
+    expect(lstatSync(path.join(byPath, ".git")).isDirectory()).toBe(true);
+    const r2 = await t.agent(["stream", "open", "s2", "--branch", "feat2", "--worktree", "s2"]);
+    expect(r2.code, r2.text).toBe(0);
+    expect(lstatSync(path.join(`${t.repo}-worktrees`, "s2", ".git")).isDirectory()).toBe(true);
+    // Not a place name, or not in the area: refused before anything is made.
+    for (const bad of [path.join(`${t.repo}-worktrees`, "a", "b"), path.join(tempDir(), "x")]) expect((await t.agent(["stream", "open", "s3", "--branch", "feat3", "--worktree", bad])).code).toBe(1);
+    git(t.repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+    expect((await t.agent(["task", "add", "T1", "Check"])).code).toBe(0);
+    const r3 = await t.agent(["agent", "register", "--role", "worker", "--verify", "T1", "--json"]);
+    expect(r3.code, r3.text).toBe(0);
+    expect(lstatSync(path.join(`${t.repo}-checks`, "verify-T1", ".git")).isDirectory()).toBe(true);
+  });
+
+  it("every orchid command the orchestrator's prompt quotes runs over the agent socket", async () => {
+    const t = await project();
+    const { buildOrchestratorPrompt } = await import("../../src/orchestrator/prompt.js");
+    const { Project, projectPaths } = await import("../../src/ledger/project.js");
+    const prompt = buildOrchestratorPrompt(new Project(projectPaths(t.repo, {}), new FakeSessionProbe()), loadConfig(t.repo));
+    const quoted = [...prompt.matchAll(/`orchid (stream open [^`]+)`/g)].map((m) => m[1]!);
+    expect(quoted.length).toBeGreaterThan(0);
+    for (const q of quoted) {
+      const argv = q.replace(/<name>/g, "p1").replace(/<b>/g, "orchid/p1").split(/\s+/);
+      const r = await t.agent(argv);
+      expect(r.code, `${q}: ${r.text}`).toBe(0);
+    }
   });
 });

@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { backupNow } from "../backup/snapshot.js";
 import { makePlace, PLACE_NAME } from "./daemon-git.js";
 
 /**
@@ -44,6 +45,13 @@ export function baseStart(root: string, base: string, remote: string): string {
   return existsSync(path.join(root, ".git", "refs", "remotes", remote, base)) ? `refs/remotes/${remote}/${base}` : `refs/heads/${base}`;
 }
 
+/** Snapshot a place (files and tips) just before Orchid makes it again; throws when it cannot. */
+export function snapshotBeforeRemaking(root: string): (place: string) => void {
+  return (place) => {
+    backupNow(root, place, { label: "before Orchid made it again" });
+  };
+}
+
 /** Claude Code's files the session reads from its cwd: agents may not change them there. */
 export const SESSION_FILES = [".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md"];
 
@@ -55,9 +63,9 @@ export const SESSION_FILES = [".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local
 export function ensureOrchestratorPlace(root: string, base: string, remote: string): string {
   const dir = orchestratorPlace(root);
   try {
-    makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: baseStart(root, base, remote), own: true });
+    makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: baseStart(root, base, remote), own: true, snapshot: snapshotBeforeRemaking(root) });
   } catch {
-    makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: "HEAD", own: true });
+    makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: "HEAD", own: true, snapshot: snapshotBeforeRemaking(root) });
   }
   mkdirSync(path.join(dir, ".claude"), { recursive: true });
   for (const f of [path.join(".claude", "settings.local.json"), "CLAUDE.local.md"]) if (existsSync(path.join(root, f))) copyFileSync(path.join(root, f), path.join(dir, f));
