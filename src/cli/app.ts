@@ -38,6 +38,7 @@ import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, 
 import { afterMerged, baseOf, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
 import { landStream } from "../streams/land.js";
+import { revertStream } from "../streams/revert.js";
 import type { PullRequests } from "../forge/pulls.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
 import { ciVerdict, type CiSource } from "../github/ci.js";
@@ -1072,6 +1073,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const msg = restoreBranch({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, name, removedTip(p.ledger, name));
       p.ledger.logEvent("branch.restored", { branch: name }, deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner");
       deps.out(msg);
+    });
+
+  stream
+    .command("revert <name>")
+    .description("Undo a merged stream: open a PR that reverts what its PR brought into main. It lands like any stream, once its checks are green; nothing is pushed to main.")
+    .action(async (name: string) => {
+      const caller = mergeCallerProblem(open().ledger, open().paths.root, deps.env, deps.cwd);
+      if (caller) throw new Error(`Refused: ${caller}.`);
+      const { env } = mergeEnv();
+      const r = await revertStream(env, name);
+      refresh();
+      deps.out(`Opened PR #${r.pr.number} to revert ${name}: ${r.pr.url}. It is stream ${r.stream}, and merges once its checks are green.`);
     });
 
   stream

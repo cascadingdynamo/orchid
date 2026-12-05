@@ -315,8 +315,12 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
     ledger.logEvent("gate.blocked", { gate: "merge_pr", stream, pr: pr.number, problems: out.problems });
     return out;
   }
+  // Where the base was just before: with a fast-forward merge there is no merge commit, and a
+  // revert (orchid stream revert) needs this to know which commits the stream brought.
+  git(root, ["fetch", "-q", remoteOf(config), pr.base]);
+  const before = git(root, ["rev-parse", "--verify", "-q", `refs/remotes/${remoteOf(config)}/${pr.base}`]) ?? null;
   await pulls.merge(pr.number, pr.headSha!);
-  ledger.logEvent("stream.pr_merged", { stream, pr: pr.number, sha: pr.headSha, base: pr.base });
+  ledger.logEvent("stream.pr_merged", { stream, pr: pr.number, sha: pr.headSha, base: pr.base, before });
   return { ...out, merged: true };
 }
 

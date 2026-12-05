@@ -504,3 +504,55 @@ describe("Orchid lands its own work", () => {
     expect(await w.orchid("stream", "merge", "parser")).toMatchObject({ code: 0 });
   });
 });
+
+describe("orchid stream revert", () => {
+  const land = async (w: World) => {
+    git(w.repo, "checkout", "-q", "orchid/parser");
+    writeFileSync(path.join(w.repo, "lexer.ts"), "export const tokens = [];\n");
+    git(w.repo, "add", "lexer.ts");
+    git(w.repo, "commit", "-q", "-m", "feat: lexer");
+    git(w.repo, "checkout", "-q", "main");
+    finish(w);
+    await w.orchid("stream", "pr", "parser");
+    w.ci.set(w.head(), "success");
+    expect((await w.orchid("stream", "merge", "parser")).code).toBe(0);
+    expect(git(w.remote, "show", "main:lexer.ts")).toContain("tokens");
+  };
+
+  it("opens a revert PR for a fast-forwarded merge, which lands like any stream", async () => {
+    const w = await world();
+    expect((await w.orchid("stream", "revert", "parser")).err).toContain("is open, not merged");
+    await land(w);
+    const r = await w.orchid("stream", "revert", "parser");
+    expect(r).toMatchObject({ code: 0, out: expect.stringContaining("Opened PR #101 to revert parser") });
+    expect(w.pulls.prs[1]).toMatchObject({ head: "revert/parser", base: "main", title: "Revert parser (PR #100)" });
+    // The revert branch drops the stream's work; main itself is untouched until the PR merges.
+    expect(() => git(w.remote, "show", "revert/parser:lexer.ts")).toThrow();
+    expect(git(w.remote, "show", "main:lexer.ts")).toContain("tokens");
+    expect(git(w.repo, "worktree", "list")).not.toContain("orchid-revert-");
+    const project = new Project(projectPaths(w.repo, {}), new FakeSessionProbe());
+    w.ci.set(git(w.remote, "rev-parse", "refs/heads/revert/parser"), "success");
+    const landed = await landReady({ ledger: project.ledger, root: w.repo, orchidDir: project.paths.dir, config: loadConfig(w.repo), pulls: w.pulls, ci: w.ci });
+    expect(landed).toMatchObject([{ stream: "parser-revert", action: "merged", pr: 101 }]);
+    expect(() => git(w.remote, "show", "main:lexer.ts")).toThrow();
+    expect((await w.orchid("stream", "revert", "parser")).err).toContain("already exists");
+  });
+
+  it("reverts a merge commit by its first parent", async () => {
+    const w = await world();
+    // This forge makes a merge commit, as GitHub's merge button does.
+    w.pulls.onMerge = (pr) => {
+      const clone = path.join(tempDir(), "c");
+      execFileSync("git", ["clone", "-q", w.remote, clone]);
+      git(clone, "config", "user.email", "t@e.com");
+      git(clone, "config", "user.name", "T");
+      git(clone, "commit", "-q", "--allow-empty", "-m", "someone else on main");
+      git(clone, "merge", "-q", "--no-ff", "--no-edit", pr.headSha!);
+      git(clone, "push", "-q", "origin", "HEAD:main");
+    };
+    await land(w);
+    expect((await w.orchid("stream", "revert", "parser")).code).toBe(0);
+    expect(() => git(w.remote, "show", "revert/parser:lexer.ts")).toThrow();
+    expect(git(w.remote, "log", "-1", "--format=%s", "revert/parser")).toBe("Revert parser (PR #100)");
+  });
+});
