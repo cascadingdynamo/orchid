@@ -4,6 +4,11 @@ import { insidePlaces, projectPlaces } from "../authority/index.js";
 import type { CliDeps } from "../cli/app.js";
 import { withProjectExec } from "../jobs/exec.js";
 import { SOCKET_VAR, type AgentCall, type AgentHandler } from "./rpc.js";
+import { loadConfig } from "../config.js";
+import { Ledger } from "../ledger/ledger.js";
+import { projectPaths } from "../ledger/project.js";
+import { bringBackStreams } from "../streams/bring-back.js";
+import { baseOf } from "../streams/landed.js";
 
 /**
  * Commands an agent never runs through the daemon: they start or change Orchid itself, or set up
@@ -42,6 +47,19 @@ export function agentEnv(root: string, call: Pick<AgentCall, "identity">, base: 
   };
 }
 
+function syncStreams(root: string): void {
+  try {
+    const ledger = new Ledger(projectPaths(root, {}).db);
+    try {
+      bringBackStreams(ledger, root, baseOf(loadConfig(root)));
+    } finally {
+      ledger.close();
+    }
+  } catch {
+    // No ledger yet, or a config that does not load: the command itself will say so.
+  }
+}
+
 /**
  * Carry out agents' `orchid` commands for the project at `root`, in this process, as the agent:
  * the CLI (src/cli/app.ts) with an agent's environment, project code sent back to the agent's
@@ -63,6 +81,8 @@ export function agentCliHandler(root: string, extra: Partial<Omit<CliDeps, "cwd"
       call.err(`orchid: ${call.cwd} is outside the project and its worktrees; run orchid from there.`);
       return 1;
     }
+    // The main repository learns of agents' commits from their clones before any command reads it.
+    syncStreams(root);
     const { runCli } = await import("../cli/app.js");
     const deps: CliDeps = { ...extra, cwd: call.cwd, env: agentEnv(root, call), out: call.out, err: call.err, stdin: call.stdin };
     return asAgentCall(() => withProjectExec(call.exec, () => runCli(call.argv, deps)));

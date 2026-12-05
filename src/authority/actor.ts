@@ -1,3 +1,4 @@
+import { execGit } from "../git/daemon-git.js";
 import { isMainPlace } from "../git/admin.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
@@ -75,7 +76,7 @@ const same = (a: string, b: string) => real(a) === real(b);
 function toplevel(cwd: string): string | undefined {
   if (!existsSync(cwd)) return undefined;
   try {
-    return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+    return execGit(["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
   } catch {
     return undefined;
   }

@@ -1,10 +1,11 @@
+import { execGit } from "../git/daemon-git.js";
 import { isMainPlace } from "../git/admin.js";
 import { idleRefusal, isIdle } from "../actors/index.js";
 import { editProblem, isAgentEnv, shellAuthorityProblem, tagWorkerCommand } from "../authority/index.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
 import { destructiveCommand, requestApproval, saveUndoPoint, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
-import { before } from "../supervisor/sandboxing.js";
+import { before, WRITING_TOOLS } from "../supervisor/sandboxing.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
 import { DRAFTS, recordSkillUse, recordSkillWrite } from "../skills/manage.js";
 import { CODE_FILE } from "../maintenance/diff.js";
@@ -95,7 +96,7 @@ export function hookRole(payload: HookPayload, ctx: HookContext): "orchestrator"
   if (fromEnv === "orchestrator" || fromEnv === "worker") return fromEnv;
   const cwd = payload.cwd ?? process.cwd();
   try {
-    const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).trim();
+    const top = execGit(["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).trim();
     return isMainPlace(normalizePath(top), ctx.project.paths.root) ? "orchestrator" : "worker";
   } catch {
     return "worker";
@@ -106,7 +107,7 @@ export function hookRole(payload: HookPayload, ctx: HookContext): "orchestrator"
 function linkedWorktree(cwd: string | undefined, root: string): string | undefined {
   if (!cwd) return undefined;
   try {
-    const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const top = execGit(["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     return top && !isMainPlace(normalizePath(top), root) ? top : undefined;
   } catch {
     return undefined;
@@ -488,6 +489,10 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
   // Every agent, when no supervisor is there to do it (it does it in canUseTool, daemon-side): a
   // snapshot of the agent's place before its command, and the destructive-command class, asked of
   // the owner without waiting (the hook has a time limit): run the same command again once answered.
+  if (WRITING_TOOLS.includes(tool) && tool !== "Bash" && (isAgentEnv(ctx.env) || payload.agent_id) && ctx.env.ORCHID_SUPERVISED !== "1") {
+    // A file tool can empty or overwrite work too: the places are snapshotted first.
+    before(ctx.project.paths.root, linkedWorktree(payload.cwd, ctx.project.paths.root) ?? ctx.project.paths.root, ctx.config, () => undefined);
+  }
   if (tool === "Bash" && (isAgentEnv(ctx.env) || payload.agent_id) && ctx.env.ORCHID_SUPERVISED !== "1") {
     const root = ctx.project.paths.root;
     const role = hookRole(payload, ctx);

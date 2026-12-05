@@ -1,3 +1,5 @@
+import { baseRefs } from "../git/refs.js";
+import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
 import { writeProtected } from "../authority/protected-write.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -121,12 +123,12 @@ export function branchCreditLines(cwd: string, a: AttributionConfig, base?: stri
   if (a.claude && a.orchid) return [];
   const git = (...args: string[]) => {
     try {
-      return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+      return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
     } catch {
       return "";
     }
   };
-  const mergeBase = (base ? [base] : ["main", "master", "origin/main", "origin/master"]).map((b) => git("merge-base", "HEAD", b).trim()).find(Boolean);
+  const mergeBase = baseRefs(base).map((b) => git("merge-base", "HEAD", b).trim()).find(Boolean);
   if (!mergeBase) return [];
   const out: CommitCreditLine[] = [];
   for (const entry of git("log", "--format=%H%x00%B%x01", `${mergeBase}..HEAD`).split("\x01")) {

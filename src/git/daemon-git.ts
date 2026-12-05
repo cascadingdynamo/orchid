@@ -1,0 +1,371 @@
+import { execFileSync, spawnSync, type ExecFileSyncOptions, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { safeGitEnv } from "./safe.js";
+
+/**
+ * Every git Orchid runs goes through here (a test refuses any other way to start git).
+ *
+ * Agents work in their own clones under `<project>-worktrees/` and `<project>-checks/`, which they
+ * can write: the clone's `.git/config` may name a filter, a textconv or an fsmonitor program, and
+ * its `.git` may point anywhere. Git that Orchid runs there would run that program with the
+ * owner's logins. So git aimed at an agent's place never reads the place's own git folder: it runs
+ * with GIT_DIR pinned to a daemon-owned mirror of it (`<project>/.orchid/mirrors/<place>.git`,
+ * refreshed from the clone by a hardened local fetch) and GIT_WORK_TREE at the place. Git reads
+ * only the mirror's config (Orchid's), the owner's global config and the safe overrides.
+ *
+ * The main repository is read-only to agents under the sandbox, so git there runs as it is, with
+ * the overrides of src/git/safe.ts.
+ */
+
+/** Where an agent's place belongs: the project root, the place, and its area. */
+export interface AgentPlace {
+  root: string;
+  place: string;
+  area: "worktrees" | "checks";
+}
+
+const AREAS = [
+  ["-worktrees", "worktrees"],
+  ["-checks", "checks"],
+] as const;
+
+function real(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    // Not made yet: resolve the nearest folder that exists.
+    const parent = path.dirname(p);
+    return parent === p ? p : path.join(real(parent), path.basename(p));
+  }
+}
+
+function isRealDir(p: string): boolean {
+  try {
+    return lstatSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** The agent place `dir` is in (by path alone, no git): a folder directly under `<project>-worktrees/` or `<project>-checks/`. */
+export function agentPlaceOf(dir: string): AgentPlace | undefined {
+  const full = real(dir);
+  for (let at = full; path.dirname(at) !== at; at = path.dirname(at)) {
+    const parent = path.dirname(at);
+    const name = path.basename(parent);
+    for (const [suffix, area] of AREAS) {
+      if (!name.endsWith(suffix) || name.length === suffix.length) continue;
+      const root = path.join(path.dirname(parent), name.slice(0, -suffix.length));
+      if (isRealDir(path.join(root, ".git"))) return { root, place: at, area };
+    }
+  }
+  return undefined;
+}
+
+export function mirrorDir(p: AgentPlace): string {
+  return path.join(p.root, ".orchid", "mirrors", `${p.area}-${path.basename(p.place)}.git`);
+}
+
+/**
+ * Config for git reading an agent's clone. On the fetching side: no hooks, no fsmonitor, file
+ * transport only, and every object checked. Git clears command-line config for the other side of a
+ * local transport, so the upload-pack (or receive-pack) that runs in the clone gets its own on its
+ * command line: it then beats the clone's config, and no program named there runs.
+ */
+// (uploadpack.packObjectsHook is honoured only from protected config, never the clone's.)
+const OTHER_SIDE = ["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.alternateRefsCommand=", "core.alternateRefsPrefixes=", "uploadpack.allowAnySHA1InWant=true", "receive.denyCurrentBranch=ignore", "receive.fsckObjects=true"];
+const otherSide = (cmd: string) => `git ${OTHER_SIDE.map((c) => `-c '${c}'`).join(" ")} ${cmd}`;
+export const UPLOAD_PACK = `--upload-pack=${otherSide("upload-pack")}`;
+export const RECEIVE_PACK = `--receive-pack=${otherSide("receive-pack")}`;
+
+export const HARDENED_FETCH = [
+  "core.hooksPath=/dev/null",
+  "core.fsmonitor=false",
+  "protocol.allow=never",
+  "protocol.file.allow=always",
+  "transfer.fsckObjects=true",
+  "fetch.recurseSubmodules=false",
+  "submodule.recurse=false",
+  "gc.auto=0",
+  "maintenance.auto=false",
+].flatMap((c) => ["-c", c]);
+
+function baseEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return { ...safeGitEnv({ ...process.env, ...extra }), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+}
+
+const LOCATION_VARS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"];
+
+/** The env of git Orchid aims at its own repositories by explicit flags: no location inherited. */
+function ownEnv(): NodeJS.ProcessEnv {
+  const env = baseEnv();
+  for (const k of LOCATION_VARS) delete env[k];
+  return env;
+}
+
+function plain(args: string[], cwd: string): string {
+  return execFileSync("git", args, { cwd, env: ownEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+/** A cheap fingerprint of what the clone's git state is now: HEAD, the index and the refs. */
+function fingerprint(gitdir: string): string {
+  const parts: string[] = [];
+  const stamp = (p: string) => {
+    try {
+      const s = lstatSync(p);
+      parts.push(`${p}:${s.mtimeMs}:${s.size}:${s.ino}`);
+      if (s.isDirectory()) for (const n of readdirSync(p).sort()) stamp(path.join(p, n));
+    } catch {
+      parts.push(`${p}:-`);
+    }
+  };
+  for (const f of ["HEAD", "index", "packed-refs", "refs/heads"]) stamp(path.join(gitdir, f));
+  return parts.join("|");
+}
+
+const REF = /^ref: (refs\/heads\/[A-Za-z0-9._\/-]{1,200})\n?$/;
+const SHA = /^([0-9a-f]{40}|[0-9a-f]{64})\n?$/;
+
+/** Read a small regular file of the clone's, never through a link. */
+function cloneFile(p: string, max = 4096): string | undefined {
+  try {
+    const s = lstatSync(p);
+    if (!s.isFile() || s.size > max) return undefined;
+    return readFileSync(p, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/** Why the clone's git folder is not one Orchid will read from, or undefined. */
+export function cloneProblem(place: string): string | undefined {
+  const gitdir = path.join(place, ".git");
+  if (!isRealDir(gitdir)) return `${place}/.git is not a folder (a link, or a file pointing elsewhere)`;
+  for (const f of ["objects/info/alternates", "objects/info/http-alternates"]) if (existsSync(path.join(gitdir, f))) return `${place}/.git/${f} borrows objects from elsewhere`;
+  if (!isRealDir(path.join(gitdir, "objects"))) return `${place}/.git/objects is not a folder`;
+  try {
+    for (const n of readdirSync(path.join(gitdir, "objects", "pack"))) if (!lstatSync(path.join(gitdir, "objects", "pack", n)).isFile()) return `${place}/.git/objects/pack/${n} is not a plain file`;
+  } catch {
+    // No packs.
+  }
+  return undefined;
+}
+
+/**
+ * Bring the mirror up to the clone: its branches, HEAD and index. Objects come by a hardened local
+ * fetch; HEAD and the index are read as data. The base and remote refs come from the main
+ * repository, never from the clone, so an agent's branch named like the base cannot stand in for it.
+ */
+export function syncMirror(p: AgentPlace, force = false): string {
+  const mirror = mirrorDir(p);
+  const gitdir = path.join(p.place, ".git");
+  const problem = cloneProblem(p.place);
+  if (problem) throw new Error(`Orchid runs no git in ${p.place}: ${problem}.`);
+  if (!existsSync(path.join(mirror, "HEAD"))) {
+    mkdirSync(path.dirname(mirror), { recursive: true });
+    plain(["init", "-q", "--bare", mirror], p.root);
+    plain(["--git-dir", mirror, "config", "core.bare", "false"], p.root);
+    plain(["--git-dir", mirror, "config", "core.hooksPath", "/dev/null"], p.root);
+    plain(["--git-dir", mirror, "config", "gc.auto", "0"], p.root);
+    mkdirSync(path.join(mirror, "objects", "info"), { recursive: true });
+    writeFileSync(path.join(mirror, "objects", "info", "alternates"), `${path.join(p.root, ".git", "objects")}\n`);
+  }
+  const print = fingerprint(gitdir);
+  const stampFile = path.join(mirror, "orchid-synced");
+  if (!force && cloneFile(stampFile, 1 << 20) === print) return mirror;
+  plain(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", UPLOAD_PACK, "--no-tags", "--prune", "--no-write-fetch-head", gitdir, "+refs/heads/*:refs/heads/*"], p.root);
+  plain(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--prune", "--no-write-fetch-head", path.join(p.root, ".git"), "+refs/remotes/*:refs/remotes/*", "+refs/tags/*:refs/tags/*"], p.root);
+  // The main line's local branches come from the main repository too: an agent's own `main` in its
+  // clone does not stand in for the project's.
+  const mainHead = REF.exec(cloneFile(path.join(p.root, ".git", "HEAD")) ?? "")?.[1];
+  const lines = plain(["--git-dir", path.join(p.root, ".git"), "for-each-ref", "--format=%(refname)", "refs/heads/main", "refs/heads/master", ...(mainHead ? [mainHead] : [])], p.root);
+  const mainLine = [...new Set(lines.split("\n").filter(Boolean))];
+  if (mainLine.length) plain(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--no-write-fetch-head", path.join(p.root, ".git"), ...mainLine.map((r) => `+${r}:${r}`)], p.root);
+  const head = cloneFile(path.join(gitdir, "HEAD")) ?? "";
+  const ref = REF.exec(head);
+  const sha = SHA.exec(head);
+  if (ref) plain(["--git-dir", mirror, "symbolic-ref", "HEAD", ref[1]!], p.root);
+  else if (sha) {
+    plain(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", UPLOAD_PACK, "--no-tags", "--no-write-fetch-head", gitdir, sha[1]!], p.root);
+    plain(["--git-dir", mirror, "update-ref", "--no-deref", "HEAD", sha[1]!], p.root);
+  }
+  const index = path.join(gitdir, "index");
+  try {
+    if (lstatSync(index).isFile()) copyFileSync(index, path.join(mirror, "index"));
+  } catch {
+    rmSync(path.join(mirror, "index"), { force: true });
+  }
+  writeFileSync(stampFile, print);
+  return mirror;
+}
+
+/**
+ * A linked worktree of the main repository (made by git worktree add, as before clones): its admin
+ * folder is found from the main repository's own records (`.git/worktrees/<name>/gitdir`), never
+ * from the place's `.git` file, which agents can rewrite.
+ */
+function linkedAdmin(p: AgentPlace): string | undefined {
+  const common = path.join(p.root, ".git", "worktrees");
+  let names: string[] = [];
+  try {
+    names = readdirSync(common);
+  } catch {
+    return undefined;
+  }
+  const want = real(path.join(p.place, ".git"));
+  for (const n of names) {
+    const admin = path.join(common, n);
+    if (!isRealDir(admin)) continue;
+    const gitdir = cloneFile(path.join(admin, "gitdir"))?.trim();
+    if (gitdir && real(gitdir) === want) return admin;
+  }
+  return undefined;
+}
+
+/** The env that pins git aimed at an agent's place to folders Orchid owns. */
+export function placeEnv(p: AgentPlace): NodeJS.ProcessEnv {
+  if (isRealDir(path.join(p.place, ".git"))) return { GIT_DIR: syncMirror(p), GIT_WORK_TREE: p.place };
+  const admin = linkedAdmin(p);
+  if (!admin) throw new Error(`Orchid runs no git in ${p.place}: it is neither a clone Orchid made nor a worktree the main repository records.`);
+  return { GIT_DIR: admin, GIT_COMMON_DIR: path.join(p.root, ".git"), GIT_WORK_TREE: p.place };
+}
+
+/**
+ * Where git would find its repository (and so its config): the explicit git folder (--git-dir,
+ * GIT_DIR, GIT_COMMON_DIR) when there is one, else the folder it runs in (-C applied to cwd).
+ * A work tree alone does not matter: git reads no config from it.
+ */
+function repoDirs(args: string[], cwd: string, env: NodeJS.ProcessEnv | undefined): string[] {
+  let dir = cwd;
+  const explicit: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "-C" && args[i + 1] !== undefined) dir = path.resolve(dir, args[++i]!);
+    else if (a === "-c") i++;
+    else if (a.startsWith("--git-dir=")) explicit.push(path.resolve(dir, a.slice("--git-dir=".length)));
+    else if (a === "--git-dir" && args[i + 1] !== undefined) explicit.push(path.resolve(dir, args[++i]!));
+    else if (a === "--work-tree") i++;
+    else if (!a.startsWith("-")) break;
+  }
+  for (const k of ["GIT_DIR", "GIT_COMMON_DIR"]) if (env?.[k]) explicit.push(path.resolve(dir, env[k]!));
+  return explicit.length ? explicit : [dir];
+}
+
+/** The git subcommand in `args` (after the global options), or `--version`. */
+function subcommand(args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "-C" || a === "-c" || a === "--git-dir" || a === "--work-tree") i++;
+    else if (a === "--version") return a;
+    else if (!a.startsWith("-")) return a;
+  }
+  return undefined;
+}
+
+/** `args` without the global --git-dir/--work-tree options (the pin replaces them). */
+function withoutLocation(args: string[]): string[] {
+  const kept: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--git-dir" || a === "--work-tree") i++;
+    else if (a.startsWith("--git-dir=") || a.startsWith("--work-tree=")) continue;
+    else if (a === "-C" || a === "-c") kept.push(a, args[++i]!);
+    else if (a.startsWith("-")) kept.push(a);
+    else return [...kept, ...args.slice(i)];
+  }
+  return kept;
+}
+
+/** The args and env git aimed at `args`/`cwd` runs with. */
+export function gitInvocation(args: string[], cwd: string | undefined, env: NodeJS.ProcessEnv | undefined): { args: string[]; env: NodeJS.ProcessEnv } {
+  const at = cwd ?? process.cwd();
+  // Commands that use no repository of where they run (they name their own folder, or none).
+  const sub = subcommand(args);
+  if (sub === undefined || ["init", "clone", "version", "ls-remote", "--version", "help"].includes(sub)) {
+    if (!["--version", "version", "help"].includes(sub ?? "")) {
+      const env2 = baseEnv(env);
+      for (const k of LOCATION_VARS) if (!env?.[k]) delete env2[k];
+      return { args, env: env2 };
+    }
+    return { args, env: baseEnv(env) };
+  }
+  const places = repoDirs(args, at, env).map(agentPlaceOf);
+  const place = places.find(Boolean);
+  if (!place) return { args, env: baseEnv(env) };
+  if (places.some((p) => p && p.place !== place.place)) throw new Error("Orchid runs no git across two agents' places at once.");
+  const pinned = baseEnv(env);
+  for (const k of LOCATION_VARS) delete pinned[k];
+  return { args: withoutLocation(args), env: { ...pinned, ...placeEnv(place) } };
+}
+
+/** execFileSync("git", ...), safely. */
+export function execGit(args: string[], options: ExecFileSyncOptions & { encoding: BufferEncoding }): string;
+export function execGit(args: string[], options?: ExecFileSyncOptions): string | Buffer;
+export function execGit(args: string[], options: ExecFileSyncOptions = {}): string | Buffer {
+  const inv = gitInvocation(args, options.cwd?.toString(), options.env);
+  return execFileSync("git", inv.args, { ...options, env: inv.env });
+}
+
+/** spawnSync("git", ...), safely. Refusals come back as a failed run. */
+export function spawnGit(args: string[], options: SpawnSyncOptions = {}): SpawnSyncReturns<string> {
+  let inv: { args: string[]; env: NodeJS.ProcessEnv };
+  try {
+    inv = gitInvocation(args, options.cwd?.toString(), options.env);
+  } catch (err) {
+    return { pid: 0, output: [], stdout: "", stderr: (err as Error).message, status: 1, signal: null, error: err as Error };
+  }
+  return spawnSync("git", inv.args, { ...options, env: inv.env }) as SpawnSyncReturns<string>;
+}
+
+/**
+ * Bring an agent's branch into the main repository (to push it, or check it): fetched from the
+ * place's mirror, never from the clone itself. The base branch is never written this way.
+ */
+export function bringBack(root: string, place: string, branch: string, base: string): string | undefined {
+  if (!/^[A-Za-z0-9._\/-]{1,200}$/.test(branch) || branch === base || branch.startsWith("refs/")) return undefined;
+  const p = agentPlaceOf(place);
+  if (!p) return undefined;
+  const mirror = syncMirror(p);
+  try {
+    plain(["--git-dir", path.join(root, ".git"), ...HARDENED_FETCH, "fetch", "-q", "--no-tags", "--no-write-fetch-head", mirror, `+refs/heads/${branch}:refs/heads/${branch}`], root);
+    return plain(["--git-dir", path.join(root, ".git"), "rev-parse", `refs/heads/${branch}`], root);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Make an agent's place: a clone of the main repository, built where agents cannot reach
+ * (`.orchid/staging`) and moved into place, so nothing an agent plants is there before Orchid
+ * hands it over. `branch` is checked out (made from `from` when new), else `from` detached.
+ */
+export function makePlace(root: string, dest: string, opts: { branch?: string; from: string }): string {
+  const staging = path.join(root, ".orchid", "staging", `${path.basename(dest)}-${process.pid}-${Date.now()}`);
+  mkdirSync(path.dirname(staging), { recursive: true });
+  try {
+    const sha = plain(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", `${opts.from}^{commit}`], root);
+    // --no-local: objects are copied through git, not hard-linked to the main repository's files.
+    plain([...HARDENED_FETCH, "clone", "-q", "--no-local", "--no-checkout", root, staging], root);
+    const branchTip = opts.branch ? spawnSync("git", ["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", "-q", `refs/heads/${opts.branch}^{commit}`], { env: ownEnv(), encoding: "utf8" }).stdout.trim() : "";
+    const want = branchTip || sha;
+    plain(["--git-dir", path.join(staging, ".git"), ...HARDENED_FETCH, "fetch", "-q", UPLOAD_PACK, "--no-tags", "--no-write-fetch-head", path.join(root, ".git"), want], root);
+    const wt = ["--git-dir", path.join(staging, ".git"), "--work-tree", staging];
+    if (opts.branch) plain([...wt, "checkout", "-q", "-B", opts.branch, want], root);
+    else plain([...wt, "checkout", "-q", "--detach", want], root);
+    mkdirSync(path.dirname(dest), { recursive: true });
+    if (existsSync(dest)) rmSync(dest, { recursive: true, force: true });
+    try {
+      // Beside the project, as a rule on the same disk: a move keeps it whole.
+      renameSync(staging, dest);
+    } catch {
+      execFileSync("cp", ["-a", staging, dest]);
+    }
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+  // A mirror of an earlier place of this name is stale.
+  const p = agentPlaceOf(dest);
+  if (p) rmSync(mirrorDir(p), { recursive: true, force: true });
+  return dest;
+}

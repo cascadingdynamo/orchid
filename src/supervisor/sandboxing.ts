@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type WorkState } from "../authority/index.js";
-import { backupNow, pruneBackups, snapshotChanges, worktreeBranch, worktreeHead } from "../backup/index.js";
+import { backupNow, clonePlaces, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
+import { agentPlaceOf } from "../git/daemon-git.js";
 import type { OrchidConfig } from "../config.js";
-import { ADMIN_DIR, ensureOrchestratorPlace, prepareRepoForSandbox, relocateAdmin } from "../git/admin.js";
-import { checkWorktreePath } from "../git/check-worktree.js";
+import { ensureOrchestratorPlace } from "../git/admin.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { orchidRoot } from "../update/update.js";
@@ -16,46 +16,37 @@ import { orchidRoot } from "../update/update.js";
 
 export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 
-/** Move the admin folders of worktrees Orchid's agents use out of .git/worktrees (src/git/admin.ts). */
-function relocateAll(root: string): void {
-  const common = path.join(root, ".git", "worktrees");
-  let names: string[] = [];
-  try {
-    names = readdirSync(common);
-  } catch {
-    return;
-  }
-  const into = path.join(worktreesRoot(root), ADMIN_DIR);
-  const places = [worktreesRoot(root), path.dirname(checkWorktreePath(root, "x"))];
-  for (const n of names) {
-    try {
-      const gitdir = readFileSync(path.join(common, n, "gitdir"), "utf8").trim();
-      const wt = path.dirname(gitdir);
-      if (places.some((p) => path.dirname(wt) === p) && existsSync(wt)) relocateAdmin(root, wt, into);
-    } catch {
-      // A link already (relocated), or a broken record: git worktree prune's business.
-    }
-  }
-}
-
 /** Set the project up for a sandboxed session and say how agents will run. */
 export function prepareSandbox(root: string, config: OrchidConfig, support: SandboxSupport): SandboxPlan {
   const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot() });
   if (plan.mode !== "sandboxed") return plan;
-  prepareRepoForSandbox(root, baseOf(config), remoteOf(config));
   for (const d of plan.mkdirs) mkdirSync(d, { recursive: true });
-  relocateAll(root);
   ensureOrchestratorPlace(root, baseOf(config), remoteOf(config));
   // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
   return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot() });
 }
 
 /** Snapshot an agent's place before its command and say what is uncommitted there. Fails closed. */
+/** Tools that can change files: before each, every agent place is snapshotted. */
+export const WRITING_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"];
+
 export function before(root: string, place: string, config: OrchidConfig, onError: (err: Error) => void): { state: WorkState; snapshot?: string } {
   try {
     const snap = backupNow(root, place, { maxFileMb: config.backups.maxFileMb });
+    // Every other agent's place too (unchanged ones store nothing): agents share one sandbox, so one
+    // can delete another's place; what it held a moment before is kept.
+    for (const other of clonePlaces(root).values()) {
+      if (path.resolve(other) === path.resolve(place)) continue;
+      try {
+        snapshotWorktree(root, other, { maxFileMb: config.backups.maxFileMb });
+      } catch (err) {
+        onError(err as Error);
+      }
+    }
     const head = worktreeHead(root, place);
-    return { state: gitWorkState(root, { head, branch: worktreeBranch(place), changed: snap ? snapshotChanges(root, snap.commit) : [] }), snapshot: snap?.ref };
+    // Commits and branches are read where they are: the clone (through its mirror), or the main repository.
+    const repo = agentPlaceOf(place) ? place : root;
+    return { state: gitWorkState(repo, { head, branch: worktreeBranch(place), changed: snap ? snapshotChanges(root, snap.commit) : [] }), snapshot: snap?.ref };
   } catch (err) {
     onError(err as Error);
     // Without a snapshot Orchid cannot tell what a delete loses, so every delete asks.

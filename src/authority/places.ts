@@ -1,3 +1,4 @@
+import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -15,15 +16,15 @@ export function projectPlaces(root: string): string[] {
   if (hit && Date.now() - hit.at < 2_000) return hit.places;
   const places = [root];
   try {
-    const out = execFileSync("git", ["-C", root, "worktree", "list", "--porcelain"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const out = execGit(["-C", root, "worktree", "list", "--porcelain"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     for (const line of out.split("\n")) if (line.startsWith("worktree ")) places.push(line.slice("worktree ".length));
   } catch {
     // Not a git repository: only the root.
   }
-  // Checking agents' worktrees live in <project>-checks/ (src/git/check-worktree.ts), next to the
-  // main checkout, which git lists first.
+  // Agents' own clones live in <project>-worktrees/ and <project>-checks/ (src/git/admin.ts), next
+  // to the main checkout, which git lists first.
   const main = places[1] ?? root;
-  places.push(path.join(path.dirname(main), `${path.basename(main)}-checks`));
+  places.push(path.join(path.dirname(main), `${path.basename(main)}-checks`), path.join(path.dirname(main), `${path.basename(main)}-worktrees`));
   // One command asks many times (every option, every config path): git is asked once a moment.
   cache.set(root, { at: Date.now(), places });
   return places;

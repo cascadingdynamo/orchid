@@ -1,4 +1,5 @@
-import { ADMIN_DIR, addStreamWorktree, relocateAdmin } from "../git/admin.js";
+import { execGit, spawnGit } from "../git/daemon-git.js";
+import { addStreamWorktree, baseStart } from "../git/admin.js";
 import { worktreesRoot } from "../authority/sandbox.js";
 import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
 import { streamSandbox } from "../sandbox/sandbox.js";
@@ -376,7 +377,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (opts.review || opts.verify || opts.reproduce) {
         const cfg = loadConfig(p.paths.root);
         const landed = `refs/remotes/${remoteOf(cfg)}/${baseOf(cfg)}`;
-        if (!opts.review) spawnSync("git", ["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { stdio: "ignore" });
+        if (!opts.review) spawnGit(["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { stdio: "ignore" });
         const rev = opts.review ? (blindReview(p.ledger, opts.review)?.head ?? landed) : landed;
         const name = opts.review ? `review-${opts.review}` : opts.verify ? `verify-${opts.verify}` : `repro-${opts.reproduce}`;
         opts.worktree = checkWorktree(p.paths.root, name, rev);
@@ -1135,13 +1136,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           }
         }
       }
-      // Orchid makes the stream's worktree (agents' sandbox cannot): under <project>-worktrees/, with
-      // its git admin folder where agents can write (src/git/admin.ts).
-      let worktree: string | undefined = opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined;
-      const adminInto = path.join(worktreesRoot(p.paths.root), ADMIN_DIR);
-      if (opts.branch && worktree && !existsSync(worktree)) {
-        addStreamWorktree(p.paths.root, worktree, opts.branch, baseOf(config), adminInto);
-      } else if (worktree && existsSync(worktree) && path.dirname(worktree) === worktreesRoot(p.paths.root)) relocateAdmin(p.paths.root, worktree, adminInto);
+      // Orchid makes the stream's place (agents' sandbox cannot): its own clone under
+      // <project>-worktrees/ (src/git/admin.ts).
+      const worktree: string | undefined = opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined;
+      if (opts.branch && worktree && !existsSync(worktree)) addStreamWorktree(p.paths.root, worktree, opts.branch, baseStart(p.paths.root, baseOf(config), remoteOf(config)));
       const created = p.ledger.addStream({
         id: name,
         display_name: opts.display,
@@ -2204,7 +2202,7 @@ export function orchidVersion(): string {
     // Not next to its package.json.
   }
   try {
-    const sha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const sha = execGit(["rev-parse", "--short", "HEAD"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     if (sha) version += ` (${sha})`;
   } catch {
     // Installed from a package, not a checkout.

@@ -1,3 +1,4 @@
+import { execGit } from "../git/daemon-git.js";
 import { ensureOrchestratorPlace, isMainPlace, orchestratorPlace } from "../git/admin.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -29,7 +30,7 @@ const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", "
 
 function git(cwd: string, args: string[]): string | undefined {
   try {
-    return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   } catch {
     return undefined;
   }
@@ -174,7 +175,7 @@ export async function openStreamPr(env: MergeEnv, stream: string): Promise<{ pr:
   if (s.branch === base) throw new Error(`Stream ${stream} is on ${base} itself; a PR needs a branch of its own.`);
   const remote = remoteOf(config);
   try {
-    execFileSync("git", ["-C", root, "push", remote, `refs/heads/${s.branch}:refs/heads/${s.branch}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    execGit(["-C", root, "push", remote, `refs/heads/${s.branch}:refs/heads/${s.branch}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   } catch (err) {
     const text = String((err as { stderr?: string }).stderr || (err as Error).message);
     const why = /non-fast-forward|fetch first|rejected/i.test(text) ? `${remote}/${s.branch} has commits this branch lacks. Merge them into the branch (never force-push), then rerun.` : text.trim().split("\n").slice(-3).join(" ");
@@ -379,7 +380,7 @@ export function syncBase(root: string, config: LandingConfig): string {
     }
   }
   if (git(root, ["rev-parse", "--abbrev-ref", "HEAD"]) !== base || git(root, ["status", "--porcelain", "--untracked-files=no"])) return `Fetched ${remote}/${base}; this checkout is not a clean ${base}, so it was left as it is.`;
-  return git(root, ["merge", "-q", "--ff-only", `${remote}/${base}`]) === undefined ? `Fetched ${remote}/${base} but could not fast-forward ${base}.` : `${base} is now at ${remote}/${base}.`;
+  return git(root, ["merge", "-q", "--ff-only", `refs/remotes/${remote}/${base}`]) === undefined ? `Fetched ${remote}/${base} but could not fast-forward ${base}.` : `${base} is now at ${remote}/${base}.`;
 }
 
 /** A merged stream frees its waiters, and every open stream with work left gets a task to merge main in. */

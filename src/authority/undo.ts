@@ -1,5 +1,6 @@
+import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
-import { backupNow, currentTips, latestSnapshot, restoreFiles, restoreRef, savedTips, worktreeKey } from "../backup/index.js";
+import { backupDir, backupNow, currentTips, saveTips, latestSnapshot, restoreFiles, restoreRef, savedTips, worktreeKey } from "../backup/index.js";
 import type { Ledger } from "../ledger/ledger.js";
 
 /**
@@ -35,9 +36,10 @@ export function getUndoPoint(ledger: Ledger, id: number): UndoPoint | undefined 
   return raw ? (JSON.parse(raw) as UndoPoint) : undefined;
 }
 
+/** In backup.git, which holds every saved tip (the clones' commits are not in the main repository). */
 function isAncestor(root: string, a: string, b: string): boolean {
   try {
-    execFileSync("git", ["-C", root, "merge-base", "--is-ancestor", a, b], { stdio: "ignore" });
+    execGit(["--git-dir", backupDir(root), "merge-base", "--is-ancestor", a, b], { stdio: "ignore" });
     return true;
   } catch {
     return false;
@@ -57,6 +59,7 @@ export function applyUndo(ledger: Ledger, root: string, id: number): string[] {
     const n = restoreFiles(root, point.snapshot, point.place);
     done.push(`Put back ${n} file(s) in ${point.place} as they were at ${point.at}.`);
   }
+  saveTips(root);
   const now = currentTips(root);
   for (const [ref, sha] of Object.entries(point.tips)) {
     const cur = now[ref];

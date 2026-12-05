@@ -1,3 +1,4 @@
+import { execGit } from "../git/daemon-git.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -101,7 +102,7 @@ export function projectAreas(ledger: Ledger): Record<string, string[]> {
 function listFiles(ctx: MeasureContext): string[] {
   let out = "";
   try {
-    out = execFileSync("git", ["ls-files"], { cwd: ctx.cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    out = execGit(["ls-files"], { cwd: ctx.cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   } catch {
     return [];
   }

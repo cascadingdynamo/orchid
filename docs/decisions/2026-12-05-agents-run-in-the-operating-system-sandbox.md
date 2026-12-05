@@ -1,5 +1,5 @@
 ---
-description: Every agent shell command runs in Claude Code's OS sandbox (bwrap/Seatbelt) with no unsandboxed retry; without one agents do not start unless the owner opts into restricted mode, where every command past reading is a one-run owner approval; destructive commands ask in every mode with an undo point; snapshots in .orchid/backup.git back it all.
+description: Every agent shell command runs in Claude Code's OS sandbox (bwrap/Seatbelt) with no unsandboxed retry, agents work in their own clones and never write the main repository, and Orchid's git never reads an agent's git folder; without one agents do not start unless the owner opts into restricted mode, where every command past reading is a one-run owner approval; destructive commands ask in every mode with an undo point; snapshots in .orchid/backup.git back it all.
 topic: agent sandbox bubblewrap restricted mode destructive commands approvals snapshots undo
 status: active
 areas: src/authority, src/supervisor, src/backup, src/git, src/hooks, src/cli
@@ -49,23 +49,34 @@ lost, and getting it back.
 
 - **The config key is `agentSandbox`, not `sandbox`.** `sandbox` already names the Docker/ssh
   backend for streams (`src/sandbox/`).
-- **Worktree admin folders move to `<project>-worktrees/.git-admin/`.** Claude Code keeps
-  `.git/worktrees/` read-only in its sandbox, except for worktrees the session made, and an
-  allowWrite there does not help. A link stays at the old place. The pointers (`.git` file,
-  `commondir`, `gitdir`) are denied to agents, and Orchid's own git pins `GIT_DIR` and
-  `GIT_COMMON_DIR`.
-- **Only existing git paths are denied.** A deny on a missing path leaves a placeholder that git
-  cannot read, so `prepareRepoForSandbox` creates packed-refs and loose base refs first.
+- **Agents never write the main repository; each place is its own clone.** An adversarial review
+  found the earlier design open:
+  - A writable main `.git` (`commondir`) led the daemon's git to an agent's config.
+  - A checks worktree's planted filter ran in the daemon.
+  - `~/.local/state/orchid` (update requests, the job queue) was writable.
+  - `refs/origin/main` shadowed the base.
+
+  The fix is by class:
+  - Streams, checks and the orchestrator each work in a clone that Orchid builds in `.orchid/staging`.
+    The main repository is read-only to agents.
+  - Every git Orchid runs goes through `src/git/daemon-git.ts`, enforced by a test. Git aimed at an
+    agent's place is pinned to a daemon-owned mirror. Fetches from a clone run its upload-pack with
+    hooks and alternate-refs commands overridden on its own command line, since git drops `-c` for
+    the other side of a local transport.
+  - Work comes back only as the ledger's branch for that stream, fetched from the mirror.
+  - The base is named in full everywhere, also enforced by a test.
+  - The `.git-admin` relocation is gone.
 - **All Unix sockets are open on Linux.** Claude Code ignores `allowUnixSockets` on Linux, and the
   daemon socket must work. The session bus, Docker, systemd, ssh-agent and X11 sockets are hidden
   by read denies. A real run showed `systemd-run --user` failing.
-- **The orchestrator's cwd is its own place, `<project>-worktrees/.orchestrator`.** Claude Code
-  keeps a session's cwd writable. With the main checkout as cwd, an agent could add new files at
-  its top. The place is a detached worktree at `<remote>/<base>`, refreshed by the base sync after
-  each landing, and it counts as the main checkout for who-is-calling (`isMainPlace`). The main
-  checkout's only write allowance is its `.git`, with the control files denied; a real run showed
-  a new top-level file refused first time. As a backstop, the supervisor still re-reads the plan
-  before each command and alerts once on a new top-level entry.
+- **The orchestrator's cwd is its own clone, `<project>-worktrees/.orchestrator`.** Claude Code keeps
+  a session's cwd writable. The clone is made afresh before each session. Its Claude Code files are
+  read-only to agents. It counts as the main checkout for who-is-calling (`isMainPlace`).
+- **Snapshots before every file-changing tool call, of every agent place.** One agent deleting
+  another's place loses nothing. `~/.claude` and Orchid's machine state are unreadable to agents.
+- **Restricted mode.** A listed project command (`npm test`) asks again when the agent's copy of
+  the files defining it differs from the main checkout. Questions recommend Deny unless the command
+  is an everyday git step.
 
 ## Not covered
 

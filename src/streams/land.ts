@@ -1,3 +1,4 @@
+import { execGit } from "../git/daemon-git.js";
 import { modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -70,7 +71,7 @@ export function ownerHold(ledger: Ledger, stream: string, pr: { number: number; 
 
 function gitOut(root: string, args: string[]): string | undefined {
   try {
-    return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+    return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
   } catch {
     return undefined;
   }

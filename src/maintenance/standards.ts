@@ -1,3 +1,5 @@
+import { baseRefs } from "../git/refs.js";
+import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -38,14 +40,14 @@ export function commitMessageProblem(message: string): string | undefined {
 
 function git(cwd: string, ...args: string[]): string {
   try {
-    return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+    return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
   } catch {
     return "";
   }
 }
 
 function mergeBase(cwd: string, base?: string): string | undefined {
-  for (const b of base ? [base] : ["main", "master", "origin/main", "origin/master"]) {
+  for (const b of baseRefs(base)) {
     const sha = git(cwd, "merge-base", "HEAD", b).trim();
     if (sha) return sha;
   }

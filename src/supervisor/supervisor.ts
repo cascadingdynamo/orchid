@@ -1,4 +1,7 @@
 import { orchestratorPlace } from "../git/admin.js";
+import { readdirSync } from "node:fs";
+import { sandboxPlan } from "../authority/sandbox.js";
+import { baseOf as baseOfCfg, remoteOf as remoteOfCfg } from "../streams/landed.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import { withoutSafeGitEnv } from "../git/safe.js";
 import { learnRatio } from "../streams/ratio.js";
@@ -23,7 +26,7 @@ import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
 import { actorRuns, idleRefusal, idleState, isIdle, trace } from "../actors/index.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, ToolPermission, UsageLimitInfo } from "./session.js";
-import { approve, backupTick, before, prepareSandbox } from "./sandboxing.js";
+import { approve, backupTick, before, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 import type { SandboxPlan } from "../authority/index.js";
 
@@ -214,21 +217,27 @@ export class Supervisor {
     this.emit("alert", text);
   }
 
-  /** A stream worktree made since the session started gets its pointers denied too (src/authority/sandbox.ts). */
+  /** The main checkout's top-level entries when the session started (the backstop below). */
+  private rootEntries?: Set<string>;
+
+  /**
+   * Before each command: the plan again (it reads the disk), pushed to the running session when it
+   * changed; and a backstop alert for anything new at the top of the main checkout, which the
+   * sandbox keeps read-only for agents.
+   */
   private async refreshSandbox(): Promise<void> {
     const session = this.session;
-    if (!session?.updateSandbox || this.sandboxPlan?.mode !== "sandboxed") return;
-    const next = prepareSandbox(this.options.project.paths.root, this.options.config, { supported: true, missing: [] });
-    if (JSON.stringify(next.settings) === JSON.stringify(this.sandboxPlan.settings)) return;
-    // The main checkout's folder itself stays writable (it is the session's cwd), so a command can
-    // add a new top-level entry there; it is denied from the next command on, and the owner hears of it.
+    if (this.sandboxPlan?.mode !== "sandboxed") return;
     const root = this.options.project.paths.root;
-    const was = new Set(this.sandboxPlan.settings?.filesystem.denyWrite ?? []);
-    const added = (next.settings?.filesystem.denyWrite ?? []).filter((d) => !was.has(d) && path.dirname(d) === root);
+    const now = new Set(readdirSync(root));
+    const added = [...now].filter((e) => this.rootEntries && !this.rootEntries.has(e));
+    this.rootEntries = now;
     if (added.length) {
       this.ledger.logEvent("sandbox.new_top_level", { paths: added }, "supervisor");
-      this.emit("alert", `An agent's command made ${added.map((a) => path.basename(a)).join(", ")} at the top of the main checkout. The sandbox cannot stop a new entry there; it is read-only for agents from now on. Check it with git status in ${root}.`);
+      this.emit("alert", `Something made ${added.join(", ")} at the top of the main checkout while agents ran. Agents cannot write there; check it with git status in ${root}.`);
     }
+    const next = sandboxPlan({ root, config: this.options.config.agentSandbox, base: baseOfCfg(this.options.config), remote: remoteOfCfg(this.options.config), support: { supported: true, missing: [] }, orchidRoot: orchidRoot() });
+    if (!session?.updateSandbox || JSON.stringify(next.settings) === JSON.stringify(this.sandboxPlan.settings)) return;
     this.sandboxPlan = next;
     try {
       if (next.settings) await session.updateSandbox(next.settings);
@@ -236,6 +245,7 @@ export class Supervisor {
       this.alertOnce("sandbox-update", `Orchid could not update the running session's sandbox: ${(err as Error).message}`);
     }
   }
+
 
   constructor(private readonly options: SupervisorOptions) {
     this.now = options.now ?? Date.now;
@@ -354,6 +364,7 @@ export class Supervisor {
     const plan = prepareSandbox(project.paths.root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] });
     this.ledger.setSetting(MODE_SETTING, plan.mode);
     this.sandboxPlan = plan;
+    this.rootEntries = new Set(readdirSync(project.paths.root));
     if (plan.mode === "refused") {
       this.session = undefined;
       this.setState("halted");
@@ -430,7 +441,7 @@ export class Supervisor {
         const cwd = (ctx.agentId ? agent?.worktree_path : undefined) ?? this.orchestratorCwd();
         if (tool === "Bash") await this.refreshSandbox();
         // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
-        const watched = tool === "Bash" || tool === "Write" ? before(project.paths.root, cwd, config, (err) => this.alertOnce("snapshot", `Orchid could not snapshot ${cwd} before an agent's command: ${err.message}. Every delete asks you until it can.`)) : undefined;
+        const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, (err) => this.alertOnce("snapshot", `Orchid could not snapshot ${cwd} before an agent's command: ${err.message}. Every delete asks you until it can.`)) : undefined;
         const d = decidePermission(tool, asked, { ...ctx, skill, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: this.sandboxPlan?.mode === "restricted" }, config);
         const allowed = (): ToolPermission => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
         if (d.allow) return allowed();

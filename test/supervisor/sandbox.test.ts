@@ -28,9 +28,10 @@ describe("the agent sandbox in the supervisor", () => {
     await t.supervisor.start();
     const sb = t.runner.current!.options.sandbox!;
     expect(sb).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [] });
-    expect(sb.filesystem.denyWrite).toContain(path.join(t.repo, ".orchid"));
-    expect(sb.filesystem.denyWrite).toContain(path.join(t.repo, ".git", "config"));
-    expect(sb.filesystem.allowWrite).not.toContain(t.repo);
+    expect(sb.filesystem.denyWrite).toContain(t.repo);
+    expect(sb.filesystem.allowWrite.some((p) => p === t.repo || p.startsWith(t.repo + path.sep))).toBe(false);
+    // The orchestrator works from its own place, not the main checkout.
+    expect(t.runner.current!.options.cwd).toBe(path.join(`${t.repo}-worktrees`, ".orchestrator"));
     expect(t.ledger.getSetting(MODE_SETTING)).toBe("sandboxed");
     await t.supervisor.stop();
   });

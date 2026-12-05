@@ -27,28 +27,30 @@ The settings are built in `src/authority/sandbox.ts`:
   - A sandboxed command still goes through Orchid's checks.
   - If the sandbox cannot start, the session does not start.
 - **Writes are allowed only in:**
-  - `<project>-worktrees/`, where stream worktrees live;
-  - `<project>-checks/`;
+  - `<project>-worktrees/`, where each stream's own clone lives, with the orchestrator's own
+    place, `.orchestrator`;
+  - `<project>-checks/`, the clones that checking agents work in;
   - the temp folder;
   - agents' own package caches (`<project>-worktrees/.agent-cache`, set through
     `npm_config_cache`, `XDG_CACHE_HOME` and similar variables);
-  - Orchid's state folder;
   - your `agentSandbox.extraWrite` paths.
 - **Writes are refused for:**
-  - every existing file and folder of the main checkout;
-  - `.orchid/`, which holds the ledger, the lock and `backup.git`;
-  - git's `config`, `hooks`, `info`, `HEAD`, `index` and `packed-refs`;
-  - the base branch and its remote-tracking ref;
-  - Orchid's own refs;
-  - each stream worktree's pointer files (its `.git` file, and the `commondir`, `gitdir` and
-    `config.worktree` of its admin folder).
-
-  Commits, objects and new branches still work.
+  - the whole main checkout, its `.git` and `.orchid/` (the ledger, the lock, `backup.git`)
+    included;
+  - the Claude Code files of the orchestrator's place (`.claude/`, `.mcp.json`, `CLAUDE.md`), which
+    its session reads.
 - **Reads are refused for:**
   - your logins: ssh, gpg, cloud CLIs, gh/glab/tea, git credentials, `.netrc`, `.npmrc`, `.pypirc`,
     keyrings, `pass`, Claude Code's credentials and Orchid's own secrets;
+  - `~/.claude` (every session's transcripts and your settings), apart from the shell snapshots
+    Claude Code itself needs;
+  - Orchid's machine state (`~/.local/state/orchid`: the job queue, usage readings, update
+    requests), and the daemon's mirrors of agents' clones;
   - the folder your other projects sit in (when it is under your home folder);
   - your `agentSandbox.extraDenyRead` paths.
+
+  Inside the sandbox, a folder whose reads are refused is replaced by an empty throwaway one, so a
+  write there seems to work but never reaches the real folder.
 - **Network:**
   - Only the project's package registry is reachable. It is found from the lockfile, for example
     `registry.npmjs.org` for package-lock.json.
@@ -62,18 +64,41 @@ The settings are built in `src/authority/sandbox.ts`:
 
 ### Git under the sandbox
 
-Inside its sandbox, Claude Code keeps git's worktrees folder (.git/worktrees) read-only, except for worktrees the session
-made itself. That would stop workers committing in stream worktrees Orchid made.
+Agents never write the main repository. Each stream, each checking agent and the orchestrator works
+in **its own clone**:
 
-So Orchid moves each stream worktree's git admin folder to `<project>-worktrees/.git-admin/<name>`
-and leaves a link at the old place. `git worktree list` and `prune` still work from the main checkout.
+- Stream clones are in `<project>-worktrees/<name>`, and checking agents' clones in
+  `<project>-checks/<name>`.
+- The orchestrator's clone, `<project>-worktrees/.orchestrator`, is its session's working folder.
+  Claude Code keeps a session's working folder writable, so it must not be the main checkout.
 
-`orchid stream open <name> --branch <b> --worktree <project>-worktrees/<name>` makes the worktree
-this way. Older worktrees are moved when a session starts.
+Orchid makes every clone:
 
-Git that Orchid itself runs in a worktree runs with hooks and fsmonitor off (`src/git/safe.ts`).
-Where it needs the worktree's admin folder, it pins `GIT_DIR` and `GIT_COMMON_DIR` to the folders
-it made (`worktreeGitEnv`), so a pointer an agent rewrote cannot lead it to a config the agent wrote.
+- It builds each one in `.orchid/staging`, where agents cannot write, and moves it into place.
+- `orchid stream open <name> --branch <b> --worktree <project>-worktrees/<name>` makes a stream's
+  clone.
+- A check's clone is made afresh each time.
+
+Agents commit in their clone. They can fetch from the main repository, which they can read.
+
+**Orchid's own git never reads a clone's git folder.** An agent can write that folder: its config can
+name a filter, a textconv or an fsmonitor program, and its `.git` can point anywhere. So:
+
+- Every git Orchid runs goes through one function (`src/git/daemon-git.ts`; a test refuses any other
+  way to start git).
+- Git aimed at an agent's place runs with `GIT_DIR` pinned to a mirror only the daemon writes
+  (`.orchid/mirrors/<place>.git`).
+- The mirror is refreshed from the clone by a local fetch. The other side runs with no hooks, no
+  fsmonitor and no alternate-refs command, and every object is checked.
+- A clone whose `.git` is a link, or that borrows objects from elsewhere, is refused.
+- The base branch and the remote refs in a mirror come from the main repository, never from the
+  clone, and Orchid names the base in full everywhere (`refs/remotes/<remote>/<base>`). An agent's
+  tag `main` or branch `origin/main` cannot stand in for it.
+- Work comes back by the daemon fetching each open stream's branch from its mirror into the main
+  repository: only the branch the ledger gives that stream, from that stream's place, and never
+  the base. This happens before every `orchid` command an agent runs and before each landing pass.
+- Older linked worktrees are read through the admin folder the main repository records. Under the
+  sandbox agents cannot commit in them; make streams with `orchid stream open`.
 
 ### Platforms
 
@@ -94,6 +119,10 @@ there is. So more of it needs you:
     `orchid` itself;
   - the exact commands you list in `agentSandbox.restricted.allow`. The text must match exactly,
     apart from spaces. There are no patterns.
+  - A listed command that runs what project files define (`npm test`, `make`, `pytest`, `cargo`...)
+    runs without asking only while those files (package.json and its lockfile, Makefile,
+    pyproject.toml and the like) are the same in the agent's place as in the main checkout. If the
+    agent changed them, it asks again, recommending Deny.
 - **Never runs, even if you allow it:**
   - writing outside the agent's own worktree (or the temp folder);
   - reading your logins;
@@ -101,7 +130,9 @@ there is. So more of it needs you:
 - **Everything else is one question to you.** The question shows:
   - the exact command, the folder it runs in, and the agent and stream;
   - what the command does and why it is risky;
-  - Allow or Deny, with a recommendation and why.
+  - Allow or Deny, with a recommendation and why. The recommendation is Deny for the network,
+    package installs, inline code and anything Orchid cannot read. It is Allow only for everyday
+    git steps in the agent's own place.
 
   Allow covers that one run of that exact command, in that folder, by that agent. The next run asks
   again. While you decide, only that command waits: the agent sees "Waiting for the owner to approve:
@@ -174,8 +205,13 @@ The guarantee layer is snapshots (`src/backup/`). Orchid snapshots an agent's wo
 - before every agent command;
 - every `backups.intervalMinutes` (5) for each active worktree.
 
+Before every agent tool call that can change files (Bash, Write, Edit, MultiEdit, NotebookEdit),
+**every** agent place is snapshotted, not only the caller's. Unchanged places store nothing. Agents
+share one sandbox, so one agent can delete another's place; that place's files from a moment
+before are kept.
+
 A snapshot includes uncommitted and untracked files that are not ignored. It also records every
-branch and tag tip.
+branch and tag tip, of the main repository and of each clone (read through its mirror).
 
 They are kept in `<project>/.orchid/backup.git`:
 
@@ -218,16 +254,16 @@ Snapshots are what save you from a command Orchid did not see as destructive. Fo
   - A Write that empties a non-empty file asks you.
 - **Hooks and MCP servers.** Claude Code runs them outside the sandbox.
 - **One sandbox for all.** The orchestrator and every worker share one session, so they share one
-  sandbox. A worker can write another stream's worktree. Orchid's checks refuse that by path, but
-  the operating system does not.
+  sandbox. A worker can write another stream's clone. Orchid's checks refuse that by path, but the
+  operating system does not; the snapshots before each tool call keep what was there.
+- **What the daemon copies.** The daemon reads a clone's objects to bring work back. Orchid refuses
+  borrowed objects and linked packs, but a loose object file an agent links to elsewhere would be
+  read with your access. Under the sandbox, an agent can only link to files it cannot read.
 - **The same user.** The sandbox limits what agents' commands can touch. They still run as your
   user.
-- **The orchestrator's own folder.** Claude Code keeps a session's working folder writable. So the
-  orchestrator does not work in the main checkout. It works in `<project>-worktrees/.orchestrator`,
-  a detached worktree of the base branch that Orchid brings up to date after each landing. The
-  main checkout gets no write allowance at all, apart from git's object and ref store under
-  `.git`. If a new entry ever does appear at the top of the main checkout, Orchid denies it from
-  the next command on and sends one alert.
+- **The orchestrator's own folder.** The orchestrator works in its own clone, so the main checkout
+  gets no write allowance at all. If a new entry ever does appear at the top of the main checkout,
+  Orchid sends one alert.
 - **Domain fronting.** The network filter decides by the host name a program asks for. It does not
   look inside TLS. A program could ask for an allowed name and reach another site behind the same
   CDN. Keep `allowedDomains` short.

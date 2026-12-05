@@ -1,3 +1,4 @@
+import { execGit } from "../git/daemon-git.js";
 import { projectForge, requireForge } from "../forge/forge.js";
 import { actor as callerOf, requireOwner } from "../authority/index.js";
 import { releaseGates } from "../streams/merge.js";
@@ -24,7 +25,7 @@ interface Ctx {
 
 function gitRoot(cwd: string): string {
   try {
-    return execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     return cwd;
   }

@@ -27,7 +27,6 @@ function noHooks(): string {
 export const SAFE_GIT_CONFIG: readonly [string, () => string][] = [
   ["core.hooksPath", noHooks],
   ["core.fsmonitor", () => "false"],
-  ["diff.external", () => ""],
   ["protocol.ext.allow", () => "never"],
 ];
 
