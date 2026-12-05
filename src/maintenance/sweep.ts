@@ -139,10 +139,10 @@ export function postPoll(ledger: Ledger, now = Date.now()): number | undefined {
     agent_id: tag,
     kind: "poll",
     multi: true,
-    text: "Maintenance this week: vote for what to fix first. The top picks go into the maintenance lane. With no votes, the oldest one goes.",
+    text: "Maintenance this week: vote for what to fix first. Your top picks go into the maintenance lane. With no votes nothing is picked, and this waits for you.",
     options,
-    default_answer: options[0]!,
     expires_hours: 48,
+    unblocks: "this week's maintenance work",
   });
   return q.id;
 }

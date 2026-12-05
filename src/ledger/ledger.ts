@@ -1,5 +1,5 @@
 import Database from "../db/sqlite.js";
-import { normalizeQuestion, type QuestionInput, type QuestionKind } from "./questions.js";
+import { normalizeQuestion, planAsk, type QuestionInput, type QuestionKind } from "./questions.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import {
@@ -80,7 +80,15 @@ export interface Question {
   expires_at: string | null;
   /** For a poll: more than one option may be picked. */
   multi: boolean;
+  /** The decision's key: a new question with the same one updates this one. */
+  subject: string | null;
+  /** For an owner action: the orchid command its button runs, as words. */
+  action: string[] | null;
+  /** What the answer lets go ahead. */
+  unblocks: string | null;
 }
+
+export type AskOutcome = "new" | "updated" | "same";
 
 /** One branch in one worktree, working through its tasks with at most one editing agent. */
 export interface Stream {
@@ -436,16 +444,37 @@ export class Ledger {
   // ---- questions ----------------------------------------------------------
 
   askQuestion(input: QuestionInput): Question {
+    return this.ask(input).question;
+  }
+
+  /**
+   * Ask the owner, one question per decision (planAsk in src/ledger/questions.ts): a question that
+   * restates or shares a subject with an open one updates it in place, so #inbox keeps one
+   * message per decision.
+   */
+  ask(input: QuestionInput): { question: Question; outcome: AskOutcome; why?: string } {
     const q = normalizeQuestion(input, Date.parse(this.ts()));
     return this.db.transaction(() => {
+      const plan = planAsk(q, this.listQuestions(), input.text);
+      if (plan.do === "same") return { question: this.getQuestion(plan.id)!, outcome: "same" as const };
+      const action = q.action ? JSON.stringify(q.action) : null;
+      if (plan.do === "update") {
+        const before = this.getQuestion(plan.id)!;
+        this.db
+          .prepare("UPDATE questions SET text = ?, options = ?, kind = ?, expires_at = ?, multi = ?, subject = COALESCE(?, subject), action = ?, unblocks = COALESCE(?, unblocks) WHERE id = ?")
+          .run(q.text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, plan.id);
+        const question = this.getQuestion(plan.id)!;
+        this.event("question.updated", { id: plan.id, from: before.text, why: plan.why });
+        return { question, outcome: "updated" as const, why: plan.why };
+      }
       const info = this.db
         .prepare(
-          "INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?)",
+          "INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi, subject, action, unblocks) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0);
+        .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks);
       const question = this.getQuestion(Number(info.lastInsertRowid))!;
       this.event("question.asked", { question });
-      return question;
+      return { question, outcome: "new" as const };
     })();
   }
 
@@ -758,10 +787,10 @@ export class Ledger {
 
 type RawStream = Omit<Stream, "owned_paths" | "depends_on"> & { owned_paths: string; depends_on: string };
 
-type RawQuestion = Omit<Question, "options" | "multi"> & { options: string; multi: number };
+type RawQuestion = Omit<Question, "options" | "multi" | "action"> & { options: string; multi: number; action: string | null };
 
 function parseQuestion(row: RawQuestion): Question {
-  return { ...row, options: JSON.parse(row.options), multi: !!row.multi };
+  return { ...row, options: JSON.parse(row.options), multi: !!row.multi, action: row.action ? (JSON.parse(row.action) as string[]) : null };
 }
 
 function parseStream(row: RawStream): Stream {
