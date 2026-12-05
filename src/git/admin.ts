@@ -1,0 +1,100 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+/**
+ * Git's side of the agent sandbox (src/authority/sandbox.ts).
+ *
+ * Claude Code keeps `<repo>/.git/worktrees` read-only inside its sandbox, apart from worktrees the
+ * session itself made, so a worker could not commit in a stream worktree Orchid made: git writes
+ * the worktree's index and HEAD under `.git/worktrees/<name>` (checked by a real run, Claude Code
+ * 2.1.336). Orchid moves that admin folder beside the worktrees (`<project>-worktrees/.git-admin/`,
+ * writable by agents) and leaves a link at the old place, so `git worktree list` and prune from
+ * the main checkout still see it. Commits, refs and objects still go to the shared `.git`.
+ */
+export const ADMIN_DIR = ".git-admin";
+
+const git = (cwd: string, args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+/** The admin folder a linked worktree's `.git` file points at, or undefined for a main checkout. */
+export function adminOf(worktree: string): string | undefined {
+  const file = path.join(worktree, ".git");
+  try {
+    if (!lstatSync(file).isFile()) return undefined;
+    const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(file, "utf8"));
+    return m ? path.resolve(worktree, m[1]!.trim()) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Move a linked worktree's admin folder out of `.git/worktrees` into `<into>/<name>`. Does nothing
+ * when it is already outside. Returns where it is now.
+ */
+export function relocateAdmin(root: string, worktree: string, into: string): string | undefined {
+  const admin = adminOf(worktree);
+  if (!admin) return undefined;
+  const common = path.join(root, ".git", "worktrees");
+  if (path.dirname(admin) !== common || lstatSync(admin).isSymbolicLink()) return admin;
+  const name = path.basename(admin);
+  const target = path.join(into, name);
+  if (existsSync(target)) throw new Error(`${target} already exists; cannot move the admin folder of ${worktree} there.`);
+  mkdirSync(into, { recursive: true });
+  renameSync(admin, target);
+  symlinkSync(target, admin);
+  // commondir is relative ("../..") to the old place: make it absolute so git still finds the repository.
+  writeFileSync(path.join(target, "commondir"), `${path.join(root, ".git")}\n`);
+  writeFileSync(path.join(worktree, ".git"), `gitdir: ${target}\n`);
+  return target;
+}
+
+/** Make a stream worktree on `branch` (new, from `from`) at `dir`, with its admin folder where agents can write. */
+export function addStreamWorktree(root: string, dir: string, branch: string, from: string, adminInto: string): void {
+  mkdirSync(path.dirname(dir), { recursive: true });
+  const exists = (() => {
+    try {
+      git(root, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  git(root, exists ? ["worktree", "add", "-q", dir, branch] : ["worktree", "add", "-q", "-b", branch, dir, from]);
+  relocateAdmin(root, dir, adminInto);
+}
+
+/**
+ * Before a sandboxed session starts. A deny on a path that does not exist yet keeps a placeholder
+ * there that git cannot read ("couldn't read .git/packed-refs: Permission denied"), so the files
+ * the sandbox denies are made real first: an empty packed-refs, and the base branch and its
+ * remote-tracking ref as loose refs (a packed-only ref could be shadowed by a new loose one).
+ */
+export function prepareRepoForSandbox(root: string, base: string, remote: string): void {
+  const dotgit = path.join(root, ".git");
+  if (!existsSync(dotgit) || !lstatSync(dotgit).isDirectory()) return;
+  const packed = path.join(dotgit, "packed-refs");
+  if (!existsSync(packed)) writeFileSync(packed, "");
+  for (const ref of [`refs/heads/${base}`, `refs/remotes/${remote}/${base}`]) {
+    if (existsSync(path.join(dotgit, ref))) continue;
+    try {
+      const sha = git(root, ["rev-parse", "--verify", "-q", ref]);
+      git(root, ["update-ref", ref, sha]);
+    } catch {
+      // No such ref (no remote yet): nothing to protect.
+    }
+  }
+  mkdirSync(path.join(dotgit, "refs", "orchid"), { recursive: true });
+}
+
+/** Linked worktrees whose admin folder is still under `.git/worktrees`. */
+export function unrelocated(root: string): string[] {
+  const common = path.join(root, ".git", "worktrees");
+  let names: string[] = [];
+  try {
+    names = readdirSync(common);
+  } catch {
+    return [];
+  }
+  return names.filter((n) => !lstatSync(path.join(common, n)).isSymbolicLink());
+}

@@ -9,6 +9,8 @@ import { DEFAULT_CHECKS, PATTERN_PRESETS, type ChecksConfig, type PatternRule } 
 import { DEFAULT_USAGE, type UsageConfig } from "./streams/usage.js";
 import type { ClaudeCodeConfig } from "./update/versions.js";
 import type { SandboxConfig } from "./sandbox/sandbox.js";
+import { backupsConfig, DEFAULT_BACKUPS, type BackupOptions } from "./backup/index.js";
+import { agentSandboxConfig, DEFAULT_AGENT_SANDBOX, type AgentSandboxConfig } from "./authority/sandbox.js";
 import { healthConfig, type HealthConfig } from "./maintenance/health-config.js";
 import { actorSwitches, idleConfig, type ActorSwitches, type IdleConfig } from "./actors/index.js";
 import { attributionConfig, DEFAULT_ATTRIBUTION, type AttributionConfig } from "./attribution/attribution.js";
@@ -214,6 +216,14 @@ export interface OrchidConfig {
   sandboxes?: Record<string, SandboxConfig>;
   /** The sandbox every stream uses unless `orchid stream sandbox` names another or "off". Unset: streams run here. */
   sandbox?: string;
+  /**
+   * The operating-system sandbox around agents' shell commands (docs/guide/sandbox.md): required by
+   * default; the hosts they may reach, extra write and deny-read paths, and the exact commands
+   * restricted mode runs without asking. Owner keys. Not the same as `sandbox` above.
+   */
+  agentSandbox: AgentSandboxConfig;
+  /** Snapshots of agents' worktrees in .orchid/backup.git: how long they are kept, how often, the largest file. Owner keys. */
+  backups: BackupOptions;
   /** Project skills: at most `cap` of them, and a retire question for one unused for `retireAfterDays`. */
   skills: { cap: number; retireAfterDays: number };
   maintenance: {
@@ -297,6 +307,8 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   release: DEFAULT_RELEASE,
   identity: DEFAULT_IDENTITY,
   worktreeSetup: [],
+  agentSandbox: DEFAULT_AGENT_SANDBOX,
+  backups: DEFAULT_BACKUPS,
   jobKinds: {
     commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
     /** The project's own look tests (identity.lookTests), as evidence for UI work. */
@@ -336,6 +348,8 @@ export function loadConfig(root: string): OrchidConfig {
   config.docs = docsConfig((raw as { docs?: Partial<DocsConfig> }).docs);
   config.identity = identityConfig((raw as { identity?: Partial<IdentityConfig> }).identity);
   config.release = releaseConfig((raw as { release?: Partial<ReleaseConfig> }).release);
+  config.agentSandbox = agentSandboxConfig((raw as { agentSandbox?: unknown }).agentSandbox, CONFIG_FILE);
+  config.backups = backupsConfig((raw as { backups?: unknown }).backups, CONFIG_FILE);
   config.attribution = attributionConfig((raw as { attribution?: unknown }).attribution, CONFIG_FILE);
   try {
     new RegExp(config.health.include);

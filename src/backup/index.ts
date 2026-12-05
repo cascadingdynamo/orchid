@@ -1,0 +1,2 @@
+/** Snapshots of agents' worktrees and branch tips in a repository agents cannot write (#80). */
+export { backupDir, backupNow, backupsConfig, DEFAULT_BACKUPS, ensureBackup, latestSnapshot, pruneBackups, restoreFiles, restoreRef, savedTips, saveTips, snapshotKeys, snapshotWorktree, worktreeHead, worktreeKey, type BackupOptions, type Snapshot } from "./snapshot.js";
