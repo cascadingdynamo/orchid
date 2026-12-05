@@ -1,11 +1,11 @@
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
 import { eventGate, gatesReport } from "../ledger/gates-report.js";
-import { changeable, noteable, pollAnswer, widgetFor } from "../ledger/questions.js";
+import { changeable, noteable, pollAnswer, recommendationLine, widgetFor } from "../ledger/questions.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
-import { answerBadge, answerFromReply, questionButtons, questionText } from "./question-view.js";
+import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { activeEditor, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
@@ -20,7 +20,15 @@ import { Links, linkingClient } from "./links.js";
 import { archiveOldAttachments, attachmentLines, saveAttachments, tooBigReply, withAttachments } from "./attachments.js";
 import { OUTSIDE_REPLY, ProjectScope, scopedClient } from "./projects.js";
 import { prRequired } from "../streams/merge.js";
+import { notNow, notNowText } from "../direction/not-now.js";
+import { precision, precisionBadge } from "../direction/record.js";
+import { markPromoted, whyLine } from "../direction/serves.js";
 import { projectForge } from "../forge/forge.js";
+import { actorRuns, enterIdle, idleState, isIdle, leaveIdle } from "../actors/index.js";
+import { TraceBatch } from "./trace-batch.js";
+import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
+/** The message under a stream's post that carries its Not now button (#86). */
+const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Next release and stops it. Its branch is kept.";
 /** How long an archived, locked or forbidden forum post is left before tagging it again. */
 const TAG_BACKOFF_MS = 60 * 60_000;
 /** The project's forge links, or none when it has no forge (or its config cannot be read). */
@@ -184,7 +192,8 @@ export const COMMANDS = [
     },
     { name: "agents", description: "List active agents" },
     { name: "pause", description: "Pause the orchestrator" },
-    { name: "resume", description: "Resume the orchestrator" },
+    { name: "resume", description: "Resume the orchestrator, and development if Orchid is idle" },
+    { name: "idle", description: "Stop development; the orchestrator stays on to chat" },
     { name: "clear", description: "Checkpoint and clear the orchestrator at the next turn boundary" },
     {
         name: "answer",
@@ -238,6 +247,8 @@ export class ControlBot {
     links;
     /** The client, with issue and PR numbers linked in everything it posts. */
     client;
+    /** Actor trace lines for #activity, batched (src/actors/registry.ts). */
+    traces = new TraceBatch((t) => this.client.send(this.ids.activity, t), (id, t) => this.client.editMessage(this.ids.activity, id, t));
     /** When old attachment folders were last archived. */
     archivedAt = 0;
     /** This project's claims among the projects on the server, when several Orchids may share it. */
@@ -360,6 +371,7 @@ export class ControlBot {
             clearInterval(this.timer);
         // Let a sync that is under way finish before the daemon closes the ledger (round 3 crash).
         await this.inFlight?.catch(() => { });
+        await this.traces.flush(true);
         this.scope?.leave();
         // A shared client belongs to the daemon, which disconnects it once.
         if (!this.options.shared)
@@ -378,6 +390,8 @@ export class ControlBot {
     }
     async post(channel, text, fallback = URGENT.has(channel)) {
         try {
+            if (channel === "activity")
+                this.traces.interrupted();
             // Linked before splitting, so no chunk grows past the limit afterwards.
             for (const chunk of splitMessage(this.links.refs(text)))
                 await this.client.send(this.ids[channel], chunk);
@@ -655,6 +669,8 @@ export class ControlBot {
         }
     }
     async syncOnce() {
+        if (!actorRuns(this.ledger, loadConfig(this.options.project.paths.root), "discordSync"))
+            return;
         const last = Number(this.ledger.getSetting("discord.lastEvent") ?? "0");
         for (const event of this.ledger.eventsSince(last)) {
             await this.handleEvent(event);
@@ -670,6 +686,7 @@ export class ControlBot {
         await this.updateTaskTags();
         await this.closeChangeWindows();
         await this.updateWaiting();
+        await this.traces.flush();
     }
     async handleEvent(e) {
         const p = e.payload;
@@ -683,6 +700,14 @@ export class ControlBot {
                 break;
             case "question.reminded":
                 this.reminded.push(Number(p.id));
+                break;
+            case "actor.trace":
+                if (p.to === "activity")
+                    this.traces.add(String(p.line), Date.parse(e.ts));
+                break;
+            case "idle.entered":
+            case "idle.left":
+                await idleNotice(this.client, this.ledger, this.ids.alerts, e);
                 break;
             case "agent.registered": {
                 const a = p.agent;
@@ -756,6 +781,12 @@ export class ControlBot {
                 break;
             case "checkpoint":
                 await this.post("activity", `Checkpoint ${p.id} saved (${p.source === "auto" ? "automatic" : "by the orchestrator"}).`);
+                break;
+            case "stream.not_now":
+                await this.onNotNowDone(p);
+                break;
+            case "maintenance.report":
+                await this.post("activity", String(p.text ?? ""));
                 break;
         }
     }
@@ -852,9 +883,14 @@ export class ControlBot {
             blocked: `Blocked: ${this.taskName(task)}${where}. See #alerts.`,
             paused: `Paused: ${this.taskName(task)}${where}.`,
         };
-        const text = line[status];
-        if (!text)
+        const said = line[status];
+        if (!said)
             return;
+        // A stream's first mention here opens with why it exists (#86), once.
+        const firstMention = task.stream_id && !this.ledger.getSetting(`why:said:${task.stream_id}`);
+        if (firstMention)
+            this.ledger.setSetting(`why:said:${task.stream_id}`, "1");
+        const text = firstMention ? `${whyLine(this.ledger, task.stream_id)}\n${said}` : said;
         if (status === "blocked" || status === "paused")
             await this.postWithShortcut(`${text} React 🔁 to retry it.`, "🔁", { action: "retry", task: task.id });
         else
@@ -1012,6 +1048,12 @@ export class ControlBot {
         const warnings = warningLine(this.ledger);
         if (warnings)
             lines.push(warnings);
+        const taken = recommendationLine(this.ledger.listQuestions("answered"));
+        if (taken)
+            lines.push(taken);
+        const aim = precisionBadge(precision(this.ledger));
+        if (aim)
+            lines.push(`Orchid-found work: ${aim}`);
         return lines.join("\n");
     }
     async updateBoard() {
@@ -1123,7 +1165,7 @@ export class ControlBot {
     async sendQuestion(q) {
         const widget = widgetFor(q);
         if (widget === "select" && this.client.sendWithSelect) {
-            return this.client.sendWithSelect(this.ids.inbox, this.cardText(q), { id: `q:${q.id}:select`, placeholder: "Choose…", options: q.options });
+            return this.client.sendWithSelect(this.ids.inbox, this.cardText(q), { id: `q:${q.id}:select`, placeholder: "Choose…", options: selectOptions(q) });
         }
         if (widget === "poll" && this.client.sendPoll) {
             const card = await this.client.send(this.ids.inbox, this.cardText(q));
@@ -1224,7 +1266,7 @@ export class ControlBot {
         const m = /^q:(\d+):select$/.exec(choice.customId);
         if (!m)
             return;
-        await this.answerFromDiscord(Number(m[1]), choice.userId, choice.values[0], choice.reply);
+        await this.answerFromDiscord(Number(m[1]), choice.userId, fromSelectValue(choice.values[0]), choice.reply);
     }
     async onFormSubmit(form) {
         const m = /^q:(\d+):(form|note)$/.exec(form.customId);
@@ -1373,9 +1415,18 @@ export class ControlBot {
         const { customId, userId, reply } = press;
         if (userId !== this.options.ownerId)
             return reply("Orchid only takes answers from its owner.");
+        if (customId === IDLE_RESUME) {
+            // The notice's edit is the confirmation.
+            if (leaveIdle(this.ledger, "owner (Discord)"))
+                this.options.supervisor?.noticeIdle?.();
+            return this.sync();
+        }
         const t = /^t:([^:]+):(promote|drop|merge)$/.exec(customId);
         if (t)
             return this.onInboxButton(t[1], t[2], reply);
+        const s = /^s:([^:]+):notnow$/.exec(customId);
+        if (s)
+            return this.onNotNow(s[1], reply);
         const m = /^q:(\d+):(approve|reject|later|run|decline|change|note|form|o\d+)$/.exec(customId);
         if (!m)
             return;
@@ -1467,11 +1518,14 @@ export class ControlBot {
     }
     updateStatus(mine) {
         const sup = this.options.supervisor?.status();
-        const state = sup?.limit ? "waiting for the usage limit" : sup?.state === "paused" ? "paused" : sup && sup.state !== "stopped" && sup.state !== "halted" ? "working" : "idle";
+        const state = sup?.limit ? "waiting for the usage limit" : sup?.state === "paused" ? "paused" : sup && sup.state !== "stopped" && sup.state !== "halted" ? "working" : "stopped";
+        // Idle is a lasting state, so it stays in the status line beside the waiting count.
+        const idle = isIdle(this.ledger);
+        const line = (waiting) => (waiting ? `${idle ? "Idle · " : ""}${waiting} waiting on you` : idle ? "Idle" : state);
         if (this.scope) {
             // Each Orchid reports its own line; the presence joins every project's (one bot user for all).
             // Reported even without a status line: it is also the project's heartbeat.
-            const presence = this.scope.presence(mine ? `${mine} waiting on you` : state);
+            const presence = this.scope.presence(line(mine));
             this.client.setStatus?.(presence);
             return;
         }
@@ -1479,7 +1533,7 @@ export class ControlBot {
             return;
         const peers = this.options.peers?.() ?? [this];
         const total = peers.reduce((n, b) => n + (b === this ? mine : b.waitingCount()), 0);
-        this.client.setStatus(total ? `${total} waiting on you` : state);
+        this.client.setStatus(line(total));
     }
     // ---- forum ----------------------------------------------------------------------
     taskTagIds(task) {
@@ -1573,7 +1627,18 @@ export class ControlBot {
                     return needSup();
                 await sup.pause();
                 return reply("Paused. The orchestrator stops after its current step. /orchid resume to continue.");
+            case "idle": {
+                const entered = enterIdle(this.ledger, "owner (Discord)");
+                sup?.noticeIdle?.();
+                // The Idle notice in #alerts is the confirmation; this only acknowledges the command.
+                return reply(entered ? "✅ Idle" : "Already idle.", { ephemeral: true });
+            }
             case "resume":
+                if (leaveIdle(this.ledger, "owner (Discord)")) {
+                    sup?.noticeIdle?.();
+                    if (!sup || sup.state === "running")
+                        return reply("✅ Resumed", { ephemeral: true });
+                }
                 if (!sup)
                     return needSup();
                 {
@@ -1659,6 +1724,7 @@ export class ControlBot {
             return;
         try {
             const body = [
+                whyLine(this.ledger, stream.id),
                 `Stream ${stream.display_name} (${stream.lane} lane)`,
                 stream.branch ? `Branch: ${stream.branch}` : "",
                 stream.owned_paths.length ? `Owns: ${stream.owned_paths.join(", ")}` : "",
@@ -1683,6 +1749,8 @@ export class ControlBot {
             post ??= await this.client.createForumPost(this.forum.id, title, body, tags);
             this.ledger.setSetting(`forum:stream:${stream.id}`, post.threadId);
             this.ledger.setSetting(`forum:stream:tag:${stream.id}`, names.join(","));
+            const offer = await this.client.sendWithButtons(post.threadId, NOT_NOW_OFFER, [{ id: `s:${stream.id}:notnow`, label: "Not now", style: "secondary" }]);
+            this.ledger.setSetting(`notnow:${stream.id}`, JSON.stringify({ channel: post.threadId, message: offer.id }));
         }
         catch (err) {
             console.error("creating stream post failed:", err.message);
@@ -1728,7 +1796,10 @@ export class ControlBot {
     async onStreamUpdated(id, to) {
         if (!to.status)
             return;
-        await this.streamLine(id, `Stream is now ${to.status}.`);
+        // After Not now, its badge is the one notice in the thread.
+        const notNowed = to.status === "dropped" && this.ledger.listEvents({ kind: "stream.not_now", limit: 100_000 }).some((e) => e.payload.stream === id);
+        if (!notNowed)
+            await this.streamLine(id, `Stream is now ${to.status}.`);
         const thread = this.ledger.getSetting(`forum:stream:${id}`);
         if (!thread || !this.forum)
             return;
@@ -1784,6 +1855,36 @@ export class ControlBot {
             }
         }
     }
+    /** Not now on a stream's post (#86): its tasks wait in Next release, it stops, its branch is kept. The badge is the confirmation. */
+    async onNotNow(streamId, reply) {
+        try {
+            notNow(this.ledger, loadConfig(this.options.project.paths.root), this.options.project.paths.root, streamId, "owner");
+        }
+        catch (err) {
+            return reply(err.message);
+        }
+        this.options.project.snapshot();
+        await this.sync();
+    }
+    /**
+     * Not now, pressed here or run as `orchid stream not-now`: the offer's button becomes the badge,
+     * and each moved task gets an inbox card again, since promoting it is the way back.
+     */
+    async onNotNowDone(r) {
+        for (const id of r.moved) {
+            this.ledger.setSetting(`inbox:${id}`, undefined);
+            this.pendingInbox.set(id, undefined);
+        }
+        const at = JSON.parse(this.ledger.getSetting(`notnow:${r.stream}`) ?? "null");
+        if (!at)
+            return;
+        try {
+            await this.client.editMessage(at.channel, at.message, notNowText(r), []);
+        }
+        catch (err) {
+            console.error("updating the Not now message failed:", err.message);
+        }
+    }
     async onInboxButton(id, action, reply) {
         const task = this.ledger.getTask(id);
         if (!task)
@@ -1795,6 +1896,7 @@ export class ControlBot {
         if (action === "promote") {
             this.ledger.updateTask(id, { status: "planned" });
             this.ledger.logEvent("task.promoted", { task: id, via: "discord" }, "discord");
+            markPromoted(this.ledger, id, "discord");
             badge = "✅ Promoted";
         }
         else if (action === "merge" && card.like) {
@@ -1903,6 +2005,9 @@ export class ControlBot {
         else {
             lines.push("No supervisor running.");
         }
+        const idle = idleState(this.ledger);
+        if (idle)
+            lines.push(`**Idle** since <t:${Math.round(Date.parse(idle.since) / 1000)}:f>: no new development. /orchid resume continues it.`);
         const agents = this.ledger.listAgents();
         const count = (s) => agents.filter((a) => a.status === s).length;
         lines.push(`Agents: ${count("running")} running, ${count("queued")} queued, ${count("blocked")} blocked, ${count("stalled")} stalled.`);

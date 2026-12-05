@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { CONFIG_FILE, DEFAULT_CONFIG, laneMinimum } from "../config.js";
+import { CONFIG_FILE, DEFAULT_CONFIG, laneMinimum, loadConfig } from "../config.js";
+import { DEFAULT_ATTRIBUTION, syncClaudeAttribution } from "../attribution/attribution.js";
 import { kindOfHost, parseRemote } from "../forge/remote.js";
 import { RELEASE_PRESETS } from "../release/config.js";
 import { parseVersion, SCHEMES } from "../release/version.js";
@@ -221,6 +222,8 @@ export function draftConfig(s) {
         release: { enabled: false, preset: release.preset, ...(release.tagPrefix !== undefined ? { tagPrefix: release.tagPrefix } : {}), ...(s.testCommand ? { checks: [s.testCommand] } : {}) },
         ...(github ? { github } : {}),
         ...(s.worktreeSetup?.length ? { worktreeSetup: s.worktreeSetup } : {}),
+        // Shown so the owner sees the switches before applying; both on is the default.
+        attribution: { ...DEFAULT_ATTRIBUTION },
     };
 }
 export function adoptPlan(s) {
@@ -283,7 +286,10 @@ export function writeAdoptDrafts(root, s) {
         put("docs/doc-map.json", JSON.stringify({ areas }, null, 2) + "\n");
     return { dir, written };
 }
-/** Copy the drafts into the project, skipping any file that already exists. */
+/**
+ * Copy the drafts into the project, skipping any file that already exists, then set Claude Code's
+ * attribution setting to the config's attribution.claude (`settings` is true when it changed).
+ */
 export function applyAdopt(root) {
     const dir = ADOPT_DIR(root);
     if (!existsSync(path.join(dir, CONFIG_FILE)))
@@ -303,5 +309,5 @@ export function applyAdopt(root) {
         copyFileSync(from, to);
         copied.push(rel);
     }
-    return { copied, kept };
+    return { copied, kept, settings: syncClaudeAttribution(root, loadConfig(root).attribution) };
 }

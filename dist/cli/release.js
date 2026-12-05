@@ -100,6 +100,7 @@ export function registerReleaseCommands(program, ctx) {
             override: override(opts),
             repo,
             issues: finishedIssues(ctx, shell, root, prev?.tag),
+            viaOrchid: config.attribution.orchid,
             compare: projectForge(root, config)?.compareUrl,
             publisher: deps.releases ?? projectForge(root, config)?.releases(),
             docs: () => releaseDocProblems(program, root, config),

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { addFoundTask } from "../direction/record.js";
 import { createHash } from "node:crypto";
 import { noteStream } from "../streams/heal.js";
 export const DEFAULT_BUGS = {
@@ -155,7 +156,8 @@ function rootCauseTitle(bug, seenIn) {
     return `Root cause: ${bug.title.slice(0, 90)} (bug #${bug.id}, seen in ${seenIn.join(", ") || "one place"})`;
 }
 /**
- * One inbox item per bug, with every case in it, so it is fixed once. The owner promotes it;
+ * One inbox item per bug, with every case in it, so it is fixed once. Its hits are the evidence;
+ * it waits under Next release, and the owner promotes it;
  * its done gate needs a test file changed on its branch (the regression test).
  */
 function rootCauseTask(ledger, bug, seenIn, why) {
@@ -167,7 +169,7 @@ function rootCauseTask(ledger, bug, seenIn, why) {
     }
     const id = `BUG-${bug.id}`;
     if (!ledger.getTask(id)) {
-        ledger.addTask({ id, title, status: "inbox", lane: "fix", stream_id: bug.stream_id ?? undefined });
+        addFoundTask(ledger, { id, title, lane: "fix", ...(bug.stream_id ? { stream_id: bug.stream_id } : {}) }, { kind: "bug", ref: `bug#${bug.id}`, observed: why });
     }
     ledger.db.prepare("UPDATE bugs SET task_id = ? WHERE id = ?").run(id, bug.id);
     ledger.logEvent("bug.task", { bug: bug.id, task: id, why }, "orchid");

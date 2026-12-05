@@ -49,7 +49,15 @@ export async function runWizard(o) {
         }
         template = answer;
     }
-    const report = initProject({ root: o.root, template });
+    // Credit lines, asked once for a new config; yes (the default) is recommended.
+    let attribution;
+    if (!existsSync(path.join(o.root, CONFIG_FILE))) {
+        attribution = {
+            claude: yesNo(await ask('Keep Claude Code\'s credit lines (Co-Authored-By, "Generated with Claude Code") in commits and PRs? [Y/n, Y recommended] ', { default: "y" }), true),
+            orchid: yesNo(await ask('Add a "via Orchid" line to the PRs and releases Orchid creates? [Y/n, Y recommended] ', { default: "y" }), true),
+        };
+    }
+    const report = initProject({ root: o.root, template, attribution });
     if (report.created.length)
         o.out(`Created: ${report.created.join(", ")}`);
     if (report.updated.length)

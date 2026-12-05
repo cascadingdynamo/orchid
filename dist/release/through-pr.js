@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { withViaOrchid } from "../attribution/attribution.js";
 import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
 import { baseOf, ciNotGreen, remoteOf, syncBase } from "../streams/merge.js";
 import { settleProposal } from "./propose.js";
@@ -67,11 +68,11 @@ export async function openReleasePr(o) {
             if (!pushed.ok)
                 throw new Error(`Could not push ${branch} to ${config.remote}: ${pushed.err.split("\n").at(-1)}`);
         }
-        const body = [`Release ${plan.tag}. Orchid merges this once the required checks are green, then tags the release commit on ${base} and publishes the release.`, (plan.changelogSection ?? plan.notes).trim()].join("\n\n");
+        const body = withViaOrchid([`Release ${plan.tag}. Orchid merges this once the required checks are green, then tags the release commit on ${base} and publishes the release.`, (plan.changelogSection ?? plan.notes).trim()].join("\n\n"), { orchid: !!o.viaOrchid });
         pr = await pulls.create({ head: branch, base, title: `release: ${plan.tag}`, body });
     }
     const list = pendingReleases(ledger);
-    list.push({ tag: plan.tag, version: plan.version, branch, base, from, pr: pr.number, url: pr.url, headSha: headSha, notes: plan.notes, prerelease: plan.prerelease, milestone: o.milestone, status: "open", at: (o.now ?? new Date()).toISOString() });
+    list.push({ tag: plan.tag, version: plan.version, branch, base, from, pr: pr.number, url: pr.url, headSha: headSha, notes: withViaOrchid(plan.notes, { orchid: !!o.viaOrchid }), prerelease: plan.prerelease, milestone: o.milestone, status: "open", at: (o.now ?? new Date()).toISOString() });
     save(ledger, list);
     ledger.logEvent("release.pr_opened", { tag: plan.tag, pr: pr.number, url: pr.url, sha: headSha, milestone: o.milestone ?? null }, "supervisor");
     return { ...pr, headSha: headSha };

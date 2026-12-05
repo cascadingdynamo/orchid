@@ -170,6 +170,8 @@ export function requestMerge(ledger, root, config, input) {
         agent_id: `decision-merge:${id}`,
         kind: "confirm",
         text: `Replace ${input.supersedes.length} decision(s) (${input.supersedes.join(", ")}) with one: "${title}"? It says: ${fm.description}\nThe old ones are marked superseded and moved to the archive, not deleted.`,
+        recommend: "approve",
+        why: "One record per topic is easier to find, and the old ones stay in the archive.",
     });
     const r = { id, draft: path.relative(root, draftPath).split(path.sep).join("/"), supersedes: input.supersedes, by: input.by, question: q.id, status: "asked" };
     ledger.setSetting(mergeKey(id), JSON.stringify(r));
@@ -177,7 +179,7 @@ export function requestMerge(ledger, root, config, input) {
     return r;
 }
 /** Carry out approved merges: write the new decision, mark the old ones superseded and archive them. */
-export function applyMerges(ledger, root, config, now = new Date()) {
+export function applyMerges(ledger, root, config, now = new Date(), by) {
     const out = [];
     for (const q of ledger.listQuestions()) {
         if (!q.agent_id?.startsWith("decision-merge:") || q.status === "open")
@@ -207,7 +209,7 @@ export function applyMerges(ledger, root, config, now = new Date()) {
         moveToArchive(root, [r.draft], { reason: `the draft that became ${rel}`, by: r.by }, now);
         const next = { ...r, status: "merged", file: rel };
         ledger.setSetting(mergeKey(r.id), JSON.stringify(next));
-        ledger.logEvent("decision.merged", { file: rel, supersedes: r.supersedes }, "owner");
+        ledger.logEvent("decision.merged", { file: rel, supersedes: r.supersedes, approved: { question: q.id, at: q.answered_at } }, by);
         out.push(next);
     }
     return out;

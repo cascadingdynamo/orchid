@@ -105,6 +105,8 @@ export function setStreamMode(ledger, config, streamId, gate, mode, who) {
             agent_id: loosenTag(streamId, gate, mode),
             kind: "confirm",
             text: `Loosen ${gate === ALL ? "every gate" : `the ${gate} gate`} in stream ${streamId} from ${current} to ${mode}? Asked by ${who.actor}.`,
+            recommend: "reject",
+            why: "A looser gate lets weaker work through; approve only if the gate is wrong for this stream.",
         });
         m.pending.push({ gate, mode, question: q.id, by: who.actor });
         ledger.setSetting(streamKey(streamId), JSON.stringify(m));

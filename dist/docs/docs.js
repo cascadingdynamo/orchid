@@ -56,7 +56,7 @@ export function docFiles(root, globs) {
     }
     return [...out].sort();
 }
-/** Areas from the config, kinetic's docs/doc-map.json, and `orchid:covers` lines in docs. */
+/** Areas from the config, a project's docs/doc-map.json, and `orchid:covers` lines in docs. */
 export function docAreas(root, config) {
     const areas = [...config.map];
     const mapFile = path.join(root, "docs/doc-map.json");
@@ -85,7 +85,7 @@ export function mergeBase(root, base) {
     return undefined;
 }
 const TEST_FILE = /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
-/** Areas whose code the branch changed while none of their docs changed (kinetic's check-docs-touched). */
+/** Areas whose code the branch changed while none of their docs changed (a check-docs-touched rule). */
 export function touchedWithoutDocs(root, areas, base) {
     const b = mergeBase(root, base);
     if (!b)
@@ -301,7 +301,7 @@ function growth(root, doc, base, config) {
     return { now, before, flagged };
 }
 /**
- * Size, kinetic's way: structure over limits. Nothing has a fixed length by default. A hub that
+ * Size: structure over limits. Nothing has a fixed length by default. A hub that
  * grew on this branch should have gained a topic file instead; any other doc that grew by more
  * than a quarter is worth a look (split, summarise into an index, or archive what shipped).
  * A project can still set hard caps in `docs.maxLines`.
@@ -329,7 +329,7 @@ export function checkSizes(root, config, base) {
     }
     return out;
 }
-/** Docs under docs/ that no hub reaches by links, or that no area maps (kinetic's orphan check). */
+/** Docs under docs/ that no hub reaches by links, or that no area maps (an orphan check). */
 export function checkOrphans(root, config, areas) {
     const hubs = docFiles(root, config.hubs);
     const reached = new Set(hubs);
@@ -366,7 +366,7 @@ export function checkOrphans(root, config, areas) {
     }
     return out;
 }
-/** Lines, growth since the base, the largest doc, and staleness, as a table (kinetic's docs:size). Informational. */
+/** Lines, growth since the base, the largest doc, and staleness, as a table (like a docs:size script). Informational. */
 export function sizeReport(root, config, areas, base) {
     const b = mergeBase(root, base);
     const stale = new Map();

@@ -97,7 +97,7 @@ function snowflakeOrder(a, b) {
 }
 /**
  * The bot presence for every live project: one project keeps its own line ("2 waiting on you"),
- * several are joined by name ("kinetic: 2 waiting · orchid: idle"). Every daemon builds the same
+ * several are joined by name ("my-app: 2 waiting · orchid: Idle"). Every daemon builds the same
  * text from the same record, so two daemons never flap it back and forth.
  */
 export function combinedPresence(projects) {

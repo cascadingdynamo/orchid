@@ -58,6 +58,8 @@ export function requestArchive(ledger, root, input) {
         agent_id: archiveTag(id),
         kind: "confirm",
         text: `Archive ${shown}? Reason: ${input.reason.trim()}${input.detail ? `\n${input.detail}` : ""}\nNothing is deleted: the files move to ${ARCHIVE_DIR}/ with a note of why.`,
+        recommend: "approve",
+        why: "Nothing is deleted, and the files can be moved back.",
     });
     const r = { id, paths, reason: input.reason.trim(), by: input.by, kind: input.kind ?? "file", after: input.after, question: q.id, status: "asked" };
     save(ledger, r);
@@ -109,7 +111,11 @@ export function moveToArchive(root, paths, note, now = new Date()) {
     appendFileSync(manifest, paths.map((p) => `- \`${p}\`: ${note.reason} (by ${note.by})\n`).join(""));
     return base.split(path.sep).join("/");
 }
-/** Carry out the archive requests the owner approved; mark refusals. Returns what moved. */
+/**
+ * Carry out the archive requests the owner approved; mark refusals. Returns what moved. `by` is
+ * who carries them out (the approvals actor, or whoever ran the command); the owner's part is
+ * the question they answered, recorded with each event.
+ */
 export function applyApproved(ledger, root, hooks = {}, now = new Date()) {
     const done = [];
     for (const r of listArchiveRequests(ledger)) {
@@ -120,14 +126,14 @@ export function applyApproved(ledger, root, hooks = {}, now = new Date()) {
             continue;
         if (!isYes(q)) {
             save(ledger, { ...r, status: "refused" });
-            ledger.logEvent("archive.refused", { id: r.id, paths: r.paths }, "owner");
+            ledger.logEvent("archive.refused", { id: r.id, paths: r.paths, question: q.id }, hooks.by);
             continue;
         }
         const to = moveToArchive(root, r.paths, { reason: r.reason, by: r.by }, now);
         const next = { ...r, status: "archived", archived_to: to };
         save(ledger, next);
         hooks.after?.(next);
-        ledger.logEvent("archive.done", { id: r.id, paths: r.paths, to, kind: r.kind }, "owner");
+        ledger.logEvent("archive.done", { id: r.id, paths: r.paths, to, kind: r.kind, approved: { question: q.id, at: q.answered_at } }, hooks.by);
         done.push(next);
     }
     return done;

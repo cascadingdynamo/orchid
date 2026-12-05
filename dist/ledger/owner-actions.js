@@ -8,6 +8,8 @@
  * keep it narrow, since the button runs it with the owner's rights.
  */
 const has = (argv, flag) => argv.includes(flag);
+/** `rest` is only these flags, each once, each with a value. */
+const onlyFlags = (rest, allowed) => rest.length % 2 === 0 && rest.every((w, i) => i % 2 === 1 || (allowed.includes(w) && rest.indexOf(w) === i));
 const TASK_MOVES = ["ready", "done", "update"];
 export const OWNER_ACTIONS = [
     {
@@ -36,6 +38,16 @@ export const OWNER_ACTIONS = [
         label: (a) => `Promote ${a[2]}`,
     },
     {
+        id: "goal-set",
+        match: (a) => a[0] === "goal" && a[1] === "set" && !!a[2] && onlyFlags(a.slice(3), ["--text", "--serves-purpose"]),
+        label: (a) => `Set goal ${a[2]}`,
+    },
+    {
+        id: "purpose-set",
+        match: (a) => a[0] === "purpose" && a[1] === "set" && !!a[2] && onlyFlags(a.slice(3), ["--test"]),
+        label: () => "Set the purpose",
+    },
+    {
         id: "release",
         match: (a) => a[0] === "release" && (a[1] === undefined || a[1] === "cut" || a[1].startsWith("--")) && !has(a, "--dry-run"),
         label: () => "Cut the release",
@@ -58,7 +70,7 @@ export function ownerAction(line) {
     const argv = splitCommand(line);
     const action = OWNER_ACTIONS.find((a) => a.match(argv));
     if (!action) {
-        throw new Error(`"orchid ${argv.join(" ")}" is not an owner action. Owner actions: stream open <name> ... --force, stream update <name> --status merged --force, stream merge <name>, task ready|done|update <id> ... --force, task promote <id>, release [cut]. Anything else you can run yourself.`);
+        throw new Error(`"orchid ${argv.join(" ")}" is not an owner action. Owner actions: stream open <name> ... --force, stream update <name> --status merged --force, stream merge <name>, task ready|done|update <id> ... --force, task promote <id>, goal set <name> [--text ...] [--serves-purpose ...], purpose set <sentence> [--test ...], release [cut]. Anything else you can run yourself.`);
     }
     return { action, argv };
 }

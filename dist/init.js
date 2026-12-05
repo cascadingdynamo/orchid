@@ -8,6 +8,7 @@ import { TEMPLATES } from "./templates.js";
 import { ORCHID_PLUGIN } from "./plugin/plugin.js";
 import { orchidRoot } from "./update/update.js";
 import { setupFromLockfile } from "./setup/lockfile.js";
+import { applyClaudeAttribution } from "./attribution/attribution.js";
 /** Claude Code's TypeScript language server plugin, from the official marketplace. */
 export const LSP_PLUGIN = "typescript-lsp@claude-plugins-official";
 export const ORCHID_REPO = "cascadingdynamo/orchid";
@@ -107,6 +108,7 @@ export function initProject(options) {
         hookCommand: command,
         rules: options.rules ?? template.config.rules ?? DEFAULT_CONFIG.rules,
         worktreeSetup: template.config.worktreeSetup ?? setupFromLockfile(root),
+        attribution: options.attribution ?? defaults.attribution,
     };
     writeIfMissing(path.join(root, CONFIG_FILE), JSON.stringify(config, null, 2) + "\n", report, root);
     writeIfMissing(path.join(root, config.roadmap), template.roadmap, report, root);
@@ -136,7 +138,10 @@ export function initProject(options) {
     // look up definitions and references before writing their own version of something.
     const usesTs = options.template === "node" || existsSync(path.join(root, "tsconfig.json")) || existsSync(path.join(root, "package.json"));
     // The project's own config wins once it exists (init never overwrites it).
-    const required = [...((existsSync(path.join(root, CONFIG_FILE)) ? loadConfig(root) : config).requiredPlugins ?? [])];
+    const effective = existsSync(path.join(root, CONFIG_FILE)) ? loadConfig(root) : config;
+    const required = [...(effective.requiredPlugins ?? [])];
+    // Claude Code reads its credit lines from its own `attribution` setting; it follows attribution.claude.
+    merged = applyClaudeAttribution(merged, effective.attribution);
     if (usesTs && options.lsp !== false && !required.includes(LSP_PLUGIN))
         required.push(LSP_PLUGIN);
     const r = enablePlugins(merged, required);

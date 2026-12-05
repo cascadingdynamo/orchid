@@ -1,5 +1,5 @@
 import Database from "../db/sqlite.js";
-import { changeable, normalizeQuestion, noteable, planAsk } from "./questions.js";
+import { changeable, normalizeQuestion, noteable, planAsk, tookRecommendation } from "./questions.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { AGENT_ROLES, AGENT_STATUSES, RISKS, SEVERITIES, STREAM_STATUSES, TASK_STATUSES, migrate, } from "./schema.js";
@@ -193,15 +193,15 @@ export class Ledger {
             if (plan.do === "update") {
                 const before = this.getQuestion(plan.id);
                 this.db
-                    .prepare("UPDATE questions SET text = ?, options = ?, kind = ?, expires_at = ?, multi = ?, subject = COALESCE(?, subject), action = ?, unblocks = COALESCE(?, unblocks) WHERE id = ?")
-                    .run(q.text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, plan.id);
+                    .prepare("UPDATE questions SET text = ?, options = ?, kind = ?, expires_at = ?, multi = ?, subject = COALESCE(?, subject), action = ?, unblocks = COALESCE(?, unblocks), recommended = ?, recommend_why = ? WHERE id = ?")
+                    .run(q.text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, plan.id);
                 const question = this.getQuestion(plan.id);
                 this.event("question.updated", { id: plan.id, from: before.text, why: plan.why });
                 return { question, outcome: "updated", why: plan.why };
             }
             const info = this.db
-                .prepare("INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi, subject, action, unblocks) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)")
-                .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks);
+                .prepare("INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi, subject, action, unblocks, recommended, recommend_why) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why);
             const question = this.getQuestion(Number(info.lastInsertRowid));
             this.event("question.asked", { question });
             return { question, outcome: "new" };
@@ -215,9 +215,9 @@ export class Ledger {
             if (q.status !== "open")
                 throw new Error(`Question ${id} is already ${q.status}`);
             this.db
-                .prepare("UPDATE questions SET status = 'answered', answer = ?, answered_at = ? WHERE id = ?")
-                .run(answer, this.ts(), id);
-            this.event("question.answered", { id, answer });
+                .prepare("UPDATE questions SET status = 'answered', answer = ?, answered_at = ?, recommend_taken = ? WHERE id = ?")
+                .run(answer, this.ts(), takenFlag(q, answer), id);
+            this.event("question.answered", { id, answer, ...(q.recommended ? { recommended: q.recommended, took: tookRecommendation(q, answer) } : {}) });
             return this.getQuestion(id);
         })();
     }
@@ -239,7 +239,7 @@ export class Ledger {
             }
             const from = q.answer ?? "";
             const outcome = q.acted_at ? "relay" : "replaced";
-            this.db.prepare("UPDATE questions SET answer = ? WHERE id = ?").run(answer, id);
+            this.db.prepare("UPDATE questions SET answer = ?, recommend_taken = ? WHERE id = ?").run(answer, takenFlag(q, answer), id);
             this.event("question.answer_changed", { id, from, to: answer, outcome });
             return { question: this.getQuestion(id), outcome, from };
         })();
@@ -489,7 +489,19 @@ export class Ledger {
     }
 }
 function parseQuestion(row) {
-    return { ...row, options: JSON.parse(row.options), multi: !!row.multi, action: row.action ? JSON.parse(row.action) : null, notes: JSON.parse(row.notes ?? "[]") };
+    return {
+        ...row,
+        options: JSON.parse(row.options),
+        multi: !!row.multi,
+        action: row.action ? JSON.parse(row.action) : null,
+        notes: JSON.parse(row.notes ?? "[]"),
+        recommend_taken: row.recommend_taken === null || row.recommend_taken === undefined ? null : !!row.recommend_taken,
+    };
+}
+/** The recommend_taken column for an answer: 1, 0, or null when the question had no recommendation. */
+function takenFlag(q, answer) {
+    const took = tookRecommendation(q, answer);
+    return took === null ? null : took ? 1 : 0;
 }
 function parseStream(row) {
     return { ...row, owned_paths: JSON.parse(row.owned_paths), depends_on: JSON.parse(row.depends_on) };

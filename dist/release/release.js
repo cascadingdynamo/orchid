@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { withViaOrchid } from "../attribution/attribution.js";
 import path from "node:path";
 import { protectedRejection } from "../forge/pulls.js";
 import { inFlightProblem, openReleasePr } from "./through-pr.js";
@@ -352,9 +353,9 @@ export async function runRelease(o) {
         step(`A real run would commit the version on release/${plan.tag} and open a PR into ${config.branch}; ${plan.tag} is tagged once CI is green and it merges.`);
     if (o.dryRun)
         return { plan, released: false, steps };
-    const message = fill(config.commitMessage, { version: plan.version, tag: plan.tag });
+    const message = withViaOrchid(fill(config.commitMessage, { version: plan.version, tag: plan.tag }), { orchid: !!o.viaOrchid });
     if (viaPr) {
-        const pr = await openReleasePr({ root, shell, config, plan, pulls: o.pulls(), ledger: o.ledger, milestone: o.milestone, write: (dir) => writeRelease(dir, config, plan), commitMessage: message, now: o.now });
+        const pr = await openReleasePr({ root, shell, config, plan, pulls: o.pulls(), ledger: o.ledger, milestone: o.milestone, write: (dir) => writeRelease(dir, config, plan), commitMessage: message, viaOrchid: !!o.viaOrchid, now: o.now });
         step(`Opened PR #${pr.number} for ${plan.tag}; it is tagged and published once CI is green and it merges.`);
         return { plan, released: false, steps, pr: { number: pr.number, url: pr.url } };
     }
@@ -382,7 +383,7 @@ export async function runRelease(o) {
     let url;
     if (config.publish && o.publisher && config.push) {
         try {
-            url = (await o.publisher.create({ tag: plan.tag, name: plan.tag, notes: plan.notes, prerelease: plan.prerelease, target })).url;
+            url = (await o.publisher.create({ tag: plan.tag, name: plan.tag, notes: withViaOrchid(plan.notes, { orchid: !!o.viaOrchid }), prerelease: plan.prerelease, target })).url;
             step(`Published ${url}${plan.prerelease ? " (prerelease)" : ""}.`);
         }
         catch (err) {

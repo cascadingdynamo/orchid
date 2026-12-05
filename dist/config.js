@@ -8,6 +8,8 @@ import { DEFAULT_REUSE } from "./reuse/catalog.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS } from "./checks/rules.js";
 import { DEFAULT_USAGE } from "./streams/usage.js";
 import { healthConfig } from "./maintenance/health-config.js";
+import { actorSwitches, idleConfig } from "./actors/index.js";
+import { attributionConfig, DEFAULT_ATTRIBUTION } from "./attribution/attribution.js";
 export const CONFIG_FILE = "orchid.config.json";
 export const DEFAULT_CONFIG = {
     roadmap: "ROADMAP.md",
@@ -40,12 +42,15 @@ export const DEFAULT_CONFIG = {
     updates: { pluginReload: "idle" },
     skillBash: ["node", "npx", "python3", "python", "ls", "cat", "head", "tail", "wc", "jq", "grep", "find"],
     requiredPlugins: [],
+    attribution: DEFAULT_ATTRIBUTION,
     health: healthConfig(undefined),
     docs: docsConfig(undefined),
     intake: { specFiles: 5 },
     skills: { cap: 10, retireAfterDays: 30 },
     modularity: { window: 6 },
     branches: { cleanup: true, archiveAfterDays: 14 },
+    actors: {},
+    idle: {},
     comments: { maxRatio: 0.35 },
     maintenance: { share: 0.2, windowDays: 7, sweepDays: 7, pollWinners: 2 },
     standards: ["risk-review"],
@@ -93,6 +98,7 @@ export function loadConfig(root) {
     config.docs = docsConfig(raw.docs);
     config.identity = identityConfig(raw.identity);
     config.release = releaseConfig(raw.release);
+    config.attribution = attributionConfig(raw.attribution, CONFIG_FILE);
     try {
         new RegExp(config.health.include);
     }
@@ -106,6 +112,8 @@ export function loadConfig(root) {
         throw new Error(`${CONFIG_FILE}: branches.cleanup must be true or false`);
     if (!Number.isInteger(config.branches.archiveAfterDays) || config.branches.archiveAfterDays < 1)
         throw new Error(`${CONFIG_FILE}: branches.archiveAfterDays must be a whole number of days, 1 or more`);
+    config.actors = actorSwitches(raw.actors, CONFIG_FILE);
+    config.idle = idleConfig(raw.idle, CONFIG_FILE);
     config.skills = { ...DEFAULT_CONFIG.skills, ...(raw.skills ?? {}) };
     config.intake = { ...DEFAULT_CONFIG.intake, ...(raw.intake ?? {}) };
     config.questions = { ...DEFAULT_CONFIG.questions, ...(raw.questions ?? {}) };
@@ -292,7 +300,7 @@ export function loadConfig(root) {
  * Gates added after the first block-mode projects, which stay in warn until a project sets them
  * itself, whatever its `enforcement` (Marc: "keep warn mode as the default for new gates").
  */
-export const WARN_BY_DEFAULT = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments"]);
+export const WARN_BY_DEFAULT = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments", "attribution"]);
 /** Gates that block unless a project turns them down itself: deleting files needs the owner (Marc, 2026-12-05). */
 export const BLOCK_BY_DEFAULT = new Set(["delete"]);
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */

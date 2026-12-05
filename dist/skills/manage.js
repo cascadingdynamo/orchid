@@ -91,6 +91,8 @@ export function proposeSkill(ledger, root, report, input) {
         text: input.extends
             ? `Update the skill ${input.extends} with ${input.by}'s draft? It is for: ${meta.description}\nThe current version is archived, not deleted.`
             : `Add a new project skill, ${input.name}? It is for: ${meta.description}\nWhy no existing skill fits: ${input.noneFits.trim()}`,
+        recommend: "approve",
+        why: input.extends ? "It improves a skill you already have, and the old version is archived." : "It is under the skill cap and says why no existing skill fits.",
     });
     const p = { name: input.name, extends: input.extends, noneFits: input.noneFits, by: input.by, question: q.id, status: "asked" };
     ledger.setSetting(proposalKey(input.name), JSON.stringify(p));
@@ -102,7 +104,7 @@ export function getProposal(ledger, name) {
     return raw ? JSON.parse(raw) : undefined;
 }
 /** Install the approved proposals; mark refused ones. A replaced SKILL.md goes to the archive. */
-export function applyProposals(ledger, root, now = new Date()) {
+export function applyProposals(ledger, root, now = new Date(), by) {
     const done = [];
     for (const q of ledger.listQuestions()) {
         if (!q.agent_id?.startsWith("skill-proposal:") || q.status === "open")
@@ -113,7 +115,7 @@ export function applyProposals(ledger, root, now = new Date()) {
         consumeAnswer(ledger, q);
         if (!isYes(q)) {
             ledger.setSetting(proposalKey(p.name), JSON.stringify({ ...p, status: "refused" }));
-            ledger.logEvent("skill.refused", { name: p.name }, "owner");
+            ledger.logEvent("skill.refused", { name: p.name, question: q.id }, by);
             continue;
         }
         const draftDir = path.join(root, DRAFTS, p.name);
@@ -133,7 +135,7 @@ export function applyProposals(ledger, root, now = new Date()) {
         }
         const next = { ...p, status: "added" };
         ledger.setSetting(proposalKey(p.name), JSON.stringify(next));
-        ledger.logEvent("skill.added", { name: p.extends ?? p.name, extends: p.extends ?? null }, "owner");
+        ledger.logEvent("skill.added", { name: p.extends ?? p.name, extends: p.extends ?? null, approved: { question: q.id, at: q.answered_at } }, by);
         done.push(next);
     }
     return done;
@@ -230,7 +232,7 @@ export function requestRetire(ledger, root, report, input) {
 }
 function askPluginOff(ledger, input, plugin, detail) {
     const id = `p${Date.now().toString(36)}`;
-    const q = ledger.askQuestion({ agent_id: `archive:${id}`, kind: "confirm", text: `Retire ${input.name}? Reason: ${input.reason}\n${detail}` });
+    const q = ledger.askQuestion({ agent_id: `archive:${id}`, kind: "confirm", text: `Retire ${input.name}? Reason: ${input.reason}\n${detail}`, recommend: "approve", why: "Turning the plugin off is undone by turning it on again." });
     const r = { id, paths: [], reason: input.reason, by: input.by, kind: `skill:${input.name}`, after: { skill: input.name, disablePlugin: plugin }, question: q.id, status: "asked" };
     ledger.setSetting(`archive.req:${id}`, JSON.stringify(r));
     ledger.setSetting("archive.index", JSON.stringify([...JSON.parse(ledger.getSetting("archive.index") ?? "[]"), id]));
@@ -266,7 +268,7 @@ export function setSkillOverride(root, name, value) {
     writeFileSync(file, JSON.stringify(data, null, 2) + "\n");
 }
 /** After an approved retire: turn the plugin off, file the cleanup task for mentions, remember it. */
-export function afterRetire(ledger, root, r) {
+export function afterRetire(ledger, root, r, by) {
     const name = r.after?.skill;
     if (!name)
         return;
@@ -289,7 +291,7 @@ export function afterRetire(ledger, root, r) {
             });
         }
     }
-    ledger.logEvent("skill.retired", { name, plugin: r.after?.disablePlugin ?? null, archived: r.paths }, "owner");
+    ledger.logEvent("skill.retired", { name, plugin: r.after?.disablePlugin ?? null, archived: r.paths, question: r.question ?? null }, by);
 }
 export function retiredSkills(ledger) {
     return JSON.parse(ledger.getSetting("skills.retired") ?? "[]");

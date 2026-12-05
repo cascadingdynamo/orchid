@@ -49,6 +49,8 @@ export function proposeReleases(o) {
             agent_id: `release:${milestone}`,
             kind: "confirm",
             text: `Milestone "${milestone}" is complete. Release ${plan.tag} (${plan.bump} bump, ${counted} commit(s) since ${plan.previous?.tag ?? "the start"})? Approving runs orchid release with its checks; the version is recomputed then.`,
+            recommend: "approve",
+            why: "Every task in the milestone is done, and the release runs its own checks before it publishes.",
         });
         const p = { milestone, status: "asked", question: q.id, version: plan.version, at };
         list.push(p);

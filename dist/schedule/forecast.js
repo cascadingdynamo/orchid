@@ -68,6 +68,10 @@ export function warnAhead(ledger, now, windows, hardLimit, timeZone, ratio = DEF
             agent_id: scheduleTag(r.schedule.id),
             kind: "choose",
             options: [...AHEAD_CHOICES],
+            recommend: r.projected >= 1 ? "Move it after the reset" : "Reserve usage for it",
+            why: r.projected >= 1
+                ? "At this pace the limit runs out before it is due; after the reset it has the whole window."
+                : "It should fit if streams slow down to leave room for it.",
             text: `The scheduled job "${r.schedule.id}" (${r.schedule.what.slice(0, 100)}, ${r.schedule.size ?? "medium"}) is due ${when(r.due)}, and may not have the usage to run: ` +
                 `the ${name} limit is ${pct(w.used)} used and at this pace, with the jobs due before it, would be about ${pct(Math.min(r.projected, 1.5))} by then. It resets ${when(r.resetsAt)}.\n` +
                 `Run anyway, reserve usage for it (streams slow down to leave room), move it after the reset, or skip this time?`,

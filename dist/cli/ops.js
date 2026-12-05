@@ -124,7 +124,7 @@ export function registerOpsCommands(program, ctx) {
         .description("Carry out approved requests now (the daemon does this every minute).")
         .action(() => {
         const p = ctx.open();
-        const done = applyApproved(p.ledger, p.paths.root, { after: (x) => afterRetire(p.ledger, p.paths.root, x) });
+        const done = applyApproved(p.ledger, p.paths.root, { after: (x) => afterRetire(p.ledger, p.paths.root, x, actor()), by: actor() });
         deps.out(done.length ? done.map((r) => `Archived ${r.paths.join(", ") || r.kind} to ${r.archived_to}.`).join("\n") : "Nothing approved to archive.");
     });
     // ---- sandboxes -----------------------------------------------------------------
@@ -216,7 +216,7 @@ export function registerOpsCommands(program, ctx) {
         .description("Add the skills the owner approved now (the daemon does this every minute).")
         .action(() => {
         const p = ctx.open();
-        const done = applyProposals(p.ledger, p.paths.root);
+        const done = applyProposals(p.ledger, p.paths.root, new Date(), actor());
         deps.out(done.length ? done.map((x) => `Added ${x.extends ?? x.name}.`).join("\n") : "No approved proposals.");
     });
     // ---- recall -------------------------------------------------------------------------
@@ -295,7 +295,7 @@ export function registerOpsCommands(program, ctx) {
         .description("Carry out approved merges now (the daemon does this every minute).")
         .action(() => {
         const p = ctx.open();
-        const done = applyMerges(p.ledger, p.paths.root, loadConfig(p.paths.root).docs);
+        const done = applyMerges(p.ledger, p.paths.root, loadConfig(p.paths.root).docs, new Date(), actor());
         deps.out(done.length ? done.map((m) => `Merged ${m.supersedes.join(", ")} into ${m.file}.`).join("\n") : "No approved merges.");
     });
     decisions

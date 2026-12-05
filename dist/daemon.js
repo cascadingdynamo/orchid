@@ -21,7 +21,7 @@ import { accountFromEnv } from "./streams/account.js";
 import { reportClaim } from "./streams/next.js";
 import { approvedProposals, proposeReleases, settleProposal } from "./release/propose.js";
 import { runRelease } from "./release/release.js";
-import { completeReleases } from "./release/through-pr.js";
+import { completeReleases, pendingReleases } from "./release/through-pr.js";
 import { applyApproved } from "./archive/archive.js";
 import { applyMerges } from "./docs/decisions.js";
 import { recordJobUsage, SIZES, tick } from "./schedule/schedule.js";
@@ -31,6 +31,7 @@ import { listSkills } from "./skills/skills.js";
 import { staleReading, usageBudget, usageReadings, WINDOW_MS } from "./streams/usage.js";
 import { warnAhead } from "./schedule/forecast.js";
 import { weekPerSession } from "./streams/ratio.js";
+import { actorRuns, idleAfter, trace } from "./actors/index.js";
 /**
  * Read the projects file: a JSON list of { name, root, channels?, supervise? }.
  * Relative roots resolve against the file's folder.
@@ -67,6 +68,11 @@ export async function startDaemon(options) {
     const multi = options.projects.length > 1;
     const running = [];
     const timers = [];
+    /** Log a line and leave it as the actor's trace (src/actors/registry.ts). */
+    const act = (r, name, line, o) => {
+        log(`[${r.entry.name}] ${line}`);
+        trace(r.project.ledger, name, line, o);
+    };
     const accountDb = (options.env ?? process.env).ORCHID_ACCOUNT_DB;
     const discordProjects = options.chat ? (options.discordProjects ?? (accountDb ? new DiscordProjects(accountDb) : undefined)) : undefined;
     for (const [i, entry] of options.projects.entries()) {
@@ -128,12 +134,16 @@ export async function startDaemon(options) {
                 try {
                     // Re-read the config and roadmap each pass, so edits apply without a restart.
                     const cfg = loadConfig(project.paths.root);
+                    if (!actorRuns(project.ledger, cfg, "githubSync"))
+                        return;
                     const r = await syncGitHub(project.ledger, cfg, source, recordOptions(project.paths.root, cfg, options.board));
                     // A step that keeps failing (no project scope, say) is logged once, not every pass.
                     const skipped = r.skipped.join("\n");
                     const changed = r.added.length + r.dropped.length + r.promoted.length + r.closed.length + r.created.length + r.closedIssues.length + r.reopened.length + r.milestones.length + r.epics.length + r.prLinks.length;
                     if (changed || skipped !== lastSkipped)
                         log(`[${entry.name}] ${formatRecordResult(r)}`);
+                    if (changed)
+                        trace(project.ledger, "githubSync", syncSummary(r));
                     lastSkipped = skipped;
                 }
                 catch (err) {
@@ -165,6 +175,8 @@ export async function startDaemon(options) {
         const state = readUpdateState(env);
         if (!state || restarting)
             return;
+        if (running.some((r) => !actorRuns(r.project.ledger, loadConfig(r.project.paths.root), "updateRestart")))
+            return;
         if (!state.announced && ["applied", "rolled-back", "failed"].includes(state.status)) {
             writeUpdateState({ ...state, announced: true }, env);
             alertAll(state.status === "applied"
@@ -193,6 +205,8 @@ export async function startDaemon(options) {
             return;
         }
         restarting = true;
+        for (const r of running)
+            trace(r.project.ledger, "updateRestart", `restarting onto Orchid ${state.to.slice(0, 7)}`);
         alertAll(`Restarting onto Orchid ${state.to.slice(0, 7)}: checkpointing the orchestrator first.`);
         for (const r of running)
             await r.supervisor?.checkpointForRestart();
@@ -203,14 +217,15 @@ export async function startDaemon(options) {
     updateTimer.unref?.();
     timers.push(updateTimer);
     void checkUpdate();
-    // The weekly health sweep: files maintenance candidates and posts the ranking poll.
+    // The weekly health sweep: notes in a weekly report, and inbox tasks only for bugs that keep coming back.
     const sweep = (now = Date.now()) => {
         for (const r of running) {
             try {
                 const cfg = loadConfig(r.project.paths.root);
-                if (!sweepDue(r.project.ledger, cfg, now))
+                if (!actorRuns(r.project.ledger, cfg, "healthSweep") || !sweepDue(r.project.ledger, cfg, now))
                     continue;
-                log(`[${r.entry.name}] Weekly health sweep: ${formatSweep(runSweep(r.project.ledger, cfg, r.project.paths.root, { now })).replace(/\n/g, " ")}`);
+                // Its trace stays in the ledger: the sweep posts its own weekly report in #activity (maintenance.report).
+                act(r, "healthSweep", `Weekly health sweep: ${formatSweep(runSweep(r.project.ledger, cfg, r.project.paths.root, { now })).replace(/\n/g, " ")}`);
             }
             catch (err) {
                 log(`[${r.entry.name}] health sweep failed: ${err.message}`);
@@ -224,8 +239,10 @@ export async function startDaemon(options) {
             try {
                 const cfg = loadConfig(r.project.paths.root);
                 const root = r.project.paths.root;
+                if (!actorRuns(r.project.ledger, cfg, "releases"))
+                    continue;
                 for (const p of proposeReleases({ ledger: r.project.ledger, config: cfg.release, root, shell, now })) {
-                    log(`[${r.entry.name}] Milestone "${p.milestone}" is complete; asked whether to release ${cfg.release.tagPrefix}${p.version} (question #${p.question}).`);
+                    act(r, "releases", `Milestone "${p.milestone}" is complete; asked whether to release ${cfg.release.tagPrefix}${p.version} (question #${p.question}).`);
                 }
                 for (const p of approvedProposals(r.project.ledger)) {
                     const repo = cfg.github?.repo;
@@ -236,6 +253,7 @@ export async function startDaemon(options) {
                             shell,
                             now,
                             repo,
+                            viaOrchid: cfg.attribution.orchid,
                             compare: projectForge(root, cfg)?.compareUrl,
                             publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases(),
                             docs: () => checkDocs(root, cfg.docs).filter((f) => f.check === "stale" || f.check === "reference").map((f) => ({ file: f.file, message: f.message })),
@@ -252,7 +270,7 @@ export async function startDaemon(options) {
                                 ? `Milestone "${p.milestone}": ${result.steps.at(-1) ?? ""}`
                                 : `Release for milestone "${p.milestone}" did not finish: ${result.steps.at(-1) ?? ""}`;
                         settleProposal(r.project.ledger, p.milestone, result.released ? "released" : result.pr ? "pending" : result.plan.version === "none" ? "nothing" : "failed", text);
-                        log(`[${r.entry.name}] ${text}`);
+                        act(r, "releases", text, { yes: yesTo(r.project.ledger, p.question) });
                         void r.bot?.alert(text);
                     }
                     catch (err) {
@@ -276,15 +294,64 @@ export async function startDaemon(options) {
             return;
         for (const r of running) {
             try {
-                reportClaim(r.project.ledger, loadConfig(r.project.paths.root), r.project.paths.root, account);
+                const cfg = loadConfig(r.project.paths.root);
+                if (!actorRuns(r.project.ledger, cfg, "accountClaims"))
+                    continue;
+                reportClaim(r.project.ledger, cfg, r.project.paths.root, account);
             }
             catch (err) {
                 log(`[${r.entry.name}] account claim failed: ${err.message}`);
             }
         }
     };
-    claims();
-    const claimTimer = setInterval(claims, 5 * 60_000);
+    // Usage pacing lowers the stream cap; each change of the cap is traced, not every reading.
+    const pacing = (now = Date.now()) => {
+        for (const r of running) {
+            try {
+                const cfg = loadConfig(r.project.paths.root);
+                if (!actorRuns(r.project.ledger, cfg, "usagePacing"))
+                    continue;
+                const b = usageBudget(r.project.ledger, cfg, now, accountFromEnv(env));
+                const sig = `${b.level}:${b.cap}`;
+                if (r.project.ledger.getSetting("usage.pacing.last") === sig)
+                    continue;
+                const first = r.project.ledger.getSetting("usage.pacing.last") === undefined;
+                r.project.ledger.setSetting("usage.pacing.last", sig);
+                if (first && b.level === "ok")
+                    continue;
+                act(r, "usagePacing", b.level === "ok" ? `streams back to the full cap of ${cfg.maxStreams}` : `stream cap ${b.cap} of ${cfg.maxStreams}: ${b.reason ?? b.level}`);
+            }
+            catch (err) {
+                log(`[${r.entry.name}] usage pacing failed: ${err.message}`);
+            }
+        }
+    };
+    // idle.after: Idle turns on by itself once the named release tag exists.
+    const idleTrigger = (now = new Date()) => {
+        const shell = options.shell ?? realShell;
+        for (const r of running) {
+            try {
+                const cfg = loadConfig(r.project.paths.root);
+                if (!cfg.idle.after || !actorRuns(r.project.ledger, cfg, "idleTrigger"))
+                    continue;
+                const tag = idleAfter(r.project.ledger, cfg.idle.after, (t) => shell.run("git", ["rev-parse", "-q", "--verify", `refs/tags/${t}`], r.project.paths.root).code === 0, now);
+                if (tag) {
+                    act(r, "idleTrigger", `${tag} exists, so Orchid is idle now (idle.after)`);
+                    r.supervisor?.noticeIdle();
+                }
+            }
+            catch (err) {
+                log(`[${r.entry.name}] idle trigger failed: ${err.message}`);
+            }
+        }
+    };
+    const every5 = () => {
+        claims();
+        pacing();
+        idleTrigger();
+    };
+    every5();
+    const claimTimer = setInterval(every5, 5 * 60_000);
     claimTimer.unref?.();
     timers.push(claimTimer);
     // New Orchid releases: a confirm question, never an automatic update.
@@ -295,10 +362,12 @@ export async function startDaemon(options) {
         const shell = options.shell ?? realShell;
         const root = options.orchidRoot ?? orchidRoot();
         try {
+            if (!actorRuns(first.project.ledger, loadConfig(first.project.paths.root), "updateOffer"))
+                return;
             const check = checkForUpdate(shell, root, env, now);
             const q = offerUpdate(first.project.ledger, check);
             if (q)
-                log(`[${first.entry.name}] Orchid ${check.latest} is available; asked whether to update (question #${q}).`);
+                act(first, "updateOffer", `Orchid ${check.latest} is available; asked whether to update (question #${q}).`);
             const tag = approvedUpdate(first.project.ledger);
             if (!tag)
                 return;
@@ -306,6 +375,7 @@ export async function startDaemon(options) {
             if (plan.upToDate)
                 return;
             writeUpdateState({ kind: plan.kind, from: plan.from, to: plan.to, allowMigration: true, pluginOnly: plan.pluginOnly, requestedAt: new Date(now).toISOString(), status: "requested", announced: false }, env);
+            trace(first.project.ledger, "updateOffer", `requested the update to ${tag}`, { yes: { at: new Date(now).toISOString() } });
             alertAll(`Updating Orchid to ${tag} at the next task boundary, as approved.`);
             void checkUpdate();
         }
@@ -326,7 +396,11 @@ export async function startDaemon(options) {
         for (const r of running) {
             try {
                 const cfg = loadConfig(r.project.paths.root);
-                const result = tick(r.project.ledger, now, () => usageView(r, cfg, now), cfg.timeZone);
+                if (!actorRuns(r.project.ledger, cfg, "schedules", "plumbing"))
+                    continue;
+                // Summaries are plumbing and run in Idle; sweeps and orchestrator jobs are development and wait.
+                const held = (s) => !actorRuns(r.project.ledger, cfg, "schedules", s.what === "summary" ? "plumbing" : "development");
+                const result = tick(r.project.ledger, now, () => usageView(r, cfg, now), cfg.timeZone, held);
                 const view = usageView(r, cfg, now);
                 const { ratio } = weekPerSession(r.project.ledger);
                 for (const a of warnAhead(r.project.ledger, now, view.windows ?? [], cfg.usage.hardLimit, cfg.timeZone, ratio)) {
@@ -346,15 +420,16 @@ export async function startDaemon(options) {
                     log(`[${r.entry.name}] Scheduled job ${s.id} waits for the usage reset.`);
                 for (const s of result.run) {
                     if (s.what === "sweep")
-                        log(`[${r.entry.name}] Scheduled sweep: ${formatSweep(runSweep(r.project.ledger, cfg, r.project.paths.root, { now })).replace(/\n/g, " ")}`);
+                        act(r, "schedules", `Scheduled sweep: ${formatSweep(runSweep(r.project.ledger, cfg, r.project.paths.root, { now })).replace(/\n/g, " ")}`, { to: "ledger" });
                     else if (s.what === "summary") {
                         const text = takeSummary(r.project.ledger, now);
                         log(`[${r.entry.name}] ${text.replace(/\n/g, " ")}`);
+                        trace(r.project.ledger, "schedules", `posted the summary "${s.id}" (set by ${s.by})`, { to: "ledger" });
                         void r.bot?.alert(text);
                     }
                     else if (r.supervisor) {
                         r.supervisor.sendFromHuman(`[Scheduled job "${s.id}", set by ${s.by} to run ${s.when}] ${s.what}`);
-                        log(`[${r.entry.name}] Scheduled job ${s.id} sent to the orchestrator.`);
+                        act(r, "schedules", `Scheduled job ${s.id} (set by ${s.by}) sent to the orchestrator.`);
                     }
                     else
                         log(`[${r.entry.name}] Scheduled job ${s.id} is due, but this project has no orchestrator running.`);
@@ -371,18 +446,25 @@ export async function startDaemon(options) {
             try {
                 const cfg = loadConfig(r.project.paths.root);
                 const root = r.project.paths.root;
-                for (const a of applyApproved(r.project.ledger, root, { after: (x) => afterRetire(r.project.ledger, root, x) }, now))
-                    log(`[${r.entry.name}] Archived ${a.paths.join(", ") || a.kind} to ${a.archived_to ?? ".archive"}, as approved.`);
-                for (const p of applyProposals(r.project.ledger, root, now))
-                    log(`[${r.entry.name}] Skill ${p.extends ?? p.name} ${p.extends ? "updated" : "added"}, as approved.`);
-                for (const m of applyMerges(r.project.ledger, root, cfg.docs, now))
-                    log(`[${r.entry.name}] Decisions ${m.supersedes.join(", ")} merged into ${m.file}, as approved.`);
+                const ledger = r.project.ledger;
+                if (actorRuns(ledger, cfg, "approvals")) {
+                    // Logged as the approvals actor, with the owner's yes it carries out: never as "owner".
+                    const by = "approvals";
+                    for (const a of applyApproved(ledger, root, { after: (x) => afterRetire(ledger, root, x, by), by }, now)) {
+                        const plugin = a.after?.disablePlugin ? ` and turned off the plugin ${a.after.disablePlugin}` : "";
+                        act(r, "approvals", `Archived ${a.paths.join(", ") || a.kind} to ${a.archived_to ?? ".archive"}${plugin}`, { yes: yesTo(ledger, a.question) });
+                    }
+                    for (const p of applyProposals(ledger, root, now, by))
+                        act(r, "approvals", `Skill ${p.extends ?? p.name} ${p.extends ? "updated" : "added"}`, { yes: yesTo(ledger, p.question) });
+                    for (const m of applyMerges(ledger, root, cfg.docs, now, by))
+                        act(r, "approvals", `Decisions ${m.supersedes.join(", ")} merged into ${m.file}`, { yes: yesTo(ledger, m.question) });
+                }
                 const last = r.project.ledger.getSetting("skills.retire.checked");
-                if (!last || now.getTime() - Date.parse(last) >= 86_400_000) {
+                if (actorRuns(ledger, cfg, "skillRetire") && (!last || now.getTime() - Date.parse(last) >= 86_400_000)) {
                     r.project.ledger.setSetting("skills.retire.checked", now.toISOString());
                     const report = listSkills({ root, home: env.HOME, required: cfg.requiredPlugins });
                     for (const n of suggestRetirements(r.project.ledger, root, report, cfg.skills.retireAfterDays, now))
-                        log(`[${r.entry.name}] ${n} has not been used in ${cfg.skills.retireAfterDays} days; asked whether to retire it.`);
+                        act(r, "skillRetire", `${n} has not been used in ${cfg.skills.retireAfterDays} days; asked whether to retire it.`);
                 }
             }
             catch (err) {
@@ -401,18 +483,28 @@ export async function startDaemon(options) {
                 try {
                     const cfg = loadConfig(r.project.paths.root);
                     const root = r.project.paths.root;
+                    // Two actors share this pass: auto-land, and the releases actor finishing a release that
+                    // waits on its PR (issue #55), only when one does. Both are development, so Idle holds both.
+                    const landOn = actorRuns(r.project.ledger, cfg, "autoLand");
+                    const releasesOn = actorRuns(r.project.ledger, cfg, "releases") && pendingReleases(r.project.ledger).some((p) => p.status === "open" || p.status === "merged");
+                    if (!landOn && !releasesOn)
+                        continue;
                     const forge = options.forge ? options.forge(root) : projectForge(root, cfg);
                     if (!forge)
                         continue;
-                    const reports = await landReady({ ledger: r.project.ledger, root, orchidDir: r.project.paths.dir, config: cfg, pulls: forge.pulls(), ci: forge.ci() });
-                    for (const x of reports)
-                        log(`[${r.entry.name}] ${x.action === "waiting" ? `${x.stream} waits to merge: ` : ""}${x.lines.join(" ")}`);
-                    // Releases waiting on their PR (issue #55): merged when green, then tagged and published.
-                    const repo = cfg.github?.repo;
-                    const publisher = options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases();
-                    for (const line of await completeReleases({ ledger: r.project.ledger, root, shell: options.shell ?? realShell, config: cfg, pulls: forge.pulls(), ci: forge.ci(), publisher })) {
-                        log(`[${r.entry.name}] ${line}`);
-                        void r.bot?.alert(line);
+                    if (landOn) {
+                        const reports = await landReady({ ledger: r.project.ledger, root, orchidDir: r.project.paths.dir, config: cfg, pulls: forge.pulls(), ci: forge.ci() });
+                        for (const x of reports)
+                            act(r, "autoLand", `${x.action === "waiting" ? `${x.stream} waits to merge: ` : ""}${x.lines.join(" ")}`);
+                    }
+                    if (releasesOn) {
+                        // Merged when green, then tagged and published.
+                        const repo = cfg.github?.repo;
+                        const publisher = options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases();
+                        for (const line of await completeReleases({ ledger: r.project.ledger, root, shell: options.shell ?? realShell, config: cfg, pulls: forge.pulls(), ci: forge.ci(), publisher })) {
+                            act(r, "releases", line);
+                            void r.bot?.alert(line);
+                        }
                     }
                 }
                 catch (err) {
@@ -432,7 +524,7 @@ export async function startDaemon(options) {
         for (const r of running) {
             try {
                 const cfg = loadConfig(r.project.paths.root);
-                if (!cfg.branches.cleanup)
+                if (!cfg.branches.cleanup || !actorRuns(r.project.ledger, cfg, "branchTidy"))
                     continue;
                 const last = r.project.ledger.getSetting("branches.tidied");
                 if (last && now - Date.parse(last) < 86_400_000)
@@ -444,8 +536,8 @@ export async function startDaemon(options) {
                 const openPr = forge ? await openPrBranches(forge.pulls(), owned.keys()) : undefined;
                 const report = tidyBranches({ root, remote: remoteOf(cfg), base: baseOf(cfg) }, { days: cfg.branches.archiveAfterDays, owned, openPr, keep: liveBranches(r.project.ledger), now, record: ledgerRecorder(r.project.ledger) });
                 if (report.done.length || report.left.length) {
-                    r.project.ledger.logEvent("branches.tidied", { done: report.done, left: report.left }, "supervisor");
-                    log(`[${r.entry.name}] Branches: ${[...report.done, ...report.left].join("; ")}.`);
+                    r.project.ledger.logEvent("branches.tidied", { done: report.done, left: report.left }, "branchTidy");
+                    act(r, "branchTidy", `Branches: ${[...report.done, ...report.left].join("; ")}.`);
                 }
             }
             catch (err) {
@@ -514,4 +606,26 @@ export async function runAsOwner(root, argv) {
     catch (err) {
         return { code: 1, output: [...lines, err.message].join("\n") };
     }
+}
+/** The owner's yes behind an action: the question and when they answered it. */
+function yesTo(ledger, question) {
+    if (question === undefined)
+        return undefined;
+    return { question, at: ledger.getQuestion(question)?.answered_at ?? null };
+}
+/** The GitHub sync's changes in one line: only the counts that moved. */
+function syncSummary(r) {
+    const parts = [
+        [r.added.length, "new from GitHub"],
+        [r.promoted.length, "promoted"],
+        [r.closed.length, "closed on GitHub"],
+        [r.dropped.length, "dropped"],
+        [r.created.length, "issue(s) filed"],
+        [r.closedIssues.length, "issue(s) closed"],
+        [r.reopened.length, "reopened"],
+        [r.milestones.length, "milestone(s)"],
+        [r.epics.length, "epic(s)"],
+        [r.prLinks.length, "PR(s) missing issue links"],
+    ];
+    return parts.filter(([n]) => n).map(([n, l]) => `${n} ${l}`).join(", ");
 }

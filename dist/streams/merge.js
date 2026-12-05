@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/attribution.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { checksState, describeChecks } from "../forge/pulls.js";
 import { openWarnings } from "../ledger/warnings.js";
@@ -92,9 +93,10 @@ const START = "<!-- orchid:links -->";
 const END = "<!-- /orchid:links -->";
 /**
  * The PR body: Orchid's part sits between markers and is rewritten on every `orchid stream pr`;
- * anything the owner wrote around it stays.
+ * anything the owner wrote around it stays. `via` adds the "via Orchid" line (attribution.orchid)
+ * inside the markers, so turning the switch off takes it out on the next update.
  */
-export function prBody(tasks, links, existing = "") {
+export function prBody(tasks, links, existing = "", via = false) {
     const ours = [
         START,
         ...tasks.map((t) => `- ${t.id}: ${t.title}`),
@@ -102,6 +104,7 @@ export function prBody(tasks, links, existing = "") {
         ...links.closes.map((n) => `Closes #${n}`),
         ...links.plans.map((p) => `Plan: ${p}`),
         ...links.decisions.map((n) => `Decision: #${n}`),
+        ...(via ? ["", VIA_ORCHID] : []),
         END,
     ].join("\n");
     const at = existing.indexOf(START);
@@ -134,7 +137,10 @@ export async function currentPr(ledger, pulls, stream) {
         return pr;
     return s?.branch ? pulls.find(s.branch) : undefined;
 }
-/** Push the stream's branch (never forced) and open its PR, or update the open one. */
+/**
+ * Push the stream's branch (never forced) and open its PR, or update the open one. `warnings`
+ * names credit lines left in the body that a switched-off attribution forbids.
+ */
 export async function openStreamPr(env, stream) {
     const { ledger, root, config, pulls } = env;
     const s = ledger.getStream(stream);
@@ -168,17 +174,23 @@ export async function openStreamPr(env, stream) {
         throw new Error(`PR #${existing.number} for ${stream} is already merged with this branch's head. Record it with orchid stream merge ${stream}.`);
     let pr;
     let created = false;
+    const attribution = config.attribution ?? DEFAULT_ATTRIBUTION;
+    const body = prBody(tasks, links, existing?.state === "open" ? existing.body : "", attribution.orchid);
     if (existing?.state === "open") {
-        await pulls.update(existing.number, { title, body: prBody(tasks, links, existing.body) });
+        await pulls.update(existing.number, { title, body });
         pr = (await pulls.get(existing.number)) ?? existing;
     }
     else {
-        pr = await pulls.create({ head: s.branch, base, title, body: prBody(tasks, links) });
+        pr = await pulls.create({ head: s.branch, base, title, body });
         created = true;
     }
     ledger.setSetting(prKey(stream), JSON.stringify({ number: pr.number, url: pr.url }));
     ledger.logEvent(created ? "stream.pr_opened" : "stream.pr_updated", { stream, pr: pr.number, url: pr.url });
-    return { pr, created };
+    const credits = creditLines(body, attribution);
+    if (credits.length)
+        ledger.logEvent("gate.would_block", { gate: "attribution", stream, pr: pr.number, lines: credits.map((c) => c.text) });
+    const warnings = credits.map((c) => `PR #${pr.number} body line ${c.line} ("${c.text.slice(0, 80)}") is a ${c.switch === "claude" ? "Claude Code" : "Orchid"} credit line, and attribution.${c.switch} is off. Edit it out of the PR description.`);
+    return { pr, created, warnings };
 }
 /**
  * Why a PR does not put the stream's branch on main: it goes into another branch, it isn't

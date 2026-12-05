@@ -1,3 +1,4 @@
+import { actorRuns, trace } from "../actors/index.js";
 import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { spikeHold } from "../maintenance/ratchet.js";
@@ -28,6 +29,8 @@ export function ownerHold(ledger, stream, pr, risky) {
             subject: `landing:${stream}`,
             unblocks: `merging stream ${stream}`,
             text: `PR #${pr.number} for stream ${stream} is ready to merge into ${pr.base}: checks are green and the review is clean. It has high-risk work (${risky.map((t) => `${t.id}: ${t.title}`).join("; ")}), so it waits for your yes. Approve to merge it now.`,
+            recommend: "approve",
+            why: "Checks are green and the review is clean.",
         });
         ledger.setSetting(approvalKey(stream), JSON.stringify({ question: q.id, sha: pr.headSha }));
         ledger.logEvent("stream.land_asked", { stream, pr: pr.number, question: q.id }, "supervisor");
@@ -47,10 +50,12 @@ export function finishMerge(env, stream) {
     ledger.updateStream(stream, { status: "merged" });
     afterMerged(ledger, stream);
     const after = [syncBase(root, config)];
-    if (config.branches.cleanup && s.branch) {
-        const r = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger));
+    if (config.branches.cleanup && actorRuns(ledger, config, "branchCleanup") && s.branch) {
+        const r = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
         if (r.done.length)
             after.push(`Cleaned up: ${r.done.join("; ")}.${r.removed.length ? ` Undo with orchid branch restore ${s.branch}.` : ""}`);
+        if (r.done.length)
+            trace(ledger, "branchCleanup", r.done.join("; "));
         after.push(...r.left);
         if (r.done.length || r.left.length)
             ledger.logEvent("branches.cleaned", { stream, branch: s.branch, done: r.done, left: r.left }, "supervisor");
@@ -103,7 +108,7 @@ export async function landReady(env) {
                 const opened = await openStreamPr(env, s.id);
                 pr = opened.pr;
                 if (opened.created) {
-                    out.push({ stream: s.id, action: "opened", pr: pr.number, lines: [`Opened PR #${pr.number} for ${s.id}; it merges once its checks are green.`] });
+                    out.push({ stream: s.id, action: "opened", pr: pr.number, lines: [`Opened PR #${pr.number} for ${s.id}; it merges once its checks are green.`, ...opened.warnings] });
                     continue;
                 }
             }
