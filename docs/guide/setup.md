@@ -8,7 +8,9 @@
 a preset. Git is required: Orchid keeps branches, worktrees and evidence in it. If the folder
 is not a repository yet, setup offers to run `git init` and make a first commit, and `--yes`
 accepts. It never sets your git name or email; if git has none, it tells you the command to run.
-`orchid doctor` links the git installer for your platform when git is missing. GitHub is
+`orchid doctor` links the git installer for your platform when git is missing, and checks
+the Claude login with `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` removed, so it reports the
+subscription login Orchid's sessions use, not an API key. GitHub is
 optional: without it the issue sync and PR links are off and everything else works.
 
 ## A project that already exists
