@@ -17,6 +17,7 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 - `contextThreshold`: 0.6
 - `compactionsAllowed`: {"orchestrator":1,"stream":2}
 - `questionReminderMinutes`: 30
+- `questions`: {"changeWindowMinutes":5,"noteWindowMinutes":10}
 - `maxStreams`: 4
 - `lanes`: {"fix":{"min":1},"feature":{"min":2}}
 - `usage`: {"mode":"pace","hardLimit":0.9,"pace":{"ignoreBelow":0.5,"fixOnlyBe...

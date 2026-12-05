@@ -2,7 +2,7 @@ import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
 import { eventGate, gatesReport } from "../ledger/gates-report.js";
 import type { ImagePost } from "../ledger/images.js";
-import { pollAnswer, widgetFor } from "../ledger/questions.js";
+import { changeable, noteable, pollAnswer, widgetFor } from "../ledger/questions.js";
 import { projectForge } from "../forge/forge.js";
 import type { HumanTicket } from "../supervisor/supervisor.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
@@ -341,6 +341,7 @@ export class ControlBot {
     if (this.options.shared?.registerCommands ?? true) await this.client.registerCommands(COMMANDS);
 
     this.client.onMessage((m) => this.onOwnerMessage(m));
+    this.client.onMessageEdit?.((m) => this.onOwnerEdit(m));
     this.client.onButton((press) => {
       if (this.options.shared && press.channelId !== this.ids.inbox && press.channelId !== this.ids.orchestrator) return;
       return this.onButton(press);
@@ -423,11 +424,23 @@ export class ControlBot {
    * answers it; anything else goes to the orchestrator, acknowledged at once (src/discord/acks.ts).
    */
   private async onOwnerMessage(m: ChatMessage): Promise<void> {
-    if ((m.channelId !== this.ids.orchestrator && m.channelId !== this.ids.inbox) || !isFromOwner(m, this.options.ownerId)) return;
+    if (!isFromOwner(m, this.options.ownerId)) return;
+    // A thread started on a question's card has the card's id: what is said there is a note while
+    // the note window is open, and after it a new message for the orchestrator (forward-facing).
+    const threadOf = this.ledger.listQuestions().find((q) => q.discord_message_id === m.channelId);
+    if (threadOf && this.canNote(threadOf)) {
+      await this.acks.seen(m);
+      const problem = await this.addNote(threadOf.id, m.content);
+      if (problem) await this.acks.replyTo(m, problem);
+      await this.acks.settle(m, problem ? FAILED : DONE);
+      return;
+    }
+    if (m.channelId !== this.ids.orchestrator && m.channelId !== this.ids.inbox && !threadOf) return;
     const text = m.content.trim();
     if (!text) return;
     await this.acks.seen(m);
-    const card = m.replyToId && m.channelId === this.ids.inbox ? this.ledger.listQuestions().find((q) => q.discord_message_id === m.replyToId) : undefined;
+    const replied = m.replyToId && m.channelId === this.ids.inbox ? this.ledger.listQuestions().find((q) => q.discord_message_id === m.replyToId) : undefined;
+    const card = replied && (replied.status === "open" || this.canNote(replied)) ? replied : undefined;
     if (card) {
       const problem = await this.answerFromReply(card.id, text);
       if (problem) await this.acks.replyTo(m, problem);
@@ -440,8 +453,114 @@ export class ControlBot {
       await this.acks.settle(m, FAILED);
       return;
     }
+    this.relay(m, text, "new");
+  }
+
+  /** Owner messages relayed to the orchestrator, by message id: to follow edits of them. */
+  private readonly relayed = new Map<string, { channelId: string; text: string; ticket?: HumanTicket; done: boolean }>();
+  /** The newest relayed owner message in each channel. */
+  private readonly latest = new Map<string, string>();
+
+  /**
+   * Send the owner's words to the orchestrator and follow them to the answer. "new" posts the
+   * answer as a reply; "revise" edits the earlier answer to this message in place.
+   */
+  private relay(m: Pick<ChatMessage, "channelId" | "id">, text: string, mode: "new" | "revise", original = text): void {
+    const sup = this.options.supervisor;
+    if (!sup) return;
+    const since = this.ledger.lastEventId();
     const ticket = sup.sendFromHuman(text, true);
-    if (ticket) this.acks.follow(m, ticket, this.queuedLine());
+    this.relayed.set(m.id, { channelId: m.channelId, text: original, ticket: ticket ?? undefined, done: false });
+    this.latest.set(m.channelId, m.id);
+    if (!ticket) return;
+    void this.acks
+      .follow(m, ticket, mode === "new" ? this.queuedLine() : undefined, (reply) => this.postAnswer(m, reply, mode, since))
+      .then(() => {
+        const r = this.relayed.get(m.id);
+        if (r) r.done = true;
+      });
+  }
+
+  /**
+   * The orchestrator's answer in Discord. Question numbers become jump links, and questions it
+   * asked in that turn are linked even when it did not say their number, each card linking back.
+   * "[edit-last]" corrects its previous answer in place instead of adding one.
+   */
+  private async postAnswer(m: Pick<ChatMessage, "channelId" | "id">, reply: string, mode: "new" | "revise", since: number): Promise<void> {
+    await this.sync(); // the turn's questions get their cards, so they can be linked
+    const edit = /^\s*\[edit-last\]\s*/i.exec(reply);
+    let text = this.linkRefs(edit ? reply.slice(edit[0].length) : reply);
+    const asked = [
+      ...new Set(
+        this.ledger
+          .eventsSince(since)
+          .filter((e) => e.kind === "question.asked" || e.kind === "question.updated")
+          .map((e) => Number(e.kind === "question.asked" ? (e.payload.question as { id: number }).id : e.payload.id)),
+      ),
+    ].filter((id) => this.ledger.getQuestion(id)?.status === "open");
+    const unmentioned = asked.filter((id) => !new RegExp(`#${id}\\b`).test(reply));
+    if (unmentioned.length) text += `\n-# Waiting on you: ${unmentioned.map((id) => this.questionLink(id)).join(", ")}`;
+    const last = JSON.parse(this.ledger.getSetting(`discord.lastReply:${m.channelId}`) ?? "null") as string | null;
+    const earlier = this.ledger.getSetting(`reply:${m.id}`);
+    let id: string | undefined;
+    if (mode === "revise" && /^no change\.?$/i.test(reply.trim())) return;
+    if ((edit && last) || (mode === "revise" && earlier)) {
+      id = mode === "revise" && earlier ? earlier : last!;
+      const body = mode === "revise" ? `Updated for your edit:\n${text}` : text;
+      try {
+        await this.client.editMessage(m.channelId, id, body.slice(0, 2000));
+      } catch {
+        id = undefined;
+      }
+    }
+    if (!id) {
+      const sent = await this.client.send(m.channelId, text.slice(0, 2000), { replyTo: m.id });
+      id = sent.id;
+    }
+    this.ledger.setSetting(`reply:${m.id}`, id);
+    this.ledger.setSetting(`discord.lastReply:${m.channelId}`, JSON.stringify(id));
+    for (const q of asked) {
+      if (this.ledger.getSetting(`qsource:${q}`)) continue;
+      this.ledger.setSetting(`qsource:${q}`, JSON.stringify({ channel: m.channelId, message: id }));
+      await this.redraw(this.ledger.getQuestion(q)!);
+    }
+  }
+
+  private questionLink(id: number): string {
+    return this.links.message(`#${id}`, this.ids.inbox, this.ledger.getQuestion(id)?.discord_message_id);
+  }
+
+  /** "question #14" and "#14" (an open or recent question) become jump links; "PR #3" and "issue #9" forge links. */
+  private linkRefs(text: string): string {
+    return text
+      .replace(/\b(PR|pull request|MR)\s+#(\d+)\b/gi, (all, _w: string, n: string) => this.links.pr(Number(n), all))
+      .replace(/\bissue\s+#(\d+)\b/gi, (all, n: string) => this.links.issue(Number(n), all))
+      .replace(/(^|[^\[\w])((?:question\s+)?#(\d+))\b(?!\])/gi, (all, pre: string, label: string, n: string) => {
+        const q = this.ledger.getQuestion(Number(n));
+        const url = q ? this.links.messageUrl(this.ids.inbox, q.discord_message_id) : undefined;
+        return url ? `${pre}[${label}](<${url}>)` : all;
+      });
+  }
+
+  /**
+   * The owner edited a message Orchid relayed. Still waiting: the new text replaces it. Already
+   * answered and their newest: the orchestrator revises its answer in place. Otherwise: a
+   * correction, answered with a new message. Edits that do not change the text are ignored.
+   */
+  private async onOwnerEdit(m: ChatMessage): Promise<void> {
+    if (!isFromOwner(m, this.options.ownerId)) return;
+    const r = this.relayed.get(m.id);
+    const text = m.content.trim();
+    if (!r || !text || text === r.text) return;
+    r.text = text;
+    if (r.ticket?.edit(text)) return;
+    await this.acks.again(m);
+    const newest = this.latest.get(m.channelId) === m.id;
+    if (r.done && newest) {
+      this.relay(m, `The owner edited their last message (you already answered it): ${text}\nRevise your answer. If you already acted on the old text, say what you changed or undid, or ask if undoing it is not safe. If your answer stands, reply only: No change.`, "revise", text);
+    } else {
+      this.relay(m, `${r.done ? "The owner corrected an earlier message" : "The owner edited the message you are answering"}: ${text}`, "new", text);
+    }
   }
 
   /** One line saying why a message waits and when the orchestrator reads it. */
@@ -488,6 +607,7 @@ export class ControlBot {
       await this.updateBoard();
       await this.updateStreamTags();
       await this.updateTaskTags();
+      await this.closeChangeWindows();
       await this.updateWaiting();
   }
 
@@ -834,18 +954,71 @@ export class ControlBot {
     return JSON.parse(this.ledger.getSetting(`poll:${id}`) ?? "null") as { card: string; poll: string; closed?: boolean } | null;
   }
 
+  private changeWindowMs(): number {
+    return loadConfig(this.options.project.paths.root).questions.changeWindowMinutes * 60_000;
+  }
+
+  private noteWindowMs(): number {
+    return loadConfig(this.options.project.paths.root).questions.noteWindowMinutes * 60_000;
+  }
+
+  private canNote(q: Question): boolean {
+    return noteable(q, this.noteWindowMs(), Date.now());
+  }
+
+  private canChange(q: Question): boolean {
+    return changeable(q, this.changeWindowMs(), Date.now());
+  }
+
+  private changing(id: number): boolean {
+    return this.ledger.getSetting(`qchange:${id}`) === "1";
+  }
+
+  /** The buttons an answered card shows, as drawn last: "change,note", "note" or "". */
+  private windowsOf(q: Question): string {
+    return [this.canChange(q) ? "change" : "", this.canNote(q) ? "note" : ""].filter(Boolean).join(",");
+  }
+
+  /** Cards whose change or note window has passed lose that button. */
+  private async closeChangeWindows(): Promise<void> {
+    for (const q of this.ledger.listQuestions("answered")) {
+      const drawn = this.ledger.getSetting(`qwin:${q.id}`);
+      if (drawn === undefined || drawn === this.windowsOf(q)) continue;
+      if (!this.canChange(q)) this.ledger.setSetting(`qchange:${q.id}`, undefined);
+      await this.redraw(q);
+    }
+  }
+
   private cardText(q: Question): string {
     const note = [
-      this.pollState(q.id)?.closed ? "The poll closed with no votes, so nothing was picked. Pick below, or answer later." : "",
+      this.pollState(q.id)?.closed && q.status === "open" ? "The poll closed with no votes, so nothing was picked. Pick below, or answer later." : "",
       this.ledger.getSetting(`qnote:${q.id}`) ?? "",
     ]
       .filter(Boolean)
       .join("\n");
-    return questionText(q, { label: this.label, from: this.questionFrom(q), note: note || undefined });
+    const raised = JSON.parse(this.ledger.getSetting(`qsource:${q.id}`) ?? "null") as { channel: string; message: string } | null;
+    return questionText(q, {
+      label: this.label,
+      from: this.questionFrom(q),
+      note: note || undefined,
+      changing: this.changing(q.id),
+      changedFrom: this.ledger.getSetting(`qchanged:${q.id}`),
+      raisedIn: raised ? this.links.message("raised here", raised.channel, raised.message) : undefined,
+    });
   }
 
   private cardButtons(q: Question) {
-    return questionButtons(q, !!this.pollState(q.id)?.closed);
+    if (q.status === "answered") {
+      const windows = this.windowsOf(q);
+      this.ledger.setSetting(`qwin:${q.id}`, windows || undefined);
+    }
+    return questionButtons(q, !!this.pollState(q.id)?.closed, this.changing(q.id), this.canChange(q), this.canNote(q));
+  }
+
+  /** Redraw a question's card from the ledger. */
+  private async redraw(q: Question): Promise<void> {
+    if (!q.discord_message_id || q.discord_message_id === "push-fallback") return;
+    await this.client.editMessage(this.ids.inbox, q.discord_message_id, this.cardText(q), this.cardButtons(q)).catch((err) => console.error("updating question message failed:", (err as Error).message));
   }
 
   /** Post a question with the one control its type maps to (src/ledger/questions.ts). */
@@ -952,39 +1125,95 @@ export class ControlBot {
   }
 
   private async onFormSubmit(form: FormSubmit): Promise<void> {
-    const m = /^q:(\d+):form$/.exec(form.customId);
+    const m = /^q:(\d+):(form|note)$/.exec(form.customId);
     if (!m) return;
-    await this.answerFromDiscord(Number(m[1]), form.userId, form.value.trim(), form.reply);
+    if (m[2] === "form") return this.answerFromDiscord(Number(m[1]), form.userId, form.value.trim(), form.reply);
+    if (form.userId !== this.options.ownerId) return form.reply("Orchid only takes notes from its owner.");
+    const problem = await this.addNote(Number(m[1]), form.value);
+    if (problem) await form.reply(problem);
   }
 
   /** Why an answer cannot be taken, or undefined when it can. */
   private answerProblem(q: Question | undefined, id: number): string | undefined {
     if (!q) return `Question #${id} no longer exists.`;
-    if (q.status !== "open") return `Question #${q.id} is already settled: ${answerBadge(q)}.`;
+    if (q.status === "cancelled") return `Question #${q.id} was cancelled; nothing to answer.`;
     return undefined;
   }
 
-  /** Record an answer. The card's edit (a ✅ or ❌ badge) is the confirmation; a reply only says what went wrong. */
+  /**
+   * The owner's answer, first or changed. A first answer is recorded; a change replaces the answer
+   * until it is acted on, and after that goes to the orchestrator as a new decision to undo the
+   * git way. The card's redraw is the confirmation.
+   */
+  private async settle(q: Question, answer: string): Promise<void> {
+    if (q.status === "open") {
+      this.ledger.answerQuestion(q.id, answer);
+    } else {
+      this.ledger.setSetting(`qchange:${q.id}`, undefined);
+      if (answer === q.answer) return this.redraw(q);
+      const r = this.ledger.changeAnswer(q.id, answer, this.changeWindowMs());
+      if (r.outcome === "relay") {
+        this.ledger.setSetting(`qchanged:${q.id}`, r.from);
+        this.relayAboutCard(
+          r.question,
+          `The owner changed their answer to question #${q.id} ("${q.text}", ${this.links.messageUrl(this.ids.inbox, q.discord_message_id) ?? "in #inbox"}) from "${r.from}" to "${answer}" after it was acted on. ` +
+            "Undo the first answer the git way: a merged PR gets a revert PR (through the normal PR and CI path), a deleted branch is restored from its recorded tip commit, " +
+            "a published release is marked superseded and a new release reverts the change (never move a published tag), started work is stopped and its branch archived. " +
+            "Reply with what you changed or undid and link the revert, restore or release; if undoing is not safe, ask first.",
+        );
+      }
+      await this.redraw(this.ledger.getQuestion(q.id)!);
+    }
+    this.options.project.snapshot();
+    await this.sync();
+  }
+
+  /** Something about an answered question for the orchestrator; its reply goes under the card. */
+  private relayAboutCard(q: Question, text: string): void {
+    const sup = this.options.supervisor;
+    if (!sup || !q.discord_message_id || q.discord_message_id === "push-fallback") return;
+    const anchor = { channelId: this.ids.inbox, id: q.discord_message_id };
+    void this.acks.seen(anchor);
+    const ticket = sup.sendFromHuman(text, true);
+    if (ticket) this.acks.follow(anchor, ticket, undefined);
+  }
+
+  /** The owner's note: on the card, and to the orchestrator with the answer (or now, if that was acted on). */
+  private async addNote(id: number, note: string): Promise<string | undefined> {
+    const q = this.ledger.getQuestion(id);
+    if (!q) return `Question #${id} no longer exists.`;
+    if (!note.trim()) return "The note is empty.";
+    let noted: Question;
+    try {
+      noted = this.ledger.addQuestionNote(id, note, this.noteWindowMs());
+    } catch (err) {
+      return (err as Error).message;
+    }
+    if (noted.status === "answered" && noted.acted_at) {
+      this.relayAboutCard(noted, `The owner added a note to question #${id} ("${q.text}", answered "${q.answer}", ${this.links.messageUrl(this.ids.inbox, q.discord_message_id) ?? "in #inbox"}): ${note.trim()} Say what changes, if anything.`);
+    }
+    await this.redraw(noted);
+    this.options.project.snapshot();
+    return undefined;
+  }
+
   private async answerFromDiscord(id: number, userId: string, answer: string | undefined, reply: (t: string) => Promise<void>): Promise<void> {
     if (userId !== this.options.ownerId) return reply("Orchid only takes answers from its owner.");
     const q = this.ledger.getQuestion(id);
     const problem = this.answerProblem(q, id) ?? (!answer ? "The answer is empty." : q!.options.length && !q!.options.includes(answer) ? "That option no longer exists." : undefined);
     if (problem) return reply(problem);
-    this.ledger.answerQuestion(id, answer!);
-    this.options.project.snapshot();
-    await this.sync();
+    await this.settle(q!, answer!);
   }
 
-  /** A Discord reply to a question's card. Returns what went wrong, if anything. */
+  /** A Discord reply to a question's card: the answer while it is open, a note once answered. */
   private async answerFromReply(id: number, text: string): Promise<string | undefined> {
     const q = this.ledger.getQuestion(id);
     const problem = this.answerProblem(q, id);
     if (problem) return problem;
+    if (q!.status === "answered") return this.addNote(id, text);
     const r = answerFromReply(q!, text);
     if ("problem" in r) return r.problem;
-    this.ledger.answerQuestion(id, r.answer);
-    this.options.project.snapshot();
-    await this.sync();
+    await this.settle(q!, r.answer);
     return undefined;
   }
 
@@ -992,12 +1221,7 @@ export class ControlBot {
     const q = this.ledger.getQuestion(id);
     if (!q) return;
     // The supervisor relays the answer to the orchestrator itself (see healStreams).
-    if (!q.discord_message_id || q.discord_message_id === "push-fallback") return;
-    try {
-      await this.client.editMessage(this.ids.inbox, q.discord_message_id, this.cardText(q), []);
-    } catch (err) {
-      console.error("updating question message failed:", (err as Error).message);
-    }
+    await this.redraw(q);
   }
 
   /** An owner action's button: run the command as the owner, then show the result on the card. */
@@ -1009,14 +1233,14 @@ export class ControlBot {
     this.ledger.logEvent("owner.action", { question: q.id, argv: q.action, code: result.code }, "owner");
     if (result.code === 0) {
       this.ledger.setSetting(`qnote:${q.id}`, undefined);
-      this.ledger.answerQuestion(q.id, `Done${first ? `: ${first}` : ""}`);
-      this.options.project.snapshot();
-      await this.sync();
+      await this.settle(q, `Done${first ? `: ${first}` : ""}`);
+      // It ran: a later change is undone by the orchestrator, not by replacing the answer.
+      this.ledger.markActed(q.id);
       return;
     }
-    // Failed: the question stays open with the reason on its card, so it can be tried again or declined.
+    // Failed: the question stays as it was, with the reason on its card, to try again or decline.
     this.ledger.setSetting(`qnote:${q.id}`, `⚠️ Last try failed: ${first || `exit ${result.code}`}`);
-    if (q.discord_message_id) await this.client.editMessage(this.ids.inbox, q.discord_message_id, this.cardText(q), this.cardButtons(q)).catch(() => {});
+    await this.redraw(q);
     await reply(`It did not run: ${first || `exit ${result.code}`}. Press it again once that is fixed, or Decline.`);
   }
 
@@ -1025,28 +1249,45 @@ export class ControlBot {
     if (userId !== this.options.ownerId) return reply("Orchid only takes answers from its owner.");
     const t = /^t:([^:]+):(promote|drop|merge)$/.exec(customId);
     if (t) return this.onInboxButton(t[1]!, t[2] as "promote" | "drop" | "merge", reply);
-    const f = /^q:(\d+):form$/.exec(customId);
-    if (f) {
-      const q = this.ledger.getQuestion(Number(f[1]));
-      const problem = this.answerProblem(q, Number(f[1]));
-      if (problem) return reply(problem);
-      if (!press.showForm) return reply(`Answer with /orchid answer id:${q!.id} text:...`);
-      return press.showForm({ id: `q:${q!.id}:form`, title: `Question #${q!.id}`.slice(0, 45), label: q!.text.slice(0, 45) });
-    }
-    const m = /^q:(\d+):(approve|reject|later|run|decline|o\d+)$/.exec(customId);
+    const m = /^q:(\d+):(approve|reject|later|run|decline|change|note|form|o\d+)$/.exec(customId);
     if (!m) return;
     const q = this.ledger.getQuestion(Number(m[1]));
     const problem = this.answerProblem(q, Number(m[1]));
     if (problem) return reply(problem);
     const action = m[2]!;
-    // "Answer later" leaves the card as it is; the press itself is the whole interaction.
-    if (action === "later") return;
+    const form = (id: string, title: string, label: string, value?: string) =>
+      press.showForm ? press.showForm({ id, title: title.slice(0, 45), label: label.slice(0, 45), value }) : reply(`Use /orchid answer id:${q!.id} text:...`);
+    if (action === "note" && !this.canNote(q!)) {
+      await this.redraw(q!);
+      return reply(`Question #${q!.id} was answered too long ago for notes. Say it in #orchestrator instead.`);
+    }
+    if (action === "note") return form(`q:${q!.id}:note`, `Note on question #${q!.id}`, "Your note");
+    if (action === "form") return form(`q:${q!.id}:form`, `Question #${q!.id}`, q!.text, q!.status === "answered" ? (q!.answer ?? undefined) : undefined);
+    if (action === "change") {
+      if (!this.canChange(q!)) {
+        await this.redraw(q!);
+        return reply(`Question #${q!.id} was answered too long ago to change. To revert that decision, ask for it in #orchestrator.`);
+      }
+      // A typed answer is changed in its form; every other kind gets its controls back.
+      if (q!.kind === "text") return form(`q:${q!.id}:form`, `Question #${q!.id}`, q!.text, q!.answer ?? undefined);
+      this.ledger.setSetting(`qchange:${q!.id}`, "1");
+      return this.redraw(q!);
+    }
+    // "Answer later" leaves an open card as it is, and takes a card that was being changed back.
+    if (action === "later") {
+      if (this.changing(q!.id)) {
+        this.ledger.setSetting(`qchange:${q!.id}`, undefined);
+        await this.redraw(q!);
+      }
+      return;
+    }
+    if (q!.status === "answered" && !(this.changing(q!.id) && this.canChange(q!))) {
+      return reply(this.canChange(q!) ? `Question #${q!.id} is answered: ${answerBadge(q!)}. Press Change answer first.` : `Question #${q!.id} was answered too long ago to change. To revert that decision, ask for it in #orchestrator.`);
+    }
     if (action === "run") return this.runOwnerAction(q!, reply);
     const answer = action === "approve" ? "Approved" : action === "reject" ? "Rejected" : action === "decline" ? "Declined" : q!.options[Number(action.slice(1))];
     if (answer === undefined) return reply("That option no longer exists.");
-    this.ledger.answerQuestion(q!.id, answer);
-    this.options.project.snapshot();
-    await this.sync();
+    await this.settle(q!, answer);
   }
 
   // ---- waiting on you -------------------------------------------------------------
@@ -1201,9 +1442,7 @@ export class ControlBot {
         const q = this.ledger.getQuestion(id);
         const problem = this.answerProblem(q, id) ?? (!text ? "The answer is empty." : undefined);
         if (problem) return reply(problem, { ephemeral: true });
-        this.ledger.answerQuestion(id, text);
-        this.options.project.snapshot();
-        await this.sync();
+        await this.settle(q!, text);
         // Discord needs a reply to a command: a compact badge that jumps to the card.
         return reply(`✅ ${this.links.message(`#${id}`, this.ids.inbox, q!.discord_message_id)}`, { ephemeral: true });
       }

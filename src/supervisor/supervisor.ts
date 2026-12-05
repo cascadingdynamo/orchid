@@ -44,6 +44,8 @@ export interface HumanTicket {
   started: Promise<void>;
   /** That turn ended; `reply` is its last text for an owner message. */
   done: Promise<{ ok: boolean; reply?: string }>;
+  /** Replace the text while it still waits (the owner edited it). False once the orchestrator has it. */
+  edit(text: string): boolean;
 }
 
 interface Pending {
@@ -135,7 +137,8 @@ export function formatResetTime(ms: number): string {
 /** Put before the owner's messages, so the orchestrator knows its last words go back to Discord. */
 export const OWNER_PREFIX =
   "[From the owner, on Discord. Your final message this turn is posted back to them; nothing else you write is. " +
-  "Answer in at most three short sentences, name tasks by their title (not only the id), and leave out commit hashes and step-by-step narration.]";
+  "Answer in at most three short sentences, name tasks by their title (not only the id), and leave out commit hashes and step-by-step narration. " +
+  "When you ask the owner something, say its question number (#14); Orchid links it. To correct your previous Discord message instead, start your final message with [edit-last].]";
 
 export class Supervisor {
   private session?: OrchestratorSession;
@@ -727,7 +730,12 @@ export class Supervisor {
     const now = this._state === "running" && !this.turnActive && !!this.session;
     if (now) this.deliver(msg);
     else this.outbox.push(msg);
-    return { queued: !now, ...ticket };
+    const edit = (t: string) => {
+      if (!this.outbox.includes(msg)) return false;
+      msg.text = t;
+      return true;
+    };
+    return { queued: !now, ...ticket, edit };
   }
 
   /** How many messages wait ahead of a new one. */
@@ -951,7 +959,13 @@ export class Supervisor {
       } else if (e.kind === "question.answered") {
         // Answers reach the orchestrator whether they came from Discord, the CLI or the dashboard.
         const q = ledger.getQuestion(Number(e.payload.id));
-        if (q?.status === "answered" && q.agent_id !== "supervisor") messages.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}`);
+        if (q?.status === "answered" && q.agent_id !== "supervisor" && !q.acted_at) {
+          // The current answer (the owner may have changed it since), with their notes. From now
+          // on a change goes to the orchestrator as a new decision instead of replacing this.
+          const notes = q.notes.length ? ` Their note${q.notes.length === 1 ? "" : "s"}: ${q.notes.join(" / ")}` : "";
+          messages.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}.${notes}`);
+          ledger.markActed(q.id);
+        }
       } else if (e.kind === "stream.merge_approved") {
         const stream = ledger.getStream(String(e.payload.stream));
         messages.push(

@@ -243,3 +243,15 @@ export function questionTaskId(q: { agent_id: string | null }, agentTask: (agent
   if (i > 0) return TASK_TAGS.includes(q.agent_id.slice(0, i)) ? q.agent_id.slice(i + 1) : undefined;
   return agentTask(q.agent_id) ?? undefined;
 }
+
+/** Whether an answered question is still inside its change window. */
+export function changeable(q: { status: string; answered_at: string | null }, windowMs: number, now: number): boolean {
+  if (q.status !== "answered" || !q.answered_at || windowMs <= 0) return false;
+  return now - Date.parse(q.answered_at) <= windowMs;
+}
+
+/** Whether a note still attaches to a question: always while open, within the window once answered. */
+export function noteable(q: { status: string; answered_at: string | null }, windowMs: number, now: number): boolean {
+  if (q.status === "open") return true;
+  return changeable(q, windowMs, now);
+}

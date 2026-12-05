@@ -76,7 +76,7 @@ describe("ControlBot", () => {
     await t.bot.sync();
     const msg = t.client.inChannel("inbox").at(-1)!;
     expect(msg.content).toContain("Question #1");
-    expect(msg.buttons!.map((b) => b.label)).toEqual(["Approve", "Reject", "Answer later"]);
+    expect(msg.buttons!.map((b) => b.label)).toEqual(["Approve", "Reject", "Answer later", "Note"]);
     expect(t.ledger.getQuestion(q.id)!.discord_message_id).toBe(msg.id);
 
     await t.client.press(msg.id, `q:${q.id}:later`, OWNER);
@@ -87,7 +87,7 @@ describe("ControlBot", () => {
     expect(msg.content).toMatch(/\n\n✅ Approved$/);
     // The card's badge is the confirmation: no reply after a press that worked.
     expect(t.client.replies).toEqual([]);
-    expect(msg.buttons).toEqual([]);
+    expect(msg.buttons!.map((b) => b.label)).toEqual(["Change answer", "Note"]);
   });
 
   it("uses the question's own options as buttons", async () => {
@@ -95,7 +95,7 @@ describe("ControlBot", () => {
     const q = t.ledger.askQuestion({ text: "Which DB?", options: ["sqlite", "postgres"] });
     await t.bot.sync();
     const msg = t.client.inChannel("inbox").at(-1)!;
-    expect(msg.buttons!.map((b) => b.label)).toEqual(["sqlite", "postgres", "Answer later"]);
+    expect(msg.buttons!.map((b) => b.label)).toEqual(["sqlite", "postgres", "Answer later", "Note"]);
     await t.client.press(msg.id, `q:${q.id}:o1`, OWNER);
     expect(t.ledger.getQuestion(q.id)!.answer).toBe("postgres");
   });
@@ -121,7 +121,9 @@ describe("ControlBot", () => {
     const card = t.ledger.getQuestion(1)!.discord_message_id;
     expect(await t.client.command("answer", OWNER, { id: 1, text: "Spaces, two of them" })).toEqual([`✅ [#1](<https://discord.com/channels/g-fake/c-inbox/${card}>)`]);
     await waitFor(() => t.runner.current!.received.some((m) => m.includes("Spaces, two of them")), "answer relayed");
-    expect(await t.client.command("answer", OWNER, { id: 1, text: "again" })).toEqual(["Question #1 is already settled: ✅ Spaces, two of them."]);
+    // Inside the change window, /answer again changes the answer.
+    await t.client.command("answer", OWNER, { id: 1, text: "Tabs after all" });
+    expect(t.ledger.getQuestion(1)!.answer).toBe("Tabs after all");
     await t.supervisor!.stop();
   });
 

@@ -36,6 +36,12 @@ export class MessageAcks {
     await this.client.addReaction?.(m.channelId, m.id, emoji).catch(() => {});
   }
 
+  /** Back to 👀: the owner edited a message that was already handled. */
+  async again(m: Pick<ChatMessage, "channelId" | "id">): Promise<void> {
+    for (const e of [DONE, FAILED]) await this.client.removeReaction?.(m.channelId, m.id, e).catch(() => {});
+    await this.seen(m);
+  }
+
   /** A short reply to the owner's message, linked to it by Discord's Reply. */
   async replyTo(m: Pick<ChatMessage, "channelId" | "id">, text: string): Promise<void> {
     const chunks = splitMessage(text);
@@ -44,8 +50,11 @@ export class MessageAcks {
     }
   }
 
-  /** Follow a message the orchestrator got through to its answer. */
-  follow(m: Pick<ChatMessage, "channelId" | "id">, ticket: HumanTicket, queuedLine: string | undefined): void {
+  /**
+   * Follow a message the orchestrator got through to its answer. `post` puts the answer in Discord
+   * (default: a reply to the message); the reaction settles once it is there.
+   */
+  follow(m: Pick<ChatMessage, "channelId" | "id">, ticket: HumanTicket, queuedLine: string | undefined, post?: (reply: string) => Promise<void>): Promise<void> {
     const run = (async () => {
       if (ticket.queued && queuedLine) await this.replyTo(m, queuedLine);
       let typing: ReturnType<typeof setInterval> | undefined;
@@ -60,11 +69,12 @@ export class MessageAcks {
       const result = await ticket.done;
       finished = true;
       if (typing) clearInterval(typing);
-      if (result.reply) await this.replyTo(m, result.reply);
+      if (result.reply) await (post ? post(result.reply) : this.replyTo(m, result.reply)).catch((err) => console.error("posting the answer failed:", (err as Error).message));
       await this.settle(m, result.ok ? DONE : FAILED);
     })();
     this.open.add(run);
     void run.finally(() => this.open.delete(run));
+    return run;
   }
 
   /** Every acknowledgement under way, for tests and a clean stop. */

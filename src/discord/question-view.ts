@@ -24,6 +24,14 @@ export interface QuestionContext {
   from?: string;
   /** Notes Orchid adds under the text, such as a poll that closed with no votes. */
   note?: string;
+  /** The owner pressed Change answer: the controls are back. */
+  changing?: boolean;
+  /** The first answer, when a change came after it was acted on (the orchestrator undoes it). */
+  changedFrom?: string;
+  /** Inside the change window: Change answer is offered. */
+  canChange?: boolean;
+  /** The #orchestrator message that raised it, linked. */
+  raisedIn?: string;
 }
 
 export function questionText(q: Question, ctx: QuestionContext): string {
@@ -37,16 +45,35 @@ export function questionText(q: Question, ctx: QuestionContext): string {
   const opts = q.options.length && widget === "buttons" ? `\nOptions: ${q.options.join(" / ")}` : "";
   const run = q.action ? `\nPressing the button runs \`orchid ${q.action.join(" ")}\` as you.` : "";
   const lines = [
-    `**Question #${q.id}**${ctx.from ? ` from ${ctx.from}` : ""}${ctx.label}`,
+    `**Question #${q.id}**${ctx.from ? ` from ${ctx.from}` : ""}${ctx.label}${ctx.raisedIn ? ` · ${ctx.raisedIn}` : ""}`,
     q.text,
     ...(q.unblocks ? [`Unblocks: ${q.unblocks}`] : []),
+    ...q.notes.map((n) => `📝 ${n}`),
   ];
-  const tail = q.status === "open" ? `${opts}${run}${how[widget]}${ctx.note ? `\n${ctx.note}` : ""}\n-# Or reply to this message with your answer.` : "";
+  const live = q.status === "open" || ctx.changing;
+  const tail = live
+    ? `${opts}${run}${widget === "poll" && ctx.changing ? "" : how[widget]}${ctx.note ? `\n${ctx.note}` : ""}${ctx.changing ? "\nChanging your answer: pick the new one, or Answer later to keep it." : "\n-# Or reply to this message with your answer."}`
+    : ctx.note
+      ? `\n${ctx.note}`
+      : "";
   const badge = answerBadge(q);
-  return `${lines.join("\n")}${tail}${badge ? `\n\n${badge}` : ""}`;
+  const changed = ctx.changedFrom ? `\n↪️ Changed from **${ctx.changedFrom}** after it was acted on; the orchestrator undoes that.` : "";
+  return `${lines.join("\n")}${tail}${badge ? `\n\n${badge}` : ""}${changed}`;
 }
 
-export function questionButtons(q: Question, pollClosed = false): Button[] {
+const NOTE = (id: number): Button => ({ id: `q:${id}:note`, label: "Note", style: "secondary" });
+
+/** The card's controls: the answer controls while open (or changing), then Change answer and Note. */
+export function questionButtons(q: Question, pollClosed = false, changing = false, canChange = false, canNote = true): Button[] {
+  if (q.status === "cancelled") return [];
+  const note = canNote ? [NOTE(q.id)] : [];
+  if (q.status === "answered" && !(changing && canChange)) {
+    return [...(canChange ? [{ id: `q:${q.id}:change`, label: "Change answer", style: "secondary" as const }] : []), ...note];
+  }
+  return [...answerButtons(q, pollClosed || changing), ...note];
+}
+
+function answerButtons(q: Question, pollClosed: boolean): Button[] {
   if (q.kind === "action") {
     return [
       { id: `q:${q.id}:run`, label: actionLabel(q.action ?? []), style: "success" },

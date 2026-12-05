@@ -50,6 +50,8 @@ describe("renderStateMarkdown", () => {
           subject: null,
           action: null,
           unblocks: null,
+          acted_at: null,
+          notes: [],
         },
       ],
       worktrees: [

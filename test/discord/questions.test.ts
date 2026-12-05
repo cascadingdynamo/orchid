@@ -63,7 +63,7 @@ describe("question types", () => {
     const q = t.ledger.askQuestion({ text: "How should the board read?", kind: "text" });
     await t.bot.sync();
     const msg = t.client.inChannel("inbox").at(-1)!;
-    expect(msg.buttons!.map((b) => b.label)).toEqual(["Answer", "Answer later"]);
+    expect(msg.buttons!.map((b) => b.label)).toEqual(["Answer", "Answer later", "Note"]);
     await t.client.press(msg.id, `q:${q.id}:form`, OWNER);
     expect(t.client.forms[0]).toMatchObject({ id: `q:${q.id}:form`, title: `Question #${q.id}` });
     await t.client.submitForm(`q:${q.id}:form`, "  Short lines, task names first. ", OWNER);
@@ -89,7 +89,7 @@ describe("question types", () => {
     expect(t.ledger.getQuestion(quiet.id)).toMatchObject({ status: "open", answer: null });
     const card = t.client.sent.find((m) => m.id === t.ledger.getQuestion(quiet.id)!.discord_message_id)!;
     expect(card.content).toContain("nothing was picked");
-    expect(card.buttons!.map((b) => b.label)).toEqual(["A", "B", "C", "Answer later"]);
+    expect(card.buttons!.map((b) => b.label)).toEqual(["A", "B", "C", "Answer later", "Note"]);
     await t.bot.sync(); // closing again does nothing
     expect(t.ledger.listEvents({ kind: "question.poll_closed" })).toHaveLength(2);
     await t.client.press(card.id, `q:${quiet.id}:o1`, OWNER);

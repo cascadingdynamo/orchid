@@ -101,6 +101,13 @@ export interface OrchidConfig {
   merge?: { requirePr?: boolean; requiredChecks?: string[]; base?: string };
   /** Remind the owner once about a question left open this many minutes while the orchestrator is idle. 0 turns it off. */
   questionReminderMinutes: number;
+  /**
+   * Questions in Discord, in minutes after answering (0 turns each off). `changeWindowMinutes`: the
+   * owner can press Change answer. `noteWindowMinutes`: Note and thread replies attach to the
+   * question; later ones go to the orchestrator as new messages. Reverting an older decision is a
+   * new request, not a change.
+   */
+  questions: { changeWindowMinutes: number; noteWindowMinutes: number };
   /** If set, overrides contextThreshold with an absolute token count (context windows differ by model and plan). */
   contextThresholdTokens?: number;
   /** If set, overrides boundaryMinFraction with an absolute token count. */
@@ -231,6 +238,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   contextThreshold: 0.6,
   compactionsAllowed: { orchestrator: 1, stream: 2 },
   questionReminderMinutes: 30,
+  questions: { changeWindowMinutes: 5, noteWindowMinutes: 10 },
   maxStreams: 4,
   lanes: { fix: { min: 1 }, feature: { min: 2 } },
   usage: DEFAULT_USAGE,
@@ -315,6 +323,11 @@ export function loadConfig(root: string): OrchidConfig {
   config.comments = { ...DEFAULT_CONFIG.comments, ...((raw as Partial<OrchidConfig>).comments ?? {}) };
   config.skills = { ...DEFAULT_CONFIG.skills, ...((raw as Partial<OrchidConfig>).skills ?? {}) };
   config.intake = { ...DEFAULT_CONFIG.intake, ...((raw as Partial<OrchidConfig>).intake ?? {}) };
+  config.questions = { ...DEFAULT_CONFIG.questions, ...((raw as Partial<OrchidConfig>).questions ?? {}) };
+  for (const key of ["changeWindowMinutes", "noteWindowMinutes"] as const) {
+    const v = config.questions[key];
+    if (!(typeof v === "number" && v >= 0)) throw new Error(`${CONFIG_FILE}: questions.${key} must be a number of minutes, 0 or more`);
+  }
   config.maintenance = { ...DEFAULT_CONFIG.maintenance, ...((raw as Partial<OrchidConfig>).maintenance ?? {}) };
   if (!(config.maintenance.share >= 0 && config.maintenance.share < 1)) throw new Error(`${CONFIG_FILE}: maintenance.share must be at least 0 and below 1`);
   for (const key of ["standards", "contracts"] as const) if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
