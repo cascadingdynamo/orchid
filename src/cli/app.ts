@@ -39,6 +39,7 @@ import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from ".
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
 import { usageLines } from "../streams/usage.js";
 import { afterMerged, baseOf, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
+import { noteRunBase } from "../streams/landed.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
 import { landStream } from "../streams/land.js";
 import { revertStream } from "../streams/revert.js";
@@ -1527,6 +1528,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         commit_sha: state.commit ?? undefined,
         clean: state.clean ?? undefined,
       });
+      noteRunBase(p.ledger, run.id, state.commit, p.paths.root, config);
       p.ledger.finishRun(run.id, blocked ? 1 : 0, Date.now() - started);
       if (opts.json) {
         json({ ...result, blocked, modes, run: run.id });
@@ -1652,6 +1654,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const last = p.ledger.listRuns({ task_id: taskId, limit: 200 }).filter((r) => r.kind === "ci" && r.commit_sha === sha).at(-1);
       if (!last || (last.exit_code === 0) !== ok) {
         const run = p.ledger.startRun({ task_id: taskId, stream_id: where.stream, kind: "ci", command: `github checks on ${short}`, cwd: where.cwd, branch: state.branch ?? undefined, commit_sha: sha, clean: true });
+        noteRunBase(p.ledger, run.id, sha, p.paths.root, config);
         p.ledger.finishRun(run.id, ok ? 0 : 1, 0);
         refresh();
       }
