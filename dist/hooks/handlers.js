@@ -24,7 +24,7 @@ import { gateMode } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { AGENT_TAG_PATTERN, buildOrchestratorPrompt } from "../orchestrator/prompt.js";
-import { postToolUse } from "./post-tool-use.js";
+import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
 export const HOOK_EVENTS = {
     "session-start": "SessionStart",
     "session-end": "SessionEnd",
@@ -612,6 +612,6 @@ export const HANDLERS = {
     "post-compact": postCompact,
     "subagent-start": subagentStart,
     "subagent-stop": subagentStop,
-    "pre-tool-use": preToolUse,
+    "pre-tool-use": withOwnerNotes(preToolUse),
     "post-tool-use": postToolUse,
 };
