@@ -1,6 +1,6 @@
 # Running a project day to day
 
-<!-- orchid:description Scheduled jobs, sandboxed streams, skill management, archiving instead of deleting, recall, and decisions as data. -->
+<!-- orchid:description Scheduled jobs, sandboxed streams, what agents may run, skill management, archiving instead of deleting, recall, and decisions as data. -->
 
 What Orchid does between tasks: jobs at set times, where stream commands run, which skills
 agents have, what happens to files nobody needs, and how agents find what was already decided.
@@ -86,6 +86,27 @@ copies results back after, never with `--delete`; git commands stay local. `orch
 always run here, and `orchid run` runs its command in the sandbox and keeps the result as
 evidence. `orchid sandbox show <name> <command>` prints the command Orchid would run.
 
+## Agent commands
+
+The supervisor answers each Bash call itself. Allowed, for the orchestrator and workers alike:
+
+- Orchid itself, and the programs in `orchestratorBash` or `workerBash` (and `skillBash` while
+  a skill runs), with any arguments.
+- Read-only programs, with the arguments that keep them read-only: grep, rg (not `--pre`),
+  head, tail, wc, cat, ls, find (not `-exec`, `-ok`, `-delete`, `-fprint`), diff, cmp, comm, jq,
+  sort (not `-o`), uniq (one input), `sed` that only prints (`sed -n '1,80p' f`), cut, tr, nl,
+  column, stat, du, df, realpath, readlink, basename, dirname, pwd, which, echo, printf.
+- Chains of those with `&&`, `||` or `;` (`cd <dir> && git status && git log -3`), and pipes
+  into read-only programs (`git log | head`, `grep -rn x src | sort | uniq -c`).
+- Output redirects to `/dev/null`, and, for a worker, into its own worktree.
+
+Refused, with the alternative named in the message: `$VAR`, `$( )`, backticks and other
+expansions (put text in single quotes; put a script in a file in your worktree), subshells,
+groups, loops and background jobs, writes elsewhere, `rm` (use `orchid archive`), network
+tools (use WebFetch), and gh, glab or tea (use `orchid issues show <n>`, `orchid pr show <n>`
+and `orchid stream pr`). The shared shell reader (src/shell) reads every command; anything it
+cannot read is refused.
+
 ## Skills
 
 Agents may write skills for this project's know-how, never general method, and never in
@@ -116,7 +137,7 @@ Orchid deletes nothing. Files that should go move to `.archive/<date>/<their pat
 in that folder's `ARCHIVED.md` saying why and who asked. An agent asks with
 `orchid archive <paths> --reason "..."`; the files move when you approve on Discord. Your own
 `orchid archive <paths> --reason "..." --now` moves them at once. An agent's `rm` or `git rm` of
-a tracked file is refused with that command instead (the `delete` gate, which blocks unless the
+a tracked file (read by the shared shell reader, so quoting, `cd` and `sh -c` count) is refused with that command instead (the `delete` gate, which blocks unless the
 project sets it otherwise). Untracked scratch files are not affected. To restore a file, move
 it back.
 

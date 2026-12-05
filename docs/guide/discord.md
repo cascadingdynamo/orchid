@@ -42,8 +42,9 @@ orchid supervise --dashboard 7420   # plus a read-only page on 127.0.0.1:7420
 
 Run it on a machine that stays awake. The supervisor answers the orchestrator's permission
 requests itself (see `orchestratorBash`, `workerBash` and `allowedTools` in
-`orchid.config.json`), so the project folder does not need to be trusted first, and every
-refusal shows up in #alerts. In Discord, every command is under `/orchid`, so
+`orchid.config.json`, and [Agent commands](operations.md#agent-commands)), so the project
+folder does not need to be trusted first, and every refusal shows up in #alerts. The board
+there ends with one line of warning counts per gate. In Discord, every command is under `/orchid`, so
 it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resume`, `clear`,
 `answer`, `next`, `streams`, `priority`. Talk to the orchestrator
 in #orchestrator. Inbox items get Promote, Merge and Drop buttons in #inbox. Each stream gets
