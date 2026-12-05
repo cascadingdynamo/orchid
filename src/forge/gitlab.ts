@@ -235,6 +235,12 @@ export class GlabPullRequests implements PullRequests {
   async requiredChecks(): Promise<string[] | undefined> {
     return undefined;
   }
+
+  /** GitLab reports a reviewer's "request changes" only as the MR's merge status. */
+  async changesRequested(number: number): Promise<string[]> {
+    const mr = (await this.gl.api("GET", `${this.gl.project}/merge_requests/${number}`)) as { detailed_merge_status?: string };
+    return mr.detailed_merge_status === "requested_changes" ? ["a reviewer"] : [];
+  }
 }
 
 /** GitLab releases have no prerelease flag; a prerelease is marked in its name. */
