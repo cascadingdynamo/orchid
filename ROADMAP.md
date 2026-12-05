@@ -1,104 +1,118 @@
 # Orchid roadmap
 
-Each phase is useful without the next. A phase is done when its done criterion is met and
-covered by tests (or, where it needs real Discord or a real Claude session, listed under
-"Test locally").
+Orchid now develops itself: this file is the orchestrator's work list. Each `##` phase is a
+GitHub milestone with an epic issue; each `###` under it is a task, linked to the issue it
+names. Keep the order: earlier phases unblock later ones.
 
-| # | Phase | Status |
-|---|-------|--------|
-| 1 | Hello from Discord | Built against a fake. Needs a local test with a real bot. |
-| 2 | Ledger and CLI | Done, tested offline against real temporary git repos. |
-| 3 | Hooks and `orchid init` | Built and tested with recorded payloads. Needs a local `/clear` test in real Claude Code. |
-| 4 | Supervisor | Built and tested with a scripted fake session. Needs a real multi-hour run. |
-| 5 | Discord control | Built and tested with a fake Discord client. Needs a real server. |
-| 6 | Polish | Templates, multi-project, crash recovery and a read-only dashboard built and tested. |
-| 7 | Scheduling design | Built and tested offline (PR 2): usage-limit pause, `orchid run`, task gates (warn mode), streams with self-healing, intake and GitHub issues, stream feed and board. Needs a local test. |
-| 8 | GitHub as the record | Built and tested with fakes (PR 4): tasks and inbox filed as issues, phases as milestones with epic issues, optional Projects board, ADR issues, PR links gate, generated ROADMAP.md. Needs a run against a real repository with `orchid github doctor`. |
-| 9 | Live updates, plugin, maintenance | Built and tested offline (PR 6): `orchid update` with a keeper and rollback, Orchid as a Claude Code plugin, skills in sessions, gate modes per stream and task, budgets and ratchets, the weekly sweep and poll, doc staleness and size checks, `orchid setup` and `orchid doctor`. Needs a local test. |
-| 10 | Releases, projects, identity, other hosts | Built and tested offline (PR 8): versions from commits with presets and `orchid release`, Discord channels by id in a category, one account across projects, the visual identity gate, `git init` in setup, release-tag updates offered on Discord, `orchid adopt`, and GitLab (glab) and Gitea/Forgejo (tea) beside GitHub. Needs a run against a real GitLab and Codeberg repository. |
+**Built so far (PRs #1 to #8, #15).** Discord control, the ledger and CLI, hooks and
+`orchid init`, the supervisor with clears and checkpoints, scheduling with streams and usage
+limits, GitHub as the record, live updates with rollback, the plugin and skills, maintenance
+budgets, doc checks, `orchid setup` and `doctor`, releases, Discord channels by id, one
+account across projects, `orchid adopt`, and GitLab and Gitea beside GitHub. CI runs on
+Ubuntu and Windows. Everything is tested offline against fakes; phase 11 is the first real use.
 
-## 1. Hello from Discord
+## 11. Ready to run Kinetic
 
-The bot posts to #inbox and echoes your reply, locked to your user ID.
+Deadline: Saturday 2026-12-05 at noon (MST), when Orchid starts running Kinetic, a large
+project, on this machine (Arch-based Linux, Node 26). Stability beats new features: fix what
+real use breaks, by class, in shared code. No refactors and no new features in this phase.
 
-Done when a phone notification arrives and a reply round-trips.
+Done when: Orchid has supervised itself on this repo for several hours with at least two
+clears and no lost work, every bug that run found is fixed or filed, CI is green on Ubuntu,
+and v0.1.0 is released with `orchid release`.
 
-## 2. Ledger and CLI
+### adopt drafts a config Orchid accepts (#19)
 
-Schema, `orchid status`, `orchid agent register` and `orchid agent update`, reconcile
-against `git worktree list`, and the `.orchid/STATE.md` snapshot.
+The config `orchid adopt` writes fails Orchid's own validation (maxStreams 2 is below the
+lanes' 3 minimum slots), so adopt, apply, setup fails on every project. Kinetic is next.
 
-Done when you can kill everything, run `orchid status`, and see every agent and worktree
-correctly.
+Done when: every config adopt or init can write passes `loadConfig`, with a test.
 
-## 3. Hooks and `orchid init`
+### doctor names the real problem (#20)
 
-`SessionStart` injection, `PreCompact` checkpoint, `SubagentStop` updates, `PreToolUse`
-guards, and `orchid init` to wire them.
+A bad config shows as "could not read `claude auth status`", sending the user to log in again.
 
-Done when a plain `/clear` in Claude Code gives a fresh orchestrator that knows its agents
-with no handoff note.
+Done when: the config gets its own doctor line, the login check only reports login problems,
+and a test covers both.
 
-## 4. Supervisor
+### Supervise Orchid on its own repo, and fix what breaks
 
-Launch the orchestrator through the Agent SDK, watch context use, and run checkpoint,
-clear, and reload on the clear triggers (task boundary, second compaction coming, context
-above a threshold that starts at 60 percent, manual `/clear`).
+The run itself is the test (old "Test locally" items 1 to 4): Discord control, hooks across
+`/clear`, the supervisor's clears and checkpoints over hours, and the real Agent SDK and
+discord.js adapters. File every problem as an issue labelled `bug` with what happened and
+the log lines, then fix the ones that would hurt a long Kinetic run first.
 
-Done when a multi-hour run clears itself several times with no manual handoff.
+Done when: several hours of supervised work show at least two clears with checkpoints, no
+lost work, and no open bug that would stop a Kinetic run.
 
-## 5. Discord control
+### Install the README way (#17)
 
-Questions with buttons in #inbox, slash commands (`/status /agents /pause /resume /clear
-/answer`), the `tasks` forum with running, blocked, done tags, alerts, and an ntfy push
-fallback.
+`npm install -g github:cascadingdynamo/orchid` fails on a clean machine. Make the README's
+install line work, on Ubuntu and Windows, checked by CI.
 
-Done when you can steer a whole session from your phone.
+Done when: a CI job installs Orchid exactly as the README says and runs `orchid --version`
+with no stderr.
 
-## 6. Polish
+### adopt counts tests by import, not by file name (#18)
 
-Project templates for `orchid init`, multi-project support, crash recovery, and an
-optional dashboard over Tailscale.
+Kinetic will be adopted with `orchid adopt`, so its drafts must not invent foundation tasks
+for well-tested files.
 
-## 7. Scheduling design
+Done when: adopt on this repo no longer reports "no tests found" for `src/cli/app.ts`,
+`src/hooks/handlers.ts` or `src/config.ts`, with a test.
 
-From the design doc "Orchid: work and test scheduling design". Done when the orchestrator
-works through a roadmap in streams via `orchid next`, every task reaches done only with a
-passing `orchid run`, a usage limit pauses and resumes it, and a stalled worker is replaced
-without help. Milestones and epics came later, through GitHub (phase 8). Not built yet: aging,
-7-day pacing, git pre-commit and pre-push hooks.
+### Phase 9 and 10 checks against real services
 
-## Later versions
+From the old "Test locally" list: `orchid update` under `orchid supervise` across a task
+boundary, including a deliberately broken build that must roll back; `orchid skills`
+listing the plugin's skills; `orchid health baseline` and `orchid docs check` on kinetic
+(read only) compared with its own `docs:check`; `orchid github doctor` and the issue sync
+on this repo. GitLab and Codeberg checks wait for phase 13.
 
-- **More forges.** Bitbucket (no official CLI with an API passthrough; it would need its own
-  login handling), Azure DevOps (`az repos`, `az boards`), SourceHut, and Gerrit-style review
-  hosts. Each would be another adapter behind the forge interface.
-- **ChatGPT and Codex as a backend.** Deprioritized; the session runner interface stays clean
-  for it.
-- **Telegram and other chat apps.** An alternative to Discord for some owners, in the same
-  bucket as ChatGPT for now; the chat interface (`ChatClient`) stays clean for it.
+Done when: each check has passed once, or has an issue filed for what failed.
 
-## Test locally
+### Release v0.1.0
 
-Everything above runs offline against fakes. These need the real thing:
+Turn on `release.enabled`, preview with `orchid release next`, then cut v0.1.0 with
+`orchid release` once everything above is done. Agents can't run a release: when the
+milestone's tasks are done, Orchid asks the owner on Discord, and only their approval cuts it.
 
-1. **Discord (phases 1 and 5).** Run `orchid setup --discord` (see docs/guide/discord.md),
-   then `orchid supervise`, and try every slash command, a question button, and a task post.
-2. **Hooks (phase 3).** Run `orchid init` in a real repo, start Claude Code there, and
-   check the orchestrator's first message shows it knows the ledger. Register a worker,
-   type `/clear`, and check the fresh session still knows about it.
-3. **Supervisor (phase 4).** Run `orchid supervise` on a real roadmap for a few hours and
-   check the #alerts channel shows several context resets with orchestrator-written
-   checkpoints, and that no work is lost across them.
-4. **SDK details.** The Agent SDK adapter (`src/supervisor/sdk.ts`) and the discord.js
-   adapter (`src/discord/discordjs.ts`) are type-checked against the installed packages
-   but have never talked to the real services.
-5. **Phase 9.** On a fresh machine: install from GitHub and run `orchid setup` and
-   `orchid doctor`. Then run `orchid update` under `orchid supervise` across a task
-   boundary, and break a build on purpose to see the rollback. Check that `orchid skills`
-   lists the plugin's skills and that a supervised worker can use a project skill. Run
-   `orchid health baseline` and `orchid docs check` on kinetic (read only) and compare
-   with its own `docs:check`.
-6. **Phase 10.** With `glab` logged in, point `github.repo` at a scratch GitLab project and run
-   `orchid github doctor`, `orchid issues sync --dry-run`, then `--apply`; do the same on
-   Codeberg with `tea`. Cut a release with `orchid release` on each.
+Done when: the v0.1.0 tag and GitHub release exist, and `orchid update` on this machine
+finds and installs it.
+
+## 12. Windows
+
+The owner uses Windows as often as Linux.
+
+### Windows tests green (#16)
+
+32 of 56 test files fail on Windows. Fix by class (temp-dir and database lifecycle, the
+process-spawn layer, POSIX-only shell assumptions), then make the Windows CI jobs blocking.
+
+Done when: the Windows CI jobs pass and `continue-on-error` is gone from
+`.github/workflows/ci.yml`.
+
+## 13. Later
+
+Not before Kinetic runs well on Orchid.
+
+### Foundations: split the largest files
+
+`src/cli/app.ts` (1709 lines), `src/discord/control.ts` (1361) and
+`src/supervisor/supervisor.ts` (990) change often. Split each into modules with one job,
+behind one entry file, with the tests unchanged. Drafted by `orchid adopt`; see
+`.orchid/adopt/ROADMAP.md`.
+
+Done when: no part of them is over 400 lines and the tests pass unchanged.
+
+### Real GitLab and Codeberg runs
+
+Point `github.repo` at a scratch GitLab project and run `orchid github doctor`,
+`orchid issues sync --dry-run` then `--apply`, and `orchid release`; the same on Codeberg
+with `tea`.
+
+Done when: both pass once, or have issues filed.
+
+Later ideas, not tasks yet: more forges (Bitbucket, Azure DevOps, SourceHut, Gerrit-style hosts), ChatGPT and Codex as a
+backend, and Telegram or other chat apps. The session runner and `ChatClient` interfaces
+stay clean for them.
