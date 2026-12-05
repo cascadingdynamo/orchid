@@ -1,0 +1,81 @@
+# Questions and messages
+
+<!-- orchid:description How Orchid acknowledges your Discord messages and edits, Waiting on you, question types, owner actions, changing an answer, notes, links and forum tags. -->
+
+## Talking to the orchestrator
+
+Write in #orchestrator (or #inbox). Orchid reacts 👀 the moment it has your message. If the
+orchestrator is busy it says so in one line ("Queued: the orchestrator is mid-turn; it reads this
+next", or that Orchid is paused or waiting for the usage limit). While the orchestrator works on
+your message you see "Orchid is typing…". Its answer arrives as a reply to your message, and 👀
+turns into ✅ (⚠️ if the turn failed; #alerts says why). Slash commands that take longer than two
+seconds show "Orchid is thinking…" at once.
+
+Edit a message and Orchid follows the edit. If the orchestrator has not read it yet, it reads the
+new text instead. If it already answered your newest message, the reaction goes back to 👀 and it
+revises that answer in place ("Updated for your edit"), saying what it changed or undid; when
+nothing changes it only sets ✅. An edit to an older message is a correction, answered with a new
+message. The orchestrator can also correct its own last answer in place (Discord shows "edited").
+
+When the orchestrator asks you something, its answer links the question, and the question links
+back to the answer that raised it.
+
+## Waiting on you
+
+One message pinned in #inbox lists only what blocks on you right now: the exact action (Approve or
+reject, Pick one, Press **Open web over the cap**...), what it unblocks, and a link to the
+question. It is edited in place, never reposted, and says "Nothing needs you right now" when
+nothing does. The bot's status shows the count ("2 waiting on you") or what Orchid is doing
+("working", "paused"). Once a question has waited `questionReminderMinutes` while the
+orchestrator is idle, its line gets ⏰ and you get one ping for it; there are no other reminders.
+
+## How you answer questions
+
+Agents choose only the kind of question; Orchid alone decides how it looks in #inbox, the
+same way every time (the mapping is in `src/ledger/questions.ts`):
+
+| Kind (`orchid question ask --type`) | Options | In #inbox | Answer |
+|---|---|---|---|
+| `confirm` (default without options) | none | Approve, Reject, Answer later buttons | Approved or Rejected |
+| `choose` (default with options) | 1 to 4 | a button per option, and Answer later | the option |
+| `choose` | 5 to 25 | a dropdown | the option |
+| `text` | none | an Answer button that opens a form | what you type |
+| `poll` (with `--expires <hours>`, optional `--multi`) | 2 to 10 | a Discord poll | your vote; with no votes nothing is picked and it waits for you |
+| `action` (with `--run "<orchid command>"`) | none | a button named for the command, Decline, Answer later | Done (with the result) or Declined |
+
+Every card also has a Note button. You can answer by replying to the card, or with
+`/orchid answer id:<n> text:...`. A single-choice poll is settled by your vote; a `--multi` one when
+it closes. Nothing ever answers itself: no question has a default that runs on a timeout, and a
+poll that closes with no votes stays open with its options as buttons.
+
+**One question per decision.** A question that restates an open one ("Question #7: ...") or has
+the same `--about` key updates that card instead of adding another. Restating an answered
+question is refused: the asker acts on your answer. Questions never ask you to run a command;
+owner-only commands (`--force` over the stream cap or a gate, promote, stream merge, release) come
+as an action question, and pressing its button runs the command as you (only `DISCORD_OWNER_ID`
+can), then shows the result on the card. If it fails, the card says why and stays open.
+
+**After you answer**, the card shows the answer as a badge (✅ Approved, ❌ Rejected, ✅ Done...);
+there is no separate confirmation message. For `questions.changeWindowMinutes` (5) it keeps a
+Change answer button: the new answer replaces the old, and if Orchid already acted on the old
+one, the orchestrator undoes it the git way (a revert PR, a branch restored from its recorded tip,
+a release superseded by a new one) and links what it did. After that the button goes; reverting
+an older decision is a new request in #orchestrator. For `questions.noteWindowMinutes` (10), Note
+and replies in a thread on the card add a note that reaches the orchestrator with the answer;
+later, what you write there goes to the orchestrator as a new message.
+
+Reactions never answer questions. They are two fixed shortcuts on Orchid's own posts in
+#orchestrator, where Orchid adds the emoji for you: ✅ on "waits to be merged" tells the
+orchestrator to merge that stream, and 🔁 on "Blocked" or "Paused" puts the task back to
+ready; the post is edited to say so. Each week, with the bug report, Orchid creates a "weekly
+review" server event with the week's reports in it.
+
+## Links and tags
+
+Messages about a question, task, stream, PR or issue link to it: jump links to earlier Discord
+messages and forum threads, and the forge's issue and PR pages (GitHub, GitLab or Gitea).
+
+Every post in the tasks forum has a state tag (inbox, planned, ready, running, in review, blocked,
+paused, done, dropped; for streams waiting, in progress, ready to merge) and a kind tag (fix,
+feature, maintenance, foundation, spike). A post with a question waiting on you is tagged needs
+you. Orchid re-tags older posts when it starts.

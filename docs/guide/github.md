@@ -35,7 +35,8 @@ Orchid uses the `gh` login on your machine and stores no GitHub token. Every
 - **ROADMAP.md.** `orchid roadmap render --write` regenerates it from the ledger: phases,
   epics, each task's status and issue, and each section's text kept. Once generated, edit
   the issues and milestones instead; `next` no longer reads it for gaps.
-- **Stream threads** in Discord get a line with the PR and issue links when they change.
+- **Stream threads** in Discord get a line with the PR and issue links when they change, and
+  every Discord message about a task, PR or issue links to its page on the forge.
 
 A finished task closes its issue only when a passing `orchid run` is recorded for it, and the
 closing comment names that run. A task marked done without one (imported as done, or moved
