@@ -64,6 +64,21 @@ least a size under it. Other work shares that hour, so the figures are rough: th
 shown, and never used to skip a job. Skipped and deferred runs are logged and appear in the
 summary.
 
+### Readings that are old or left over
+
+The stream cap comes from the last reading Claude Code gave for each window. While nothing
+runs, nothing replaces a reading, so an old one could hold every stream forever. It cannot:
+
+- A reading whose reset time has passed counts as a reset window (nothing used).
+- A refusal with no reset time holds new streams for 15 minutes, then lets one probe session
+  start, so a fresh reading replaces it.
+- A reading older than its window (5 hours, 7 days), or `usage.maxReadingAgeHours` when set, is
+  ignored. `orchid status` and `orchid stream list` list it as stale, with its age and project.
+
+When usage slows or stops streams, the reason ends with the reading's age and the project
+that reported it, such as "(reading 20 minutes old, from kinetic)", so a real reading and a
+leftover one look different. A real, current reading at the hard limit still stops new streams.
+
 ## Sandboxed streams
 
 A stream's shell commands can run in a Docker container or on an SSH host instead of on this

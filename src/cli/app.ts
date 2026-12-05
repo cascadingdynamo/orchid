@@ -2,7 +2,7 @@ import { streamSandbox } from "../sandbox/sandbox.js";
 import { registerOpsCommands } from "./ops.js";
 import { acknowledge, formatWarning, listWarnings, openWarnings, overrideReport } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
-import { writeDecision } from "../docs/lean.js";
+import { decisionTopic, writeDecision } from "../docs/lean.js";
 import { projectForge, requireForge } from "../forge/forge.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -34,7 +34,8 @@ import { postImage } from "../ledger/images.js";
 import { QUESTION_KINDS } from "../ledger/questions.js";
 import { approvalTag, checkMove, enforce, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
-import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
+import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, usageBudget } from "../streams/next.js";
+import { usageLines } from "../streams/usage.js";
 import { afterMerged, currentPr, landedProblem, mergeCallerProblem, mergeStreamPr, openStreamPr, prLinksVerdict, prRequired, syncBase } from "../streams/merge.js";
 import type { PullRequests } from "../forge/pulls.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
@@ -224,12 +225,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--all", "include finished agents")
     .option("--no-reconcile", "only read the ledger; change nothing")
     .action((opts: { json?: boolean; all?: boolean; reconcile: boolean }) => {
-      const { snapshot, result } = open().snapshot({ reconcile: opts.reconcile, showAll: opts.all });
+      const p = open();
+      const { snapshot, result } = p.snapshot({ reconcile: opts.reconcile, showAll: opts.all });
       if (opts.json) {
         json({ ...snapshot, reconcile: result ?? null });
         return;
       }
-      const notes = result ? describeReconcile(result) : [];
+      const notes = [...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)))];
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
     });
@@ -783,7 +785,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   adr
     .command("add <title>")
-    .description("File a decision record. Without GitHub it is written to its own file in docs/decisions/ instead.")
+    .description("File a decision record. Without GitHub it is written to its own file in docs/decisions/ instead. Refused while one is open for the same task or topic: amend that one, or pass --supersedes.")
     .requiredOption("--decision <text>", "what was decided")
     .option("--description <line>", "one line saying when to read it (default: the decision's first sentence)")
     .option("--area <name>", "an area it applies to, so workers there are pointed at it (repeatable; `all` for every area)", (v: string, prev: string[] = []) => [...prev, v])
@@ -794,13 +796,29 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--link <url>", "a related issue, PR or doc (repeatable)", (v: string, prev: string[] = []) => [...prev, v])
     .option("--topic <words>", "what it decides about, shared by decisions on the same question (default: the title)")
     .option("--reason <text>", "why it is not a duplicate of, or in conflict with, the similar decisions Orchid names")
-    .action(async (title: string, opts: { decision: string; description?: string; area?: string[]; context?: string; consequences?: string; status: string; task?: string; link?: string[]; topic?: string; reason?: string }) => {
+    .option("--supersedes <ref>", "the open record this one replaces: an issue number, or a decision file name without GitHub (repeatable); it is closed or marked superseded", (v: string, prev: string[] = []) => [...prev, v])
+    .action(async (title: string, opts: { decision: string; description?: string; area?: string[]; context?: string; consequences?: string; status: string; task?: string; link?: string[]; topic?: string; reason?: string; supersedes?: string[] }) => {
       const p = open();
+      const cfg = loadConfig(p.paths.root);
+      const topic = decisionTopic(title, opts.topic);
+      const gh = issueSource();
+      const supersedes = (opts.supersedes ?? []).map((r) => r.replace(/^#/, "").replace(/\.md$/, ""));
+      // One record per decision: an open one for this task or topic is amended or superseded, never repeated.
+      {
+        const { openAdrsFor, refusal } = await import("../docs/adr.js");
+        const look = (source?: IssueSource) => openAdrsFor({ ledger: p.ledger, root: p.paths.root, docs: cfg.docs, source, task: opts.task, topic });
+        // If the forge cannot be read, the record may land in docs/decisions/ (below), so check there.
+        const found = await look(gh?.source).catch((err: Error) => {
+          deps.err(`Could not list ADRs on the forge (${err.message.split("\n")[0]}); checking docs/decisions/ only.`);
+          return look(undefined);
+        });
+        const open = found.filter((a) => !supersedes.includes(a.ref));
+        if (open.length) throw new Error(refusal(open));
+      }
       // A new decision first looks for the ones it may repeat or contradict.
       {
         const { activeDecisions, similarTo } = await import("../docs/decisions.js");
-        const cfg = loadConfig(p.paths.root);
-        const near = similarTo(activeDecisions(p.paths.root, cfg.docs), { title, description: opts.description, body: `${opts.decision}\n${opts.context ?? ""}`, topic: opts.topic });
+        const near = similarTo(activeDecisions(p.paths.root, cfg.docs), { title, description: opts.description, body: `${opts.decision}\n${opts.context ?? ""}`, topic: opts.topic }).filter((n) => !supersedes.includes(n.decision.name));
         if (near.length) {
           const lines = near.map((n) => `- ${n.decision.name} (${n.why === "same-topic" ? `same topic "${n.decision.topic}"` : `${Math.round(n.score * 100)}% similar`}): ${n.decision.description ?? n.decision.title}`);
           deps.err(`Orchid warning [decisions] "${title}" may repeat or contradict:\n${lines.join("\n")}\nRead them (orchid decisions pair <a> <b>). If one already covers it, extend that one with a merge (orchid decisions merge); if this replaces one, merge them; else add it with --reason "...".`);
@@ -813,22 +831,55 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }
       }
       const links = [...(opts.task ? [`Task ${opts.task}${p.ledger.getTask(opts.task)?.issue ? ` (#${p.ledger.getTask(opts.task)!.issue})` : ""}`] : []), ...(opts.link ?? [])];
-      const body = adrBody({ ...opts, links });
-      const gh = issueSource();
+      const replaced = supersedes.filter((r) => /^\d+$/.test(r)).map(Number);
+      const body = adrBody({ ...opts, links, topic, supersedes: replaced });
       if (gh) {
         try {
           const issue = await gh.source.create(`ADR: ${title}`, body, [ADR_LABEL, gh.label]);
-          p.ledger.logEvent("adr.filed", { issue: issue.number, title, task: opts.task ?? null });
+          p.ledger.logEvent("adr.filed", { issue: issue.number, title, task: opts.task ?? null, topic, supersedes: replaced });
+          for (const n of replaced) {
+            await gh.source.comment(n, `Superseded by #${issue.number}.`);
+            await gh.source.update(n, { state: "closed" });
+          }
           return deps.out(`Filed ADR #${issue.number}${issue.url ? ` (${issue.url})` : ""}. Link it from the PR: "Decision: #${issue.number}".`);
         } catch (err) {
           deps.err(`Could not file the ADR on GitHub (${(err as Error).message.split("\n")[0]}); writing it to docs/decisions/ instead.`);
         }
       }
-      const config = loadConfig(p.paths.root);
       const description = opts.description ?? (/^[^.!?\n]+[.!?]?/.exec(opts.decision.trim())?.[0] ?? title).slice(0, 160);
-      const rel = writeDecision(p.paths.root, config.docs, { title, description, body, areas: opts.area, topic: opts.topic });
-      p.ledger.logEvent("adr.filed", { file: rel, title, task: opts.task ?? null });
+      const files = supersedes.filter((r) => !/^\d+$/.test(r));
+      const rel = writeDecision(p.paths.root, cfg.docs, { title, description, body, areas: opts.area, topic: opts.topic, supersedes: files });
+      const { supersedeFiles } = await import("../docs/adr.js");
+      supersedeFiles(p.paths.root, cfg.docs, files, path.basename(rel, ".md"));
+      p.ledger.logEvent("adr.filed", { file: rel, title, task: opts.task ?? null, topic, supersedes: files });
       deps.out(`Recorded "${title}" in ${rel}.`);
+    });
+
+  adr
+    .command("amend <ref>")
+    .description("Add to an open decision record instead of filing a new one: a comment on ADR issue <ref>, or a dated line in decision file <ref> (by name) without GitHub.")
+    .requiredOption("--text <text>", "the amendment")
+    .action(async (ref: string, opts: { text: string }) => {
+      const p = open();
+      const cfg = loadConfig(p.paths.root);
+      const { amendDecisionFile, amendmentComment, findDecisionFile } = await import("../docs/adr.js");
+      const date = new Date().toISOString().slice(0, 10);
+      const by = deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner";
+      const number = /^#?\d+$/.test(ref) ? Number(ref.replace(/^#/, "")) : undefined;
+      if (number !== undefined) {
+        const gh = issueSource();
+        if (!gh) throw new Error(`GitHub sync is off, so there is no ADR #${number}. Amend a decision file by name (orchid decisions check lists them).`);
+        const issue = await gh.source.get(number);
+        if (!issue || !issue.labels.includes(ADR_LABEL)) throw new Error(`No decision record #${number} (an issue labelled ${ADR_LABEL}).`);
+        await gh.source.comment(number, amendmentComment(opts.text, date));
+        p.ledger.logEvent("adr.amended", { issue: number, text: opts.text }, by);
+        return deps.out(`Amended ADR #${number}${issue.state === "closed" ? " (it is closed)" : ""}.`);
+      }
+      const found = findDecisionFile(p.paths.root, cfg.docs, ref);
+      if (!found) throw new Error(`No decision ${ref} in ${cfg.docs.decisions}/.`);
+      amendDecisionFile(p.paths.root, found.file, opts.text, date);
+      p.ledger.logEvent("adr.amended", { file: found.file, text: opts.text }, by);
+      deps.out(`Amended ${found.name} in ${found.file}.`);
     });
 
   adr
@@ -1075,6 +1126,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const budget = canOpen(p.ledger, config, "feature").budget;
       const holding = streams.filter((x) => holdsSlot(p.ledger, x)).length;
       deps.out(`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap ${config.maxStreams}; ${budget.reason})` : ""}.`);
+      for (const line of usageLines({ ...budget, reason: undefined })) deps.out(line);
       for (const x of streams) {
         const editor = activeEditor(p.ledger, x.id);
         const tasks = p.ledger.listTasks().filter((t) => t.stream_id === x.id);

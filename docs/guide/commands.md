@@ -38,7 +38,8 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid roadmap`: ROADMAP.md as a view of the ledger and GitHub.
 - `orchid roadmap render`: Render ROADMAP.md from the tasks, their milestones and issues. Prints it unless --write.
 - `orchid adr`: Decision records as GitHub issues (label adr), linked from the PRs that carry them out.
-- `orchid adr add <title>`: File a decision record. Without GitHub it is written to its own file in docs/decisions/ instead.
+- `orchid adr add <title>`: File a decision record. Without GitHub it is written to its own file in docs/decisions/ instead. Refused while one is open for the same task or topic: amend that one, or pass --supersedes.
+- `orchid adr amend <ref>`: Add to an open decision record instead of filing a new one: a comment on ADR issue <ref>, or a dated line in decision file <ref> (by name) without GitHub.
 - `orchid adr list`: Decision records on GitHub.
 - `orchid stream`: Streams: one branch in one worktree, one editing agent at a time.
 - `orchid stream open <name>`: Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode.

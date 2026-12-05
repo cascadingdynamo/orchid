@@ -62,9 +62,17 @@ describe("decisions as data", () => {
     const repo = repoWithDecisions();
     const err: string[] = [];
     const cli = (env: NodeJS.ProcessEnv, ...a: string[]) => runCli(a, { cwd: repo, env, out: () => undefined, err: (s) => err.push(s) });
-    expect(await cli({ ORCHID_ROLE: "worker" }, "adr", "add", "Retry policy", "--decision", "Failed jobs retry three times with exponential backoff.", "--topic", "job retries")).toBe(1);
-    expect(err.join("\n")).toMatch(/may repeat or contradict:[\s\S]*- 2026-12-01-retries \(same topic "job retries"\)/);
-    expect(await cli({ ORCHID_ROLE: "worker" }, "adr", "add", "Retry policy", "--decision", "Failed jobs retry three times with exponential backoff.", "--topic", "job retries", "--reason", "replaces both; a merge follows")).toBe(0);
+    // The same topic is open already: no reason gets past that, only amending or superseding.
+    expect(await cli({ ORCHID_ROLE: "worker" }, "adr", "add", "Retry policy", "--decision", "Failed jobs retry three times with exponential backoff.", "--topic", "job retries", "--reason", "replaces both")).toBe(1);
+    expect(err.join("\n")).toMatch(/2026-12-01-retries "Job retries" is already open for topic "job retries"/);
+    // Much the same text on another topic: a warning an agent needs a reason to pass.
+    err.length = 0;
+    expect(await cli({ ORCHID_ROLE: "worker" }, "adr", "add", "Retry policy", "--decision", "Failed jobs retry three times with exponential backoff.", "--topic", "retry policy")).toBe(1);
+    expect(err.join("\n")).toMatch(/may repeat or contradict:[\s\S]*- 2026-12-01-retries \(\d+% similar\)/);
+    expect(await cli({ ORCHID_ROLE: "worker" }, "adr", "add", "Retry policy", "--decision", "Failed jobs retry three times with exponential backoff.", "--topic", "retry policy", "--reason", "a policy, not the limit")).toBe(0);
+    // Superseding both is allowed, and marks them.
+    expect(await cli({ ORCHID_ROLE: "worker" }, "adr", "add", "Job retries v2", "--decision", "Five tries.", "--topic", "job retries", "--supersedes", "2026-12-01-retries", "--supersedes", "2026-12-03-retry-limit")).toBe(0);
+    expect(readDecisions(repo, DEFAULT_CONFIG.docs).filter((d) => d.topic === "job retries" && d.status === "active").map((d) => d.title)).toEqual(["Job retries v2"]);
   });
 });
 

@@ -31,7 +31,10 @@ Orchid uses the `gh` login on your machine and stores no GitHub token. Every
   select or text; missing ones are skipped). Needs `gh auth refresh -s project`.
 - **Decisions.** `orchid adr add` files an issue labelled `adr` (Context, Decision,
   Consequences); link it from the PR as `Decision: #n`. Without GitHub it is written to its own file in
-  docs/decisions/.
+  docs/decisions/. One record per decision: while an ADR is open for the same task or topic,
+  `adr add` refuses and names it. Change it with `orchid adr amend <n> --text "..."` (a comment
+  on the issue, or a dated line under Amendments in the file), or replace it with
+  `adr add ... --supersedes <n>`, which closes the old issue or marks the old file superseded.
 - **ROADMAP.md.** `orchid roadmap render --write` regenerates it from the ledger: phases,
   epics, each task's status and issue, and each section's text kept. Once generated, edit
   the issues and milestones instead; `next` no longer reads it for gaps.

@@ -292,6 +292,61 @@ describe("orchid github, roadmap and adr commands", () => {
     expect(note).toContain("## Decision\nOne file, no server.");
   });
 
+  it("refuses a second open ADR for the same task or topic unless it supersedes, and amends instead", async () => {
+    const dir = repo({ github: { repo: "me/app" } });
+    const gh = new FakeIssueSource();
+    await orchid(dir, ["task", "add", "T1", "Landing"], gh);
+    expect((await orchid(dir, ["adr", "add", "PR-only landing", "--decision", "Streams land through PRs.", "--task", "T1", "--topic", "stream landing"], gh)).out).toContain("Filed ADR #1");
+    expect(gh.issues.get(1)!.body).toContain("**Topic:** stream landing");
+
+    // Same task: refused, and told how to amend.
+    let r = await orchid(dir, ["adr", "add", "Landing hook", "--decision", "A hook blocks direct pushes.", "--task", "T1"], gh);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('ADR #1 "ADR: PR-only landing" is already open for task T1');
+    expect(r.err).toContain('orchid adr amend 1 --text "..."');
+    expect(r.err).toContain("--supersedes 1");
+    // Same topic, filed by anyone (read from the issue body): refused too.
+    r = await orchid(dir, ["adr", "add", "Landing again", "--decision", "PRs only.", "--topic", "Stream landing"], gh);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('for topic "stream landing"');
+    expect(gh.issues.size).toBe(1);
+
+    // Amend: a comment on the open ADR, no new issue.
+    r = await orchid(dir, ["adr", "amend", "1", "--text", "The hook is a guardrail; the owner may still push."], gh);
+    expect(r.code).toBe(0);
+    expect(gh.comments).toEqual([{ number: 1, body: expect.stringMatching(/^\*\*Amendment \(\d{4}-\d{2}-\d{2}\):\*\* The hook is a guardrail; the owner may still push\.$/) }]);
+    expect(gh.issues.size).toBe(1);
+    expect((await orchid(dir, ["adr", "amend", "9", "--text", "x"], gh)).err).toContain("No decision record #9");
+
+    // Superseding: the new one files, and the old one is closed with a pointer.
+    r = await orchid(dir, ["adr", "add", "Landing v2", "--decision", "Merge queue.", "--task", "T1", "--supersedes", "1"], gh);
+    expect(r.out).toContain("Filed ADR #2");
+    expect(gh.issues.get(2)!.body).toContain("**Supersedes:** #1");
+    expect(gh.issues.get(1)!.state).toBe("closed");
+    expect(gh.comments.at(-1)).toEqual({ number: 1, body: "Superseded by #2." });
+  });
+
+  it("amends and supersedes decision files when GitHub is off", async () => {
+    const plain = repo({});
+    const date = new Date().toISOString().slice(0, 10);
+    await orchid(plain, ["adr", "add", "Use SQLite", "--decision", "One file, no server.", "--topic", "storage"]);
+    const file = path.join(plain, "docs", "decisions", `${date}-use-sqlite.md`);
+    let r = await orchid(plain, ["adr", "add", "Use Postgres", "--decision", "A server.", "--topic", "storage", "--reason", "different"]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`${date}-use-sqlite "Use SQLite" is already open for topic "storage"`);
+    expect(r.err).toContain(`orchid adr amend ${date}-use-sqlite --text "..."`);
+
+    r = await orchid(plain, ["adr", "amend", `${date}-use-sqlite`, "--text", "WAL mode on."]);
+    expect(r.out).toBe(`Amended ${date}-use-sqlite in docs/decisions/${date}-use-sqlite.md.`);
+    await orchid(plain, ["adr", "amend", `${date}-use-sqlite`, "--text", "Busy timeout 5s."]);
+    expect(readFileSync(file, "utf8")).toContain(`## Amendments\n\n- ${date}: WAL mode on.\n- ${date}: Busy timeout 5s.\n`);
+
+    r = await orchid(plain, ["adr", "add", "Use Postgres", "--decision", "A server.", "--topic", "storage", "--supersedes", `${date}-use-sqlite`]);
+    expect(r.out).toBe(`Recorded "Use Postgres" in docs/decisions/${date}-use-postgres.md.`);
+    expect(readFileSync(file, "utf8")).toMatch(/status: superseded\nsuperseded-by: \d{4}-\d{2}-\d{2}-use-postgres/);
+    expect(readFileSync(path.join(plain, "docs", "decisions", `${date}-use-postgres.md`), "utf8")).toMatch(/status: active\nsupersedes: \d{4}-\d{2}-\d{2}-use-sqlite/);
+  });
+
   it("renders ROADMAP.md, and next stops reading it for gaps", async () => {
     const dir = repo({ github: { repo: "me/app" } });
     const gh = new FakeIssueSource();

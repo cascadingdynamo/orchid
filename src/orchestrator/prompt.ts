@@ -66,6 +66,8 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     `- Before deciding or redoing something, \`${cmd} recall <topic>\`: what was already decided, answered or tried.`,
     `- When the owner asks for something at a time ("every friday, summarize"), add it: \`${cmd} schedule add "<when>" <sweep|summary|what to do>\`.`,
     `- Nothing is deleted: \`${cmd} archive <paths> --reason "..."\` asks the owner, and files move to .archive/. New decisions: \`${cmd} adr add\` checks for duplicates; \`${cmd} decisions check\` finds pairs to merge.`,
+    `- One decision record per decision. To change or add to one, amend it: \`${cmd} adr amend <n> --text "..."\`; never file`,
+    "  a second ADR for the same task or topic (adr add refuses while one is open). A real replacement uses --supersedes <n>.",
     `- Skills: project know-how only, named orchid-<name>, extend before adding, at most the cap. Draft in .orchid/skills/drafts/<name>/SKILL.md and \`${cmd} skill propose\`; the owner approves.`,
     `- Questions for the human go through \`${cmd} question ask "..." --type <kind>\`, and nothing else reaches Discord:`,
     "  confirm (yes or no), choose with --options a,b,... (2 to 25), text (a typed answer, such as an edited plan), or",
@@ -88,7 +90,8 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
       "with an epic issue, and closes issues when their tasks are done. When you or a worker opens a PR, its description",
       "must say `Closes #<issue>` for each of the stream's tasks, `Plan: .orchid/plans/<task>.md`, and the decision it follows.",
       `Record a design decision with \`${cmd} adr add "<title>" --decision "..." --context "..." --task <id>\`, not only in a`,
-      "markdown file. Scope and priority edits made on GitHub win; the ledger follows them on the next sync.",
+      `markdown file, once: later changes are \`${cmd} adr amend <n> --text "..."\` on that issue, not new ADRs.`,
+      "Scope and priority edits made on GitHub win; the ledger follows them on the next sync.",
     );
   }
   if (config.roleNote) parts.push("", config.roleNote);

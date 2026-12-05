@@ -5,7 +5,9 @@
 `orchid.config.json` at the repository root. `orchid init` and `orchid setup` write one from a preset; every key has a default, so a file may hold only what differs. Why each setting exists is in [the decisions](../decisions/README.md).
 
 Settings for the scheduling features live in `orchid.config.json`: `enforcement`
-(`off`, `warn` or `block`; default `warn`), `maxStreams`, `lanes`, `usage`,
+(`off`, `warn` or `block`; default `warn`), `maxStreams`, `lanes`, `usage` (including the optional
+`usage.maxReadingAgeHours`, after which a saved usage reading stops counting; see
+[old readings](operations.md#readings-that-are-old-or-left-over)),
 `compactionsAllowed`, `pools`, `jobKinds`, `worktreeSetup`, `retryBudget`, `stallMinutes`,
 `followUpCap`, `github` and `forge` (see the GitHub guide for other hosts), `merge` (how streams land on main: `requirePr`, `requiredChecks`, `base`; see [Landing streams on main](merging.md)), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
 

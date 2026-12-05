@@ -22,7 +22,8 @@ no lockfile: none). Why it works this way is in
   `orchid stream update --worktree`) sets it up first. Two runs started at once install once:
   the second waits for the first, naming its pid and start time, for up to twice the `build`
   kind's `maxWaitMinutes`, then refuses with exit 75. A claim whose process is gone is taken
-  over at once. The holder renews its claim as each setup command starts; a claim not renewed
+  over at once. The holder renews its claim as each setup command starts and every minute while it
+  runs, and a setup record that cannot be read counts as absent (said, then set up again); a claim not renewed
   for that wait plus 10 minutes is taken over even if its pid looks alive (a reused pid can, on
   Windows). A holder whose claim was taken over does not record its result; it waits for the
   new holder's. `orchid stream setup <name>` waits for a live claim like `orchid run` does,

@@ -22,12 +22,13 @@ export interface ShellResult {
   stderr: string;
 }
 export interface Shell {
-  run(cmd: string, args: string[], cwd: string): ShellResult;
+  /** `env` replaces the inherited environment when given. */
+  run(cmd: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): ShellResult;
 }
 
 export const realShell: Shell = {
-  run(cmd, args, cwd) {
-    const r = spawnSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15 * 60_000 });
+  run(cmd, args, cwd, env) {
+    const r = spawnSync(cmd, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15 * 60_000 });
     return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? (r.error?.message ?? "") };
   },
 };

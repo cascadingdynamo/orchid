@@ -410,6 +410,7 @@ export function loadConfig(root: string): OrchidConfig {
   if (!(u.share >= 0)) throw new Error(`${CONFIG_FILE}: usage.share must be 0 or more`);
   if (!Number.isInteger(u.priority)) throw new Error(`${CONFIG_FILE}: usage.priority must be a whole number`);
   if (u.accountStreams !== undefined && !(Number.isInteger(u.accountStreams) && u.accountStreams >= 1)) throw new Error(`${CONFIG_FILE}: usage.accountStreams must be a whole number of at least 1`);
+  if (u.maxReadingAgeHours !== undefined && !(typeof u.maxReadingAgeHours === "number" && u.maxReadingAgeHours > 0)) throw new Error(`${CONFIG_FILE}: usage.maxReadingAgeHours must be a number above 0`);
   if (u.softLimit !== undefined && !(u.softLimit > 0 && u.softLimit <= u.hardLimit)) {
     throw new Error(`${CONFIG_FILE}: usage needs 0 < softLimit <= hardLimit`);
   }

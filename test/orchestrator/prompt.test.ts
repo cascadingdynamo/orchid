@@ -30,3 +30,15 @@ describe("the orchestrator prompt teaches how streams land", () => {
     expect(text).not.toContain("stream merge <s>");
   });
 });
+
+describe("the orchestrator prompt keeps one record per decision", () => {
+  it("says to amend an open ADR rather than file another, with GitHub and without", () => {
+    const plain = prompt(tempRepo());
+    expect(plain).toContain("One decision record per decision.");
+    expect(plain).toContain('adr amend <n> --text "..."');
+    expect(plain).toContain("--supersedes <n>");
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ github: { repo: "me/app" } }));
+    expect(prompt(repo)).toContain("later changes are `orchid adr amend <n> --text \"...\"` on that issue, not new ADRs.");
+  });
+});
