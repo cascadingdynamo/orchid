@@ -16,8 +16,9 @@ behaviour: `orchid docs find <topic>` returns only the matching sections.
 - Never delete a worktree or a branch automatically. Orphans are reported, not removed.
 - The Discord bot obeys only `DISCORD_OWNER_ID`. Secrets come from the environment and
   never go in the repo.
-- Keep dependencies small. Ask before adding a runtime dependency beyond better-sqlite3,
-  discord.js, commander, and the Claude Agent SDK.
+- Keep dependencies small. Ask before adding a runtime dependency beyond discord.js, commander, and the
+  Claude Agent SDK. SQLite is Node's built-in `node:sqlite`, opened only through
+  `src/db/sqlite.ts`; never add a native module (installs must not need a compiler).
 - Commits and pull requests carry no Co-Authored-By, generated-by, or other credit lines.
 
 ## Workflow

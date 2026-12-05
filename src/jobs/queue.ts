@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import Database from "better-sqlite3";
+import Database from "../db/sqlite.js";
 
 /**
  * The machine-wide queue behind `orchid run`. Memory and CPU are shared by every
@@ -128,7 +128,7 @@ CREATE INDEX IF NOT EXISTS history_kind ON history (kind, id);
 `;
 
 export class JobQueue {
-  readonly db: Database.Database;
+  readonly db: Database;
   private readonly probe: ProcessProbe;
   private readonly now: () => Date;
 

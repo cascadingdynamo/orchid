@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "../db/sqlite.js";
 
 export const AGENT_ROLES = ["orchestrator", "worker"] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
@@ -267,7 +267,7 @@ const MIGRATIONS: string[] = [
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
 /** The ledger's schema version, without migrating it. */
-export function schemaVersionOf(db: Database.Database): number {
+export function schemaVersionOf(db: Database): number {
   return db.pragma("user_version", { simple: true }) as number;
 }
 
@@ -276,7 +276,7 @@ export function schemaVersionOf(db: Database.Database): number {
  * ledger). `backup` runs first when an existing ledger is about to change, so a failed update can
  * be rolled back to it (a migration cannot be undone in place).
  */
-export function migrate(db: Database.Database, target: number = MIGRATIONS.length, backup?: (from: number) => void): void {
+export function migrate(db: Database, target: number = MIGRATIONS.length, backup?: (from: number) => void): void {
   const current = schemaVersionOf(db);
   if (current > MIGRATIONS.length) {
     throw new Error(

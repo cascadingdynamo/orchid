@@ -1,0 +1,101 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import Database from "../../src/db/sqlite.js";
+
+let dir: string;
+let db: Database;
+
+beforeEach(() => {
+  dir = mkdtempSync(path.join(os.tmpdir(), "orchid-sqlite-"));
+  db = new Database(path.join(dir, "t.db"));
+  db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+});
+
+afterEach(() => {
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const count = () => (db.prepare("SELECT COUNT(*) AS n FROM t").get() as { n: number }).n;
+
+describe("sqlite wrapper", () => {
+  it("binds positional and bare named parameters", () => {
+    db.prepare("INSERT INTO t (v) VALUES (?)").run("a");
+    db.prepare("INSERT INTO t (v) VALUES (@v)").run({ v: "b" });
+    expect((db.prepare("SELECT v FROM t ORDER BY id").all() as { v: string }[]).map((r) => r.v)).toEqual(["a", "b"]);
+    expect(db.prepare("SELECT v FROM t WHERE id = ?").get(99)).toBeUndefined();
+  });
+
+  it("commits a transaction and returns its value", () => {
+    const out = db.transaction((v: string) => {
+      db.prepare("INSERT INTO t (v) VALUES (?)").run(v);
+      return 7;
+    })("x");
+    expect(out).toBe(7);
+    expect(count()).toBe(1);
+    expect(db.inTransaction).toBe(false);
+  });
+
+  it("rolls back everything when the transaction throws", () => {
+    expect(() =>
+      db.transaction(() => {
+        db.prepare("INSERT INTO t (v) VALUES ('x')").run();
+        throw new Error("boom");
+      })(),
+    ).toThrow("boom");
+    expect(count()).toBe(0);
+    expect(db.inTransaction).toBe(false);
+  });
+
+  it("nests with savepoints: an inner throw caught outside keeps the outer work", () => {
+    db.transaction(() => {
+      db.prepare("INSERT INTO t (v) VALUES ('outer')").run();
+      try {
+        db.transaction(() => {
+          db.prepare("INSERT INTO t (v) VALUES ('inner')").run();
+          throw new Error("inner");
+        })();
+      } catch {
+        /* expected */
+      }
+      db.transaction(() => db.prepare("INSERT INTO t (v) VALUES ('inner2')").run())();
+    })();
+    expect((db.prepare("SELECT v FROM t ORDER BY id").all() as { v: string }[]).map((r) => r.v)).toEqual(["outer", "inner2"]);
+  });
+
+  it("an outer throw undoes committed inner work", () => {
+    expect(() =>
+      db.transaction(() => {
+        db.transaction(() => db.prepare("INSERT INTO t (v) VALUES ('inner')").run())();
+        throw new Error("outer");
+      })(),
+    ).toThrow("outer");
+    expect(count()).toBe(0);
+  });
+
+  it("immediate takes the write lock up front", () => {
+    const other = new Database(path.join(dir, "t.db"));
+    other.pragma("busy_timeout = 0");
+    try {
+      db.transaction(() => {
+        expect(() => other.exec("BEGIN IMMEDIATE")).toThrow(/locked|busy/i);
+      }).immediate();
+    } finally {
+      other.close();
+    }
+  });
+
+  it("pragma returns rows, or one value with simple", () => {
+    db.pragma("user_version = 3");
+    expect(db.pragma("user_version", { simple: true })).toBe(3);
+    expect(db.pragma("user_version")).toEqual([{ user_version: 3 }]);
+  });
+
+  it("close is safe to call twice", () => {
+    db.close();
+    expect(db.open).toBe(false);
+    expect(() => db.close()).not.toThrow();
+  });
+});
