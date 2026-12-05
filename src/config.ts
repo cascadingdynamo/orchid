@@ -86,10 +86,7 @@ export interface OrchidConfig {
     fileInbox?: boolean;
     /** Keep roadmap phases as milestones with epic issues (default true). */
     roadmap?: boolean;
-    /**
-     * Preview only: `orchid issues sync` prints what it would do and changes nothing (pass
-     * --apply to write), and the daemon does not sync. For a first run on an existing repo.
-     */
+    /** Preview only: `orchid issues sync` changes nothing without --apply, and the daemon does not sync. */
     dryRun?: boolean;
     /** A GitHub Projects (v2) board to mirror tasks onto. */
     project?: { owner: string; number: number };
@@ -100,13 +97,7 @@ export interface OrchidConfig {
    * name doesn't say. Each CLI keeps its own login, so Orchid stores no token.
    */
   forge?: { kind?: "github" | "gitlab" | "gitea"; host?: string; login?: string };
-  /**
-   * How streams land on main (`orchid stream pr`, `orchid stream merge`). `requirePr`: only
-   * through a PR with green required checks, never a local merge or a push to main; default on
-   * when the repository has an origin remote, a forge (github.repo) and CI files, else off.
-   * `requiredChecks`: the CI checks that must pass, used when the forge's branch protection
-   * can't be read. `base`: the branch streams merge into (default release.branch).
-   */
+  /** How streams land on main: docs/guide/merging.md. */
   merge?: { requirePr?: boolean; requiredChecks?: string[]; base?: string };
   /** Remind the owner once about a question left open this many minutes while the orchestrator is idle. 0 turns it off. */
   questionReminderMinutes: number;

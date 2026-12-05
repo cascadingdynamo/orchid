@@ -871,7 +871,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const p = open();
       const requirePr = opts.status === "merged" ? prRequired(p.paths.root, loadConfig(p.paths.root)) : undefined;
       if (requirePr?.on) {
-        // Here a stream reaches main only through its PR (#45): it must be merged on the forge.
         const config = loadConfig(p.paths.root);
         const pr = await currentPr(p.ledger, deps.pulls ?? requireForge(p.paths.root, config).pulls(), name);
         const branch = p.ledger.getStream(name)?.branch;

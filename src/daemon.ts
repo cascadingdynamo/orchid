@@ -64,7 +64,7 @@ export function loadProjects(file: string): ProjectEntry[] {
   });
 }
 
-/** Default channel names for project `name` when several projects share a server. */
+/** Channel names prefixed with project `name`'s slug (`app-inbox`), for several projects on one server. */
 export function prefixedChannels(name: string): ChannelNames {
   const slug = name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
   return Object.fromEntries(Object.entries(DEFAULT_CHANNELS).map(([k, v]) => [k, `${slug}-${v}`])) as unknown as ChannelNames;
@@ -84,9 +84,8 @@ export interface DaemonOptions {
   /** A Projects board, for tests; the real one comes from github.project. */
   board?: ProjectBoard;
   /**
-   * Called once an update is ready to apply: every orchestrator has checkpointed and stopped.
-   * `orchid supervise` exits with RESTART_CODE so its keeper applies the update. Without it, the
-   * daemon only says that a restart is due.
+   * Called once every orchestrator has checkpointed and stopped for an update: `orchid supervise`
+   * exits with RESTART_CODE so its keeper applies it. Without it, the daemon only says a restart is due.
    */
   onRestart?: () => void;
   /** Environment for the update state file (tests point it at a temporary folder). */
@@ -299,7 +298,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               compare: projectForge(root, cfg)?.compareUrl,
               publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases(),
               docs: () => checkDocs(root, cfg.docs).filter((f) => f.check === "stale" || f.check === "reference").map((f) => ({ file: f.file, message: f.message })),
-              // Like `orchid release`: green CI on the forge, and no commit pushed to main where PRs are required.
               ...releaseGates(root, cfg, () => {
                 const forge = options.forge?.(root) ?? requireForge(root, cfg);
                 return { pulls: forge.pulls(), ci: forge.ci() };

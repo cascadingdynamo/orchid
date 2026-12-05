@@ -201,7 +201,6 @@ const glMr = (r: RawGlMr): PullRequestInfo => ({
   headSha: r.sha,
 });
 
-/** Merge requests. GitLab has no list of required checks to read: the config's list stands in. */
 export class GlabPullRequests implements PullRequests {
   private readonly gl: Glab;
   constructor(repo: string, host?: string, run: CliRunner = execRunner, bin = "glab") {

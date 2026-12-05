@@ -8,7 +8,6 @@ import { prRequired } from "../streams/merge.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 
-/** How a finished stream reaches main: through its PR where the repository requires one (#45). */
 function landing(cmd: string, viaPr: boolean): string {
   if (!viaPr) return `Mark a stream merged with \`${cmd} stream update <s> --status merged\`.`;
   return (

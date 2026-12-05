@@ -62,7 +62,7 @@ function override(opts: { version?: string; bump?: string; pre?: string }): Rele
   return { version: opts.version, bump: opts.bump as ReleaseOverride["bump"], pre: opts.pre };
 }
 
-/** `orchid release`, `orchid release next` and `orchid release check`. */
+/** `orchid release` (gated on forge CI where PRs are required), `orchid release next` and `orchid release check`. */
 export function registerReleaseCommands(program: Command, ctx: Ctx): void {
   const { deps } = ctx;
   const shell = deps.shell ?? realShell;

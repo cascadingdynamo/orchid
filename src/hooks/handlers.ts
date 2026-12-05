@@ -376,11 +376,10 @@ function deny(reason: string): HookResult {
   };
 }
 
-/** Refuses `git merge` into main and `git push` to main when the repository requires PRs (#45). */
+/** Every role: where streams land through PRs, nothing lands on main locally, and workers never merge streams (#45). */
 function mainLandingGuard(payload: HookPayload, ctx: HookContext, command: string): HookResult | undefined {
   const root = ctx.project.paths.root;
   const cmd = ctx.config.hookCommand;
-  // Merging a stream waits for the owner, so a worker never runs it, however it is wrapped.
   if (/stream/.test(command) && runsStreamMerge(command, payload.cwd ?? root) && hookRole(payload, ctx) === "worker") {
     ctx.project.ledger.logEvent("guard.denied", { tool: "Bash", rule: "stream_merge", command: command.slice(0, 300) }, "hook");
     return deny(`Orchid: workers do not merge streams. Open or update the PR with \`${cmd} stream pr <stream>\`; the orchestrator merges it once the owner approves.`);
@@ -465,8 +464,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     if (guarded) return guarded;
   }
 
-  // Every role: Discord is Orchid's. An agent never posts there itself, with its own buttons or
-  // wording; it asks with `orchid question ask --type` and shares with `orchid image`.
+  // Every role: Discord is Orchid's; agents ask through `orchid question ask` and share with `orchid image`.
   if (tool === "Bash" || tool === "WebFetch") {
     const text = String(input.command ?? input.url ?? "");
     if (DISCORD_DIRECT.test(text)) {
@@ -478,7 +476,6 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     }
   }
 
-  // Every role: where streams land through PRs, nothing lands on main locally; workers never merge streams.
   if (tool === "Bash" && /git|stream/.test(String(input.command ?? ""))) {
     const refused = mainLandingGuard(payload, ctx, String(input.command));
     if (refused) return refused;

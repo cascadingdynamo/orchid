@@ -52,7 +52,6 @@ export interface Forge {
   issues(): IssueSource;
   ci(): CiSource;
   releases(): ReleasePublisher;
-  /** Pull (merge) requests, for landing streams on main. */
   pulls(): PullRequests;
 }
 

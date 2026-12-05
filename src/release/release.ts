@@ -19,10 +19,8 @@ import {
 } from "./version.js";
 
 /**
- * `orchid release`: the version from the commits since the last release tag, the changelog and
- * notes, the release commit and tag, the push, and the GitHub release. Also the consistency
- * check (version files, tag and changelog agree), which `orchid release check` and the
- * "versioning" standard run.
+ * `orchid release`: version, changelog, notes, commit, tag, push and forge release, gated on CI;
+ * and the consistency check that `orchid release check` and the "versioning" standard run.
  */
 
 function git(shell: Shell, root: string, args: string[]): string {
@@ -285,7 +283,7 @@ export function planRelease(o: { root: string; config: ReleaseConfig; shell: She
 // ---------------------------------------------------------------------------------------------
 // Consistency
 
-/** Where the version files, the latest tag and the changelog disagree, or a tag does not fit the scheme. */
+/** Each disagreement between the version files, the latest tag and the changelog, and a tag that does not fit the scheme. */
 export function checkVersioning(o: { root: string; config: ReleaseConfig; shell: Shell }): string[] {
   const { root, config, shell } = o;
   const out: string[] = [];
@@ -343,10 +341,7 @@ export interface RunReleaseOptions {
   /** Compute and gate, change nothing. */
   dryRun?: boolean;
   log?: (line: string) => void;
-  /**
-   * CI on the forge for the commit being released: why it is not green, or undefined when the
-   * required checks all passed on it. Nothing is released unless CI is green (ADR #47).
-   */
+  /** Why CI on the forge is not green for this commit, or undefined when it is (ADR #47). */
   ci?: (sha: string) => Promise<string | undefined>;
   /** Everything reaches the release branch through a PR (merge.requirePr): never push a commit to it. */
   landsThroughPr?: boolean;
@@ -403,8 +398,6 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
     if (notGreen) throw new Error(`CI on ${head.slice(0, 7)} is not green on the forge, so no release: ${notGreen}`);
     step(`CI on ${head.slice(0, 7)} is green on the forge.`);
   }
-  // Where streams land through PRs, a version-bump commit may not be pushed to the release
-  // branch directly: it has no PR and no CI of its own. Only a tag on a green commit is pushed.
   const bumps = versionFiles(root, config).some((f) => readFileVersion(root, f).version !== plan.version) || !!(config.changelog && plan.changelogSection);
   if (o.landsThroughPr && config.push && bumps) {
     const why =
