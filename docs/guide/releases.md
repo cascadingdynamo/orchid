@@ -38,7 +38,8 @@ override any key.
   - `--version 1.4.0` releases exactly that version. It must fit the scheme and be newer than the last release.
   - `--bump major|minor|patch` overrides what the commits say.
   - `--pre beta` cuts a prerelease on a channel.
-  - `--dry-run` computes and runs the checks but changes nothing.
+  - `--dry-run` computes and runs the checks but changes nothing. An agent's dry run stops at
+    the checks: they are project code, which never runs in Orchid's daemon.
   - `--no-push` commits and tags locally only.
 
 ## Releases through a PR
