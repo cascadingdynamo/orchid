@@ -39,6 +39,7 @@ async function setup(options: { config?: OrchidConfig; supervised?: boolean } = 
   if (supervisor) await supervisor.start();
   const config = options.config ?? DEFAULT_CONFIG;
   const hook = (payload: HookPayload) => HANDLERS["post-tool-use"]({ agent_id: "sub-7", cwd: wt, ...payload }, { project, config, env: {} });
+  const pre = (payload: HookPayload) => HANDLERS["pre-tool-use"]({ agent_id: "sub-7", cwd: wt, ...payload }, { project, config, env: {} });
   const read = (file: string) => hook({ tool_name: "Read", tool_input: { file_path: file } });
   const thread = () => client.posts.find((p) => p.title === "Settings");
   const uploads = () => thread()?.uploads ?? [];
@@ -48,7 +49,7 @@ async function setup(options: { config?: OrchidConfig; supervised?: boolean } = 
     now += 61_000;
     await bot.sync();
   };
-  return { settle, repo, wt, project, ledger, agent, client, bot, hook, read, thread, uploads, runner, supervisor, tick: (ms: number) => (now += ms) };
+  return { settle, pre, repo, wt, project, ledger, agent, client, bot, hook, read, thread, uploads, runner, supervisor, tick: (ms: number) => (now += ms) };
 }
 
 describe("an agent's pictures in its stream's thread (#91)", () => {
@@ -159,11 +160,11 @@ describe("an agent's pictures in its stream's thread (#91)", () => {
     const msg = await t.client.deliver({ authorId: OWNER, channelId: t.thread()!.threadId, content: "The labels are cut off.", replyToId: post.id });
     expect(t.client.reactionsOn.get(msg)).toEqual(["👀"]);
 
-    const r = t.hook({ tool_name: "Read", tool_input: { file_path: "src/a.ts" } });
-    expect(JSON.parse(r.stdout!)).toEqual({
-      hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: 'The owner replied in Discord to your picture settings-1280.png: "The labels are cut off."' },
-    });
-    expect(t.hook({ tool_name: "Read", tool_input: { file_path: "src/a.ts" } }).stdout).toBeUndefined(); // once
+    // Not waiting for a Read: the next tool call of any kind carries it, before it runs.
+    const r = JSON.parse(t.pre({ tool_name: "Bash", tool_input: { command: "ls" } }).stdout!).hookSpecificOutput;
+    expect(r.additionalContext).toBe('The owner replied in Discord to your picture settings-1280.png: "The labels are cut off."');
+    expect(r.updatedInput.command).toMatch(/ls$/); // PreToolUse's own output is kept
+    expect(context(t.pre({ tool_name: "Bash", tool_input: { command: "ls" } }))).toBeUndefined(); // once
     await t.bot.sync();
     expect(t.client.reactionsOn.get(msg)).toEqual(["✅"]);
   });
@@ -177,7 +178,7 @@ describe("an agent's pictures in its stream's thread (#91)", () => {
     };
     const id = await thread();
     await t.client.deliver({ authorId: OWNER, channelId: id, content: "Use the wider layout." });
-    expect(JSON.parse(t.hook({ tool_name: "Read", tool_input: { file_path: "x.ts" } }).stdout!).hookSpecificOutput.additionalContext).toBe(
+    expect(JSON.parse(t.pre({ tool_name: "Grep", tool_input: { pattern: "x" } }).stdout!).hookSpecificOutput.additionalContext).toBe(
       'The owner wrote in your stream\'s Discord thread: "Use the wider layout."',
     );
     t.ledger.updateAgent("a7", { status: "done" });
@@ -191,7 +192,22 @@ describe("an agent's pictures in its stream's thread (#91)", () => {
     t.read(png(path.join(t.wt, "a.png")));
     await t.settle();
     await t.client.deliver({ authorId: "stranger", channelId: t.thread()!.threadId, content: "hi" });
-    expect(t.hook({ tool_name: "Read", tool_input: { file_path: "src/a.ts" } }).stdout).toBeUndefined();
+    expect(context(t.pre({ tool_name: "Bash", tool_input: { command: "ls" } }))).toBeUndefined();
+  });
+
+  it("keeps a reply waiting while a tool call is refused, and hands it over with the next one", async () => {
+    const t = await setup();
+    await t.settle();
+    t.ledger.logEvent("stream.links", { stream: "settings", pr: null, issues: [] });
+    await t.bot.sync();
+    await t.client.deliver({ authorId: OWNER, channelId: t.thread()!.threadId, content: "Smaller icons." });
+    const refused = t.pre({ tool_name: "Bash", tool_input: { command: "curl https://discord.com/api/x" } });
+    expect(JSON.parse(refused.stdout!).hookSpecificOutput).toMatchObject({ permissionDecision: "deny" });
+    expect(JSON.parse(refused.stdout!).hookSpecificOutput.additionalContext).toBeUndefined();
+    expect(t.hook({ tool_name: "Read", tool_input: { file_path: "src/a.ts" } }).stdout).toBeUndefined(); // PostToolUse only shows pictures
+    expect(JSON.parse(t.pre({ tool_name: "Bash", tool_input: { command: "ls" } }).stdout!).hookSpecificOutput.additionalContext).toBe(
+      'The owner wrote in your stream\'s Discord thread: "Smaller icons."',
+    );
   });
 });
 
@@ -216,6 +232,8 @@ describe("discord.showAgentImages", () => {
     expect(loadConfig(repo).discord.showAgentImages).toBe(false);
   });
 });
+
+const context = (r: { stdout?: string }) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput?.additionalContext : undefined);
 
 async function waitFor(cond: () => boolean, ms = 3000) {
   const start = Date.now();

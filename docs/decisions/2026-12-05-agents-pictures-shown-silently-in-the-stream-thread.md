@@ -1,5 +1,5 @@
 ---
-description: The pictures agents open to check their work are posted silently in the stream's thread, grouped, deduplicated and capped; replies reach the agent through the PostToolUse hook.
+description: The pictures agents open to check their work are posted silently in the stream's thread, grouped, deduplicated and capped; replies reach the agent through PreToolUse.
 topic: agent pictures in Discord
 status: active
 areas: src/discord, src/hooks, src/ledger
@@ -26,7 +26,8 @@ Decided:
   saying when more show. The rate window is in the ledger, so a restart does not reset it.
 - **Replies**: before this, the owner's messages in a stream thread went nowhere. Now a reply to a
   picture goes to the agent that opened it, and any other message to the stream's running agent,
-  as an `agent.owner_note` event. The agent's next Read hands it over as `additionalContext`
+  as an `agent.owner_note` event. The agent's next tool call hands it over as `additionalContext` through
+  PreToolUse, which already runs before every tool (handlers.ts only wraps it: `withOwnerNotes`)
   (one transaction, so parallel tool calls never deliver a note twice) and logs
   `agent.owner_note_delivered`, which turns the owner's 👀 into ✅. With no running agent the
   orchestrator gets the message, like the question-card notes. Subagents cannot be messaged
@@ -39,6 +40,6 @@ Checked 2026-12-05 against code.claude.com/docs/en/hooks: PostToolUse fires insi
 `hookSpecificOutput.additionalContext`, which Claude Code places next to the tool result. The
 note is written as a plain statement, since imperative text there can read as prompt injection.
 
-The hook runs for Read only: look checks save pictures that agents then open with Read, and a hook
-process on every tool call costs too much. So an owner reply waits for the agent's next Read;
-agents read files often, and with none at work the orchestrator gets it.
+PostToolUse runs for Read only: look checks save pictures that agents then open with Read, and a
+second hook process on every tool call would cost too much. Replies ride on PreToolUse instead, so
+they never wait for a Read. A refused call keeps them waiting for the next one.
