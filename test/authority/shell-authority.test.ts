@@ -196,6 +196,43 @@ describe("shell authority: the same refusals for both roles", () => {
     for (const m of advice.matchAll(/`(git [^`]+)`/g)) if (!m[1]!.includes("reset")) expect(orch(m[1]!), m[1]).toBeUndefined();
   });
 
+  it("the checking agents' prompts send them to a worktree Orchid made, and quote only commands they may run there", async () => {
+    const { readdirSync, readFileSync, existsSync } = await import("node:fs");
+    const { git } = await import("../helpers.js");
+    const { Ledger } = await import("../../src/ledger/ledger.js");
+    const { requestBlindReview } = await import("../../src/streams/blind-review.js");
+    git(repo, "branch", "orchid/web");
+    const run = async (argv: string[], env: NodeJS.ProcessEnv = {}) => {
+      const out: string[] = [];
+      const code = await runCli(argv, { cwd: repo, env, out: (t) => out.push(t), err: (t) => out.push(t) });
+      return { code, out: out.join("\n") };
+    };
+    expect((await run(["stream", "open", "web", "--branch", "orchid/web"])).code).toBe(0);
+    const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    const head = requestBlindReview(l, "web", repo).head!;
+    l.close();
+    const orchEnv = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s1", ORCHID_SUPERVISED: "1" };
+    const reg = await run(["agent", "register", "--role", "worker", "--review", "web", "--json"], orchEnv);
+    expect(reg.code).toBe(0);
+    const dir = JSON.parse(reg.out).worktree_path as string;
+    expect(existsSync(path.join(dir, ".git"))).toBe(true);
+    expect(git(dir, "rev-parse", "HEAD")).toBe(head);
+    const brief = (await run(["review", "brief", "web"], orchEnv)).out;
+    expect(brief).toContain(dir);
+    expect(brief).not.toMatch(/git clone|scratch/);
+    const inReview = (c: string) => shellAuthorityProblem(c, { kind: "worker", root: repo, worktree: dir, cwd: dir });
+    expect(inReview(`cd ${dir} && npm test`)).toBeUndefined();
+    // Every command the prompts quote passes for the worker they are addressed to.
+    const texts = [brief, ...readdirSync(path.resolve("plugin/agents")).map((f) => readFileSync(path.resolve("plugin/agents", f), "utf8"))];
+    for (const text of texts) {
+      expect(text).not.toMatch(/git clone|scratch clone/);
+      for (const m of text.matchAll(/`((?:git|cd) [^`]+)`/g)) {
+        if (m[1]!.includes("<")) continue;
+        expect(inReview(m[1]!), m[1]).toBeUndefined();
+      }
+    }
+  });
+
   it("the PreToolUse hook refuses them too", async () => {
     const env = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s1", ORCHID_SUPERVISED: "1" };
     expect((await hook(repo, { tool_name: "Bash", tool_input: { command: ALIAS } }, env))?.permissionDecision).toBe("deny");

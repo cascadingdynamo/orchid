@@ -14,7 +14,8 @@ The test stays in the suite. If you cannot make it happen after an honest try, s
 `orchid task repro <task> --cant "<what you tried and what happened>"`.
 
 **Check before close.** `orchid task checklist <task>` prints the proof to re-run and every
-point of the issue. In a scratch clone of the default branch (`git clone -q --no-local <root> <tmp>`),
+point of the issue. In the worktree Orchid made for you on the default branch (registered with
+`orchid agent register --role worker --kind reviewer --verify <task>`; you stay inside it),
 re-run the proof, then check each point against what the code really does. Write the report in
 the shape the checklist prints: under `## Proof`, the command you ran `=>` what it printed; under
 `## Checklist`, `- [x] <point> => <evidence>` for a point that holds, `- [ ] <point> => <what is wrong>`

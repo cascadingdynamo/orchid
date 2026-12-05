@@ -9,7 +9,9 @@ import { decisionTopic, writeDecision } from "../docs/lean.js";
 import { projectForge, requireForge } from "../forge/forge.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { checkWorktree } from "../git/check-worktree.js";
+import { blindReview } from "../streams/blind-review.js";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
 import { gitState, normalizePath, type WorktreeSource } from "../git/worktrees.js";
@@ -335,9 +337,21 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--summary <text>", "short note on what the agent is doing")
     .option("--stream <id>", "stream the agent works in (default: its task's stream)")
     .addOption(new Option("--kind <kind>", "implementer edits; reviewer only reads").choices(["implementer", "reviewer"]).default("implementer"))
+    .option("--review <stream>", "a blind reviewer of this landed stream: Orchid makes its worktree, detached at the landed commit")
+    .option("--verify <task>", "a verifier of this task: Orchid makes its worktree, detached at the default branch")
     .option("--json", "print the agent as JSON")
     .action((opts) => {
       const p = open();
+      // A checking agent works in a worktree of its own, never the main checkout or a clone elsewhere.
+      if (opts.review || opts.verify) {
+        const cfg = loadConfig(p.paths.root);
+        const landed = `refs/remotes/${remoteOf(cfg)}/${baseOf(cfg)}`;
+        if (opts.verify) spawnSync("git", ["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { stdio: "ignore" });
+        const rev = opts.review ? (blindReview(p.ledger, opts.review)?.head ?? landed) : landed;
+        opts.worktree = checkWorktree(p.paths.root, opts.review ? `review-${opts.review}` : `verify-${opts.verify}`, rev);
+        opts.kind = "reviewer";
+        if (opts.verify) opts.task ??= opts.verify;
+      }
       if (opts.role === "worker" && idleHeld("starting a worker")) {
         taskExit = 1;
         return;
@@ -1397,7 +1411,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           deps.out(
             [
               ...(needsReproduction(p.ledger, t)
-                ? [`Reproduce issue #${t.issue} first: register an agent (--kind reviewer) and spawn the orchid:verifier subagent, never the implementer. It records \`${cmd} task repro ${t.id} --command "..." --output "..." --test "..."\`, or \`--cant "<why>"\`.`]
+                ? [`Reproduce issue #${t.issue} first: register an agent (\`${cmd} agent register --role worker --kind reviewer --verify ${t.id}\`) and spawn the orchid:verifier subagent, never the implementer. It records \`${cmd} task repro ${t.id} --command "..." --output "..." --test "..."\`, or \`--cant "<why>"\`.`]
                 : []),
               `Plan ${t.id}: ${t.title}${next.waiting ? ` (meanwhile ${next.waiting})` : ""}.`,
               `${next.exists ? "Its plan" : "Orchid drafted its plan from the roadmap"}: ${file}. Check Scope, Risk, Test plan and Files, delete the draft line if there is one, then run:`,

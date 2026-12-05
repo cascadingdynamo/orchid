@@ -114,6 +114,9 @@ twice. `orchid next` says when.
 Every stream that lands is reviewed blind: the `orchid:blind-reviewer` subagent gets only
 `orchid review brief <stream>`, the goal (its tasks and their issues' points) and the diff,
 pinned when the stream merged. It never sees the stream's notes, plans or handoffs. It works in
-a scratch clone, tries to break the change by running it, and reports only what it reproduced:
+a worktree of its own, which Orchid makes detached at the landed commit when the orchestrator
+registers it (`orchid agent register --role worker --kind reviewer --review <stream>`; a verifier
+gets one on the default branch with `--verify <task>`), beside the project in `<project>-checks/`.
+It tries to break the change by running it, and reports only what it reproduced:
 `orchid review finding <stream> --title ... --scenario ... --evidence ...`. Each finding becomes
 an inbox task whose issue carries the scenario and evidence. `orchid review done <stream>` ends it.

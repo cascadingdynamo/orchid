@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { checkWorktreePath } from "../git/check-worktree.js";
 import type { Command } from "commander";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -40,11 +42,11 @@ export function freshAgentWork(p: Project, cmd: string): string[] {
   const out: string[] = [];
   const toVerify = awaitingVerification(p.ledger);
   if (toVerify.length) {
-    out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier before their issues close: ${toVerify.slice(0, 3).map((t) => `${t.id} (issue #${t.issue})`).join(", ")}. Register an agent (--kind reviewer) and spawn the orchid:verifier subagent with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file <report>\`.`);
+    out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier before their issues close: ${toVerify.slice(0, 3).map((t) => `${t.id} (issue #${t.issue})`).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --verify <id>\` (Orchid makes its worktree on the default branch) and spawn the orchid:verifier subagent there with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file <report>\`.`);
   }
   const blind = pendingBlindReviews(p.ledger);
   if (blind.length) {
-    out.push(`Also: ${blind.length} landed stream(s) wait for a blind review: ${blind.slice(0, 3).map((r) => r.stream).join(", ")}. Register an agent (--kind reviewer) and spawn the orchid:blind-reviewer subagent with only the output of \`${cmd} review brief <stream>\`, nothing else.`);
+    out.push(`Also: ${blind.length} landed stream(s) wait for a blind review: ${blind.slice(0, 3).map((r) => r.stream).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --review <stream>\` (Orchid makes its worktree at the landed commit) and spawn the orchid:blind-reviewer subagent there with only the output of \`${cmd} review brief <stream>\`, nothing else.`);
   }
   return out;
 }
@@ -150,7 +152,8 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
     .description("What the blind reviewer sees: the goal and the diff, never the author's notes or plans.")
     .action((stream: string) => {
       const p = ctx.open();
-      deps.out(blindBrief(p.ledger, stream, loadConfig(p.paths.root).hookCommand));
+      const dir = checkWorktreePath(p.paths.root, `review-${stream}`);
+      deps.out(blindBrief(p.ledger, stream, loadConfig(p.paths.root).hookCommand, existsSync(dir) ? dir : undefined));
     });
   review
     .command("finding <stream>")

@@ -8,7 +8,7 @@ import { taskChecklist } from "./verify.js";
  * A blind adversarial review of every stream that lands. A fresh agent (the orchid:blind-reviewer
  * subagent) gets only the goal (the tasks and their issues' points) and the diff, never the
  * author's notes, plans or handoffs, so it cannot inherit their blind spots. It tries to break the
- * change by running it in a scratch clone, and reports only findings it reproduced, each with a
+ * change by running it in a worktree of its own (src/git/check-worktree.ts), and reports only findings it reproduced, each with a
  * failure scenario and the command that shows it. Each finding becomes an inbox task carrying that
  * evidence, which the record files as an issue.
  */
@@ -61,7 +61,7 @@ export function pendingBlindReviews(ledger: Ledger): BlindReview[] {
  * What the blind reviewer is given: the goal and the diff, nothing the author wrote about it.
  * Plans, stream notes, handoffs and agent summaries are left out on purpose.
  */
-export function blindBrief(ledger: Ledger, stream: string, cmd = "orchid"): string {
+export function blindBrief(ledger: Ledger, stream: string, cmd = "orchid", dir?: string): string {
   const r = blindReview(ledger, stream);
   const s = ledger.getStream(stream);
   if (!s) throw new Error(`No stream ${stream}.`);
@@ -77,7 +77,9 @@ export function blindBrief(ledger: Ledger, stream: string, cmd = "orchid"): stri
     "",
     "## The change",
     `- Diff: \`git diff ${range}\`${pr ? ` (PR #${pr.number}${pr.url ? `, ${pr.url}` : ""})` : ""}.`,
-    `- Work in a scratch clone, never the project's checkout: \`git clone -q --no-local <project root> <tmp dir>\`, then \`git checkout ${r?.head ?? "<head>"}\` and install there.`,
+    dir
+      ? `- Work in your own worktree, ${dir}, detached at ${r?.head?.slice(0, 10) ?? "the landed commit"}: install and run there, and nowhere else (not the project's checkout, no clone elsewhere).`
+      : `- Orchid makes your worktree, detached at the landed commit, when you are registered: \`${cmd} agent register --role worker --kind reviewer --review ${stream}\`. Install and run there, and nowhere else.`,
     "",
     "## Your job",
     "Break it. Run the code with inputs it does not expect, follow the undo and error paths, and check every goal point against what the diff really does.",
