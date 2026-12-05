@@ -48,6 +48,38 @@ describe("bashAllowed", () => {
     }
   });
 
+  it("refuses GNU abbreviations and unknown options for programs with a writing or running option", () => {
+    for (const cmd of [
+      "sed --i 's/a/Z/' f",
+      "sed --in-pl 's/a/Z/' f",
+      "sed -n --expr='w /tmp/out' p",
+      "sed -n --expr 'w /tmp/out' p",
+      "sed -n -e p --fil=script f",
+      "sed -n --sandbo p f",
+      "sort --o=/any/path x",
+      "sort --outp=/tmp/x x",
+      "sort --compress-prog=./evil.sh -S 1k big",
+      "sort -T /tmp x",
+      "sort --unknown x",
+      "uniq --sk=1 a b",
+      "uniq -X a",
+    ]) {
+      expect(bashAllowed(cmd, ["git", "orchid"]), cmd).toBe(false);
+    }
+    for (const cmd of [
+      "sed -n -e 1p -e 2p f",
+      "sed -n --expression=1p f",
+      "sed -nE 's/(a)/\\1/p' f",
+      "sed -n --quiet 1p f",
+      "sort -k2,2 -t, -rn x",
+      "sort --key=2 --numeric-sort -S 1k x",
+      "uniq -f 1 -c a",
+      "uniq --skip-fields=1 --count a",
+    ]) {
+      expect(bashAllowed(cmd, ["git", "orchid"]), cmd).toBe(true);
+    }
+  });
+
   it("lets a worker redirect output into its worktree only", () => {
     const wt = tempDir();
     expect(bashAllowed(`git log > ${wt}/log.txt`, ["git"], { worktree: wt })).toBe(true);
