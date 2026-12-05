@@ -1,4 +1,4 @@
-import { consumeAnswer, isYes } from "../ledger/answers.js";
+import { consumeAnswer, isYes, latestOwnerDecision } from "../ledger/answers.js";
 import { taskKind } from "../ledger/spec.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { execFileSync } from "node:child_process";
@@ -253,7 +253,7 @@ export function runHealthCheck(input) {
 }
 /** A plan's planned regressions count only once the owner approved them at planning (question tagged regression:<task>). */
 export function plannedApproved(ledger, task) {
-    return isYes(consumeAnswer(ledger, ledger.listQuestions().filter((x) => x.agent_id === `regression:${task.id}`).at(-1)));
+    return isYes(latestOwnerDecision(ledger, `regression:${task.id}`));
 }
 /** Failed ratchet checks and flagged gaming for a task: they share the task's retry budget. A missing health check is not a failure. */
 export function ratchetFailures(ledger, taskId) {

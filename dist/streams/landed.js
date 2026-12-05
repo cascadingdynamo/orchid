@@ -161,10 +161,12 @@ export function taskLanding(ledger, task, o = {}) {
     // Runs were recorded, but each on a commit main already had: the task made no commit of its own.
     const noneOwn = own.length === 0 && taskCommits(ledger, task.id).length > 0;
     const knownOff = noneOwn || (onBase.length > 0 && onBase.every((a) => a === false));
+    // A squash merge puts new commits on main, so the task's own commits never reach it: the
+    // stream's merged PR is the proof, with the commit the forge made.
+    if (o.pr?.merged && stream?.branch && !noneOwn)
+        return { landed: true, ...(o.pr.mergeCommitSha ? { commit: o.pr.mergeCommitSha } : {}) };
     if (!stream?.branch)
         return knownOff ? { landed: false } : { landed: true };
-    if (o.pr?.merged && !knownOff)
-        return { landed: true };
     return { landed: false, branch: stream.branch, pr: o.pr?.number };
 }
 export const revertKey = (revertStream) => `revert.of:${revertStream}`;

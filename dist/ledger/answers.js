@@ -1,7 +1,9 @@
+import { ownerAnswered } from "../authority/index.js";
 /** A yes from the owner: Approve, Approved, yes, y, ok. */
 export const YES = /^(y|yes|approve|approved|ok)$/i;
+/** The owner's yes: an answer from anyone else (or from before answered_by was kept) is no answer. */
 export function isYes(q) {
-    return !!q && q.status === "answered" && YES.test((q.answer ?? "").trim());
+    return ownerAnswered(q) && YES.test((q.answer ?? "").trim());
 }
 /**
  * Read a question in order to act on its answer. Every consumer of an answer goes through here
@@ -14,9 +16,20 @@ export function consumeAnswer(ledger, ref) {
     if (ref === undefined)
         return undefined;
     const q = typeof ref === "number" ? ledger.getQuestion(ref) : ledger.getQuestion(ref.id);
+    // An answer that is not the owner's moves nothing: the consumer sees the question as unanswered.
+    if (q?.status === "answered" && !ownerAnswered(q))
+        return { ...q, status: "open", answer: null };
     if (q?.status === "answered" && !q.acted_at) {
         ledger.markActed(q.id);
         return ledger.getQuestion(q.id);
     }
     return q;
+}
+/**
+ * The latest question Orchid asked under `tag` that still counts: open, or answered by the owner.
+ * Gates use it both to read the owner's answer and to tell whether to ask (again).
+ */
+export function latestOwnerDecision(ledger, tag, also = () => true) {
+    const q = ledger.listQuestions().filter((x) => x.agent_id === tag && also(x) && (x.status === "open" || ownerAnswered(x))).at(-1);
+    return consumeAnswer(ledger, q);
 }

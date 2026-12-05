@@ -118,7 +118,8 @@ export class GlabIssueSource {
     async findPullRequest(branch) {
         const rows = (await this.gl.api("GET", `${this.gl.project}/merge_requests`, { source_branch: branch, state: "all", order_by: "created_at", per_page: "5" }));
         const r = rows[0];
-        return r ? { number: r.iid, url: r.web_url, body: r.description ?? "", state: r.state === "opened" ? "open" : "closed", merged: r.state === "merged" } : undefined;
+        const sha = r?.state === "merged" ? r.squash_commit_sha || r.merge_commit_sha : undefined;
+        return r ? { number: r.iid, url: r.web_url, body: r.description ?? "", state: r.state === "opened" ? "open" : "closed", merged: r.state === "merged", ...(sha ? { mergeCommitSha: sha } : {}) } : undefined;
     }
     async access() {
         const problems = [];
@@ -178,6 +179,7 @@ const glMr = (r) => ({
     head: r.source_branch,
     base: r.target_branch,
     headSha: r.sha,
+    ...(r.state === "merged" && (r.squash_commit_sha || r.merge_commit_sha) ? { mergeCommitSha: (r.squash_commit_sha || r.merge_commit_sha) } : {}),
     labels: r.labels,
 });
 export class GlabPullRequests {

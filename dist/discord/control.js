@@ -6,6 +6,7 @@ import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
 import { progressLine, statusLabel } from "../streams/work-state.js";
 import { proveClaims } from "../streams/claims.js";
+import { discordActor, OWNER, ownerOnlyProblem } from "../authority/index.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
@@ -1245,7 +1246,7 @@ export class ControlBot {
             await this.client.endPoll(this.ids.inbox, ids.poll).catch(() => { });
         this.ledger.logEvent("question.poll_closed", { id: q.id, answer: answer ?? null, voted: answer !== undefined, why, counts });
         if (answer !== undefined) {
-            this.ledger.answerQuestion(q.id, answer);
+            this.ledger.answerQuestion(q.id, answer, OWNER);
             this.options.project.snapshot();
             return;
         }
@@ -1298,13 +1299,13 @@ export class ControlBot {
      */
     async settle(q, answer) {
         if (q.status === "open") {
-            this.ledger.answerQuestion(q.id, answer);
+            this.ledger.answerQuestion(q.id, answer, OWNER);
         }
         else {
             this.ledger.setSetting(`qchange:${q.id}`, undefined);
             if (answer === q.answer)
                 return this.redraw(q);
-            const r = this.ledger.changeAnswer(q.id, answer, this.changeWindowMs());
+            const r = this.ledger.changeAnswer(q.id, answer, this.changeWindowMs(), OWNER);
             if (r.outcome === "relay") {
                 this.ledger.setSetting(`qchanged:${q.id}`, r.from);
                 this.relayAboutCard(r.question, `The owner changed their answer to question #${q.id} ("${q.text}", ${this.links.messageUrl(this.ids.inbox, q.discord_message_id) ?? "in #inbox"}) from "${r.from}" to "${answer}" after it was acted on. ` +
@@ -1350,7 +1351,7 @@ export class ControlBot {
         return undefined;
     }
     async answerFromDiscord(id, userId, answer, reply) {
-        if (userId !== this.options.ownerId)
+        if (ownerOnlyProblem(discordActor(userId, this.options.ownerId), "question.answer"))
             return reply("Orchid only takes answers from its owner.");
         const q = this.ledger.getQuestion(id);
         const problem = this.answerProblem(q, id) ?? (!answer ? "The answer is empty." : q.options.length && !q.options.includes(answer) ? "That option no longer exists." : undefined);
@@ -1416,7 +1417,7 @@ export class ControlBot {
     }
     async onButton(press) {
         const { customId, userId, reply } = press;
-        if (userId !== this.options.ownerId)
+        if (ownerOnlyProblem(discordActor(userId, this.options.ownerId), "question.answer"))
             return reply("Orchid only takes answers from its owner.");
         if (customId === IDLE_RESUME) {
             // The notice's edit is the confirmation.

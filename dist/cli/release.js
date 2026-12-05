@@ -1,4 +1,5 @@
 import { projectForge, requireForge } from "../forge/forge.js";
+import { actor as callerOf, requireOwner } from "../authority/index.js";
 import { releaseGates } from "../streams/merge.js";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -76,8 +77,8 @@ export function registerReleaseCommands(program, ctx) {
         .option("--dry-run", "compute and run the checks; change nothing")
         .option("--no-push", "commit and tag locally only (no push, no GitHub release)")
         .action(async (opts) => {
-        if (deps.env.ORCHID_ROLE && !opts.dryRun)
-            throw new Error("Agents do not cut releases. Ask the owner, or preview with orchid release next.");
+        if (!opts.dryRun)
+            requireOwner(callerOf(deps.env), "release");
         const root = gitRoot(deps.cwd);
         const config = loadConfig(root);
         if (!config.release.enabled)

@@ -1,3 +1,4 @@
+import { ownerAnswered } from "../authority/index.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -117,7 +118,7 @@ export function fileFindings(ledger, candidates) {
  */
 export function applyPoll(ledger, config) {
     const promoted = [];
-    for (const q of ledger.listQuestions().filter((x) => x.agent_id?.startsWith("maintenance-poll:") && x.status === "answered")) {
+    for (const q of ledger.listQuestions().filter((x) => x.agent_id?.startsWith("maintenance-poll:") && ownerAnswered(x))) {
         if (ledger.getSetting(`poll.applied:${q.id}`))
             continue;
         ledger.setSetting(`poll.applied:${q.id}`, "1");

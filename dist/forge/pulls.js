@@ -10,6 +10,7 @@ const ghPull = (r) => ({
     head: r.head.ref,
     base: r.base.ref,
     headSha: r.head.sha,
+    ...(r.merged_at && r.merge_commit_sha ? { mergeCommitSha: r.merge_commit_sha } : {}),
     labels: r.labels?.map((l) => l.name),
 });
 /** GitHub through `gh api`. */
@@ -118,6 +119,7 @@ export class FakePullRequests {
         pr.merged = true;
         pr.state = "closed";
         pr.headSha = sha;
+        pr.mergeCommitSha ??= sha;
         this.onMerge?.({ ...pr });
     }
     async requiredChecks(branch) {

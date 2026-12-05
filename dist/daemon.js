@@ -596,7 +596,7 @@ export async function startDaemon(options) {
 export async function runAsOwner(root, argv) {
     const { runCli } = await import("./cli/app.js");
     const env = { ...process.env, ORCHID_ACTOR: "owner (Discord)" };
-    for (const k of ["ORCHID_ROLE", "ORCHID_TASK_ID", "ORCHID_SESSION_ID", "ORCHID_JOB_HELD"])
+    for (const k of ["ORCHID_ROLE", "ORCHID_TASK_ID", "ORCHID_SESSION_ID", "ORCHID_SUPERVISED", "ORCHID_JOB_HELD"])
         delete env[k];
     const lines = [];
     try {

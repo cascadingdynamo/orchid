@@ -151,21 +151,24 @@ async function advance(env, p, persist) {
     }
     return tagAndPublish(env, p);
 }
-/** The merged release commit as it is on main: itself after a merge, else the commit holding the same tree (a squash). */
-function releaseCommitOnMain(env, p, mainRef) {
+/**
+ * The merged release commit as it is on main: itself after a merge or fast-forward, else the
+ * commit the forge says its merge made (a squash). Matching trees instead could pick another
+ * commit that happens to hold the same files.
+ */
+async function releaseCommitOnMain(env, p, mainRef) {
     const { shell, root } = env;
     if (run(shell, root, ["merge-base", "--is-ancestor", p.headSha, mainRef]).ok)
         return p.headSha;
-    const tree = run(shell, root, ["rev-parse", `${p.headSha}^{tree}`]).out;
-    const log = run(shell, root, ["log", "--first-parent", "--format=%H %T", `${p.from}..${mainRef}`]).out;
-    return log.split("\n").map((l) => l.split(" ")).find(([, t]) => t && t === tree)?.[0];
+    const merged = (await env.pulls.get(p.pr))?.mergeCommitSha;
+    return merged && run(shell, root, ["merge-base", "--is-ancestor", merged, mainRef]).ok ? merged : undefined;
 }
 async function tagAndPublish(env, p) {
     const { shell, root, config, ledger } = env;
     const remote = remoteOf(config);
     const base = baseOf(config);
     run(shell, root, ["fetch", "-q", remote, base]);
-    const target = releaseCommitOnMain(env, p, `refs/remotes/${remote}/${base}`);
+    const target = await releaseCommitOnMain(env, p, `refs/remotes/${remote}/${base}`);
     if (!target)
         return `Release ${p.tag}: PR #${p.pr} is merged, but its release commit is not on ${remote}/${base} yet. Orchid looks again on the next pass.`;
     const existing = run(shell, root, ["rev-parse", "-q", "--verify", `refs/tags/${p.tag}^{commit}`]).out;

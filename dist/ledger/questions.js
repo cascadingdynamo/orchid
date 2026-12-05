@@ -235,8 +235,11 @@ function asker(agentId) {
  * 4. An open question from the same asker in much the same words is kept, and no new one is made.
  */
 export function planAsk(q, existing, rawText = q.text) {
+    // Only the asker's own questions are updated: an agent restating or reusing the subject of one
+    // of Orchid's questions ("selfcheck:T1") must not rewrite what the owner is asked to approve.
+    const mine = (x) => asker(x.agent_id) === asker(q.agent_id);
     for (const id of referencedQuestions(rawText)) {
-        const ref = existing.find((x) => x.id === id);
+        const ref = existing.find((x) => x.id === id && mine(x));
         if (!ref)
             continue;
         if (ref.status === "open")
@@ -247,7 +250,7 @@ export function planAsk(q, existing, rawText = q.text) {
     }
     const open = existing.filter((x) => x.status === "open");
     if (q.subject) {
-        const same = open.find((x) => x.subject === q.subject);
+        const same = open.find((x) => x.subject === q.subject && mine(x));
         if (same)
             return { do: "update", id: same.id, why: `it has the same subject (${q.subject})` };
     }

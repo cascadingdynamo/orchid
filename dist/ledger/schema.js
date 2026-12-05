@@ -259,6 +259,12 @@ const MIGRATIONS = [
   ALTER TABLE questions ADD COLUMN recommend_why TEXT;
   ALTER TABLE questions ADD COLUMN recommend_taken INTEGER;
   `,
+    // 8: who answered (src/authority): only the owner's answer moves a gate. Answers from before
+    // this was recorded cannot be told apart from an agent's (orchid question answer had no role
+    // check), so they stay NULL and count as nobody's; their gates ask again.
+    `
+  ALTER TABLE questions ADD COLUMN answered_by TEXT;
+  `,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 /** The ledger's schema version, without migrating it. */

@@ -1,3 +1,4 @@
+import { actor as callerOf, requireOwner } from "../authority/index.js";
 import { ACTORS, actorHeld, enterIdle, idleState, leaveIdle, switchKey } from "../actors/index.js";
 import { loadConfig } from "../config.js";
 /** `orchid idle` and `orchid actors`. */
@@ -5,8 +6,7 @@ export function registerActorCommands(program, ctx) {
     const { deps } = ctx;
     const who = () => deps.env.ORCHID_ACTOR || "owner";
     const ownerOnly = () => {
-        if (deps.env.ORCHID_ROLE)
-            throw new Error("Only the owner turns Idle on or off. Ask with `orchid question ask`.");
+        requireOwner(callerOf(deps.env), "idle");
     };
     program
         .command("idle [state]")

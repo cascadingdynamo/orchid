@@ -6,6 +6,7 @@ import { CANT_REPRODUCE_LABEL, cantReproduce, failsReproduction, regressedBy, re
 import { baseHead } from "../streams/landed.js";
 import { evidenceLines } from "../streams/blind-review.js";
 import { askOwnerOverride, ownerOverride } from "../ledger/override.js";
+import { markCreated } from "./issues.js";
 import { createHash } from "node:crypto";
 const closecheckTag = (task) => `closecheck:${task}`;
 /** One key per set of unchecked points, so a new verifier report asks again. */
@@ -176,6 +177,7 @@ export async function syncGitHub(ledger, config, source, options = {}) {
             const labels = [label, `lane:${t.lane}`, ...(t.severity !== "normal" ? [`severity:${t.severity}`] : []), ...(t.status !== "inbox" ? [QUEUED_LABEL] : []), ...(t.id.startsWith("BUG-") ? ["bug"] : [])];
             const issue = await source.create(`${t.title}`, issueBody(t, evidenceLines(ledger, t.id)), labels, t.milestone ? milestoneNumbers.get(t.milestone) : undefined);
             ledger.updateTask(t.id, { issue: issue.number });
+            markCreated(ledger, issue.number, t.id);
             // So the pull pass doesn't comment on what is already true.
             ledger.setSetting(`github.status:${t.id}`, t.status);
             r.created.push(t.id);
@@ -234,7 +236,8 @@ export async function syncGitHub(ledger, config, source, options = {}) {
             // Left open for the reporter to add detail; the close pass must not close it as not planned.
             ledger.setSetting(`github.closed:${t.id}`, "cant-reproduce");
             await source.addLabels(t.issue, [CANT_REPRODUCE_LABEL]);
-            await source.comment(t.issue, `Not reproduced, so Orchid is not working on this: ${cant.why} Add the steps that show it, and the owner can queue it again.`);
+            const unknown = cant.author === "unknown" ? " Orchid could not tell who filed this issue, so it is not treated as the owner's." : "";
+            await source.comment(t.issue, `Not reproduced, so Orchid is not working on this: ${cant.why}${unknown} Add the steps that show it, and the owner can queue it again.`);
         }
     });
     // A task Orchid closed that is open again (a bug that came back, a reverted task): reopen its issue.
@@ -419,6 +422,7 @@ export async function syncGitHub(ledger, config, source, options = {}) {
                 if (!epic) {
                     const issue = await source.create(`Epic: ${phase}`, `Roadmap phase "${phase}". Its tasks are the sub-issues; Orchid keeps them in step.`, [EPIC_LABEL, "epic"], milestoneNumbers.get(phase));
                     epic = issue.number;
+                    markCreated(ledger, epic);
                     ledger.setSetting(`github.epic:${phase}`, String(epic));
                     r.epics.push(phase);
                 }

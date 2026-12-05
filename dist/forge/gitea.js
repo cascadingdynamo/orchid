@@ -152,7 +152,7 @@ export class TeaIssueSource {
     async findPullRequest(branch) {
         const rows = (await this.t.api("GET", this.t.r("/pulls?state=all&sort=recentupdate&limit=50")));
         const r = rows.find((p) => p.head?.ref === branch);
-        return r ? { number: r.number, url: r.html_url, body: r.body ?? "", state: r.state, merged: !!r.merged } : undefined;
+        return r ? { number: r.number, url: r.html_url, body: r.body ?? "", state: r.state, merged: !!r.merged, ...(r.merged && r.merge_commit_sha ? { mergeCommitSha: r.merge_commit_sha } : {}) } : undefined;
     }
     async access() {
         const problems = [];
@@ -213,6 +213,7 @@ const teaPull = (r) => ({
     head: r.head.ref,
     base: r.base.ref,
     headSha: r.head.sha,
+    ...(r.merged && r.merge_commit_sha ? { mergeCommitSha: r.merge_commit_sha } : {}),
     labels: r.labels?.map((l) => l.name),
 });
 export class TeaPullRequests {

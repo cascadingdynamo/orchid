@@ -1,3 +1,4 @@
+import { taskChecklist, uncovered } from "./checklist.js";
 /**
  * Built, landed, verified: the one place that decides how far a finished task's work has got.
  * The ledger keeps its `done` status (the done gate's evidence is about the branch), but no
@@ -70,8 +71,18 @@ export function workState(ledger, task) {
         return undefined;
     if (!landingProof(ledger, task))
         return "built";
+    return isVerified(ledger, task) ? "verified" : "landed";
+}
+/**
+ * Whether the verifier's report shows the work holds: a proof it re-ran, at least one checked
+ * point, none that failed, and every point of the task's checklist covered. A report that checked
+ * nothing once counted as verified ([].every is true).
+ */
+export function isVerified(ledger, task) {
     const v = verification(ledger, task.id);
-    return v && v.points.every((p) => p.ok) ? "verified" : "landed";
+    if (!v || !v.proof?.trim() || !v.points.length || !v.points.every((p) => p.ok))
+        return false;
+    return uncovered(taskChecklist(ledger, task), v.points).length === 0;
 }
 /** The status to show for a task: its ledger status, with done shown as built, landed or verified. */
 export function statusLabel(ledger, task) {

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { actor } from "../authority/index.js";
 import { changedSinceBase } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
 import { gitState } from "../git/worktrees.js";
@@ -7,9 +8,14 @@ import { taskWorktree } from "../ledger/gates.js";
 import { isPromiseDoc, parseSelfCheck, recordSelfCheck, selfCheckProblems, selfCheckTemplate, taskDoneWhen } from "../ledger/selfcheck.js";
 import { blindBrief, finishBlindReview, pendingBlindReviews, recordFinding } from "../streams/blind-review.js";
 import { baseHead, baseOf } from "../streams/landed.js";
-import { awaitingVerification, CANT_REPRODUCE_LABEL, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
+import { awaitingVerification, CANT_REPRODUCE_LABEL, independenceProblem, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
 import { recordVerification, statusLabel } from "../streams/work-state.js";
-const actorOf = (deps) => deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "cli";
+/** Who runs the command: a worker is named by its session or worktree, so independence holds. */
+const callerHere = (deps, p) => actor(deps.env, p ? { agents: () => p.ledger.listAgents(), root: p.paths.root, cwd: deps.cwd } : {});
+const actorOf = (deps, p) => {
+    const who = callerHere(deps, p);
+    return who.kind === "owner" && !deps.env.ORCHID_ACTOR ? "cli" : who.id;
+};
 /** Work for fresh agents that `orchid next` mentions beside its answer: verifiers and blind reviewers. */
 export function freshAgentWork(p, cmd) {
     const out = [];
@@ -65,7 +71,7 @@ export function registerHonestyCommands(program, task, ctx) {
         const t = taskOf(p, id);
         if (!t.issue)
             throw new Error(`${id} did not come from an issue; there is nothing to reproduce.`);
-        const actor = actorOf(deps);
+        const actor = actorOf(deps, p);
         if (opts.cant) {
             const r = recordCantReproduce(p.ledger, t, opts.cant, actor, ownerFiled(p.ledger, t.issue));
             ctx.refresh();
@@ -73,7 +79,7 @@ export function registerHonestyCommands(program, task, ctx) {
         }
         if (!opts.command || !opts.output)
             throw new Error("Give --command and --output (what is wrong), or --cant <why>.");
-        recordReproduction(p.ledger, t, { command: opts.command, output: opts.output, test: opts.test, actor });
+        recordReproduction(p.ledger, t, { command: opts.command, output: opts.output, test: opts.test, actor }, callerHere(deps, p));
         ctx.refresh();
         deps.out(`${id}: issue #${t.issue} reproduced with \`${opts.command}\`${opts.test ? `; ${opts.test} stays in the suite` : ""}.`);
     });
@@ -103,13 +109,17 @@ export function registerHonestyCommands(program, task, ctx) {
         const p = ctx.open();
         const config = loadConfig(p.paths.root);
         const t = taskOf(p, id);
+        // The same rule as the reproduction: whoever worked on the task does not verify it.
+        const problem = independenceProblem(p.ledger, t, callerHere(deps, p));
+        if (problem)
+            throw new Error(problem);
         const report = parseVerification(readFileSync(path.resolve(deps.cwd, opts.file), "utf8"));
         if (!report.proof)
             throw new Error("The report has no ## Proof line: say what you re-ran on the default branch and what it printed.");
         const commit = opts.commit ?? baseHead(p.paths.root, config);
         if (!commit)
             throw new Error("Could not read the default branch's head here; pass --commit <sha>.");
-        recordVerification(p.ledger, id, { commit, proof: report.proof, points: report.points, actor: actorOf(deps) });
+        recordVerification(p.ledger, id, { commit, proof: report.proof, points: report.points, actor: actorOf(deps, p) });
         const left = uncheckedPoints(p.ledger, t, taskChecklist(p.ledger, t));
         ctx.refresh();
         deps.out(left.length ? `${id}: checked on ${commit.slice(0, 10)}; ${left.length} point(s) left, so the issue stays open: ${left.map((x) => `"${x}"`).join(", ")}.` : `${id}: every point checked on ${commit.slice(0, 10)}.`);

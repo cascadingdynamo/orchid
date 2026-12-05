@@ -1,5 +1,7 @@
-import { doneWhenLines, taskDoneWhen } from "../ledger/selfcheck.js";
+import { servesOf } from "../direction/record.js";
+import { uncovered } from "./checklist.js";
 import { verification, workState } from "./work-state.js";
+export { issueChecklist, taskChecklist } from "./checklist.js";
 /**
  * Issue verification by a fresh agent (the orchid:verifier subagent, never the task's implementer):
  * - intake: before an issue's task is made ready, the verifier reproduces the issue and records
@@ -27,14 +29,44 @@ function parse(raw) {
 export function reproduction(ledger, taskId) {
     return parse(ledger.getSetting(reproKey(taskId)));
 }
-/** Whether the task came from an issue and still needs the verifier to reproduce it. */
-export function needsReproduction(ledger, task) {
-    return !!task.issue && !reproduction(ledger, task.id) && !ledger.getSetting(cantKey(task.id));
+/**
+ * Whether a task is a bug fix: its issue is labelled `bug`, it is in the fix lane, or it serves an
+ * evidenced bug. Only a bug has a failure to reproduce; a feature has nothing to show failing.
+ */
+export function isBugTask(ledger, task) {
+    if (task.lane === "fix")
+        return true;
+    const labels = parse(task.issue ? ledger.getSetting(`github.labels:${task.issue}`) : undefined) ?? [];
+    if (labels.some((l) => l.toLowerCase() === "bug" || l.toLowerCase() === "kind:bug" || l.toLowerCase() === "lane:fix"))
+        return true;
+    return servesOf(ledger, task.id)?.kind === "bug";
 }
-export function recordReproduction(ledger, task, r) {
+/** Whether the task is a bug from an issue and still needs the verifier to reproduce it. */
+export function needsReproduction(ledger, task) {
+    return !!task.issue && isBugTask(ledger, task) && !reproduction(ledger, task.id) && !ledger.getSetting(cantKey(task.id));
+}
+/**
+ * Why `who` may not check `task` (reproduce it or verify it), or undefined when it may: the agent
+ * or session of anyone who worked on it is never its verifier. Who worked on it: the task's
+ * owner, the agents registered for it, and the implementers of its stream.
+ */
+export function independenceProblem(ledger, task, who) {
+    const workers = ledger
+        .listAgents()
+        .filter((a) => a.id === task.owner_agent || a.task_id === task.id || (!!task.stream_id && a.stream_id === task.stream_id && a.kind === "implementer"));
+    const ids = new Set([task.owner_agent, ...workers.map((a) => a.id)].filter((x) => !!x));
+    const sessions = new Set(workers.map((a) => a.session_id).filter((x) => !!x));
+    const me = [who.id, who.agent].filter((x) => !!x);
+    if (me.some((x) => ids.has(x)) || (who.session && (sessions.has(who.session) || ids.has(who.session)))) {
+        return `${who.agent ?? who.id} worked on ${task.id}; a fresh verifier (another agent and session) checks it.`;
+    }
+    return undefined;
+}
+export function recordReproduction(ledger, task, r, who = { id: r.actor }) {
     // The implementer is never the one who proves the problem exists.
-    if (task.owner_agent && r.actor === task.owner_agent)
-        throw new Error(`${r.actor} owns ${task.id}; a fresh verifier reproduces it.`);
+    const problem = independenceProblem(ledger, task, who);
+    if (problem)
+        throw new Error(problem);
     const full = { ...r, at: new Date().toISOString() };
     ledger.setSetting(reproKey(task.id), JSON.stringify(full));
     ledger.logEvent("task.reproduced", { task: task.id, issue: task.issue, command: r.command, test: r.test ?? null }, r.actor);
@@ -46,8 +78,10 @@ export function recordReproduction(ledger, task, r) {
  * blocked and the owner is asked what to do; it is never dropped.
  */
 export function recordCantReproduce(ledger, task, why, actor, ownerFiled) {
-    ledger.setSetting(cantKey(task.id), JSON.stringify({ why, actor, at: new Date().toISOString(), ownerFiled }));
-    ledger.logEvent("task.cant_reproduce", { task: task.id, issue: task.issue, why, ownerFiled }, actor);
+    // An issue whose author Orchid cannot tell is not the owner's, but it is said so, not dropped quietly.
+    const author = task.issue ? issueAuthor(ledger, task.issue) : "unknown";
+    ledger.setSetting(cantKey(task.id), JSON.stringify({ why, actor, at: new Date().toISOString(), ownerFiled, author }));
+    ledger.logEvent("task.cant_reproduce", { task: task.id, issue: task.issue, why, ownerFiled, author }, actor);
     if (ownerFiled) {
         const q = ledger.askQuestion({
             agent_id: reproTag(task.id),
@@ -66,41 +100,31 @@ export function recordCantReproduce(ledger, task, why, actor, ownerFiled) {
 export function cantReproduce(ledger, taskId) {
     return parse(ledger.getSetting(cantKey(taskId)));
 }
-/** Whether the issue's author is the owner: the forge login Orchid works as (`orchid github doctor`). */
-export function ownerFiled(ledger, issue) {
+/**
+ * Who filed an issue: the owner (the forge login Orchid works as, `orchid github doctor`, on an
+ * issue Orchid did not file itself), someone else, or unknown (no author or login synced yet).
+ * Unknown is never taken as the owner: that let an agent's issue pass as an owner request.
+ */
+export function issueAuthor(ledger, issue) {
     const author = ledger.getSetting(`github.author:${issue}`);
     const login = parse(ledger.getSetting("github.access"))?.login;
-    // Unknown author: treat as the owner's, so nothing of theirs is dropped by mistake.
-    return !author || !login || author === login;
+    if (!author || !login)
+        return "unknown";
+    // Orchid files issues as the same login (review findings, inbox tasks): those are its own.
+    const created = ledger.getSetting(`github.created:${issue}`);
+    if (created)
+        return created === "owner" ? "owner" : "other";
+    if (/\[bot\]$/.test(author))
+        return "other";
+    return author === login ? "owner" : "other";
 }
-/**
- * An issue body as a checklist: its bullets, numbered points and "Done when" lines, outside code
- * blocks. A body with none is one point, the issue's title.
- */
-export function issueChecklist(body, title) {
-    const text = (body ?? "").replace(/```[\s\S]*?```/g, "");
-    const points = [];
-    for (const line of text.split(/\r?\n/)) {
-        const b = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+?)\s*$/.exec(line);
-        if (b)
-            points.push(b[1]);
-    }
-    points.push(...doneWhenLines(text));
-    const unique = [...new Set(points.map((p) => p.trim()).filter(Boolean))];
-    return unique.length ? unique : [title];
+/** Whether the owner filed the issue; unknown authors and Orchid's own issues are not the owner's. */
+export function ownerFiled(ledger, issue) {
+    return issueAuthor(ledger, issue) === "owner";
 }
-/** The task's close checklist: its issue's points, then its plan's Done when lines. */
-export function taskChecklist(ledger, task, body) {
-    const issueBody = body ?? (task.issue ? ledger.getSetting(`github.body:${task.issue}`) : undefined) ?? undefined;
-    return [...new Set([...issueChecklist(issueBody, task.title), ...taskDoneWhen(ledger, task)])];
-}
-const norm = (s) => s.toLowerCase().replace(/[`*_"'.,:;!?()]/g, "").replace(/\s+/g, " ").trim();
 /** The checklist points the task's verification has not checked off. */
 export function uncheckedPoints(ledger, task, checklist) {
-    const v = verification(ledger, task.id);
-    if (!v)
-        return checklist;
-    return checklist.filter((p) => !v.points.some((x) => x.ok && (norm(x.text) === norm(p) || norm(p).includes(norm(x.text)) || norm(x.text).includes(norm(p)))));
+    return uncovered(checklist, verification(ledger, task.id)?.points ?? []);
 }
 /** Landed tasks with an issue whose verification is missing or incomplete: work for the verifier. */
 export function awaitingVerification(ledger) {
@@ -141,7 +165,8 @@ export function parseVerification(text) {
         const [claim, evidence] = at >= 0 ? [b[2].slice(0, at).trim(), b[2].slice(at + 2).trim()] : [b[2].trim(), ""];
         if (section === "proof" && !proof)
             proof = evidence ? `${claim} => ${evidence}` : claim;
-        else if (section === "checklist")
+        // A line with no claim names no point, so it checks nothing.
+        else if (section === "checklist" && claim)
             points.push({ text: claim, ok: b[1]?.toLowerCase() === "x" && !!evidence, evidence });
     }
     return { proof, points };

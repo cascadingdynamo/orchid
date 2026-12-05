@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { foundBy } from "../direction/record.js";
 export const fromRawComment = (c) => ({ author: c.user?.login ?? "unknown", at: c.created_at, body: c.body ?? "" });
 /**
  * The last `limit` comments on GitHub issue or pull request `number` (they share the issues
@@ -135,7 +136,7 @@ export class GhIssueSource {
         const owner = this.repo.split("/")[0];
         const rows = JSON.parse(await this.api(["-X", "GET", `repos/${this.repo}/pulls`, "-f", `head=${owner}:${branch}`, "-f", "state=all", "-f", "per_page=5"]));
         const r = rows[0];
-        return r ? { number: r.number, url: r.html_url, body: r.body ?? "", state: r.state, merged: !!r.merged_at } : undefined;
+        return r ? { number: r.number, url: r.html_url, body: r.body ?? "", state: r.state, merged: !!r.merged_at, ...(r.merged_at && r.merge_commit_sha ? { mergeCommitSha: r.merge_commit_sha } : {}) } : undefined;
     }
     comments(number, limit) {
         return ghComments((args) => this.api(args), this.repo, number, limit);
@@ -305,6 +306,10 @@ export async function syncIssues(ledger, source, label) {
             ledger.setSetting(`github.body:${issue.number}`, issue.body);
         if (issue.author && ledger.getSetting(`github.author:${issue.number}`) !== issue.author)
             ledger.setSetting(`github.author:${issue.number}`, issue.author);
+        // The labels, for what kind of task it is (a bug is reproduced before it is planned).
+        const labels = JSON.stringify(issue.labels);
+        if (ledger.getSetting(`github.labels:${issue.number}`) !== labels)
+            ledger.setSetting(`github.labels:${issue.number}`, labels);
         if (!task) {
             if (issue.state === "closed")
                 continue;
@@ -385,5 +390,15 @@ export async function publishPromoted(ledger, source, label, taskId) {
     const labels = [label, QUEUED_LABEL, `lane:${task.lane}`, ...(task.severity !== "normal" ? [`severity:${task.severity}`] : [])];
     const issue = await source.create(task.title, `Filed in Orchid as ${task.id}${task.parent ? ` (follow-up to ${task.parent})` : ""}.`, labels);
     ledger.updateTask(task.id, { issue: issue.number });
+    markCreated(ledger, issue.number, task.id);
     return issue.number;
+}
+/**
+ * Orchid filed this issue (as the owner's forge login), so its author says nothing about who
+ * asked. Kept as who the task came from: "owner" for a task the owner added, else "orchid"
+ * (issueAuthor in src/streams/verify.ts reads it).
+ */
+export function markCreated(ledger, issue, taskId) {
+    const by = taskId && foundBy(ledger, taskId) === "owner" ? "owner" : "orchid";
+    ledger.setSetting(`github.created:${issue}`, by);
 }

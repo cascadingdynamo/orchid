@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { actor as callerOf } from "../authority/index.js";
 import path from "node:path";
 import { loadConfig } from "../config.js";
 import { effectiveMode } from "../ledger/modes.js";
@@ -10,7 +11,7 @@ import { runLocation } from "./app.js";
 /** `orchid health`, `orchid ratchet`, `orchid task spike`, `orchid sweep` and `orchid standards`. */
 export function registerMaintenanceCommands(program, ctx) {
     const { deps } = ctx;
-    const actor = () => deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? deps.env.ORCHID_ROLE : "owner");
+    const actor = () => callerOf(deps.env).id;
     const health = program.command("health").description("Code health: budgets per metric, and ratchets where code is already outside them.");
     health
         .command("check", { isDefault: true })
@@ -81,7 +82,7 @@ export function registerMaintenanceCommands(program, ctx) {
         if (!task)
             throw new Error(`No task with id ${opts.task}`);
         const strict = effectiveMode(p.ledger, config, "ratchet", task) === "strict";
-        const r = requestException(p.ledger, { metric: metric, scope, task: task.id, reason: opts.reason, until: opts.until, strict, blocks: metricBlocks(config, metric) }, { owner: !deps.env.ORCHID_ROLE, actor: actor() });
+        const r = requestException(p.ledger, { metric: metric, scope, task: task.id, reason: opts.reason, until: opts.until, strict, blocks: metricBlocks(config, metric) }, { owner: callerOf(deps.env).kind === "owner", actor: actor() });
         ctx.refresh();
         deps.out(r.message);
         if (!r.granted && !r.question)

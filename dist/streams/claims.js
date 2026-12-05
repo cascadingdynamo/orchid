@@ -1,16 +1,22 @@
 import { landingProof, savedPr, workState } from "./work-state.js";
 /**
- * Claims in the orchestrator's words. Before its text is posted, each sentence that says a known
- * task, issue or PR is fixed, landed, done, merged or shipped is checked against the ledger:
- * - the work has landed: the claim gets its proof (the merged PR or the commit) when it lacks one;
- * - it has not: the claim is rewritten as "built, not landed" (or, for work not built yet, gets a
- *   note saying where it is). The owner's first self-run review: work was called done while it
- *   sat on unmerged branches.
- * Conservative on purpose: a sentence that names nothing Orchid knows, or that is about the
- * future or negated ("once it is merged", "not done yet"), is left alone.
+ * Claims in the orchestrator's words. Before its text is posted, each clause that names a known
+ * task, issue or PR together with a claim verb (fixed, landed, done, merged, shipped, completed,
+ * finished, resolved, closed) is checked against the ledger:
+ * - the work has landed: the clause gets its proof (the merged PR or the commit) when it lacks one;
+ * - it has not: the clause gets a short note saying where the work is, "(#12: built, not landed
+ *   yet)". The owner's first self-run review: work was called done while it sat on unmerged
+ *   branches.
+ * The orchestrator's words are never changed, only added to: swapping the verb once turned "I'm
+ * done reading the docs for #13" into "I'm built, not landed reading ...". A clause is a claim only
+ * when its subject and claim verb are in it, and a hedge ("not", "once", "will") counts only before
+ * that verb in the same clause, so "Done with #12 when CI went green" is a claim and "Once PR #40
+ * is merged, #12 closes" is not. Questions, and names Orchid does not know, are left alone.
  */
-const CLAIM = /\b(fixed|landed|done|merged|shipped|completed|finished|resolved)\b/i;
-const HEDGE = /\b(not|never|no longer|once|when|until|after|before|will|would|should|could|can|to be|if|waiting|pending|soon|next)\b|n't\b/i;
+const CLAIM = /\b(fixed|landed|done|merged|shipped|completed|complete|finished|resolved|closed)\b(?!\s+\w+ing\b)/i;
+const HEDGE = /\b(not|never|no longer|once|when|until|after|before|will|would|should|could|can|to be|if|unless|waiting|pending|soon|next)\b|n't\b/i;
+/** Where a clause ends: a comma or semicolon, or before a word that starts a new one. */
+const CLAUSE_BREAK = /[,;:]\s*|\s+(?=(?:when|once|until|after|before|if|unless|while|because|since|so|but|then)\b)/gi;
 const LINK = /https?:\/\/|\]\(/;
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function refsIn(ledger, sentence, tasks) {
@@ -41,48 +47,68 @@ function refsIn(ledger, sentence, tasks) {
     }
     return out;
 }
-/** Where a reference's work is: landed with its proof, or a short reason it is not. */
+/** Where a reference's work is: landed with its proof, or a short note on where it is. */
 function judge(ledger, ref, links) {
     if (!ref.tasks.length)
-        return ref.merged ? { landed: true, proof: ref.proof } : { landed: false, built: true, why: `${ref.name} is not merged` };
+        return ref.merged ? { landed: true, proof: ref.proof } : { landed: false, note: `${ref.name}: not merged yet` };
     const behind = ref.tasks.map((t) => ({ t, state: workState(ledger, t) })).filter((x) => x.state !== "landed" && x.state !== "verified");
     if (!behind.length)
         return { landed: true, proof: landingProof(ledger, ref.tasks[0], links.commit) };
-    const built = behind.every((x) => x.state === "built");
-    const where = (t) => {
-        const stream = t.stream_id ? ledger.getStream(t.stream_id) : undefined;
-        return stream?.branch ? ` on \`${stream.branch}\`` : "";
-    };
-    const why = behind.map(({ t, state }) => (state === "built" ? `${t.id} is built${where(t)}, not landed` : `${t.id} is ${t.status}`)).join("; ");
-    return { landed: false, built, why };
+    const { t, state } = behind[0];
+    if (state !== "built")
+        return { landed: false, note: `${ref.name}: ${t.status}, not built yet` };
+    const stream = t.stream_id ? ledger.getStream(t.stream_id) : undefined;
+    return { landed: false, note: `${ref.name}: built${stream?.branch ? ` on \`${stream.branch}\`` : ""}, not landed yet` };
 }
 const proofText = (p) => (p.url && !/^PR #/.test(p.label) ? `[${p.label}](<${p.url}>)` : p.label);
-function checkSentence(ledger, sentence, tasks, links) {
-    const claim = CLAIM.exec(sentence);
-    if (!claim || HEDGE.test(sentence))
-        return sentence;
-    const refs = refsIn(ledger, sentence, tasks);
+/** The clause with its proof or note added at its end, or undefined when it makes no claim. */
+function checkClause(ledger, clause, sentence, tasks, links) {
+    const claim = CLAIM.exec(clause);
+    if (!claim)
+        return undefined;
+    if (HEDGE.test(clause.slice(0, claim.index)))
+        return undefined;
+    const refs = refsIn(ledger, clause, tasks);
     if (!refs.length)
-        return sentence;
-    const verdicts = refs.map((r) => ({ r, v: judge(ledger, r, links) }));
-    const behind = verdicts.filter((x) => !x.v.landed);
-    if (!behind.length) {
+        return undefined;
+    const verdicts = refs.map((r) => judge(ledger, r, links));
+    const notes = verdicts.flatMap((v) => (v.landed ? [] : [v.note]));
+    let add;
+    if (notes.length)
+        add = notes.join("; ");
+    else {
         if (LINK.test(sentence) || /\bPR\s*#\d+|\bcommit\s+[0-9a-f]{7,}/i.test(sentence))
-            return sentence;
-        const proofs = [...new Set(verdicts.map((x) => (x.v.landed && x.v.proof ? proofText(x.v.proof) : undefined)).filter((p) => !!p))];
+            return undefined;
+        const proofs = [...new Set(verdicts.map((v) => (v.landed && v.proof ? proofText(v.proof) : undefined)).filter((p) => !!p))];
         if (!proofs.length)
-            return sentence;
-        const [, body, end] = /^([\s\S]*?)([.!]?\s*)$/.exec(sentence);
-        return `${body} (${proofs.join(", ")})${end}`;
+            return undefined;
+        add = proofs.join(", ");
     }
-    const notes = behind.map((x) => (x.v.landed ? "" : x.v.why)).join("; ");
-    if (behind.length === verdicts.length && behind.every((x) => !x.v.landed && x.v.built)) {
-        const rewritten = sentence.replace(CLAIM, "built, not landed");
-        const [, body, end] = /^([\s\S]*?)([.!]?\s*)$/.exec(rewritten);
-        return `${body} (Orchid: ${notes})${end}`;
+    const [, body, end] = /^([\s\S]*?)([.!]?\s*)$/.exec(clause);
+    return `${body} (${add})${end}`;
+}
+function checkSentence(ledger, sentence, tasks, links) {
+    if (/\?\s*$/.test(sentence) || !CLAIM.test(sentence))
+        return sentence;
+    // Split into clauses, keeping each break with the clause before it, then check each alone.
+    const parts = [];
+    let at = 0;
+    for (const m of sentence.matchAll(CLAUSE_BREAK)) {
+        if (m.index === 0)
+            continue;
+        parts.push(sentence.slice(at, m.index), m[0]);
+        at = m.index + m[0].length;
     }
-    const [, body, end] = /^([\s\S]*?)([.!]?\s*)$/.exec(sentence);
-    return `${body} (Orchid: ${notes})${end}`;
+    parts.push(sentence.slice(at));
+    let changed = false;
+    for (let i = 0; i < parts.length; i += 2) {
+        const after = checkClause(ledger, parts[i], sentence, tasks, links);
+        if (after !== undefined) {
+            parts[i] = after;
+            changed = true;
+        }
+    }
+    return changed ? parts.join("") : sentence;
 }
 /** Check every claim in `text`; see the module comment. */
 export function proveClaims(ledger, text, links = {}) {
