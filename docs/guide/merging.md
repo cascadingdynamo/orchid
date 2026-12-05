@@ -2,8 +2,8 @@
 
 <!-- orchid:description How a stream reaches main: orchid stream pr, orchid stream merge, required CI checks, the main-landing refusal and the release CI gate. -->
 
-Where a repository has an `origin` remote, a forge (`github.repo`) and CI files
-(`.github/workflows`, `.gitlab-ci.yml`, `.forgejo/workflows`, `.gitea/workflows` or Woodpecker),
+Where a repository has an `origin` remote, a forge (`github.repo`) and CI files (GitHub
+Actions workflows, GitLab CI, Forgejo or Gitea Actions, or Woodpecker),
 a stream reaches main only as a pull request with green CI. Nothing is merged or pushed to main
 locally, and nothing is released unless CI is green on the forge (issue #45, ADRs #46 and #47).
 Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge interface.

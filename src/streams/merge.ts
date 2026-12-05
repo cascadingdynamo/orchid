@@ -13,7 +13,9 @@ import { awaitingMerge, holdsSlot } from "./next.js";
  * done. Agents never get gh; `orchid stream pr` and `orchid stream merge` do the forge work.
  */
 
-type Config = Pick<OrchidConfig, "merge" | "github" | "forge" | "release" | "enforcement" | "gates">;
+/** What the landing rules read; prRequired and friends need only the first part. */
+type LandingConfig = Partial<Pick<OrchidConfig, "merge" | "github" | "forge" | "release">>;
+type Config = LandingConfig & Pick<OrchidConfig, "enforcement" | "gates">;
 
 /** Files that mean the repository runs CI on its forge. */
 const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", ".gitea/workflows", ".woodpecker.yml", ".woodpecker"];
@@ -36,14 +38,14 @@ export function ciFiles(root: string): string | undefined {
   return undefined;
 }
 
-export const remoteOf = (config: Config) => config.release?.remote ?? "origin";
-export const baseOf = (config: Config) => config.merge?.base ?? config.release?.branch ?? "main";
+export const remoteOf = (config: LandingConfig) => config.release?.remote ?? "origin";
+export const baseOf = (config: LandingConfig) => config.merge?.base ?? config.release?.branch ?? "main";
 
 /**
  * Whether streams must land through a PR: `merge.requirePr` when set, else on when the
  * repository has a remote, a forge and CI, since only then is there CI a local merge skips.
  */
-export function prRequired(root: string, config: Config): { on: boolean; why: string } {
+export function prRequired(root: string, config: LandingConfig): { on: boolean; why: string } {
   const set = config.merge?.requirePr;
   if (typeof set === "boolean") return { on: set, why: `merge.requirePr is ${set}` };
   const remote = remoteOf(config);
@@ -262,7 +264,7 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
 }
 
 /** After a merge on the forge: fetch main, and fast-forward the main checkout if it is on main and clean. */
-export function syncBase(root: string, config: Config): string {
+export function syncBase(root: string, config: LandingConfig): string {
   const remote = remoteOf(config);
   const base = baseOf(config);
   if (git(root, ["fetch", "-q", remote, base]) === undefined) return `Could not fetch ${remote}/${base}; pull it before merging main into other streams.`;
