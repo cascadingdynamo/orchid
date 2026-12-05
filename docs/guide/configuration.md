@@ -10,6 +10,41 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 ## Defaults
 
 <!-- orchid:generated config -->
+- `roadmap`: "ROADMAP.md"
+- `rules`: ["CLAUDE.md"]
+- `contextThreshold`: 0.6
+- `compactionsAllowed`: {"orchestrator":1,"stream":2}
+- `questionReminderMinutes`: 30
+- `maxStreams`: 4
+- `lanes`: {"fix":{"min":1},"feature":{"min":2}}
+- `usage`: {"mode":"pace","hardLimit":0.9,"pace":{"ignoreBelow":0.5,"fixOnlyBe...
+- `stallMinutes`: 20
+- `retryBudget`: 2
+- `repeatFailureLimit`: 3
+- `followUpCap`: 3
+- `bugs`: {"rootCauseAt":2,"testPattern":"(^|/)(test|tests|__tests__|spec)/|\...
+- `orchestratorEditable`: [".orchid/","ROADMAP.md","docs/"]
+- `requireLedgerEntryForAgents`: true
+- `hookCommand`: "orchid"
+- `boundaryMinFraction`: 0.15
+- `orchestratorBash`: ["git"]
+- `workerBash`: ["git","npm","npx","node","pnpm","yarn","pytest","python","python3"...
+- `allowedTools`: []
+- `allowApiBilling`: false
+- `enforcement`: "warn"
+- `gates`: {}
+- `reuse`: {"catalog":["src/**","lib/**","app/**","apps/**","packages/**"],"pr...
+- `checks`: {"patterns":[],"boundaries":[],"streamBoundaries":true,"duplicateMi...
+- `pools`: {"test":2,"heavy":1}
+- `updates`: {"pluginReload":"idle"}
+- `skillBash`: ["node","npx","python3","python","ls","cat","head","tail","wc","jq"...
+- `requiredPlugins`: []
+- `health`: {"baseline":"orchid.health.json","blockVanity":false,"include":"\\....
+- `docs`: {"map":[],"scan":["README.md","CLAUDE.md","AGENTS.md","ROADMAP.md",...
+- `maintenance`: {"share":0.2,"windowDays":7,"sweepDays":7,"pollWinners":2}
+- `standards`: ["risk-review"]
+- `contracts`: []
+- `jobKinds`: {"commit":{"pool":"test","patterns":[],"maxWaitMinutes":20},"test":...
 <!-- /orchid:generated -->
 
 ## Checks for a project like kinetic

@@ -3,6 +3,88 @@
 Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid <command> --help` for its options.
 
 <!-- orchid:generated commands -->
+- `orchid status`: Reconcile with git and live sessions, refresh STATE.md, and print the state.
+- `orchid reconcile`: Compare the ledger with git worktrees and live sessions, and fix agent statuses.
+- `orchid agent`: Register and update agents.
+- `orchid agent register`: Add an agent to the ledger and print its id.
+- `orchid agent update <id>`: Change an agent's fields. Only the options you pass change.
+- `orchid agent show <id>`: Print one agent as JSON.
+- `orchid task`: Add and update tasks.
+- `orchid task add <id> <title>`
+- `orchid task update <id>`
+- `orchid task promote <id>`: Owner only: take a task out of the inbox (inbox → planned).
+- `orchid task drop <id>`: Owner: drop a task (an inbox item not worth doing, for example).
+- `orchid task merge <id>`: Owner: fold a duplicate into another task.
+- `orchid task ready <id>`: planned → ready: checks .orchid/plans/<id>.md (Scope, Risk, Test plan, Files); high risk needs your approval.
+- `orchid task done <id>`: verifying → done: needs a passing `orchid run` on the task branch's head commit, from a clean tree.
+- `orchid task priority <id> <n>`: Set a task's priority; higher runs sooner within its lane.
+- `orchid task show <id>`: A task: status, stream, plan, risk, its effective gate mode, and its last runs and reviews.
+- `orchid task review <id>`: Record a review of the task's head commit (the orchid:reviewer subagent runs this). A strict task needs a clean adversarial one to be done; gaming flagged by a review counts as a failed attempt.
+- `orchid task spike <id>`: Mark a task as a spike: exploratory work that skips the ratchets, but cannot merge to main until they pass.
+- `orchid issues`: GitHub issues as intake (needs github.repo in orchid.config.json and a logged-in gh).
+- `orchid issues sync`: Pull issues labelled for Orchid in (queued, closes, retitles, milestones, priority:<n>), then file tasks as issues, keep milestones and epics, close finished issues with the PR linked, and update the Projects board.
+- `orchid github`: GitHub as the record: issues, milestones, epics and the Projects board.
+- `orchid github sync`: Same as `orchid issues sync`: pull issues in, then push tasks, phases and progress out.
+- `orchid github doctor`: Check what the gh login may do in the configured repository, and which parts of the sync will run.
+- `orchid roadmap`: ROADMAP.md as a view of the ledger and GitHub.
+- `orchid roadmap render`: Render ROADMAP.md from the tasks, their milestones and issues. Prints it unless --write.
+- `orchid adr`: Decision records as GitHub issues (label adr), linked from the PRs that carry them out.
+- `orchid adr add <title>`: File a decision record. Without GitHub it is appended to docs/decisions.md instead.
+- `orchid adr list`: Decision records on GitHub.
+- `orchid stream`: Streams: one branch in one worktree, one editing agent at a time.
+- `orchid stream open <name>`: Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode.
+- `orchid stream update <name>`: Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream.
+- `orchid stream note <name> <text>`: Add a line to the stream's notes, which every fresh agent in it reads.
+- `orchid stream list`
+- `orchid next`: What to work on next: continue a stream, open a new one, or wait (and why).
+- `orchid question`: Questions waiting on you.
+- `orchid question ask <text>`: Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README).
+- `orchid question answer <id> <answer>`
+- `orchid checkpoint`: Save decisions, next steps and a note to the ledger before a clear.
+- `orchid prompt`: Print the prompt a fresh orchestrator would get.
+- `orchid run [kind] [command]`: Run a test, build or check through the machine-wide queue and record it as evidence: orchid run test -- npm test. Start it in the background from an agent: a Bash call times out long before a busy queue does.
+- `orchid hook <name>`: Run a Claude Code hook (session-start, session-end, pre-compact, post-compact, subagent-start, subagent-stop, pre-tool-use). Reads the payload from stdin.
+- `orchid init`: Set up this repository for Orchid: config, roadmap, hooks, .gitignore and the ledger.
+- `orchid catalog`: What the code already has (components, icons, style tokens, utilities), so you reuse it instead of writing your own.
+- `orchid check`: Check what this branch adds: project pattern rules, module boundaries, and code copied from elsewhere. Records a "check" run as evidence.
+- `orchid image <file>`: Share a picture (PNG, JPEG, GIF or WebP, up to 8 MB), such as a UI screenshot, in Discord: the stream's thread, #inbox with a question, or #orchestrator.
+- `orchid gates`: The task and code gates.
+- `orchid gates report`: Per gate: how often block mode would have refused, which gates are quiet enough to move to block, and which streams could.
+- `orchid gates set <gate> <mode>`: Set a gate's mode ("all" for every gate) for a stream (off, warn, block) or a task (block, strict). Tightening applies at once; loosening a stream needs the owner, and a task never loosens.
+- `orchid gates show`: The modes in force: the project's, each stream's, and each open task's effective mode.
+- `orchid ci`: GitHub CI as evidence.
+- `orchid ci sync`: Record the GitHub checks on the task's head commit as a "ci" run (needs github.repo and a logged-in gh).
+- `orchid reuse`: Search before create.
+- `orchid reuse justify <file>`: Before a new file in a protected folder: name what you checked and why none of it fits.
+- `orchid bug`: Bugs by class: the same failure seen twice is one bug with two hits.
+- `orchid bug add [text]`: Report an error, stack trace or failing output (from the text, --file, or stdin). Recurrences are counted, not filed again.
+- `orchid bug list`
+- `orchid bug show <id>`
+- `orchid bug lesson <id> <text>`: Record what to remember from a fix. It goes into the owning stream's notes, which every new agent there reads.
+- `orchid bug wontfix <id>`: Owner only: stop tracking a bug; new hits are counted but nothing is filed.
+- `orchid bug report`: Recurring bug classes, the areas they come from, fixes that did not hold, and flaky tests.
+- `orchid discord`: Discord helpers.
+- `orchid discord setup`: Create the channels Orchid needs that your server lacks (#inbox, #orchestrator, #alerts, #activity and the tasks forum). Uses DISCORD_TOKEN and DISCORD_GUILD_ID.
+- `orchid update`: Update Orchid from origin/main: pull, build, smoke test, roll back on failure. With a supervisor running, it waits for a task boundary, checkpoints the orchestrator and restarts it.
+- `orchid health`: Code health: budgets per metric, and ratchets where code is already outside them.
+- `orchid health check`: Judge what this branch touched against the budgets and the baseline's bars, and record it for the done gate.
+- `orchid health baseline`: Measure this checkout and write the baseline: a bar for everything over budget today.
+- `orchid ratchet`: Ratchet bars and exceptions.
+- `orchid ratchet allow <metric> <scope>`: Ask for an exception: let a metric get worse in one file or area, with a reason. The owner's applies at once; an agent's asks the owner. Strict tasks get none.
+- `orchid ratchet list`: The baseline's bars and kept exceptions, and a task's last health check.
+- `orchid sweep`: The weekly health sweep: file maintenance candidates (largest files, hotspots, duplicates, untested areas, recurring bugs), apply the last poll, and post this week's.
+- `orchid standards`: Run the standard checks this project turned on (conventional-commits, docs-check, contract-kits). Wrap it as evidence: orchid run commit -- orchid standards.
+- `orchid standards run`
+- `orchid standards commit-msg <file>`: Check one commit message file; call it from a commit-msg hook.
+- `orchid docs`: Doc staleness and size: covered code, references, generated sections, last-verified markers.
+- `orchid docs check`: Flag docs whose code moved on, references to nothing, out-of-date generated sections, orphans and hubs that grew.
+- `orchid docs gen`: Rewrite the generated sections (<!-- orchid:generated commands|config|skills -->).
+- `orchid docs verify <files>`: Mark docs as checked against their code today (<!-- orchid:verified YYYY-MM-DD -->). Commit them.
+- `orchid docs size`: Lines, growth on this branch, the largest doc and staleness. Informational.
+- `orchid setup`: Set Orchid up for this project in a few answers: prerequisites, a preset, the Claude Code plugin, and Discord if you want it.
+- `orchid doctor`: Check everything Orchid needs on this machine and in this project, with how to fix each problem.
+- `orchid skills`: Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.
+- `orchid supervise`: Run the supervisor and the Discord bot until stopped (Ctrl+C).
 <!-- /orchid:generated -->
 
 ## Examples

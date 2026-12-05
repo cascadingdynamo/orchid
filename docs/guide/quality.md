@@ -71,7 +71,7 @@ and handoffs list "Redo-better candidates".
   it changes or `orchid docs verify <doc>` marks it checked. Stale docs become maintenance
   candidates.
 - **References.** Backticked paths, links and anchors, `npm run` scripts, `orchid` commands,
-  config keys and `name()` symbols must exist. History (`docs/decisions.md`, `docs/archive/`)
+  config keys and `name()` symbols must exist. History (`docs/decisions.md`, and any docs/archive folder)
   is exempt. Put `<!-- docs-check: ignore-next-line -->` (or `ignore-next-block`) before an
   example.
 - **Generated sections.** `<!-- orchid:generated commands|config|skills -->` blocks are

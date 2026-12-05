@@ -63,7 +63,7 @@ export function generators(program: Command): Generators {
     commands: () =>
       commandPaths(program)
         .filter((c) => c.path !== "help")
-        .map((c) => `- \`${c.usage}\`: ${c.description}`)
+        .map((c) => `- \`${c.usage}\`${c.description ? `: ${c.description}` : ""}`)
         .join("\n"),
     config: () =>
       Object.entries(DEFAULT_CONFIG)
