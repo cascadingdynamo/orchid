@@ -22,6 +22,11 @@ guards are safety rules, so `actors.hooks: false` is refused; what each does and
 
 `questions` sets two windows in minutes after you answer a question in Discord (0 turns each off): `changeWindowMinutes` (5) keeps the Change answer button, and `noteWindowMinutes` (10) lets Note and thread replies attach to the question; see [How you answer questions](questions.md#how-you-answer-questions).
 
+Paths in the config (the roadmap, rules, baselines, changelog, version files, docs globs) are
+relative to the repository. When an agent's command reads a worktree's config, each must stay
+inside the project and its worktrees, or the command is refused
+([agents act through the daemon](authority.md#agents-act-through-the-daemon)).
+
 `attribution` holds two switches for credit lines, both `true` by default: `claude` (Claude
 Code's lines) and `orchid` (a "via Orchid" line); see [Credit lines](attribution.md).
 

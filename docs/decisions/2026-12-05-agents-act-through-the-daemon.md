@@ -44,13 +44,20 @@ a push). Those had to move out of the agent's shell, into the one process that h
   the main checkout before opening or updating the PR; it now does so in the daemon, as do
   `stream merge`, `issues show`, `pr show` and every other forge read. Workers' commits stay local
   in their worktree: the branch is shared with the main checkout's refs, so the daemon pushes it.
-  Git hooks the daemon triggers (pre-push, post-checkout) come from the main checkout or the base
-  branch, landed work, never from an agent's unlanded branch.
 - **Only inside the project.** The daemon reads and writes with the owner's full access, so an
   agent's command acts only from a folder inside the main checkout or one of its git worktrees,
   and a file it names (`--file`, `docs verify`, a commit message) must lie there too, links
-  followed (`agentPath` in `src/authority/places.ts`). Otherwise a command would read past the
-  sandbox for it.
+  followed (`placeProblem` in `src/authority/places.ts`), the `<project>-checks/` folder counting
+  as the project. One check covers every command: each option or argument that names a path
+  (`--worktree`, `--file`, `--area`, file and path arguments) is judged before the command acts,
+  and so is every path in the orchid.config.json an agent's command reads (`configPaths`).
+  Otherwise a command would read or write past the sandbox for it.
+- **The daemon's git runs nothing from a worktree.** At start the daemon puts git's own
+  `GIT_CONFIG_*` overrides in its environment (`src/git/safe.ts`): `core.hooksPath` to nowhere,
+  `core.fsmonitor=false`, no `diff.external`, no `ext::` transport. They beat every config file
+  and reach every git the daemon starts, rather than a flag at each call site. Diff and filter
+  drivers need a definition in git config, which the sandbox keeps agents from writing. Agent
+  sessions get the environment without them, so their own commits still run the project's hooks.
 - **The forgery watch keeps working.** What an agent's command writes in the daemon's process is
   not noted as the daemon's own (`asAgentCall` in `src/authority/applied.ts`), so the watch judges
   it exactly as if the agent had run it in its own shell.

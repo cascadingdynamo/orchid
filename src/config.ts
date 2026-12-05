@@ -3,6 +3,8 @@ import { DEFAULT_RELEASE, releaseConfig, type ReleaseConfig } from "./release/co
 import { docsConfig, type DocsConfig } from "./docs/docs.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { inAgentCall } from "./authority/applied.js";
+import { placeProblem } from "./authority/places.js";
 import { DEFAULT_BUGS, type BugsConfig } from "./bugs/bugs.js";
 import { DEFAULT_REUSE, type ReuseConfig } from "./reuse/catalog.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS, type ChecksConfig, type PatternRule } from "./checks/rules.js";
@@ -497,7 +499,40 @@ export function loadConfig(root: string): OrchidConfig {
     }
     if (!(kind.pool in config.pools)) throw new Error(`${CONFIG_FILE}: jobKinds.${name} uses pool "${kind.pool}", which is not in pools`);
   }
+  // In an agent's command the daemon reads and writes these with the owner's access: a worktree's
+  // config may not point it outside the project (src/authority/places.ts).
+  if (inAgentCall()) {
+    for (const [key, value] of configPaths(config)) {
+      const problem = placeProblem(root, root, value.split(/[*?[{]/)[0] || ".", `${CONFIG_FILE}: ${key} (${value})`);
+      if (problem) throw new Error(problem);
+    }
+  }
   return config;
+}
+
+/**
+ * Every file, folder or glob in the config that Orchid reads or writes, by key. Globs are judged
+ * by the part before their first wildcard. `docs.external` is left out: it names paths outside
+ * the repository on purpose, which are never read.
+ */
+export function configPaths(config: OrchidConfig): [string, string][] {
+  const out: [string, string][] = [["roadmap", config.roadmap]];
+  const many = (key: string, values: unknown) => {
+    if (Array.isArray(values)) for (const v of values) if (typeof v === "string") out.push([key, v]);
+  };
+  many("rules", config.rules);
+  out.push(["health.baseline", config.health.baseline]);
+  if (config.health.metrics.coverage.summary) out.push(["health.metrics.coverage.summary", config.health.metrics.coverage.summary]);
+  if (config.release.changelog) out.push(["release.changelog.file", config.release.changelog.file]);
+  if (Array.isArray(config.release.files)) for (const f of config.release.files) out.push(["release.files", typeof f === "string" ? f : f.path]);
+  out.push(["docs.decisions", config.docs.decisions]);
+  for (const k of ["scan", "history", "hubs", "describe"] as const) many(`docs.${k}`, config.docs[k]);
+  for (const area of config.docs.map ?? []) {
+    many("docs.map.code", area.code);
+    many("docs.map.docs", area.docs);
+  }
+  many("identity.ui", config.identity.ui);
+  return out.filter(([, v]) => typeof v === "string");
 }
 
 /**
