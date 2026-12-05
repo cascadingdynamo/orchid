@@ -7,6 +7,7 @@ import type { HumanTicket } from "../supervisor/supervisor.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
 import { progressLine, statusLabel } from "../streams/work-state.js";
+import { proveClaims } from "../streams/claims.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { answerBadge, answerFromReply, questionButtons, questionText } from "./question-view.js";
 import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
@@ -556,7 +557,9 @@ export class ControlBot {
   private async postAnswer(m: Pick<ChatMessage, "channelId" | "id">, reply: string, mode: "new" | "revise", since: number): Promise<void> {
     await this.sync(); // the turn's questions get their cards, so they can be linked
     const edit = /^\s*\[edit-last\]\s*/i.exec(reply);
-    let text = this.linkRefs(edit ? reply.slice(edit[0].length) : reply);
+    // A claim that work is fixed or landed carries its proof, or is rewritten (src/streams/claims.ts).
+    const proved = proveClaims(this.ledger, edit ? reply.slice(edit[0].length) : reply, { commit: (sha) => this.links.commitUrl(sha) });
+    let text = this.linkRefs(proved.text);
     const asked = [
       ...new Set(
         this.ledger

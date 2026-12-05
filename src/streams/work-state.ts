@@ -77,7 +77,7 @@ export function verification(ledger: Ledger, taskId: string): Verification | und
 }
 
 /** What proves the task's work is on the default branch, if anything does. */
-export function landingProof(ledger: Ledger, task: Task, commitUrl?: (sha: string) => string): Proof | undefined {
+export function landingProof(ledger: Ledger, task: Task, commitUrl?: (sha: string) => string | undefined): Proof | undefined {
   const rec = parse<{ pr?: { number: number; url: string }; commit?: string }>(ledger.getSetting(landedKey(task.id)));
   const stream = task.stream_id ? ledger.getStream(task.stream_id) : undefined;
   const pr = rec?.pr ?? (stream?.status === "merged" && task.stream_id ? savedPr(ledger, task.stream_id) : undefined);

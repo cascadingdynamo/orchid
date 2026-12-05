@@ -183,6 +183,18 @@ describe("ControlBot", () => {
     await t.supervisor!.stop();
   });
 
+  it("rewrites the orchestrator's unproven fixed claim as built, not landed, before it is posted", async () => {
+    const t = await setup({ supervised: true });
+    t.ledger.addStream({ id: "lex", branch: "orchid/lex" });
+    t.ledger.addTask({ id: "L1", title: "Lexer", status: "done", stream_id: "lex" });
+    await waitFor(() => !t.supervisor!.status().turnActive, "first turn");
+    await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "L1 is fixed." });
+    await waitFor(() => t.client.inChannel("orchestrator").some((m) => m.content.startsWith("heard:")), "reply");
+    const reply = t.client.inChannel("orchestrator").find((m) => m.content.startsWith("heard:"))!.content;
+    expect(reply).toBe("heard: L1 is built, not landed (Orchid: L1 is built on `orchid/lex`, not landed).");
+    await t.supervisor!.stop();
+  });
+
   it("posts one line per task event, naming the task and stream, and keeps one board edited in place", async () => {
     const t = await setup({});
     t.ledger.addStream({ id: "math", lane: "feature", owned_paths: ["src/math/"], branch: "feat/math" });
