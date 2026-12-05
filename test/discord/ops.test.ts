@@ -258,7 +258,7 @@ describe("Waiting on you", () => {
     await t.client.press(card, `q:${q.id}:approve`, OWNER);
     expect(waiting()).toHaveLength(1);
     expect(waiting()[0]!.content).toContain("Nothing needs you right now.");
-    expect(t.client.statuses.at(-1)).toBe("idle");
+    expect(t.client.statuses.at(-1)).toBe("stopped");
   });
 });
 

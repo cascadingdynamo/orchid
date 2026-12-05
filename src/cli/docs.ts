@@ -8,6 +8,7 @@ import { checkDocs, docAreas, formatDocFinding, markVerified, regenerate, sizeRe
 import { loadCatalog } from "../reuse/catalog.js";
 import { orchidRoot } from "../update/update.js";
 import type { CliDeps } from "./app.js";
+import { ACTORS, switchKey } from "../actors/index.js";
 
 /** `orchid <path>` for every visible command, with its description. */
 export function commandPaths(program: Command): { path: string; usage: string; description: string }[] {
@@ -28,7 +29,7 @@ export function commandPaths(program: Command): { path: string; usage: string; d
 /** Every config key as a dotted path; open records (gates, lanes, ...) as `key.*`. */
 export function configKeys(): Set<string> {
   const keys = new Set<string>();
-  const open = new Set(["gates", "lanes", "pools", "jobKinds", "health.metrics", "maintenance", "github", "claudeCode", "docs.maxLines", "usage", "release.types", "release.changelog.sections", "release.files", "release.prerelease"]);
+  const open = new Set(["gates", "lanes", "pools", "jobKinds", "health.metrics", "maintenance", "github", "claudeCode", "docs.maxLines", "usage", "release.types", "release.changelog.sections", "release.files", "release.prerelease", "actors", "idle"]);
   const walk = (obj: unknown, prefix: string) => {
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) return;
     for (const [k, v] of Object.entries(obj)) {
@@ -74,6 +75,7 @@ export function generators(program: Command, root: () => string = () => process.
         })
         .join("\n"),
     skills: bundledSkills,
+    actors: () => ACTORS.map((a) => `- \`${switchKey(a.name)}\` (${a.label}; ${a.kind}; ${a.every}): ${a.does} Off: ${a.off}`).join("\n"),
     "doc-index": () => docIndex(root(), loadConfig(root()).docs),
     "decision-index": () => decisionIndex(root(), loadConfig(root()).docs),
   };

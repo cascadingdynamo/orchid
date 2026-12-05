@@ -125,7 +125,7 @@ describe("TraceBatch", () => {
 describe("What acts on its own (docs)", () => {
   it("names every actor and its switch in the operations guide and the configuration reference", () => {
     const root = path.resolve(__dirname, "../..");
-    const ops = readFileSync(path.join(root, "docs/guide/operations.md"), "utf8");
+    const ops = readFileSync(path.join(root, "docs/guide/actors.md"), "utf8");
     const cfg = readFileSync(path.join(root, "docs/guide/configuration.md"), "utf8");
     for (const a of ACTORS) {
       expect(ops, a.name).toContain(`actors.${a.name}`);
