@@ -8,7 +8,7 @@
     { "name": "github", "code": ["src/github/**", "src/forge/**"], "docs": ["docs/guide/github.md"] },
     { "name": "quality", "code": ["src/maintenance/**", "src/docs/**", "src/ledger/gates.ts", "src/ledger/modes.ts", "src/checks/**"], "docs": ["docs/guide/quality.md", "docs/principles.md"] },
     { "name": "identity", "code": ["src/identity/**", "src/reuse/**"], "docs": ["docs/guide/quality.md"] },
-    { "name": "operations", "code": ["src/schedule/**", "src/sandbox/**", "src/archive/**", "src/recall/**", "src/skills/manage.ts", "src/docs/decisions.ts", "src/cli/ops.ts"], "docs": ["docs/guide/operations.md"] },
+    { "name": "operations", "code": ["src/schedule/**", "src/sandbox/**", "src/archive/**", "src/recall/**", "src/skills/manage.ts", "src/docs/decisions.ts", "src/cli/ops.ts"], "docs": ["docs/guide/operations.md", "docs/guide/test-locally.md"] },
     { "name": "building", "code": ["src/ledger/spec.ts", "src/ledger/warnings.ts", "src/ledger/review.ts", "src/maintenance/comments.ts", "src/maintenance/modularity.ts", "src/maintenance/diff.ts", "src/docs/lean.ts", "src/setup/principles.ts", "src/setup/hotspots.ts"], "docs": ["docs/guide/building-well.md"] },
     { "name": "branches", "code": ["src/git/branches.ts"], "docs": ["docs/guide/branches.md"] },
     { "name": "direction", "code": ["src/direction/**", "src/cli/direction.ts"], "docs": ["docs/guide/direction.md"] },

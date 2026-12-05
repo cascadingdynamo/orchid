@@ -57,4 +57,9 @@ behaviour: `orchid docs find <topic>` returns only the matching sections.
   `src/docs/` doc staleness and size; `src/setup/` `orchid setup`, `orchid doctor`, the
   secrets file; `src/release/` versions from commits, `orchid release` and milestone releases;
   `src/identity/` the asset catalog and the identity gate (search notes, look tests, screenshots).
+- `src/schedule/` scheduled jobs (plain-English times, usage forecast); `src/sandbox/` Docker and
+  SSH sandboxes for stream commands; `src/archive/` archive-not-delete; `src/recall/`
+  `orchid recall`; `src/skills/manage.ts` skill proposals, usage and retiring;
+  `src/docs/decisions.ts` decisions as data. Orchid never deletes a project file: it archives,
+  with the owner's approval (docs/guide/operations.md).
 - `test/` vitest suites, mirroring `src/`.
