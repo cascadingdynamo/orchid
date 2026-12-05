@@ -73,7 +73,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "*",
+        "matcher": "Read",
         "hooks": [
           {
             "type": "command",

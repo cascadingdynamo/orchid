@@ -2,9 +2,10 @@ import { ownerNotesText, seeAgentImage, takeOwnerNotes } from "../ledger/agent-i
 import type { HookContext, HookPayload, HookResult } from "./handlers.js";
 
 /**
- * PostToolUse, for stream agents (subagents, named by `agent_id`): a picture the agent opened
- * with Read is recorded for its stream's thread (#91), and the owner's replies there reach the
- * agent next to this tool's result. Kept apart from handlers.ts so PreToolUse can change freely.
+ * PostToolUse, for stream agents (subagents, named by `agent_id`), installed for Read only: a
+ * picture the agent opened is recorded for its stream's thread (#91), and the owner's replies
+ * there reach the agent next to that Read's result. Kept apart from handlers.ts so PreToolUse can
+ * change freely.
  */
 export function postToolUse(payload: HookPayload, ctx: HookContext): HookResult {
   if (!payload.agent_id) return { exitCode: 0 };

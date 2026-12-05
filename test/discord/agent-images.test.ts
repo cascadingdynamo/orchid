@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "../../src/config.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
+import { checkWorktree } from "../../src/git/check-worktree.js";
 import { HANDLERS, type HookPayload } from "../../src/hooks/handlers.js";
 import { credentialPath, IMAGE_SEEN } from "../../src/ledger/agent-images.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
@@ -124,6 +125,17 @@ describe("an agent's pictures in its stream's thread (#91)", () => {
     expect(t.ledger.listEvents({ kind: IMAGE_SEEN })).toEqual([]);
   });
 
+  it("counts a verifier's <project>-checks worktree as its own, and not another agent's", async () => {
+    const t = await setup();
+    const dir = checkWorktree(t.repo, "verify-T3", "HEAD");
+    t.ledger.registerAgent({ role: "worker", id: "v1", kind: "reviewer", task_id: "T3", stream_id: "settings", worktree_path: dir, session_id: "sub-v1", status: "running" });
+    const shot = png(path.join(dir, "verify.png"));
+    t.hook({ agent_id: "sub-v1", tool_name: "Read", tool_input: { file_path: shot } });
+    t.read(png(path.join(dir, "not-a7s.png"))); // a7 works elsewhere
+    await t.settle();
+    expect(t.uploads().map((u) => u.files)).toEqual([["verify.png"]]);
+  });
+
   it("ignores the orchestrator and agents outside streams", async () => {
     const t = await setup();
     const shot = png(path.join(t.wt, "a.png"));
@@ -147,11 +159,11 @@ describe("an agent's pictures in its stream's thread (#91)", () => {
     const msg = await t.client.deliver({ authorId: OWNER, channelId: t.thread()!.threadId, content: "The labels are cut off.", replyToId: post.id });
     expect(t.client.reactionsOn.get(msg)).toEqual(["👀"]);
 
-    const r = t.hook({ tool_name: "Bash", tool_input: { command: "ls" } });
+    const r = t.hook({ tool_name: "Read", tool_input: { file_path: "src/a.ts" } });
     expect(JSON.parse(r.stdout!)).toEqual({
       hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: 'The owner replied in Discord to your picture settings-1280.png: "The labels are cut off."' },
     });
-    expect(t.hook({ tool_name: "Bash", tool_input: { command: "ls" } }).stdout).toBeUndefined(); // once
+    expect(t.hook({ tool_name: "Read", tool_input: { file_path: "src/a.ts" } }).stdout).toBeUndefined(); // once
     await t.bot.sync();
     expect(t.client.reactionsOn.get(msg)).toEqual(["✅"]);
   });
@@ -179,7 +191,7 @@ describe("an agent's pictures in its stream's thread (#91)", () => {
     t.read(png(path.join(t.wt, "a.png")));
     await t.settle();
     await t.client.deliver({ authorId: "stranger", channelId: t.thread()!.threadId, content: "hi" });
-    expect(t.hook({ tool_name: "Bash", tool_input: {} }).stdout).toBeUndefined();
+    expect(t.hook({ tool_name: "Read", tool_input: { file_path: "src/a.ts" } }).stdout).toBeUndefined();
   });
 });
 

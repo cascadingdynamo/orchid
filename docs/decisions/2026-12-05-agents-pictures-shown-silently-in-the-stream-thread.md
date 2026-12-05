@@ -11,13 +11,14 @@ them. The owner wants to, to see what the agent is working on and to step in wit
 
 Decided:
 
-- **A new PostToolUse hook** (`orchid hook post-tool-use`, matcher `*`, in settings.json and the
+- **A new PostToolUse hook** (`orchid hook post-tool-use`, matcher `Read`, in settings.json and the
   plugin) records a picture a stream agent opens with Read. It lives in src/hooks/post-tool-use.ts,
   apart from PreToolUse. The hook only writes the ledger (`image.seen`, a copy in
   `.orchid/images`); the daemon's bot posts it, as with `orchid image`. Agents never talk to
   Discord, and the hook process holds no Discord client.
 - **What is shown**: PNG, JPEG, GIF or WebP up to 8 MB (the `orchid image` check), inside the
-  agent's own worktree (its real path, so a symlink out is refused), not under a credential folder
+  agent's own places (its worktree, which for a reviewer or verifier is `<project>-checks/<name>`,
+  and its stream's; its real path, so a symlink out is refused), not under a credential folder
   or named like a secret. The main checkout, `.orchid` and anywhere else are never shown.
 - **Quiet by design**: Discord's suppress-notifications flag on every post (a new
   `ChatClient.postFilesInThread`, up to 10 files), one post per agent per minute, the same bytes
@@ -25,7 +26,7 @@ Decided:
   saying when more show. The rate window is in the ledger, so a restart does not reset it.
 - **Replies**: before this, the owner's messages in a stream thread went nowhere. Now a reply to a
   picture goes to the agent that opened it, and any other message to the stream's running agent,
-  as an `agent.owner_note` event. The agent's next PostToolUse hands it over as `additionalContext`
+  as an `agent.owner_note` event. The agent's next Read hands it over as `additionalContext`
   (one transaction, so parallel tool calls never deliver a note twice) and logs
   `agent.owner_note_delivered`, which turns the owner's 👀 into ✅. With no running agent the
   orchestrator gets the message, like the question-card notes. Subagents cannot be messaged
@@ -38,5 +39,6 @@ Checked 2026-12-05 against code.claude.com/docs/en/hooks: PostToolUse fires insi
 `hookSpecificOutput.additionalContext`, which Claude Code places next to the tool result. The
 note is written as a plain statement, since imperative text there can read as prompt injection.
 
-Cost: one more hook process per tool call. Owner replies need a hook on every tool, not only
-Read, to arrive while the agent is still working.
+The hook runs for Read only: look checks save pictures that agents then open with Read, and a hook
+process on every tool call costs too much. So an owner reply waits for the agent's next Read;
+agents read files often, and with none at work the orchestrator gets it.

@@ -61,8 +61,7 @@ function inside(file: string, dir: string): string | undefined {
  */
 export function seeAgentImage(ledger: Ledger, orchidDir: string, config: Pick<OrchidConfig, "discord">, agent: Agent, file: string): SeenImage | undefined {
   if (!config.discord.showAgentImages || !agent.stream_id || !IMAGE_FILE.test(file)) return undefined;
-  const stream = ledger.getStream(agent.stream_id);
-  const roots = [agent.worktree_path, stream?.worktree].filter((r): r is string => !!r);
+  const roots = agentPlaces(ledger, agent);
   if (!roots.length) return undefined;
   let real: string;
   try {
@@ -80,6 +79,17 @@ export function seeAgentImage(ledger: Ledger, orchidDir: string, config: Pick<Or
   const seen: SeenImage = { ...kept, bytes: bytes.length, stream: agent.stream_id, task: agent.task_id, agent: agent.id };
   ledger.logEvent(IMAGE_SEEN, { ...seen }, "hook");
   return seen;
+}
+
+/**
+ * The agent's own places: its worktree (for a reviewer or verifier, its `<project>-checks/<name>`
+ * worktree, src/git/check-worktree.ts) and its stream's. Narrower than the project's places that
+ * agents' commands may name (feat/daemon-rpc's src/authority/places.ts): a picture is shown only
+ * from where this agent works, never from another stream's worktree or the main checkout.
+ */
+export function agentPlaces(ledger: Ledger, agent: Agent): string[] {
+  const stream = agent.stream_id ? ledger.getStream(agent.stream_id) : undefined;
+  return [agent.worktree_path, stream?.worktree].filter((r): r is string => !!r);
 }
 
 /** The real path, so a worktree under a symlinked folder still matches the image's real path. */

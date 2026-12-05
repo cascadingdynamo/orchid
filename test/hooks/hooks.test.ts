@@ -43,6 +43,7 @@ describe("orchid init", () => {
       matcher: "*",
       hooks: [{ type: "command", command: "orchid hook pre-tool-use" }],
     });
+    expect(settings.hooks.PostToolUse[0]).toEqual({ matcher: "Read", hooks: [{ type: "command", command: "orchid hook post-tool-use" }] });
     expect(readFileSync(path.join(repo, ".gitignore"), "utf8")).toContain(".orchid/");
     expect(JSON.parse(readFileSync(path.join(repo, "orchid.config.json"), "utf8")).rules).toContain(".orchid-rules/worker.md");
     expect(JSON.parse(readFileSync(path.join(repo, "package.json"), "utf8")).scripts.test).toBe("node --test");
