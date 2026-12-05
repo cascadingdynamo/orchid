@@ -49,11 +49,14 @@ other than main's upstream, and `reset` of main to a commit that isn't one of it
 anywhere; and a `git push` that updates main (`main`, `HEAD:main`, `@`, `x:refs/heads/main`,
 `--all`, a bare `git push` on main, or a push that the remote's `push` config,
 `-c remote.<r>.push=...` or `push.default=upstream` sends to main). It points at
-`orchid stream pr` and `orchid stream merge`.
+`orchid stream pr` and `orchid stream merge`. It checks only the project's own repository and
+its worktrees; git in any other repository (a scratch repo under /tmp, say) is not checked.
 
 Everyday commands pass: bringing main up to date (`git pull`, `git pull --ff-only`,
 `git merge --ff-only origin/main`, `git merge -X theirs origin/main`,
-`git reset --hard origin/main`), moving main back (`git reset --soft HEAD~1`), merging or
+`git reset --hard origin/main`, `git branch -f main origin/main`, and `git merge FETCH_HEAD`
+after `git fetch origin main`, though not after fetching anything else), moving main back
+(`git reset --soft HEAD~1`), merging or
 rebasing main into a stream branch (`git rebase --onto origin/main main`,
 `git rebase --exec "npm test" main`), `git branch -f old main`, and pushing a stream branch or
 tags. The values of flags such as `--onto`, `-X`, `-s`, `-m` and `--exec` are not read as
@@ -61,12 +64,14 @@ branches.
 
 The hook reads the command the way a shell would split it: quotes first (so
 `git commit -m "wip; git push origin main"` is fine), then `;`, `&&`, `||`, `|`, groups, and
-`$( )` and backticks, also inside double quotes. It looks through `orchid run ... --`
+`$( )` and backticks, also inside double quotes. Heredoc bodies are data and are skipped, so
+the usual `git commit -m "$(cat <<'EOF' ... EOF)"` passes whatever the message says. It looks through `orchid run ... --`
 (including `node .../cli.js`), `env`, `command`, `timeout`, `nohup`, `sudo`, `sh -c`,
 `bash -c` and `eval`, absolute paths to git, `cd`, `git -C`, `--git-dir`, `--work-tree`,
 `GIT_DIR=`, and git aliases (from `-c alias.x=...` or the repository's config, `!` aliases
-too). Paths with `~`, `$HOME` or `${HOME}` are expanded; a path with any other variable
-(`cd $SOMEWHERE`) counts as possibly the main checkout, so a merge there is refused.
+too). Paths with `~`, `$HOME` or `${HOME}` are expanded; a path with any other variable or a
+command substitution (`cd $SOMEWHERE`, `cd "$(git rev-parse --show-toplevel)"`) counts as
+possibly the main checkout, so a merge there is refused with a message asking for a literal path.
 
 ### What it is, and what it is not
 

@@ -1,10 +1,11 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { homedir } from "node:os";
-import { expandPath, landsOnBase, runsStreamMerge } from "../../src/streams/landing.js";
-import { addWorktree, git, tempRepo } from "../helpers.js";
+import { expandPath, landsOnBase, runsStreamMerge, stripHeredocs, UNRESOLVED } from "../../src/streams/landing.js";
+import { addWorktree, git, tempDir, tempRepo } from "../helpers.js";
 
 /** The pre-tool-use hook refuses local landings on main where streams land through PRs (#45). */
 
@@ -253,6 +254,85 @@ describe("refusing local landings on main", () => {
     const r = await bash(ci, ci, "git x");
     expect(r.decision).toBe("deny");
     expect(r.reason).toContain("too deeply to check");
+  });
+
+  it("AC4: skips heredoc bodies: the commit-message form, at the top level and inside $( )", async () => {
+    const repo = tempRepo();
+    const body = [
+      "fix(merge): refuse landings",
+      "",
+      "git push origin main is now refused by the hook.",
+      "git merge feat/x too; don't (really) try it.",
+      'It says "use orchid stream pr".',
+      "1) an unbalanced paren",
+    ].join("\n");
+    const allowed = [
+      `git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`,
+      `git commit -m "$(cat <<"EOF"\n${body}\nEOF\n)"`,
+      `git commit -m "$(cat <<EOF\n${body}\nEOF\n)"`,
+      `git commit -m "$(cat <<-EOF\n\t${body.split("\n").join("\n\t")}\n\tEOF\n)"`,
+      `orchid run build --task X -- git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`,
+      `git commit -F - <<'EOF'\n${body}\nEOF`,
+      `cat > notes.txt <<EOF\n${body}\nEOF\ngit status`,
+      `echo "$(cat <<'A'\ngit push origin main\nA\n)" "$(cat <<'B'\ngit merge feat/x\nB\n)"`,
+    ];
+    for (const command of allowed) expect(landsOnBase(command, repo, "main", "origin"), command).toBeUndefined();
+    // What follows a heredoc is still read.
+    expect(landsOnBase(`cat > notes.txt <<'EOF'\ngit status\nEOF\ngit push origin main`, repo, "main", "origin")).toBe("git push origin main");
+    expect(landsOnBase(`git commit -m "$(cat <<'EOF'\nmsg\nEOF\n)" && git push origin main`, repo, "main", "origin")).toBe("git push origin main");
+    expect(landsOnBase(`echo "$(cat <<'EOF'\nmsg\nEOF\n)$(git merge feat/x)"`, repo, "main", "origin")).toBe("git merge feat/x");
+    expect(stripHeredocs("cat <<'EOF'\ngit push\nEOF\necho done")).toBe("cat <<'EOF'\necho done");
+
+    const ci = repoWithCi();
+    expect((await bash(ci, ci, `git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`)).decision).toBeUndefined();
+  });
+
+  it("AC4: checks only the project's repository and its worktrees, not scratch repos", async () => {
+    const repo = repoWithCi();
+    const wt = addWorktree(repo, "parser");
+    const scratch = tempRepo();
+    expect((await bash(repo, wt, `cd ${scratch} && git merge feat/x`)).decision).toBeUndefined();
+    expect((await bash(repo, repo, `git -C ${scratch} push origin main`)).decision).toBeUndefined();
+    expect((await bash(repo, scratch, "git push origin main")).decision).toBeUndefined();
+    expect((await bash(repo, scratch, `cd ${repo} && git merge feat/parser`)).decision).toBe("deny");
+    expect((await bash(repo, scratch, `git -C ${wt} push origin HEAD:main`)).decision).toBe("deny");
+  });
+
+  it("AC4: on main, merging FETCH_HEAD is a sync only after fetching main's upstream branch; so is branch -f main origin/main", () => {
+    const remote = path.join(tempDir(), "remote.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+    const repo = tempRepo();
+    git(repo, "remote", "add", "origin", remote);
+    git(repo, "push", "-q", "origin", "main");
+    const wt = addWorktree(repo, "x");
+    git(wt, "commit", "-q", "--allow-empty", "-m", "work");
+    git(wt, "push", "-q", "origin", "feat/x");
+
+    expect(landsOnBase("git fetch origin main && git merge FETCH_HEAD", repo, "main", "origin")).toBeUndefined();
+    expect(landsOnBase("git fetch origin main; git merge --ff-only FETCH_HEAD", repo, "main", "origin")).toBeUndefined();
+    expect(landsOnBase("git fetch origin feat/x && git merge FETCH_HEAD", repo, "main", "origin")).toBe("git merge FETCH_HEAD");
+    expect(landsOnBase("git fetch origin && git merge FETCH_HEAD", repo, "main", "origin")).toBe("git merge FETCH_HEAD");
+    // Without a fetch in the command, FETCH_HEAD's own record decides.
+    git(repo, "fetch", "-q", "origin", "main");
+    expect(landsOnBase("git merge FETCH_HEAD", repo, "main", "origin")).toBeUndefined();
+    git(repo, "fetch", "-q", "origin", "feat/x");
+    expect(landsOnBase("git merge FETCH_HEAD", repo, "main", "origin")).toBe("git merge FETCH_HEAD");
+
+    expect(landsOnBase("git branch -f main origin/main", wt, "main", "origin")).toBeUndefined();
+    expect(landsOnBase("git checkout -B main origin/main", wt, "main", "origin")).toBeUndefined();
+    expect(landsOnBase("git branch -f main feat/x", wt, "main", "origin")).toBeDefined();
+    expect(landsOnBase("git branch -f main", wt, "main", "origin")).toBeDefined();
+  });
+
+  it("AC4: says when a directory could not be resolved, and suggests a literal path", async () => {
+    const repo = repoWithCi();
+    const wt = addWorktree(repo, "parser");
+    expect(landsOnBase(`cd "$(git rev-parse --show-toplevel)" && git merge feat/x`, wt, "main", "origin")).toContain(UNRESOLVED);
+    const r = await bash(repo, wt, `cd "$(git rev-parse --show-toplevel)" && git merge feat/x`);
+    expect(r.decision).toBe("deny");
+    expect(r.reason).toContain("could not resolve");
+    expect(r.reason).toContain("Use a literal path");
+    expect((await bash(repo, wt, `cd "$(git rev-parse --show-toplevel)" && git status`)).decision).toBeUndefined();
   });
 
   it("recognises orchid run through node and its built CLI", () => {

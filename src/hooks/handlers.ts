@@ -16,7 +16,7 @@ import { areasFor, docAreas } from "../docs/docs.js";
 import { checkEdit } from "../checks/checks.js";
 import { writeHandoff } from "../streams/heal.js";
 import { activeEditor } from "../streams/next.js";
-import { landsOnBase, runsStreamMerge, TOO_DEEP } from "../streams/landing.js";
+import { landsOnBase, runsStreamMerge, TOO_DEEP, UNRESOLVED } from "../streams/landing.js";
 import { baseOf, prRequired, remoteOf } from "../streams/merge.js";
 import { gateMode, type OrchidConfig } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
@@ -388,9 +388,16 @@ function mainLandingGuard(payload: HookPayload, ctx: HookContext, command: strin
   if (!/git/.test(command)) return undefined;
   const base = baseOf(ctx.config);
   const remote = remoteOf(ctx.config);
-  const hit = landsOnBase(command, payload.cwd ?? root, base, remote);
-  if (!hit || !prRequired(root, ctx.config).on) return undefined;
+  if (!prRequired(root, ctx.config).on) return undefined;
+  const hit = landsOnBase(command, payload.cwd ?? root, base, remote, { repo: root });
+  if (!hit) return undefined;
   ctx.project.ledger.logEvent("guard.denied", { tool: "Bash", rule: "main_landing", command: hit.slice(0, 300) }, "hook");
+  if (hit.endsWith(UNRESOLVED))
+    return deny(
+      `Orchid: \`${hit.slice(0, -UNRESOLVED.length).trim()}\` runs in a directory Orchid could not resolve (a variable or a command substitution), ` +
+        `so it might be the main checkout, and there it would land work on ${base} without a PR. Use a literal path (\`cd /path/to/worktree\` or \`git -C /path\`) and rerun. ` +
+        `Streams reach ${base} through \`${cmd} stream pr <stream>\` and \`${cmd} stream merge <stream>\`.`,
+    );
   if (hit.endsWith(TOO_DEEP))
     return deny(
       `Orchid: \`${hit.slice(0, -TOO_DEEP.length).trim()}\` nests shells, evals or aliases too deeply to check whether it lands work on ${base}, so it is refused. ` +

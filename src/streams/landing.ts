@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -30,10 +31,87 @@ function matching(text: string, open: number): number {
 }
 
 /**
+ * `command` with the bodies of its heredocs (`<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"EOF"`) removed,
+ * up to and including each closing delimiter line, at the top level and inside `$( )`, also
+ * within double quotes. A body is data (a commit message, a file), never commands Orchid checks;
+ * a heredoc fed to a shell is out of scope (ADR #72).
+ */
+export function stripHeredocs(command: string): string {
+  let out = "";
+  // Contexts: "code" (top level or inside $( ), with its paren depth) and "dq" (double quotes).
+  const stack: { kind: "code" | "dq"; parens: number }[] = [{ kind: "code", parens: 0 }];
+  const pending: { delim: string; dash: boolean }[] = [];
+  let i = 0;
+  while (i < command.length) {
+    const top = stack.at(-1)!;
+    const c = command[i]!;
+    if (c === "\\") {
+      out += command.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (top.kind === "dq") {
+      if (c === '"') stack.pop();
+      else if (c === "$" && command[i + 1] === "(") {
+        stack.push({ kind: "code", parens: 1 });
+        out += "$(";
+        i += 2;
+        continue;
+      }
+      out += c;
+      i++;
+      continue;
+    }
+    if (c === "'") {
+      const end = command.indexOf("'", i + 1);
+      const stop = end < 0 ? command.length : end + 1;
+      out += command.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    if (c === '"') stack.push({ kind: "dq", parens: 0 });
+    else if (c === "(") top.parens++;
+    else if (c === ")" && --top.parens === 0 && stack.length > 1) stack.pop();
+    else if (c === "<" && command[i + 1] === "<" && command[i + 2] !== "<") {
+      let j = i + 2;
+      const dash = command[j] === "-";
+      if (dash) j++;
+      while (command[j] === " " || command[j] === "\t") j++;
+      let delim = "";
+      for (; j < command.length && !/[\s;&|()<>]/.test(command[j]!); j++) if (!/['"\\]/.test(command[j]!)) delim += command[j];
+      if (delim) pending.push({ delim, dash });
+      out += command.slice(i, j);
+      i = j;
+      continue;
+    } else if (c === "\n" && pending.length) {
+      out += "\n";
+      i++;
+      for (const h of pending.splice(0)) {
+        while (i < command.length) {
+          const nl = command.indexOf("\n", i);
+          const line = command.slice(i, nl < 0 ? undefined : nl);
+          i = nl < 0 ? command.length : nl + 1;
+          if ((h.dash ? line.replace(/^\t+/, "") : line) === h.delim) break;
+        }
+      }
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+
+/**
  * The words of each simple command, split at ; && || | & newline ( ) and backticks outside
- * quotes. Commands substituted inside double quotes (`"$(...)"`, "`...`") come out as commands too.
+ * quotes. Commands substituted inside double quotes (`"$(...)"`, "`...`") come out as commands
+ * too. Heredoc bodies are skipped.
  */
 export function lex(command: string): string[][] {
+  return lexWords(stripHeredocs(command));
+}
+
+function lexWords(command: string): string[][] {
   const segments: string[][] = [];
   const nested: string[][] = [];
   let words: string[] = [];
@@ -70,12 +148,12 @@ export function lex(command: string): string[][] {
           if (command[i] !== "\n") word += command[i];
         } else if (d === "$" && command[i + 1] === "(") {
           const end = matching(command, i + 1);
-          nested.push(...lex(command.slice(i + 2, end)));
+          nested.push(...lexWords(command.slice(i + 2, end)));
           word += command.slice(i, end + 1);
           i = end;
         } else if (d === "`") {
           const end = command.indexOf("`", i + 1);
-          nested.push(...lex(command.slice(i + 1, end < 0 ? undefined : end)));
+          nested.push(...lexWords(command.slice(i + 1, end < 0 ? undefined : end)));
           i = end < 0 ? command.length : end;
         } else word += d;
       }
@@ -245,9 +323,47 @@ function destination(spec: string, head: string | undefined): string | undefined
 /** Ends the answer when the walker gave up, so the hook can say why it refuses. */
 export const TOO_DEEP = "(nested too deep for Orchid to check)";
 const tooDeep = (command: string) => `${command.slice(0, 120)} ${TOO_DEEP}`;
+/** Ends the answer when the git call runs in a directory the walker could not resolve. */
+export const UNRESOLVED = "(in a directory Orchid could not resolve)";
+
+/** What one walk carries from git call to git call. */
+interface Walk {
+  /** The project's git common dir: git calls in any other repository are not checked. */
+  repo?: string;
+  /** What the last `git fetch` in this command fetched: main's upstream branch, or anything else. */
+  fetched?: "upstream" | "other";
+}
+
+function commonDir(g: GitAt): string | undefined {
+  const out = gitOut(g, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  return out ? path.resolve(out) : undefined;
+}
+
+/** FETCH_HEAD holds only main's branch from the remote, so merging it brings main up to date. */
+function fetchHeadIsUpstream(g: GitAt, base: string, remote: string): boolean {
+  const file = gitOut(g, ["rev-parse", "--git-path", "FETCH_HEAD"]);
+  const url = gitOut(g, ["config", "--get", `remote.${remote}.url`]);
+  if (!file || !url) return false;
+  let text: string;
+  try {
+    text = readFileSync(path.resolve(g.dir, file), "utf8");
+  } catch {
+    return false;
+  }
+  // git writes the URL shortened (no trailing / or .git), so compare both that way.
+  const norm = (u: string) => u.replace(/\/+$/, "").replace(/\.git$/, "");
+  const forMerge = text.split("\n").filter((l) => l.trim() && !l.includes("\tnot-for-merge\t"));
+  return (
+    forMerge.length > 0 &&
+    forMerge.every((l) => {
+      const m = /\tbranch '(.+)' of (.+)$/.exec(l);
+      return !!m && m[1] === base && norm(m[2]!) === norm(url);
+    })
+  );
+}
 
 /** Whether one git call (the words after `git`) would land work on `base`; a string is the reason when it can't tell. */
-function gitLanding(words: string[], where: Where, base: string, remote: string, depth: number): boolean | string {
+function gitLanding(words: string[], where: Where, base: string, remote: string, depth: number, walk: Walk): boolean | string {
   if (depth >= LIMIT) return tooDeep(`git ${words.join(" ")}`);
   const g: GitAt = { dir: where.dir, options: [], env: Object.fromEntries(Object.entries(where.env).filter(([k]) => k.startsWith("GIT_"))), unknown: false };
   if (Object.values(g.env).some((v) => expandPath(g.dir, v) === UNKNOWN)) g.unknown = true;
@@ -272,17 +388,29 @@ function gitLanding(words: string[], where: Where, base: string, remote: string,
   }
   const sub = words[i];
   if (!sub) return false;
+  const resolved = g.dir !== UNKNOWN && !g.unknown;
+  // Only the project's own repository and its worktrees are checked; a scratch repo is not.
+  if (walk.repo && resolved && commonDir(g) !== walk.repo) return false;
   const args = words.slice(i + 1);
   const alias = aliases.get(sub) ?? (BUILTIN.has(sub) ? undefined : gitOut(g, ["config", "--get", `alias.${sub}`]));
   if (alias !== undefined) {
-    if (alias.startsWith("!")) return landsOnBase(`${alias.slice(1)} ${args.join(" ")}`, g.dir === UNKNOWN ? where.dir : g.dir, base, remote, depth + 1) ?? false;
-    return gitLanding([...g.options, ...(lex(alias)[0] ?? []), ...args], { dir: g.dir, env: where.env }, base, remote, depth + 1);
+    if (alias.startsWith("!")) return landing(`${alias.slice(1)} ${args.join(" ")}`, g.dir === UNKNOWN ? where.dir : g.dir, base, remote, depth + 1, walk) ?? false;
+    return gitLanding([...g.options, ...(lex(alias)[0] ?? []), ...args], { dir: g.dir, env: where.env }, base, remote, depth + 1, walk);
   }
+  const verdict = decide(g, sub, args, base, remote, walk);
+  return verdict && !resolved ? `git ${words.join(" ")} ${UNRESOLVED}` : verdict;
+}
+
+/** The rules for one git subcommand, once the directory, options and aliases are read. */
+function decide(g: GitAt, sub: string, args: string[], base: string, remote: string, walk: Walk): boolean {
   const plain = positional(sub, args);
   const has = (...flags: string[]) => args.some((a) => flags.includes(a));
   // Where the walker can't tell, it assumes main is checked out.
   const current = () => (g.dir === UNKNOWN || g.unknown ? base : gitOut(g, ["symbolic-ref", "--short", "-q", "HEAD"]));
-  const upstreamish = (a: string) => a === `${remote}/${base}` || a === `refs/remotes/${remote}/${base}` || a === "@{u}" || a === "@{upstream}";
+  // FETCH_HEAD counts as main's upstream only after a fetch of exactly that branch.
+  const fetchHead = () => (walk.fetched ? walk.fetched === "upstream" : fetchHeadIsUpstream(g, base, remote));
+  const upstreamish = (a: string | undefined) =>
+    a === `${remote}/${base}` || a === `refs/remotes/${remote}/${base}` || a === "@{u}" || a === "@{upstream}" || (a === "FETCH_HEAD" && fetchHead());
   switch (sub) {
     case "merge":
     case "cherry-pick":
@@ -303,18 +431,20 @@ function gitLanding(words: string[], where: Where, base: string, remote: string,
       return gitOut(g, ["merge-base", "--is-ancestor", target, "HEAD"]) === undefined;
     }
     case "branch": {
-      if (has("-f", "--force")) return isBase(plain[0], base);
+      // `branch -f main origin/main` only syncs main.
+      if (has("-f", "--force")) return isBase(plain[0], base) && !upstreamish(plain[1]);
       if (has("-M", "-C")) return isBase(plain.length >= 2 ? plain[1] : plain[0], base);
       return false;
     }
     case "checkout":
     case "switch": {
       const k = args.findIndex((a) => ["-B", "-C", "--force-create"].includes(a));
-      return k >= 0 && isBase(args[k + 1], base);
+      return k >= 0 && isBase(args[k + 1], base) && !upstreamish(args[k + 2]);
     }
     case "update-ref":
       return isBase(plain[0], base);
     case "fetch":
+      walk.fetched = plain.length === 2 && plain[0] === remote && isBase(plain[1], base) ? "upstream" : "other";
       return plain.slice(1).some((s) => {
         const spec = s.replace(/^\+/, "");
         const colon = spec.indexOf(":");
@@ -348,15 +478,21 @@ function pushLands(g: GitAt, plain: string[], has: (...f: string[]) => boolean, 
  * The first command in `command` that would land work on `base` without a PR, or undefined.
  * `cwd` is where the command starts. Bringing main up to date from its upstream
  * (`git pull --ff-only`, `git merge --ff-only origin/main`, `git reset --hard origin/main`) is
- * not landing. Nesting too deep to read is refused.
+ * not landing. Nesting too deep to read is refused. With `repo` (the project's main checkout),
+ * git calls in other repositories are not checked.
  */
-export function landsOnBase(command: string, cwd: string, base: string, remote: string, depth = 0): string | undefined {
+export function landsOnBase(command: string, cwd: string, base: string, remote: string, opts: { repo?: string } = {}): string | undefined {
+  const repo = opts.repo ? commonDir({ dir: opts.repo, options: [], env: {}, unknown: false }) : undefined;
+  return landing(command, cwd, base, remote, 0, { repo });
+}
+
+function landing(command: string, cwd: string, base: string, remote: string, depth: number, walk: Walk): string | undefined {
   return walkCommands(
     command,
     cwd,
     (words, at, d) => {
       if (path.basename(words[0]!) !== "git") return undefined;
-      const r = gitLanding(words.slice(1), at, base, remote, d);
+      const r = gitLanding(words.slice(1), at, base, remote, d, walk);
       return r === true ? words.join(" ") : r || undefined;
     },
     () => tooDeep(command),
