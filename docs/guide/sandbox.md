@@ -37,7 +37,7 @@ The settings are built in `src/authority/sandbox.ts`:
 - **Writes are refused for:**
   - the whole main checkout, its `.git` and `.orchid/` (the ledger, the lock, `backup.git`)
     included;
-  - the Claude Code files of the orchestrator's place (`.claude/`, `.mcp.json`, `CLAUDE.md`), which
+  - the Claude Code files of the orchestrator's place (.claude/, .mcp.json, CLAUDE.md), which
     its session reads.
 - **Reads are refused for:**
   - your logins: ssh, gpg, cloud CLIs, gh/glab/tea, git credentials, `.netrc`, `.npmrc`, `.pypirc`,
