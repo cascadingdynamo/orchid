@@ -150,9 +150,12 @@ export class GlabIssueSource implements IssueSource {
       web_url: string;
       description: string | null;
       state: "opened" | "closed" | "merged" | "locked";
+      merge_commit_sha?: string | null;
+      squash_commit_sha?: string | null;
     }[];
     const r = rows[0];
-    return r ? { number: r.iid, url: r.web_url, body: r.description ?? "", state: r.state === "opened" ? "open" : "closed", merged: r.state === "merged" } : undefined;
+    const sha = r?.state === "merged" ? r.squash_commit_sha || r.merge_commit_sha : undefined;
+    return r ? { number: r.iid, url: r.web_url, body: r.description ?? "", state: r.state === "opened" ? "open" : "closed", merged: r.state === "merged", ...(sha ? { mergeCommitSha: sha } : {}) } : undefined;
   }
 
   async access(): Promise<GitHubAccess> {
@@ -210,6 +213,8 @@ interface RawGlMr {
   source_branch: string;
   target_branch: string;
   sha?: string;
+  merge_commit_sha?: string | null;
+  squash_commit_sha?: string | null;
 }
 
 const glMr = (r: RawGlMr): PullRequestInfo => ({
@@ -222,6 +227,7 @@ const glMr = (r: RawGlMr): PullRequestInfo => ({
   head: r.source_branch,
   base: r.target_branch,
   headSha: r.sha,
+  ...(r.state === "merged" && (r.squash_commit_sha || r.merge_commit_sha) ? { mergeCommitSha: (r.squash_commit_sha || r.merge_commit_sha)! } : {}),
   labels: r.labels,
 });
 

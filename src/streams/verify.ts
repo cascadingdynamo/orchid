@@ -1,7 +1,10 @@
 import type { CiFailure } from "../github/ci.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
-import { doneWhenLines, taskDoneWhen } from "../ledger/selfcheck.js";
+import { servesOf } from "../direction/record.js";
+import { uncovered } from "./checklist.js";
 import { verification, workState } from "./work-state.js";
+
+export { issueChecklist, taskChecklist } from "./checklist.js";
 
 /**
  * Issue verification by a fresh agent (the orchid:verifier subagent, never the task's implementer):
@@ -45,14 +48,44 @@ export function reproduction(ledger: Ledger, taskId: string): Reproduction | und
   return parse<Reproduction>(ledger.getSetting(reproKey(taskId)));
 }
 
-/** Whether the task came from an issue and still needs the verifier to reproduce it. */
-export function needsReproduction(ledger: Ledger, task: Task): boolean {
-  return !!task.issue && !reproduction(ledger, task.id) && !ledger.getSetting(cantKey(task.id));
+/**
+ * Whether a task is a bug fix: its issue is labelled `bug`, it is in the fix lane, or it serves an
+ * evidenced bug. Only a bug has a failure to reproduce; a feature has nothing to show failing.
+ */
+export function isBugTask(ledger: Ledger, task: Task): boolean {
+  if (task.lane === "fix") return true;
+  const labels = parse<string[]>(task.issue ? ledger.getSetting(`github.labels:${task.issue}`) : undefined) ?? [];
+  if (labels.some((l) => l.toLowerCase() === "bug" || l.toLowerCase() === "kind:bug" || l.toLowerCase() === "lane:fix")) return true;
+  return servesOf(ledger, task.id)?.kind === "bug";
 }
 
-export function recordReproduction(ledger: Ledger, task: Task, r: Omit<Reproduction, "at">): Reproduction {
+/** Whether the task is a bug from an issue and still needs the verifier to reproduce it. */
+export function needsReproduction(ledger: Ledger, task: Task): boolean {
+  return !!task.issue && isBugTask(ledger, task) && !reproduction(ledger, task.id) && !ledger.getSetting(cantKey(task.id));
+}
+
+/**
+ * Why `who` may not check `task` (reproduce it or verify it), or undefined when it may: the agent
+ * or session of anyone who worked on it is never its verifier. Who worked on it: the task's
+ * owner, the agents registered for it, and the implementers of its stream.
+ */
+export function independenceProblem(ledger: Ledger, task: Task, who: { id: string; agent?: string; session?: string }): string | undefined {
+  const workers = ledger
+    .listAgents()
+    .filter((a) => a.id === task.owner_agent || a.task_id === task.id || (!!task.stream_id && a.stream_id === task.stream_id && a.kind === "implementer"));
+  const ids = new Set([task.owner_agent, ...workers.map((a) => a.id)].filter((x): x is string => !!x));
+  const sessions = new Set(workers.map((a) => a.session_id).filter((x): x is string => !!x));
+  const me = [who.id, who.agent].filter((x): x is string => !!x);
+  if (me.some((x) => ids.has(x)) || (who.session && (sessions.has(who.session) || ids.has(who.session)))) {
+    return `${who.agent ?? who.id} worked on ${task.id}; a fresh verifier (another agent and session) checks it.`;
+  }
+  return undefined;
+}
+
+export function recordReproduction(ledger: Ledger, task: Task, r: Omit<Reproduction, "at">, who: { id: string; agent?: string; session?: string } = { id: r.actor }): Reproduction {
   // The implementer is never the one who proves the problem exists.
-  if (task.owner_agent && r.actor === task.owner_agent) throw new Error(`${r.actor} owns ${task.id}; a fresh verifier reproduces it.`);
+  const problem = independenceProblem(ledger, task, who);
+  if (problem) throw new Error(problem);
   const full = { ...r, at: new Date().toISOString() };
   ledger.setSetting(reproKey(task.id), JSON.stringify(full));
   ledger.logEvent("task.reproduced", { task: task.id, issue: task.issue, command: r.command, test: r.test ?? null }, r.actor);
@@ -65,8 +98,10 @@ export function recordReproduction(ledger: Ledger, task: Task, r: Omit<Reproduct
  * blocked and the owner is asked what to do; it is never dropped.
  */
 export function recordCantReproduce(ledger: Ledger, task: Task, why: string, actor: string, ownerFiled: boolean): { dropped: boolean; question?: number } {
-  ledger.setSetting(cantKey(task.id), JSON.stringify({ why, actor, at: new Date().toISOString(), ownerFiled }));
-  ledger.logEvent("task.cant_reproduce", { task: task.id, issue: task.issue, why, ownerFiled }, actor);
+  // An issue whose author Orchid cannot tell is not the owner's, but it is said so, not dropped quietly.
+  const author = task.issue ? issueAuthor(ledger, task.issue) : "unknown";
+  ledger.setSetting(cantKey(task.id), JSON.stringify({ why, actor, at: new Date().toISOString(), ownerFiled, author }));
+  ledger.logEvent("task.cant_reproduce", { task: task.id, issue: task.issue, why, ownerFiled, author }, actor);
   if (ownerFiled) {
     const q = ledger.askQuestion({
       agent_id: reproTag(task.id),
@@ -83,7 +118,7 @@ export function recordCantReproduce(ledger: Ledger, task: Task, why: string, act
   return { dropped: true };
 }
 
-export function cantReproduce(ledger: Ledger, taskId: string): { why: string; ownerFiled: boolean } | undefined {
+export function cantReproduce(ledger: Ledger, taskId: string): { why: string; ownerFiled: boolean; author?: string } | undefined {
   return parse(ledger.getSetting(cantKey(taskId)));
 }
 
@@ -108,35 +143,9 @@ export function ownerFiled(ledger: Ledger, issue: number): boolean {
   return issueAuthor(ledger, issue) === "owner";
 }
 
-/**
- * An issue body as a checklist: its bullets, numbered points and "Done when" lines, outside code
- * blocks. A body with none is one point, the issue's title.
- */
-export function issueChecklist(body: string | undefined, title: string): string[] {
-  const text = (body ?? "").replace(/```[\s\S]*?```/g, "");
-  const points: string[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    const b = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+?)\s*$/.exec(line);
-    if (b) points.push(b[1]!);
-  }
-  points.push(...doneWhenLines(text));
-  const unique = [...new Set(points.map((p) => p.trim()).filter(Boolean))];
-  return unique.length ? unique : [title];
-}
-
-/** The task's close checklist: its issue's points, then its plan's Done when lines. */
-export function taskChecklist(ledger: Ledger, task: Task, body?: string): string[] {
-  const issueBody = body ?? (task.issue ? ledger.getSetting(`github.body:${task.issue}`) : undefined) ?? undefined;
-  return [...new Set([...issueChecklist(issueBody, task.title), ...taskDoneWhen(ledger, task)])];
-}
-
-const norm = (s: string) => s.toLowerCase().replace(/[`*_"'.,:;!?()]/g, "").replace(/\s+/g, " ").trim();
-
 /** The checklist points the task's verification has not checked off. */
 export function uncheckedPoints(ledger: Ledger, task: Task, checklist: string[]): string[] {
-  const v = verification(ledger, task.id);
-  if (!v) return checklist;
-  return checklist.filter((p) => !v.points.some((x) => x.ok && (norm(x.text) === norm(p) || norm(p).includes(norm(x.text)) || norm(x.text).includes(norm(p)))));
+  return uncovered(checklist, verification(ledger, task.id)?.points ?? []);
 }
 
 /** Landed tasks with an issue whose verification is missing or incomplete: work for the verifier. */
@@ -180,7 +189,8 @@ export function parseVerification(text: string): { proof: string; points: { text
     const at = b[2]!.lastIndexOf("=>");
     const [claim, evidence] = at >= 0 ? [b[2]!.slice(0, at).trim(), b[2]!.slice(at + 2).trim()] : [b[2]!.trim(), ""];
     if (section === "proof" && !proof) proof = evidence ? `${claim} => ${evidence}` : claim;
-    else if (section === "checklist") points.push({ text: claim, ok: b[1]?.toLowerCase() === "x" && !!evidence, evidence });
+    // A line with no claim names no point, so it checks nothing.
+    else if (section === "checklist" && claim) points.push({ text: claim, ok: b[1]?.toLowerCase() === "x" && !!evidence, evidence });
   }
   return { proof, points };
 }

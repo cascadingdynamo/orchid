@@ -284,7 +284,8 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
       // Left open for the reporter to add detail; the close pass must not close it as not planned.
       ledger.setSetting(`github.closed:${t.id}`, "cant-reproduce");
       await source.addLabels(t.issue, [CANT_REPRODUCE_LABEL]);
-      await source.comment(t.issue, `Not reproduced, so Orchid is not working on this: ${cant.why} Add the steps that show it, and the owner can queue it again.`);
+      const unknown = cant.author === "unknown" ? " Orchid could not tell who filed this issue, so it is not treated as the owner's." : "";
+      await source.comment(t.issue, `Not reproduced, so Orchid is not working on this: ${cant.why}${unknown} Add the steps that show it, and the owner can queue it again.`);
     }
   });
 

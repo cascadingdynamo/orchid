@@ -48,11 +48,11 @@ describe("built, landed, verified", () => {
   it("verified needs a landing and every checklist point checked", () => {
     const ledger = setup();
     const t = ledger.addTask({ id: "T3", title: "Errors", status: "done" });
-    recordVerification(ledger, "T3", { commit: "c1", proof: "npm test", actor: "verifier", points: [{ text: "errors name the line", ok: true, evidence: "test/errors.test.ts" }] });
+    recordVerification(ledger, "T3", { commit: "c1", proof: "npm test", actor: "verifier", points: [{ text: "Errors", ok: true, evidence: "test/errors.test.ts" }] });
     expect(workState(ledger, t)).toBe("built");
     recordLanding(ledger, "T3", { commit: "c1" });
     expect(workState(ledger, t)).toBe("verified");
-    recordVerification(ledger, "T3", { commit: "c1", proof: "npm test", actor: "verifier", points: [{ text: "errors name the line", ok: true, evidence: "x" }, { text: "and the column", ok: false, evidence: "" }] });
+    recordVerification(ledger, "T3", { commit: "c1", proof: "npm test", actor: "verifier", points: [{ text: "Errors", ok: true, evidence: "x" }, { text: "and the column", ok: false, evidence: "" }] });
     expect(workState(ledger, t)).toBe("landed");
     clearLanding(ledger, "T3");
     expect(workState(ledger, t)).toBe("built");

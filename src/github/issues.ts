@@ -47,6 +47,8 @@ export interface PullRequest {
   body: string;
   state: "open" | "closed";
   merged: boolean;
+  /** The commit the merge made on the base branch (a squash or merge commit), once merged. */
+  mergeCommitSha?: string;
 }
 
 /** What the logged-in gh may do here, from `orchid github doctor`. */
@@ -224,9 +226,10 @@ export class GhIssueSource implements IssueSource {
       body: string | null;
       state: "open" | "closed";
       merged_at: string | null;
+      merge_commit_sha?: string | null;
     }[];
     const r = rows[0];
-    return r ? { number: r.number, url: r.html_url, body: r.body ?? "", state: r.state, merged: !!r.merged_at } : undefined;
+    return r ? { number: r.number, url: r.html_url, body: r.body ?? "", state: r.state, merged: !!r.merged_at, ...(r.merged_at && r.merge_commit_sha ? { mergeCommitSha: r.merge_commit_sha } : {}) } : undefined;
   }
 
   comments(number: number, limit: number): Promise<IssueComment[]> {
@@ -412,6 +415,9 @@ export async function syncIssues(ledger: Ledger, source: IssueSource, label: str
     // The body and author, for the task's "Done when" lines, the close checklist and the verify step.
     if (issue.body !== undefined && ledger.getSetting(`github.body:${issue.number}`) !== issue.body) ledger.setSetting(`github.body:${issue.number}`, issue.body);
     if (issue.author && ledger.getSetting(`github.author:${issue.number}`) !== issue.author) ledger.setSetting(`github.author:${issue.number}`, issue.author);
+    // The labels, for what kind of task it is (a bug is reproduced before it is planned).
+    const labels = JSON.stringify(issue.labels);
+    if (ledger.getSetting(`github.labels:${issue.number}`) !== labels) ledger.setSetting(`github.labels:${issue.number}`, labels);
     if (!task) {
       if (issue.state === "closed") continue;
       task = ledger.addTask({ id, title: issue.title, status: "inbox", issue: issue.number, lane, severity, milestone: issue.milestone ?? undefined });

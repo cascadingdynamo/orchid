@@ -40,7 +40,7 @@ describe("intake: reproduce before planning", () => {
     const dir = tempDir();
     mkdirSync(path.join(dir, "plans"), { recursive: true });
     writeFileSync(path.join(dir, "plans", "GH-7.md"), "## Scope\nx\n## Risk\nlow\n## Test plan\nx\n## Files\nx\n## Redo-better candidates\nNone found\n");
-    const t = ledger.addTask({ id: "GH-7", title: "Tabs", status: "planned", issue: 7, owner_agent: "w1" });
+    const t = ledger.addTask({ id: "GH-7", title: "Tabs", status: "planned", issue: 7, owner_agent: "w1", lane: "fix" });
     const refused = checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready");
     expect(refused).toMatchObject({ ok: false, gate: "repro" });
     expect(refused.reason).toMatch(/orchid:verifier/);
@@ -133,7 +133,7 @@ describe("the verifier's commands", () => {
   it("orchid next asks for a reproduction before planning, then a verifier once the work landed; verify closes the loop", async () => {
     const repo = tempRepo();
     const ledger = new Ledger(path.join(repo, ".orchid", "orchid.db"));
-    ledger.addTask({ id: "GH-7", title: "Tabs", status: "planned", issue: 7 });
+    ledger.addTask({ id: "GH-7", title: "Tabs", status: "planned", issue: 7, lane: "fix" });
     ledger.setSetting("github.body:7", "- tabs count as one column\n- errors name the column\n");
     ledger.close();
     expect((await orchid(repo, ["next"])).out).toMatch(/^Reproduce issue #7 first: .*orchid:verifier/);

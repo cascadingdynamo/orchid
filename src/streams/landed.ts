@@ -175,7 +175,7 @@ export type Landing = { landed: true; commit?: string } | { landed: false; branc
  * merged, or one of its own commits (`ownCommits`) is on the remote default branch. Without a probe the ledger and
  * the forge decide alone; with one, commits the checkout knows must agree.
  */
-export function taskLanding(ledger: Ledger, task: Task, o: { probe?: WorkProbe; pr?: { number: number; merged: boolean } } = {}): Landing {
+export function taskLanding(ledger: Ledger, task: Task, o: { probe?: WorkProbe; pr?: { number: number; merged: boolean; mergeCommitSha?: string } } = {}): Landing {
   const stream = task.stream_id ? ledger.getStream(task.stream_id) : undefined;
   if (stream?.status === "merged") return { landed: true };
   const own = ownCommits(ledger, task, o.probe);
@@ -184,8 +184,10 @@ export function taskLanding(ledger: Ledger, task: Task, o: { probe?: WorkProbe; 
   // Runs were recorded, but each on a commit main already had: the task made no commit of its own.
   const noneOwn = own.length === 0 && taskCommits(ledger, task.id).length > 0;
   const knownOff = noneOwn || (onBase.length > 0 && onBase.every((a) => a === false));
+  // A squash merge puts new commits on main, so the task's own commits never reach it: the
+  // stream's merged PR is the proof, with the commit the forge made.
+  if (o.pr?.merged && stream?.branch && !noneOwn) return { landed: true, ...(o.pr.mergeCommitSha ? { commit: o.pr.mergeCommitSha } : {}) };
   if (!stream?.branch) return knownOff ? { landed: false } : { landed: true };
-  if (o.pr?.merged && !knownOff) return { landed: true };
   return { landed: false, branch: stream.branch, pr: o.pr?.number };
 }
 

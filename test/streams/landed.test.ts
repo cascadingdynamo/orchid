@@ -49,8 +49,8 @@ describe("what a branch carries, and what has landed", () => {
     const t = ledger.addTask({ id: "T1", title: "Tokens", status: "done", stream_id: "parser" });
     run(ledger, "T1", onBranch);
     expect(taskLanding(ledger, t, { probe })).toEqual({ landed: false, branch: "orchid/parser", pr: undefined });
-    // A merged PR the checkout can disprove (its commit is not on main) is not enough.
-    expect(taskLanding(ledger, t, { probe, pr: { number: 7, merged: true } }).landed).toBe(false);
+    // A merged PR lands it even when its commits are not on main: a squash merge makes new ones.
+    expect(taskLanding(ledger, t, { probe, pr: { number: 7, merged: true, mergeCommitSha: "f00d" } })).toEqual({ landed: true, commit: "f00d" });
     expect(taskLanding(ledger, t, { pr: { number: 7, merged: true } }).landed).toBe(true);
     git(repo, "push", "-q", "origin", "orchid/parser:main");
     expect(taskLanding(ledger, t, { probe: gitWorkProbe(repo, "origin", "main") }).landed).toBe(true);
