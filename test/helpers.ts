@@ -3,7 +3,8 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach } from "vitest";
-import type { Agent } from "../src/ledger/ledger.js";
+import type { Agent, Ledger } from "../src/ledger/ledger.js";
+import { recordSelfCheck } from "../src/ledger/selfcheck.js";
 import type { Liveness, SessionProbe } from "../src/ledger/reconcile.js";
 
 const cleanups: (() => void)[] = [];
@@ -49,4 +50,10 @@ export class FakeSessionProbe implements SessionProbe {
   liveness(agent: Agent): Liveness {
     return this.states[agent.id] ?? "unknown";
   }
+}
+
+/** A complete done self-check, for tests about other gates. */
+export function selfChecked(ledger: Ledger, task: string): void {
+  const mode = (n: number) => ({ text: `failure ${n}`, proof: `test ${n}` });
+  recordSelfCheck(ledger, task, { doneWhen: [], failureModes: [mode(1), mode(2), mode(3)], docPromises: [] }, "test");
 }

@@ -7,7 +7,7 @@ import { joinCommand } from "../../src/jobs/run.js";
 import { unwrappedKind } from "../../src/jobs/kinds.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { git, tempDir, tempRepo } from "../helpers.js";
+import { git, selfChecked, tempDir, tempRepo } from "../helpers.js";
 
 async function orchid(cwd: string, jobs: JobQueue, env: NodeJS.ProcessEnv, ...argv: string[]) {
   const out: string[] = [];
@@ -139,6 +139,7 @@ describe("orchid run", () => {
       ["math", head, 1, "math"],
     ]);
     expect(ledger.passingRun("M1", head)).toBeDefined();
+    selfChecked(ledger, "M1");
     ledger.close();
     expect((await orchid(t.repo, t.jobs, {}, "task", "done", "M1")).err).not.toMatch(/Warning/);
     expect((await orchid(t.repo, t.jobs, {}, "run", "test", "--stream", "nope", "--", "true")).err).toContain("No stream nope");

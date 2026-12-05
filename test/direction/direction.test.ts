@@ -15,6 +15,7 @@ import { buildBoard } from "../../src/streams/board.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { Supervisor } from "../../src/supervisor/supervisor.js";
 import { FakeSessionProbe, git, tempRepo } from "../helpers.js";
+import { recordLanding } from "../../src/streams/work-state.js";
 
 const OWNER = "owner-1";
 const AGENT = { ORCHID_ROLE: "orchestrator" };
@@ -143,6 +144,9 @@ describe("every task names what it serves", () => {
     for (const id of ["A", "B", "C"]) l.updateTask(id, { status: "done" });
     l.updateTask("D", { status: "dropped" });
     l.updateTask("O", { status: "dropped" });
+    // Fixed means landed (workState): done work still on its branch is not counted yet.
+    expect(precision(l)).toEqual({ fixed: 0, dropped: 1, open: 3 });
+    for (const id of ["A", "B", "C"]) recordLanding(l, id, { commit: "abc1234" });
     expect(precision(l)).toEqual({ fixed: 3, dropped: 1, open: 0 });
     expect(precisionBadge(precision(l))).toBe("🎯 75% (3 fixed, 1 dropped)");
     expect(buildBoard(l, DEFAULT_CONFIG).precision).toBe("🎯 75% (3 fixed, 1 dropped)");

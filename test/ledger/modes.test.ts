@@ -6,7 +6,7 @@ import { effectiveMode, setStreamMode, setTaskMode, streamMode } from "../../src
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { buildBoard } from "../../src/streams/board.js";
 import path from "node:path";
-import { FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
+import { FakeSessionProbe, selfChecked, tempDir, tempRepo } from "../helpers.js";
 
 function setup(config: Partial<OrchidConfig> = {}) {
   const repo = tempRepo();
@@ -85,6 +85,7 @@ describe("gate modes per project, stream and task", () => {
     const env = { ORCHID_JOBS_DB: path.join(tempDir(), "jobs.db") };
     const cli = (...args: string[]) => runCli(args, { cwd: t.repo, env, out: (s) => out.push(s), err: (s) => err.push(s), echoRuns: false });
     t.ledger.addTask({ id: "T9", title: "Risky", status: "verifying", risk: "high" });
+    selfChecked(t.ledger, "T9");
     await cli("run", "test", "--task", "T9", "--", "true");
     expect(await cli("task", "done", "T9")).not.toBe(0);
     expect(err.join("\n")).toContain("needs a clean adversarial review");

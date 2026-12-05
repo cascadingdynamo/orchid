@@ -23,6 +23,10 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid task priority <id> <n>`: Set a task's priority; higher runs sooner within its lane.
 - `orchid task show <id>`: A task: status, stream, plan, risk, its effective gate mode, and its last runs and reviews.
 - `orchid task review <id>`: Record a review of the task's head commit (the orchid:reviewer subagent runs this). A strict task needs a clean adversarial one to be done; gaming flagged by a review counts as a failed attempt.
+- `orchid task selfcheck <id>`: Record the done self-check: each Done when line with the test that proves it, the three likeliest failures with their tests, and each changed doc's promises with theirs.
+- `orchid task repro <id>`: The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it.
+- `orchid task checklist <id>`: What the verifier checks before the task's issue closes: each point of the issue and the plan's Done when lines, and the proof to re-run.
+- `orchid task verify <id>`: Record the verifier's check of landed work on the default branch: the proof it re-ran and each checklist point. The issue closes only when every point is checked.
 - `orchid task spike <id>`: Mark a task as a spike: exploratory work that skips the ratchets, but cannot merge to main until they pass.
 - `orchid spec`: Specs for features, foundations and large tasks.
 - `orchid spec template`: The spec sections a plan needs, to paste under the plan's own sections.
@@ -35,12 +39,16 @@ Every `orchid` command, generated from the CLI by `orchid docs gen`. Run `orchid
 - `orchid issues sync`: Pull issues labelled for Orchid in (queued, closes, retitles, milestones, priority:<n>), then file tasks as issues, keep milestones and epics, close finished issues with the PR linked, and update the Projects board.
 - `orchid pr`: Pull requests (merge requests on GitLab), read-only. Streams open theirs with `orchid stream pr`.
 - `orchid pr show <number>`: Print a pull request: title, state, branches, labels, body and its last comments (read-only).
+- `orchid review`: The blind adversarial review of each landed stream: the brief a fresh reviewer gets, its findings, and its end.
+- `orchid review brief <stream>`: What the blind reviewer sees: the goal and the diff, never the author's notes or plans.
+- `orchid review finding <stream>`: A finding the reviewer reproduced; it becomes an inbox task with its evidence, filed as an issue.
+- `orchid review done <stream>`: End the blind review of a landed stream.
 - `orchid github`: GitHub as the record: issues, milestones, epics and the Projects board.
 - `orchid github sync`: Same as `orchid issues sync`: pull issues in, then push tasks, phases and progress out.
 - `orchid github doctor`: Check what the gh login may do in the configured repository, and which parts of the sync will run.
 - `orchid roadmap`: The direction: purpose, release goals and their progress, and what waits in Next release; render writes ROADMAP.md from the ledger and GitHub.
 - `orchid roadmap render`: Render ROADMAP.md from the tasks, their milestones and issues. Prints it unless --write.
-- `orchid roadmap show`: The purpose, each release goal with how it serves it and its progress (built, landed, left), and what waits in Next release.
+- `orchid roadmap show`: The purpose, each release goal with how it serves it and its progress (built, landed, verified), and what waits in Next release.
 - `orchid adr`: Decision records as GitHub issues (label adr), linked from the PRs that carry them out.
 - `orchid adr add <title>`: File a decision record. Without GitHub it is written to its own file in docs/decisions/ instead. Refused while one is open for the same task or topic: amend that one, or pass --supersedes.
 - `orchid adr amend <ref>`: Add to an open decision record instead of filing a new one: a comment on ADR issue <ref>, or a dated line in decision file <ref> (by name) without GitHub.

@@ -9,7 +9,9 @@ import type { CiSource } from "../github/ci.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
-import { afterRevertLanded, gitWorkProbe, tasksInBranch } from "./landed.js";
+import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
+import { savedPr } from "./work-state.js";
+import { requestBlindReview } from "./blind-review.js";
 
 /**
  * How a stream lands on main (issue #45, ADRs #46 and #47): only as a PR on the forge, merged
@@ -42,9 +44,7 @@ export function ciFiles(root: string): string | undefined {
   return undefined;
 }
 
-export const remoteOf = (config: LandingConfig) => config.release?.remote ?? "origin";
-/** The default branch streams land on and releases gate on: the one resolver for both. */
-export const baseOf = (config: LandingConfig) => config.merge?.base ?? config.release?.branch ?? "main";
+export { baseOf, remoteOf };
 
 /**
  * Whether streams must land through a PR: `merge.requirePr` when set, else on when the
@@ -140,15 +140,7 @@ export function prTitle(stream: { id: string; display_name: string }, tasks: Tas
 
 const prKey = (stream: string) => `github.pr:${stream}`;
 
-/** The PR saved on the stream, by number. */
-export function savedPr(ledger: Ledger, stream: string): { number: number; url: string } | undefined {
-  try {
-    const v = JSON.parse(ledger.getSetting(prKey(stream)) ?? "null") as { number?: number; url?: string } | null;
-    return v?.number ? { number: v.number, url: v.url ?? "" } : undefined;
-  } catch {
-    return undefined;
-  }
-}
+export { savedPr };
 
 /** The stream's PR: the one saved on it, else the newest from its branch. */
 export async function currentPr(ledger: Ledger, pulls: PullRequests, stream: string): Promise<PullRequestInfo | undefined> {
@@ -363,9 +355,12 @@ export function syncBase(root: string, config: LandingConfig): string {
 }
 
 /** A merged stream frees its waiters, and every open stream with work left gets a task to merge main in. */
-export function afterMerged(ledger: Ledger, name: string): void {
+export function afterMerged(ledger: Ledger, name: string, root?: string): void {
   // A revert that landed undoes its stream's work: those tasks are planned again.
   afterRevertLanded(ledger, name);
+  // Every landed stream gets a blind adversarial review (blind-review.ts); the diff is pinned now,
+  // before cleanup can delete the branch.
+  requestBlindReview(ledger, name, root);
   for (const other of ledger.listStreams()) {
     if (other.id === name) continue;
     if (other.status === "waiting" && other.depends_on.every((d) => ledger.getStream(d)?.status === "merged")) ledger.updateStream(other.id, { status: "open" });

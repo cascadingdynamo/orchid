@@ -31,7 +31,7 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    by you it counts as your yes. It merges only when all of these hold, naming each that doesn't:
    - the PR goes into main, is open, and its head is the branch's head (push new commits with
      `stream pr`, and wait for CI on them);
-   - every task in the stream is done;
+   - every task in the stream is built (done on its branch);
    - the review is clean: no review warning on its tasks without a fix or reason, and nobody
      has asked for changes on the PR (GitHub and Gitea reviews; GitLab's merge status);
    - the PR body has its links (the `pr_links` gate, read from the PR on the forge; it blocks in
@@ -60,6 +60,11 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
 
 Area routing never adds new work to a finished stream that is waiting to merge: that work
 starts a stream of its own, so a PR never carries tasks it did not do.
+
+Once a stream lands, its tasks show as landed, and a blind review of the stream is asked for,
+with the diff pinned before cleanup can delete the branch ([blind review](honesty.md#blind-review-of-landed-streams)).
+A run's commit that the default branch already had when the run was recorded is never counted
+as the task's own work, with or without a stream.
 
 ## The main-landing refusal
 

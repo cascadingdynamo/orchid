@@ -8,6 +8,7 @@ import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { Supervisor } from "../../src/supervisor/supervisor.js";
 import { FakeSessionProbe, tempRepo } from "../helpers.js";
+import { recordLanding } from "../../src/streams/work-state.js";
 
 const OWNER = "owner-1";
 const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity" };
@@ -182,6 +183,18 @@ describe("ControlBot", () => {
     await t.supervisor!.stop();
   });
 
+  it("rewrites the orchestrator's unproven fixed claim as built, not landed, before it is posted", async () => {
+    const t = await setup({ supervised: true });
+    t.ledger.addStream({ id: "lex", branch: "orchid/lex" });
+    t.ledger.addTask({ id: "L1", title: "Lexer", status: "done", stream_id: "lex" });
+    await waitFor(() => !t.supervisor!.status().turnActive, "first turn");
+    await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "L1 is fixed." });
+    await waitFor(() => t.client.inChannel("orchestrator").some((m) => m.content.startsWith("heard:")), "reply");
+    const reply = t.client.inChannel("orchestrator").find((m) => m.content.startsWith("heard:"))!.content;
+    expect(reply).toBe("heard: L1 is built, not landed (Orchid: L1 is built on `orchid/lex`, not landed).");
+    await t.supervisor!.stop();
+  });
+
   it("posts one line per task event, naming the task and stream, and keeps one board edited in place", async () => {
     const t = await setup({});
     t.ledger.addStream({ id: "math", lane: "feature", owned_paths: ["src/math/"], branch: "feat/math" });
@@ -189,7 +202,7 @@ describe("ControlBot", () => {
     await t.bot.sync();
     const board = () => t.client.inChannel("orchestrator").filter((m) => m.content.startsWith("**Orchid board**"));
     expect(board()).toHaveLength(1);
-    expect(board()[0]!.content).toContain("- **math**: idle. 0 of 1 done.");
+    expect(board()[0]!.content).toContain("- **math**: idle. 0 built of 1.");
     expect(t.client.pinned).toContain(board()[0]!.id);
     t.ledger.updateTask("M1", { status: "running" });
     await t.bot.sync();
@@ -200,10 +213,10 @@ describe("ControlBot", () => {
     t.ledger.updateTask("M1", { status: "done" });
     await t.bot.sync();
     const lines = t.client.inChannel("orchestrator").map((m) => m.content);
-    expect(lines).toContain("Done: **Add sum.js** (M1) in math.");
+    expect(lines).toContain("Built: **Add sum.js** (M1) in math, not landed yet.");
     expect(lines.some((l) => /Stream \[math\]\(<https:\/\/discord\.com\/channels\/g-fake\/t\d+\/t\d+>\) has finished all its tasks and waits to be merged \(branch feat\/math\)\. Its slot is free\./.test(l))).toBe(true);
     expect(board()[0]!.content).toContain("Stream slots: 0 of");
-    expect(board()[0]!.content).toContain("- **math**: done, waiting to merge.");
+    expect(board()[0]!.content).toContain("- **math**: built, waiting to merge.");
   });
 
   it("runs /status, /agents, /pause, /resume and /clear", async () => {
@@ -242,8 +255,12 @@ describe("ControlBot", () => {
     expect(post.tagIds).toEqual(["tag-blocked", "tag-feature"]);
     t.ledger.updateTask("T1", { status: "done" });
     await t.bot.sync();
-    expect(post).toMatchObject({ tagIds: ["tag-done", "tag-feature"], archived: true });
+    expect(post).toMatchObject({ tagIds: ["tag-built", "tag-feature"], archived: true });
     expect(t.client.posts).toHaveLength(1);
+    // Done is built until the work is on the default branch; then the tag says landed.
+    recordLanding(t.ledger, "T1", { commit: "abc1234567" });
+    await t.bot.sync();
+    expect(post.tagIds).toEqual(["tag-landed", "tag-feature"]);
   });
 
   it("routes agent changes: activity for routine, #inbox for blocked or stalled, #alerts for failures and orphans", async () => {
@@ -387,7 +404,7 @@ describe("ControlBot", () => {
     t.ledger.addTask({ id: "T1", title: "Tokens" });
     expect(await t.client.command("next", OWNER)).toEqual(["Open a feature stream for T1: Tokens."]);
     t.ledger.addStream({ id: "parser", display_name: "Parser" });
-    expect((await t.client.command("streams", OWNER))[0]).toContain("Stream slots: 1 of 4.\n**Parser** open, feature: 0/0 done");
+    expect((await t.client.command("streams", OWNER))[0]).toContain("Stream slots: 1 of 4.\n**Parser** open, feature: 0 built of 0");
     expect(await t.client.command("priority", OWNER, { task: "T1", value: 5 })).toEqual(["T1: priority 5."]);
   });
 

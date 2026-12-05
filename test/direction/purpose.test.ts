@@ -87,13 +87,13 @@ describe("the purpose", () => {
         `Purpose: ${SENTENCE} (set by owner, ${new Date().toISOString().slice(0, 10)})`,
         "",
         "Release goals:",
-        "- M3 · 1 built · 1 landed · 1 left",
+        "- M3 · 1 built, 1 landed of 3",
         "  Serves the purpose: scripts need a parser",
         "",
         "Next release, waiting for you to promote: 1",
         "- H1: Harden the loader",
         "",
-        "Precision of Orchid-found work: 🎯 100% (2 fixed, 0 dropped)",
+        "Precision of Orchid-found work: 🎯 100% (1 fixed, 0 dropped)",
       ].join("\n"),
     );
     expect((await orchid(repo, ["goal", "list"])).out.split("\n")[0]).toBe(`Purpose: ${SENTENCE}`);

@@ -24,7 +24,8 @@ goals that serve it ([the decision](../decisions/2026-12-05-a-purpose-above-rele
 ## The roadmap view
 
 `orchid roadmap` prints the direction: the purpose, each release goal with how it serves the
-purpose and its progress (built: done but not on main yet; landed: on main; left), then what
+purpose and its progress in the same built, landed and verified counts as everywhere else
+([Built, landed, verified](honesty.md)), then what
 waits in Next release for you to promote. `orchid roadmap render` still writes ROADMAP.md from
 the ledger and keeps the purpose at its top.
 
@@ -76,6 +77,7 @@ The button turns into a badge saying what moved. `orchid stream not-now <name>` 
 
 ## Precision
 
-Of the tasks Orchid found itself, the share that were fixed rather than dropped. It shows as a
+Of the tasks Orchid found itself, the share that were fixed (their work landed on main) rather
+than dropped. It shows as a
 badge on the board in #orchestrator, on the status page and in `orchid goal list`: 🎯 70% (7
 fixed, 3 dropped). A falling number means Orchid is finding the wrong things.

@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import type { Ledger, Task } from "../ledger/ledger.js";
+import { clearLanding } from "./work-state.js";
 
 /**
  * Whether a task's work is in a branch, and whether it is on the default branch yet. The issue
@@ -75,6 +76,51 @@ export function taskCommits(ledger: Ledger, taskId: string): string[] {
   return [...new Set(shas.reverse())];
 }
 
+/** The remote that holds the default branch, and the default branch streams land on. */
+export const remoteOf = (config: { release?: { remote?: string } }) => config.release?.remote ?? "origin";
+/** The default branch streams land on and releases gate on: the one resolver for both. */
+export const baseOf = (config: { merge?: { base?: string }; release?: { branch?: string } }) => config.merge?.base ?? config.release?.branch ?? "main";
+
+/** The default branch's head in this checkout: the last fetched remote copy, else the local branch. */
+export function baseHead(root: string, config: Parameters<typeof baseOf>[0] & Parameters<typeof remoteOf>[0]): string | undefined {
+  const base = baseOf(config);
+  for (const ref of [`refs/remotes/${remoteOf(config)}/${base}`, `refs/heads/${base}`]) {
+    const r = spawnSync("git", ["-C", root, "rev-parse", "--verify", "-q", ref], { encoding: "utf8" });
+    if (r.status === 0 && r.stdout.trim()) return r.stdout.trim();
+  }
+  return undefined;
+}
+
+const runBaseKey = (runId: number) => `run.onbase:${runId}`;
+
+/**
+ * Note, when a run is recorded, whether its commit was on the default branch already (the last
+ * fetched remote copy, else the local branch; no fetch, so a run never waits on the network). A
+ * commit that was on main before the task ran is not the task's work: a stream with no commits
+ * of its own that is fast-forwarded to a new main, then gets a red run, must not count as landed.
+ */
+export function noteRunBase(ledger: Ledger, runId: number, sha: string | null | undefined, root: string, config: Parameters<typeof baseOf>[0] & Parameters<typeof remoteOf>[0]): void {
+  if (!sha) return;
+  const base = baseOf(config);
+  const remoteRef = `refs/remotes/${remoteOf(config)}/${base}`;
+  const ref = refExists(root, remoteRef) ? remoteRef : refExists(root, `refs/heads/${base}`) ? `refs/heads/${base}` : undefined;
+  const on = ref ? isAncestor(root, sha, ref) : undefined;
+  if (on !== undefined) ledger.setSetting(runBaseKey(runId), on ? "1" : "0");
+}
+
+/** Commits of the task's runs that were on the default branch already when the run was recorded. */
+function preexisting(ledger: Ledger, taskId: string): Set<string> {
+  const before = new Set<string>();
+  const after = new Set<string>();
+  for (const r of ledger.listRuns({ task_id: taskId, limit: 500 })) {
+    if (!r.commit_sha) continue;
+    const flag = ledger.getSetting(runBaseKey(r.id));
+    (flag === "1" ? before : after).add(r.commit_sha);
+  }
+  // One run that saw the commit off main is enough to call it the task's own.
+  return new Set([...before].filter((s) => !after.has(s)));
+}
+
 const startKey = (stream: string) => `stream.start:${stream}`;
 
 /**
@@ -92,12 +138,14 @@ export function streamStart(ledger: Ledger, stream: string, probe?: WorkProbe): 
 }
 
 /**
- * The commits the task made: its runs' commits strictly ahead of where its stream began. A run
- * records HEAD, so a run before the task's first commit (a TDD red run) names the branch point,
- * which is on main already and says nothing about the task's work.
+ * The commits the task made: its runs' commits strictly ahead of where its stream began, less
+ * those main already had when the run was recorded (`noteRunBase`). A run records HEAD, so a run
+ * before the task's first commit (a TDD red run) names the branch point, which is on main already
+ * and says nothing about the task's work.
  */
 export function ownCommits(ledger: Ledger, task: Task, probe?: WorkProbe): string[] {
-  const all = taskCommits(ledger, task.id);
+  const old = preexisting(ledger, task.id);
+  const all = taskCommits(ledger, task.id).filter((sha) => !old.has(sha));
   const start = task.stream_id && probe?.ahead ? streamStart(ledger, task.stream_id, probe) : undefined;
   return start ? all.filter((sha) => probe!.ahead!(sha, start) !== false) : all;
 }
@@ -120,7 +168,7 @@ export function tasksInBranch(ledger: Ledger, stream: string, probe?: WorkProbe)
     });
 }
 
-export type Landing = { landed: true } | { landed: false; branch?: string; pr?: number };
+export type Landing = { landed: true; commit?: string } | { landed: false; branch?: string; pr?: number };
 
 /**
  * Whether a done task's work is on the default branch: its stream merged, its stream's PR
@@ -130,9 +178,12 @@ export type Landing = { landed: true } | { landed: false; branch?: string; pr?: 
 export function taskLanding(ledger: Ledger, task: Task, o: { probe?: WorkProbe; pr?: { number: number; merged: boolean } } = {}): Landing {
   const stream = task.stream_id ? ledger.getStream(task.stream_id) : undefined;
   if (stream?.status === "merged") return { landed: true };
-  const onBase = o.probe ? ownCommits(ledger, task, o.probe).map((sha) => o.probe!.onBase(sha)) : [];
-  if (onBase.includes(true)) return { landed: true };
-  const knownOff = onBase.length > 0 && onBase.every((a) => a === false);
+  const own = ownCommits(ledger, task, o.probe);
+  const onBase = o.probe ? own.map((sha) => o.probe!.onBase(sha)) : [];
+  if (onBase.includes(true)) return { landed: true, commit: own[onBase.indexOf(true)] };
+  // Runs were recorded, but each on a commit main already had: the task made no commit of its own.
+  const noneOwn = own.length === 0 && taskCommits(ledger, task.id).length > 0;
+  const knownOff = noneOwn || (onBase.length > 0 && onBase.every((a) => a === false));
   if (!stream?.branch) return knownOff ? { landed: false } : { landed: true };
   if (o.pr?.merged && !knownOff) return { landed: true };
   return { landed: false, branch: stream.branch, pr: o.pr?.number };
@@ -157,6 +208,7 @@ export function afterRevertLanded(ledger: Ledger, revertStream: string): string[
   for (const t of ledger.listTasks().filter((x) => x.stream_id === r!.of && x.status === "done")) {
     ledger.setSetting(`task.reverted:${t.id}`, JSON.stringify({ pr: r.pr, url: r.url, stream: r.of }));
     ledger.updateTask(t.id, { status: "planned", stream_id: null });
+    clearLanding(ledger, t.id);
     ledger.logEvent("task.reopened_by_revert", { task: t.id, stream: r.of, pr: r.pr, url: r.url, note: `Reverted in PR #${r.pr} (${r.url}); planned again.` });
     reopened.push(t.id);
   }

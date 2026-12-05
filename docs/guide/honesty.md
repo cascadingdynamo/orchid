@@ -1,0 +1,105 @@
+# Built, landed, verified
+
+<!-- orchid:description How far work has got (built, landed, verified), proof-linked claims, the done self-check, issue verification by a fresh agent, the rework ratio and the blind review of landed streams. -->
+
+Orchid's first self-run called work done while it sat on unmerged branches, and closed an issue
+with half of it undone. Everything on this page exists so that no surface says more than the
+evidence shows. The decision is in
+[docs/decisions/2026-12-05-built-landed-verified.md](../decisions/2026-12-05-built-landed-verified.md).
+
+## Three states, no bare "done"
+
+The ledger keeps its `done` status (the done gate's evidence is about the branch), but no
+surface shows it as "done". One function, `workState` in `src/streams/work-state.ts`, decides:
+
+- **built**: the done gate passed on the task's branch; the work is not on the default branch.
+- **landed**: the work is on the default branch: its stream merged, or the issue sync saw one of
+  the task's own commits there. The landing is recorded with its proof (the merged PR, or the
+  commit), so reading the state never runs git.
+- **verified**: landed, and a fresh verifier re-ran the proof on the default branch and checked
+  every point of the task's issue (see below).
+
+The board (built, landed and verified columns), STATE.md, the forum tags, the Discord board,
+feed and stream lines, `orchid status`, `orchid stream list`, `orchid task show`, the generated
+roadmap and the scheduled summary all show these. `orchid task done` prints `T1: built`. A new
+done move clears an older landing, and a landed revert clears it too.
+
+A run records whether its commit was on the default branch already. Those commits are not the
+task's work: a stream fast-forwarded to a new main, then given a red run, has not landed.
+
+## Claims carry their proof
+
+Before the orchestrator's answer is posted to Discord, each sentence that says a known task,
+issue (`#12`, `issue #12`) or PR (`PR #40`) is fixed, landed, done, merged, shipped, completed,
+finished or resolved is checked (`src/streams/claims.ts`):
+
+- landed work gets its proof added when the sentence has none: `T2 is done (PR #41).`
+- built work is rewritten: `Issue #12 is built, not landed (Orchid: T1 is built on
+  \`orchid/parser\`, not landed).`
+- work not built yet gets a note: `T3 is done (Orchid: T3 is running).`
+
+Sentences that are hedged or about the future ("once PR #40 is merged", "not done yet"), and
+references Orchid does not know, are left alone. Each rewrite is logged as `claim.checked`.
+
+## The done self-check
+
+The last check at done (gate `selfcheck`) wants the worker's self-check,
+recorded with `orchid task selfcheck <id> --file <file>`. `--template` prints one with the task's
+"Done when" lines (from its plan's `## Done when` section and its issue) and changed docs filled in:
+
+```
+## Done when
+- <each Done when line> => <the test or command that proves it>
+## Failure modes
+- <the three likeliest ways the change fails> => <the test that catches each>
+## Doc promises
+- docs/guide/x.md: <what it promises> => <the test that pins it>
+```
+
+An unmapped Done when line, fewer than three failure modes with tests, or a changed guide with
+no promise pinned is a finding (decision records, plugin prompts and the changelog are not
+promise docs). `orchid task show` prints the self-check for the reviewer.
+
+`selfcheck` and `close_verify` block by default, in every project: the first self-run went past
+1,199 warn-mode warnings. An agent's `--reason` does not pass them. It goes to the owner as a
+question about that exact commit, with Orchid's recommendation (no), and only the owner's yes
+lets the task through. A project can set either gate to `warn` or `off` in `gates`.
+
+## Rework ratio
+
+`orchid stream list` and the status page show each stream's rework: how many of its commits fix
+its own earlier commits. A non-merge commit counts when its subject starts with `fixup!`,
+`squash!` or `amend!` or says it fixes or addresses a review, or when it changes lines an earlier
+commit of the same stream added (git blame on its parent, over the lines its diff touches). It
+is measured at each done move and flagged high at 2 or more commits and 30% or more; the first
+high reading is logged as `stream.rework_high`.
+
+## Issue verification
+
+A fresh agent, the `orchid:verifier` subagent (never the task's implementer), checks an issue
+twice. `orchid next` says when.
+
+- **Before planning.** An issue's task is not ready (gate `repro`) until the verifier reproduces
+  it: `orchid task repro <id> --command "..." --output "<what is wrong>" --test "<test>"`. If it
+  cannot, `--cant "<why>"`: someone else's issue is labelled `orchid:cant-reproduce`, gets one
+  comment, and is not worked; an issue the owner filed is never dropped, it becomes a question.
+- **Before closing.** The issue body is split into a checklist (bullets, numbered points, "Done
+  when" lines, and the plan's Done when lines). `orchid task checklist <id>` prints it with the
+  proof to re-run; the verifier checks each point on the default branch and records
+  `orchid task verify <id> --file <report>`. Until every point is checked, the issue stays open
+  with one comment listing what is left (gate `close_verify`). When the verifier's report says
+  a point does not hold, the owner is asked whether to close anyway (recommended: no); their yes
+  closes it, and the closing comment names the points not verified. In `warn` it closes with that
+  comment; `off` closes on landing alone.
+- **After.** The reproducing test stays in the suite. When CI on the default branch fails in it
+  (read from the failed checks' annotations), the task is planned again and the issue reopens,
+  citing the run.
+
+## Blind review of landed streams
+
+Every stream that lands is reviewed blind: the `orchid:blind-reviewer` subagent gets only
+`orchid review brief <stream>`, the goal (its tasks and their issues' points) and the diff,
+pinned when the stream merged. It never sees the stream's notes, plans or handoffs. It works in
+a scratch clone, tries to break the change by running it, and reports only what it reproduced:
+`orchid review finding <stream> --title ... --scenario ... --evidence ...`. Each finding becomes
+an inbox task whose issue carries the scenario and evidence. `orchid review done <stream>` ends it.

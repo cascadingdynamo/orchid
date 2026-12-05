@@ -1,0 +1,129 @@
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli/app.js";
+import { DEFAULT_CONFIG, gateMode, type OrchidConfig } from "../../src/config.js";
+import { FakeIssueSource } from "../../src/github/issues.js";
+import { syncGitHub } from "../../src/github/record.js";
+import { JobQueue } from "../../src/jobs/queue.js";
+import { recordLanding, recordVerification } from "../../src/streams/work-state.js";
+import { tempDir, tempRepo } from "../helpers.js";
+import { Ledger } from "../../src/ledger/ledger.js";
+import { doneWhenLines, isPromiseDoc, parseSelfCheck, selfCheckProblems, taskDoneWhen } from "../../src/ledger/selfcheck.js";
+
+const ISSUE = `From the first self-run review.
+
+Do:
+1. Use three states.
+2. Claims link their proof.
+
+Done when: no surface shows a bare "done", and a test posts an unproven "fixed" claim and sees it rewritten.`;
+
+const CHECK = `## Done when
+- no surface shows a bare "done", and a test posts an unproven "fixed" claim and sees it rewritten => test/discord/control.test.ts "rewrites the orchestrator's unproven fixed claim"
+
+## Failure modes
+- a merged stream still shows built => test/streams/work-state.test.ts "a merged stream lands its tasks"
+- a hedged sentence is rewritten => test/streams/claims.test.ts "leaves alone"
+- the forum runs out of tags => test/streams/work-state.test.ts "forum tags"
+
+## Doc promises
+- docs/guide/honesty.md: done shows as built => test/streams/work-state.test.ts "STATE.md"
+`;
+
+describe("the done self-check", () => {
+  it("finds Done when lines in an issue body and under a plan heading", () => {
+    expect(doneWhenLines(ISSUE)).toEqual(['no surface shows a bare "done", and a test posts an unproven "fixed" claim and sees it rewritten']);
+    expect(doneWhenLines("# T1\n\n## Done when\n- sums two numbers\n- rejects strings\n\n## Files\nx\n")).toEqual(["sums two numbers", "rejects strings"]);
+    expect(doneWhenLines("```\nDone when: inside code\n```")).toEqual([]);
+  });
+
+  it("is complete when every Done when line has a proof, three failures have tests, and each changed doc is pinned", () => {
+    const check = parseSelfCheck(CHECK);
+    expect(check.failureModes).toHaveLength(3);
+    expect(check.docPromises[0]).toEqual({ doc: "docs/guide/honesty.md", text: "done shows as built", proof: 'test/streams/work-state.test.ts "STATE.md"' });
+    expect(selfCheckProblems(check, doneWhenLines(ISSUE), ["docs/guide/honesty.md"])).toEqual([]);
+  });
+
+  it("names each unmapped Done when line, a short list of failure modes, and unpinned docs", () => {
+    const check = parseSelfCheck("## Done when\n- sums two numbers =>\n## Failure modes\n- overflow => t1\n");
+    expect(selfCheckProblems(check, ["sums two numbers", "rejects strings"], ["docs/guide/sum.md"])).toEqual([
+      'these "Done when" lines have no test or command: "sums two numbers", "rejects strings"',
+      "it names 1 of 3 likely ways the change fails, each with a test",
+      "these changed docs have no promise pinned by a test: docs/guide/sum.md",
+    ]);
+    expect(selfCheckProblems(undefined, [], [])).toEqual(["no self-check is recorded"]);
+  });
+
+  it("reads the task's Done when lines from its issue as the intake saved it; decision notes are not promise docs", () => {
+    const ledger = new Ledger(":memory:");
+    const t = ledger.addTask({ id: "GH-83", title: "Honesty", issue: 83 });
+    ledger.setSetting("github.body:83", ISSUE);
+    expect(taskDoneWhen(ledger, t)).toHaveLength(1);
+    expect(isPromiseDoc("docs/guide/honesty.md")).toBe(true);
+    expect(isPromiseDoc("docs/decisions/2026-12-05-x.md")).toBe(false);
+    expect(isPromiseDoc("CHANGELOG.md")).toBe(false);
+  });
+});
+
+describe("selfcheck and close_verify block by default", () => {
+  async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
+    const out: string[] = [];
+    const err: string[] = [];
+    const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
+    const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t), jobs, jobPollMs: 10, echoRuns: false });
+    jobs.close();
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  }
+
+  it("block even in a warn-mode project, unless the project sets them itself", () => {
+    expect(gateMode(DEFAULT_CONFIG, "selfcheck")).toBe("block");
+    expect(gateMode(DEFAULT_CONFIG, "close_verify")).toBe("block");
+    expect(gateMode({ ...DEFAULT_CONFIG, gates: { selfcheck: "warn" } }, "selfcheck")).toBe("warn");
+  });
+
+  it("an agent's reason does not pass an incomplete self-check; it asks the owner, whose yes does", async () => {
+    const repo = tempRepo();
+    let l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    l.addTask({ id: "T1", title: "Sum", status: "verifying" });
+    l.close();
+    await orchid(repo, ["run", "test", "--task", "T1", "--", "true"]);
+    const agent = { ORCHID_ROLE: "worker", ORCHID_ACTOR: "w1" };
+    const refused = await orchid(repo, ["task", "done", "T1", "--reason", "the tests cover it"], agent);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(/A reason does not pass this gate; the owner is asked \(question #\d+\)/);
+    l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(l.getTask("T1")!.status).toBe("verifying");
+    const q = l.listQuestions("open").find((x) => x.agent_id === "selfcheck:T1")!;
+    expect(q.text).toMatch(/The worker says: "the tests cover it"/);
+    expect(q).toMatchObject({ recommended: "Rejected", recommend_why: "Have the worker map each line to a test first." });
+    // Asked once, however often the agent tries.
+    l.close();
+    await orchid(repo, ["task", "done", "T1", "--reason", "really"], agent);
+    l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(l.listQuestions().filter((x) => x.agent_id === "selfcheck:T1")).toHaveLength(1);
+    l.answerQuestion(q.id, "yes");
+    l.close();
+    expect((await orchid(repo, ["task", "done", "T1"], agent)).out).toBe("T1: built");
+  });
+
+  it("an issue with points the verifier found unchecked stays open and asks the owner; their yes closes it, saying what was not verified", async () => {
+    const ledger = new Ledger(":memory:");
+    const gh = new FakeIssueSource();
+    const n = gh.add({ title: "Tabs", labels: ["orchid"], body: "- tabs count as one column\n- errors name the column\n" }).number;
+    ledger.addTask({ id: "GH-1", title: "Tabs", status: "done", issue: n });
+    const run = ledger.startRun({ task_id: "GH-1", kind: "test", command: "npm test", cwd: "/r", commit_sha: "abc1234567", clean: true });
+    ledger.finishRun(run.id, 0, 1);
+    recordLanding(ledger, "GH-1", { commit: "abc1234567" });
+    recordVerification(ledger, "GH-1", { commit: "abc1234567", proof: "npm test", actor: "v1", points: [{ text: "tabs count as one column", ok: true, evidence: "tab test" }, { text: "errors name the column", ok: false, evidence: "says line only" }] });
+    const config: OrchidConfig = { ...DEFAULT_CONFIG, github: { repo: "me/app", label: "orchid", roadmap: false } };
+    await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(n)!.state).toBe("open");
+    const q = ledger.listQuestions("open").find((x) => x.agent_id === "closecheck:GH-1")!;
+    expect(q.text).toMatch(/"errors name the column"/);
+    expect(q).toMatchObject({ recommended: "Rejected", recommend_why: "Keep it open until the work does all of it." });
+    ledger.answerQuestion(q.id, "yes");
+    await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(n)!.state).toBe("closed");
+    expect(gh.posted.at(-1)!.body).toMatch(/Closed with 1 point\(s\) not verified on main \(the owner said yes\): "errors name the column"\.$/);
+  });
+});

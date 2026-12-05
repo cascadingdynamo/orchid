@@ -5,8 +5,13 @@ import { recommendationRates, type RecommendationRate } from "../ledger/question
 import { warningLine } from "../ledger/warnings.js";
 import { precision, precisionBadge } from "../direction/record.js";
 import { activeEditor, holdsSlot, usageBudget, type Budget } from "./next.js";
+import { workState } from "./work-state.js";
+import { reworkRatio, type Rework } from "./rework.js";
 
-export const BOARD_STAGES = ["ready", "running", "verifying", "done"] as const;
+/** Finished work is split into built, landed and verified (work-state.ts); there is no done column. */
+export const BOARD_STAGES = ["ready", "running", "verifying", "built", "landed", "verified"] as const;
+/** Column headings where the stage key reads wrong next to "verified". */
+export const STAGE_LABELS: Record<(typeof BOARD_STAGES)[number], string> = { ready: "ready", running: "running", verifying: "in review", built: "built", landed: "landed", verified: "verified" };
 
 export interface BoardCard {
   id: string;
@@ -25,6 +30,8 @@ export interface BoardRow {
   editor: { id: string; task: string | null } | null;
   /** The stream's gate modes, in one line. */
   gates: string;
+  /** Commits that fix the stream's own earlier commits, out of all its commits (rework.ts). */
+  rework?: Rework;
   /** Tasks per stage; paused and blocked tasks sit with ready. */
   stages: Record<(typeof BOARD_STAGES)[number], BoardCard[]>;
 }
@@ -51,10 +58,10 @@ export function buildBoard(ledger: Ledger, config: OrchidConfig): Board {
   const streams = ledger.listStreams().filter((s) => s.status !== "dropped");
   const rows: BoardRow[] = streams.map((s) => {
     const mine = tasks.filter((t) => t.stream_id === s.id && t.status !== "dropped");
-    const stage = (t: Task) => (t.status === "running" || t.status === "verifying" || t.status === "done" ? t.status : "ready");
+    const stage = (t: Task): (typeof BOARD_STAGES)[number] => (t.status === "done" ? workState(ledger, t)! : t.status === "running" || t.status === "verifying" ? t.status : "ready");
     const stages = Object.fromEntries(BOARD_STAGES.map((st) => [st, mine.filter((t) => stage(t) === st).map(card)])) as BoardRow["stages"];
     const editor = activeEditor(ledger, s.id);
-    return { stream: s.id, display: s.display_name, lane: s.lane, status: s.status, editor: editor ? { id: editor.id, task: editor.task_id } : null, gates: describeStreamModes(ledger, config, s.id), stages };
+    return { stream: s.id, display: s.display_name, lane: s.lane, status: s.status, editor: editor ? { id: editor.id, task: editor.task_id } : null, gates: describeStreamModes(ledger, config, s.id), rework: reworkRatio(ledger, s.id), stages };
   });
   const loose = tasks.filter((t) => !t.stream_id);
   return {

@@ -267,7 +267,8 @@ describe("the ratchet at the done gate", () => {
   });
 
   it("a spike skips the ratchets but cannot merge its stream until they pass", async () => {
-    const t = project({ enforcement: "block", health: { metrics: { typeErrors: { on: true, budget: 0, command: "cat types.txt" } } } as never });
+    // The self-check has its own tests; this one is about the ratchets.
+    const t = project({ enforcement: "block", gates: { selfcheck: "off" }, health: { metrics: { typeErrors: { on: true, budget: 0, command: "cat types.txt" } } } as never });
     write(t.repo, "types.txt", "");
     commitAll(t.repo);
     const c = cli(t.repo);

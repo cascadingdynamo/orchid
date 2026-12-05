@@ -6,6 +6,8 @@ import { changeable, noteable, pollAnswer, recommendationLine, widgetFor } from 
 import type { HumanTicket } from "../supervisor/supervisor.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
+import { progressLine, statusLabel } from "../streams/work-state.js";
+import { proveClaims } from "../streams/claims.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
@@ -656,7 +658,9 @@ export class ControlBot {
   private async postAnswer(m: Pick<ChatMessage, "channelId" | "id">, reply: string, mode: "new" | "revise", since: number): Promise<void> {
     await this.sync(); // the turn's questions get their cards, so they can be linked
     const edit = /^\s*\[edit-last\]\s*/i.exec(reply);
-    let text = this.linkRefs(edit ? reply.slice(edit[0].length) : reply);
+    // A claim that work is fixed or landed carries its proof, or is rewritten (src/streams/claims.ts).
+    const proved = proveClaims(this.ledger, edit ? reply.slice(edit[0].length) : reply, { commit: (sha) => this.links.commitUrl(sha) });
+    let text = this.linkRefs(proved.text);
     const asked = [
       ...new Set(
         this.ledger
@@ -974,7 +978,7 @@ export class ControlBot {
     const where = task.stream_id ? ` in ${this.ledger.getStream(task.stream_id)?.display_name ?? task.stream_id}` : "";
     const line: Partial<Record<string, string>> = {
       running: `Started ${this.taskName(task)}${where}.`,
-      done: `Done: ${this.taskName(task)}${where}.`,
+      done: `Built: ${this.taskName(task)}${where}, not landed yet.`,
       blocked: `Blocked: ${this.taskName(task)}${where}. See #alerts.`,
       paused: `Paused: ${this.taskName(task)}${where}.`,
     };
@@ -1100,16 +1104,15 @@ export class ControlBot {
     const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (${budget.reason})` : ""}.`];
     for (const x of streams) {
       const mine = tasks.filter((t) => t.stream_id === x.id && t.status !== "dropped");
-      const done = mine.filter((t) => t.status === "done").length;
       const current = mine.find((t) => t.status === "running" || t.status === "verifying") ?? mine.find((t) => t.status === "blocked" || t.status === "paused");
       const state = awaitingMerge(this.ledger, x)
-        ? "done, waiting to merge"
+        ? "built, waiting to merge"
         : current
           ? `${current.status === "verifying" ? "checking" : current.status === "running" ? "working on" : current.status} ${this.taskName(current)}`
           : activeEditor(this.ledger, x.id)
             ? "working"
             : "idle";
-      lines.push(`- **${x.display_name}**: ${state}. ${done} of ${mine.length} done.`);
+      lines.push(`- **${x.display_name}**: ${state}. ${progressLine(this.ledger, mine)}.`);
     }
     if (!streams.length) lines.push("- No streams open.");
     const loose = tasks.filter((t) => !t.stream_id);
@@ -1628,7 +1631,7 @@ export class ControlBot {
           console.error("archiving task post failed:", (err as Error).message);
         }
       }
-      if (to.status) await this.streamLine(streamTask.stream_id, `${id}: ${to.status}${streamTask.owner_agent ? ` (${streamTask.owner_agent})` : ""}`);
+      if (to.status) await this.streamLine(streamTask.stream_id, `${id}: ${statusLabel(this.ledger, streamTask)}${streamTask.owner_agent ? ` (${streamTask.owner_agent})` : ""}`);
       return;
     }
     // Inbox items live as cards in #inbox; they get a forum post once promoted.
@@ -1648,7 +1651,7 @@ export class ControlBot {
     try {
       await this.client.setPostArchived(threadId, false);
       await this.retag(threadId, `forum:tag:${task.id}`, taskTags(this.ledger, task));
-      await this.client.postInThread(threadId, `Status: ${to.status}${task.owner_agent ? ` (owner ${task.owner_agent})` : ""}`);
+      await this.client.postInThread(threadId, `Status: ${statusLabel(this.ledger, task)}${task.owner_agent ? ` (owner ${task.owner_agent})` : ""}`);
       if (to.status === "done" || to.status === "dropped") await this.client.setPostArchived(threadId, true);
     } catch (err) {
       if (discordError(err).code === DISCORD_ERRORS.unknownChannel) this.ledger.setSetting(`forum:tagstop:${threadId}`, "gone");
@@ -1854,7 +1857,7 @@ export class ControlBot {
     for (const x of streams) {
       const editor = activeEditor(this.ledger, x.id);
       const tasks = this.ledger.listTasks().filter((t) => t.stream_id === x.id);
-      lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? "done, waiting to merge" : x.status}, ${x.lane}: ${tasks.filter((t) => t.status === "done").length}/${tasks.length} done${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
+      lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? "built, waiting to merge" : x.status}, ${x.lane}: ${progressLine(this.ledger, tasks)}${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
       const tight = tasks.filter((t) => t.status !== "done" && t.status !== "dropped").map((t) => [t.id, effectiveMode(this.ledger, config, undefined, t)] as const).filter(([, m]) => m === "strict" || m === "block");
       if (tight.length) lines.push(`  ${tight.map(([id, m]) => `${id} ${m}`).join(", ")}`);
     }

@@ -23,7 +23,11 @@ export interface RoadmapViewOptions {
   now?: Date;
   /** A task's kind (feature, foundation, spike), shown beside it. */
   kind?: (taskId: string) => string;
+  /** The status to show: built, landed or verified for done work (work-state.ts). Without it, done shows as built. */
+  label?: (task: Task) => string;
 }
+
+const ON_MAIN = new Set(["landed", "verified"]);
 
 function issueRef(n: number, repo?: string): string {
   return repo ? `[#${n}](https://github.com/${repo}/issues/${n})` : `#${n}`;
@@ -67,20 +71,21 @@ export function renderRoadmap(allTasks: Task[], options: RoadmapViewOptions = {}
   if (!phases.length) out.push("", "No roadmap tasks yet.");
   for (const phase of phases) {
     const inPhase = tasks.filter((t) => (phase === UNSCHEDULED ? !t.milestone : t.milestone === phase)).sort((a, b) => a.seq - b.seq);
-    const done = inPhase.filter((t) => t.status === "done").length;
+    const label = options.label ?? ((t: Task) => (t.status === "done" ? "built" : t.status));
+    const done = inPhase.filter((t) => ON_MAIN.has(label(t))).length;
     const epic = options.epics?.get(phase);
     out.push("", `## ${phase}${done === inPhase.length ? " ✅" : ""}`, "");
-    out.push([epic ? `Epic ${issueRef(epic, options.repo)}` : "", `${done} of ${inPhase.length} task(s) done.`].filter(Boolean).join(" · "));
+    out.push([epic ? `Epic ${issueRef(epic, options.repo)}` : "", `${done} of ${inPhase.length} task(s) landed.`].filter(Boolean).join(" · "));
     const groups = new Map<string, Task[]>();
     for (const t of inPhase) {
       const key = t.roadmap_ref?.trim() || "Other work";
       groups.set(key, [...(groups.get(key) ?? []), t]);
     }
     for (const [ref, group] of groups) {
-      const allDone = group.every((t) => t.status === "done");
+      const allDone = group.every((t) => ON_MAIN.has(label(t)));
       out.push("", `### ${ref}${allDone ? " ✅" : ""}`, "");
       for (const t of group) {
-        out.push(`> ${t.id} · ${t.status}${options.kind && options.kind(t.id) !== "normal" ? ` · ${options.kind(t.id)}` : ""}${t.issue ? ` · ${issueRef(t.issue, options.repo)}` : ""}${t.stream_id ? ` · stream ${t.stream_id}` : ""} · ${t.title}`);
+        out.push(`> ${t.id} · ${label(t)}${options.kind && options.kind(t.id) !== "normal" ? ` · ${options.kind(t.id)}` : ""}${t.issue ? ` · ${issueRef(t.issue, options.repo)}` : ""}${t.stream_id ? ` · stream ${t.stream_id}` : ""} · ${t.title}`);
       }
       const body = ref === "Other work" ? undefined : sectionText(options.previous, ref);
       if (body) out.push("", body);

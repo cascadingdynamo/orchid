@@ -12,6 +12,7 @@ import { FakeReleasePublisher } from "../../src/release/publisher.js";
 import { runRelease } from "../../src/release/release.js";
 import { realShell, type Shell } from "../../src/update/update.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
+import { recordLanding } from "../../src/streams/work-state.js";
 
 /** Nothing is released unless CI is green on the forge (ADR #47, issue #45). */
 
@@ -169,6 +170,7 @@ describe("milestone releases from the daemon", () => {
       const ledger = daemon.projects[0]!.project.ledger;
       ledger.addTask({ id: "T1", title: "one", milestone: "M1" });
       ledger.updateTask("T1", { status: "done" });
+      recordLanding(ledger, "T1", { commit: "abc1234" });
       await daemon.releases(NOW);
       const asked = ledger.listQuestions().find((q) => q.text.includes('Milestone "M1"'))!;
       ledger.answerQuestion(asked.id, "Approved");

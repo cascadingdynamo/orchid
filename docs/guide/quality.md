@@ -16,6 +16,12 @@ New gates start in warn mode. Modes come in layers:
   review of the final commit, and evidence on that commit. A high-risk task is strict and a
   medium one is at least block.
 
+Three gates keep claims honest ([built, landed, verified](honesty.md)): `selfcheck` (the worker's
+self-check at done, checked last), `repro` (an issue is reproduced by a fresh verifier before its
+task is ready) and `close_verify` (an issue stays open until the verifier checked every point on
+the default branch; off closes it on landing). `selfcheck` and `close_verify` block by
+default; past them only the owner's yes to a question counts, never an agent's reason.
+
 `orchid gates show` lists the modes, and the board shows them. `orchid gates report` says
 which gates still fire and which streams are ready for block mode.
 

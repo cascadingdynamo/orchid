@@ -4,7 +4,8 @@ import { loadConfig } from "./config.js";
 import type { JobQueue } from "./jobs/queue.js";
 import { renderStateMarkdown } from "./ledger/state.js";
 import { recommendationBadges } from "./ledger/questions.js";
-import { BOARD_STAGES, buildBoard, type Board } from "./streams/board.js";
+import { BOARD_STAGES, STAGE_LABELS, buildBoard, type Board } from "./streams/board.js";
+import { reworkLine } from "./streams/rework.js";
 
 const escape = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
@@ -72,12 +73,12 @@ function renderBoard(board: Board): string {
   const rows = board.rows
     .map(
       (r) =>
-        `<tr><th>${escape(r.display)}<br><small>${escape(r.lane)}, ${escape(r.status)}<br>gates: ${escape(r.gates)}${r.editor ? `<br>${escape(r.editor.id)} on ${escape(r.editor.task ?? "?")}` : ""}</small></th>${BOARD_STAGES.map((st) => `<td>${cards(r.stages[st])}</td>`).join("")}</tr>`,
+        `<tr><th>${escape(r.display)}<br><small>${escape(r.lane)}, ${escape(r.status)}<br>gates: ${escape(r.gates)}${r.rework?.total ? `<br><span class="badge${r.rework.high ? " crit" : ""}">${escape(reworkLine(r.rework))}</span>` : ""}${r.editor ? `<br>${escape(r.editor.id)} on ${escape(r.editor.task ?? "?")}` : ""}</small></th>${BOARD_STAGES.map((st) => `<td>${cards(r.stages[st])}</td>`).join("")}</tr>`,
     )
     .join("");
   const waiting = `<p>Waiting for a stream: ready ${board.waiting.ready.length}, planned ${board.waiting.planned.length}, inbox ${board.waiting.inbox.length}.</p>`;
   return `<p>Stream slots: ${board.slots} of ${board.budget.cap}${cap}</p>${
-    board.rows.length ? `<div class="wrap"><table><tr><th>Stream</th>${BOARD_STAGES.map((s) => `<th>${s}</th>`).join("")}</tr>${rows}</table></div>` : ""
+    board.rows.length ? `<div class="wrap"><table><tr><th>Stream</th>${BOARD_STAGES.map((s) => `<th>${STAGE_LABELS[s]}</th>`).join("")}</tr>${rows}</table></div>` : ""
   }${waiting}${board.warnings ? `<p>${escape(board.warnings)}</p>` : ""}${board.precision ? `<p><span class="badge" title="Of the tasks Orchid found itself, how many were fixed rather than dropped">${escape(board.precision)}</span></p>` : ""}${renderRecommendations(board)}`;
 }
 

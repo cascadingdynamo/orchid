@@ -85,7 +85,7 @@ instead of starting another. Why: [the decision](../decisions/2026-12-05-release
 | `push`, `publish` | `true` | Push the commit and tag. Create the GitHub release (needs `github.repo` and `gh`). |
 | `checks` | `[]` (node preset: `npm test`) | Commands that must pass first. |
 | `requireFreshDocs` | `true` | No release while `orchid docs check` finds stale docs, broken references or out-of-date generated sections. |
-| `proposeOnMilestone` | `true` | When every task in a milestone is done, ask the owner whether to release. |
+| `proposeOnMilestone` | `true` | When every task in a milestone has landed on main (or was dropped), ask the owner whether to release. |
 | `commitMessage` | `"chore(release): {tag}"` | The release commit. `chore` releases nothing, so it never triggers another release. |
 
 ## Notes and changelog
@@ -96,8 +96,8 @@ they end with a compare link. Closed issues come from issue numbers named in the
 
 ## Milestones
 
-When the last task of a milestone is done (or dropped), the supervisor computes the next version
-and asks a confirm question: "Milestone "M3" is complete. Release v0.4.0?" Nothing happens until
+When the last task of a milestone has landed on main (or was dropped), the supervisor computes
+the next version and asks a confirm question: "Milestone "M3" is complete. Release v0.4.0?" Nothing happens until
 the owner approves. On approval the daemon runs the same release, with the same gates, and posts
 the result. A refusal or a failed gate is reported and nothing is published. Turn this off with
 `"proposeOnMilestone": false`.

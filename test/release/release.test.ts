@@ -10,6 +10,7 @@ import { FakeReleasePublisher } from "../../src/release/publisher.js";
 import { changelogVersion, checkVersioning, insertChangelog, planRelease, runRelease } from "../../src/release/release.js";
 import { realShell } from "../../src/update/update.js";
 import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+import { recordLanding } from "../../src/streams/work-state.js";
 
 const NOW = new Date("2026-12-05T12:00:00Z");
 
@@ -188,6 +189,9 @@ describe("milestone proposals", () => {
     const o = { ledger: p.ledger, config: cfg(), root: r, shell: realShell, now: NOW };
     expect(proposeReleases(o)).toEqual([]);
     for (const t of p.ledger.listTasks()) p.ledger.updateTask(t.id, { status: t.id === t1.id ? "done" : "dropped" });
+    // Built on a branch is not released: the work must have landed.
+    expect(completeMilestones(p.ledger)).toEqual([]);
+    recordLanding(p.ledger, t1.id, { commit: "abc1234" });
     expect(completeMilestones(p.ledger)).toEqual(["M1"]);
     expect(proposeReleases({ ...o, config: cfg({ enabled: false }) })).toEqual([]);
     const asked = proposeReleases(o);

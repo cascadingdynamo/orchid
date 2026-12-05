@@ -86,7 +86,7 @@ describe("bugs by class", () => {
   });
 
   it("need a regression test to finish the root cause, reopen when the bug comes back, and keep the lesson in the stream's notes", async () => {
-    const repo = repoWithFailure({ enforcement: "block", bugs: { rootCauseAt: 1 } });
+    const repo = repoWithFailure({ enforcement: "block", gates: { selfcheck: "off" }, bugs: { rootCauseAt: 1 } });
     await orchid(repo, ["stream", "open", "parser"]);
     await orchid(repo, ["task", "add", "T1", "Parser", "--stream", "parser", "--status", "running"]);
     await orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh empty"]);
@@ -105,7 +105,7 @@ describe("bugs by class", () => {
     git(repo, "commit", "-q", "-m", "regression test");
     await orchid(repo, ["run", "test", "--task", "BUG-1", "--", "true"]);
     const done = await orchid(repo, ["task", "done", "BUG-1"]);
-    expect(done.out).toBe("BUG-1: done");
+    expect(done.out).toBe("BUG-1: built");
     expect(done.err).toContain('Bug #1 is marked fixed. Record what to remember so it does not come back: orchid bug lesson 1 "<one line>"');
     const fixedAt = git(repo, "rev-parse", "HEAD");
     await orchid(repo, ["bug", "lesson", "1", "Empty input reaches parse(); guard it at the entry, not in each caller."]);

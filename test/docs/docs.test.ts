@@ -98,7 +98,7 @@ describe("docs in the workflow", () => {
 
   it("the done gate warns when covered code changed without its doc", async () => {
     const repo = repoWithDocs();
-    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement: "block" }));
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement: "block", gates: { selfcheck: "off" } }));
     commit(repo);
     const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
     project.ledger.addTask({ id: "T1", title: "x", status: "verifying" });

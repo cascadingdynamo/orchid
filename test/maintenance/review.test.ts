@@ -113,7 +113,7 @@ describe("modularity", () => {
 
   it("raises each finding as its own warning at done, and an agent needs a reason to finish", async () => {
     const repo = repoWithAreas();
-    write(repo, "orchid.config.json", JSON.stringify({ enforcement: "warn" }));
+    write(repo, "orchid.config.json", JSON.stringify({ enforcement: "warn", gates: { selfcheck: "off" } }));
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", "chore: config");
     write(repo, "src/ui/a.ts", 'import { table } from "../parse/table.js";\n// TODO: cache it\nexport const a = table;\n');

@@ -93,8 +93,13 @@ Messages about a question, task, stream, PR or issue link to it: jump links to e
 messages and forum threads, and the forge's issue and PR pages (GitHub, GitLab or Gitea).
 
 Every post in the tasks forum has a state tag (inbox, planned, ready, running, in review, blocked,
-paused, done, dropped; for streams waiting, in progress, ready to merge) and a kind tag (fix,
+paused, built, landed, verified, dropped; for streams in progress, ready to merge, landed) and a
+kind tag (fix,
 feature, maintenance, foundation, spike). A post with a question waiting on you is tagged needs
-you. Orchid re-tags older posts when it starts.
+you. Orchid re-tags older posts when it starts, and removes the tags it no longer uses (done,
+waiting) so the forum stays within Discord's 20. Finished work is tagged as far as it has got:
+[built, landed or verified](honesty.md). The orchestrator's answers are checked before they are
+posted: a claim that work is fixed or landed carries its proof, or is rewritten as "built, not
+landed".
 
 <!-- orchid:verified 2026-12-05 -->

@@ -1,4 +1,5 @@
 import type { Ledger, Task } from "../ledger/ledger.js";
+import { workState } from "../streams/work-state.js";
 import { NEXT_RELEASE } from "./goals.js";
 
 /**
@@ -96,11 +97,11 @@ export function notesSince(ledger: Ledger, sinceIso: string): FindingNote[] {
 // ---- precision ------------------------------------------------------------------------------
 
 export interface Precision {
-  /** Orchid-found tasks that were done. */
+  /** Orchid-found tasks whose work landed on the default branch (landed or verified, workState). */
   fixed: number;
   /** Orchid-found tasks the owner dropped. */
   dropped: number;
-  /** Still open (inbox to verifying). */
+  /** Still open (inbox to verifying, or built but not landed). */
   open: number;
 }
 
@@ -109,7 +110,8 @@ export function precision(ledger: Ledger): Precision {
   const p: Precision = { fixed: 0, dropped: 0, open: 0 };
   for (const t of ledger.listTasks()) {
     if (foundBy(ledger, t.id) !== "orchid") continue;
-    if (t.status === "done") p.fixed++;
+    const state = workState(ledger, t);
+    if (state === "landed" || state === "verified") p.fixed++;
     else if (t.status === "dropped") p.dropped++;
     else p.open++;
   }

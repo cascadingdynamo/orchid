@@ -35,7 +35,7 @@ describe("Orchid's Claude Code plugin", () => {
     expect(hooks.PreToolUse[0].matcher).toBe("*");
   });
 
-  it("has the plan, handoff, notes, bug and redo-better skills and the three role subagents", () => {
+  it("has the plan, handoff, notes, bug and redo-better skills and the role subagents", () => {
     const skills = readdirSync(path.join(PLUGIN, "skills")).sort();
     expect(skills).toEqual(["orchid-bug", "orchid-handoff", "orchid-plan", "orchid-redo-better", "orchid-stream-notes"]);
     for (const s of skills) {
@@ -46,7 +46,7 @@ describe("Orchid's Claude Code plugin", () => {
     const plan = readFileSync(path.join(PLUGIN, "skills", "orchid-plan", "SKILL.md"), "utf8");
     for (const h of ["## Scope", "## Risk", "## Test plan", "## Files", "## Redo-better candidates"]) expect(plan).toContain(h);
     const agents = readdirSync(path.join(PLUGIN, "agents")).sort();
-    expect(agents).toEqual(["diagnoser.md", "implementer.md", "reviewer.md"]);
+    expect(agents).toEqual(["blind-reviewer.md", "diagnoser.md", "implementer.md", "reviewer.md", "verifier.md"]);
     for (const a of agents) expect(frontmatter(path.join(PLUGIN, "agents", a)).name).toBe(a.replace(/\.md$/, ""));
   });
 

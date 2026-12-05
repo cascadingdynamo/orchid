@@ -52,7 +52,7 @@ export interface ReleaseConfig {
   checks: string[];
   /** Refuse to release with stale docs, broken references or out-of-date generated sections. */
   requireFreshDocs: boolean;
-  /** When every task in a milestone is done, ask the owner whether to release. */
+  /** When every task in a milestone has landed on main (or was dropped), ask the owner whether to release. */
   proposeOnMilestone: boolean;
   /** The release commit's message: {version} and {tag}. */
   commitMessage: string;

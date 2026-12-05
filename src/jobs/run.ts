@@ -7,6 +7,7 @@ import type { OrchidConfig } from "../config.js";
 import { gitState, type GitState } from "../git/worktrees.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { checkRepeatedFailure } from "../streams/heal.js";
+import { noteRunBase } from "../streams/landed.js";
 import type { JobQueue, JobRank } from "./queue.js";
 
 /** Exit code when no slot came free in time (EX_TEMPFAIL, as heavy-lock scripts use). */
@@ -124,6 +125,7 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
     commit_sha: git.commit,
     clean: git.clean,
   });
+  noteRunBase(options.ledger, run.id, git.commit, options.cwd, options.config);
   const logPath = path.join(options.logDir, `${run.id}.log`);
   options.ledger.db.prepare("UPDATE runs SET log_path = ? WHERE id = ?").run(logPath, run.id);
 

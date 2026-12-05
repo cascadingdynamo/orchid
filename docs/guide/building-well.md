@@ -38,6 +38,13 @@ code has none. A roadmap section titled `Foundation: ...` becomes a foundation t
 per area, extension points with a decision note, reuse before copying, and comments that say
 why. It is tagged `areas: all`, so a worker editing code gets one line pointing at it.
 
+## The done self-check
+
+At done, the worker maps each "Done when" line to the test or command that proves it, names
+the three likeliest ways the change fails with a test for each, and pins each changed guide's
+promises with a test (gate `selfcheck`; [details](honesty.md#the-done-self-check)). The
+reviewer reads it in `orchid task show`.
+
 ## The warn-mode standard
 
 Warn mode is there to make an agent think twice. Every warning:

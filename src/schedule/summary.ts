@@ -11,6 +11,7 @@ export function workSummary(ledger: Ledger, since: number, now: number): string 
   });
   const tasks = new Map(ledger.listTasks().map((t) => [t.id, t]));
   const done = new Set<string>();
+  const landed = new Set<string>();
   const added: string[] = [];
   let runs = 0;
   let failed = 0;
@@ -22,6 +23,7 @@ export function workSummary(ledger: Ledger, since: number, now: number): string 
   for (const e of events) {
     const p = e.payload as Record<string, unknown>;
     if (e.kind === "task.updated" && (p.to as { status?: string } | undefined)?.status === "done") done.add(String(p.id));
+    else if (e.kind === "task.landed") landed.add(String(p.task));
     else if (e.kind === "task.added") added.push(String(p.id ?? (p.task as { id?: string } | undefined)?.id ?? ""));
     else if (e.kind === "run.finished") {
       runs++;
@@ -36,7 +38,10 @@ export function workSummary(ledger: Ledger, since: number, now: number): string 
   const days = Math.max(1, Math.round((now - since) / 86_400_000));
   const lines = [`**Summary of the last ${days} day${days === 1 ? "" : "s"}**`];
   const name = (id: string) => `${id} ${tasks.get(id)?.title ?? ""}`.trim();
-  lines.push(done.size ? `Finished ${done.size}: ${[...done].slice(0, 12).map(name).join("; ")}${done.size > 12 ? "; ..." : ""}` : "Finished nothing.");
+  const list = (ids: Set<string>) => `${[...ids].slice(0, 12).map(name).join("; ")}${ids.size > 12 ? "; ..." : ""}`;
+  // Built is on a branch; landed is on the default branch. Never one word for both.
+  lines.push(done.size ? `Built ${done.size}: ${list(done)}` : "Built nothing.");
+  if (landed.size) lines.push(`Landed ${landed.size}: ${list(landed)}`);
   if (added.filter(Boolean).length) lines.push(`New tasks: ${added.filter(Boolean).length}.`);
   const open = [...tasks.values()].filter((t) => !["done", "dropped"].includes(t.status));
   lines.push(`Open tasks: ${open.length} (${["running", "verifying", "ready", "blocked"].map((s) => `${open.filter((t) => t.status === s).length} ${s}`).join(", ")}).`);

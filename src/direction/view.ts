@@ -1,4 +1,5 @@
-import type { Ledger, Task } from "../ledger/ledger.js";
+import type { Ledger } from "../ledger/ledger.js";
+import { progressLine } from "../streams/work-state.js";
 import { goalKey, listGoals, NEXT_RELEASE } from "./goals.js";
 import { getPurpose } from "./purpose.js";
 import { precision, precisionBadge } from "./record.js";
@@ -7,26 +8,9 @@ import { precision, precisionBadge } from "./record.js";
  * `orchid roadmap`: the direction in one text view. The purpose, each release goal with how it
  * serves the purpose and its progress, then what waits in Next release for the owner.
  *
- * Progress counts a goal's tasks: built (done, its stream not merged yet), landed (done and on
- * main: its stream merged, or it had none) and left (everything not done or dropped).
+ * Progress is built, landed and verified as workState (src/streams/work-state.ts) decides them,
+ * the one definition every surface uses, out of the goal's tasks that were not dropped.
  */
-
-export interface GoalProgress {
-  built: number;
-  landed: number;
-  left: number;
-}
-
-export function goalProgress(ledger: Ledger, tasks: Task[]): GoalProgress {
-  const p: GoalProgress = { built: 0, landed: 0, left: 0 };
-  for (const t of tasks) {
-    if (t.status === "dropped") continue;
-    if (t.status !== "done") p.left++;
-    else if (!t.stream_id || ledger.getStream(t.stream_id)?.status === "merged") p.landed++;
-    else p.built++;
-  }
-  return p;
-}
 
 const WAITING_SHOWN = 10;
 
@@ -42,8 +26,8 @@ export function roadmapView(ledger: Ledger): string {
   const goals = listGoals(ledger);
   if (!goals.length) out.push("- None yet. Agent work waits in Next release until the owner sets one.");
   for (const g of goals) {
-    const p = goalProgress(ledger, tasks.filter((t) => t.milestone && goalKey(t.milestone) === goalKey(g.name)));
-    out.push(`- ${g.name}${g.text ? `: ${g.text}` : ""} · ${p.built} built · ${p.landed} landed · ${p.left} left`);
+    const mine = tasks.filter((t) => t.status !== "dropped" && t.milestone && goalKey(t.milestone) === goalKey(g.name));
+    out.push(`- ${g.name}${g.text ? `: ${g.text}` : ""} · ${progressLine(ledger, mine)}`);
     if (g.serves_purpose) out.push(`  Serves the purpose: ${g.serves_purpose}`);
   }
   const waiting = tasks.filter((t) => t.status === "inbox" && t.milestone === NEXT_RELEASE);
