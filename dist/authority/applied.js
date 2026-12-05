@@ -9,10 +9,20 @@ export function withOwnerInteraction(interaction, run) {
 export function ownerInteraction() {
     return current.getStore();
 }
+/**
+ * The daemon carries out an agent's `orchid` command in its own process (src/daemon/rpc.ts). What
+ * that command writes is the agent's, never the daemon's own: it is not noted, so the watch judges
+ * it exactly as it would if the agent had run the command in its own shell.
+ */
+const agentCall = new AsyncLocalStorage();
+export function asAgentCall(run) {
+    // Never inside a Discord interaction either: none of the owner's grants carry into it.
+    return current.exit(() => agentCall.run(true, run));
+}
 /** Note an owner-attributed write to `ledger` made in this process. A no-op unless a watch runs for that ledger here. */
 export function noteOwnerWrite(ledger, key) {
     const mine = notes.get(ledger);
-    if (!mine)
+    if (!mine || agentCall.getStore())
         return undefined;
     const by = current.getStore() ?? null;
     mine.set(key, { by, round: rounds.get(ledger) ?? 0 });

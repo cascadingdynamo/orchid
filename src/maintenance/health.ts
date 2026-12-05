@@ -5,6 +5,7 @@ import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { ownsPath, streamArea } from "../streams/next.js";
+import { captureOutput, localRunRefused } from "../jobs/exec.js";
 
 /**
  * Code health: budgets plus ratchets (design doc, "Maintenance"; Marc, 2026-12-04).
@@ -109,6 +110,9 @@ function listFiles(ctx: MeasureContext): string[] {
 }
 
 const defaultRun = (command: string, cwd: string): string => {
+  // In the daemon, for an agent: the commands' output must come from the agent's shell (healthRuns).
+  const refused = localRunRefused();
+  if (refused) throw new Error(refused);
   const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 20 * 60_000 });
   return `${r.stdout ?? ""}\n${r.stderr ?? ""}`;
 };
@@ -143,6 +147,24 @@ function duplication(files: string[], ctx: MeasureContext, min: number): Map<str
   const counts = new Map<string, number>();
   for (const list of seen.values()) if (list.length > 1) for (const x of list) counts.set(x.area, (counts.get(x.area) ?? 0) + 1);
   return counts;
+}
+
+/** The commands `measure` runs for these settings (complexity, lint, type checks). */
+export function healthCommands(config: HealthConfig): string[] {
+  const m = config.metrics;
+  return [...new Set([m.complexity.on && m.complexity.command, m.lintErrors.on && m.lintErrors.command, m.lintWarnings.on && m.lintWarnings.command, m.typeErrors.on && m.typeErrors.command].filter(Boolean) as string[])];
+}
+
+/**
+ * In the daemon, for an agent: run the health commands first, in the agent's own shell
+ * (src/jobs/exec.ts), and give `measure` their output; it is synchronous and cannot wait for
+ * them. Everywhere else, undefined: `measure` runs them itself, only when it needs them.
+ */
+export async function healthRuns(config: HealthConfig, cwds: string[], env: NodeJS.ProcessEnv): Promise<((command: string, cwd: string) => string) | undefined> {
+  if (!localRunRefused()) return undefined;
+  const outputs = new Map<string, string>();
+  for (const cwd of new Set(cwds)) for (const c of healthCommands(config)) outputs.set(`${cwd}\0${c}`, await captureOutput(c, cwd, env));
+  return (command, cwd) => outputs.get(`${cwd}\0${command}`) ?? "";
 }
 
 export function measure(ctx: MeasureContext, options: { duplicateMinLines?: number } = {}): Measurement[] {

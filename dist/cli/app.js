@@ -48,7 +48,7 @@ import { clearLanding, landingProof, progressLine, statusLabel } from "../stream
 import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
 import { formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
 import { askOwnerOverride } from "../ledger/override.js";
-import { actor, askerTag, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireOwner, supervision, UNCONFIRMED_VAR, withOwnerActionLog } from "../authority/index.js";
+import { actor, agentPath, askerTag, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireOwner, supervision, UNCONFIRMED_VAR, withOwnerActionLog } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
 import { needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
@@ -1897,7 +1897,7 @@ export async function runCli(argv, deps) {
         .action(async (text, opts) => {
         const p = open();
         const config = loadConfig(p.paths.root);
-        const body = opts.file ? readFileSync(path.resolve(deps.cwd, opts.file), "utf8") : text && text !== "-" ? text : await (deps.stdin ?? readStdin)();
+        const body = opts.file ? readFileSync(agentPath(deps.env, open().paths.root, deps.cwd, opts.file), "utf8") : text && text !== "-" ? text : await (deps.stdin ?? readStdin)();
         const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || undefined);
         const r = recordBug(p.ledger, config, { text: body, kind: "error", source: me().kind === "owner" ? "cli" : "agent", task_id: taskId, stream_id: opts.stream });
         if (r.action === "ignored")

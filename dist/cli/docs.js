@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { DEFAULT_CONFIG, loadConfig } from "../config.js";
+import { agentPath } from "../authority/index.js";
+import { projectPaths } from "../ledger/project.js";
 import { decisionIndex, docIndex, findSections } from "../docs/lean.js";
 import { checkDocs, docAreas, formatDocFinding, markVerified, regenerate, sizeReport } from "../docs/docs.js";
 import { loadCatalog } from "../reuse/catalog.js";
@@ -143,7 +145,7 @@ export function registerDocsCommands(program, deps, setExit) {
         .action((files) => {
         const root = gitRoot(deps.cwd);
         for (const f of files)
-            markVerified(root, path.relative(root, path.resolve(deps.cwd, f)));
+            markVerified(root, path.relative(root, agentPath(deps.env, projectPaths(deps.cwd, deps.env).root, deps.cwd, f)));
         deps.out(`Marked ${files.length} doc(s) verified today.`);
     });
     docs

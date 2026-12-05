@@ -313,6 +313,8 @@ export class Supervisor {
           : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
       env: {
         ...process.env,
+        // Only the daemon that serves this session's commands names its socket (options.env).
+        ORCHID_DAEMON_SOCKET: undefined,
         ...this.options.env,
         ORCHID_ROLE: "orchestrator",
         ORCHID_SUPERVISED: "1",
