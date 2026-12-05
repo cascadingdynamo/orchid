@@ -33,6 +33,7 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
 - [Discord](docs/guide/discord.md): the bot, the channels, how you answer questions.
 - [Commands](docs/guide/commands.md): every `orchid` command (generated).
 - [Configuration](docs/guide/configuration.md): `orchid.config.json` and its defaults.
+- [Fresh stream worktrees](docs/guide/worktrees.md): dependencies installed once per worktree.
 - [How we build here](docs/principles.md): Orchid's own principles for modules, interfaces
   and comments; read before adding a module.
 - [Building well](docs/guide/building-well.md): specs for features, the warn-mode standard,

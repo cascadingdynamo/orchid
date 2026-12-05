@@ -163,6 +163,8 @@ export interface OrchidConfig {
   pools: Record<string, number>;
   /** Job kinds for `orchid run <kind>`. */
   jobKinds: Record<string, JobKind>;
+  /** Installs a fresh stream worktree needs, since `git worktree add` copies no node_modules (src/streams/prepare.ts). */
+  worktreeSetup: string[];
   /** Claude Code CLI version rules for new sessions: a minimum, or a pinned version. Default: any. */
   claudeCode?: ClaudeCodeConfig;
   /** Live updates (`orchid update`). */
@@ -265,6 +267,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   contracts: [],
   release: DEFAULT_RELEASE,
   identity: DEFAULT_IDENTITY,
+  worktreeSetup: [],
   jobKinds: {
     commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
     /** The project's own look tests (identity.lookTests), as evidence for UI work. */
@@ -277,6 +280,14 @@ export const DEFAULT_CONFIG: OrchidConfig = {
     build: { pool: "heavy", patterns: ["npm run build", "pnpm build", "yarn build", "make build", "make"], minFreeMb: 2400, maxWaitMinutes: 20 },
   },
 };
+
+/**
+ * The stream slots the lanes are guaranteed between them. `loadConfig` refuses a `maxStreams`
+ * below it, so anything that drafts a config derives its stream count from here (#19).
+ */
+export function laneMinimum(lanes: OrchidConfig["lanes"]): number {
+  return Object.values(lanes).reduce((n, l) => n + (l?.min ?? 0), 0);
+}
 
 export function loadConfig(root: string): OrchidConfig {
   const file = path.join(root, CONFIG_FILE);
@@ -316,6 +327,9 @@ export function loadConfig(root: string): OrchidConfig {
   }
   for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools", "skillBash", "requiredPlugins"] as const) {
     if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
+  }
+  if (!Array.isArray(config.worktreeSetup) || !config.worktreeSetup.every((c) => typeof c === "string" && c.trim() !== "")) {
+    throw new Error(`${CONFIG_FILE}: worktreeSetup must be a list of commands, such as ["npm ci"]`);
   }
   if (config.forge !== undefined) {
     const f = config.forge;
@@ -400,7 +414,7 @@ export function loadConfig(root: string): OrchidConfig {
   for (const key of ["maxStreams", "stallMinutes", "retryBudget", "repeatFailureLimit", "followUpCap"] as const) {
     if (!Number.isInteger(config[key]) || config[key] < 0) throw new Error(`${CONFIG_FILE}: ${key} must be a whole number of 0 or more`);
   }
-  const minTotal = Object.values(config.lanes).reduce((n, l) => n + (l?.min ?? 0), 0);
+  const minTotal = laneMinimum(config.lanes);
   if (minTotal > config.maxStreams) {
     throw new Error(`${CONFIG_FILE}: the lanes' minimum slots (${minTotal}) add up to more than maxStreams (${config.maxStreams})`);
   }

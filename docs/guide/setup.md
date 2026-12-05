@@ -25,8 +25,9 @@ to review. It looks at:
 It writes `.orchid/adopt/`:
 
 - `PLAN.md`: what it found and why it chose each draft;
-- `orchid.config.json`: warn mode (gates log and warn, nothing is refused), 2 streams, the
-  issue sync on dry run, and versioning off;
+- `orchid.config.json`: warn mode (gates log and warn, nothing is refused), as few streams
+  as the lanes' guaranteed slots allow (3 with the default lanes), the issue sync on dry run,
+  and versioning off. Every draft passes the same validation `orchid.config.json` gets at load;
 - `ROADMAP.md`: a first phase that adopts Orchid, then one phase per open milestone;
 - `docs/doc-map.json`: areas whose docs match them by name (docs/parser.md for a src/parser folder).
 

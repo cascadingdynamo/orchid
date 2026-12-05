@@ -20,5 +20,8 @@
   "github": {
     "repo": "cascadingdynamo/orchid",
     "dryRun": false
-  }
+  },
+  "worktreeSetup": [
+    "npm ci"
+  ]
 }
