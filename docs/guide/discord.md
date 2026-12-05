@@ -55,6 +55,10 @@ one thread in the `tasks` forum, and its agents post in #activity under the stre
 The thread also says when Orchid merges the stream's PR, or what the PR still waits for. It
 opens with "Why this, why now" and has a Not now button ([what the work serves](direction.md)).
 
+While agents run without the operating system sandbox, the bot's status starts with
+"Unsandboxed: restricted" ([The agent sandbox](sandbox.md)). A sandbox that is missing when it is
+required is one alert in #alerts with the install commands, and no agents start.
+
 Issue and PR numbers in any post (task cards, stream threads, questions, alerts) are links
 to their pages on your forge, so `PR #40` or `issue #62` opens on GitHub, GitLab or Gitea in
 one tap. Only numbers marked as an issue or PR are linked; question and run numbers are

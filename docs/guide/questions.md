@@ -71,6 +71,11 @@ can), then shows the result on the card. If it fails, the card says why and stay
 once: a second press while it runs, or after it ran, is refused; changing a done action's answer
 goes to the orchestrator to undo.
 
+**Command approvals.** A destructive command, or any command past reading in restricted mode,
+is its own question ([The agent sandbox](sandbox.md)). The question quotes the exact command and
+has two buttons, Allow and Deny. Allow covers that one run; the next run asks again. These are the
+only questions that quote a command, because the command is what you decide on.
+
 **Only you answer.** An agent's `orchid question answer` is refused, and a gate reads only
 answers recorded as yours; see [Who may do what](authority.md).
 

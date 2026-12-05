@@ -33,12 +33,34 @@ it. `orchid doctor` checks everything again later, with a fix for each problem.
 A plain Claude Code session in the project works too: on startup and after every `/clear`
 the orchestrator gets its agents, tasks, open questions and last checkpoint from the ledger.
 
+## What agents can do on your machine
+
+Agents run Claude Code as your user, on your machine.
+
+- **Commands are sandboxed.** Every agent shell command runs in Claude Code's sandbox (bubblewrap
+  on Linux, Seatbelt on macOS). Commands can write only the project's worktrees, the temp folder
+  and their own caches. They cannot read your logins, and they reach only the package registry.
+- **No sandbox, no agents by default.** Without bubblewrap and socat, Orchid starts no agents until
+  you install them.
+- **Windows.** There is no sandbox. You can opt into restricted mode instead: every command past
+  reading asks you, and a lasting "Unsandboxed: restricted" badge shows it.
+- **Destructive commands ask first.** Deleting work and rewriting history are one question to you,
+  in any mode.
+- **Snapshots.** Agent worktrees are snapshotted before each command, so `orchid undo` and
+  `orchid restore` can put things back.
+- **What is not covered.** Hooks, MCP servers and Claude Code's file tools run outside the
+  sandbox. All agents share one sandbox. The network filter goes by host name only.
+
+[The agent sandbox](docs/guide/sandbox.md) has the whole picture.
+
 ## Guides
 
 - [Setting up a project](docs/guide/setup.md): new projects, git init, and `orchid adopt` for
   a project that already exists.
 - [Discord](docs/guide/discord.md): the bot, the channels, the slash commands.
 - [Questions and messages](docs/guide/questions.md): acknowledgements, Waiting on you, how you answer questions, owner actions.
+- [The agent sandbox](docs/guide/sandbox.md): what agents' commands can write, read and reach,
+  restricted mode, destructive commands, snapshots and `orchid undo`.
 - [Who may do what](docs/guide/authority.md): you, the orchestrator or a worker; what only you do, who answers questions, the files no agent edits.
 - [Commands](docs/guide/commands.md): every `orchid` command (generated).
 - [Configuration](docs/guide/configuration.md): `orchid.config.json` and its defaults.

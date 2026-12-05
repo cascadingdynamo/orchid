@@ -175,12 +175,28 @@ by hand while Orchid runs, they are put back. Stop Orchid first, or ask for the 
 
 ## The limit, and the sandbox
 
-None of this holds against an agent that sets out to get around it: it runs as you, so it can
-read and write what you can, including the ledger the watch reads and the events it checks; a
-careful forger can leave no trace in either. The process checks rest on Linux's /proc and cgroups,
-which an agent running as you can also step out of. The aim is that no easy path gives an agent
-your authority and that anything it forges by an ordinary path is seen and undone. Keeping agents apart from your user needs an operating
-system sandbox (a separate user or container), which is
-[issue #80](https://github.com/cascadingdynamo/orchid/issues/80). Agents acting
-through the daemon (above) is its first half: with it, a sandbox that denies agents' shells the
-ledger and your logins leaves every Orchid command working.
+None of the checks above hold against an agent that sets out to get around them: it runs as you.
+The process checks rest on Linux's /proc and cgroups, which an agent running as you can step out
+of. The aim of those checks is that no easy path gives an agent your authority, and that anything
+it forges by an ordinary path is seen and undone.
+
+The operating system sandbox closes most of that gap ([issue #80](https://github.com/cascadingdynamo/orchid/issues/80)).
+Every agent shell command runs in it. Inside the sandbox, an agent cannot:
+
+- write the ledger, the lock or the main checkout;
+- read your logins or reach sites outside the package registry.
+
+Agents acting through the daemon (above) is what keeps every `orchid` command working inside it.
+
+[The agent sandbox](sandbox.md) says what it covers and what it does not, including restricted
+mode where there is no sandbox.
+
+## Destructive commands
+
+In every mode, deleting work, throwing away uncommitted changes and rewriting history are one
+question to you per command. The question has Allow or Deny, and saves an undo point on Allow
+(`orchid undo`). Deleting the project, or anything outside the agent's worktree, is never allowed.
+
+Snapshots of every agent worktree, taken before each command and every few minutes, cover what
+slips past. [Destructive commands](sandbox.md#destructive-commands) and
+[Snapshots](sandbox.md#snapshots) have the details.
