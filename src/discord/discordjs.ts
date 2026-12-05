@@ -342,6 +342,7 @@ export class DiscordJsChatClient implements ChatClient {
       let formShown = false;
       void handleInteraction(interaction, () => (formShown ? Promise.resolve() : interaction.deferUpdate()), async (reply) => {
         const press = {
+          interactionId: interaction.id,
           customId: interaction.customId,
           userId: interaction.user.id,
           channelId: interaction.channelId,
@@ -383,7 +384,7 @@ export class DiscordJsChatClient implements ChatClient {
       if (!interaction.isStringSelectMenu() || interaction.guildId !== this.guildId) return;
       if (!(await this.serves(interaction.channelId))) return;
       void handleInteraction(interaction, () => interaction.deferUpdate(), async (reply) => {
-        const choice = { customId: interaction.customId, userId: interaction.user.id, channelId: interaction.channelId, messageId: interaction.message.id, values: interaction.values, reply };
+        const choice = { interactionId: interaction.id, customId: interaction.customId, userId: interaction.user.id, channelId: interaction.channelId, messageId: interaction.message.id, values: interaction.values, reply };
         for (const h of this.interactionHandlers.select) await h(choice);
       }).catch((err) => console.error("select handler failed:", err));
     });
@@ -396,7 +397,7 @@ export class DiscordJsChatClient implements ChatClient {
       if (!(await this.serves(interaction.channelId))) return;
       const defer = () => (interaction.isFromMessage() ? interaction.deferUpdate() : interaction.deferReply({ flags: MessageFlags.Ephemeral }));
       void handleInteraction(interaction, defer, async (reply) => {
-        const form = { customId: interaction.customId, userId: interaction.user.id, channelId: interaction.channelId ?? undefined, value: interaction.fields.getTextInputValue("answer"), reply };
+        const form = { interactionId: interaction.id, customId: interaction.customId, userId: interaction.user.id, channelId: interaction.channelId ?? undefined, value: interaction.fields.getTextInputValue("answer"), reply };
         for (const h of this.interactionHandlers.form) await h(form);
       }).catch((err) => console.error("form handler failed:", err));
     });
@@ -496,6 +497,7 @@ export class DiscordJsChatClient implements ChatClient {
       const timer = setTimeout(() => (deferred = interaction.deferReply().catch(() => {})), 2000);
       void Promise.resolve(
         handler({
+          interactionId: interaction.id,
           name: interaction.options.getSubcommand(),
           userId: interaction.user.id,
           channelId: interaction.channelId,

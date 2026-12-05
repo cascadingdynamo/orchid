@@ -1,0 +1,76 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
+/**
+ * The owner decisions this process applied, so the daemon's watch (watch.ts) can tell them from
+ * forged ones. The ledger is a file any process of the owner's user can write, so a row that says
+ * "the owner answered" proves nothing; what the daemon wrote itself, in its own memory, does.
+ * Every owner-attributed ledger write notes itself here (src/ledger/ledger.ts); the watch takes
+ * the notes, and treats a change nobody here noted as forged.
+ *
+ * A Discord handler runs inside `withOwnerInteraction`, so what it writes is tied to the Discord
+ * interaction that asked for it (the ledger event `authority.owner_applied` names it).
+ */
+
+export interface OwnerInteraction {
+  /** The Discord interaction, message or vote id. */
+  id: string;
+  /** What the owner did: "button", "select", "form", "command", "message", "vote", "reaction". */
+  via: string;
+}
+
+const current = new AsyncLocalStorage<OwnerInteraction>();
+/** Per ledger file, the owner writes made here and not yet taken by its watch ("question:5", "setting:idle", "event:12"), with the check they belong to. */
+const notes = new Map<string, Map<string, { by: OwnerInteraction | null; round: number }>>();
+const rounds = new Map<string, number>();
+
+export function withOwnerInteraction<T>(interaction: OwnerInteraction, run: () => T): T {
+  return current.run(interaction, run);
+}
+
+export function ownerInteraction(): OwnerInteraction | undefined {
+  return current.getStore();
+}
+
+/** Note an owner-attributed write to `ledger` made in this process. A no-op unless a watch runs for that ledger here. */
+export function noteOwnerWrite(ledger: string, key: string): OwnerInteraction | null | undefined {
+  const mine = notes.get(ledger);
+  if (!mine) return undefined;
+  const by = current.getStore() ?? null;
+  mine.set(key, { by, round: rounds.get(ledger) ?? 0 });
+  return by;
+}
+
+/** Whether this process made the write at `key`, consuming the note. */
+export function takeOwnerWrite(ledger: string, key: string): boolean {
+  return notes.get(ledger)?.delete(key) ?? false;
+}
+
+/**
+ * A watch's check begins: notes from before the previous check are dropped (one left over would
+ * let a later forged write to the same key through), and later notes belong to the next one.
+ */
+export function nextRound(ledger: string): void {
+  const round = (rounds.get(ledger) ?? 0) + 1;
+  rounds.set(ledger, round);
+  const mine = notes.get(ledger);
+  for (const [k, n] of mine ?? []) if (n.round < round - 1) mine!.delete(k);
+}
+
+/** A watch starts or stops for `ledger` in this process; notes are kept only while one runs. */
+export function watching(ledger: string, on: boolean): void {
+  if (on) notes.set(ledger, notes.get(ledger) ?? new Map());
+  else notes.delete(ledger);
+}
+
+/** Ledger settings only the owner changes: Idle, the purpose and the release goals. */
+export function isOwnerSetting(key: string): boolean {
+  return key === "idle" || key === "purpose" || key.startsWith("goal:");
+}
+
+/** The actor label only the daemon writes, for what the owner did in Discord. */
+export const DISCORD_OWNER_LABEL = "owner (Discord)";
+
+/** Events that claim to be the owner's Discord decisions, or the daemon's record of one. */
+export function isOwnerEvent(kind: string, actor: string): boolean {
+  return actor === DISCORD_OWNER_LABEL || kind === "authority.owner_applied";
+}

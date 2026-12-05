@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { expandPath, UNKNOWN, walkCommands, type Where } from "../shell/walk.js";
-import { AGENT_MARKERS, type ActorKind } from "./actor.js";
+import { AGENT_MARKERS } from "./actor.js";
 import { shellWriteProblem } from "./paths.js";
 
 /**
@@ -19,7 +19,7 @@ import { shellWriteProblem } from "./paths.js";
  */
 
 export interface ShellScope {
-  kind: Exclude<ActorKind, "owner" | "unconfirmed">;
+  kind: "orchestrator" | "worker";
   /** The main checkout. */
   root: string;
   /** A worker's worktree: it may not leave it. */

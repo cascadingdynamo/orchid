@@ -35,6 +35,8 @@ export interface Button {
 }
 
 export interface ButtonPress {
+  /** Discord's id for the interaction: recorded with the owner decision it applied (src/authority/applied.ts). */
+  interactionId?: string;
   customId: string;
   userId: string;
   channelId: string;
@@ -59,6 +61,8 @@ export interface ChatForm {
 }
 
 export interface FormSubmit {
+  /** Discord's id for the interaction: recorded with the owner decision it applied (src/authority/applied.ts). */
+  interactionId?: string;
   customId: string;
   userId: string;
   /** Where the form was opened (the pressed message's channel), so only that channel's project takes it. */
@@ -68,6 +72,8 @@ export interface FormSubmit {
 }
 
 export interface SelectChoice {
+  /** Discord's id for the interaction: recorded with the owner decision it applied (src/authority/applied.ts). */
+  interactionId?: string;
   customId: string;
   userId: string;
   channelId: string;
@@ -117,6 +123,8 @@ export interface ReplyOptions {
 }
 
 export interface CommandInvocation {
+  /** Discord's id for the interaction: recorded with the owner decision it applied (src/authority/applied.ts). */
+  interactionId?: string;
   name: string;
   userId: string;
   channelId: string;

@@ -84,8 +84,10 @@ describe("sandboxed streams", () => {
     expect(streamSandbox(p.ledger, config, "s1")?.name).toBe("box");
     const run = (command: string) => preToolUse({ tool_name: "Bash", agent_id: "ag1", cwd: repo, tool_input: { command, description: "d" } } as never, { project: p, config, env: { ORCHID_ROLE: "worker" } }).stdout ?? "";
     const spec = JSON.parse(run("ls -la")).hookSpecificOutput;
-    expect(spec.updatedInput).toEqual({ command: expect.stringMatching(/^docker run --rm -i --network 'none' .* sh -c 'ls -la'$/), description: "d" });
-    expect(run("orchid run test -- npm test")).not.toContain("updatedInput");
+    // Inside the sandbox the command still carries the worker's identity (src/authority/actor.ts).
+    expect(spec.updatedInput).toEqual({ command: expect.stringMatching(/^docker run --rm -i --network 'none' .* sh -c 'export ORCHID_ROLE=worker .*\nls -la'$/s), description: "d" });
+    const local = JSON.parse(run("orchid run test -- npm test")).hookSpecificOutput.updatedInput.command;
+    expect(local).toBe("export ORCHID_ROLE=worker ORCHID_SESSION_ID='ag1' ORCHID_AGENT_ID='w1'\norchid run test -- npm test");
     p.close();
   });
 });

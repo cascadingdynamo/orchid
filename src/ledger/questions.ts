@@ -48,6 +48,11 @@ export interface QuestionInput {
   subject?: string;
   /** Action only: the owner-only orchid command the button runs (src/ledger/owner-actions.ts). */
   run?: string;
+  /**
+   * Action only, set by Orchid itself, never from a flag: a command someone ran in a terminal while
+   * Orchid supervised the project, which acts only once the owner presses Run (src/cli/owner-confirm.ts).
+   */
+  terminal?: string[];
   /** What the answer lets go ahead, shown in "Waiting on you". */
   unblocks?: string;
   /**
@@ -79,10 +84,11 @@ const MAX_OPTION = 80; // Discord's button label, select option and poll answer 
 
 export function normalizeQuestion(input: QuestionInput, now: number): NormalizedQuestion {
   const options = (input.options ?? []).map((o) => o.trim()).filter(Boolean);
-  const kind: QuestionKind = input.kind ?? (input.run ? "action" : options.length ? "choose" : "confirm");
+  const kind: QuestionKind = input.kind ?? (input.run || input.terminal ? "action" : options.length ? "choose" : "confirm");
   if (!QUESTION_KINDS.includes(kind)) throw new Error(`Question type must be one of ${QUESTION_KINDS.join(", ")}.`);
   if (!input.text.trim()) throw new Error("The question is empty.");
-  const command = asksToRunCommand(input.text);
+  // A terminal confirm names the command that was run; it asks the owner to run nothing.
+  const command = input.terminal ? undefined : asksToRunCommand(input.text);
   if (command) throw new Error(refuseCommand(command));
   if (new Set(options.map((o) => o.toLowerCase())).size !== options.length) throw new Error("The options repeat.");
   const long = options.find((o) => o.length > (kind === "poll" ? 55 : MAX_OPTION));
@@ -94,9 +100,9 @@ export function normalizeQuestion(input: QuestionInput, now: number): Normalized
     throw new Error("Questions have no default: nothing is picked for the owner. A poll with no votes stays open until they answer. Leave out --default.");
   }
   if (kind !== "poll" && (input.expires_hours !== undefined || input.multi)) throw new Error("--expires and --multi are for polls only.");
-  if (kind === "action" && !input.run) throw new Error("An action question needs --run <the owner-only orchid command the button runs>.");
+  if (kind === "action" && !input.run && !input.terminal) throw new Error("An action question needs --run <the owner-only orchid command the button runs>.");
   if (kind !== "action" && input.run) throw new Error("--run is for action questions.");
-  const action = input.run ? ownerAction(input.run).argv : null;
+  const action = input.terminal ? [...input.terminal] : input.run ? ownerAction(input.run).argv : null;
   let expires: string | null = null;
   if (kind === "poll") {
     const hours = input.expires_hours ?? 24;

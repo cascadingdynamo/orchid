@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
-import type { ActorKind } from "./actor.js";
+/** The agents the protected paths hold for. */
+type AgentKind = "orchestrator" | "worker";
 
 /**
  * What an agent may not edit, for the orchestrator and workers alike: one list, read by the
@@ -38,7 +39,7 @@ function inside(dir: string, file: string): string | undefined {
 }
 
 export interface EditRequest {
-  kind: Exclude<ActorKind, "owner">;
+  kind: AgentKind;
   tool: string;
   input: Record<string, unknown>;
   /** The main checkout. */
@@ -82,7 +83,7 @@ function ownerKeys(text: string): string | undefined {
  * shell those are refused whole. Paths are relative to a checkout (the main one or a worktree).
  */
 interface Protected {
-  match: (rel: string, kind: Exclude<ActorKind, "owner">, mainCheckout: boolean) => boolean;
+  match: (rel: string, kind: AgentKind, mainCheckout: boolean) => boolean;
   why: (rel: string) => string;
   partial?: "config" | "purpose";
 }
@@ -120,7 +121,7 @@ function relativeTo(file: string, root: string, worktree?: string): { rel: strin
  * whole here. `file` is absolute, or relative when Orchid cannot tell where the command runs: it
  * is then judged by its name.
  */
-export function shellWriteProblem(file: string, scope: { kind: Exclude<ActorKind, "owner">; root: string; worktree?: string }): string | undefined {
+export function shellWriteProblem(file: string, scope: { kind: AgentKind; root: string; worktree?: string }): string | undefined {
   const { rel, mainCheckout } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false };
   const hit = PROTECTED.find((p) => p.match(rel, scope.kind, mainCheckout));
   return hit ? hit.why(rel) : undefined;

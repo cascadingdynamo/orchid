@@ -8,14 +8,24 @@ import path from "node:path";
  * differ between the CLI, the hooks and the ledger.
  *
  * The supervisor starts every agent session with ORCHID_ROLE, ORCHID_SESSION_ID and
- * ORCHID_SUPERVISED, and subagents inherit them. An agent cannot drop them: Orchid's Bash policy
- * refuses `env`, `unset` and `VAR=value` prefixes. So any one of them marks an agent, and only a
- * shell with none of them is the owner's (their terminal, or a Discord button run as them).
- * Workers inherit the orchestrator's ORCHID_ROLE, so a worker is also told apart by the ledger
- * (its session) and by where it runs (a linked worktree, not the main checkout).
+ * ORCHID_SUPERVISED, and each worker's commands carry its own role and session (workerTag). The
+ * Bash policy refuses the easy ways to drop them (`env -u`, `unset`, `VAR=value`), but an agent
+ * runs as the owner's user and a program it may run (node, python) can still drop them. So a
+ * shell with none of them is the owner only when no supervisor runs for the project; while one
+ * does, it is `unconfirmed` and owner authority comes from Discord (docs/guide/authority.md).
+ * A worker is named by its session in the ledger, and by where it runs only as a fallback.
  */
 
-export type ActorKind = "owner" | "orchestrator" | "worker";
+/**
+ * `unconfirmed`: a shell with no agent's variables while a supervisor runs for the project. It may
+ * be the owner's terminal, or an agent that dropped its variables (agents run as the owner's
+ * user); Orchid cannot tell, so it gets no owner power and its owner-only commands become a
+ * Discord confirm (src/authority/confirm.ts).
+ */
+export type ActorKind = "owner" | "orchestrator" | "worker" | "unconfirmed";
+
+/** Set by the CLI for itself while a supervisor runs (src/cli/app.ts): never inherited as power, only as its lack. */
+export const UNCONFIRMED_VAR = "ORCHID_UNCONFIRMED";
 
 export interface Actor {
   kind: ActorKind;
@@ -71,7 +81,7 @@ function toplevel(cwd: string): string | undefined {
 }
 
 export function actor(env: NodeJS.ProcessEnv, where: Where = {}): Actor {
-  if (!isAgentEnv(env)) return { kind: "owner", id: env.ORCHID_ACTOR || "owner" };
+  if (!isAgentEnv(env)) return env[UNCONFIRMED_VAR] ? { kind: "unconfirmed", id: "terminal" } : { kind: "owner", id: env.ORCHID_ACTOR || "owner" };
   const session = env.ORCHID_SESSION_ID || undefined;
   const agents = where.agents?.() ?? [];
   const bySession = session ? agents.find((a) => a.role === "worker" && (a.session_id === session || a.id === session)) : undefined;

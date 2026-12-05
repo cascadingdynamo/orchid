@@ -1,6 +1,7 @@
 import Database from "../db/sqlite.js";
 import { changeable, normalizeQuestion, noteable, planAsk, tookRecommendation, type QuestionInput, type QuestionKind } from "./questions.js";
 import { requireOwner, type Actor } from "../authority/index.js";
+import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import {
@@ -269,12 +270,31 @@ function assertOneOf<T extends string>(value: string, allowed: readonly T[], wha
  * The project's source of truth. Every write is a transaction that also appends
  * to the events log, so the log always explains the current state.
  */
+export interface OwnerQuestionRow {
+  id: number;
+  status: string;
+  answer: string | null;
+  answered_by: string | null;
+  answered_at: string | null;
+}
+
+export interface OwnerState {
+  questions: OwnerQuestionRow[];
+  settings: { key: string; value: string }[];
+  events: { id: number; ts: string; actor: string; kind: string }[];
+  lastEvent: number;
+}
+
 export class Ledger {
   readonly db: Database;
   private readonly now: () => Date;
   private readonly actor: string;
 
+  /** The database file, resolved: owner writes are noted per ledger (src/authority/applied.ts). */
+  readonly file: string;
+
   constructor(file: string, options: LedgerOptions = {}) {
+    this.file = file === ":memory:" ? file : path.resolve(file);
     if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
     this.db = new Database(file);
     this.db.pragma("journal_mode = WAL");
@@ -294,9 +314,20 @@ export class Ledger {
   }
 
   private event(kind: string, payload: Record<string, unknown>, actor = this.actor): void {
-    this.db
+    const info = this.db
       .prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, ?, ?, ?)")
       .run(this.ts(), actor, kind, JSON.stringify(payload));
+    if (isOwnerEvent(kind, actor)) noteOwnerWrite(this.file, `event:${Number(info.lastInsertRowid)}`);
+  }
+
+  /**
+   * An owner-attributed write this process made: noted for the daemon's watch
+   * (src/authority/applied.ts), and, when a Discord interaction asked for it, recorded with that
+   * interaction's id.
+   */
+  private ownerWrote(what: string): void {
+    const by = noteOwnerWrite(this.file, what);
+    if (by) this.event("authority.owner_applied", { what, interaction: by.id, via: by.via }, "supervisor");
   }
 
   // ---- agents -------------------------------------------------------------
@@ -504,6 +535,7 @@ export class Ledger {
         .prepare("UPDATE questions SET status = 'answered', answer = ?, answered_at = ?, recommend_taken = ?, answered_by = 'owner' WHERE id = ?")
         .run(answer, this.ts(), takenFlag(q, answer), id);
       this.event("question.answered", { id, answer, by: by.id, ...(q.recommended ? { recommended: q.recommended, took: tookRecommendation(q, answer) } : {}) }, by.id);
+      this.ownerWrote(`question:${id}`);
       return this.getQuestion(id)!;
     })();
   }
@@ -527,6 +559,7 @@ export class Ledger {
       const outcome = q.acted_at ? ("relay" as const) : ("replaced" as const);
       this.db.prepare("UPDATE questions SET answer = ?, recommend_taken = ?, answered_by = 'owner' WHERE id = ?").run(answer, takenFlag(q, answer), id);
       this.event("question.answer_changed", { id, from, to: answer, outcome });
+      this.ownerWrote(`question:${id}`);
       return { question: this.getQuestion(id)!, outcome, from };
     })();
   }
@@ -805,6 +838,31 @@ export class Ledger {
   setSetting(key: string, value: string | undefined): void {
     if (value === undefined) this.db.prepare("DELETE FROM kv WHERE key = ?").run(key);
     else this.db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+    if (isOwnerSetting(key)) this.ownerWrote(`setting:${key}`);
+  }
+
+  // ---- the owner watch (src/authority/watch.ts) ----------------------------
+
+  /** Every question's answer fields, the owner's settings, and owner-labelled events after `afterEvent`. */
+  ownerState(afterEvent: number): OwnerState {
+    // The last id first: an event written while this reads is left for the next read, not skipped.
+    const lastEvent = this.lastEventId() ?? 0;
+    const questions = this.db.prepare("SELECT id, status, answer, answered_by, answered_at FROM questions").all() as unknown as OwnerQuestionRow[];
+    const settings = (this.db.prepare("SELECT key, value FROM kv").all() as unknown as { key: string; value: string }[]).filter((r) => isOwnerSetting(r.key));
+    const events = (this.db.prepare("SELECT id, ts, actor, kind FROM events WHERE id > ? AND id <= ? ORDER BY id").all(afterEvent, lastEvent) as unknown as { id: number; ts: string; actor: string; kind: string }[]).filter((e) => isOwnerEvent(e.kind, e.actor));
+    return { questions, settings, events, lastEvent };
+  }
+
+  /** Put a question's answer fields back as they were (no row before: open, unanswered). For the watch only. */
+  restoreAnswer(id: number, row: OwnerQuestionRow | undefined): void {
+    this.db
+      .prepare("UPDATE questions SET status = ?, answer = ?, answered_by = ?, answered_at = ? WHERE id = ?")
+      .run(row?.status ?? "open", row?.answer ?? null, row?.answered_by ?? null, row?.answered_at ?? null, id);
+  }
+
+  /** Remove a forged event. For the watch only. */
+  dropEvent(id: number): void {
+    this.db.prepare("DELETE FROM events WHERE id = ?").run(id);
   }
 
   // ---- events -------------------------------------------------------------
