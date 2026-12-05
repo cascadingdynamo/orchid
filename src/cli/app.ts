@@ -1089,7 +1089,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Push the stream's branch (never forced) and open its PR, or update it: Closes, Plan and Decision lines for its tasks.")
     .action(async (name: string) => {
       const { env } = mergeEnv();
-      const { pr, created } = await openStreamPr(env, name);
+      const { pr, created, warnings } = await openStreamPr(env, name);
+      for (const w of warnings) deps.err(w);
       deps.out(`${created ? "Opened" : "Updated"} PR #${pr.number} for ${name}: ${pr.url}`);
     });
 

@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
+import { branchCreditLines, creditFix } from "../attribution/attribution.js";
 import { docAreas } from "../docs/docs.js";
 import { commentFindings } from "../maintenance/comments.js";
 import { modularityFindings } from "../maintenance/modularity.js";
@@ -9,7 +10,8 @@ import { effectiveMode } from "./modes.js";
 import { raiseWarning, settleWarnings, warningId, type WarningInput } from "./warnings.js";
 
 /**
- * Review checks at the done gate: modularity and comment hygiene. In warn mode (the default)
+ * Review checks at the done gate: modularity, comment hygiene, and credit lines in the branch's
+ * commits that an attribution switch turned off. In warn mode (the default)
  * each finding becomes its own warning with the file, line, rule and fix; the done move then
  * needs a fix or a reason for each. In block or strict mode they refuse the move. Each run
  * settles the gate's earlier warnings, so a finding fixed on a later commit drops out.
@@ -59,13 +61,28 @@ function decided(ledger: Ledger, root: string, config: OrchidConfig): (name: str
 
 const REVIEWED = (task: string) => `review.head:${task}`;
 
-/** Modularity, then comment hygiene, on what the branch in `cwd` adds; `head` is the commit judged. */
+/**
+ * Credit lines a switched-off attribution forbids, in the commits the branch adds. The spot is
+ * the commit's subject and the line, not its hash, so an amended commit keeps the warning's id.
+ */
+function attributionFindings(cwd: string, config: OrchidConfig): Finding[] {
+  return branchCreditLines(cwd, config.attribution, config.merge?.base).map((c) => ({
+    file: "(commit message)",
+    line: c.line,
+    message: `"${c.text.slice(0, 80)}" is a ${c.switch === "claude" ? "Claude Code" : "Orchid"} credit line in commit ${c.commit.slice(0, 7)} ("${c.subject.slice(0, 60)}").`,
+    fix: creditFix(c),
+    spot: `${c.subject}\0${c.text}`,
+  }));
+}
+
+/** Modularity, then comment hygiene, then credit lines, on what the branch in `cwd` adds; `head` is the commit judged. */
 export function reviewGates(ledger: Ledger, config: OrchidConfig, task: Task, cwd: string, head?: string): GateResult {
   if (head) ledger.setSetting(REVIEWED(task.id), head);
   const mod = modularityFindings(cwd, { areas: docAreas(cwd, config.docs), window: config.modularity.window, decided: decided(ledger, cwd, config) });
   const m = findingsGate(ledger, config, task, "modularity", mod);
   const c = findingsGate(ledger, config, task, "comments", commentFindings(cwd, config.comments.maxRatio));
-  return m ?? c;
+  const a = findingsGate(ledger, config, task, "attribution", attributionFindings(cwd, config));
+  return m ?? c ?? a;
 }
 
 /**

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/attribution.js";
 import type { OrchidConfig } from "../config.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { checksState, describeChecks, type PullRequestInfo, type PullRequests } from "../forge/pulls.js";
@@ -18,7 +19,7 @@ import { afterRevertLanded, gitWorkProbe, tasksInBranch } from "./landed.js";
 
 /** What the landing rules read; prRequired and friends need only the first part. */
 type LandingConfig = Partial<Pick<OrchidConfig, "merge" | "github" | "forge" | "release">>;
-type Config = LandingConfig & Pick<OrchidConfig, "enforcement" | "gates">;
+type Config = LandingConfig & Pick<OrchidConfig, "enforcement" | "gates"> & Partial<Pick<OrchidConfig, "attribution">>;
 
 /** Files that mean the repository runs CI on its forge. */
 const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", ".gitea/workflows", ".woodpecker.yml", ".woodpecker"];
@@ -112,9 +113,10 @@ const END = "<!-- /orchid:links -->";
 
 /**
  * The PR body: Orchid's part sits between markers and is rewritten on every `orchid stream pr`;
- * anything the owner wrote around it stays.
+ * anything the owner wrote around it stays. `via` adds the "via Orchid" line (attribution.orchid)
+ * inside the markers, so turning the switch off takes it out on the next update.
  */
-export function prBody(tasks: Task[], links: PrLinks, existing = ""): string {
+export function prBody(tasks: Task[], links: PrLinks, existing = "", via = false): string {
   const ours = [
     START,
     ...tasks.map((t) => `- ${t.id}: ${t.title}`),
@@ -122,6 +124,7 @@ export function prBody(tasks: Task[], links: PrLinks, existing = ""): string {
     ...links.closes.map((n) => `Closes #${n}`),
     ...links.plans.map((p) => `Plan: ${p}`),
     ...links.decisions.map((n) => `Decision: #${n}`),
+    ...(via ? ["", VIA_ORCHID] : []),
     END,
   ].join("\n");
   const at = existing.indexOf(START);
@@ -164,8 +167,11 @@ export interface MergeEnv {
   pulls: PullRequests;
 }
 
-/** Push the stream's branch (never forced) and open its PR, or update the open one. */
-export async function openStreamPr(env: MergeEnv, stream: string): Promise<{ pr: PullRequestInfo; created: boolean }> {
+/**
+ * Push the stream's branch (never forced) and open its PR, or update the open one. `warnings`
+ * names credit lines left in the body that a switched-off attribution forbids.
+ */
+export async function openStreamPr(env: MergeEnv, stream: string): Promise<{ pr: PullRequestInfo; created: boolean; warnings: string[] }> {
   const { ledger, root, config, pulls } = env;
   const s = ledger.getStream(stream);
   if (!s) throw new Error(`No stream ${stream}.`);
@@ -191,16 +197,21 @@ export async function openStreamPr(env: MergeEnv, stream: string): Promise<{ pr:
   if (existing?.merged && !landedProblem(root, config, s.branch, existing)) throw new Error(`PR #${existing.number} for ${stream} is already merged with this branch's head. Record it with orchid stream merge ${stream}.`);
   let pr: PullRequestInfo;
   let created = false;
+  const attribution = config.attribution ?? DEFAULT_ATTRIBUTION;
+  const body = prBody(tasks, links, existing?.state === "open" ? existing.body : "", attribution.orchid);
   if (existing?.state === "open") {
-    await pulls.update(existing.number, { title, body: prBody(tasks, links, existing.body) });
+    await pulls.update(existing.number, { title, body });
     pr = (await pulls.get(existing.number)) ?? existing;
   } else {
-    pr = await pulls.create({ head: s.branch, base, title, body: prBody(tasks, links) });
+    pr = await pulls.create({ head: s.branch, base, title, body });
     created = true;
   }
   ledger.setSetting(prKey(stream), JSON.stringify({ number: pr.number, url: pr.url }));
   ledger.logEvent(created ? "stream.pr_opened" : "stream.pr_updated", { stream, pr: pr.number, url: pr.url });
-  return { pr, created };
+  const credits = creditLines(body, attribution);
+  if (credits.length) ledger.logEvent("gate.would_block", { gate: "attribution", stream, pr: pr.number, lines: credits.map((c) => c.text) });
+  const warnings = credits.map((c) => `PR #${pr.number} body line ${c.line} ("${c.text.slice(0, 80)}") is a ${c.switch === "claude" ? "Claude Code" : "Orchid"} credit line, and attribution.${c.switch} is off. Edit it out of the PR description.`);
+  return { pr, created, warnings };
 }
 
 /**

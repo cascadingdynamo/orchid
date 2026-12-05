@@ -13,6 +13,12 @@ the Claude login with `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` removed, so
 subscription login Orchid's sessions use, not an API key. GitHub is
 optional: without it the issue sync and PR links are off and everything else works.
 
+Setup asks two questions about credit lines, with yes recommended: keep Claude Code's lines
+(Co-Authored-By, "Generated with Claude Code") in commits and PRs, and add a "via Orchid" line
+to the PRs and releases Orchid creates. The answers go to `attribution` in
+`orchid.config.json`, and Claude Code's own setting in `.claude/settings.json` is written to
+match (see [Configuration](configuration.md)).
+
 ## A project that already exists
 
 `orchid adopt` reads a project Orchid has never seen and drafts what Orchid needs, for you
@@ -37,6 +43,7 @@ Versioning starts off for an adopted project, since it already releases its own 
 won't cut or propose releases until you set `release.enabled` to true. The drafted preset is
 ready for that day. It follows your tags: semver tags give `semver` (or `tags-only` when no file
 carries the version), calendar tags give `calver`, and a different prefix such as `release-`
-is kept. Edit the drafts, then run `orchid adopt --apply`. It copies them into place and never
+is kept. The drafted config shows both `attribution` switches on; `--apply` writes Claude
+Code's setting to match. Edit the drafts, then run `orchid adopt --apply`. It copies them into place and never
 over a file you already have. Then run `orchid setup`, `orchid health baseline` (so existing
 code is not flagged retroactively) and `orchid supervise`.

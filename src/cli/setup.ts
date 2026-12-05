@@ -125,6 +125,7 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
         const r = applyAdopt(root);
         if (r.copied.length) deps.out(`Applied: ${r.copied.join(", ")}.`);
         if (r.kept.length) deps.out(`Kept yours (the draft is still in .orchid/adopt/): ${r.kept.join(", ")}.`);
+        if (r.settings) deps.out("Updated .claude/settings.json: Claude Code's credit lines follow attribution.claude.");
         deps.out("Next: orchid setup (hooks and plugin), orchid health baseline, then orchid supervise.");
         return;
       }

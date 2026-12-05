@@ -10,6 +10,7 @@ import { DEFAULT_USAGE, type UsageConfig } from "./streams/usage.js";
 import type { ClaudeCodeConfig } from "./update/versions.js";
 import type { SandboxConfig } from "./sandbox/sandbox.js";
 import { healthConfig, type HealthConfig } from "./maintenance/health-config.js";
+import { attributionConfig, DEFAULT_ATTRIBUTION, type AttributionConfig } from "./attribution/attribution.js";
 
 /** A kind of test, build or check run through `orchid run`. */
 export interface JobKind {
@@ -234,6 +235,12 @@ export interface OrchidConfig {
   release: ReleaseConfig;
   /** Claude Code plugins every session in this project needs, as "name@marketplace". `orchid init` enables them; `orchid skills` flags missing ones. */
   requiredPlugins: string[];
+  /**
+   * Credit lines (src/attribution/attribution.ts). `claude`: Claude Code's Co-Authored-By and
+   * "Generated with Claude Code" lines, set through .claude/settings.json by orchid init. `orchid`:
+   * a "via Orchid" line on the PRs and releases Orchid creates. Both on by default.
+   */
+  attribution: AttributionConfig;
 }
 
 export const CONFIG_FILE = "orchid.config.json";
@@ -269,6 +276,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   updates: { pluginReload: "idle" },
   skillBash: ["node", "npx", "python3", "python", "ls", "cat", "head", "tail", "wc", "jq", "grep", "find"],
   requiredPlugins: [],
+  attribution: DEFAULT_ATTRIBUTION,
   health: healthConfig(undefined),
   docs: docsConfig(undefined),
   intake: { specFiles: 5 },
@@ -321,6 +329,7 @@ export function loadConfig(root: string): OrchidConfig {
   config.docs = docsConfig((raw as { docs?: Partial<DocsConfig> }).docs);
   config.identity = identityConfig((raw as { identity?: Partial<IdentityConfig> }).identity);
   config.release = releaseConfig((raw as { release?: Partial<ReleaseConfig> }).release);
+  config.attribution = attributionConfig((raw as { attribution?: unknown }).attribution, CONFIG_FILE);
   try {
     new RegExp(config.health.include);
   } catch {
@@ -486,7 +495,7 @@ export function loadConfig(root: string): OrchidConfig {
  * Gates added after the first block-mode projects, which stay in warn until a project sets them
  * itself, whatever its `enforcement` (Marc: "keep warn mode as the default for new gates").
  */
-export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments"]);
+export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments", "attribution"]);
 
 /** Gates that block unless a project turns them down itself: deleting files needs the owner (Marc, 2026-12-05). */
 export const BLOCK_BY_DEFAULT: ReadonlySet<string> = new Set(["delete"]);

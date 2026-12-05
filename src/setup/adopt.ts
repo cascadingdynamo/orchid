@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { CONFIG_FILE, DEFAULT_CONFIG, laneMinimum } from "../config.js";
+import { CONFIG_FILE, DEFAULT_CONFIG, laneMinimum, loadConfig } from "../config.js";
+import { DEFAULT_ATTRIBUTION, syncClaudeAttribution } from "../attribution/attribution.js";
 import { kindOfHost, parseRemote } from "../forge/remote.js";
 import type { Issue, Milestone } from "../github/issues.js";
 import { RELEASE_PRESETS } from "../release/config.js";
@@ -246,6 +247,8 @@ export function draftConfig(s: ProjectSurvey): Record<string, unknown> {
     release: { enabled: false, preset: release.preset, ...(release.tagPrefix !== undefined ? { tagPrefix: release.tagPrefix } : {}), ...(s.testCommand ? { checks: [s.testCommand] } : {}) },
     ...(github ? { github } : {}),
     ...(s.worktreeSetup?.length ? { worktreeSetup: s.worktreeSetup } : {}),
+    // Shown so the owner sees the switches before applying; both on is the default.
+    attribution: { ...DEFAULT_ATTRIBUTION },
   };
 }
 
@@ -316,8 +319,11 @@ export function writeAdoptDrafts(root: string, s: ProjectSurvey): AdoptResult {
   return { dir, written };
 }
 
-/** Copy the drafts into the project, skipping any file that already exists. */
-export function applyAdopt(root: string): { copied: string[]; kept: string[] } {
+/**
+ * Copy the drafts into the project, skipping any file that already exists, then set Claude Code's
+ * attribution setting to the config's attribution.claude (`settings` is true when it changed).
+ */
+export function applyAdopt(root: string): { copied: string[]; kept: string[]; settings: boolean } {
   const dir = ADOPT_DIR(root);
   if (!existsSync(path.join(dir, CONFIG_FILE))) throw new Error("No drafts yet. Run `orchid adopt` first, review .orchid/adopt/PLAN.md, then apply.");
   const copied: string[] = [];
@@ -334,5 +340,5 @@ export function applyAdopt(root: string): { copied: string[]; kept: string[] } {
     copyFileSync(from, to);
     copied.push(rel);
   }
-  return { copied, kept };
+  return { copied, kept, settings: syncClaudeAttribution(root, loadConfig(root).attribution) };
 }

@@ -129,7 +129,7 @@ export async function landReady(env: LandEnv): Promise<LandReport[]> {
         const opened = await openStreamPr(env, s.id);
         pr = opened.pr;
         if (opened.created) {
-          out.push({ stream: s.id, action: "opened", pr: pr.number, lines: [`Opened PR #${pr.number} for ${s.id}; it merges once its checks are green.`] });
+          out.push({ stream: s.id, action: "opened", pr: pr.number, lines: [`Opened PR #${pr.number} for ${s.id}; it merges once its checks are green.`, ...opened.warnings] });
           continue;
         }
       }
