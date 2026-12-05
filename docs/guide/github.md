@@ -1,5 +1,7 @@
 # GitHub as the record
 
+<!-- orchid:description GitHub, GitLab, Gitea or Forgejo as the record: issue sync, milestones, epics, PR links, CI and ADRs. -->
+
 With `github.repo` set, GitHub holds the durable record and markdown files are views of it.
 Orchid uses the `gh` login on your machine and stores no GitHub token. Every
 `syncMinutes` (default 5) the daemon, or `orchid issues sync` by hand, does one pass:
@@ -25,8 +27,8 @@ Orchid uses the `gh` login on your machine and stores no GitHub token. Every
   and give the board fields named Status, Lane, Stream, Target and Priority (single
   select or text; missing ones are skipped). Needs `gh auth refresh -s project`.
 - **Decisions.** `orchid adr add` files an issue labelled `adr` (Context, Decision,
-  Consequences); link it from the PR as `Decision: #n`. Without GitHub it goes to
-  docs/decisions.md.
+  Consequences); link it from the PR as `Decision: #n`. Without GitHub it is written to its own file in
+  docs/decisions/.
 - **ROADMAP.md.** `orchid roadmap render --write` regenerates it from the ledger: phases,
   epics, each task's status and issue, and each section's text kept. Once generated, edit
   the issues and milestones instead; `next` no longer reads it for gaps.
@@ -54,3 +56,31 @@ carries on.
 ```json
 "github": { "repo": "you/app", "fileInbox": true, "roadmap": true, "project": { "owner": "you", "number": 3 } }
 ```
+
+## GitLab, Gitea and Forgejo
+
+The same record works on other hosts. Orchid reads the host from the `origin` remote and
+talks to it through that host's own CLI, which keeps the login, so Orchid stores no token:
+
+| Host | CLI | Log in |
+|------|-----|--------|
+| GitHub | `gh` | `gh auth login` |
+| GitLab (gitlab.com or self-hosted) | `glab` | `glab auth login` (`--hostname` for your server) |
+| Gitea, Forgejo, Codeberg | `tea` | `tea login add --url https://your.host` |
+
+`github.repo` names the repository on any host (`group/subgroup/name` works on GitLab). For a
+self-hosted server whose name doesn't say what it runs, set `"forge": {"kind": "gitlab"}`
+(or `github`, `gitea`); `forge.host` overrides the host, and `forge.login` picks one of
+several tea logins. For GitHub Enterprise, log in with `gh auth login --hostname` and set
+`GH_HOST`.
+
+What a host lacks is turned off, and `orchid github doctor` says so:
+
+- **Board.** The Projects board is GitHub's only.
+- **Epics.** GitHub uses sub-issues, GitLab links the tasks as related issues, and Gitea
+  and Forgejo get a comment on the epic for each task.
+- **Pull requests.** GitLab's merge requests count as pull requests for the PR links gate.
+- **CI.** GitLab pipeline statuses (newest retry per job; allowed failures pass) and Gitea or
+  Forgejo commit statuses become `ci` runs.
+- **Releases.** Published on each host, with its own compare link. GitLab has no prerelease
+  flag, so a prerelease says so in its name.

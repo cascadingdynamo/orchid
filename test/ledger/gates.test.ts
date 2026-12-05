@@ -160,7 +160,10 @@ describe("task gates in warn mode (the default)", () => {
     expect(r.out).toBe("T1: done");
     expect(r.err).toMatch(/Warning \(block mode would refuse this\)/);
     const bash = await orchid(repo, ["hook", "pre-tool-use"], {}, { cwd: repo, session_id: "s1", tool_name: "Bash", tool_input: { command: "CI=1 npx vitest run" } });
-    expect(bash.out).toBe("");
+    // Warn mode still lets it run, but says so at the moment of action, with the fix.
+    const said = JSON.parse(bash.out).hookSpecificOutput;
+    expect(said.permissionDecision).toBeUndefined();
+    expect(said.additionalContext).toMatch(/Orchid warning W\w{6} \[unwrapped_run\] `CI=1 npx vitest run` runs test outside orchid run.*Usual fix: .*orchid run test/);
     const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     const events = l.listEvents({ kind: "gate.would_block" });
     expect(events.map((e) => e.payload.rule ?? e.payload.to)).toEqual(["done", "unwrapped_run"]);

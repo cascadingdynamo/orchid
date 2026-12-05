@@ -1,3 +1,5 @@
+import { DEFAULT_IDENTITY, identityConfig, type IdentityConfig } from "./identity/identity.js";
+import { DEFAULT_RELEASE, releaseConfig, type ReleaseConfig } from "./release/config.js";
 import { docsConfig, type DocsConfig } from "./docs/docs.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -6,6 +8,7 @@ import { DEFAULT_REUSE, type ReuseConfig } from "./reuse/catalog.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS, type ChecksConfig, type PatternRule } from "./checks/rules.js";
 import { DEFAULT_USAGE, type UsageConfig } from "./streams/usage.js";
 import type { ClaudeCodeConfig } from "./update/versions.js";
+import type { SandboxConfig } from "./sandbox/sandbox.js";
 import { healthConfig, type HealthConfig } from "./maintenance/health-config.js";
 
 /** A kind of test, build or check run through `orchid run`. */
@@ -75,6 +78,7 @@ export interface OrchidConfig {
    * (default "orchid"). Uses the `gh` CLI's login; Orchid stores no GitHub token.
    */
   github?: {
+    /** owner/name on any forge (group/subgroup/name on GitLab). The section keeps its name for every host. */
     repo: string;
     label?: string;
     syncMinutes?: number;
@@ -90,6 +94,12 @@ export interface OrchidConfig {
     /** A GitHub Projects (v2) board to mirror tasks onto. */
     project?: { owner: string; number: number };
   };
+  /**
+   * Which forge hosts the repository: github (gh), gitlab (glab) or gitea (tea, for Gitea and
+   * Forgejo). Read from the origin remote when omitted; set it for a self-hosted server whose
+   * name doesn't say. Each CLI keeps its own login, so Orchid stores no token.
+   */
+  forge?: { kind?: "github" | "gitlab" | "gitea"; host?: string; login?: string };
   /** Remind the owner once about a question left open this many minutes while the orchestrator is idle. 0 turns it off. */
   questionReminderMinutes: number;
   /** If set, overrides contextThreshold with an absolute token count (context windows differ by model and plan). */
@@ -172,6 +182,20 @@ export interface OrchidConfig {
   /** Code health: budgets per metric, and ratchets for code already outside them (src/maintenance/health.ts). */
   health: HealthConfig;
   /** The maintenance lane: its share of stream time, the weekly sweep and the candidate poll. */
+  /** Modularity review at done: a run of this many meaningful added lines found elsewhere is duplicated logic. */
+  modularity: { window: number };
+  /** Comment hygiene: the most of a new file that may be comments. Existing files' comments may not grow. */
+  comments: { maxRatio: number };
+  /** Feature intake: plans that touch this many files (or more) need a spec, like features and foundations. */
+  intake: { specFiles: number };
+  /** The time zone schedules read their times in (an IANA name such as "Europe/Berlin"). Default: the machine's. */
+  timeZone?: string;
+  /** Places stream commands can run instead of here: Docker images or SSH hosts, by name (src/sandbox/sandbox.ts). */
+  sandboxes?: Record<string, SandboxConfig>;
+  /** The sandbox every stream uses unless `orchid stream sandbox` names another or "off". Unset: streams run here. */
+  sandbox?: string;
+  /** Project skills: at most `cap` of them, and a retire question for one unused for `retireAfterDays`. */
+  skills: { cap: number; retireAfterDays: number };
   maintenance: {
     /** Fraction of stream-hours over the window kept for maintenance work. Default 0.2. */
     share: number;
@@ -190,6 +214,10 @@ export interface OrchidConfig {
   docs: DocsConfig;
   /** Contract test kits: every file in a registry needs its kit's tests ({name} is the file's base name). */
   contracts: { registry: string; tests: string }[];
+  /** Visual identity: which paths are UI work, the project's look tests, and when screenshots are required. */
+  identity: IdentityConfig;
+  /** Versioning and releases (`orchid release`): scheme, bumps, tags, version files, changelog, gates. A preset plus overrides. */
+  release: ReleaseConfig;
   /** Claude Code plugins every session in this project needs, as "name@marketplace". `orchid init` enables them; `orchid skills` flags missing ones. */
   requiredPlugins: string[];
 }
@@ -228,11 +256,19 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   requiredPlugins: [],
   health: healthConfig(undefined),
   docs: docsConfig(undefined),
+  intake: { specFiles: 5 },
+  skills: { cap: 10, retireAfterDays: 30 },
+  modularity: { window: 6 },
+  comments: { maxRatio: 0.35 },
   maintenance: { share: 0.2, windowDays: 7, sweepDays: 7, pollWinners: 2 },
   standards: ["risk-review"],
   contracts: [],
+  release: DEFAULT_RELEASE,
+  identity: DEFAULT_IDENTITY,
   jobKinds: {
     commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
+    /** The project's own look tests (identity.lookTests), as evidence for UI work. */
+    look: { pool: "test", patterns: [], maxWaitMinutes: 20 },
     test: {
       pool: "test",
       patterns: ["npm test", "npm run test", "npx vitest", "vitest", "pnpm test", "yarn test", "pytest", "python -m pytest", "python3 -m pytest", "make test"],
@@ -258,11 +294,17 @@ export function loadConfig(root: string): OrchidConfig {
   }
   config.health = healthConfig((raw as { health?: Partial<HealthConfig> }).health);
   config.docs = docsConfig((raw as { docs?: Partial<DocsConfig> }).docs);
+  config.identity = identityConfig((raw as { identity?: Partial<IdentityConfig> }).identity);
+  config.release = releaseConfig((raw as { release?: Partial<ReleaseConfig> }).release);
   try {
     new RegExp(config.health.include);
   } catch {
     throw new Error(`${CONFIG_FILE}: health.include is not a valid regular expression`);
   }
+  config.modularity = { ...DEFAULT_CONFIG.modularity, ...((raw as Partial<OrchidConfig>).modularity ?? {}) };
+  config.comments = { ...DEFAULT_CONFIG.comments, ...((raw as Partial<OrchidConfig>).comments ?? {}) };
+  config.skills = { ...DEFAULT_CONFIG.skills, ...((raw as Partial<OrchidConfig>).skills ?? {}) };
+  config.intake = { ...DEFAULT_CONFIG.intake, ...((raw as Partial<OrchidConfig>).intake ?? {}) };
   config.maintenance = { ...DEFAULT_CONFIG.maintenance, ...((raw as Partial<OrchidConfig>).maintenance ?? {}) };
   if (!(config.maintenance.share >= 0 && config.maintenance.share < 1)) throw new Error(`${CONFIG_FILE}: maintenance.share must be at least 0 and below 1`);
   for (const key of ["standards", "contracts"] as const) if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
@@ -275,9 +317,14 @@ export function loadConfig(root: string): OrchidConfig {
   for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools", "skillBash", "requiredPlugins"] as const) {
     if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
   }
+  if (config.forge !== undefined) {
+    const f = config.forge;
+    if (!f || typeof f !== "object" || (f.kind !== undefined && !["github", "gitlab", "gitea"].includes(f.kind))) throw new Error(`${CONFIG_FILE}: forge.kind must be github, gitlab or gitea`);
+    if (f.host !== undefined && !/^[\w.-]+(:\d+)?$/.test(f.host)) throw new Error(`${CONFIG_FILE}: forge.host must be a hostname such as git.example.com`);
+  }
   if (config.github !== undefined) {
-    if (!config.github || typeof config.github.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(config.github.repo)) {
-      throw new Error(`${CONFIG_FILE}: github.repo must look like "owner/name"`);
+    if (!config.github || typeof config.github.repo !== "string" || !/^[\w.-]+(\/[\w.-]+)+$/.test(config.github.repo)) {
+      throw new Error(`${CONFIG_FILE}: github.repo must look like "owner/name" (or "group/subgroup/name" on GitLab)`);
     }
     const project = config.github.project;
     if (project !== undefined && (!project || typeof project.owner !== "string" || !Number.isInteger(project.number) || project.number < 1)) {
@@ -340,6 +387,9 @@ export function loadConfig(root: string): OrchidConfig {
   const u = config.usage;
   if (u.mode !== "pace" && u.mode !== "fixed") throw new Error(`${CONFIG_FILE}: usage.mode must be "pace" or "fixed"`);
   if (!(u.hardLimit > 0 && u.hardLimit <= 1)) throw new Error(`${CONFIG_FILE}: usage.hardLimit must be above 0 and at most 1`);
+  if (!(u.share >= 0)) throw new Error(`${CONFIG_FILE}: usage.share must be 0 or more`);
+  if (!Number.isInteger(u.priority)) throw new Error(`${CONFIG_FILE}: usage.priority must be a whole number`);
+  if (u.accountStreams !== undefined && !(Number.isInteger(u.accountStreams) && u.accountStreams >= 1)) throw new Error(`${CONFIG_FILE}: usage.accountStreams must be a whole number of at least 1`);
   if (u.softLimit !== undefined && !(u.softLimit > 0 && u.softLimit <= u.hardLimit)) {
     throw new Error(`${CONFIG_FILE}: usage needs 0 < softLimit <= hardLimit`);
   }
@@ -392,12 +442,16 @@ export function loadConfig(root: string): OrchidConfig {
  * Gates added after the first block-mode projects, which stay in warn until a project sets them
  * itself, whatever its `enforcement` (Marc: "keep warn mode as the default for new gates").
  */
-export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs"]);
+export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments"]);
+
+/** Gates that block unless a project turns them down itself: deleting files needs the owner (Marc, 2026-12-05). */
+export const BLOCK_BY_DEFAULT: ReadonlySet<string> = new Set(["delete"]);
 
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
 export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, gate?: string): Enforcement {
   const own = gate && config.gates?.[gate];
   if (own) return own;
+  if (gate && BLOCK_BY_DEFAULT.has(gate)) return "block";
   if (gate && WARN_BY_DEFAULT.has(gate) && config.enforcement === "block") return "warn";
   return config.enforcement;
 }

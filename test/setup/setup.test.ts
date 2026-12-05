@@ -81,7 +81,7 @@ describe("orchid setup", () => {
     writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "x", scripts: { test: "node --test" } }));
     const envFile = path.join(tempDir(), "orchid", ".env");
     const shell = fakeShell();
-    const a = answers("", "y", "y", "123456789012345678", "234567890123456789", "345678901234567890", "the-token");
+    const a = answers("", "y", "y", "y", "123456789012345678", "234567890123456789", "345678901234567890", "the-token");
     const chat = new FakeChatClient({}, []);
     const out: string[] = [];
     const code = await runCli(["setup"], { cwd: repo, env: { ORCHID_ENV_FILE: envFile }, out: (s) => out.push(s), err: (s) => out.push(s), shell, ask: a.ask, chat, echoRuns: false });
@@ -110,5 +110,45 @@ describe("orchid setup", () => {
     const missing = fakeShell({ "which claude": { code: 1, stdout: "" } });
     expect(await runCli(["setup", "--yes"], { cwd: tempRepo(), env, out: (s) => out2.push(s), err: (s) => out2.push(s), shell: missing, echoRuns: false })).toBe(1);
     expect(out2.join("\n")).toContain("Fix the items marked ✗");
+  });
+});
+
+describe("a folder that is not a git repository yet", () => {
+  it("is made one, with a first commit, when the user agrees", async () => {
+    const { initRepository } = await import("../../src/cli/setup.js");
+    const { realShell } = await import("../../src/update/update.js");
+    const { execFileSync } = await import("node:child_process");
+    const dir = tempDir();
+    writeFileSync(path.join(dir, "notes.txt"), "hello\n");
+    // A throwaway identity for this repo only, as a user's global config would give.
+    const env = { ...process.env, GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@example.com" };
+    const shell: Shell = { run: (cmd, args, cwd) => {
+      try {
+        return { code: 0, stdout: execFileSync(cmd, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }), stderr: "" };
+      } catch (e) {
+        return { code: 1, stdout: "", stderr: String((e as { stderr?: string }).stderr ?? e) };
+      }
+    } };
+    const r = initRepository(shell, dir);
+    expect(r.error).toBeUndefined();
+    expect(r.message).toMatch(/with a first commit/);
+    expect(execFileSync("git", ["-C", dir, "ls-files"], { encoding: "utf8" }).trim()).toBe("notes.txt");
+    expect(execFileSync("git", ["-C", dir, "branch", "--show-current"], { encoding: "utf8" }).trim()).toBe("main");
+    expect(realShell).toBeDefined();
+  });
+
+  it("says how to install git when it is missing", async () => {
+    const { initRepository } = await import("../../src/cli/setup.js");
+    const r = initRepository({ run: () => ({ code: 127, stdout: "", stderr: "not found" }) }, tempDir());
+    expect(r.error).toMatch(/git is not installed\. Install it/);
+  });
+
+  it("stops when the user declines", async () => {
+    const dir = tempDir();
+    const err: string[] = [];
+    const code = await runCli(["setup"], { cwd: dir, env: {}, out: () => {}, err: (t) => err.push(t), ask: async () => "n" });
+    expect(code).toBe(1);
+    expect(err.join("\n")).toMatch(/Run `git init` here/);
+    expect(existsSync(path.join(dir, ".git"))).toBe(false);
   });
 });

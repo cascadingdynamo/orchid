@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { Command } from "commander";
 import { DEFAULT_CONFIG, loadConfig } from "../config.js";
+import { decisionIndex, docIndex, findSections } from "../docs/lean.js";
 import { checkDocs, docAreas, formatDocFinding, markVerified, regenerate, sizeReport, type Generators } from "../docs/docs.js";
 import { loadCatalog } from "../reuse/catalog.js";
 import { orchidRoot } from "../update/update.js";
@@ -27,7 +28,7 @@ export function commandPaths(program: Command): { path: string; usage: string; d
 /** Every config key as a dotted path; open records (gates, lanes, ...) as `key.*`. */
 export function configKeys(): Set<string> {
   const keys = new Set<string>();
-  const open = new Set(["gates", "lanes", "pools", "jobKinds", "health.metrics", "maintenance", "github", "claudeCode", "docs.maxLines", "usage"]);
+  const open = new Set(["gates", "lanes", "pools", "jobKinds", "health.metrics", "maintenance", "github", "claudeCode", "docs.maxLines", "usage", "release.types", "release.changelog.sections", "release.files", "release.prerelease"]);
   const walk = (obj: unknown, prefix: string) => {
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) return;
     for (const [k, v] of Object.entries(obj)) {
@@ -58,7 +59,7 @@ function bundledSkills(): string {
     .join("\n");
 }
 
-export function generators(program: Command): Generators {
+export function generators(program: Command, root: () => string = () => process.cwd()): Generators {
   return {
     commands: () =>
       commandPaths(program)
@@ -73,6 +74,8 @@ export function generators(program: Command): Generators {
         })
         .join("\n"),
     skills: bundledSkills,
+    "doc-index": () => docIndex(root(), loadConfig(root()).docs),
+    "decision-index": () => decisionIndex(root(), loadConfig(root()).docs),
   };
 }
 
@@ -102,18 +105,35 @@ export function registerDocsCommands(program: Command, deps: CliDeps, setExit: (
         commands: new Set(commandPaths(program).map((c) => c.path)),
         configKeys: configKeys(),
         symbols: catalog?.source === "typescript" ? new Set(catalog.entries.map((e) => e.name)) : undefined,
-        generators: generators(program),
+        generators: generators(program, () => gitRoot(deps.cwd)),
       });
       if (opts.json) deps.out(JSON.stringify(found, null, 2));
       else deps.out(found.length ? found.map(formatDocFinding).join("\n") : "Docs: nothing stale, broken or overgrown.");
       if (found.length && opts.strict) setExit(1);
     });
   docs
+    .command("find <topic...>")
+    .description("Only the doc sections about a topic, with their file and lines; never whole files. For agents: read this instead of a long explainer.")
+    .option("--max <n>", "how many sections", "3")
+    .option("--list", "only where they are (file, lines, heading)")
+    .action((topic: string[], opts: { max: string; list?: boolean }) => {
+      const root = gitRoot(deps.cwd);
+      const found = findSections(root, loadConfig(root).docs, topic.join(" "), Number(opts.max) || 3);
+      if (!found.length) {
+        deps.out(`Nothing in the docs matches "${topic.join(" ")}". Try other words, or orchid docs find --list with one word.`);
+        return;
+      }
+      for (const f of found) {
+        deps.out(`${f.file}:${f.start}-${f.end} (${f.heading})`);
+        if (!opts.list) deps.out(`${f.text.trim()}\n`);
+      }
+    });
+  docs
     .command("gen")
     .description("Rewrite the generated sections (<!-- orchid:generated commands|config|skills -->).")
     .action(() => {
       const root = gitRoot(deps.cwd);
-      const changed = regenerate(root, loadConfig(root).docs, generators(program));
+      const changed = regenerate(root, loadConfig(root).docs, generators(program, () => gitRoot(deps.cwd)));
       deps.out(changed.length ? `Regenerated: ${changed.join(", ")}.` : "Every generated section is up to date.");
     });
   docs

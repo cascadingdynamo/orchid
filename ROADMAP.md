@@ -15,6 +15,7 @@ covered by tests (or, where it needs real Discord or a real Claude session, list
 | 7 | Scheduling design | Built and tested offline (PR 2): usage-limit pause, `orchid run`, task gates (warn mode), streams with self-healing, intake and GitHub issues, stream feed and board. Needs a local test. |
 | 8 | GitHub as the record | Built and tested with fakes (PR 4): tasks and inbox filed as issues, phases as milestones with epic issues, optional Projects board, ADR issues, PR links gate, generated ROADMAP.md. Needs a run against a real repository with `orchid github doctor`. |
 | 9 | Live updates, plugin, maintenance | Built and tested offline (PR 6): `orchid update` with a keeper and rollback, Orchid as a Claude Code plugin, skills in sessions, gate modes per stream and task, budgets and ratchets, the weekly sweep and poll, doc staleness and size checks, `orchid setup` and `orchid doctor`. Needs a local test. |
+| 10 | Releases, projects, identity, other hosts | Built and tested offline (PR 8): versions from commits with presets and `orchid release`, Discord channels by id in a category, one account across projects, the visual identity gate, `git init` in setup, release-tag updates offered on Discord, `orchid adopt`, and GitLab (glab) and Gitea/Forgejo (tea) beside GitHub. Needs a run against a real GitLab and Codeberg repository. |
 
 ## 1. Hello from Discord
 
@@ -67,6 +68,16 @@ passing `orchid run`, a usage limit pauses and resumes it, and a stalled worker 
 without help. Milestones and epics came later, through GitHub (phase 8). Not built yet: aging,
 7-day pacing, git pre-commit and pre-push hooks.
 
+## Later versions
+
+- **More forges.** Bitbucket (no official CLI with an API passthrough; it would need its own
+  login handling), Azure DevOps (`az repos`, `az boards`), SourceHut, and Gerrit-style review
+  hosts. Each would be another adapter behind the forge interface.
+- **ChatGPT and Codex as a backend.** Deprioritized; the session runner interface stays clean
+  for it.
+- **Telegram and other chat apps.** An alternative to Discord for some owners, in the same
+  bucket as ChatGPT for now; the chat interface (`ChatClient`) stays clean for it.
+
 ## Test locally
 
 Everything above runs offline against fakes. These need the real thing:
@@ -88,3 +99,6 @@ Everything above runs offline against fakes. These need the real thing:
    lists the plugin's skills and that a supervised worker can use a project skill. Run
    `orchid health baseline` and `orchid docs check` on kinetic (read only) and compare
    with its own `docs:check`.
+6. **Phase 10.** With `glab` logged in, point `github.repo` at a scratch GitLab project and run
+   `orchid github doctor`, `orchid issues sync --dry-run`, then `--apply`; do the same on
+   Codeberg with `tea`. Cut a release with `orchid release` on each.

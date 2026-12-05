@@ -1,3 +1,4 @@
+import { projectForge } from "../forge/forge.js";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -63,7 +64,9 @@ export function recordOptions(root: string, config: OrchidConfig, board?: Projec
   const file = path.join(root, config.roadmap);
   const roadmap = existsSync(file) ? readFileSync(file, "utf8") : undefined;
   const project = config.github?.project;
-  return { roadmap, board: board ?? (project ? new GhProjectBoard(project.owner, project.number) : undefined) };
+  // The Projects board is GitHub's; on GitLab and Gitea it is off (projectForge says why).
+  const onGitHub = (projectForge(root, config)?.kind ?? "github") === "github";
+  return { roadmap, board: board ?? (project && onGitHub ? new GhProjectBoard(project.owner, project.number) : undefined) };
 }
 
 const BOARD_STATUS: Record<Task["status"], string> = {

@@ -55,36 +55,147 @@ export interface ChannelSetup {
   existing: string[];
   created: string[];
   failed: { name: string; error: string }[];
+  /** Channels whose saved id was gone (deleted in Discord), made again. */
+  recreated: string[];
+  /** Channels put into the category. */
+  moved: string[];
+  /** The ids now in use. */
+  ids: StoredChannels;
 }
 
-/** Create the channels Orchid needs that the server lacks: four text channels and the tasks forum. */
-export async function setupChannels(client: ChatClient, names: ChannelNames = DEFAULT_CHANNELS): Promise<ChannelSetup> {
-  const result: ChannelSetup = { existing: [], created: [], failed: [] };
-  const wanted: { name: string; kind: "text" | "forum" }[] = [
-    ...[names.inbox, names.orchestrator, names.alerts, names.activity].map((name) => ({ name, kind: "text" as const })),
-    { name: names.tasks, kind: "forum" },
+/** Channel ids kept in the ledger (`discord.channels`), so renaming or moving a channel breaks nothing. */
+export interface StoredChannels {
+  category?: string;
+  inbox?: string;
+  orchestrator?: string;
+  alerts?: string;
+  activity?: string;
+  tasks?: string;
+}
+
+export interface ChannelStore {
+  get(): StoredChannels;
+  set(ids: StoredChannels): void;
+}
+
+export const CHANNELS_SETTING = "discord.channels";
+
+/** The ledger as a channel store. */
+export function ledgerChannelStore(ledger: { getSetting(k: string): string | undefined; setSetting(k: string, v: string | undefined): void }): ChannelStore {
+  return {
+    get: () => JSON.parse(ledger.getSetting(CHANNELS_SETTING) ?? "{}") as StoredChannels,
+    set: (ids) => ledger.setSetting(CHANNELS_SETTING, JSON.stringify(ids)),
+  };
+}
+
+/** The default category: "Orchid", or "Orchid · <project>" when several projects share a server. */
+export function categoryName(label?: string): string {
+  return label ? `Orchid · ${label}` : "Orchid";
+}
+
+export interface SetupChannelOptions {
+  /** Saved ids: used first, so names only matter the first time. */
+  store?: ChannelStore;
+  /** The category the channels live in; false for none. */
+  category?: string | false;
+  /** Move every channel into the category, even ones the owner moved out (`orchid discord setup`). */
+  moveAll?: boolean;
+}
+
+/**
+ * Find or make every channel Orchid needs, by saved id first and by name only the first time:
+ * the category, four text channels and the tasks forum. A saved id that is gone (the channel
+ * was deleted) is made again and reported in `recreated`. New and newly found channels go into
+ * the category; channels the owner later moves elsewhere stay there unless `moveAll`.
+ */
+export async function setupChannels(client: ChatClient, names: ChannelNames = DEFAULT_CHANNELS, opts: SetupChannelOptions = {}): Promise<ChannelSetup> {
+  const result: ChannelSetup = { existing: [], created: [], failed: [], recreated: [], moved: [], ids: {} };
+  const saved = opts.store?.get() ?? {};
+  const ids: StoredChannels = {};
+  const byId = Boolean(client.channelInfo);
+  let regather = false;
+
+  // A saved id that still points at a channel of the right kind, the channel's details, or "gone".
+  const check = async (id: string | undefined, kind: "text" | "forum" | "category") => {
+    if (!id || !client.channelInfo) return undefined;
+    const info = await client.channelInfo(id);
+    return info && info.kind === kind ? info : ("gone" as const);
+  };
+
+  if (opts.category && client.createChannel) {
+    try {
+      const known = await check(saved.category, "category");
+      if (known && known !== "gone") ids.category = known.id;
+      else {
+        let found: string | undefined;
+        try {
+          found = known === "gone" ? undefined : await client.resolveCategory?.(opts.category);
+        } catch {
+          found = undefined;
+        }
+        ids.category = found ?? (await client.createChannel(opts.category, "category"));
+        if (!found) (known === "gone" ? result.recreated : result.created).push(`${opts.category} (category)`);
+        // Its channels lost their category with it: put them in the new one.
+        if (known === "gone") regather = true;
+      }
+    } catch (err) {
+      result.failed.push({ name: `${opts.category} (category)`, error: (err as Error).message });
+    }
+  }
+
+  const wanted: { key: keyof Omit<StoredChannels, "category">; kind: "text" | "forum" }[] = [
+    { key: "inbox", kind: "text" },
+    { key: "orchestrator", kind: "text" },
+    { key: "alerts", kind: "text" },
+    { key: "activity", kind: "text" },
+    { key: "tasks", kind: "forum" },
   ];
-  for (const { name, kind } of wanted) {
+  for (const { key, kind } of wanted) {
+    const name = names[key];
     const label = kind === "text" ? `#${name}` : `${name} (forum)`;
     try {
-      if (kind === "text") await client.resolveChannel(name);
-      else await client.resolveForum(name, []);
-      result.existing.push(label);
-      continue;
-    } catch {
-      // Missing: create it below.
-    }
-    if (!client.createChannel) {
-      result.failed.push({ name: label, error: "this chat client cannot create channels" });
-      continue;
-    }
-    try {
-      await client.createChannel(name, kind);
-      result.created.push(label);
+      const known = await check(saved[key], kind);
+      if (known && known !== "gone") {
+        ids[key] = known.id;
+        result.existing.push(kind === "text" ? `#${known.name}` : `${known.name} (forum)`);
+        if ((opts.moveAll || (regather && !known.parentId)) && ids.category && known.parentId !== ids.category && client.moveChannel) {
+          await client.moveChannel(known.id, ids.category);
+          result.moved.push(label);
+        }
+        continue;
+      }
+      let found: string | undefined;
+      if (known !== "gone") {
+        try {
+          found = kind === "text" ? await client.resolveChannel(name) : (await client.resolveForum(name, [])).id;
+        } catch {
+          found = undefined;
+        }
+      }
+      if (found) {
+        ids[key] = found;
+        result.existing.push(label);
+        if (ids.category && client.moveChannel && byId) {
+          const info = await client.channelInfo!(found);
+          if (info && info.parentId !== ids.category) {
+            await client.moveChannel(found, ids.category);
+            result.moved.push(label);
+          }
+        }
+        continue;
+      }
+      if (!client.createChannel) {
+        result.failed.push({ name: label, error: "this chat client cannot create channels" });
+        continue;
+      }
+      ids[key] = await client.createChannel(name, kind, ids.category);
+      (known === "gone" ? result.recreated : result.created).push(label);
     } catch (err) {
       result.failed.push({ name: label, error: (err as Error).message });
     }
   }
+  result.ids = ids;
+  if (opts.store && byId) opts.store.set({ ...saved, ...ids });
   return result;
 }
 
@@ -104,10 +215,18 @@ export interface ControlBotOptions {
    * commands and buttons used in its own channels.
    */
   shared?: { registerCommands: boolean };
+  /** Every project's bot, this one included, when several projects share the client: for /orchid status across them. */
+  peers?: () => ControlBot[];
+  /** The category for this project's channels: default "Orchid" ("Orchid · <label>" with a label); false for none. */
+  category?: string | false;
 }
 
 export const COMMANDS: SlashCommand[] = [
-  { name: "status", description: "Orchestrator state, context use, agents and open questions" },
+  {
+    name: "status",
+    description: "Orchestrator state, context use, agents and open questions (every project, or one)",
+    options: [{ name: "project", description: "Only this project (with several projects)", type: "string" }],
+  },
   { name: "agents", description: "List active agents" },
   { name: "pause", description: "Pause the orchestrator" },
   { name: "resume", description: "Resume the orchestrator" },
@@ -164,6 +283,8 @@ const URGENT: ReadonlySet<Channel> = new Set(["inbox", "alerts"]);
  */
 export class ControlBot {
   private readonly ids = {} as Record<Channel, string>;
+  /** What the last start found, created, recreated and moved. */
+  setup?: ChannelSetup;
   private forum?: Forum;
   private timer?: NodeJS.Timeout;
   private syncing = false;
@@ -189,14 +310,26 @@ export class ControlBot {
     await this.client.connect();
     // Try webhooks again after a restart (the owner may have granted Manage Webhooks since).
     this.ledger.setSetting("discord.forumWebhooks", undefined);
+    // Channels by saved id; names matter only the first time (or for a client that cannot look ids up).
+    const setup = await setupChannels(this.client, this.names, {
+      store: ledgerChannelStore(this.ledger),
+      category: this.options.category ?? categoryName(this.options.label),
+    });
+    this.setup = setup;
     for (const key of ["inbox", "orchestrator", "alerts", "activity"] as Channel[]) {
-      this.ids[key] = await this.client.resolveChannel(this.names[key]);
+      this.ids[key] = setup.ids[key] ?? (await this.client.resolveChannel(this.names[key]));
     }
     try {
-      this.forum = await this.client.resolveForum(this.names.tasks, [...FORUM_TAGS]);
+      this.forum = setup.ids.tasks && this.client.forumById ? await this.client.forumById(setup.ids.tasks, [...FORUM_TAGS]) : await this.client.resolveForum(this.names.tasks, [...FORUM_TAGS]);
     } catch (err) {
       await this.post("alerts", `No forum channel named ${this.names.tasks} (${(err as Error).message}). Task posts are off.`);
     }
+    if (setup.recreated.length) {
+      await this.post("alerts", `${setup.recreated.join(", ")} ${setup.recreated.length === 1 ? "was" : "were"} deleted, so Orchid made ${setup.recreated.length === 1 ? "it" : "them"} again. Older messages and posts there are gone; the board and open questions are reposted as things change.`);
+      this.ledger.setSetting("discord.boardMessage", undefined);
+      this.ledger.setSetting("discord.boardText", undefined);
+    }
+    for (const f of setup.failed) await this.post("alerts", `Could not set up ${f.name}: ${f.error}`);
     if (this.options.shared?.registerCommands ?? true) await this.client.registerCommands(COMMANDS);
 
     this.client.onMessage(async (m) => {
@@ -218,8 +351,12 @@ export class ControlBot {
     this.client.onPollVote?.((vote) => (vote.channelId === this.ids.inbox ? this.onPollVote(vote) : undefined));
     this.client.onReaction?.((r) => this.onReaction(r));
     this.client.onCommand((c) => {
-      if (this.options.shared && !Object.values(this.ids).includes(c.channelId)) return;
-      return this.onCommand(c.name, c.userId, c.options, c.reply);
+      if (this.options.shared && !this.owns(c.channelId)) {
+        // A channel no project owns: the bot that registered the commands answers /orchid status for all.
+        const owned = (this.options.peers?.() ?? []).some((b) => b.owns(c.channelId));
+        if (owned || !this.options.shared.registerCommands || c.name !== "status") return;
+      }
+      return this.onCommand(c.name, c.userId, c.options, c.reply, this.owns(c.channelId));
     });
 
     this.options.supervisor?.on({
@@ -850,13 +987,14 @@ export class ControlBot {
     userId: string,
     options: Record<string, string | number | undefined>,
     reply: (t: string, o?: ReplyOptions) => Promise<void>,
+    fromOwnChannel = true,
   ): Promise<void> {
     if (userId !== this.options.ownerId) return reply("Orchid only takes commands from its owner.", { ephemeral: true });
     const sup = this.options.supervisor;
     const needSup = () => reply("No supervisor is running.", { ephemeral: true });
     switch (name) {
       case "status":
-        return reply(this.statusText());
+        return reply(this.statusAcross(typeof options.project === "string" ? options.project : undefined, fromOwnChannel));
       case "agents":
         return reply(this.agentsText());
       case "pause":
@@ -1177,6 +1315,39 @@ export class ControlBot {
     const cp = this.ledger.latestCheckpoint();
     if (cp) lines.push(`Last checkpoint ${cp.ts}: ${cp.note.split("\n")[0]!.slice(0, 200)}`);
     return lines.join("\n");
+  }
+
+  /** Whether a channel is one of this project's. */
+  owns(channelId: string): boolean {
+    return Object.values(this.ids).includes(channelId) || this.forum?.id === channelId;
+  }
+
+  /** The project's name in messages. */
+  get projectName(): string {
+    return this.options.label ?? path.basename(this.options.project.paths.root);
+  }
+
+  /** One line for the cross-project status. */
+  summaryLine(): string {
+    const sup = this.options.supervisor?.status();
+    const state = sup ? (sup.limit ? "waiting for the usage limit" : sup.state) : "not supervised";
+    const streams = this.ledger.listStreams().filter((x) => holdsSlot(this.ledger, x)).length;
+    const running = this.ledger.listAgents().filter((a) => a.status === "running").length;
+    const questions = this.ledger.listQuestions("open").length;
+    return `**${this.projectName}**: ${state}; ${streams} stream(s), ${running} agent(s) running, ${questions ? `${questions} open question(s)` : "no open questions"}.`;
+  }
+
+  /** /orchid status: this project in full, then a line per project; or one named project in full. */
+  statusAcross(project?: string, fromOwnChannel = true): string {
+    const peers = this.options.peers?.() ?? [this];
+    if (project) {
+      const match = peers.find((b) => b.projectName.toLowerCase() === project.trim().toLowerCase());
+      if (!match) return `No project named ${project}. Projects: ${peers.map((b) => b.projectName).join(", ")}.`;
+      return `**${match.projectName}**\n${match.statusText()}`;
+    }
+    if (peers.length <= 1) return this.statusText();
+    const mine = fromOwnChannel ? `**${this.projectName}**\n${this.statusText()}\n\n` : "";
+    return `${mine}All projects:\n${peers.map((b) => b.summaryLine()).join("\n")}`;
   }
 
   agentsText(): string {

@@ -1,3 +1,10 @@
+import { commentsInText } from "../maintenance/comments.js";
+import { deletedByCommand } from "../archive/archive.js";
+import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
+import { DRAFTS, recordSkillUse, recordSkillWrite } from "../skills/manage.js";
+import { CODE_FILE } from "../maintenance/diff.js";
+import { raiseWarning } from "../ledger/warnings.js";
+import { areaGuidance, readAdvice } from "../docs/lean.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -17,7 +24,7 @@ import { AGENT_TAG_PATTERN, buildOrchestratorPrompt } from "../orchestrator/prom
 
 /**
  * Claude Code hook handlers. Payload shapes follow code.claude.com/docs/en/hooks as
- * checked on 2026-12-04 (see docs/decisions.md). Every field is treated as optional,
+ * checked on 2026-12-04 (see docs/decisions/). Every field is treated as optional,
  * because payloads change between releases.
  */
 export interface HookPayload {
@@ -267,7 +274,87 @@ function docsNudge(ctx: HookContext, file: string, session: string): string | un
   const fresh = areas.filter((a) => !ctx.project.ledger.getSetting(`docs.nudged:${session}:${a.name}`));
   if (!fresh.length) return undefined;
   for (const a of fresh) ctx.project.ledger.setSetting(`docs.nudged:${session}:${a.name}`, "1");
-  return `Orchid: ${rel} is described by ${[...new Set(fresh.flatMap((a) => a.docs))].join(", ")}. If this change alters what they say, update them in this task; if not, add a commit trailer "Docs: unaffected — <reason>".`;
+  // Principles and decisions tagged for these areas: one line each, never their text.
+  const guidance = areaGuidance(root, ctx.config.docs, fresh.map((a) => a.name)).filter((g) => !fresh.some((a) => a.docs.includes(g.file)));
+  const read = guidance.length ? ` Before you change it, the notes for this area (read only what applies; \`orchid docs find <topic>\` returns one section):\n${guidance.map((g) => `- ${g.file}: ${g.description}`).join("\n")}` : "";
+  return `Orchid: ${rel} is described by ${[...new Set(fresh.flatMap((a) => a.docs))].join(", ")}. If this change alters what they say, update them in this task; if not, add a commit trailer "Docs: unaffected — <reason>".${read}`;
+}
+
+/** Comment problems in the text an Edit or Write is about to put in a code file, as warnings. */
+function commentWarnings(payload: HookPayload, ctx: HookContext, file: string, tool: string, input: Record<string, unknown>): string | undefined {
+  if (!CODE_FILE.test(file) || effectiveMode(ctx.project.ledger, ctx.config, "comments") === "off") return undefined;
+  const root = checkoutRoot(file, ctx.project.paths.root);
+  const rel = relPath(file, root) || file;
+  const edits: { text: string; old?: string }[] =
+    tool === "Write"
+      ? [{ text: String(input.content ?? "") }]
+      : tool === "MultiEdit"
+        ? ((input.edits as { new_string?: string; old_string?: string }[] | undefined) ?? []).map((e) => ({ text: String(e.new_string ?? ""), old: e.old_string }))
+        : [{ text: String(input.new_string ?? ""), old: String(input.old_string ?? "") }];
+  let current = "";
+  try {
+    current = readFileSync(path.resolve(root, file), "utf8");
+  } catch {
+    current = "";
+  }
+  const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+  const shown: string[] = [];
+  for (const e of edits) {
+    // Only lines the edit adds: a comment already there is the stale-comment check's business.
+    const before = new Set((e.old ?? "").split("\n").map((l) => l.trim()));
+    const at = e.old ? current.indexOf(e.old) : -1;
+    const first = at >= 0 ? current.slice(0, at).split("\n").length : 1;
+    for (const f of commentsInText(rel, e.text, first)) {
+      if (before.has(f.spot)) continue;
+      const w = raiseWarning(ctx.project.ledger, { rule: "comments", task: agent?.task_id, file: f.file, line: f.line, message: f.message, fix: f.fix, spot: f.spot }, { agent: agent?.id ?? payload.agent_id ?? payload.session_id, hookCommand: ctx.config.hookCommand });
+      if (w.show) shown.push(w.show);
+    }
+  }
+  return shown.length ? shown.join("\n") : undefined;
+}
+
+/**
+ * A whole-file Read of a long doc: answer with its section map so the agent fetches only the
+ * part it needs (Read with offset and limit, or `orchid docs find`). Warn adds the map next to
+ * the file once per session; block (or a strict task) refuses the whole-file read.
+ */
+function docReadGuard(payload: HookPayload, ctx: HookContext): HookResult | undefined {
+  const input = payload.tool_input ?? {};
+  if (input.offset !== undefined || input.limit !== undefined) return undefined;
+  const file = String(input.file_path ?? "");
+  if (!file) return undefined;
+  const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+  const task = agent?.task_id ? ctx.project.ledger.getTask(agent.task_id) : undefined;
+  const mode = effectiveMode(ctx.project.ledger, ctx.config, "doc_read", task);
+  if (mode === "off") return undefined;
+  const root = checkoutRoot(file, ctx.project.paths.root);
+  const advice = readAdvice(root, ctx.config.docs, file);
+  if (!advice) return undefined;
+  const event = { gate: "doc_read", file: relPath(file, root), lines: advice.lines, agent: agent?.id ?? null };
+  const how = `Read only the section you need with offset and limit, or run \`${ctx.config.hookCommand} docs find <topic>\`.`;
+  if (mode === "block" || mode === "strict") {
+    ctx.project.ledger.logEvent("gate.blocked", event, "hook");
+    return deny(`Orchid: ${event.file} is ${advice.lines} lines. ${how} Its sections:\n${advice.map}`);
+  }
+  ctx.project.ledger.logEvent("gate.would_block", event, "hook");
+  const w = raiseWarning(
+    ctx.project.ledger,
+    { rule: "doc_read", task: task?.id, file: event.file, message: `is ${advice.lines} lines, read whole.`, fix: how, spot: `${event.file}:${advice.lines}` },
+    { agent: agent?.id ?? payload.agent_id ?? payload.session_id, hookCommand: ctx.config.hookCommand },
+  );
+  return w.show ? withContext(`${w.show}\nIts sections:\n${advice.map}`) : undefined;
+}
+
+/** The command rewritten to run in the agent's stream's sandbox, if it has one. */
+function sandboxed(payload: HookPayload, ctx: HookContext, command: string): { name: string; command: string } | undefined {
+  const agent = ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id);
+  if (!agent?.stream_id || !command.trim()) return undefined;
+  const sb = streamSandbox(ctx.project.ledger, ctx.config, agent.stream_id);
+  if (!sb || staysLocal(sb.sandbox, command, ctx.config.hookCommand)) return undefined;
+  const stream = ctx.project.ledger.getStream(agent.stream_id);
+  const worktree = agent.worktree_path ?? stream?.worktree ?? ctx.project.paths.root;
+  ctx.project.ledger.logEvent("sandbox.command", { agent: agent.id, stream: agent.stream_id, sandbox: sb.name, command: command.slice(0, 300) }, "hook");
+  return { name: sb.name, command: wrapCommand(sb.sandbox, command, { cwd: payload.cwd ?? worktree, worktree, repo: ctx.project.paths.root }) };
 }
 
 /** Let the call through, and add a note to the agent's context next to the tool result. */
@@ -304,6 +391,43 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     if (agent) ctx.project.ledger.setSetting(`heartbeat:${agent.id}`, new Date().toISOString());
   }
 
+  // Every role: which skills get used (for retiring unused ones), and what they write (their residue).
+  if (tool === "Skill") {
+    const name = String(input.skill ?? input.name ?? input.command ?? "").replace(/^\//, "").split(/\s/)[0];
+    if (name) recordSkillUse(ctx.project.ledger, name, payload.agent_id ?? payload.session_id);
+  }
+  if ((tool === "Write" || tool === "Edit" || tool === "MultiEdit") && input.file_path) {
+    recordSkillWrite(ctx.project.ledger, payload.agent_id ?? payload.session_id, String(input.file_path));
+    // Skills are proposed to the owner, never written in place.
+    const rel = relPath(String(input.file_path), ctx.project.paths.root);
+    if (/^\.claude\/(skills|commands)\//.test(rel)) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "skill_write", file: rel }, "hook");
+      const name = rel.split("/")[2] ?? "orchid-<name>";
+      return deny(
+        `Orchid: skills are proposed, not written in place. Write the draft at ${DRAFTS}/${name.startsWith("orchid-") ? name : `orchid-${name}`}/SKILL.md, ` +
+          `then run \`${ctx.config.hookCommand} skills propose <name> --extends <skill> | --none-fits "why"\`; the owner approves it on Discord.`,
+      );
+    }
+  }
+
+  // Every role: Orchid never deletes a tracked file; it archives it once the owner says yes.
+  if (tool === "Bash" && gateMode(ctx.config, "delete") !== "off") {
+    const gone = deletedByCommand(String(input.command ?? ""), payload.cwd ?? ctx.project.paths.root, ctx.project.paths.root);
+    if (gone.length) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "delete", paths: gone }, "hook");
+      return deny(
+        `Orchid: files are archived, never deleted. Ask the owner instead: \`${ctx.config.hookCommand} archive ${gone.slice(0, 5).join(" ")} --reason "..."\`. ` +
+          `They move to .archive/ once approved. (Untracked scratch files are fine to remove.)`,
+      );
+    }
+  }
+
+  // Every role: long docs are read by section, not whole.
+  if (tool === "Read") {
+    const guarded = docReadGuard(payload, ctx);
+    if (guarded) return guarded;
+  }
+
   // Every role: Discord is Orchid's. An agent never posts there itself, with its own buttons or
   // wording; it asks with `orchid question ask --type` and shares with `orchid image`.
   if (tool === "Bash" || tool === "WebFetch") {
@@ -317,6 +441,12 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     }
   }
 
+  const wrapped = tool === "Bash" && payload.agent_id ? sandboxed(payload, ctx, String(input.command ?? "")) : undefined;
+  const inSandbox = (w: { name: string; command: string }, note?: string): HookResult => ({
+    exitCode: 0,
+    stdout: json({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...input, command: w.command }, additionalContext: [note, `Orchid: this command ran in the ${w.name} sandbox.`].filter(Boolean).join("\n") } }),
+  });
+
   // Every role: tests and builds go through `orchid run`, so their results are evidence.
   if (tool === "Bash" && gateMode(ctx.config, "unwrapped_run") !== "off") {
     const command = String(input.command ?? "");
@@ -329,8 +459,17 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
         return deny(wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined));
       }
       ctx.project.ledger.logEvent("gate.would_block", event, "hook");
+      const w = raiseWarning(
+        ctx.project.ledger,
+        { rule: "unwrapped_run", task: agent?.task_id, message: `\`${command.slice(0, 120)}\` runs ${kind} outside orchid run, so its result is not evidence.`, fix: wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined), spot: command },
+        { agent: agent?.id ?? payload.agent_id ?? payload.session_id, hookCommand: ctx.config.hookCommand },
+      );
+      if (w.show) return wrapped ? inSandbox(wrapped, w.show) : withContext(w.show);
     }
   }
+
+  // A sandboxed stream's commands run in its container or on its host, not here.
+  if (wrapped) return inSandbox(wrapped);
 
   // Every role: a new file in a shared area needs a search first.
   if (tool === "Write") {
@@ -346,9 +485,11 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     const verdict = checkEdit(ctx.project.ledger, ctx.config, rel, tool, input as Record<string, unknown>);
     if (verdict.deny) return deny(verdict.deny);
     if (verdict.context && hookRole(payload, ctx) !== "orchestrator") return withContext(verdict.context);
+    // Comment hygiene, at the moment of writing: change-log comments, commented-out code, unlinked TODOs.
+    const said = file && hookRole(payload, ctx) !== "orchestrator" ? commentWarnings(payload, ctx, file, tool, input as Record<string, unknown>) : undefined;
     // A worker editing code that docs cover: one nudge per session and area to update them.
     const nudge = file && hookRole(payload, ctx) !== "orchestrator" ? docsNudge(ctx, file, payload.agent_id ?? payload.session_id ?? "") : undefined;
-    if (nudge) return withContext(nudge);
+    if (said || nudge) return withContext([said, nudge].filter(Boolean).join("\n"));
   }
 
   if (hookRole(payload, ctx) !== "orchestrator") return OK;

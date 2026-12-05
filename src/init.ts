@@ -1,3 +1,4 @@
+import type { ReleaseConfig } from "./release/config.js";
 import { PLAN_TEMPLATE } from "./ledger/gates.js";
 import { PR_TEMPLATE } from "./github/roadmap.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -140,9 +141,12 @@ export function initProject(options: InitOptions): InitReport {
   if (!template) throw new Error(`Unknown template "${options.template}". Choose one of: ${Object.keys(TEMPLATES).join(", ")}`);
   const command = options.command ?? DEFAULT_CONFIG.hookCommand;
 
-  const config: OrchidConfig = {
-    ...DEFAULT_CONFIG,
+  // The release block is written short (a preset and the template's overrides); the rest comes from the preset.
+  const { release: _release, ...defaults } = DEFAULT_CONFIG;
+  const config: Omit<OrchidConfig, "release"> & { release: Partial<ReleaseConfig> } = {
+    ...defaults,
     ...template.config,
+    release: template.config.release ?? { preset: "semver" },
     hookCommand: command,
     rules: options.rules ?? template.config.rules ?? DEFAULT_CONFIG.rules,
   };
@@ -152,7 +156,7 @@ export function initProject(options: InitOptions): InitReport {
     writeIfMissing(path.join(root, file), content, report, root);
   }
 
-  // Plans live next to the ledger, shared by every worktree (see docs/decisions.md, "Task gates").
+  // Plans live next to the ledger, shared by every worktree (see docs/decisions/, "Task gates").
   writeIfMissing(path.join(root, ".orchid", "plans", "TEMPLATE.md"), PLAN_TEMPLATE, report, root);
 
   // Pull requests link their issue, plan and decision (the pr_links gate checks the Closes line).

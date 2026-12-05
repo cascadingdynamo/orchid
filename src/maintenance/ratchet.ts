@@ -1,3 +1,4 @@
+import { taskKind } from "../ledger/spec.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -246,7 +247,10 @@ export function ratchetGate(ledger: Ledger, config: OrchidConfig, task: Task, he
   if (!record || record.commit !== head) {
     return { ok: false, reason: `${task.id} ${NO_CHECK} on ${head.slice(0, 10)}. Run \`orchid health --task ${task.id} --write\` and commit the baseline if it changed.`, gate: behaviouralOn ? "ratchet" : "ratchet_vanity" };
   }
-  const open = record.findings.filter((f) => !f.allowedBy);
+  // A foundation builds the structure later work leans on: new-code budgets warn only, but
+  // existing code must not get worse (its ratchets still hold).
+  const foundation = taskKind(ledger, task.id) === "foundation";
+  const open = record.findings.filter((f) => !f.allowedBy && !(foundation && f.kind === "over-budget"));
   const behavioural = open.filter((f) => f.behavioural);
   const list = behavioural.length ? behavioural : open;
   if (!list.length) return undefined;

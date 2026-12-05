@@ -11,7 +11,7 @@ export const TERMINAL_AGENT_STATUSES: readonly AgentStatus[] = ["done", "failed"
 
 /**
  * inbox → planned → ready → running → verifying → done, plus blocked and dropped.
- * See docs/decisions.md ("Task stages and gates"). `todo` from older ledgers became `ready`.
+ * See docs/decisions/ ("Task stages and gates"). `todo` from older ledgers became `ready`.
  */
 export const TASK_STATUSES = ["inbox", "planned", "ready", "running", "verifying", "blocked", "paused", "done", "dropped"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];

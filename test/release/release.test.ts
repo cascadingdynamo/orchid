@@ -1,0 +1,236 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli/app.js";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { releaseConfig, type ReleaseConfig } from "../../src/release/config.js";
+import { approvedProposals, completeMilestones, proposals, proposeReleases } from "../../src/release/propose.js";
+import { FakeReleasePublisher } from "../../src/release/publisher.js";
+import { changelogVersion, checkVersioning, insertChangelog, planRelease, runRelease } from "../../src/release/release.js";
+import { realShell } from "../../src/update/update.js";
+import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+
+const NOW = new Date("2026-12-05T12:00:00Z");
+
+function repo(version = "0.1.0") {
+  const r = tempRepo();
+  writeFileSync(path.join(r, "package.json"), JSON.stringify({ name: "x", version, scripts: { test: "true" } }, null, 2) + "\n");
+  git(r, "add", ".");
+  git(r, "commit", "-q", "-m", "chore: add package.json");
+  return r;
+}
+const commit = (r: string, msg: string) => git(r, "commit", "-q", "--allow-empty", "-m", msg);
+const cfg = (over: Partial<ReleaseConfig> = {}) => releaseConfig({ push: false, ...over });
+const release = (r: string, over: Partial<ReleaseConfig> = {}, extra: Partial<Parameters<typeof runRelease>[0]> = {}) =>
+  runRelease({ root: r, config: cfg(over), shell: realShell, now: NOW, ...extra });
+
+describe("planning a release", () => {
+  it("makes the first release from the version package.json holds, then bumps from commits", async () => {
+    const r = repo("0.3.0");
+    commit(r, "feat: first feature");
+    const first = await release(r);
+    expect(first.plan.version).toBe("0.3.0");
+    expect(git(r, "tag", "--list")).toBe("v0.3.0");
+    expect(readFileSync(path.join(r, "CHANGELOG.md"), "utf8")).toContain("## 0.3.0 - 2026-12-05\n\n### Added\n\n- First feature (");
+    expect(checkVersioning({ root: r, config: cfg(), shell: realShell })).toEqual([]);
+
+    commit(r, "docs: words");
+    expect(planRelease({ root: r, config: cfg(), shell: realShell }).version).toBe("none");
+    commit(r, "fix(cli): crash on empty input (#9)");
+    const plan = planRelease({ root: r, config: cfg(), shell: realShell, repo: "o/n" });
+    expect(plan).toMatchObject({ version: "0.3.1", bump: "patch", prerelease: true });
+    expect(plan.notes).toContain("### Fixed\n\n- **cli:** Crash on empty input (#9)");
+    expect(plan.notes).toContain("### Closed issues\n\n- #9");
+    expect(plan.notes).toContain("https://github.com/o/n/compare/v0.3.0...v0.3.1");
+
+    commit(r, "feat!: new config format");
+    const second = await release(r);
+    expect(second.plan.version).toBe("0.4.0");
+    expect(JSON.parse(readFileSync(path.join(r, "package.json"), "utf8")).version).toBe("0.4.0");
+    expect(git(r, "log", "-1", "--format=%s")).toBe("chore(release): v0.4.0");
+    const log = readFileSync(path.join(r, "CHANGELOG.md"), "utf8");
+    expect(log.indexOf("## 0.4.0")).toBeLessThan(log.indexOf("## 0.3.0"));
+    expect(log).toContain("### Breaking\n\n- New config format");
+  });
+
+  it("numbers prereleases per channel, then releases the final version", async () => {
+    const r = repo();
+    commit(r, "feat: a");
+    await release(r);
+    commit(r, "feat: b");
+    expect((await release(r, {}, { override: { pre: "beta" } })).plan.version).toBe("0.2.0-beta.1");
+    commit(r, "fix: c");
+    expect((await release(r, {}, { override: { pre: "beta" } })).plan.version).toBe("0.2.0-beta.2");
+    expect(readFileSync(path.join(r, "CHANGELOG.md"), "utf8")).not.toContain("beta");
+    expect(checkVersioning({ root: r, config: cfg(), shell: realShell })).toEqual([]);
+    const final = await release(r);
+    expect(final.plan.version).toBe("0.2.0");
+    expect(final.plan.notes).toContain("- B (");
+    commit(r, "fix: d");
+    await expect(release(r, {}, { override: { pre: "nightly" } })).rejects.toThrow(/No prerelease channel "nightly"/);
+  });
+
+  it("takes a manual version or bump, and refuses one that goes backwards or exists", async () => {
+    const r = repo();
+    commit(r, "feat: a");
+    await release(r);
+    commit(r, "docs: only docs");
+    expect(planRelease({ root: r, config: cfg(), shell: realShell, override: { bump: "minor" } }).version).toBe("0.2.0");
+    expect(planRelease({ root: r, config: cfg(), shell: realShell, override: { version: "1.0.0" } }).version).toBe("1.0.0");
+    expect(() => planRelease({ root: r, config: cfg(), shell: realShell, override: { version: "0.0.9" } })).toThrow(/not newer/);
+    expect(() => planRelease({ root: r, config: cfg(), shell: realShell, override: { version: "0.1.0" } })).toThrow(/not newer|exists/);
+    expect(() => planRelease({ root: r, config: cfg(), shell: realShell, override: { version: "one" } })).toThrow(/scheme/);
+  });
+
+  it("honours the tag prefix, calver, tags-only and custom version files", async () => {
+    const r = repo("0.0.0");
+    writeFileSync(path.join(r, "VERSION.txt"), "release = 0.0.0\n");
+    git(r, "add", ".");
+    commit(r, "fix: a");
+    const cal = await release(r, { preset: "calver", files: [{ path: "VERSION.txt", pattern: "release = (\\S+)" }], changelog: false });
+    expect(cal.plan.tag).toBe("2026.12.0");
+    expect(readFileSync(path.join(r, "VERSION.txt"), "utf8")).toBe("release = 2026.12.0\n");
+    expect(JSON.parse(readFileSync(path.join(r, "package.json"), "utf8")).version).toBe("0.0.0");
+
+    const k = repo("0.0.0");
+    commit(k, "feat: a");
+    const tags = await release(k, { preset: "tags-only", tagPrefix: "release-" });
+    expect(tags.plan.tag).toBe("release-0.1.0");
+    expect(JSON.parse(readFileSync(path.join(k, "package.json"), "utf8")).version).toBe("0.0.0");
+    commit(k, "fix: b");
+    expect((await release(k, { preset: "tags-only", tagPrefix: "release-" }, { override: { pre: "build" } })).plan.version).toBe("0.1.1-1");
+  });
+
+  it("writes a flat changelog with custom sections and heading", async () => {
+    const r = repo();
+    commit(r, "feat: a");
+    commit(r, "refactor: b");
+    await release(r, { types: { feat: "minor", refactor: "patch" }, changelog: { file: "HISTORY.md", format: "flat", heading: "## [{tag}] {date}", sections: { feat: "New", refactor: "Changed" }, hashes: false } });
+    expect(readFileSync(path.join(r, "HISTORY.md"), "utf8")).toBe("# Changelog\n\n## [v0.1.0] 2026-12-05\n\n- New: A\n- Changed: B\n");
+  });
+});
+
+describe("the release gates", () => {
+  it("refuses off the release branch, with stale docs, or when a check fails, and changes nothing", async () => {
+    const r = repo();
+    commit(r, "feat: a");
+    git(r, "checkout", "-q", "-b", "work");
+    await expect(release(r)).rejects.toThrow(/cut from main/);
+    git(r, "checkout", "-q", "main");
+    await expect(release(r, {}, { docs: () => [{ file: "README.md", message: "is stale" }] })).rejects.toThrow(/Docs are stale/);
+    await expect(release(r, { checks: ["exit 3"] })).rejects.toThrow(/`exit 3` failed/);
+    expect(git(r, "tag", "--list")).toBe("");
+    const dry = await release(r, { checks: ["true"] }, { dryRun: true });
+    expect(dry.released).toBe(false);
+    expect(dry.steps).toContain("`true` passed.");
+    expect(git(r, "tag", "--list")).toBe("");
+  });
+
+  it("flags version files, tags and changelog that disagree", async () => {
+    const r = repo();
+    commit(r, "feat: a");
+    await release(r);
+    writeFileSync(path.join(r, "package.json"), JSON.stringify({ name: "x", version: "0.5.0" }) + "\n");
+    expect(checkVersioning({ root: r, config: cfg(), shell: realShell })[0]).toMatch(/package.json says 0.5.0, but the latest release tag is v0.1.0/);
+    await expect(release(r)).rejects.toThrow(/Commit or stash|inconsistent/);
+    git(r, "checkout", "--", "package.json");
+    writeFileSync(path.join(r, "CHANGELOG.md"), "# Changelog\n\n## 0.0.9\n");
+    expect(checkVersioning({ root: r, config: cfg(), shell: realShell })[0]).toMatch(/CHANGELOG.md lists 0.0.9 first/);
+  });
+
+  it("pushes to the remote and publishes the GitHub release", async () => {
+    const remote = path.join(tempDir(), "remote.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+    const r = repo();
+    git(r, "remote", "add", "origin", remote);
+    git(r, "push", "-q", "origin", "main");
+    commit(r, "feat: a");
+    const publisher = new FakeReleasePublisher();
+    const res = await runRelease({ root: r, config: releaseConfig({}), shell: realShell, now: NOW, repo: "o/n", publisher });
+    expect(res.released).toBe(true);
+    expect(res.url).toBe("https://example.test/releases/v0.1.0");
+    expect(publisher.created[0]).toMatchObject({ tag: "v0.1.0", prerelease: true });
+    expect(git(remote, "tag", "--list")).toBe("v0.1.0");
+    expect(git(remote, "log", "-1", "--format=%s", "main")).toBe("chore(release): v0.1.0");
+  });
+});
+
+describe("changelog helpers", () => {
+  it("inserts under the title and reads the newest version", () => {
+    const text = insertChangelog("# Changelog\n\nIntro.\n\n## 0.1.0\n\n- a\n", "## 0.2.0\n\n- b\n");
+    expect(text).toBe("# Changelog\n\nIntro.\n\n## 0.2.0\n\n- b\n\n## 0.1.0\n\n- a\n");
+    expect(changelogVersion("## Unreleased\n\n## [v1.2.0] - 2026\n", releaseConfig({}))).toBe("1.2.0");
+  });
+});
+
+describe("milestone proposals", () => {
+  it("asks once when a milestone finishes, and only an approval leads to a release", () => {
+    const r = repo();
+    commit(r, "feat: a");
+    const p = new Project(projectPaths(r, {}), new FakeSessionProbe());
+    const t1 = p.ledger.addTask({ id: "T1", title: "one", milestone: "M1" });
+    p.ledger.addTask({ id: "T2", title: "two", milestone: "M1" });
+    const o = { ledger: p.ledger, config: cfg(), root: r, shell: realShell, now: NOW };
+    expect(proposeReleases(o)).toEqual([]);
+    for (const t of p.ledger.listTasks()) p.ledger.updateTask(t.id, { status: t.id === t1.id ? "done" : "dropped" });
+    expect(completeMilestones(p.ledger)).toEqual(["M1"]);
+    expect(proposeReleases({ ...o, config: cfg({ enabled: false }) })).toEqual([]);
+    const asked = proposeReleases(o);
+    expect(asked).toHaveLength(1);
+    const q = p.ledger.getQuestion(asked[0]!.question!)!;
+    expect(q.kind).toBe("confirm");
+    expect(q.text).toContain('Milestone "M1" is complete. Release v0.1.0');
+    expect(proposeReleases(o)).toEqual([]);
+    expect(approvedProposals(p.ledger)).toEqual([]);
+    p.ledger.answerQuestion(q.id, "Approved");
+    expect(approvedProposals(p.ledger).map((x) => x.milestone)).toEqual(["M1"]);
+    expect(proposals(p.ledger)[0]!.status).toBe("approved");
+    expect(proposeReleases({ ...o, config: cfg({ proposeOnMilestone: false }) })).toEqual([]);
+  });
+});
+
+describe("orchid release", () => {
+  async function orchid(cwd: string, env: NodeJS.ProcessEnv, ...argv: string[]) {
+    const out: string[] = [];
+    const err: string[] = [];
+    let code: number;
+    try {
+      code = await runCli(argv, { cwd, env, out: (t) => out.push(t), err: (t) => err.push(t), now: () => NOW, releases: new FakeReleasePublisher() });
+    } catch (e) {
+      code = 1;
+      err.push((e as Error).message);
+    }
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  }
+
+  it("previews, checks, refuses agents and cuts a release", async () => {
+    const r = repo();
+    writeFileSync(path.join(r, "orchid.config.json"), JSON.stringify({ release: { push: false } }));
+    git(r, "add", ".");
+    commit(r, "feat: a");
+    expect((await orchid(r, {}, "release", "next")).out).toMatch(/^v0.1.0 \(minor, first release, prerelease\)/);
+    expect((await orchid(r, {}, "release", "check")).out).toContain("agree");
+    const agent = await orchid(r, { ORCHID_ROLE: "worker" }, "release");
+    expect(agent.code).not.toBe(0);
+    expect(agent.err).toMatch(/Agents do not cut releases/);
+    const dry = await orchid(r, {}, "release", "--dry-run", "--bump", "major");
+    expect(dry.out).toContain("Dry run: would release v0.1.0");
+    const cut = await orchid(r, {}, "release", "--version", "0.2.0");
+    expect(cut).toMatchObject({ code: 0, err: "" });
+    expect(git(r, "tag", "--list")).toBe("v0.2.0");
+    expect(existsSync(path.join(r, "CHANGELOG.md"))).toBe(true);
+  });
+
+  it("refuses to cut a release with versioning off, but still previews", async () => {
+    const r = repo();
+    writeFileSync(path.join(r, "orchid.config.json"), JSON.stringify({ release: { enabled: false, push: false } }));
+    git(r, "add", ".");
+    commit(r, "feat: a");
+    const cut = await orchid(r, {}, "release");
+    expect(cut.code).not.toBe(0);
+    expect(cut.err).toMatch(/Versioning is off for this project/);
+    expect(git(r, "tag", "--list")).toBe("");
+    expect((await orchid(r, {}, "release", "next")).out).toMatch(/^v0.1.0/);
+  });
+});

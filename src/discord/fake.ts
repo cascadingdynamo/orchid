@@ -1,4 +1,6 @@
 import type {
+  ChannelInfo,
+  ChannelKind,
   Button,
   ButtonHandler,
   ChatClient,
@@ -67,9 +69,64 @@ export class FakeChatClient implements ChatClient {
   private readonly forums = new Map<string, Forum>();
   private nextId = 1;
 
+  /** Every channel by id, with its kind and category. */
+  readonly info = new Map<string, ChannelInfo>();
+
   constructor(channels: Record<string, string> = { inbox: "c-inbox" }, forums: string[] = []) {
     this.channels = new Map(Object.entries(channels));
-    for (const name of forums) this.forums.set(name, { id: `f-${name}`, tags: {} });
+    for (const [name, id] of this.channels) this.info.set(id, { id, name, kind: "text" });
+    for (const name of forums) {
+      this.forums.set(name, { id: `f-${name}`, tags: {} });
+      this.info.set(`f-${name}`, { id: `f-${name}`, name, kind: "forum" });
+    }
+  }
+
+  /** Test helper: rename a channel, as the owner might in Discord. */
+  renameChannel(id: string, name: string): void {
+    const c = this.info.get(id);
+    if (!c) throw new Error(`No channel ${id}`);
+    const map = c.kind === "forum" ? this.forums : c.kind === "text" ? this.channels : undefined;
+    if (map) {
+      const value = map.get(c.name);
+      map.delete(c.name);
+      if (value !== undefined) (map as Map<string, unknown>).set(name, value);
+    }
+    c.name = name;
+  }
+
+  /** Test helper: delete a channel. */
+  deleteChannel(id: string): void {
+    const c = this.info.get(id);
+    if (!c) return;
+    this.info.delete(id);
+    if (c.kind === "category") for (const x of this.info.values()) if (x.parentId === id) delete x.parentId;
+    if (c.kind === "forum") this.forums.delete(c.name);
+    if (c.kind === "text") this.channels.delete(c.name);
+  }
+
+  async channelInfo(id: string): Promise<ChannelInfo | undefined> {
+    const c = this.info.get(id);
+    return c ? { ...c } : undefined;
+  }
+
+  async resolveCategory(name: string): Promise<string> {
+    const c = [...this.info.values()].find((x) => x.kind === "category" && x.name === name);
+    if (!c) throw new Error(`No category named ${name}`);
+    return c.id;
+  }
+
+  async moveChannel(id: string, parentId: string): Promise<void> {
+    const c = this.info.get(id);
+    if (!c) throw new Error(`No channel ${id}`);
+    c.parentId = parentId;
+  }
+
+  async forumById(id: string, tagNames: string[]): Promise<Forum> {
+    const c = this.info.get(id);
+    const forum = c?.kind === "forum" ? this.forums.get(c.name) : undefined;
+    if (!forum) throw new Error(`Channel ${id} is not a forum`);
+    for (const tag of tagNames) forum.tags[tag] ??= `tag-${tag}`;
+    return forum;
   }
 
   async connect(): Promise<void> {
@@ -222,14 +279,24 @@ export class FakeChatClient implements ChatClient {
   /** When set, creating a forum fails, as on a server without Community mode. */
   noCommunity = false;
 
-  async createChannel(name: string, kind: "text" | "forum"): Promise<string> {
+  async createChannel(name: string, kind: ChannelKind, parentId?: string): Promise<string> {
+    const fresh = (prefix: string) => {
+      let id = `${prefix}-${name}`;
+      for (let n = 2; this.info.has(id); n++) id = `${prefix}-${name}-${n}`;
+      return id;
+    };
+    let id: string;
     if (kind === "forum") {
       if (this.noCommunity) throw new Error("Forum channels need Community mode");
-      this.forums.set(name, { id: `f-${name}`, tags: {} });
-      return `f-${name}`;
+      id = fresh("f");
+      this.forums.set(name, { id, tags: {} });
+    } else if (kind === "category") id = fresh("cat");
+    else {
+      id = fresh("c");
+      this.channels.set(name, id);
     }
-    this.channels.set(name, `c-${name}`);
-    return `c-${name}`;
+    this.info.set(id, { id, name, kind, ...(parentId ? { parentId } : {}) });
+    return id;
   }
 
   async resolveForum(name: string, tagNames: string[]): Promise<Forum> {

@@ -3,17 +3,20 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { ownsPath } from "../streams/next.js";
+import { checkVersioning } from "../release/release.js";
+import { realShell } from "../update/update.js";
 import { checkOrphans, checkReferences, docAreas } from "../docs/docs.js";
 
 /**
  * kinetic's standard checks, as presets any project can turn on (`standards` in the config):
  * Conventional Commits, a docs check (links and named files resolve), and contract test kits
- * (every entry in a registry has its kit's tests). "risk-review" is review depth by risk tier,
+ * (every entry in a registry has its kit's tests), and versioning (version files, tag and
+ * changelog agree; see src/release/). "risk-review" is review depth by risk tier,
  * which the reviewer subagent and the strict gate carry out. `orchid standards` runs the rest;
  * wrap it to count as evidence: `orchid run commit -- orchid standards`.
  */
 
-export const STANDARDS = ["risk-review", "conventional-commits", "docs-check", "contract-kits"] as const;
+export const STANDARDS = ["risk-review", "conventional-commits", "docs-check", "contract-kits", "versioning"] as const;
 
 export interface StandardFinding {
   standard: string;
@@ -21,7 +24,7 @@ export interface StandardFinding {
   message: string;
 }
 
-const TYPES = "feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert";
+const TYPES = "feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert|spike";
 const CONVENTIONAL = new RegExp(`^(${TYPES})(\\([\\w ./,-]+\\))?!?: \\S`);
 
 /** Why a commit message is not a Conventional Commit, or undefined when it is (merges and reverts pass). */
@@ -85,5 +88,6 @@ export function runStandards(cwd: string, config: OrchidConfig, base?: string): 
   }
   if (on.has("docs-check")) out.push(...docsCheck(cwd, config));
   if (on.has("contract-kits")) out.push(...contractKits(cwd, config.contracts));
+  if (on.has("versioning") && config.release.enabled) out.push(...checkVersioning({ root: cwd, config: config.release, shell: realShell }).map((message) => ({ standard: "versioning", message })));
   return out;
 }

@@ -28,15 +28,24 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
 
 ## Guides
 
+- [Setting up a project](docs/guide/setup.md): new projects, git init, and `orchid adopt` for
+  a project that already exists.
 - [Discord](docs/guide/discord.md): the bot, the channels, how you answer questions.
 - [Commands](docs/guide/commands.md): every `orchid` command (generated).
 - [Configuration](docs/guide/configuration.md): `orchid.config.json` and its defaults.
+- [Building well](docs/guide/building-well.md): specs for features, the warn-mode standard,
+  modularity and comment checks, and lean doc retrieval.
+- [Running a project day to day](docs/guide/operations.md): scheduled jobs, sandboxed streams,
+  skill management, archiving instead of deleting, recall, and decisions as data.
 - [Gates, code health and docs](docs/guide/quality.md): gate modes, budgets and ratchets,
   maintenance, standard checks, and docs that stay true.
-- [GitHub as the record](docs/guide/github.md): issues, milestones, epics and PR links.
+- [GitHub as the record](docs/guide/github.md): issues, milestones, epics and PR links, on
+  GitHub, GitLab, Gitea or Forgejo.
+- [Versions and releases](docs/guide/releases.md): versions from commits, presets (semver,
+  calver, tags-only, your own template), `orchid release` and milestone releases.
 - [Updating Orchid](docs/guide/updates.md): `orchid update`, rollback, Claude Code versions.
 - [ROADMAP.md](ROADMAP.md): build phases and what still needs a real-machine test.
-- [docs/decisions.md](docs/decisions.md): why each choice was made.
+- [Decisions](docs/decisions/README.md): why each choice was made, one decision per file.
 
 ## Developing Orchid
 

@@ -1,19 +1,36 @@
+import { forgeProblem, projectForge } from "./forge/forge.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { loadConfig } from "./config.js";
 import type { ChatClient } from "./discord/chat.js";
-import { ControlBot, DEFAULT_CHANNELS, setupChannels, type ChannelNames } from "./discord/control.js";
+import { ControlBot, DEFAULT_CHANNELS, type ChannelNames } from "./discord/control.js";
 import type { PushNotifier } from "./discord/notify.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
 import type { SessionRunner } from "./supervisor/session.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
-import { GhIssueSource, type IssueSource } from "./github/issues.js";
+import type { IssueSource } from "./github/issues.js";
 import { formatRecordResult, recordOptions, syncGitHub, type ProjectBoard } from "./github/record.js";
-import { readUpdateState, writeUpdateState } from "./update/update.js";
+import { checkForUpdate, orchidRoot, planInstallUpdate, readUpdateState, realShell, writeUpdateState, type Shell } from "./update/update.js";
+import { approvedUpdate, offerUpdate } from "./update/offer.js";
+import { checkDocs } from "./docs/docs.js";
+import { accountFromEnv } from "./streams/account.js";
+import { reportClaim } from "./streams/next.js";
+import { approvedProposals, proposeReleases, settleProposal } from "./release/propose.js";
+import type { ReleasePublisher } from "./release/publisher.js";
+import { runRelease } from "./release/release.js";
+import { applyApproved } from "./archive/archive.js";
+import { applyMerges } from "./docs/decisions.js";
+import { recordJobUsage, SIZES, tick, type UsageView } from "./schedule/schedule.js";
+import { takeSummary } from "./schedule/summary.js";
+import { afterRetire, applyProposals, suggestRetirements } from "./skills/manage.js";
+import { listSkills } from "./skills/skills.js";
+import { usageBudget, usageReadings, WINDOW_MS } from "./streams/usage.js";
+import { warnAhead } from "./schedule/forecast.js";
+import { weekPerSession } from "./streams/ratio.js";
 
 export interface ProjectEntry {
   name: string;
@@ -22,6 +39,8 @@ export interface ProjectEntry {
   channels?: Partial<ChannelNames>;
   /** Run the orchestrator. False mirrors the ledger to Discord only. */
   supervise?: boolean;
+  /** The Discord category for this project's channels. Default "Orchid", or "Orchid · <name>" with several projects; false for none. */
+  category?: string | false;
 }
 
 /**
@@ -71,6 +90,14 @@ export interface DaemonOptions {
   env?: NodeJS.ProcessEnv;
   /** How often to look for a pending update. Default 30 seconds. */
   updateCheckMs?: number;
+  /** Where approved milestone releases are published. Default: GitHub through gh. */
+  releases?: (repo: string) => ReleasePublisher;
+  /** git and the release checks, for milestone releases (tests use real temporary repos). */
+  shell?: Shell;
+  /** The Orchid install the update offer checks (default: the one this code runs from). */
+  orchidRoot?: string;
+  /** Look for new Orchid releases daily and offer them (`orchid supervise` turns this on; off in tests, which have no network). */
+  checkUpdates?: boolean;
 }
 
 export interface RunningProject {
@@ -88,6 +115,14 @@ export interface Daemon {
   checkUpdate(): Promise<void>;
   /** Run the weekly health sweep where it is due (also checked every hour). */
   sweep(now?: number): void;
+  /** Propose releases for finished milestones, and cut the ones the owner approved (also every hour). */
+  releases(now?: Date): Promise<void>;
+  /** Run the scheduled jobs that are due (also every minute). */
+  schedules(now?: number): void;
+  /** Act on what the owner approved: archive requests, skill proposals, decision merges; ask about unused skills (also every hour). */
+  approvals(now?: Date): void;
+  /** Look for a new Orchid release (at most daily) and offer it; request the update once approved (also every hour). */
+  offerUpdates(now?: number): void;
   stop(): Promise<void>;
 }
 
@@ -109,17 +144,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       entry.supervise === false ? undefined : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable });
     let bot: ControlBot | undefined;
     if (options.chat) {
-      // Create any missing channels here, with the environment the owner started Orchid with, so
-      // no separate `orchid discord setup` (which an agent cannot run without the token) is needed.
-      const names = { ...DEFAULT_CHANNELS, ...(entry.channels ?? (multi ? prefixedChannels(entry.name) : {})) };
-      try {
-        await options.chat.client.connect();
-        const setup = await setupChannels(options.chat.client, names);
-        if (setup.created.length) log(`[${entry.name}] Discord: created ${setup.created.join(", ")}.`);
-        for (const f of setup.failed) log(`[${entry.name}] Discord: could not set up ${f.name}: ${f.error}`);
-      } catch (err) {
-        log(`[${entry.name}] Discord channel setup failed: ${(err as Error).message}`);
-      }
+      // The bot finds its channels by saved id, and creates or recreates what is missing, with
+      // the environment the owner started Orchid with (an agent cannot, without the token).
       bot = new ControlBot(options.chat.client, {
         ownerId: options.chat.ownerId,
         project,
@@ -129,8 +155,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         label: multi ? entry.name : undefined,
         pollMs: options.pollMs,
         shared: multi ? { registerCommands: i === 0 } : undefined,
+        category: entry.category,
+        peers: multi ? () => running.flatMap((r) => (r.bot ? [r.bot] : [])) : undefined,
       });
       await bot.start();
+      const setup = bot.setup;
+      if (setup?.created.length) log(`[${entry.name}] Discord: created ${setup.created.join(", ")}.`);
+      if (setup?.recreated.length) log(`[${entry.name}] Discord: ${setup.recreated.join(", ")} had been deleted; made again.`);
+      if (setup?.moved.length) log(`[${entry.name}] Discord: moved ${setup.moved.join(", ")} into the category.`);
+      for (const f of setup?.failed ?? []) log(`[${entry.name}] Discord: could not set up ${f.name}: ${f.error}`);
       log(`[${entry.name}] Discord bot ready${options.chat.client.botName?.() ? ` as ${options.chat.client.botName()}` : ""}.`);
     }
     if (supervisor) {
@@ -142,8 +175,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     let sync: (() => Promise<void>) | undefined;
     if (config.github?.dryRun) {
       log(`[${entry.name}] GitHub sync is in dry-run mode (github.dryRun): preview it with orchid issues sync, then set it to false.`);
+    } else if (config.github && !options.issues && !projectForge(entry.root, config)) {
+      log(`[${entry.name}] Issue sync is off: ${forgeProblem(entry.root, config)}.`);
     } else if (config.github) {
-      const source = (options.issues ?? ((repo: string) => new GhIssueSource(repo)))(config.github.repo);
+      const source = options.issues ? options.issues(config.github.repo) : projectForge(entry.root, config)!.issues();
       let lastSkipped = "";
       let busy = false;
       sync = async () => {
@@ -237,7 +272,162 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
     }
   };
-  const sweepTimer = setInterval(() => sweep(), 3_600_000);
+  // Milestone releases: a confirm question when a milestone finishes; a release only once approved.
+  const releases = async (now = new Date()) => {
+    const shell = options.shell ?? realShell;
+    for (const r of running) {
+      try {
+        const cfg = loadConfig(r.project.paths.root);
+        const root = r.project.paths.root;
+        for (const p of proposeReleases({ ledger: r.project.ledger, config: cfg.release, root, shell, now })) {
+          log(`[${r.entry.name}] Milestone "${p.milestone}" is complete; asked whether to release ${cfg.release.tagPrefix}${p.version} (question #${p.question}).`);
+        }
+        for (const p of approvedProposals(r.project.ledger)) {
+          const repo = cfg.github?.repo;
+          try {
+            const result = await runRelease({
+              root,
+              config: cfg.release,
+              shell,
+              now,
+              repo,
+              compare: projectForge(root, cfg)?.compareUrl,
+              publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases(),
+              docs: () => checkDocs(root, cfg.docs).filter((f) => f.check === "stale" || f.check === "reference").map((f) => ({ file: f.file, message: f.message })),
+            });
+            const text = result.released ? `Released ${result.plan.tag} for milestone "${p.milestone}". ${result.url ?? ""}`.trim() : `Release for milestone "${p.milestone}" did not finish: ${result.steps.at(-1) ?? ""}`;
+            settleProposal(r.project.ledger, p.milestone, result.released ? "released" : result.plan.version === "none" ? "nothing" : "failed", text);
+            log(`[${r.entry.name}] ${text}`);
+            void r.bot?.alert(text);
+          } catch (err) {
+            const text = `Release for milestone "${p.milestone}" stopped: ${(err as Error).message}`;
+            settleProposal(r.project.ledger, p.milestone, "failed", text);
+            log(`[${r.entry.name}] ${text}`);
+            void r.bot?.alert(text);
+          }
+        }
+      } catch (err) {
+        log(`[${r.entry.name}] release proposals failed: ${(err as Error).message}`);
+      }
+    }
+  };
+  // Each project's claim on the account's shared slots, kept fresh so a project with open
+  // streams is not mistaken for a stopped one (claims expire after 15 minutes).
+  const claims = () => {
+    const account = accountFromEnv(options.env ?? process.env);
+    if (!account) return;
+    for (const r of running) {
+      try {
+        reportClaim(r.project.ledger, loadConfig(r.project.paths.root), r.project.paths.root, account);
+      } catch (err) {
+        log(`[${r.entry.name}] account claim failed: ${(err as Error).message}`);
+      }
+    }
+  };
+  claims();
+  const claimTimer = setInterval(claims, 5 * 60_000);
+  claimTimer.unref?.();
+  timers.push(claimTimer);
+  // New Orchid releases: a confirm question, never an automatic update.
+  const offerUpdates = (now = Date.now()) => {
+    const first = running[0];
+    if (!first) return;
+    const shell = options.shell ?? realShell;
+    const root = options.orchidRoot ?? orchidRoot();
+    try {
+      const check = checkForUpdate(shell, root, env, now);
+      const q = offerUpdate(first.project.ledger, check);
+      if (q) log(`[${first.entry.name}] Orchid ${check.latest} is available; asked whether to update (question #${q}).`);
+      const tag = approvedUpdate(first.project.ledger);
+      if (!tag) return;
+      const plan = planInstallUpdate(shell, root, tag);
+      if (plan.upToDate) return;
+      writeUpdateState(
+        { kind: plan.kind, from: plan.from, to: plan.to, allowMigration: true, pluginOnly: plan.pluginOnly, requestedAt: new Date(now).toISOString(), status: "requested", announced: false },
+        env,
+      );
+      alertAll(`Updating Orchid to ${tag} at the next task boundary, as approved.`);
+      void checkUpdate();
+    } catch (err) {
+      log(`Orchid update check failed: ${(err as Error).message}`);
+    }
+  };
+  // Scheduled jobs: the owner's plain-English times. Jobs that use Claude check usage first.
+  const usageView = (r: RunningProject, cfg: ReturnType<typeof loadConfig>, now: number): UsageView => {
+    const b = usageBudget(r.project.ledger, cfg, now, accountFromEnv(env));
+    const readings = usageReadings(r.project.ledger).filter((x) => !x.resetsAt || x.resetsAt > now);
+    const windows = readings.flatMap((x) => (typeof x.utilization === "number" && x.resetsAt && x.window && WINDOW_MS[x.window] ? [{ window: x.window, used: x.utilization, resetsAt: x.resetsAt, length: WINDOW_MS[x.window]! }] : []));
+    const top = [...windows].sort((a, c) => c.used - a.used)[0];
+    return { level: b.level, reason: b.reason, used: top?.used, resetsAt: top?.resetsAt, windows };
+  };
+  const schedules = (now = Date.now()) => {
+    for (const r of running) {
+      try {
+        const cfg = loadConfig(r.project.paths.root);
+        const result = tick(r.project.ledger, now, () => usageView(r, cfg, now), cfg.timeZone);
+        const view = usageView(r, cfg, now);
+        const { ratio } = weekPerSession(r.project.ledger);
+        for (const a of warnAhead(r.project.ledger, now, view.windows ?? [], cfg.usage.hardLimit, cfg.timeZone, ratio)) {
+          log(`[${r.entry.name}] Scheduled job ${a.risk.schedule.id} may not have the usage to run (the ${a.risk.window} limit); asked what to do (question #${a.question}).`);
+        }
+        for (const x of recordJobUsage(r.project.ledger, now, view.windows ?? [], ratio)) {
+          const up = SIZES.indexOf(x.to) > SIZES.indexOf(x.from ?? "medium");
+          const text = `Scheduled job "${x.schedule.id}" is now ${x.to} (was ${x.from}): ${up ? "its last run used more than that size" : "its last five runs all used less"}.`;
+          log(`[${r.entry.name}] ${text}`);
+          void r.bot?.alert(text);
+        }
+        for (const a of result.asked) log(`[${r.entry.name}] Scheduled job ${a.schedule.id}: usage is tight, asked whether to run it (question #${a.question}).`);
+        for (const s of result.skipped) log(`[${r.entry.name}] Scheduled job ${s.id} skipped, as the owner chose.`);
+        for (const s of result.deferred) log(`[${r.entry.name}] Scheduled job ${s.id} waits for the usage reset.`);
+        for (const s of result.run) {
+          if (s.what === "sweep") log(`[${r.entry.name}] Scheduled sweep: ${formatSweep(runSweep(r.project.ledger, cfg, r.project.paths.root, { now })).replace(/\n/g, " ")}`);
+          else if (s.what === "summary") {
+            const text = takeSummary(r.project.ledger, now);
+            log(`[${r.entry.name}] ${text.replace(/\n/g, " ")}`);
+            void r.bot?.alert(text);
+          } else if (r.supervisor) {
+            r.supervisor.sendFromHuman(`[Scheduled job "${s.id}", set by ${s.by} to run ${s.when}] ${s.what}`);
+            log(`[${r.entry.name}] Scheduled job ${s.id} sent to the orchestrator.`);
+          } else log(`[${r.entry.name}] Scheduled job ${s.id} is due, but this project has no orchestrator running.`);
+        }
+      } catch (err) {
+        log(`[${r.entry.name}] scheduled jobs failed: ${(err as Error).message}`);
+      }
+    }
+  };
+  // What the owner approved on Discord: archive moves, new skills, decision merges. Nothing is deleted.
+  const approvals = (now = new Date()) => {
+    for (const r of running) {
+      try {
+        const cfg = loadConfig(r.project.paths.root);
+        const root = r.project.paths.root;
+        for (const a of applyApproved(r.project.ledger, root, { after: (x) => afterRetire(r.project.ledger, root, x) }, now)) log(`[${r.entry.name}] Archived ${a.paths.join(", ") || a.kind} to ${a.archived_to ?? ".archive"}, as approved.`);
+        for (const p of applyProposals(r.project.ledger, root, now)) log(`[${r.entry.name}] Skill ${p.extends ?? p.name} ${p.extends ? "updated" : "added"}, as approved.`);
+        for (const m of applyMerges(r.project.ledger, root, cfg.docs, now)) log(`[${r.entry.name}] Decisions ${m.supersedes.join(", ")} merged into ${m.file}, as approved.`);
+        const last = r.project.ledger.getSetting("skills.retire.checked");
+        if (!last || now.getTime() - Date.parse(last) >= 86_400_000) {
+          r.project.ledger.setSetting("skills.retire.checked", now.toISOString());
+          const report = listSkills({ root, home: env.HOME, required: cfg.requiredPlugins });
+          for (const n of suggestRetirements(r.project.ledger, root, report, cfg.skills.retireAfterDays, now)) log(`[${r.entry.name}] ${n} has not been used in ${cfg.skills.retireAfterDays} days; asked whether to retire it.`);
+        }
+      } catch (err) {
+        log(`[${r.entry.name}] approvals failed: ${(err as Error).message}`);
+      }
+    }
+  };
+  const scheduleTimer = setInterval(() => {
+    schedules();
+    approvals();
+  }, 60_000);
+  scheduleTimer.unref?.();
+  timers.push(scheduleTimer);
+
+  if (options.checkUpdates) offerUpdates();
+  const sweepTimer = setInterval(() => {
+    if (options.checkUpdates) offerUpdates();
+    sweep();
+    void releases();
+  }, 3_600_000);
   sweepTimer.unref?.();
   timers.push(sweepTimer);
 
@@ -245,6 +435,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     projects: running,
     checkUpdate,
     sweep,
+    releases,
+    offerUpdates,
+    schedules,
+    approvals,
     async stop() {
       for (const t of timers) clearInterval(t);
       for (const r of running) {

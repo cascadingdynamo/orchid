@@ -1,5 +1,6 @@
 import type { OrchidConfig } from "../config.js";
 import type { Ledger } from "../ledger/ledger.js";
+import { accountFromEnv, type Account } from "./account.js";
 
 /**
  * The usage budget: how many streams may run, from Claude Code's rate-limit readings.
@@ -48,12 +49,20 @@ export interface UsageConfig {
     /** The boost applies only this many hours or fewer before a 7-day reset (a 5-hour window never boosts). */
     boostWithinHours: number;
   };
+  /** This project's weight when several projects share the account's slots (default 1). */
+  share: number;
+  /** Higher goes first for slots other projects leave free (default 0). */
+  priority: number;
+  /** Streams across every project on this account. Default: the largest maxStreams of the running projects. */
+  accountStreams?: number;
 }
 
 export const DEFAULT_USAGE: UsageConfig = {
   mode: "pace",
   hardLimit: 0.9,
   pace: { ignoreBelow: 0.5, fixOnlyBelow: 0.5, curve: 1, boostStreams: 0, boostAt: 1.5, boostWithinHours: 24 },
+  share: 1,
+  priority: 0,
 };
 
 const HOUR = 3_600_000;
@@ -115,24 +124,49 @@ export function readingBudget(r: UsageReading, usage: UsageConfig, maxStreams: n
 
 const RANK: Record<UsageLevel, number> = { limited: 0, hard: 1, soft: 2, ok: 3, boost: 4 };
 
-/** The latest reading for each window, saved by the supervisor. Falls back to the single `usage.last`. */
-export function usageReadings(ledger: Ledger): UsageReading[] {
+/**
+ * The latest reading for each window, saved by the supervisor. Falls back to the single
+ * `usage.last`. With an account (several projects on one login), the newest reading of each
+ * window from any project counts, so a quiet project paces by its busy neighbour's readings.
+ */
+export function usageReadings(ledger: Ledger, account?: Pick<Account, "readings">): UsageReading[] {
   const rows = ledger.db.prepare("SELECT value FROM kv WHERE key LIKE 'usage.window.%'").all() as { value: string }[];
-  const out = rows.map((r) => JSON.parse(r.value) as UsageReading);
+  const out = rows.map((r) => JSON.parse(r.value) as UsageReading & { at?: string });
   if (!out.length) {
     const last = ledger.getSetting("usage.last");
     if (last) out.push(JSON.parse(last) as UsageReading);
   }
-  return out;
+  if (!account) return out;
+  const by = new Map<string, UsageReading & { at?: string }>();
+  for (const r of [...out, ...(account.readings() as (UsageReading & { at?: string })[])]) {
+    const key = r.window ?? "usage";
+    const had = by.get(key);
+    if (!had || (r.at ?? "") > (had.at ?? "")) by.set(key, r);
+  }
+  return [...by.values()];
+}
+
+/** Usage reserved for scheduled jobs (`orchid schedule`): a share of the limit, until the job runs. */
+export function reservations(ledger: Ledger, now: number): { job: string; share: number; until: number }[] {
+  const rows = ledger.db.prepare("SELECT key, value FROM kv WHERE key LIKE 'usage.reserve:%'").all() as { key: string; value: string }[];
+  return rows
+    .map((r) => ({ job: r.key.slice("usage.reserve:".length), ...(JSON.parse(r.value) as { share: number; until: number }) }))
+    .filter((r) => r.until + 6 * HOUR > now);
 }
 
 /** What the usage budget allows right now: the strictest of the windows. */
-export function usageBudget(ledger: Ledger, config: OrchidConfig, now = Date.now()): Budget {
+export function usageBudget(ledger: Ledger, config: OrchidConfig, now = Date.now(), account: Account | undefined = accountFromEnv()): Budget {
   const max = config.maxStreams;
   if (ledger.getSetting("usage.limit")) return { cap: 0, level: "limited", reason: "waiting for the usage limit to reset" };
+  const until = account?.limitedUntil(now);
+  if (until) return { cap: 0, level: "limited", reason: `the account reached its usage limit (another project hit it); it resets ${new Date(until).toISOString().slice(0, 16).replace("T", " ")} UTC` };
   let best: Budget = { cap: max, level: "ok" };
   let boost: Budget | undefined;
-  for (const r of usageReadings(ledger)) {
+  const reserved = reservations(ledger, now);
+  for (const raw of usageReadings(ledger, account)) {
+    // Usage the owner reserved for a scheduled job counts as used, so streams leave room for it.
+    const held = reserved.filter((x) => !raw.resetsAt || x.until < raw.resetsAt).reduce((n, x) => n + x.share, 0);
+    const r = held && typeof raw.utilization === "number" ? { ...raw, utilization: raw.utilization + held } : raw;
     const b = readingBudget(r, config.usage, max, now);
     if (!b) continue;
     if (b.level === "boost") {

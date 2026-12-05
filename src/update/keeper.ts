@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
 import { applyUpdate, readUpdateState, RESTART_CODE, rollback, writeUpdateState, type Shell, type UpdateState } from "./update.js";
 
@@ -37,7 +37,10 @@ export function restoreLedgerBackups(projects: string[], since: number, log: (t:
       .sort((a, b) => b.t - a.t)[0];
     if (!newest) continue;
     const db = path.join(root, ".orchid", "orchid.db");
-    for (const ext of ["-wal", "-shm"]) rmSync(db + ext, { force: true });
+    // The ledger being replaced is kept, with its WAL, beside the backups (Orchid deletes nothing).
+    const kept = path.join(dir, `replaced-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+    mkdirSync(kept, { recursive: true });
+    for (const ext of ["", "-wal", "-shm"]) if (existsSync(db + ext)) renameSync(db + ext, path.join(kept, path.basename(db) + ext));
     copyFileSync(path.join(dir, newest.f), db);
     log(`Restored ${root}'s ledger from ${newest.f}.`);
   }
@@ -80,7 +83,7 @@ export async function runKeeper(deps: KeeperDeps): Promise<number> {
 /** Apply a ready update and record the outcome for the next daemon to announce. */
 export function applyReady(state: UpdateState, deps: Pick<KeeperDeps, "shell" | "root" | "env" | "log">): void {
   deps.log(`Applying the Orchid update ${state.from.slice(0, 7)} → ${state.to.slice(0, 7)}.`);
-  const r = applyUpdate(deps.shell, { root: deps.root, from: state.from, to: state.to, pluginOnly: state.pluginOnly });
+  const r = applyUpdate(deps.shell, { root: deps.root, from: state.from, to: state.to, pluginOnly: state.pluginOnly, kind: state.kind });
   for (const l of r.log) deps.log(l);
   const next: UpdateState = r.ok
     ? { ...state, status: "applied", appliedAt: new Date().toISOString(), announced: false }

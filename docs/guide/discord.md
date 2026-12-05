@@ -1,5 +1,7 @@
 # Discord
 
+<!-- orchid:description The Discord bot: setup, channels and the category, slash commands, and how you answer questions. -->
+
 Optional: without it Orchid runs in the terminal (`orchid supervise --no-discord`). `orchid setup --discord` walks through these steps, prints the invite link and saves the token outside every repository.
 
 ## Manual setup
@@ -10,6 +12,7 @@ Optional: without it Orchid runs in the terminal (`orchid supervise --no-discord
 2. Create text channels `#inbox`, `#orchestrator`, `#alerts`, `#activity`, and a forum
    channel `tasks`, or let Orchid create them: `orchid supervise` creates any that are
    missing when it starts (and `orchid discord setup` does it on its own). Mute `#activity` and `tasks`.
+   They all go in an `Orchid` category (see [Channels by id](#channels-by-id-in-a-category)).
 3. In the Discord developer portal, create an application and a bot. Turn on the Message
    Content intent (needed to read `#orchestrator`). Invite it with the `bot` and
    `applications.commands` scopes and these permissions: View Channels, Read
@@ -89,4 +92,44 @@ orchid supervise --projects projects.json
 ```
 
 Each project then uses prefixed channels (`#app-inbox`, `app-tasks`, and so on) unless
-its entry sets `channels`.
+its entry sets `channels`, and its own category, `Orchid · app`, unless its entry sets
+`category` (a name, or `false` for none).
+
+One bot serves every project, and each project's commands work in its own channels.
+`/orchid status` shows the project whose channel you are in, then a line for every project.
+`/orchid status project:site` shows one project in full, from any channel. Used in a channel no
+project owns, it lists every project.
+
+### One Claude account across projects
+
+Usage limits belong to your Claude login, not to a project, so `orchid supervise` keeps an
+account file next to the job queue (`~/.local/state/orchid/account.db`, or `ORCHID_ACCOUNT_DB`).
+Every project reads and writes the same file:
+
+- **Readings and limits are shared.** A quiet project paces by its busy neighbour's usage
+  readings. When one project hits the usage limit, the others open no new streams until it
+  resets.
+- **Slots are shared.** The account's total is `usage.accountStreams`, or by default the
+  largest `maxStreams` of the running projects, lowered by the usage budget. Each project still
+  keeps its own `maxStreams` as well.
+- **Fair shares.** Free slots go first to the waiting projects furthest below their fair share
+  (by `usage.share`, default 1), and between equals to the higher `usage.priority` (default 0).
+  A project alone can use every free slot. Nothing is taken back from it: slots return to the
+  line as its streams end. So a busy project cannot starve a waiting one, but nothing is wasted
+  while the others are idle.
+- **The job queue** (`orchid run`) has always been machine-wide, so test runs and the one heavy
+  slot are shared by every project.
+
+## Channels by id, in a category
+
+Orchid finds each channel by name only the first time. It then saves the ids of the category,
+the four channels and the tasks forum in the project's ledger and uses only those, so you can
+rename channels or move them around without breaking anything.
+
+- A saved channel that was deleted is made again, in the category. `#alerts` says which ones,
+  and the board is reposted.
+- New channels and channels found by name go into the category: `Orchid`, or `Orchid · <project>`
+  with several projects.
+- If you move a channel out of the category, Orchid leaves it there. `orchid discord setup`
+  moves everything back (`--category <name>` picks the category, `--no-category` uses none).
+- If the category is deleted, Orchid makes it again and puts its channels back in it.

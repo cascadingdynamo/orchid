@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultJobsDbPath } from "../jobs/queue.js";
@@ -61,7 +62,11 @@ export interface UpdateState {
   projects?: string[];
   /** The daemon said so once already. */
   announced?: boolean;
+  /** How Orchid is installed: a git checkout (default) or a global npm install, which moves by reinstalling. */
+  kind?: InstallKind;
 }
+
+export type InstallKind = "checkout" | "npm";
 
 export function updateStateFile(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(orchidHome(env), "update.json");
@@ -85,6 +90,9 @@ export function writeUpdateState(state: UpdateState, env: NodeJS.ProcessEnv = pr
 }
 
 export interface UpdatePlan {
+  kind?: InstallKind;
+  /** The release the plan moves to, when it follows a tag. */
+  tag?: string;
   root: string;
   from: string;
   to: string;
@@ -110,17 +118,24 @@ const NO_RESTART = [/^plugin\//, /^docs\//, /\.md$/, /^\.claude-plugin\//];
 export function planUpdate(shell: Shell, root: string, ref = "origin/main"): UpdatePlan {
   const dirty = must(shell, "git", ["status", "--porcelain", "--untracked-files=no"], root, "git status");
   if (dirty) throw new Error(`The Orchid checkout at ${root} has uncommitted changes; commit or stash them first:\n${dirty}`);
-  const [remote, ...branch] = ref.split("/");
-  must(shell, "git", ["fetch", remote!, branch.join("/")], root, "git fetch");
+  const isTag = !ref.includes("/");
+  if (isTag) must(shell, "git", ["fetch", "-q", "origin", `refs/tags/${ref}:refs/tags/${ref}`], root, "git fetch");
+  else {
+    const [remote, ...branch] = ref.split("/");
+    must(shell, "git", ["fetch", remote!, branch.join("/")], root, "git fetch");
+  }
   const from = must(shell, "git", ["rev-parse", "HEAD"], root, "git rev-parse");
-  const to = must(shell, "git", ["rev-parse", ref], root, "git rev-parse");
-  if (from === to) return { root, from, to, ref, commits: [], files: [], upToDate: true, schemaChanged: false, pluginOnly: false };
+  const to = must(shell, "git", ["rev-parse", `${ref}^{commit}`], root, "git rev-parse");
+  const tag = isTag ? ref : undefined;
+  if (from === to) return { kind: "checkout", tag, root, from, to, ref, commits: [], files: [], upToDate: true, schemaChanged: false, pluginOnly: false };
   if (shell.run("git", ["merge-base", "--is-ancestor", from, to], root).code !== 0) {
     throw new Error(`The Orchid checkout has commits that ${ref} does not (${from.slice(0, 7)}). Orchid only fast-forwards; sort the branch out by hand.`);
   }
   const commits = must(shell, "git", ["log", "--oneline", `${from}..${to}`], root, "git log").split("\n").filter(Boolean);
   const files = must(shell, "git", ["diff", "--name-only", from, to], root, "git diff").split("\n").filter(Boolean);
   return {
+    kind: "checkout",
+    tag,
     root,
     from,
     to,
@@ -152,7 +167,8 @@ function buildAndSmoke(shell: Shell, root: string, expectSha: string, log: strin
 }
 
 /** Fast-forward to the plan's target, build and smoke test; on failure go back to where it was. */
-export function applyUpdate(shell: Shell, plan: Pick<UpdatePlan, "root" | "from" | "to" | "pluginOnly">): ApplyResult {
+export function applyUpdate(shell: Shell, plan: Pick<UpdatePlan, "root" | "from" | "to" | "pluginOnly" | "kind">): ApplyResult {
+  if (plan.kind === "npm") return applyNpmUpdate(shell, plan.root, plan.from, plan.to);
   const log: string[] = [];
   try {
     log.push(`git merge --ff-only ${plan.to.slice(0, 7)}`);
@@ -165,6 +181,32 @@ export function applyUpdate(shell: Shell, plan: Pick<UpdatePlan, "root" | "from"
     const back = rollback(shell, plan.root, plan.from, plan.pluginOnly);
     log.push(...back.log);
     return { ok: false, error, rolledBack: back.ok, log };
+  }
+}
+
+/** A global npm install moves by reinstalling from the repository at the release tag, then checks the version it reports. */
+function applyNpmUpdate(shell: Shell, root: string, from: string, to: string): ApplyResult {
+  const log: string[] = [];
+  const install = (tag: string) => {
+    log.push(`npm install -g ${ORCHID_SOURCE}#${tag}`);
+    must(shell, "npm", ["install", "-g", "--no-audit", "--no-fund", `${ORCHID_SOURCE}#${tag}`], root, "npm install -g");
+    log.push("smoke test: orchid --version");
+    const out = must(shell, "orchid", ["--version"], root, "smoke test (orchid --version)");
+    if (!out.startsWith(tag.replace(/^v/, ""))) throw new Error(`smoke test: the new install reports "${out}", not ${tag}`);
+  };
+  try {
+    install(to);
+    return { ok: true, log };
+  } catch (err) {
+    const error = (err as Error).message;
+    log.push(`failed: ${error}`);
+    try {
+      install(from);
+      return { ok: false, error, rolledBack: true, log };
+    } catch (back) {
+      log.push(`rollback failed: ${(back as Error).message}`);
+      return { ok: false, error, rolledBack: false, log };
+    }
   }
 }
 
@@ -183,9 +225,11 @@ export function rollback(shell: Shell, root: string, sha: string, skipBuild = fa
 
 /** A short text for `orchid update --check` and the alerts. */
 export function describePlan(plan: UpdatePlan): string {
-  if (plan.upToDate) return `Orchid is up to date (${plan.from.slice(0, 7)}).`;
+  const short = (x: string) => (/^v?\d+\.\d+/.test(x) ? x : x.slice(0, 7));
+  if (plan.upToDate) return `Orchid is up to date (${plan.tag ?? short(plan.from)}).`;
+  if (plan.kind === "npm") return `Orchid ${plan.from} → ${plan.to} (a global npm install: it reinstalls from ${ORCHID_SOURCE}#${plan.to} and checks the version).`;
   return [
-    `Orchid ${plan.from.slice(0, 7)} → ${plan.to.slice(0, 7)} (${plan.commits.length} commit(s)):`,
+    `Orchid ${plan.from.slice(0, 7)} → ${plan.tag ?? plan.to.slice(0, 7)} (${plan.commits.length} commit(s)):`,
     ...plan.commits.slice(0, 15).map((c) => `  ${c}`),
     ...(plan.commits.length > 15 ? [`  … and ${plan.commits.length - 15} more`] : []),
     plan.pluginOnly ? "Only the plugin or docs change: no build or restart; running sessions reload the plugin when idle." : "",
@@ -219,4 +263,100 @@ function isAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Releases: what to update to, and noticing a new one
+
+/** Where Orchid's releases come from. */
+export const ORCHID_SOURCE = "github:cascadingdynamo/orchid";
+export const ORCHID_URL = "https://github.com/cascadingdynamo/orchid";
+
+/** A git checkout updates with git; anything else (a global npm install) by reinstalling. */
+export function installKind(root: string): InstallKind {
+  return existsSync(path.join(root, ".git")) ? "checkout" : "npm";
+}
+
+/** The version this install reports in its package.json. */
+export function installedVersion(root: string): string | undefined {
+  try {
+    return (JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as { version?: string }).version;
+  } catch {
+    return undefined;
+  }
+}
+
+const SEMVER = /^v(\d+)\.(\d+)\.(\d+)$/;
+
+export function compareTags(a: string, b: string): number {
+  const x = SEMVER.exec(a)!.slice(1).map(Number);
+  const y = SEMVER.exec(b)!.slice(1).map(Number);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i]! - y[i]!;
+  return 0;
+}
+
+/** Final release tags (vX.Y.Z, no prerelease suffix) on Orchid's remote, oldest first. */
+export function remoteReleaseTags(shell: Shell, root: string): string[] {
+  const kind = installKind(root);
+  const remote = kind === "checkout" ? shell.run("git", ["remote", "get-url", "origin"], root).stdout.trim() || `${ORCHID_URL}.git` : `${ORCHID_URL}.git`;
+  const r = shell.run("git", ["ls-remote", "--tags", "--refs", remote], kind === "checkout" ? root : os.tmpdir());
+  if (r.code !== 0) throw new Error(`Could not list Orchid's releases (${(r.stderr || r.stdout).trim().split("\n")[0]}).`);
+  return r.stdout
+    .split("\n")
+    .map((l) => l.split("\t")[1]?.replace("refs/tags/", "") ?? "")
+    .filter((t) => SEMVER.test(t))
+    .sort(compareTags);
+}
+
+/** The ref `orchid update` moves to by default: the newest release tag, or origin/main while there are none. */
+export function defaultUpdateRef(shell: Shell, root: string): { ref: string; note?: string } {
+  const tags = remoteReleaseTags(shell, root);
+  if (tags.length) return { ref: tags.at(-1)! };
+  return { ref: "origin/main", note: "Orchid has no releases yet, so this follows origin/main." };
+}
+
+/** An update plan for this install: a git plan for a checkout, a reinstall for an npm install. */
+export function planInstallUpdate(shell: Shell, root: string, ref: string): UpdatePlan {
+  if (installKind(root) === "checkout") return planUpdate(shell, root, ref);
+  if (ref.includes("/")) throw new Error(`An npm install follows releases only; ${ref} is a branch. Give a release tag (such as v0.2.0), or use a git checkout of Orchid.`);
+  const current = `v${installedVersion(root) ?? "0.0.0"}`;
+  const upToDate = SEMVER.test(current) && SEMVER.test(ref) && compareTags(current, ref) >= 0;
+  return { kind: "npm", tag: ref, root, from: current, to: ref, ref, commits: [], files: [], upToDate, schemaChanged: false, pluginOnly: false };
+}
+
+export interface UpdateCheck {
+  checkedAt: string;
+  current: string;
+  latest?: string;
+  available: boolean;
+  url?: string;
+  error?: string;
+}
+
+const checkFile = (env: NodeJS.ProcessEnv) => path.join(orchidHome(env), "update-check.json");
+
+export function readUpdateCheck(env: NodeJS.ProcessEnv = process.env): UpdateCheck | undefined {
+  try {
+    return JSON.parse(readFileSync(checkFile(env), "utf8")) as UpdateCheck;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Look for a newer release, at most once per `everyMs` (a day by default); the result is kept machine-wide. */
+export function checkForUpdate(shell: Shell, root: string, env: NodeJS.ProcessEnv = process.env, now = Date.now(), everyMs = 86_400_000): UpdateCheck {
+  const last = readUpdateCheck(env);
+  if (last && now - Date.parse(last.checkedAt) < everyMs) return last;
+  const current = `v${installedVersion(root) ?? "0.0.0"}`;
+  let result: UpdateCheck;
+  try {
+    const latest = remoteReleaseTags(shell, root).at(-1);
+    const available = Boolean(latest && SEMVER.test(current) && compareTags(latest, current) > 0);
+    result = { checkedAt: new Date(now).toISOString(), current, latest, available, url: latest ? `${ORCHID_URL}/releases/tag/${latest}` : undefined };
+  } catch (err) {
+    result = { checkedAt: new Date(now).toISOString(), current, available: false, error: (err as Error).message };
+  }
+  mkdirSync(orchidHome(env), { recursive: true });
+  writeFileSync(checkFile(env), JSON.stringify(result, null, 2) + "\n");
+  return result;
 }

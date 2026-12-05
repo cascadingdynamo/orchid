@@ -1,3 +1,7 @@
+import { identityGate } from "../identity/identity.js";
+import { acceptanceGate, specGate } from "./spec.js";
+import { reviewGates } from "./review.js";
+import { acknowledge, formatWarning, GATE_FIX, getWarning, raiseWarning } from "./warnings.js";
 import { plannedRegressions } from "../maintenance/health.js";
 import { ratchetGate } from "../maintenance/ratchet.js";
 import { docAreas, touchedWithoutDocs } from "../docs/docs.js";
@@ -169,6 +173,11 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
           return { ok: false, reason: `${task.id}'s plan declares planned regressions, which need the owner's approval${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
         }
       }
+      // Features, foundations and large tasks carry a spec in the plan.
+      if (ctx.config) {
+        const spec = specGate(ctx.ledger, ctx.config, task, file, text, plan.risk);
+        if (spec) return { ...spec, patch };
+      }
       if (!/^#{1,3}\s+redo-better candidates\s*$/im.test(text)) {
         return { ok: false, reason: `The plan for ${task.id} has no "## Redo-better candidates" section. List what in this area should be redone better, with cost, benefit and a decision ("None found" is an answer).`, patch, gate: "redo_better" };
       }
@@ -233,9 +242,18 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       if (ctx.config) {
         const ratchet = ratchetGate(ctx.ledger, ctx.config, task, state.commit);
         if (ratchet) return ratchet;
+        // Acceptance criteria in the spec map to tests this branch changed.
+        const accepted = acceptanceGate(ctx.ledger, task, task.plan_path ?? planPath(ctx.orchidDir, task.id), cwd);
+        if (accepted) return accepted;
+        // Modularity and comment hygiene on what the branch adds.
+        const reviewed = reviewGates(ctx.ledger, ctx.config, task, cwd);
+        if (reviewed) return reviewed;
         // Docs: code their docs cover changed, and no doc did (warn by default).
         const stale = touchedWithoutDocs(cwd, docAreas(cwd, ctx.config.docs));
         if (stale.length) return { ok: false, reason: stale.map((f) => f.message).join(" "), gate: "docs" };
+        // Visual identity: search notes for new assets and tokens, look tests and screenshots for UI work.
+        const look = identityGate(ctx.ledger, ctx.config, task, cwd, state.commit, Boolean(options.strict));
+        if (look) return look;
       }
       return { ok: true };
     }
@@ -253,7 +271,14 @@ export interface GateOutcome extends GateResult {
  * Apply the enforcement mode to a gate result: off ignores it, warn logs
  * `gate.would_block` and lets the move through, block refuses. `force` (owner only) always passes and is logged.
  */
-export function enforce(ledger: Ledger, mode: Enforcement, task: Task, to: TaskStatus, result: GateResult, options: { force?: boolean; actor?: string } = {}): GateOutcome {
+export function enforce(
+  ledger: Ledger,
+  mode: Enforcement,
+  task: Task,
+  to: TaskStatus,
+  result: GateResult,
+  options: { force?: boolean; actor?: string; reason?: string; requireReason?: boolean; hookCommand?: string } = {},
+): GateOutcome {
   if (result.ok || mode === "off") return { ...result, applied: true };
   const payload = { gate: result.gate ?? null, task: task.id, from: task.status, to, reason: result.reason };
   if (options.force) {
@@ -261,8 +286,18 @@ export function enforce(ledger: Ledger, mode: Enforcement, task: Task, to: TaskS
     return { ...result, applied: true, warning: `Forced past the gate: ${result.reason}` };
   }
   if (mode === "warn") {
-    ledger.logEvent("gate.would_block", payload, options.actor);
-    return { ...result, applied: true, warning: `Warning (block mode would refuse this): ${result.reason}` };
+    // The warn-mode standard: a specific warning with an id; an agent goes ahead only with a reason.
+    const rule = result.gate ?? "gate";
+    const raised = raiseWarning(ledger, { rule, task: task.id, message: result.reason ?? "", fix: GATE_FIX[rule] ?? "see the message.", spot: result.reason }, { hookCommand: options.hookCommand });
+    const stored = getWarning(ledger, raised.id)!;
+    if (!stored.reason && options.reason) acknowledge(ledger, raised.id, options.reason, options.actor ?? "agent");
+    const known = getWarning(ledger, raised.id)!;
+    if (options.requireReason && !known.reason) {
+      ledger.logEvent("gate.would_block", { ...payload, warning: raised.id, held: true }, options.actor);
+      return { ...result, applied: false, warning: `${formatWarning(known, options.hookCommand)} Or rerun this move with --reason "<reason>".` };
+    }
+    ledger.logEvent("gate.would_block", { ...payload, warning: raised.id }, options.actor);
+    return { ...result, applied: true, warning: known.reason ? `Went ahead past warning ${known.id} [${rule}]: "${known.reason}". ${result.reason}` : `Warning (block mode would refuse this): ${formatWarning(known, options.hookCommand)}` };
   }
   ledger.logEvent("gate.blocked", { ...payload, mode }, options.actor);
   return { ...result, applied: false };

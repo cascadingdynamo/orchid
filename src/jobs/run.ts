@@ -1,3 +1,4 @@
+import { wrapCommand, type SandboxConfig } from "../sandbox/sandbox.js";
 import { spawn } from "node:child_process";
 import { createWriteStream, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -34,6 +35,8 @@ export interface RunJobOptions {
   /** Where the command's output goes besides the log file. Default: this process's stdout and stderr. */
   echo?: boolean;
   git?: (cwd: string) => GitState;
+  /** Run the command in the stream's sandbox (the ledger keeps the command as typed). */
+  sandbox?: { name: string; sandbox: SandboxConfig; worktree: string; repo: string };
 }
 
 export interface RunJobResult {
@@ -127,7 +130,9 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
   const ran = Date.now();
   const exitCode = await new Promise<number>((resolve) => {
     const file = createWriteStream(logPath);
-    const child = spawn(options.command, {
+    const actual = options.sandbox ? wrapCommand(options.sandbox.sandbox, options.command, { cwd: options.cwd, worktree: options.sandbox.worktree, repo: options.sandbox.repo }) : options.command;
+    if (options.sandbox) file.write(`[orchid] in the ${options.sandbox.name} sandbox\n`);
+    const child = spawn(actual, {
       cwd: options.cwd,
       shell: true,
       detached: process.platform !== "win32",

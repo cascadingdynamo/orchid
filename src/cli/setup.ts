@@ -3,12 +3,14 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import type { Command } from "commander";
-import { formatChecks, runDoctor } from "../setup/doctor.js";
+import { formatChecks, GIT_INSTALL, runDoctor } from "../setup/doctor.js";
 import { withOrchidEnv } from "../setup/env.js";
 import { runWizard, type Ask } from "../setup/wizard.js";
 import type { TemplateName } from "../templates.js";
-import { orchidRoot, realShell } from "../update/update.js";
+import { orchidRoot, realShell, type Shell } from "../update/update.js";
 import type { CliDeps } from "./app.js";
+import { kindOfHost, makeForge } from "../forge/forge.js";
+import { applyAdopt, surveyProject, writeAdoptDrafts } from "../setup/adopt.js";
 
 /** A terminal prompt; `secret` answers are not echoed. */
 export const terminalAsk: Ask = (question, options) =>
@@ -37,6 +39,26 @@ function gitRoot(cwd: string): string | undefined {
   }
 }
 
+/**
+ * Make `dir` a git repository with a first commit of what is already there (respecting any
+ * .gitignore). The branch is main. git's own identity settings are used, never changed: without a
+ * user.name and user.email the commit is left for the user, with the commands to set them.
+ */
+export function initRepository(shell: Shell, dir: string): { message: string; error?: string } {
+  const git = (...args: string[]) => shell.run("git", args, dir);
+  if (git("--version").code !== 0) return { message: "", error: `git is not installed. ${GIT_INSTALL}` };
+  const init = git("init", "-q", "-b", "main");
+  if (init.code !== 0) return { message: "", error: `git init failed: ${(init.stderr || init.stdout).trim()}` };
+  git("add", "-A");
+  const commit = git("commit", "-q", "--allow-empty", "-m", "chore: start the repository");
+  if (commit.code !== 0) {
+    return {
+      message: `Made ${dir} a git repository (branch main). The first commit needs your name and email in git: git config --global user.name "Your Name" and git config --global user.email you@example.com, then git commit -m "chore: start the repository".`,
+    };
+  }
+  return { message: `Made ${dir} a git repository (branch main) with a first commit of what was here.` };
+}
+
 export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: Ask }, setExit: (code: number) => void): void {
   program
     .command("setup")
@@ -47,11 +69,28 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
     .option("--no-plugin-install", "do not install Orchid's Claude Code plugin with the claude CLI")
     .option("-y, --yes", "take every default without asking")
     .action(async (opts: { template?: TemplateName; discord?: boolean; pluginInstall: boolean; yes?: boolean }) => {
-      const root = gitRoot(deps.cwd);
+      let root = gitRoot(deps.cwd);
       if (!root) {
-        deps.err(`${deps.cwd} is not in a git repository. Run \`git init\` (or cd into your project), then \`orchid setup\` again.`);
-        setExit(1);
-        return;
+        const shell = deps.shell ?? realShell;
+        const ask = opts.yes ? async () => "y" : (deps.ask ?? terminalAsk);
+        const answer = (await ask(`${deps.cwd} is not a git repository yet. Orchid keeps every change on a branch, so it needs git. Make this folder a repository now (git init and a first commit)? [Y/n] `, { default: "y" })).trim();
+        if (answer && !/^y(es)?$/i.test(answer)) {
+          deps.err("Run `git init` here (or cd into your project), then `orchid setup` again.");
+          setExit(1);
+          return;
+        }
+        const r = initRepository(shell, deps.cwd);
+        if (r.error) {
+          deps.err(r.error);
+          setExit(1);
+          return;
+        }
+        deps.out(r.message);
+        root = gitRoot(deps.cwd);
+        if (!root) {
+          setExit(1);
+          return;
+        }
       }
       const { DiscordJsChatClient } = await import("../discord/discordjs.js");
       const code = await runWizard({
@@ -68,6 +107,42 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
         orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin"),
       });
       setExit(code);
+    });
+
+  program
+    .command("adopt")
+    .description("Bring Orchid to a project that already exists: read it, and draft a roadmap, doc areas, a release preset and a warn-mode config in .orchid/adopt/ for you to review. --apply copies them into place.")
+    .option("--apply", "copy the reviewed drafts into the project (never over a file you have)")
+    .action(async (opts: { apply?: boolean }) => {
+      const root = gitRoot(deps.cwd);
+      if (!root) {
+        deps.err("Not in a git repository. Run `orchid setup` here; it offers to make one.");
+        setExit(1);
+        return;
+      }
+      if (opts.apply) {
+        if (deps.env.ORCHID_ROLE) throw new Error("Only the owner applies the adoption drafts.");
+        const r = applyAdopt(root);
+        if (r.copied.length) deps.out(`Applied: ${r.copied.join(", ")}.`);
+        if (r.kept.length) deps.out(`Kept yours (the draft is still in .orchid/adopt/): ${r.kept.join(", ")}.`);
+        deps.out("Next: orchid setup (hooks and plugin), orchid health baseline, then orchid supervise.");
+        return;
+      }
+      let milestones;
+      const remote = surveyProject(root).remote;
+      const kind = remote && kindOfHost(remote.host);
+      if (remote && kind) {
+        try {
+          milestones = await (deps.issues ?? makeForge(kind, remote.repo, remote.host).issues()).listMilestones();
+        } catch {
+          milestones = undefined; // gh missing or not logged in: the layout and README still give a draft.
+        }
+      }
+      const survey = surveyProject(root, { milestones });
+      const r = writeAdoptDrafts(root, survey);
+      deps.out(`Read ${survey.name}: ${survey.areas.length} area(s), ${survey.docs.length} doc(s), ${survey.tags.length} release tag(s)${milestones ? `, ${survey.milestones.length} open milestone(s)` : ""}.`);
+      deps.out(`Drafted ${r.written.join(", ")}.`);
+      deps.out("Review .orchid/adopt/PLAN.md and edit the drafts, then run: orchid adopt --apply");
     });
 
   program

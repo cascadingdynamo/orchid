@@ -54,6 +54,23 @@ describe("daemon", () => {
       expect(replies).toHaveLength(1);
       expect(daemon.projects[1]!.supervisor!.state).toBe("paused");
       expect(daemon.projects[0]!.supervisor!.state).toBe("running");
+
+      // Each project gets its own category.
+      expect([...client.info.values()].filter((c) => c.kind === "category").map((c) => c.name).sort()).toEqual(["Orchid · app", "Orchid · site"]);
+
+      // /orchid status shows this project in full, then a line for every project.
+      const status = await client.command("status", OWNER, {}, "app-inbox");
+      expect(status).toHaveLength(1);
+      expect(status[0]).toMatch(/^\*\*app\*\*\nOrchestrator: \*\*running\*\*/);
+      expect(status[0]).toContain("All projects:\n**app**: running; 0 stream(s), 0 agent(s) running, no open questions.\n**site**: paused; 0 stream(s), 0 agent(s) running, 1 open question(s).");
+      // Filtered to one project, from anywhere.
+      const site = await client.command("status", OWNER, { project: "Site" }, "app-inbox");
+      expect(site[0]).toMatch(/^\*\*site\*\*\nOrchestrator: \*\*paused\*\*/);
+      expect((await client.command("status", OWNER, { project: "nope" }, "app-inbox"))[0]).toBe("No project named nope. Projects: app, site.");
+      // In a channel no project owns, one bot answers with every project.
+      const general = await client.command("status", OWNER, {}, "general");
+      expect(general).toHaveLength(1);
+      expect(general[0]).toMatch(/^All projects:/);
     } finally {
       await daemon.stop();
     }
@@ -76,7 +93,8 @@ describe("daemon", () => {
     const client = new FakeChatClient({ inbox: "i" }, []);
     const lines: string[] = [];
     const daemon = await startDaemon({ projects: [{ name: "app", root: a, supervise: false }], runner: new FakeSessionRunner(), chat: { client, ownerId: OWNER }, pollMs: 0, log: (l) => lines.push(l) });
-    expect(lines).toContain("[app] Discord: created #orchestrator, #alerts, #activity, tasks (forum).");
+    expect(lines).toContain("[app] Discord: created Orchid (category), #orchestrator, #alerts, #activity, tasks (forum).");
+    expect(lines).toContain("[app] Discord: moved #inbox into the category.");
     await daemon.stop();
   });
 

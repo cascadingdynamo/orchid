@@ -21,6 +21,8 @@ export interface RoadmapViewOptions {
   /** Phase to its epic issue number. */
   epics?: Map<string, number>;
   now?: Date;
+  /** A task's kind (feature, foundation, spike), shown beside it. */
+  kind?: (taskId: string) => string;
 }
 
 function issueRef(n: number, repo?: string): string {
@@ -78,7 +80,7 @@ export function renderRoadmap(allTasks: Task[], options: RoadmapViewOptions = {}
       const allDone = group.every((t) => t.status === "done");
       out.push("", `### ${ref}${allDone ? " ✅" : ""}`, "");
       for (const t of group) {
-        out.push(`> ${t.id} · ${t.status}${t.issue ? ` · ${issueRef(t.issue, options.repo)}` : ""}${t.stream_id ? ` · stream ${t.stream_id}` : ""} · ${t.title}`);
+        out.push(`> ${t.id} · ${t.status}${options.kind && options.kind(t.id) !== "normal" ? ` · ${options.kind(t.id)}` : ""}${t.issue ? ` · ${issueRef(t.issue, options.repo)}` : ""}${t.stream_id ? ` · stream ${t.stream_id}` : ""} · ${t.title}`);
       }
       const body = ref === "Other work" ? undefined : sectionText(options.previous, ref);
       if (body) out.push("", body);

@@ -1,3 +1,4 @@
+import { PRINCIPLES_FILE, writePrinciples } from "./principles.js";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { CONFIG_FILE } from "../config.js";
@@ -64,6 +65,9 @@ export async function runWizard(o: WizardOptions): Promise<number> {
   if (existsSync(path.join(o.root, CONFIG_FILE))) {
     o.out(`${CONFIG_FILE} is already here; keeping it. Checking hooks and files.`);
   }
+  if (!existsSync(path.join(o.root, CONFIG_FILE)) && !existsSync(path.join(o.root, ".orchid", "adopt"))) {
+    o.out("If this project already has history, `orchid adopt` drafts a roadmap, doc areas and a release preset from it. You can run it before or after setup.");
+  }
   const detected = o.template ?? detectTemplate(o.root);
   const names = Object.keys(TEMPLATES) as TemplateName[];
   let template = detected;
@@ -79,6 +83,10 @@ export async function runWizard(o: WizardOptions): Promise<number> {
   const report = initProject({ root: o.root, template });
   if (report.created.length) o.out(`Created: ${report.created.join(", ")}`);
   if (report.updated.length) o.out(`Updated: ${report.updated.join(", ")}`);
+  if (!existsSync(path.join(o.root, PRINCIPLES_FILE)) && yesNo(await ask(`Add ${PRINCIPLES_FILE}, a short "how we build here" (small modules, clear interfaces, comments that say why) that workers are pointed at? [Y/n] `, { default: "y" }), true)) {
+    writePrinciples(o.root);
+    o.out(`Created: ${PRINCIPLES_FILE}. Edit it to fit the project; the modularity and comment checks follow it.`);
+  }
 
   // Orchid's Claude Code plugin: skills and role subagents in every session.
   const claude = machine.find((c) => c.name === "Claude Code")?.detail.split(" at ").at(-1);
@@ -147,7 +155,7 @@ async function discordSteps(o: WizardOptions, ask: Ask, file: string): Promise<n
     const client = o.chat(token, guild);
     try {
       await client.connect();
-      const r = await setupChannels(client);
+      const r = await setupChannels(client, undefined, { category: "Orchid" });
       if (r.created.length) o.out(`Created channels: ${r.created.join(", ")}.`);
       for (const f of r.failed) o.out(`Could not set up ${f.name}: ${f.error}`);
       if (!r.failed.length) o.out("Discord is ready. Mute #activity and the tasks forum if you like.");

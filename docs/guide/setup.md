@@ -1,0 +1,39 @@
+# Setting up a project
+
+<!-- orchid:description Setting up a new project (git init) or adopting an existing one with orchid adopt. -->
+
+## A new project
+
+`orchid setup` in the project's folder checks the machine and writes `orchid.config.json` from
+a preset. Git is required: Orchid keeps branches, worktrees and evidence in it. If the folder
+is not a repository yet, setup offers to run `git init` and make a first commit, and `--yes`
+accepts. It never sets your git name or email; if git has none, it tells you the command to run.
+`orchid doctor` links the git installer for your platform when git is missing. GitHub is
+optional: without it the issue sync and PR links are off and everything else works.
+
+## A project that already exists
+
+`orchid adopt` reads a project Orchid has never seen and drafts what Orchid needs, for you
+to review. It looks at:
+
+- the README (name and description);
+- the layout (packages in a monorepo, else folders under src, lib or app), which
+  become the likely stream areas, largest first;
+- docs, the test command, CI, release tags and the version your files hold;
+- open GitHub milestones, when the remote is on GitHub and `gh` is logged in.
+
+It writes `.orchid/adopt/`:
+
+- `PLAN.md`: what it found and why it chose each draft;
+- `orchid.config.json`: warn mode (gates log and warn, nothing is refused), 2 streams, the
+  issue sync on dry run, and versioning off;
+- `ROADMAP.md`: a first phase that adopts Orchid, then one phase per open milestone;
+- `docs/doc-map.json`: areas whose docs match them by name (docs/parser.md for a src/parser folder).
+
+Versioning starts off for an adopted project, since it already releases its own way: Orchid
+won't cut or propose releases until you set `release.enabled` to true. The drafted preset is
+ready for that day. It follows your tags: semver tags give `semver` (or `tags-only` when no file
+carries the version), calendar tags give `calver`, and a different prefix such as `release-`
+is kept. Edit the drafts, then run `orchid adopt --apply`. It copies them into place and never
+over a file you already have. Then run `orchid setup`, `orchid health baseline` (so existing
+code is not flagged retroactively) and `orchid supervise`.

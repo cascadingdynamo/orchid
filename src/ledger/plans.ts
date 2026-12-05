@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Task } from "./ledger.js";
 import { planPath } from "./gates.js";
+import { SPEC_TEMPLATE, type TaskKind } from "./spec.js";
 
 /**
  * Draft plans (round 3 report). A roadmap task starts planned and needs a plan file before it
@@ -59,7 +60,7 @@ function pathHints(section: string): string[] {
   return [...new Set([...section.matchAll(/`([\w./-]+\/[\w./-]*|[\w-]+\.[a-z]{1,5})`/g)].map((m) => m[1]!))].slice(0, 10);
 }
 
-export function draftPlanText(task: Task, roadmap?: string): string {
+export function draftPlanText(task: Task, roadmap?: string, kind: TaskKind = "normal"): string {
   const section = task.roadmap_ref && roadmap ? roadmapSection(roadmap, task.roadmap_ref) : undefined;
   const tests = section ? testHints(section) : [];
   const files = section ? pathHints(section) : [];
@@ -80,11 +81,12 @@ export function draftPlanText(task: Task, roadmap?: string): string {
     "## Files",
     files.length ? files.map((f) => `- ${f}`).join("\n") : "- To be named while checking this plan.",
     "",
+    ...(kind === "feature" || kind === "foundation" ? [SPEC_TEMPLATE, ...(kind === "foundation" ? ["## Unblocks", "The features or tasks this makes easier, and how.", ""] : [])] : []),
   ].join("\n");
 }
 
 /** Write a draft plan for the task unless it has a plan already. Returns the path and whether it wrote one. */
-export function draftPlan(orchidDir: string, root: string, roadmapFile: string, task: Task): { path: string; created: boolean } {
+export function draftPlan(orchidDir: string, root: string, roadmapFile: string, task: Task, kind: TaskKind = "normal"): { path: string; created: boolean } {
   const file = planPath(orchidDir, task.id);
   if (existsSync(file)) return { path: file, created: false };
   let roadmap: string | undefined;
@@ -95,7 +97,7 @@ export function draftPlan(orchidDir: string, root: string, roadmapFile: string, 
   }
   try {
     mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, draftPlanText(task, roadmap));
+    writeFileSync(file, draftPlanText(task, roadmap, kind));
     return { path: file, created: true };
   } catch {
     return { path: file, created: false };
