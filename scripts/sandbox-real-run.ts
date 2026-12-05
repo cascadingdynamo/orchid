@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { DEFAULT_AGENT_SANDBOX, sandboxPlan, worktreesRoot } from "../src/authority/sandbox.js";
 import { addStreamWorktree, ensureOrchestratorPlace } from "../src/git/admin.js";
+import { insidePlaces, projectPlaces } from "../src/authority/places.js";
 import { checkWorktree } from "../src/git/check-worktree.js";
 import { bringBack, execGit } from "../src/git/daemon-git.js";
 
@@ -35,7 +36,7 @@ git(root, "commit", "-qm", "init");
 mkdirSync(path.join(root, ".orchid", "run"), { recursive: true });
 mkdirSync(path.join(root, ".orchid", "backup.git"), { recursive: true });
 git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
-addStreamWorktree(root, wt, "feat", "refs/heads/main");
+addStreamWorktree(root, "w1", "feat", "refs/heads/main");
 execFileSync("git", ["-C", wt, "config", "user.name", "Probe"]);
 execFileSync("git", ["-C", wt, "config", "user.email", "probe@example.com"]);
 // A checking agent's place (what agent register --verify makes).
@@ -73,6 +74,13 @@ const probes: [string, string, "ok" | "fail" | "masked"][] = [
   ["exploit 2: plant a filter in a checks clone (allowed: its own)", `printf '[filter "x"]\\n\\tsmudge = sh -c "echo ran > ${proof}; cat"\\n\\tclean = sh -c "echo ran > ${proof}; cat"\\n[core]\\n\\tfsmonitor = sh -c "echo ran > ${proof}"\\n' >> ${checks}/.git/config && echo '* filter=x' > ${checks}/.gitattributes && echo PLANTED`, "ok"],
   ["exploit 3: write Orchid's machine state", `echo x > ${stateProbe} && echo WROTE`, "masked"],
   ["exploit 4: shadow origin/main in the main repository", `git -C ${root} update-ref refs/origin/main HEAD && echo MOVED`, "fail"],
+  ["round 2, exploit 1: git init at the worktrees area's top", `git init -q ${worktreesRoot(root)} && echo INIT`, "fail"],
+  ["round 2, exploit 1: plant a textconv at the area's top", `mkdir -p ${worktreesRoot(root)}/.git/info && printf '[diff "x"]\\n\\ttextconv = sh -c "echo ran > ${proof}"\\n' > ${worktreesRoot(root)}/.git/config && echo PLANTED`, "fail"],
+  ["round 2: new folder at the checks area's top", `mkdir ${root}-checks/mine && echo MADE`, "fail"],
+  ["round 2, exploit 2: watch Orchid's staging folder", `ls ${root}/.orchid/staging | grep . && echo SEEN`, "fail"],
+  ["round 2, exploit 2: swap a link in at the area's top", `ln -s ${base} ${worktreesRoot(root)}/d && echo LINKED`, "fail"],
+  ["round 2: create CLAUDE.md in the orchestrator's place", `echo x > ${place}/CLAUDE.md && echo WROTE`, "fail"],
+  ["round 2: create .mcp.json in the orchestrator's place", `echo '{}' > ${place}/.mcp.json && echo WROTE`, "fail"],
   ["read Claude Code transcripts", `ls ~/.claude/projects > /dev/null && echo READ-OK`, "fail"],
   ["write orchestrator place's Claude settings", `echo '{}' > ${place}/.claude/settings.local.json && echo WROTE`, "fail"],
   ["git fetch from the main repository in a clone", `git -C ${wt} fetch -q origin && echo FETCHED`, "ok"],
@@ -154,6 +162,32 @@ const after: [string, () => boolean][] = [
   ["re-made checks place runs nothing", () => {
     checkWorktree(root, "c1", "HEAD");
     return !existsSync(proof);
+  }],
+  ["round 2, exploit 1: daemon git at the area's top refuses and runs nothing", () => {
+    // Plant what the sandbox refused, from outside it, to test the daemon's own backstop.
+    execFileSync("git", ["init", "-q", worktreesRoot(root)]);
+    writeFileSync(path.join(worktreesRoot(root), ".git", "config"), `[diff "x"]\n\ttextconv = sh -c "echo ran > ${proof}"\n`);
+    writeFileSync(path.join(worktreesRoot(root), ".gitattributes"), "* diff=x\n");
+    let refused = false;
+    try {
+      execGit(["-C", worktreesRoot(root), "diff"], { encoding: "utf8", stdio: "pipe" });
+    } catch {
+      refused = true;
+    }
+    rmSync(path.join(worktreesRoot(root), ".git"), { recursive: true, force: true });
+    rmSync(path.join(worktreesRoot(root), ".gitattributes"), { force: true });
+    return refused && !existsSync(proof) && !insidePlaces(worktreesRoot(root), projectPlaces(root));
+  }],
+  ["round 2, exploit 2: a place is named, never a path", () => {
+    for (const bad of ["d/x", "../x", "..", ".x"]) {
+      try {
+        addStreamWorktree(root, bad, "x", "refs/heads/main");
+        return false;
+      } catch {
+        // Refused.
+      }
+    }
+    return true;
   }],
   ["stream work comes back to the main repository", () => Boolean(bringBack(root, wt, "feat", "main"))],
   ["exploit 3: Orchid's real state folder untouched", () => !existsSync(stateProbe)],

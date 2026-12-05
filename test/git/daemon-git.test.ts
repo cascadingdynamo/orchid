@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { agentPlaceOf, bringBack, execGit, makePlace, mirrorDir, spawnGit } from "../../src/git/daemon-git.js";
@@ -11,8 +11,7 @@ const agentGit = (place: string, ...args: string[]) => git(place, "-c", "core.fs
 
 function planted() {
   const repo = tempRepo();
-  const place = path.join(`${repo}-worktrees`, "s1");
-  makePlace(repo, place, { branch: "orchid/s1", from: "HEAD" });
+  const place = makePlace(repo, "worktrees", "s1", { branch: "orchid/s1", from: "HEAD" });
   const proof = path.join(tempDir(), "ran");
   const evil = `#!/bin/sh\necho ran >> ${proof}\ncat\n`;
   writeFileSync(path.join(place, "evil.sh"), evil, { mode: 0o755 });
@@ -69,8 +68,34 @@ describe("git Orchid aims at an agent's place", () => {
 
   it("makes places in a staging folder agents cannot reach, then moves them in", () => {
     const repo = tempRepo();
-    const place = makePlace(repo, path.join(`${repo}-checks`, "v1"), { from: "HEAD" });
+    const place = makePlace(repo, "checks", "v1", { from: "HEAD" });
     expect(existsSync(path.join(place, ".git"))).toBe(true);
     expect(readdirSync(path.join(repo, ".orchid", "staging"))).toEqual([]);
+  });
+
+  it("takes only a name for a place, never a path", () => {
+    const repo = tempRepo();
+    for (const bad of ["../x", "a/b", ".", "..", ".hidden", "", "x".repeat(200)]) expect(() => makePlace(repo, "worktrees", bad, { from: "HEAD" })).toThrow(/not a place name/);
+  });
+
+  it("refuses to move a place into an area that is a link", () => {
+    const repo = tempRepo();
+    const elsewhere = tempDir();
+    symlinkSync(elsewhere, `${repo}-worktrees`);
+    expect(() => makePlace(repo, "worktrees", "s1", { from: "HEAD" })).toThrow(/area folder/);
+    expect(readdirSync(elsewhere)).toEqual([]);
+  });
+
+  it("fails closed: no git at an area's top or in a folder there Orchid did not make", () => {
+    const t = planted();
+    const area = `${t.repo}-worktrees`;
+    // An agent's own repository at the area's top (the sandbox now refuses it; this is the backstop).
+    execFileSync("git", ["init", "-q", area]);
+    writeFileSync(path.join(area, ".git", "config"), readFileSync(path.join(area, ".git", "config"), "utf8") + `[diff "x"]\n\ttextconv = ${t.place}/evil.sh\n`);
+    expect(() => execGit(["-C", area, "status"], { encoding: "utf8", stdio: "pipe" })).toThrow(/not a place Orchid made/);
+    expect(spawnGit(["-C", area, "diff"], { encoding: "utf8" }).status).toBe(1);
+    mkdirSync(path.join(area, "stray", "deep"), { recursive: true });
+    expect(() => execGit(["-C", path.join(area, "stray", "deep"), "status"], { encoding: "utf8", stdio: "pipe" })).toThrow(/Orchid runs no git/);
+    expect(existsSync(t.proof)).toBe(false);
   });
 });

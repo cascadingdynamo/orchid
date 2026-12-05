@@ -324,7 +324,7 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
     }
   }
   if (context.restricted && place) {
-    const t = restrictedTier(command, { place, cwd, allow: config.agentSandbox?.restricted.allow ?? [], hookCommand: config.hookCommand, root: context.root });
+    const t = restrictedTier(command, { place, cwd, allow: config.agentSandbox?.restricted.allow ?? [], hookCommand: config.hookCommand });
     if (t.tier === "never") return { allow: false, reason: `Orchid denied this command: ${t.problem}` };
     if (t.tier === "ask") {
       return {

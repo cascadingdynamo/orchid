@@ -13,7 +13,7 @@ describe("snapshots of agents' clones", () => {
   it("keeps an amended commit of a clone after its reflog is expired, and puts its branch back without running the clone's hooks", () => {
     const root = tempRepo();
     const place = path.join(worktreesRoot(root), "s1");
-    addStreamWorktree(root, place, "orchid/s1", "HEAD");
+    addStreamWorktree(root, "s1", "orchid/s1", "HEAD");
     writeFileSync(path.join(place, "a.txt"), "one\n");
     agentGit(place, "add", "a.txt");
     agentGit(place, "commit", "-qm", "original");
@@ -35,8 +35,8 @@ describe("snapshots of agents' clones", () => {
     const root = tempRepo();
     const a = path.join(worktreesRoot(root), "a");
     const b = path.join(worktreesRoot(root), "b");
-    addStreamWorktree(root, a, "orchid/a", "HEAD");
-    addStreamWorktree(root, b, "orchid/b", "HEAD");
+    addStreamWorktree(root, "a", "orchid/a", "HEAD");
+    addStreamWorktree(root, "b", "orchid/b", "HEAD");
     writeFileSync(path.join(b, "draft.md"), "b's only copy\n");
     // Agent a is about to run a command (say node -e that removes b's folder).
     before(root, a, DEFAULT_CONFIG, (err) => {

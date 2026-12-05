@@ -1,5 +1,5 @@
 import { execGit, spawnGit } from "../git/daemon-git.js";
-import { addStreamWorktree, baseStart } from "../git/admin.js";
+import { addStreamWorktree, baseStart, streamPlaceName } from "../git/admin.js";
 import { worktreesRoot } from "../authority/sandbox.js";
 import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
 import { streamSandbox } from "../sandbox/sandbox.js";
@@ -1139,7 +1139,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // Orchid makes the stream's place (agents' sandbox cannot): its own clone under
       // <project>-worktrees/ (src/git/admin.ts).
       const worktree: string | undefined = opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined;
-      if (opts.branch && worktree && !existsSync(worktree)) addStreamWorktree(p.paths.root, worktree, opts.branch, baseStart(p.paths.root, baseOf(config), remoteOf(config)));
+      if (worktree && opts.branch && !existsSync(worktree)) {
+        // A place Orchid makes: agents choose only its name, and Orchid computes the path.
+        const at = streamPlaceName(p.paths.root, worktree);
+        if ("problem" in at) {
+          deps.err(`Refused: ${at.problem}.`);
+          taskExit = 1;
+          return;
+        }
+        addStreamWorktree(p.paths.root, at.name, opts.branch, baseStart(p.paths.root, baseOf(config), remoteOf(config)));
+      }
       const created = p.ledger.addStream({
         id: name,
         display_name: opts.display,

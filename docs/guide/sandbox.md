@@ -27,9 +27,11 @@ The settings are built in `src/authority/sandbox.ts`:
   - A sandboxed command still goes through Orchid's checks.
   - If the sandbox cannot start, the session does not start.
 - **Writes are allowed only in:**
-  - `<project>-worktrees/`, where each stream's own clone lives, with the orchestrator's own
-    place, `.orchestrator`;
-  - `<project>-checks/`, the clones that checking agents work in;
+  - each place Orchid made in `<project>-worktrees/` (a stream's own clone, and the orchestrator's
+    own place, `.orchestrator`) and in `<project>-checks/` (checking agents' clones). The two
+    folders themselves are read-only: only Orchid creates places, so an agent cannot add a folder,
+    a link or a `.git` at their top. The list is made again before every command, so a place made
+    mid-session is writable from its first command;
   - the temp folder;
   - agents' own package caches (`<project>-worktrees/.agent-cache`, set through
     `npm_config_cache`, `XDG_CACHE_HOME` and similar variables);
@@ -37,15 +39,17 @@ The settings are built in `src/authority/sandbox.ts`:
 - **Writes are refused for:**
   - the whole main checkout, its `.git` and `.orchid/` (the ledger, the lock, `backup.git`)
     included;
-  - the Claude Code files of the orchestrator's place (.claude/, .mcp.json, CLAUDE.md), which
-    its session reads.
+  - the Claude Code files of the orchestrator's place (.claude/, .mcp.json, CLAUDE.md,
+    CLAUDE.local.md), which its session reads. Orchid creates any that are missing, so none can be
+    added either.
 - **Reads are refused for:**
   - your logins: ssh, gpg, cloud CLIs, gh/glab/tea, git credentials, `.netrc`, `.npmrc`, `.pypirc`,
     keyrings, `pass`, Claude Code's credentials and Orchid's own secrets;
   - `~/.claude` (every session's transcripts and your settings), apart from the shell snapshots
     Claude Code itself needs;
   - Orchid's machine state (`~/.local/state/orchid`: the job queue, usage readings, update
-    requests), and the daemon's mirrors of agents' clones;
+    requests), the daemon's mirrors of agents' clones, and `.orchid/staging`, where Orchid builds
+    new places;
   - the folder your other projects sit in (when it is under your home folder);
   - your `agentSandbox.extraDenyRead` paths.
 
@@ -119,10 +123,15 @@ there is. So more of it needs you:
     `orchid` itself;
   - the exact commands you list in `agentSandbox.restricted.allow`. The text must match exactly,
     apart from spaces. There are no patterns.
-  - A listed command that runs what project files define (`npm test`, `make`, `pytest`, `cargo`...)
-    runs without asking only while those files (package.json and its lockfile, Makefile,
-    pyproject.toml and the like) are the same in the agent's place as in the main checkout. If the
-    agent changed them, it asks again, recommending Deny.
+  - The list may not name a command that runs project code: package scripts and runners
+    (`npm test`, `make`, `pytest`, `cargo`, `vitest`, `eslint`...), interpreters (`node`, `python`,
+    `bash`...), or any program given by a path (./build.sh, node_modules/.bin/...). Orchid
+    refuses such an entry when it loads the config. An agent can change the code those commands run
+    (a test file, a script, `node_modules`) just before each run, so without the sandbox each run
+    is asked. This is the cost of restricted mode: tests and builds need your yes every time.
+  - Git's reading subcommands ask too when the agent's repository names programs for git to run:
+    hooks (`core.hooksPath`, as husky sets, or files in `.git/hooks`), fsmonitor, filters, textconv
+    and the like.
 - **Never runs, even if you allow it:**
   - writing outside the agent's own worktree (or the temp folder);
   - reading your logins;
@@ -131,8 +140,9 @@ there is. So more of it needs you:
   - the exact command, the folder it runs in, and the agent and stream;
   - what the command does and why it is risky;
   - Allow or Deny, with a recommendation and why. The recommendation is Deny for the network,
-    package installs, inline code and anything Orchid cannot read. It is Allow only for everyday
-    git steps in the agent's own place.
+    package installs, inline code, project code (allow it only if you wrote or have read that code
+    as it is now) and anything Orchid cannot read. It is Allow only for everyday git steps in a
+    repository with no hooks or programs configured.
 
   Allow covers that one run of that exact command, in that folder, by that agent. The next run asks
   again. While you decide, only that command waits: the agent sees "Waiting for the owner to approve:

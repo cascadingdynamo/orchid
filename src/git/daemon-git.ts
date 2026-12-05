@@ -63,6 +63,43 @@ export function agentPlaceOf(dir: string): AgentPlace | undefined {
   return undefined;
 }
 
+/**
+ * The agents' area `dir` is in or is (`<project>-worktrees` or `<project>-checks` itself, or
+ * anything below), by path alone. Agents can write below an area, so Orchid runs git there only
+ * pinned to a place it made.
+ */
+export function agentAreaOf(dir: string): { root: string; area: string } | undefined {
+  const full = real(dir);
+  for (let at = full; path.dirname(at) !== at; at = path.dirname(at)) {
+    const name = path.basename(at);
+    for (const [suffix] of AREAS) {
+      if (!name.endsWith(suffix) || name.length === suffix.length) continue;
+      const root = path.join(path.dirname(at), name.slice(0, -suffix.length));
+      if (isRealDir(path.join(root, ".git"))) return { root, area: at };
+    }
+  }
+  return undefined;
+}
+
+/** A place's name: letters, digits, dot, dash and underscore; no slashes, not `.` or `..`. Orchid's own places start with a dot. */
+export const PLACE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$/;
+
+export function areaDir(root: string, area: AgentPlace["area"]): string {
+  return path.join(path.dirname(root), `${path.basename(root)}-${area}`);
+}
+
+/** The places in an area: its real folders (never links), Orchid's cache aside. */
+export function placesIn(root: string, area: AgentPlace["area"]): string[] {
+  const dir = areaDir(root, area);
+  try {
+    return readdirSync(dir)
+      .filter((n) => n !== ".agent-cache" && isRealDir(path.join(dir, n)))
+      .map((n) => path.join(dir, n));
+  } catch {
+    return [];
+  }
+}
+
 export function mirrorDir(p: AgentPlace): string {
   return path.join(p.root, ".orchid", "mirrors", `${p.area}-${path.basename(p.place)}.git`);
 }
@@ -290,8 +327,17 @@ export function gitInvocation(args: string[], cwd: string | undefined, env: Node
     }
     return { args, env: baseEnv(env) };
   }
-  const places = repoDirs(args, at, env).map(agentPlaceOf);
+  const dirs = repoDirs(args, at, env);
+  const places = dirs.map(agentPlaceOf);
   const place = places.find(Boolean);
+  // Fail closed: a folder in an agents' area that is not one of its places (the area itself, a
+  // link, a folder an agent made) runs no git at all.
+  const stray = dirs.find((d, i) => {
+    if (!agentAreaOf(d)) return false;
+    const p = places[i];
+    return !p || path.dirname(p.place) !== real(areaDir(p.root, p.area)) || !PLACE_NAME.test(path.basename(p.place)) && path.basename(p.place) !== ".orchestrator";
+  });
+  if (stray) throw new Error(`Orchid runs no git in ${stray}: it is in the agents' area but not a place Orchid made.`);
   if (!place) return { args, env: baseEnv(env) };
   if (places.some((p) => p && p.place !== place.place)) throw new Error("Orchid runs no git across two agents' places at once.");
   const pinned = baseEnv(env);
@@ -336,12 +382,18 @@ export function bringBack(root: string, place: string, branch: string, base: str
 }
 
 /**
- * Make an agent's place: a clone of the main repository, built where agents cannot reach
- * (`.orchid/staging`) and moved into place, so nothing an agent plants is there before Orchid
- * hands it over. `branch` is checked out (made from `from` when new), else `from` detached.
+ * Make an agent's place `<project>-<area>/<name>`: a clone of the main repository, built where
+ * agents cannot reach (`.orchid/staging`, unreadable in the sandbox) and moved into place. Agents
+ * choose only the name; Orchid computes the path. The area is not agent-writable (each place in
+ * it is), so nothing can swap a link in on the way, and the area's real path is checked again just
+ * before the move. `branch` is checked out (made from `from` when new), else `from` detached.
  */
-export function makePlace(root: string, dest: string, opts: { branch?: string; from: string }): string {
-  const staging = path.join(root, ".orchid", "staging", `${path.basename(dest)}-${process.pid}-${Date.now()}`);
+export function makePlace(root: string, area: AgentPlace["area"], name: string, opts: { branch?: string; from: string; own?: boolean }): string {
+  const valid = PLACE_NAME.test(name) || (opts.own === true && /^\.[a-z][a-z0-9-]{0,40}$/.test(name));
+  if (!valid) throw new Error(`"${name}" is not a place name: use letters, digits, ".", "-" and "_", with no slashes.`);
+  const areaPath = areaDir(root, area);
+  const dest = path.join(areaPath, name);
+  const staging = path.join(root, ".orchid", "staging", `${area}-${name}-${process.pid}-${Date.now()}`);
   mkdirSync(path.dirname(staging), { recursive: true });
   try {
     const sha = plain(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", `${opts.from}^{commit}`], root);
@@ -353,19 +405,18 @@ export function makePlace(root: string, dest: string, opts: { branch?: string; f
     const wt = ["--git-dir", path.join(staging, ".git"), "--work-tree", staging];
     if (opts.branch) plain([...wt, "checkout", "-q", "-B", opts.branch, want], root);
     else plain([...wt, "checkout", "-q", "--detach", want], root);
-    mkdirSync(path.dirname(dest), { recursive: true });
-    if (existsSync(dest)) rmSync(dest, { recursive: true, force: true });
-    try {
-      // Beside the project, as a rule on the same disk: a move keeps it whole.
-      renameSync(staging, dest);
-    } catch {
-      execFileSync("cp", ["-a", staging, dest]);
-    }
+    if (!existsSync(areaPath)) mkdirSync(areaPath);
+    const expected = path.join(real(path.dirname(root)), path.basename(areaPath));
+    if (!lstatSync(areaPath).isDirectory() || realpathSync(areaPath) !== expected) throw new Error(`${areaPath} is not the agents' area folder Orchid made.`);
+    // rmSync removes a link itself, never what it points to.
+    rmSync(dest, { recursive: true, force: true });
+    if (realpathSync(areaPath) !== expected) throw new Error(`${areaPath} changed while Orchid made ${name}.`);
+    // Beside the project, as a rule on the same disk; a move across disks fails rather than copy.
+    renameSync(staging, dest);
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
   // A mirror of an earlier place of this name is stale.
-  const p = agentPlaceOf(dest);
-  if (p) rmSync(mirrorDir(p), { recursive: true, force: true });
+  rmSync(mirrorDir({ root, place: dest, area }), { recursive: true, force: true });
   return dest;
 }

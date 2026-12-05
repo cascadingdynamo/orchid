@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, symlinkSync, writeFileSync, chmodSync } from "no
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { asAgentCall } from "../../src/authority/applied.js";
-import { projectPlaces } from "../../src/authority/places.js";
+import { insidePlaces, projectPlaces } from "../../src/authority/places.js";
 import { runThroughDaemon } from "../../src/cli/agent-client.js";
 import { loadConfig } from "../../src/config.js";
 import { agentCliHandler } from "../../src/daemon/agent-call.js";
@@ -58,11 +58,15 @@ describe("an agent's paths stay inside the project", () => {
     ledger.close();
   });
 
-  it("accepts a git worktree of the project and the <project>-checks folder", async () => {
+  it("accepts a git worktree of the project and the places in <project>-checks, never the areas themselves", async () => {
     const t = await project();
     const wt = addWorktree(t.repo, "wt");
     expect((await t.agent(["agent", "register", "--role", "worker", "--worktree", wt])).code).toBe(0);
-    expect(projectPlaces(wt)).toContain(`${t.repo}-checks`);
+    mkdirSync(path.join(`${t.repo}-checks`, "v1"), { recursive: true });
+    expect(projectPlaces(wt)).toContain(path.join(`${t.repo}-checks`, "v1"));
+    expect(projectPlaces(wt)).not.toContain(`${t.repo}-checks`);
+    expect(insidePlaces(`${t.repo}-checks`, projectPlaces(t.repo))).toBe(false);
+    expect(insidePlaces(path.join(`${t.repo}-worktrees`, "new"), projectPlaces(t.repo))).toBe(false);
   });
 
   it("refuses config paths that point outside the project, in an agent's command", () => {

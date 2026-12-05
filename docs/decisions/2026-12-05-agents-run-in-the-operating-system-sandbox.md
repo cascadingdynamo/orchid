@@ -74,9 +74,16 @@ lost, and getting it back.
   read-only to agents. It counts as the main checkout for who-is-calling (`isMainPlace`).
 - **Snapshots before every file-changing tool call, of every agent place.** One agent deleting
   another's place loses nothing. `~/.claude` and Orchid's machine state are unreadable to agents.
-- **Restricted mode.** A listed project command (`npm test`) asks again when the agent's copy of
-  the files defining it differs from the main checkout. Questions recommend Deny unless the command
-  is an everyday git step.
+- **Restricted mode.** Any command that runs project code (runners, package scripts, interpreters,
+  a program by path) is asked on every run, and `restricted.allow` may not name one (refused at
+  config load). Git asks with Deny when the repository names hooks or programs. Questions recommend
+  Deny unless the command is an everyday git step with none configured.
+- **Second review, by class.**
+  - Git that Orchid runs fails closed for any folder in an agents' area that is not a place Orchid
+    made, the area itself included.
+  - The sandbox writes only places, not the areas.
+  - Agents name a place; Orchid computes its path and moves it in after rechecking the area's real
+    path. There is no copy fallback, and staging is unreadable to agents.
 
 ## Not covered
 
