@@ -33,6 +33,7 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
 - [Discord](docs/guide/discord.md): the bot, the channels, how you answer questions.
 - [Commands](docs/guide/commands.md): every `orchid` command (generated).
 - [Configuration](docs/guide/configuration.md): `orchid.config.json` and its defaults.
+- [Fresh stream worktrees](docs/guide/worktrees.md): dependencies installed once per worktree.
 - [How we build here](docs/principles.md): Orchid's own principles for modules, interfaces
   and comments; read before adding a module.
 - [Building well](docs/guide/building-well.md): specs for features, the warn-mode standard,
@@ -43,6 +44,8 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
   maintenance, standard checks, and docs that stay true.
 - [GitHub as the record](docs/guide/github.md): issues, milestones, epics and PR links, on
   GitHub, GitLab, Gitea or Forgejo.
+- [Landing streams on main](docs/guide/merging.md): `orchid stream pr`, `orchid stream merge`,
+  required CI checks, and why a local merge to main is refused.
 - [Versions and releases](docs/guide/releases.md): versions from commits, presets (semver,
   calver, tags-only, your own template), `orchid release` and milestone releases.
 - [Updating Orchid](docs/guide/updates.md): `orchid update`, rollback, Claude Code versions.
@@ -52,7 +55,7 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
 ## Developing Orchid
 
 ```sh
-npm install && npm run build && npm link
+npm install && npm link   # dist/ is committed; after changing src/, `npm run compile` and commit dist/
 npm test               # vitest; no test needs the network, Discord or a Claude login
 npm run typecheck
 orchid docs check      # these docs against the code

@@ -1,0 +1,105 @@
+import { mkdirSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import Database from "../db/sqlite.js";
+/**
+ * The Claude account, shared by every project on the machine. Usage limits belong to the account,
+ * not a project, so the readings, a reached limit and each project's open streams live in one
+ * database outside any project (next to the job queue). `orchid supervise` sets ORCHID_ACCOUNT_DB
+ * for itself and its sessions; without it, as in tests, each project paces alone.
+ */
+export function defaultAccountDbPath(env = process.env) {
+    if (env.ORCHID_ACCOUNT_DB)
+        return env.ORCHID_ACCOUNT_DB;
+    if (process.platform === "win32" && env.LOCALAPPDATA)
+        return path.join(env.LOCALAPPDATA, "orchid", "account.db");
+    return path.join(env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "orchid", "account.db");
+}
+/** A claim older than this is from a project that stopped; it is ignored. */
+export const CLAIM_TTL_MS = 15 * 60_000;
+export class Account {
+    db;
+    constructor(file) {
+        mkdirSync(path.dirname(file), { recursive: true });
+        this.db = new Database(file);
+        this.db.pragma("journal_mode = WAL");
+        this.db.pragma("busy_timeout = 5000");
+        this.db.exec(`
+      CREATE TABLE IF NOT EXISTS readings (window TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS claims (root TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
+    `);
+    }
+    saveReading(r) {
+        this.db.prepare("INSERT INTO readings (window, value) VALUES (?, ?) ON CONFLICT(window) DO UPDATE SET value = excluded.value").run(r.window ?? "usage", JSON.stringify(r));
+    }
+    readings() {
+        return this.db.prepare("SELECT value FROM readings").all().map((x) => JSON.parse(x.value));
+    }
+    /** The account reached its limit until `resumeAt` (ms or ISO); undefined clears it. */
+    setLimit(resumeAt) {
+        if (resumeAt !== undefined)
+            this.db.prepare("INSERT INTO state (key, value) VALUES ('limit', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(new Date(resumeAt).toISOString());
+        else
+            this.db.prepare("DELETE FROM state WHERE key = 'limit'").run();
+    }
+    /** When the account's limit resets, if it is reached now. */
+    limitedUntil(now = Date.now()) {
+        const row = this.db.prepare("SELECT value FROM state WHERE key = 'limit'").get();
+        return row && Date.parse(row.value) > now ? row.value : undefined;
+    }
+    claim(c, now = Date.now()) {
+        const value = JSON.stringify({ ...c, updated: new Date(now).toISOString() });
+        this.db.prepare("INSERT INTO claims (root, value, updated) VALUES (?, ?, ?) ON CONFLICT(root) DO UPDATE SET value = excluded.value, updated = excluded.updated").run(c.root, value, now);
+    }
+    /** Claims from projects that reported recently. */
+    claims(now = Date.now()) {
+        return this.db.prepare("SELECT value FROM claims WHERE updated >= ?").all(now - CLAIM_TTL_MS).map((x) => JSON.parse(x.value));
+    }
+    close() {
+        this.db.close();
+    }
+}
+const open = new Map();
+/** The account named by ORCHID_ACCOUNT_DB, or undefined when it is not set. */
+export function accountFromEnv(env = process.env) {
+    const file = env.ORCHID_ACCOUNT_DB;
+    if (!file)
+        return undefined;
+    let a = open.get(file);
+    if (!a) {
+        a = new Account(file);
+        open.set(file, a);
+    }
+    return a;
+}
+/** Each active project's fair share of `total` slots, by weight. Active: it holds a slot or wants one. */
+export function fairShares(total, claims) {
+    const active = claims.filter((c) => c.open > 0 || c.wanting);
+    const weight = active.reduce((s, c) => s + Math.max(0, c.share), 0) || 1;
+    return new Map(active.map((c) => [c.root, (total * Math.max(0, c.share)) / weight]));
+}
+/**
+ * May project `me` open one more stream, given every project's claim? Slots are shared up to
+ * `total`. Free slots go first to the waiting projects furthest below their fair share, and
+ * between equals to the higher priority: `me` may open when fewer waiting projects are ahead of
+ * it than there are free slots. A project alone takes what is free (borrowing); nothing is taken
+ * back from a borrower, and slots return to the line as streams end.
+ */
+export function accountAllows(me, claims, total) {
+    const all = [...claims.filter((c) => c.root !== me.root), { ...me, wanting: true }];
+    const used = all.reduce((s, c) => s + c.open, 0);
+    const free = total - used;
+    if (free <= 0) {
+        const others = all.filter((c) => c.root !== me.root && c.open > 0).map((c) => `${c.name} ${c.open}`);
+        return { ok: false, reason: `the account's ${total} stream slots are all in use${others.length ? ` (${others.join(", ")}, ${me.name} ${me.open})` : ""}` };
+    }
+    const shares = fairShares(total, all);
+    const deficit = (c) => (shares.get(c.root) ?? 0) - c.open;
+    const line = all.filter((c) => c.wanting).sort((x, y) => deficit(y) - deficit(x) || y.priority - x.priority || x.name.localeCompare(y.name));
+    const at = line.findIndex((c) => c.root === me.root);
+    if (at < free)
+        return { ok: true };
+    const ahead = line.slice(0, at).map((c) => `${c.name} (${deficit(c) > deficit(me) ? `${c.open} of its ${(shares.get(c.root) ?? 0).toFixed(1)}-slot share` : "higher priority"})`);
+    return { ok: false, reason: `${free} of the account's ${total} slots ${free === 1 ? "is" : "are"} free, and ${ahead.join(", ")} ${ahead.length === 1 ? "is" : "are"} ahead of ${me.name} (${me.open} of its ${(shares.get(me.root) ?? 0).toFixed(1)}-slot share)` };
+}

@@ -86,6 +86,15 @@ describe("modularity", () => {
     expect(run(repo).map((f) => f.kind).sort()).toEqual(["third-copy", "third-copy"]);
   });
 
+  it("ignores committed build output (dist/) that mirrors the source, as subject and as corpus", () => {
+    const repo = repoWithAreas();
+    write(repo, "dist/parse/table.js", `export function table(input) {\n${BLOCK}}\n`);
+    write(repo, "dist/parse/index.js", 'export { table } from "./table.js";\n');
+    write(repo, "dist/parse/shape.d.ts", "export interface Shape {\n  area(): number;\n}\n");
+    commit(repo);
+    expect(run(repo)).toEqual([]);
+  });
+
   it("flags imports of another area's internals when it has a public entry", () => {
     const repo = repoWithAreas();
     write(repo, "src/ui/a.ts", 'import { table } from "../parse/table.js";\nexport const a = table;\n');

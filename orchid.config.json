@@ -1,6 +1,9 @@
 {
   "enforcement": "warn",
   "maxStreams": 3,
+  "jobKinds": {
+    "build": { "pool": "heavy", "patterns": ["npm run compile"], "minFreeMb": 2400, "maxWaitMinutes": 20 }
+  },
   "rules": [
     "CLAUDE.md"
   ],
@@ -20,5 +23,15 @@
   "github": {
     "repo": "cascadingdynamo/orchid",
     "dryRun": false
+  },
+  "worktreeSetup": [
+    "npm ci"
+  ],
+  "merge": {
+    "requiredChecks": [
+      "ubuntu-latest · Node 22",
+      "ubuntu-latest · Node 24",
+      "ubuntu-latest · Node 26"
+    ]
   }
 }

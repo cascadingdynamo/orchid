@@ -2,6 +2,9 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
+import { CONFIG_FILE, laneMinimum, loadConfig } from "../../src/config.js";
+import { initProject } from "../../src/init.js";
+import { TEMPLATES, type TemplateName } from "../../src/templates.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { formatChecks, runDoctor } from "../../src/setup/doctor.js";
 import { parseEnv, readEnvFile, withOrchidEnv, writeEnvFile } from "../../src/setup/env.js";
@@ -158,5 +161,39 @@ describe("a folder that is not a git repository yet", () => {
     expect(code).toBe(1);
     expect(err.join("\n")).toMatch(/Run `git init` here/);
     expect(existsSync(path.join(dir, ".git"))).toBe(false);
+  });
+});
+
+describe("configs Orchid writes", () => {
+  it("every init preset writes a config that loadConfig accepts", () => {
+    for (const template of Object.keys(TEMPLATES) as TemplateName[]) {
+      const repo = tempRepo();
+      initProject({ root: repo, template });
+      expect(existsSync(path.join(repo, CONFIG_FILE)), template).toBe(true);
+      expect(() => loadConfig(repo), template).not.toThrow();
+      const config = loadConfig(repo);
+      expect(config.maxStreams, template).toBeGreaterThanOrEqual(laneMinimum(config.lanes));
+    }
+  });
+
+  it("AC4: init drafts worktreeSetup from the lockfile (package-lock: npm ci; none: no command) and loadConfig accepts it", () => {
+    for (const template of Object.keys(TEMPLATES) as TemplateName[]) {
+      const withLock = tempRepo();
+      writeFileSync(path.join(withLock, "package-lock.json"), "{}\n");
+      initProject({ root: withLock, template });
+      expect(loadConfig(withLock).worktreeSetup, template).toEqual(["npm ci"]);
+
+      const bare = tempRepo();
+      initProject({ root: bare, template });
+      expect(loadConfig(bare).worktreeSetup, template).toEqual([]);
+    }
+  });
+
+  it("refuses a worktreeSetup that is not a list of commands", () => {
+    for (const bad of ["npm ci", [""], [3]]) {
+      const repo = tempRepo();
+      writeFileSync(path.join(repo, CONFIG_FILE), JSON.stringify({ worktreeSetup: bad }));
+      expect(() => loadConfig(repo), JSON.stringify(bad)).toThrow(/worktreeSetup must be a list of commands/);
+    }
   });
 });

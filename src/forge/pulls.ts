@@ -1,0 +1,209 @@
+import type { CheckRun } from "../github/ci.js";
+import { execRunner, type CliRunner } from "./cli.js";
+
+/**
+ * Pull requests on the forge (merge requests on GitLab), for `orchid stream pr` and
+ * `orchid stream merge`. Agents never run gh, glab or tea themselves; Orchid does, through
+ * this interface, so a stream reaches main only as a PR with green CI (issue #45, ADR #46).
+ */
+export interface PullRequestInfo {
+  number: number;
+  url: string;
+  title: string;
+  body: string;
+  state: "open" | "closed";
+  merged: boolean;
+  /** The branch it comes from and the branch it goes into. */
+  head: string;
+  base: string;
+  /** The commit at the PR's head, whose checks decide whether it may merge. */
+  headSha?: string;
+}
+
+export interface PullRequests {
+  /** The newest PR from `branch`, open or not. */
+  find(branch: string): Promise<PullRequestInfo | undefined>;
+  get(number: number): Promise<PullRequestInfo | undefined>;
+  create(pr: { head: string; base: string; title: string; body: string }): Promise<PullRequestInfo>;
+  update(number: number, patch: { title?: string; body?: string }): Promise<void>;
+  /** Merge it, only if its head is still `sha` (a push after the checks would otherwise slip in). */
+  merge(number: number, sha: string): Promise<void>;
+  /** The checks branch protection requires on `branch`, or undefined when the forge won't say. */
+  requiredChecks(branch: string): Promise<string[] | undefined>;
+}
+
+interface RawGhPull {
+  number: number;
+  html_url: string;
+  title: string;
+  body: string | null;
+  state: "open" | "closed";
+  merged_at: string | null;
+  head: { ref: string; sha: string };
+  base: { ref: string };
+}
+
+const ghPull = (r: RawGhPull): PullRequestInfo => ({
+  number: r.number,
+  url: r.html_url,
+  title: r.title,
+  body: r.body ?? "",
+  state: r.state,
+  merged: !!r.merged_at,
+  head: r.head.ref,
+  base: r.base.ref,
+  headSha: r.head.sha,
+});
+
+/** GitHub through `gh api`. */
+export class GhPullRequests implements PullRequests {
+  constructor(
+    private readonly repo: string,
+    private readonly run: CliRunner = execRunner,
+    private readonly bin = "gh",
+  ) {}
+
+  private async api(args: string[]): Promise<unknown> {
+    const out = await this.run(this.bin, ["api", ...args]);
+    return out.trim() ? JSON.parse(out) : undefined;
+  }
+
+  async find(branch: string): Promise<PullRequestInfo | undefined> {
+    const owner = this.repo.split("/")[0];
+    const rows = (await this.api(["-X", "GET", `repos/${this.repo}/pulls`, "-f", `head=${owner}:${branch}`, "-f", "state=all", "-f", "per_page=5"])) as RawGhPull[];
+    return rows[0] ? ghPull(rows[0]) : undefined;
+  }
+
+  async get(number: number): Promise<PullRequestInfo | undefined> {
+    try {
+      return ghPull((await this.api(["-X", "GET", `repos/${this.repo}/pulls/${number}`])) as RawGhPull);
+    } catch {
+      return undefined;
+    }
+  }
+
+  async create(pr: { head: string; base: string; title: string; body: string }): Promise<PullRequestInfo> {
+    return ghPull((await this.api(["-X", "POST", `repos/${this.repo}/pulls`, "-f", `head=${pr.head}`, "-f", `base=${pr.base}`, "-f", `title=${pr.title}`, "-f", `body=${pr.body}`])) as RawGhPull);
+  }
+
+  async update(number: number, patch: { title?: string; body?: string }): Promise<void> {
+    const args: string[] = [];
+    if (patch.title !== undefined) args.push("-f", `title=${patch.title}`);
+    if (patch.body !== undefined) args.push("-f", `body=${patch.body}`);
+    if (args.length) await this.api(["-X", "PATCH", `repos/${this.repo}/pulls/${number}`, ...args]);
+  }
+
+  async merge(number: number, sha: string): Promise<void> {
+    await this.api(["-X", "PUT", `repos/${this.repo}/pulls/${number}/merge`, "-f", `sha=${sha}`, "-f", "merge_method=merge"]);
+  }
+
+  async requiredChecks(branch: string): Promise<string[] | undefined> {
+    try {
+      const r = (await this.api(["-X", "GET", `repos/${this.repo}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`])) as { contexts?: string[]; checks?: { context: string }[] };
+      const names = [...(r.contexts ?? []), ...(r.checks ?? []).map((c) => c.context)];
+      return names.length ? [...new Set(names)] : undefined;
+    } catch {
+      // Not protected, or this login may not read protection: the config's list stands in.
+      return undefined;
+    }
+  }
+}
+
+/** In-memory PRs for tests. `merge` marks the PR merged and calls `onMerge`, if set. */
+export class FakePullRequests implements PullRequests {
+  readonly prs: PullRequestInfo[] = [];
+  readonly calls: string[] = [];
+  /** What branch protection requires, by branch. */
+  readonly protection = new Map<string, string[]>();
+  /** The head commit each branch's PR reports; default: whatever `headOf` returns. */
+  headOf: (branch: string) => string | undefined = () => undefined;
+  onMerge?: (pr: PullRequestInfo) => void;
+
+  async find(branch: string): Promise<PullRequestInfo | undefined> {
+    this.calls.push(`find ${branch}`);
+    const pr = [...this.prs].reverse().find((p) => p.head === branch);
+    return pr ? this.fresh(pr) : undefined;
+  }
+  async get(number: number): Promise<PullRequestInfo | undefined> {
+    this.calls.push(`get ${number}`);
+    const pr = this.prs.find((p) => p.number === number);
+    return pr ? this.fresh(pr) : undefined;
+  }
+  async create(pr: { head: string; base: string; title: string; body: string }): Promise<PullRequestInfo> {
+    this.calls.push(`create ${pr.head}`);
+    const number = 100 + this.prs.length;
+    const full: PullRequestInfo = { ...pr, number, url: `https://forge.test/pr/${number}`, state: "open", merged: false };
+    this.prs.push(full);
+    return this.fresh(full);
+  }
+  async update(number: number, patch: { title?: string; body?: string }): Promise<void> {
+    this.calls.push(`update ${number}`);
+    const pr = this.prs.find((p) => p.number === number);
+    if (!pr) throw new Error(`No PR #${number}`);
+    Object.assign(pr, Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)));
+  }
+  async merge(number: number, sha: string): Promise<void> {
+    this.calls.push(`merge ${number} ${sha}`);
+    const pr = this.prs.find((p) => p.number === number);
+    if (!pr) throw new Error(`No PR #${number}`);
+    if (this.fresh(pr).headSha !== sha) throw new Error(`Head of #${number} moved`);
+    pr.merged = true;
+    pr.state = "closed";
+    pr.headSha = sha;
+    this.onMerge?.({ ...pr });
+  }
+  async requiredChecks(branch: string): Promise<string[] | undefined> {
+    return this.protection.get(branch);
+  }
+  /** An open PR follows its branch; a merged or closed one keeps the head it had. */
+  private fresh(pr: PullRequestInfo): PullRequestInfo {
+    return { ...pr, headSha: pr.state === "open" ? (this.headOf(pr.head) ?? pr.headSha) : pr.headSha };
+  }
+}
+
+/** A push the forge refused because the branch is protected: expected for main, never retried. */
+export function protectedRejection(text: string): boolean {
+  return /protected branch|GH006|GH013|repository rule|must be made through a pull request|pre-receive hook declined|not allowed to push/i.test(text);
+}
+
+const PASSING = new Set(["success", "neutral", "skipped"]);
+
+export interface ChecksState {
+  green: boolean;
+  passed: string[];
+  failed: string[];
+  pending: string[];
+  /** Required checks that have not reported on the commit at all. */
+  missing: string[];
+}
+
+/**
+ * Whether a commit's checks allow it into main. With a required list, each named check must
+ * have passed (a rerun that passed counts) and others are ignored; without one, every check
+ * that ran must pass, and at least one must have run.
+ */
+export function checksState(runs: CheckRun[], required?: string[]): ChecksState {
+  const byName = new Map<string, CheckRun[]>();
+  for (const r of runs) byName.set(r.name, [...(byName.get(r.name) ?? []), r]);
+  const names = required?.length ? required : [...byName.keys()];
+  const s: ChecksState = { green: false, passed: [], failed: [], pending: [], missing: [] };
+  for (const name of names) {
+    const mine = byName.get(name);
+    if (!mine?.length) s.missing.push(name);
+    else if (mine.some((r) => r.status !== "completed")) s.pending.push(name);
+    else if (mine.some((r) => PASSING.has(r.conclusion ?? ""))) s.passed.push(name);
+    else s.failed.push(name);
+  }
+  s.green = names.length > 0 && s.passed.length === names.length;
+  return s;
+}
+
+/** "failed: a, b; still running: c; not reported: d", for refusals. */
+export function describeChecks(s: ChecksState): string {
+  const parts = [
+    s.failed.length ? `failed: ${s.failed.join(", ")}` : "",
+    s.pending.length ? `still running: ${s.pending.join(", ")}` : "",
+    s.missing.length ? `not reported: ${s.missing.join(", ")}` : "",
+  ].filter(Boolean);
+  return parts.length ? parts.join("; ") : "no checks ran";
+}

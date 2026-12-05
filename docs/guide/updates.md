@@ -6,7 +6,7 @@
 
 1. fetches and checks that the update is a fast-forward of a clean checkout;
 2. waits for a task boundary, checkpoints the orchestrator and stops it;
-3. installs, builds and smoke-tests the new version;
+3. installs and smoke-tests the new version (there is no build step: `dist/` is committed);
 4. restarts the daemon, and rolls back if any step fails or the new daemon exits within two
    minutes.
 
@@ -32,3 +32,13 @@ like any other.
 
 A rollback restores the ledger from the backup taken before the update. The ledger it replaces
 is kept beside the backups in `.orchid/backups/replaced-<time>/`, not deleted.
+
+## One-time manual update to the committed-dist/ release
+
+Orchid commits its built `dist/` and has no prepare or build script, which npm cannot run for
+`npm install -g github:…` ([#35](https://github.com/cascadingdynamo/orchid/issues/35)). An
+older Orchid still tries to build after fast-forwarding, finds no build script and rolls back,
+so update such a git checkout once by hand, daemon stopped: `git pull --ff-only` (or merge the
+tag), `npm install`, `orchid --version`. Old build output that the new `dist/` lacks may show as
+untracked in `git status`; delete it by hand. A global npm install cannot be reinstalled from
+a tag older than this change.

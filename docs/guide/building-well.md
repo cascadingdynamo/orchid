@@ -57,7 +57,8 @@ rules get overridden most.
 At done, on what the branch adds (gate `modularity`): runs of `modularity.window` (6) lines
 copied from elsewhere, and a third copy of a pattern, which should be extracted; imports of
 another area's internal files when that area has an entry file; and new interfaces with
-methods that no decision note names.
+methods that no decision note names. Build output and generated files (the health exclude
+defaults, such as `dist/`) are skipped, so Orchid's committed `dist/` does not mirror every finding.
 
 ## Comments
 

@@ -1,0 +1,431 @@
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, Events, GatewayIntentBits, GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, ModalBuilder, Partials, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle, MessageFlags, REST, Routes, SlashCommandBuilder, EmbedBuilder, } from "discord.js";
+import { guildAccessMessage } from "./invite.js";
+/** Every Orchid command is a subcommand of this one. */
+export const COMMAND_GROUP = "orchid";
+const STYLES = {
+    primary: ButtonStyle.Primary,
+    secondary: ButtonStyle.Secondary,
+    success: ButtonStyle.Success,
+    danger: ButtonStyle.Danger,
+};
+function rows(buttons) {
+    const out = [];
+    for (let i = 0; i < buttons.length; i += 5) {
+        out.push(new ActionRowBuilder().addComponents(buttons.slice(i, i + 5).map((b) => new ButtonBuilder().setCustomId(b.id).setLabel(b.label).setStyle(STYLES[b.style ?? "secondary"]))));
+    }
+    return out;
+}
+/**
+ * ChatClient backed by discord.js. Not covered by the offline tests; exercise it
+ * locally with `npm run bot` (phase 1) or `orchid supervise` (phase 5).
+ *
+ * Reading #orchestrator messages needs the Message Content privileged intent, which
+ * must also be switched on for the bot in the Discord developer portal.
+ */
+export class DiscordJsChatClient {
+    token;
+    guildId;
+    client;
+    connecting;
+    botName() {
+        return this.client.user?.tag;
+    }
+    constructor(token, guildId) {
+        this.token = token;
+        this.guildId = guildId;
+        this.client = new Client({
+            intents: [
+                GatewayIntentBits.Guilds,
+                GatewayIntentBits.GuildMessages,
+                GatewayIntentBits.MessageContent,
+                // Owner votes on question polls and reactions on Orchid's shortcut posts.
+                GatewayIntentBits.GuildMessagePolls,
+                GatewayIntentBits.GuildMessageReactions,
+            ],
+            // Reactions on messages sent before a restart arrive for uncached messages.
+            partials: [Partials.Message, Partials.Reaction, Partials.User, Partials.Channel],
+        });
+    }
+    /** Idempotent, so several project bots can share one client. */
+    connect() {
+        this.connecting ??= (async () => {
+            const ready = new Promise((resolve) => this.client.once(Events.ClientReady, () => resolve()));
+            await this.client.login(this.token);
+            await ready;
+        })();
+        return this.connecting;
+    }
+    async disconnect() {
+        this.connecting = undefined;
+        await this.client.destroy();
+    }
+    async guildChannels() {
+        try {
+            const guild = await this.client.guilds.fetch(this.guildId);
+            return await guild.channels.fetch();
+        }
+        catch (err) {
+            const message = guildAccessMessage(err, this.guildId, this.client.application?.id);
+            throw message ? new Error(message) : err;
+        }
+    }
+    async resolveChannel(name) {
+        const wanted = name.replace(/^#/, "");
+        const match = (await this.guildChannels()).find((c) => c?.name === wanted && c.type === ChannelType.GuildText);
+        if (!match)
+            throw new Error(`No text channel named #${wanted} in guild ${this.guildId}`);
+        return match.id;
+    }
+    async textChannel(channelId) {
+        const channel = await this.client.channels.fetch(channelId);
+        if (!channel || !channel.isSendable()) {
+            throw new Error(`Channel ${channelId} cannot take messages`);
+        }
+        return channel;
+    }
+    async send(channelId, content) {
+        const sent = await (await this.textChannel(channelId)).send(content);
+        return { id: sent.id };
+    }
+    webhooks = new Map();
+    /** Post as a stream: one "Orchid" webhook per channel, with the stream's name as the username. Needs Manage Webhooks. */
+    async sendAs(channelId, name, content) {
+        let hook = this.webhooks.get(channelId);
+        if (!hook) {
+            const channel = await this.client.channels.fetch(channelId);
+            if (!channel || channel.type !== ChannelType.GuildText)
+                throw new Error(`Channel ${channelId} cannot take webhooks`);
+            const mine = (await channel.fetchWebhooks()).find((w) => w.name === "Orchid" && w.owner?.id === this.client.user?.id);
+            hook = mine ?? (await channel.createWebhook({ name: "Orchid" }));
+            this.webhooks.set(channelId, hook);
+        }
+        const sent = await hook.send({ content, username: name.slice(0, 80), allowedMentions: { parse: [] } });
+        return { id: sent.id };
+    }
+    async sendWithButtons(channelId, content, buttons) {
+        const sent = await (await this.textChannel(channelId)).send({ content, components: rows(buttons) });
+        return { id: sent.id };
+    }
+    async editMessage(channelId, messageId, content, buttons) {
+        const channel = await this.textChannel(channelId);
+        if (!("messages" in channel))
+            throw new Error(`Channel ${channelId} has no messages`);
+        const message = await channel.messages.fetch(messageId);
+        await message.edit(buttons ? { content, components: rows(buttons) } : { content });
+    }
+    async pinMessage(channelId, messageId) {
+        const channel = await this.textChannel(channelId);
+        if (!("messages" in channel))
+            throw new Error(`Channel ${channelId} has no messages`);
+        await (await channel.messages.fetch(messageId)).pin();
+    }
+    onMessage(handler) {
+        this.client.on(Events.MessageCreate, (message) => {
+            if (message.guildId !== this.guildId)
+                return;
+            void Promise.resolve(handler({
+                id: message.id,
+                channelId: message.channelId,
+                authorId: message.author.id,
+                authorIsBot: message.author.bot,
+                content: message.content,
+            })).catch((err) => console.error("message handler failed:", err));
+        });
+    }
+    onButton(handler) {
+        this.client.on(Events.InteractionCreate, (interaction) => {
+            if (!interaction.isButton() || interaction.guildId !== this.guildId)
+                return;
+            void Promise.resolve(handler({
+                customId: interaction.customId,
+                userId: interaction.user.id,
+                channelId: interaction.channelId,
+                messageId: interaction.message.id,
+                reply: async (text) => {
+                    await interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
+                },
+                showForm: async (form) => {
+                    const input = new TextInputBuilder()
+                        .setCustomId("answer")
+                        .setLabel(form.label.slice(0, 45))
+                        .setStyle(TextInputStyle.Paragraph)
+                        .setRequired(true)
+                        .setMaxLength(4000);
+                    if (form.value)
+                        input.setValue(form.value.slice(0, 4000));
+                    const modal = new ModalBuilder()
+                        .setCustomId(form.id)
+                        .setTitle(form.title.slice(0, 45))
+                        .addComponents(new ActionRowBuilder().addComponents(input));
+                    await interaction.showModal(modal);
+                },
+            })).catch((err) => console.error("button handler failed:", err));
+        });
+    }
+    async sendWithSelect(channelId, content, select) {
+        const menu = new StringSelectMenuBuilder()
+            .setCustomId(select.id)
+            .setPlaceholder(select.placeholder)
+            .addOptions(select.options.slice(0, 25).map((o) => ({ label: o.slice(0, 100), value: o.slice(0, 100) })));
+        const sent = await (await this.textChannel(channelId)).send({ content, components: [new ActionRowBuilder().addComponents(menu)] });
+        return { id: sent.id };
+    }
+    onSelect(handler) {
+        this.client.on(Events.InteractionCreate, (interaction) => {
+            if (!interaction.isStringSelectMenu() || interaction.guildId !== this.guildId)
+                return;
+            void Promise.resolve(handler({
+                customId: interaction.customId,
+                userId: interaction.user.id,
+                channelId: interaction.channelId,
+                messageId: interaction.message.id,
+                values: interaction.values,
+                reply: async (text) => {
+                    await interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
+                },
+            })).catch((err) => console.error("select handler failed:", err));
+        });
+    }
+    onFormSubmit(handler) {
+        this.client.on(Events.InteractionCreate, (interaction) => {
+            if (!interaction.isModalSubmit() || interaction.guildId !== this.guildId)
+                return;
+            void Promise.resolve(handler({
+                customId: interaction.customId,
+                userId: interaction.user.id,
+                value: interaction.fields.getTextInputValue("answer"),
+                reply: async (text) => {
+                    await interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
+                },
+            })).catch((err) => console.error("form handler failed:", err));
+        });
+    }
+    async sendPoll(channelId, question, answers, hours, multi) {
+        const sent = await (await this.textChannel(channelId)).send({
+            poll: { question: { text: question.slice(0, 300) }, answers: answers.map((text) => ({ text: text.slice(0, 55) })), duration: hours, allowMultiselect: multi },
+        });
+        return { id: sent.id };
+    }
+    async message(channelId, messageId) {
+        const channel = await this.textChannel(channelId);
+        if (!("messages" in channel))
+            throw new Error(`Channel ${channelId} has no messages`);
+        return channel.messages.fetch(messageId);
+    }
+    async pollResults(channelId, messageId) {
+        const poll = (await this.message(channelId, messageId)).poll;
+        if (!poll)
+            return [];
+        // Answers are keyed by id, 1-based, in the order they were sent.
+        return [...poll.answers.values()].sort((a, b) => a.id - b.id).map((a) => a.voteCount);
+    }
+    async endPoll(channelId, messageId) {
+        const poll = (await this.message(channelId, messageId)).poll;
+        if (poll && !poll.resultsFinalized)
+            await poll.end();
+    }
+    onPollVote(handler) {
+        this.client.on(Events.MessagePollVoteAdd, (answer, userId) => {
+            const message = answer.poll.message;
+            if (message.guildId !== this.guildId)
+                return;
+            void Promise.resolve(handler({ channelId: message.channelId, messageId: message.id, userId, answer: answer.id - 1 })).catch((err) => console.error("poll vote handler failed:", err));
+        });
+    }
+    async addReaction(channelId, messageId, emoji) {
+        await (await this.message(channelId, messageId)).react(emoji);
+    }
+    onReaction(handler) {
+        this.client.on(Events.MessageReactionAdd, (reaction, user) => {
+            if (user.bot || reaction.message.guildId !== this.guildId)
+                return;
+            void Promise.resolve(handler({ channelId: reaction.message.channelId, messageId: reaction.message.id, userId: user.id, emoji: reaction.emoji.name ?? "" })).catch((err) => console.error("reaction handler failed:", err));
+        });
+    }
+    async createScheduledEvent(event) {
+        const guild = await this.client.guilds.fetch(this.guildId);
+        const created = await guild.scheduledEvents.create({
+            name: event.name,
+            scheduledStartTime: new Date(event.start),
+            scheduledEndTime: new Date(event.end),
+            privacyLevel: GuildScheduledEventPrivacyLevel.GuildOnly,
+            entityType: GuildScheduledEventEntityType.External,
+            description: event.description,
+            entityMetadata: { location: event.location },
+        });
+        return { id: created.id };
+    }
+    async registerCommands(commands) {
+        // One `/orchid` command with a subcommand each (`/orchid status`), so the names never
+        // collide with another app's `/status` in the same server (round 3 report).
+        const group = new SlashCommandBuilder().setName(COMMAND_GROUP).setDescription("Orchid: status, questions and control");
+        for (const c of commands) {
+            group.addSubcommand((sub) => {
+                sub.setName(c.name).setDescription(c.description);
+                for (const o of c.options ?? []) {
+                    if (o.type === "integer")
+                        sub.addIntegerOption((x) => x.setName(o.name).setDescription(o.description).setRequired(Boolean(o.required)));
+                    else
+                        sub.addStringOption((x) => x.setName(o.name).setDescription(o.description).setRequired(Boolean(o.required)));
+                }
+                return sub;
+            });
+        }
+        const body = [group.toJSON()];
+        const appId = this.client.application?.id;
+        if (!appId)
+            throw new Error("Connect before registering commands");
+        // Guild commands only: they appear in your server and nowhere else.
+        await new REST().setToken(this.token).put(Routes.applicationGuildCommands(appId, this.guildId), { body });
+    }
+    onCommand(handler) {
+        this.client.on(Events.InteractionCreate, (interaction) => {
+            if (!interaction.isChatInputCommand() || interaction.guildId !== this.guildId || interaction.commandName !== COMMAND_GROUP)
+                return;
+            const sub = interaction.options.data[0];
+            const options = {};
+            for (const o of sub?.options ?? [])
+                options[o.name] = o.value;
+            void Promise.resolve(handler({
+                name: interaction.options.getSubcommand(),
+                userId: interaction.user.id,
+                channelId: interaction.channelId,
+                options,
+                reply: async (text, opts) => {
+                    const flags = opts?.ephemeral ? MessageFlags.Ephemeral : undefined;
+                    const pages = (opts?.embeds ?? []).map((e) => {
+                        const b = new EmbedBuilder().setTitle(e.title.slice(0, 256)).addFields(e.fields.slice(0, 25).map((f) => ({ name: f.name.slice(0, 256), value: f.value.slice(0, 1024) || "-" })));
+                        if (e.footer)
+                            b.setFooter({ text: e.footer.slice(0, 2048) });
+                        return b;
+                    });
+                    await interaction.reply({ content: text ? text.slice(0, 2000) : undefined, embeds: pages.slice(0, 1), flags });
+                    for (const page of pages.slice(1))
+                        await interaction.followUp({ embeds: [page], flags });
+                },
+            })).catch((err) => console.error("command handler failed:", err));
+        });
+    }
+    async forumChannel(id) {
+        const channel = await this.client.channels.fetch(id);
+        if (!channel || channel.type !== ChannelType.GuildForum)
+            throw new Error(`Channel ${id} is not a forum`);
+        return channel;
+    }
+    async createChannel(name, kind, parentId) {
+        const guild = await this.client.guilds.fetch(this.guildId);
+        const type = kind === "forum" ? ChannelType.GuildForum : kind === "category" ? ChannelType.GuildCategory : ChannelType.GuildText;
+        try {
+            const channel = await guild.channels.create({ name, type, ...(parentId ? { parent: parentId } : {}) });
+            return channel.id;
+        }
+        catch (err) {
+            const why = err.message;
+            if (kind === "forum")
+                throw new Error(`Could not create forum ${name} (${why}). Forums need Community mode: Server Settings, Enable Community.`);
+            throw new Error(`Could not create ${kind === "category" ? `category ${name}` : `#${name}`} (${why}). The bot needs Manage Channels.`);
+        }
+    }
+    async channelInfo(id) {
+        let channel;
+        try {
+            channel = await this.client.channels.fetch(id);
+        }
+        catch (err) {
+            // 10003 Unknown Channel: it was deleted. Anything else (network, permissions) is a real error.
+            if (err.code === 10003)
+                return undefined;
+            throw err;
+        }
+        if (!channel || !("guildId" in channel) || channel.guildId !== this.guildId)
+            return undefined;
+        const kind = channel.type === ChannelType.GuildText ? "text" : channel.type === ChannelType.GuildForum ? "forum" : channel.type === ChannelType.GuildCategory ? "category" : "other";
+        const parentId = "parentId" in channel ? (channel.parentId ?? undefined) : undefined;
+        return { id: channel.id, name: "name" in channel ? (channel.name ?? "") : "", kind, parentId };
+    }
+    async resolveCategory(name) {
+        const match = (await this.guildChannels()).find((c) => c?.name === name && c.type === ChannelType.GuildCategory);
+        if (!match)
+            throw new Error(`No category named ${name}`);
+        return match.id;
+    }
+    async moveChannel(id, parentId) {
+        const channel = await this.client.channels.fetch(id);
+        if (!channel || !("setParent" in channel))
+            throw new Error(`Channel ${id} cannot be moved`);
+        await channel.setParent(parentId, { lockPermissions: false });
+    }
+    async forumById(id, tagNames) {
+        let forum = await this.forumChannel(id);
+        const missing = tagNames.filter((t) => !forum.availableTags.some((x) => x.name === t));
+        if (missing.length)
+            forum = await forum.setAvailableTags([...forum.availableTags, ...missing.map((name) => ({ name }))]);
+        return { id: forum.id, tags: Object.fromEntries(forum.availableTags.map((t) => [t.name, t.id])) };
+    }
+    async resolveForum(name, tagNames) {
+        const match = (await this.guildChannels()).find((c) => c?.name === name && c.type === ChannelType.GuildForum);
+        if (!match)
+            throw new Error(`No forum channel named ${name}; turn on Community mode and create it`);
+        let forum = await this.forumChannel(match.id);
+        const missing = tagNames.filter((t) => !forum.availableTags.some((x) => x.name === t));
+        if (missing.length) {
+            forum = await forum.setAvailableTags([...forum.availableTags, ...missing.map((name) => ({ name }))]);
+        }
+        return { id: forum.id, tags: Object.fromEntries(forum.availableTags.map((t) => [t.name, t.id])) };
+    }
+    async createForumPost(forumId, title, content, tagIds) {
+        const forum = await this.forumChannel(forumId);
+        const thread = await forum.threads.create({ name: title, message: { content }, appliedTags: tagIds });
+        return { threadId: thread.id };
+    }
+    async thread(threadId) {
+        const channel = await this.client.channels.fetch(threadId);
+        if (!channel || !channel.isThread())
+            throw new Error(`Channel ${threadId} is not a thread`);
+        return channel;
+    }
+    async setPostTags(threadId, tagIds) {
+        await (await this.thread(threadId)).setAppliedTags(tagIds);
+    }
+    async sendFile(channelId, content, file) {
+        const sent = await (await this.textChannel(channelId)).send({ content, files: [{ attachment: file.path, name: file.name }], allowedMentions: { parse: [] } });
+        return { id: sent.id };
+    }
+    async postFileInThread(threadId, content, file) {
+        await (await this.thread(threadId)).send({ content, files: [{ attachment: file.path, name: file.name }], allowedMentions: { parse: [] } });
+    }
+    /** The forum's "Orchid" webhook (Manage Webhooks), for posting under a stream's name. */
+    async forumHook(forumId) {
+        let hook = this.webhooks.get(forumId);
+        if (!hook) {
+            const forum = await this.forumChannel(forumId);
+            const mine = (await forum.fetchWebhooks()).find((w) => w.name === "Orchid" && w.owner?.id === this.client.user?.id);
+            hook = mine ?? (await forum.createWebhook({ name: "Orchid" }));
+            this.webhooks.set(forumId, hook);
+        }
+        return hook;
+    }
+    async createForumPostAs(forumId, name, title, content, tagIds) {
+        const hook = await this.forumHook(forumId);
+        const sent = await hook.send({ content, username: name.slice(0, 80), threadName: title, appliedTags: tagIds, allowedMentions: { parse: [] } });
+        return { threadId: sent.channelId };
+    }
+    async postInThreadAs(threadId, name, content) {
+        const thread = await this.thread(threadId);
+        if (!thread.parentId)
+            throw new Error(`Thread ${threadId} has no forum`);
+        const hook = await this.forumHook(thread.parentId);
+        // A webhook post does not unarchive a thread the way a bot message does.
+        if (thread.archived)
+            await thread.setArchived(false);
+        await hook.send({ content, username: name.slice(0, 80), threadId, allowedMentions: { parse: [] } });
+    }
+    async postInThread(threadId, content) {
+        await (await this.thread(threadId)).send(content);
+    }
+    async setPostArchived(threadId, archived) {
+        const thread = await this.thread(threadId);
+        if (thread.archived !== archived)
+            await thread.setArchived(archived);
+    }
+}

@@ -1,0 +1,269 @@
+export const AGENT_ROLES = ["orchestrator", "worker"];
+export const AGENT_STATUSES = ["queued", "running", "blocked", "stalled", "paused", "done", "failed", "abandoned"];
+/** Statuses that mean the agent is finished; reconcile leaves these alone. */
+export const TERMINAL_AGENT_STATUSES = ["done", "failed", "abandoned"];
+/**
+ * inbox → planned → ready → running → verifying → done, plus blocked and dropped.
+ * See docs/decisions/ ("Task stages and gates"). `todo` from older ledgers became `ready`.
+ */
+export const TASK_STATUSES = ["inbox", "planned", "ready", "running", "verifying", "blocked", "paused", "done", "dropped"];
+export const LANES_DEFAULT = ["fix", "feature"];
+export const SEVERITIES = ["critical", "normal", "minor"];
+export const RISKS = ["low", "medium", "high"];
+export const STREAM_STATUSES = ["waiting", "open", "review", "merged", "dropped"];
+export const QUESTION_STATUSES = ["open", "answered", "cancelled"];
+export const SESSION_END_REASONS = ["clear", "compact", "crash", "stop", "limit"];
+const inList = (values) => values.map((v) => `'${v}'`).join(", ");
+/**
+ * Ordered migrations. Each runs once, in a transaction, and bumps
+ * PRAGMA user_version to its index + 1. Never edit a released migration;
+ * append a new one.
+ */
+// The lists migration 1 was released with. Later statuses are checked in code (migration 3).
+const V1 = {
+    agentRoles: ["orchestrator", "worker"],
+    agentStatuses: ["queued", "running", "blocked", "stalled", "done", "failed", "abandoned"],
+    taskStatuses: ["todo", "running", "blocked", "done", "dropped"],
+    questionStatuses: ["open", "answered", "cancelled"],
+    endReasons: ["clear", "compact", "crash", "stop"],
+};
+const MIGRATIONS = [
+    `
+  CREATE TABLE agents (
+    id            TEXT PRIMARY KEY,
+    role          TEXT NOT NULL CHECK (role IN (${inList(V1.agentRoles)})),
+    task_id       TEXT,
+    worktree_path TEXT,
+    branch        TEXT,
+    session_id    TEXT,
+    pid           INTEGER,
+    status        TEXT NOT NULL CHECK (status IN (${inList(V1.agentStatuses)})),
+    started_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    last_summary  TEXT
+  );
+
+  CREATE TABLE tasks (
+    id          TEXT PRIMARY KEY,
+    title       TEXT NOT NULL,
+    roadmap_ref TEXT,
+    status      TEXT NOT NULL CHECK (status IN (${inList(V1.taskStatuses)})),
+    owner_agent TEXT,
+    depends_on  TEXT NOT NULL DEFAULT '[]',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+  );
+
+  CREATE TABLE questions (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id           TEXT,
+    text               TEXT NOT NULL,
+    options            TEXT NOT NULL DEFAULT '[]',
+    status             TEXT NOT NULL CHECK (status IN (${inList(V1.questionStatuses)})),
+    answer             TEXT,
+    discord_message_id TEXT,
+    created_at         TEXT NOT NULL,
+    answered_at        TEXT
+  );
+
+  CREATE TABLE sessions (
+    id            TEXT PRIMARY KEY,
+    started_at    TEXT NOT NULL,
+    ended_at      TEXT,
+    end_reason    TEXT CHECK (end_reason IS NULL OR end_reason IN (${inList(V1.endReasons)})),
+    tokens_at_end INTEGER
+  );
+
+  CREATE TABLE events (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts      TEXT NOT NULL,
+    actor   TEXT NOT NULL,
+    kind    TEXT NOT NULL,
+    payload TEXT NOT NULL DEFAULT '{}'
+  );
+
+  CREATE INDEX events_kind ON events (kind, id);
+  CREATE INDEX agents_status ON agents (status);
+  `,
+    // 2: checkpoints written by `orchid checkpoint`, and small supervisor settings.
+    `
+  CREATE TABLE checkpoints (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          TEXT NOT NULL,
+    session_id  TEXT,
+    source      TEXT NOT NULL CHECK (source IN ('agent', 'auto')),
+    note        TEXT NOT NULL,
+    decisions   TEXT NOT NULL DEFAULT '[]',
+    next_steps  TEXT NOT NULL DEFAULT '[]'
+  );
+
+  CREATE TABLE kv (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
+  ALTER TABLE sessions ADD COLUMN compactions INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE sessions ADD COLUMN source TEXT;
+  `,
+    // 3: scheduling design. Status checks move from SQL into code (so new statuses need
+    // no table rebuild), tasks gain queue fields, and streams and runs are added.
+    `
+  CREATE TABLE agents_new (
+    id            TEXT PRIMARY KEY,
+    role          TEXT NOT NULL,
+    task_id       TEXT,
+    worktree_path TEXT,
+    branch        TEXT,
+    session_id    TEXT,
+    pid           INTEGER,
+    status        TEXT NOT NULL,
+    started_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    last_summary  TEXT,
+    stream_id     TEXT,
+    kind          TEXT NOT NULL DEFAULT 'implementer'
+  );
+  INSERT INTO agents_new (id, role, task_id, worktree_path, branch, session_id, pid, status, started_at, updated_at, last_summary)
+    SELECT id, role, task_id, worktree_path, branch, session_id, pid, status, started_at, updated_at, last_summary FROM agents;
+  DROP TABLE agents;
+  ALTER TABLE agents_new RENAME TO agents;
+  CREATE INDEX agents_status ON agents (status);
+
+  CREATE TABLE tasks_new (
+    id          TEXT PRIMARY KEY,
+    title       TEXT NOT NULL,
+    roadmap_ref TEXT,
+    status      TEXT NOT NULL,
+    owner_agent TEXT,
+    depends_on  TEXT NOT NULL DEFAULT '[]',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    lane        TEXT NOT NULL DEFAULT 'feature',
+    severity    TEXT NOT NULL DEFAULT 'normal',
+    priority    INTEGER NOT NULL DEFAULT 0,
+    parent      TEXT,
+    plan_path   TEXT,
+    risk        TEXT,
+    size        TEXT,
+    stream_id   TEXT,
+    issue       INTEGER,
+    milestone   TEXT,
+    seq         INTEGER NOT NULL DEFAULT 0
+  );
+  INSERT INTO tasks_new (id, title, roadmap_ref, status, owner_agent, depends_on, created_at, updated_at, seq)
+    SELECT id, title, roadmap_ref, CASE status WHEN 'todo' THEN 'ready' ELSE status END, owner_agent, depends_on, created_at, updated_at, rowid FROM tasks;
+  DROP TABLE tasks;
+  ALTER TABLE tasks_new RENAME TO tasks;
+
+  CREATE TABLE sessions_new (
+    id            TEXT PRIMARY KEY,
+    started_at    TEXT NOT NULL,
+    ended_at      TEXT,
+    end_reason    TEXT,
+    tokens_at_end INTEGER,
+    compactions   INTEGER NOT NULL DEFAULT 0,
+    source        TEXT,
+    cost_usd      REAL
+  );
+  INSERT INTO sessions_new (id, started_at, ended_at, end_reason, tokens_at_end, compactions, source)
+    SELECT id, started_at, ended_at, end_reason, tokens_at_end, compactions, source FROM sessions;
+  DROP TABLE sessions;
+  ALTER TABLE sessions_new RENAME TO sessions;
+
+  CREATE TABLE streams (
+    id           TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    lane         TEXT NOT NULL,
+    status       TEXT NOT NULL,
+    branch       TEXT,
+    worktree     TEXT,
+    milestone    TEXT,
+    owned_paths  TEXT NOT NULL DEFAULT '[]',
+    depends_on   TEXT NOT NULL DEFAULT '[]',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+  );
+
+  CREATE TABLE runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id     TEXT,
+    stream_id   TEXT,
+    kind        TEXT NOT NULL,
+    command     TEXT NOT NULL,
+    cwd         TEXT NOT NULL,
+    branch      TEXT,
+    commit_sha  TEXT,
+    clean       INTEGER,
+    exit_code   INTEGER,
+    started_at  TEXT NOT NULL,
+    ended_at    TEXT,
+    duration_ms INTEGER,
+    log_path    TEXT
+  );
+  CREATE INDEX runs_task ON runs (task_id, id);
+  `,
+    // 4: bugs by class. One row per failure fingerprint, one hit per time it was seen.
+    `
+  CREATE TABLE bugs (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    fingerprint  TEXT NOT NULL UNIQUE,
+    title        TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'open',
+    task_id      TEXT,
+    stream_id    TEXT,
+    fixed_commit TEXT,
+    fixed_at     TEXT,
+    reopened     INTEGER NOT NULL DEFAULT 0,
+    lesson       TEXT,
+    sample       TEXT,
+    first_seen   TEXT NOT NULL,
+    last_seen    TEXT NOT NULL
+  );
+  CREATE TABLE bug_hits (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    bug_id     INTEGER NOT NULL REFERENCES bugs(id),
+    task_id    TEXT,
+    stream_id  TEXT,
+    run_id     INTEGER,
+    commit_sha TEXT,
+    source     TEXT NOT NULL,
+    flaky      INTEGER NOT NULL DEFAULT 0,
+    at         TEXT NOT NULL
+  );
+  CREATE INDEX bug_hits_bug ON bug_hits (bug_id, id);
+  `,
+    // 5: question types. The asker says what kind of answer it needs; Orchid alone picks the
+    // Discord control for it (see src/ledger/questions.ts).
+    `
+  ALTER TABLE questions ADD COLUMN kind TEXT NOT NULL DEFAULT 'confirm';
+  ALTER TABLE questions ADD COLUMN default_answer TEXT;
+  ALTER TABLE questions ADD COLUMN expires_at TEXT;
+  ALTER TABLE questions ADD COLUMN multi INTEGER NOT NULL DEFAULT 0;
+  UPDATE questions SET kind = 'choose' WHERE options != '[]';
+  `,
+];
+export const SCHEMA_VERSION = MIGRATIONS.length;
+/** The ledger's schema version, without migrating it. */
+export function schemaVersionOf(db) {
+    return db.pragma("user_version", { simple: true });
+}
+/**
+ * Bring the ledger up to `target` (the latest by default; tests pass a lower one to build an old
+ * ledger). `backup` runs first when an existing ledger is about to change, so a failed update can
+ * be rolled back to it (a migration cannot be undone in place).
+ */
+export function migrate(db, target = MIGRATIONS.length, backup) {
+    const current = schemaVersionOf(db);
+    if (current > MIGRATIONS.length) {
+        throw new Error(`Ledger schema version ${current} is newer than this Orchid (${MIGRATIONS.length}). Upgrade Orchid, or run \`orchid update\`; if an update was just rolled back, restore the ledger from .orchid/backups/.`);
+    }
+    if (backup && current > 0 && current < target)
+        backup(current);
+    for (let v = current; v < target; v++) {
+        db.transaction(() => {
+            db.exec(MIGRATIONS[v]);
+            db.pragma(`user_version = ${v + 1}`);
+        })();
+    }
+}

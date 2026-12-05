@@ -1,0 +1,272 @@
+import { identityGate } from "../identity/identity.js";
+import { acceptanceGate, specGate } from "./spec.js";
+import { reviewGates } from "./review.js";
+import { acknowledge, formatWarning, GATE_FIX, getWarning, raiseWarning } from "./warnings.js";
+import { plannedRegressions } from "../maintenance/health.js";
+import { ratchetGate } from "../maintenance/ratchet.js";
+import { docAreas, touchedWithoutDocs } from "../docs/docs.js";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { regressionTestCheck } from "../bugs/bugs.js";
+import { gitState } from "../git/worktrees.js";
+/**
+ * Task gates (design doc, "Task states and gates"). A task moves forward only when the
+ * ledger holds the evidence for the move, and the model never writes that evidence itself.
+ */
+export const PLAN_SECTIONS = ["Scope", "Risk", "Test plan", "Files"];
+/** Where a task's plan lives: `.orchid/plans/<task>.md` in the main worktree, shared by all worktrees. */
+export function planPath(orchidDir, taskId) {
+    return path.join(orchidDir, "plans", `${taskId}.md`);
+}
+/** A plan needs `## Scope`, `## Risk`, `## Test plan` and `## Files`, each with something under it. Risk says low, medium or high. */
+export function checkPlan(text) {
+    const sections = new Map();
+    let current;
+    for (const line of text.split(/\r?\n/)) {
+        const h = /^#{1,3}\s+(.+?)\s*$/.exec(line);
+        if (h) {
+            current = h[1].toLowerCase();
+            sections.set(current, "");
+        }
+        else if (current) {
+            sections.set(current, sections.get(current) + line + "\n");
+        }
+    }
+    const missing = PLAN_SECTIONS.filter((s) => !(sections.get(s.toLowerCase()) ?? "").trim());
+    const riskText = (sections.get("risk") ?? "").toLowerCase();
+    const risk = ["high", "medium", "low"].find((r) => new RegExp(`\\b${r}\\b`).test(riskText));
+    if (!missing.includes("Risk") && !risk)
+        missing.push("Risk (say low, medium or high)");
+    // Orchid's own draft (see plans.ts) needs reading first; the marker line is the proof.
+    if (text.includes("<!-- draft:"))
+        missing.push("a check of Orchid's draft (delete the draft line at the top once you have)");
+    return { ok: missing.length === 0, missing, risk };
+}
+export const PLAN_TEMPLATE = `# <task id>: <title>
+
+## Scope
+What changes, and what is deliberately left out.
+
+## Risk
+low | medium | high, and why. High-risk plans wait for the owner's approval.
+
+## Test plan
+Which tests prove it works, run with \`orchid run test --task <id> -- <command>\`.
+
+## Files
+The files or folders this task will touch.
+
+## Redo-better candidates
+What in this area should be redone better, each with its cost, its benefit and a decision
+(now, later as a maintenance task, or never). "None found" is an answer.
+`;
+const ORDER = { inbox: 0, planned: 1, ready: 2, running: 3, verifying: 4, done: 5 };
+/** The plan-approval question for a task is tagged so it can be found again. */
+export const approvalTag = (taskId) => `plan:${taskId}`;
+/** The planned-regression approval question for a task. */
+export const regressionTag = (taskId) => `regression:${taskId}`;
+/** Where the task's code is: its owner's worktree, else its stream's, else the main worktree. */
+export function taskWorktree(ctx, task) {
+    const owner = task.owner_agent ? ctx.ledger.getAgent(task.owner_agent) : undefined;
+    if (owner?.worktree_path && existsSync(owner.worktree_path))
+        return owner.worktree_path;
+    const viaAgent = ctx.ledger.listAgents().find((a) => a.task_id === task.id && a.worktree_path && existsSync(a.worktree_path));
+    if (viaAgent?.worktree_path)
+        return viaAgent.worktree_path;
+    if (task.stream_id) {
+        const row = ctx.ledger.db.prepare("SELECT worktree FROM streams WHERE id = ?").get(task.stream_id);
+        if (row?.worktree && existsSync(row.worktree))
+            return row.worktree;
+    }
+    return ctx.root;
+}
+/** Check whether `task` may move to `to`. Backward moves, blocked, paused and dropped are always allowed. */
+/** The latest adversarial review recorded for a task (`orchid task review --adversarial`). */
+export function adversarialReview(ledger, taskId) {
+    const e = ledger
+        .listEvents({ kind: "task.reviewed", limit: 100_000 })
+        .filter((x) => x.payload.task === taskId && x.payload.adversarial)
+        .at(-1);
+    return e ? { verdict: String(e.payload.verdict), commit: e.payload.commit ?? null } : undefined;
+}
+export function checkMove(ctx, task, to, options = {}) {
+    const from = task.status;
+    if (from === to)
+        return { ok: true };
+    if (to === "blocked" || to === "paused" || to === "dropped" || to === "inbox")
+        return { ok: true };
+    const fromRank = ORDER[from];
+    const toRank = ORDER[to];
+    switch (to) {
+        case "planned":
+            if (from === "inbox" && !options.promoted) {
+                return { ok: false, reason: `${task.id} is in the inbox. Only the owner promotes it: \`orchid task promote ${task.id}\` or the Promote button.`, gate: "promote" };
+            }
+            return { ok: true };
+        case "ready": {
+            // Coming back from running, verifying, blocked or paused: it already passed this gate.
+            if (fromRank !== undefined && fromRank > toRank)
+                return { ok: true };
+            if (from !== "inbox" && from !== "planned")
+                return { ok: true };
+            if (from === "inbox" && !options.promoted) {
+                return { ok: false, reason: `${task.id} is in the inbox. Promote it first: \`orchid task promote ${task.id}\`.`, gate: "promote" };
+            }
+            const file = planPath(ctx.orchidDir, task.id);
+            if (!existsSync(file)) {
+                const template = path.join(ctx.orchidDir, "plans", "TEMPLATE.md");
+                // The refusal points at the template, so make sure it is there (a wiped .orchid loses it).
+                try {
+                    if (!existsSync(template)) {
+                        mkdirSync(path.dirname(template), { recursive: true });
+                        writeFileSync(template, PLAN_TEMPLATE);
+                    }
+                }
+                catch {
+                    // Read-only checkout: the sections are named in the message anyway.
+                }
+                return { ok: false, reason: `${task.id} has no plan. Write ${file} with ## Scope, ## Risk, ## Test plan and ## Files (template: ${template}).`, gate: "plan" };
+            }
+            const plan = checkPlan(readFileSync(file, "utf8"));
+            if (!plan.ok)
+                return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.`, gate: "plan" };
+            const patch = { plan_path: file, risk: plan.risk };
+            if (plan.risk === "high") {
+                const q = ctx.ledger.listQuestions().filter((x) => x.agent_id === approvalTag(task.id)).at(-1);
+                if (!q || q.status !== "answered" || !/^approved?$/i.test(q.answer ?? "")) {
+                    return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
+                }
+            }
+            const text = readFileSync(file, "utf8");
+            // A planned regression (a refactor that gets worse before it gets better) is approved at planning time.
+            if (plannedRegressions(text).length) {
+                const q = ctx.ledger.listQuestions().filter((x) => x.agent_id === regressionTag(task.id)).at(-1);
+                if (!q || q.status !== "answered" || !/^(y|yes|approve|approved|ok)$/i.test((q.answer ?? "").trim())) {
+                    return { ok: false, reason: `${task.id}'s plan declares planned regressions, which need the owner's approval${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
+                }
+            }
+            // Features, foundations and large tasks carry a spec in the plan.
+            if (ctx.config) {
+                const spec = specGate(ctx.ledger, ctx.config, task, file, text, plan.risk);
+                if (spec)
+                    return { ...spec, patch };
+            }
+            if (!/^#{1,3}\s+redo-better candidates\s*$/im.test(text)) {
+                return { ok: false, reason: `The plan for ${task.id} has no "## Redo-better candidates" section. List what in this area should be redone better, with cost, benefit and a decision ("None found" is an answer).`, patch, gate: "redo_better" };
+            }
+            return { ok: true, patch };
+        }
+        case "running": {
+            if (from === "inbox" && !options.promoted) {
+                return { ok: false, reason: `${task.id} is in the inbox. Only the owner promotes it: \`orchid task promote ${task.id}\` or the Promote button.`, gate: "promote" };
+            }
+            if (fromRank !== undefined && fromRank < ORDER.ready) {
+                return { ok: false, reason: `${task.id} is ${from}. It must be ready (planned, with a plan file) before work starts.`, gate: "order" };
+            }
+            const waiting = task.depends_on.filter((id) => ctx.ledger.getTask(id)?.status !== "done");
+            if (waiting.length)
+                return { ok: false, reason: `${task.id} depends on ${waiting.join(", ")}, not done yet.`, gate: "deps" };
+            return { ok: true };
+        }
+        case "verifying":
+            if (fromRank !== undefined && fromRank < ORDER.running) {
+                return { ok: false, reason: `${task.id} is ${from}; it has to be worked on (running) before it is verified.`, gate: "order" };
+            }
+            return { ok: true };
+        case "done": {
+            const cwd = taskWorktree(ctx, task);
+            const state = (ctx.git ?? gitState)(cwd);
+            if (!state.commit)
+                return { ok: false, reason: `Could not read the git head in ${cwd}, so ${task.id} has no evidence.`, gate: "evidence" };
+            const run = ctx.ledger.passingRun(task.id, state.commit);
+            if (!run) {
+                return {
+                    ok: false,
+                    reason: `${task.id} has no passing run on ${state.commit.slice(0, 10)} (${state.branch ?? "detached"} in ${cwd}) from a clean tree. ` +
+                        `Commit, then run \`orchid run test --task ${task.id} -- <test command>\`.`,
+                    gate: "evidence",
+                };
+            }
+            if (state.clean === false)
+                return { ok: false, reason: `${cwd} has uncommitted changes. Commit them and run the tests again.`, gate: "evidence" };
+            const kinds = ctx.config?.checks?.requiredKinds ?? [];
+            const lacking = kinds.filter((k) => !ctx.ledger.passingRun(task.id, state.commit, k));
+            if (lacking.length) {
+                const how = lacking.map((k) => (k === "check" ? `orchid check --task ${task.id}` : `orchid run ${k} --task ${task.id} -- <command>`)).join("; ");
+                return { ok: false, reason: `${task.id} also needs a passing ${lacking.join(", ")} run on ${state.commit.slice(0, 10)}: ${how}.`, gate: "evidence" };
+            }
+            if (ctx.config) {
+                const missing = regressionTestCheck(ctx.ledger, ctx.config, task, cwd);
+                if (missing)
+                    return { ok: false, reason: missing, gate: "regression" };
+            }
+            // Strict (high risk, or set for this task): an adversarial review that came back clean on this commit.
+            if (options.strict) {
+                const review = adversarialReview(ctx.ledger, task.id);
+                if (!review || review.verdict !== "clean" || review.commit !== state.commit) {
+                    return {
+                        ok: false,
+                        reason: `${task.id} is strict and needs a clean adversarial review of ${state.commit.slice(0, 10)}` +
+                            (review ? ` (the last one was ${review.verdict} on ${review.commit?.slice(0, 10) ?? "an unknown commit"})` : "") +
+                            `. Have the orchid:reviewer subagent review it adversarially, then \`orchid task review ${task.id} --adversarial --verdict clean\`.`,
+                        gate: "review",
+                    };
+                }
+            }
+            // Code health: budgets and ratchets, judged here and at merge only, never per commit.
+            if (ctx.config) {
+                const ratchet = ratchetGate(ctx.ledger, ctx.config, task, state.commit);
+                if (ratchet)
+                    return ratchet;
+                // Acceptance criteria in the spec map to tests this branch changed.
+                const accepted = acceptanceGate(ctx.ledger, task, task.plan_path ?? planPath(ctx.orchidDir, task.id), cwd);
+                if (accepted)
+                    return accepted;
+                // Modularity and comment hygiene on what the branch adds.
+                const reviewed = reviewGates(ctx.ledger, ctx.config, task, cwd);
+                if (reviewed)
+                    return reviewed;
+                // Docs: code their docs cover changed, and no doc did (warn by default).
+                const stale = touchedWithoutDocs(cwd, docAreas(cwd, ctx.config.docs));
+                if (stale.length)
+                    return { ok: false, reason: stale.map((f) => f.message).join(" "), gate: "docs" };
+                // Visual identity: search notes for new assets and tokens, look tests and screenshots for UI work.
+                const look = identityGate(ctx.ledger, ctx.config, task, cwd, state.commit, Boolean(options.strict));
+                if (look)
+                    return look;
+            }
+            return { ok: true };
+        }
+    }
+    return { ok: true };
+}
+/**
+ * Apply the enforcement mode to a gate result: off ignores it, warn logs
+ * `gate.would_block` and lets the move through, block refuses. `force` (owner only) always passes and is logged.
+ */
+export function enforce(ledger, mode, task, to, result, options = {}) {
+    if (result.ok || mode === "off")
+        return { ...result, applied: true };
+    const payload = { gate: result.gate ?? null, task: task.id, from: task.status, to, reason: result.reason };
+    if (options.force) {
+        ledger.logEvent("gate.forced", payload, options.actor);
+        return { ...result, applied: true, warning: `Forced past the gate: ${result.reason}` };
+    }
+    if (mode === "warn") {
+        // The warn-mode standard: a specific warning with an id; an agent goes ahead only with a reason.
+        const rule = result.gate ?? "gate";
+        const raised = raiseWarning(ledger, { rule, task: task.id, message: result.reason ?? "", fix: GATE_FIX[rule] ?? "see the message.", spot: result.reason }, { hookCommand: options.hookCommand });
+        const stored = getWarning(ledger, raised.id);
+        if (!stored.reason && options.reason)
+            acknowledge(ledger, raised.id, options.reason, options.actor ?? "agent");
+        const known = getWarning(ledger, raised.id);
+        if (options.requireReason && !known.reason) {
+            ledger.logEvent("gate.would_block", { ...payload, warning: raised.id, held: true }, options.actor);
+            return { ...result, applied: false, warning: `${formatWarning(known, options.hookCommand)} Or rerun this move with --reason "<reason>".` };
+        }
+        ledger.logEvent("gate.would_block", { ...payload, warning: raised.id }, options.actor);
+        return { ...result, applied: true, warning: known.reason ? `Went ahead past warning ${known.id} [${rule}]: "${known.reason}". ${result.reason}` : `Warning (block mode would refuse this): ${formatWarning(known, options.hookCommand)}` };
+    }
+    ledger.logEvent("gate.blocked", { ...payload, mode }, options.actor);
+    return { ...result, applied: false };
+}

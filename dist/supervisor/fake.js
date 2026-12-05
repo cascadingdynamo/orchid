@@ -1,0 +1,103 @@
+import { AsyncQueue, } from "./session.js";
+export class FakeSession {
+    options;
+    script;
+    queue = new AsyncQueue();
+    received = [];
+    usage = { fraction: 0.1, totalTokens: 20_000, maxTokens: 200_000 };
+    closed = false;
+    interrupted = 0;
+    /** What reloadPlugins does: apply, hold for the prompt cache, or refuse as busy. */
+    reloadResult = "ok";
+    reloads = [];
+    /** The Claude Code version the init event reports. */
+    static claudeVersion;
+    inbox = [];
+    busy = false;
+    turnEnded = false;
+    constructor(options, script) {
+        this.options = options;
+        this.script = script;
+        this.queue.push({ type: "init", sessionId: options.sessionId, ...(FakeSession.claudeVersion ? { claudeVersion: FakeSession.claudeVersion } : {}) });
+        this.inbox.push(options.firstMessage);
+        queueMicrotask(() => void this.pump());
+    }
+    get events() {
+        return this.queue;
+    }
+    async reloadPlugins(options) {
+        this.reloads.push(options);
+        if (this.reloadResult === "busy")
+            throw Object.assign(new Error("session busy"), { errorCode: "reload_plugins_busy" });
+        return { held: this.reloadResult === "held" };
+    }
+    emit(event) {
+        this.queue.push(event);
+    }
+    setUsage(fraction) {
+        this.usage = { fraction, totalTokens: Math.round(fraction * 200_000), maxTokens: 200_000 };
+    }
+    /** End the current turn now (for scripts that want to fail it or end it early). */
+    endTurn(ok = true, error) {
+        this.turnEnded = true;
+        this.emit({ type: "turn_end", ok, error });
+    }
+    /** Simulate the process dying. */
+    crash(error = "process exited with code 1") {
+        this.closed = true;
+        this.emit({ type: "exit", error });
+        this.queue.end();
+    }
+    send(text) {
+        if (this.closed)
+            throw new Error("Session is closed");
+        this.inbox.push(text);
+        void this.pump();
+    }
+    async pump() {
+        if (this.busy)
+            return;
+        this.busy = true;
+        try {
+            while (this.inbox.length && !this.closed) {
+                const message = this.inbox.shift();
+                this.received.push(message);
+                this.turnEnded = false;
+                await this.script(message, this);
+                if (!this.turnEnded && !this.closed)
+                    this.emit({ type: "turn_end", ok: true });
+            }
+        }
+        finally {
+            this.busy = false;
+        }
+    }
+    async contextUsage() {
+        return this.usage;
+    }
+    async interrupt() {
+        this.interrupted++;
+    }
+    close() {
+        if (this.closed)
+            return;
+        this.closed = true;
+        this.emit({ type: "exit" });
+        this.queue.end();
+    }
+}
+export class FakeSessionRunner {
+    script;
+    sessions = [];
+    constructor(script = () => { }) {
+        this.script = script;
+    }
+    start(options) {
+        const session = new FakeSession(options, (m, s) => this.script(m, s));
+        this.sessions.push(session);
+        return session;
+    }
+    get current() {
+        return this.sessions.at(-1);
+    }
+}

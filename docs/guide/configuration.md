@@ -6,8 +6,8 @@
 
 Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 (`off`, `warn` or `block`; default `warn`), `maxStreams`, `lanes`, `usage`,
-`compactionsAllowed`, `pools`, `jobKinds`, `retryBudget`, `stallMinutes`,
-`followUpCap`, `github` and `forge` (see the GitHub guide for other hosts), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
+`compactionsAllowed`, `pools`, `jobKinds`, `worktreeSetup`, `retryBudget`, `stallMinutes`,
+`followUpCap`, `github` and `forge` (see the GitHub guide for other hosts), `merge` (how streams land on main: `requirePr`, `requiredChecks`, `base`; see [Landing streams on main](merging.md)), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
 
 ## Defaults
 
@@ -52,8 +52,12 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 - `contracts`: []
 - `release`: {"enabled":true,"preset":"semver","scheme":"semver","initial":"0.1....
 - `identity`: {"ui":["**/*.css","**/*.scss","**/*.less","**/*.tsx","**/*.jsx","**...
+- `worktreeSetup`: []
 - `jobKinds`: {"commit":{"pool":"test","patterns":[],"maxWaitMinutes":20},"look":...
 <!-- /orchid:generated -->
+
+`worktreeSetup` installs a fresh stream worktree's dependencies once: see
+[Fresh stream worktrees](worktrees.md).
 
 ## Checks for a project like kinetic
 

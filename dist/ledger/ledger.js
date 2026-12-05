@@ -1,0 +1,453 @@
+import Database from "../db/sqlite.js";
+import { normalizeQuestion } from "./questions.js";
+import { existsSync, mkdirSync } from "node:fs";
+import path from "node:path";
+import { AGENT_ROLES, AGENT_STATUSES, RISKS, SEVERITIES, STREAM_STATUSES, TASK_STATUSES, migrate, } from "./schema.js";
+const AGENT_PATCH_FIELDS = ["task_id", "worktree_path", "branch", "session_id", "pid", "status", "last_summary", "stream_id", "kind"];
+function assertOneOf(value, allowed, what) {
+    if (!allowed.includes(value)) {
+        throw new Error(`Invalid ${what} "${value}". Expected one of: ${allowed.join(", ")}`);
+    }
+}
+/**
+ * The project's source of truth. Every write is a transaction that also appends
+ * to the events log, so the log always explains the current state.
+ */
+export class Ledger {
+    db;
+    now;
+    actor;
+    constructor(file, options = {}) {
+        if (file !== ":memory:")
+            mkdirSync(path.dirname(file), { recursive: true });
+        this.db = new Database(file);
+        this.db.pragma("journal_mode = WAL");
+        this.db.pragma("busy_timeout = 5000");
+        this.db.pragma("foreign_keys = ON");
+        migrate(this.db, undefined, file === ":memory:" ? undefined : (from) => backupLedger(this.db, file, from));
+        this.now = options.now ?? (() => new Date());
+        this.actor = options.actor ?? "cli";
+    }
+    close() {
+        this.db.close();
+    }
+    ts() {
+        return this.now().toISOString();
+    }
+    event(kind, payload, actor = this.actor) {
+        this.db
+            .prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, ?, ?, ?)")
+            .run(this.ts(), actor, kind, JSON.stringify(payload));
+    }
+    // ---- agents -------------------------------------------------------------
+    registerAgent(input) {
+        assertOneOf(input.role, AGENT_ROLES, "role");
+        const status = input.status ?? "queued";
+        assertOneOf(status, AGENT_STATUSES, "agent status");
+        return this.db.transaction(() => {
+            const id = input.id ?? this.nextAgentId(input.role);
+            if (this.getAgent(id))
+                throw new Error(`Agent ${id} already exists`);
+            const ts = this.ts();
+            this.db
+                .prepare(`INSERT INTO agents (id, role, task_id, worktree_path, branch, session_id, pid, status, started_at, updated_at, last_summary, stream_id, kind)
+           VALUES (@id, @role, @task_id, @worktree_path, @branch, @session_id, @pid, @status, @ts, @ts, @last_summary, @stream_id, @kind)`)
+                .run({
+                id,
+                role: input.role,
+                task_id: input.task_id ?? null,
+                worktree_path: input.worktree_path ?? null,
+                branch: input.branch ?? null,
+                session_id: input.session_id ?? null,
+                pid: input.pid ?? null,
+                status,
+                ts,
+                last_summary: input.last_summary ?? null,
+                stream_id: input.stream_id ?? null,
+                kind: input.kind ?? "implementer",
+            });
+            const agent = this.getAgent(id);
+            this.event("agent.registered", { agent });
+            return agent;
+        })();
+    }
+    updateAgent(id, patch, actor) {
+        if (patch.status !== undefined)
+            assertOneOf(patch.status, AGENT_STATUSES, "agent status");
+        return this.db.transaction(() => {
+            const before = this.getAgent(id);
+            if (!before)
+                throw new Error(`No agent with id ${id}`);
+            const changes = {};
+            for (const field of AGENT_PATCH_FIELDS) {
+                if (patch[field] !== undefined && patch[field] !== before[field])
+                    changes[field] = patch[field];
+            }
+            if (Object.keys(changes).length === 0)
+                return before;
+            const sets = Object.keys(changes).map((f) => `${f} = @${f}`);
+            this.db
+                .prepare(`UPDATE agents SET ${sets.join(", ")}, updated_at = @updated_at WHERE id = @id`)
+                .run({ ...changes, updated_at: this.ts(), id });
+            const from = Object.fromEntries(Object.keys(changes).map((f) => [f, before[f]]));
+            this.event("agent.updated", { id, from, to: changes }, actor);
+            // A finished agent no longer beats; drop its heartbeat (round 4: 23 stale keys).
+            if (changes.status === "done" || changes.status === "failed" || changes.status === "abandoned")
+                this.setSetting(`heartbeat:${id}`, undefined);
+            return this.getAgent(id);
+        })();
+    }
+    getAgent(id) {
+        return this.db.prepare("SELECT * FROM agents WHERE id = ?").get(id);
+    }
+    listAgents() {
+        return this.db.prepare("SELECT * FROM agents ORDER BY started_at, id").all();
+    }
+    nextAgentId(role) {
+        const prefix = role === "orchestrator" ? "orch" : "worker";
+        const ids = this.db.prepare("SELECT id FROM agents WHERE id LIKE ?").all(`${prefix}-%`);
+        let n = 0;
+        for (const { id } of ids) {
+            const m = /-(\d+)$/.exec(id);
+            if (m)
+                n = Math.max(n, Number(m[1]));
+        }
+        return `${prefix}-${n + 1}`;
+    }
+    // ---- tasks --------------------------------------------------------------
+    addTask(input) {
+        const status = input.status ?? "ready";
+        assertOneOf(status, TASK_STATUSES, "task status");
+        if (input.severity !== undefined)
+            assertOneOf(input.severity, SEVERITIES, "severity");
+        if (input.risk !== undefined)
+            assertOneOf(input.risk, RISKS, "risk");
+        return this.db.transaction(() => {
+            if (this.getTask(input.id))
+                throw new Error(`Task ${input.id} already exists`);
+            const ts = this.ts();
+            this.db
+                .prepare(`INSERT INTO tasks (id, title, roadmap_ref, status, owner_agent, depends_on, created_at, updated_at,
+             lane, severity, priority, parent, plan_path, risk, size, stream_id, issue, milestone, seq)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM tasks))`)
+                .run(input.id, input.title, input.roadmap_ref ?? null, status, input.owner_agent ?? null, JSON.stringify(input.depends_on ?? []), ts, ts, input.lane ?? "feature", input.severity ?? "normal", input.priority ?? 0, input.parent ?? null, input.plan_path ?? null, input.risk ?? null, input.size ?? null, input.stream_id ?? null, input.issue ?? null, input.milestone ?? null);
+            const task = this.getTask(input.id);
+            this.event("task.added", { task });
+            return task;
+        })();
+    }
+    updateTask(id, patch) {
+        if (patch.status !== undefined)
+            assertOneOf(patch.status, TASK_STATUSES, "task status");
+        if (patch.severity !== undefined)
+            assertOneOf(patch.severity, SEVERITIES, "severity");
+        if (patch.risk != null)
+            assertOneOf(patch.risk, RISKS, "risk");
+        return this.db.transaction(() => {
+            const before = this.getTask(id);
+            if (!before)
+                throw new Error(`No task with id ${id}`);
+            const changes = {};
+            for (const [field, value] of Object.entries(patch)) {
+                if (value === undefined)
+                    continue;
+                const current = before[field];
+                if (JSON.stringify(current) !== JSON.stringify(value))
+                    changes[field] = value;
+            }
+            if (Object.keys(changes).length === 0)
+                return before;
+            const params = { ...changes, updated_at: this.ts(), id };
+            if (params.depends_on)
+                params.depends_on = JSON.stringify(params.depends_on);
+            const sets = Object.keys(changes).map((f) => `${f} = @${f}`);
+            this.db.prepare(`UPDATE tasks SET ${sets.join(", ")}, updated_at = @updated_at WHERE id = @id`).run(params);
+            this.event("task.updated", { id, to: changes });
+            return this.getTask(id);
+        })();
+    }
+    getTask(id) {
+        const row = this.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+        return row ? { ...row, depends_on: JSON.parse(row.depends_on) } : undefined;
+    }
+    listTasks() {
+        const rows = this.db.prepare("SELECT * FROM tasks ORDER BY created_at, id").all();
+        return rows.map((row) => ({ ...row, depends_on: JSON.parse(row.depends_on) }));
+    }
+    // ---- questions ----------------------------------------------------------
+    askQuestion(input) {
+        const q = normalizeQuestion(input, Date.parse(this.ts()));
+        return this.db.transaction(() => {
+            const info = this.db
+                .prepare("INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?)")
+                .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0);
+            const question = this.getQuestion(Number(info.lastInsertRowid));
+            this.event("question.asked", { question });
+            return question;
+        })();
+    }
+    answerQuestion(id, answer) {
+        return this.db.transaction(() => {
+            const q = this.getQuestion(id);
+            if (!q)
+                throw new Error(`No question with id ${id}`);
+            if (q.status !== "open")
+                throw new Error(`Question ${id} is already ${q.status}`);
+            this.db
+                .prepare("UPDATE questions SET status = 'answered', answer = ?, answered_at = ? WHERE id = ?")
+                .run(answer, this.ts(), id);
+            this.event("question.answered", { id, answer });
+            return this.getQuestion(id);
+        })();
+    }
+    getQuestion(id) {
+        const row = this.db.prepare("SELECT * FROM questions WHERE id = ?").get(id);
+        return row ? parseQuestion(row) : undefined;
+    }
+    listQuestions(status) {
+        const rows = (status
+            ? this.db.prepare("SELECT * FROM questions WHERE status = ? ORDER BY id").all(status)
+            : this.db.prepare("SELECT * FROM questions ORDER BY id").all());
+        return rows.map(parseQuestion);
+    }
+    cancelQuestion(id) {
+        return this.db.transaction(() => {
+            const q = this.getQuestion(id);
+            if (!q)
+                throw new Error(`No question with id ${id}`);
+            if (q.status !== "open")
+                return q;
+            this.db.prepare("UPDATE questions SET status = 'cancelled', answered_at = ? WHERE id = ?").run(this.ts(), id);
+            this.event("question.cancelled", { id });
+            return this.getQuestion(id);
+        })();
+    }
+    setQuestionMessage(id, discordMessageId) {
+        this.db.prepare("UPDATE questions SET discord_message_id = ? WHERE id = ?").run(discordMessageId, id);
+    }
+    // ---- checkpoints ----------------------------------------------------------
+    addCheckpoint(input) {
+        if (!input.note.trim())
+            throw new Error("A checkpoint needs a note");
+        return this.db.transaction(() => {
+            const info = this.db
+                .prepare("INSERT INTO checkpoints (ts, session_id, source, note, decisions, next_steps) VALUES (?, ?, ?, ?, ?, ?)")
+                .run(this.ts(), input.session_id ?? null, input.source ?? "agent", input.note, JSON.stringify(input.decisions ?? []), JSON.stringify(input.next_steps ?? []));
+            const cp = this.getCheckpoint(Number(info.lastInsertRowid));
+            this.event("checkpoint", { id: cp.id, source: cp.source, session_id: cp.session_id });
+            return cp;
+        })();
+    }
+    getCheckpoint(id) {
+        const row = this.db.prepare("SELECT * FROM checkpoints WHERE id = ?").get(id);
+        return row ? parseCheckpoint(row) : undefined;
+    }
+    /** The newest checkpoint, preferring one the agent wrote over an automatic one. */
+    latestCheckpoint(options = {}) {
+        const row = (options.source
+            ? this.db.prepare("SELECT * FROM checkpoints WHERE source = ? ORDER BY id DESC LIMIT 1").get(options.source)
+            : this.db.prepare("SELECT * FROM checkpoints ORDER BY id DESC LIMIT 1").get());
+        return row ? parseCheckpoint(row) : undefined;
+    }
+    // ---- sessions -----------------------------------------------------------
+    /** Record an orchestrator session. Starting a session that exists only updates its source. */
+    startSession(id, source) {
+        return this.db.transaction(() => {
+            if (this.getSession(id)) {
+                this.db.prepare("UPDATE sessions SET source = ?, ended_at = NULL, end_reason = NULL WHERE id = ?").run(source, id);
+            }
+            else {
+                this.db.prepare("INSERT INTO sessions (id, started_at, source) VALUES (?, ?, ?)").run(id, this.ts(), source);
+            }
+            this.event("session.started", { id, source });
+            return this.getSession(id);
+        })();
+    }
+    endSession(id, reason, tokensAtEnd) {
+        this.db.transaction(() => {
+            const row = this.getSession(id);
+            if (!row)
+                this.db.prepare("INSERT INTO sessions (id, started_at) VALUES (?, ?)").run(id, this.ts());
+            if (row?.ended_at)
+                return;
+            this.db
+                .prepare("UPDATE sessions SET ended_at = ?, end_reason = ?, tokens_at_end = ? WHERE id = ?")
+                .run(this.ts(), reason, tokensAtEnd ?? null, id);
+            this.event("session.ended", { id, reason, tokens_at_end: tokensAtEnd ?? null });
+        })();
+    }
+    recordCompaction(id, preTokens) {
+        return this.db.transaction(() => {
+            if (!this.getSession(id))
+                this.db.prepare("INSERT INTO sessions (id, started_at) VALUES (?, ?)").run(id, this.ts());
+            this.db.prepare("UPDATE sessions SET compactions = compactions + 1 WHERE id = ?").run(id);
+            this.event("session.compacted", { id, pre_tokens: preTokens ?? null });
+            return this.getSession(id);
+        })();
+    }
+    getSession(id) {
+        return this.db.prepare("SELECT * FROM sessions WHERE id = ?").get(id);
+    }
+    /** Sessions with no end recorded, newest first. */
+    openSessions() {
+        return this.db.prepare("SELECT * FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC").all();
+    }
+    // ---- streams ------------------------------------------------------------
+    addStream(input) {
+        if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(input.id)) {
+            throw new Error(`Stream name "${input.id}" must be a short slug: lowercase letters, digits and dashes.`);
+        }
+        const status = input.status ?? "open";
+        assertOneOf(status, STREAM_STATUSES, "stream status");
+        return this.db.transaction(() => {
+            if (this.getStream(input.id))
+                throw new Error(`Stream ${input.id} already exists`);
+            const ts = this.ts();
+            this.db
+                .prepare(`INSERT INTO streams (id, display_name, lane, status, branch, worktree, milestone, owned_paths, depends_on, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                .run(input.id, input.display_name ?? input.id, input.lane ?? "feature", status, input.branch ?? null, input.worktree ?? null, input.milestone ?? null, JSON.stringify(input.owned_paths ?? []), JSON.stringify(input.depends_on ?? []), ts, ts);
+            const stream = this.getStream(input.id);
+            this.event("stream.added", { stream });
+            return stream;
+        })();
+    }
+    updateStream(id, patch) {
+        if (patch.status !== undefined)
+            assertOneOf(patch.status, STREAM_STATUSES, "stream status");
+        return this.db.transaction(() => {
+            const before = this.getStream(id);
+            if (!before)
+                throw new Error(`No stream with id ${id}`);
+            const changes = {};
+            for (const [field, value] of Object.entries(patch)) {
+                if (value === undefined)
+                    continue;
+                if (JSON.stringify(before[field]) !== JSON.stringify(value))
+                    changes[field] = value;
+            }
+            if (Object.keys(changes).length === 0)
+                return before;
+            const params = { ...changes, updated_at: this.ts(), id };
+            for (const f of ["owned_paths", "depends_on"])
+                if (params[f])
+                    params[f] = JSON.stringify(params[f]);
+            const sets = Object.keys(changes).map((f) => `${f} = @${f}`);
+            this.db.prepare(`UPDATE streams SET ${sets.join(", ")}, updated_at = @updated_at WHERE id = @id`).run(params);
+            this.event("stream.updated", { id, to: changes });
+            return this.getStream(id);
+        })();
+    }
+    getStream(id) {
+        const row = this.db.prepare("SELECT * FROM streams WHERE id = ?").get(id);
+        return row ? parseStream(row) : undefined;
+    }
+    listStreams() {
+        return this.db.prepare("SELECT * FROM streams ORDER BY created_at, id").all().map(parseStream);
+    }
+    // ---- runs ---------------------------------------------------------------
+    startRun(input) {
+        return this.db.transaction(() => {
+            const info = this.db
+                .prepare(`INSERT INTO runs (task_id, stream_id, kind, command, cwd, branch, commit_sha, clean, started_at, log_path)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                .run(input.task_id ?? null, input.stream_id ?? null, input.kind, input.command, input.cwd, input.branch ?? null, input.commit_sha ?? null, input.clean === undefined ? null : input.clean ? 1 : 0, this.ts(), input.log_path ?? null);
+            const run = this.getRun(Number(info.lastInsertRowid));
+            this.event("run.started", { id: run.id, task_id: run.task_id, kind: run.kind, command: run.command, commit: run.commit_sha });
+            return run;
+        })();
+    }
+    finishRun(id, exitCode, durationMs) {
+        return this.db.transaction(() => {
+            this.db.prepare("UPDATE runs SET exit_code = ?, ended_at = ?, duration_ms = ? WHERE id = ?").run(exitCode, this.ts(), durationMs, id);
+            const run = this.getRun(id);
+            if (!run)
+                throw new Error(`No run with id ${id}`);
+            this.event("run.finished", { id, task_id: run.task_id, kind: run.kind, exit_code: exitCode, duration_ms: durationMs });
+            return run;
+        })();
+    }
+    getRun(id) {
+        return this.db.prepare("SELECT * FROM runs WHERE id = ?").get(id);
+    }
+    listRuns(options = {}) {
+        const limit = options.limit ?? 50;
+        const rows = (options.task_id
+            ? this.db.prepare("SELECT * FROM runs WHERE task_id = ? ORDER BY id DESC LIMIT ?").all(options.task_id, limit)
+            : this.db.prepare("SELECT * FROM runs ORDER BY id DESC LIMIT ?").all(limit));
+        return rows.reverse();
+    }
+    /** A passing run of the task on exactly this commit, from a clean tree: the done gate's evidence. */
+    passingRun(taskId, commitSha, kind) {
+        // Without a kind, any run but a `check` run: checks look at the diff, they don't test it.
+        return (kind
+            ? this.db.prepare("SELECT * FROM runs WHERE task_id = ? AND commit_sha = ? AND clean = 1 AND exit_code = 0 AND kind = ? ORDER BY id DESC LIMIT 1").get(taskId, commitSha, kind)
+            : this.db
+                .prepare("SELECT * FROM runs WHERE task_id = ? AND commit_sha = ? AND clean = 1 AND exit_code = 0 AND kind != 'check' ORDER BY id DESC LIMIT 1")
+                .get(taskId, commitSha));
+    }
+    // ---- key/value ------------------------------------------------------------
+    getSetting(key) {
+        const row = this.db.prepare("SELECT value FROM kv WHERE key = ?").get(key);
+        return row?.value;
+    }
+    setSetting(key, value) {
+        if (value === undefined)
+            this.db.prepare("DELETE FROM kv WHERE key = ?").run(key);
+        else
+            this.db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+    }
+    // ---- events -------------------------------------------------------------
+    /** Append a free-form event, for actors outside the typed operations above. */
+    logEvent(kind, payload = {}, actor) {
+        this.event(kind, payload, actor);
+    }
+    listEvents(options = {}) {
+        const limit = options.limit ?? 100;
+        const rows = (options.kind
+            ? this.db.prepare("SELECT * FROM events WHERE kind = ? ORDER BY id DESC LIMIT ?").all(options.kind, limit)
+            : this.db.prepare("SELECT * FROM events ORDER BY id DESC LIMIT ?").all(limit));
+        return rows.map((row) => ({ ...row, payload: JSON.parse(row.payload) })).reverse();
+    }
+    /** Events newer than the given id, oldest first. */
+    eventsSince(id, kind) {
+        const rows = (kind
+            ? this.db.prepare("SELECT * FROM events WHERE id > ? AND kind = ? ORDER BY id").all(id, kind)
+            : this.db.prepare("SELECT * FROM events WHERE id > ? ORDER BY id").all(id));
+        return rows.map((row) => ({ ...row, payload: JSON.parse(row.payload) }));
+    }
+    lastEventId() {
+        const row = this.db.prepare("SELECT MAX(id) AS id FROM events").get();
+        return row.id ?? 0;
+    }
+    transaction(fn) {
+        return this.db.transaction(fn)();
+    }
+}
+function parseQuestion(row) {
+    return { ...row, options: JSON.parse(row.options), multi: !!row.multi };
+}
+function parseStream(row) {
+    return { ...row, owned_paths: JSON.parse(row.owned_paths), depends_on: JSON.parse(row.depends_on) };
+}
+function parseCheckpoint(row) {
+    return { ...row, decisions: JSON.parse(row.decisions), next_steps: JSON.parse(row.next_steps) };
+}
+/**
+ * Copy the ledger before a migration, to <ledger dir>/backups/orchid-v<from>-<time>.db. A rolled
+ * back update restores the newest one taken after it was applied (src/update/keeper.ts).
+ */
+export function backupLedger(db, file, from) {
+    const dir = path.join(path.dirname(file), "backups");
+    mkdirSync(dir, { recursive: true });
+    const target = path.join(dir, `orchid-v${from}-${new Date().toISOString().replace(/[:.]/g, "-")}.db`);
+    if (existsSync(target))
+        return undefined;
+    try {
+        db.prepare("VACUUM INTO ?").run(target);
+        return target;
+    }
+    catch (err) {
+        throw new Error(`Could not back up the ledger before migrating it (${err.message}); nothing was changed.`);
+    }
+}

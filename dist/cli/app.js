@@ -1,0 +1,1871 @@
+import { streamSandbox } from "../sandbox/sandbox.js";
+import { registerOpsCommands } from "./ops.js";
+import { acknowledge, formatWarning, listWarnings, openWarnings, overrideReport } from "../ledger/warnings.js";
+import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind } from "../ledger/spec.js";
+import { writeDecision } from "../docs/lean.js";
+import { projectForge, requireForge } from "../forge/forge.js";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { Command, CommanderError, Option } from "commander";
+import { gitState, normalizePath } from "../git/worktrees.js";
+import { Project, projectPaths } from "../ledger/project.js";
+import { PidSessionProbe } from "../ledger/reconcile.js";
+import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES } from "../ledger/schema.js";
+import { renderStateMarkdown } from "../ledger/state.js";
+import { gateMode, loadConfig } from "../config.js";
+import { describeFailedSetup, describeSetupTimeout, EXIT_SETUP_FAILED, prepareWorktree, streamWorktreeFor } from "../streams/prepare.js";
+import { HANDLERS } from "../hooks/handlers.js";
+import { initProject } from "../init.js";
+import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { TEMPLATES } from "../templates.js";
+import { defaultJobsDbPath, JobQueue } from "../jobs/queue.js";
+import { DEFAULT_CHANNELS, ledgerChannelStore, setupChannels } from "../discord/control.js";
+import { writePreview } from "../identity/identity.js";
+import { addLesson, bugHits, bugReport, formatBugReport, getBug, listBugs, markFixed, recordBug } from "../bugs/bugs.js";
+import { buildCatalog, formatCatalog, saveCatalog, similar } from "../reuse/catalog.js";
+import { currentCatalog, justify } from "../reuse/guard.js";
+import { enforceFindings, formatFindings, PATTERN_PRESETS, runChecks } from "../checks/checks.js";
+import { draftPlan } from "../ledger/plans.js";
+import { postImage } from "../ledger/images.js";
+import { QUESTION_KINDS } from "../ledger/questions.js";
+import { approvalTag, checkMove, enforce, regressionTag, taskWorktree } from "../ledger/gates.js";
+import { SEVERITIES, STREAM_STATUSES } from "../ledger/schema.js";
+import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
+import { afterMerged, currentPr, landedProblem, mergeCallerProblem, mergeStreamPr, openStreamPr, prLinksVerdict, prRequired, syncBase } from "../streams/merge.js";
+import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
+import { ciVerdict } from "../github/ci.js";
+import { formatGatesReport, gatesReport, streamPromotions } from "../ledger/gates-report.js";
+import { publishPromoted, QUEUED_LABEL } from "../github/issues.js";
+import { checkAccess, formatRecordResult, previewGitHub, recordOptions, syncGitHub } from "../github/record.js";
+import { ADR_LABEL, adrBody, renderRoadmap } from "../github/roadmap.js";
+import { findDuplicate, findOpenQuestion } from "../ledger/inbox.js";
+import { registerUpdateCommand } from "./update.js";
+import { registerMaintenanceCommands } from "./maintain.js";
+import { registerDocsCommands } from "./docs.js";
+import { registerSetupCommands } from "./setup.js";
+import { registerReleaseCommands } from "./release.js";
+import { withOrchidEnv } from "../setup/env.js";
+import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
+import { formatFinding, refusalAdvice } from "../maintenance/health.js";
+import { describeStreamModes, effectiveMode, setStreamMode, setTaskMode } from "../ledger/modes.js";
+import { pluginHookDuplicate } from "../plugin/plugin.js";
+import { RESTART_CODE } from "../update/update.js";
+async function readStdin() {
+    const chunks = [];
+    for await (const chunk of process.stdin)
+        chunks.push(chunk);
+    return Buffer.concat(chunks).toString("utf8");
+}
+function parseIntStrict(value) {
+    const n = Number(value);
+    if (!Number.isInteger(n))
+        throw new Error(`Not a whole number: ${value}`);
+    return n;
+}
+const collect = (value, previous) => [...previous, value];
+const list = (value) => value.split(",").map((s) => s.trim()).filter(Boolean);
+function describeReconcile(r) {
+    const lines = [];
+    for (const a of r.abandoned)
+        lines.push(`Marked ${a.id} abandoned: its worktree ${a.worktree_path} is gone.`);
+    for (const a of r.stalled)
+        lines.push(`Marked ${a.id} stalled: it was running but its session is not live.`);
+    for (const o of r.orphans)
+        lines.push(`Orphan worktree ${o.path}${o.branch ? ` (${o.branch})` : ""}: no agent owns it. Left in place.`);
+    if (r.unchecked.length) {
+        lines.push(`Could not check sessions for ${r.unchecked.map((a) => a.id).join(", ")} (no pid recorded).`);
+    }
+    return lines;
+}
+/** Build and run the `orchid` command. Returns the process exit code. */
+/**
+ * Where `orchid run` runs, so that its result is evidence for the right commit. With
+ * --stream it runs in that stream's worktree. Otherwise, with a task and started from the
+ * main checkout, it runs in the task's worktree (the one the done gate
+ * checks). Started from inside some other folder, such as a worktree, it stays there.
+ */
+export function runLocation(p, cwd, taskId, streamId) {
+    const same = (a, b) => {
+        try {
+            return realpathSync(a) === realpathSync(b);
+        }
+        catch {
+            return path.resolve(a) === path.resolve(b);
+        }
+    };
+    const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root };
+    if (streamId) {
+        const stream = p.ledger.getStream(streamId);
+        if (!stream)
+            throw new Error(`No stream ${streamId}. See orchid stream list.`);
+        if (stream.worktree) {
+            if (!existsSync(stream.worktree))
+                throw new Error(`Stream ${streamId}'s worktree ${stream.worktree} does not exist. Set it with orchid stream update ${streamId} --worktree <path>.`);
+            return { cwd: stream.worktree, stream: streamId, note: same(cwd, stream.worktree) ? undefined : `Running in ${stream.worktree} (stream ${streamId}'s worktree).` };
+        }
+        // No worktree recorded for the stream: fall back to the task's, as below.
+    }
+    const task = taskId ? p.ledger.getTask(taskId) : undefined;
+    if (!task)
+        return { cwd, stream: streamId };
+    const stream = streamId ?? task.stream_id ?? undefined;
+    if (!same(cwd, p.paths.root))
+        return { cwd, stream };
+    const dir = taskWorktree(ctx, task);
+    return { cwd: dir, stream, note: same(dir, cwd) ? undefined : `Running in ${dir} (${task.id}'s worktree).` };
+}
+export async function runCli(argv, deps) {
+    let project;
+    const open = (actor = "cli") => {
+        project ??= new Project(projectPaths(deps.cwd, deps.env), deps.sessions ?? new PidSessionProbe(), {
+            actor: deps.env.ORCHID_ACTOR || actor,
+            worktrees: deps.worktrees,
+            now: deps.now,
+        });
+        return project;
+    };
+    const json = (value) => deps.out(JSON.stringify(value, null, 2));
+    const refresh = () => open().snapshot();
+    const prepareStream = async (p, config, at, opts = {}) => {
+        if (!config.worktreeSetup.length)
+            return { state: "none" };
+        const queue = opts.queue ?? deps.jobs ?? new JobQueue(defaultJobsDbPath(deps.env));
+        const sb = streamSandbox(p.ledger, config, at.stream);
+        try {
+            return await prepareWorktree({
+                worktree: at.worktree,
+                stream_id: at.stream,
+                force: opts.force,
+                project: p.paths.root,
+                logDir: path.join(p.paths.dir, "runs"),
+                config,
+                ledger: p.ledger,
+                queue,
+                env: deps.env,
+                pollMs: deps.jobPollMs,
+                log: deps.err,
+                probe: deps.processes,
+                now: deps.now,
+                echo: deps.echoRuns,
+                sandbox: sb ? { ...sb, worktree: at.worktree, repo: p.paths.root } : undefined,
+            });
+        }
+        finally {
+            if (!opts.queue && !deps.jobs)
+                queue.close();
+        }
+    };
+    const reportSetup = (p, outcome, stream) => {
+        if (outcome.state === "timeout") {
+            deps.err(describeSetupTimeout(outcome, stream));
+            return false;
+        }
+        if (outcome.state !== "ran" && outcome.state !== "recorded")
+            return true;
+        if (outcome.record.status === "passed") {
+            if (outcome.state === "ran")
+                deps.err(`Set up stream ${stream}'s worktree: ${outcome.record.commands.join(", then ")} (run${outcome.record.runs.length > 1 ? "s" : ""} #${outcome.record.runs.join(", #")}).`);
+            return true;
+        }
+        deps.err(describeFailedSetup(p.ledger, outcome.record, stream));
+        return false;
+    };
+    const program = new Command()
+        .name("orchid")
+        .version(orchidVersion(), "-V, --version", "print Orchid's version (and its commit, in a git checkout)")
+        .enablePositionalOptions()
+        .description("Supervisor ledger for a long-running Claude Code orchestrator.")
+        .exitOverride()
+        .configureOutput({ writeOut: (s) => deps.out(s.trimEnd()), writeErr: (s) => deps.err(s.trimEnd()) });
+    program
+        .command("status")
+        .description("Reconcile with git and live sessions, refresh STATE.md, and print the state.")
+        .option("--json", "print JSON")
+        .option("--all", "include finished agents")
+        .option("--no-reconcile", "only read the ledger; change nothing")
+        .action((opts) => {
+        const { snapshot, result } = open().snapshot({ reconcile: opts.reconcile, showAll: opts.all });
+        if (opts.json) {
+            json({ ...snapshot, reconcile: result ?? null });
+            return;
+        }
+        const notes = result ? describeReconcile(result) : [];
+        if (notes.length)
+            deps.out(notes.join("\n") + "\n");
+        deps.out(renderStateMarkdown(snapshot));
+    });
+    program
+        .command("reconcile")
+        .description("Compare the ledger with git worktrees and live sessions, and fix agent statuses.")
+        .option("--json", "print JSON")
+        .action((opts) => {
+        const { result } = open("reconcile").snapshot({ reconcile: true });
+        if (opts.json)
+            return json(result);
+        const notes = describeReconcile(result);
+        deps.out(notes.length ? notes.join("\n") : "Ledger matches git and live sessions.");
+    });
+    const agent = program.command("agent").description("Register and update agents.");
+    agent
+        .command("register")
+        .description("Add an agent to the ledger and print its id.")
+        .addOption(new Option("--role <role>", "agent role").choices(AGENT_ROLES).makeOptionMandatory())
+        .option("--id <id>", "agent id (default: orch-N or worker-N)")
+        .option("--task <taskId>", "task this agent works on")
+        .option("--worktree <path>", "the agent's git worktree")
+        .option("--branch <branch>", "the agent's branch")
+        .option("--session <sessionId>", "Claude session id")
+        .option("--pid <pid>", "process id used to check the session is live", parseIntStrict)
+        .addOption(new Option("--status <status>", "initial status").choices(AGENT_STATUSES).default("queued"))
+        .option("--summary <text>", "short note on what the agent is doing")
+        .option("--stream <id>", "stream the agent works in (default: its task's stream)")
+        .addOption(new Option("--kind <kind>", "implementer edits; reviewer only reads").choices(["implementer", "reviewer"]).default("implementer"))
+        .option("--json", "print the agent as JSON")
+        .action((opts) => {
+        const p = open();
+        const stream = opts.stream ?? (opts.task ? p.ledger.getTask(opts.task)?.stream_id ?? undefined : undefined);
+        const s = stream ? p.ledger.getStream(stream) : undefined;
+        if (stream && !s)
+            throw new Error(`No stream ${stream}`);
+        const created = p.ledger.registerAgent({
+            stream_id: stream,
+            kind: opts.kind,
+            role: opts.role,
+            id: opts.id,
+            task_id: opts.task,
+            worktree_path: opts.worktree ? normalizePath(opts.worktree, deps.cwd) : (s?.worktree ?? undefined),
+            branch: opts.branch ?? s?.branch ?? undefined,
+            session_id: opts.session,
+            pid: opts.pid,
+            status: opts.status,
+            last_summary: opts.summary,
+        });
+        refresh();
+        if (opts.json)
+            json(created);
+        else
+            deps.out(created.id);
+    });
+    agent
+        .command("update <id>")
+        .description("Change an agent's fields. Only the options you pass change.")
+        .addOption(new Option("--status <status>", "new status").choices(AGENT_STATUSES))
+        .option("--task <taskId>")
+        .option("--worktree <path>")
+        .option("--branch <branch>")
+        .option("--session <sessionId>")
+        .option("--pid <pid>", "process id", parseIntStrict)
+        .option("--summary <text>", "short note on progress or outcome")
+        .option("--json", "print the agent as JSON")
+        .action((id, opts) => {
+        const patch = {
+            status: opts.status,
+            task_id: opts.task,
+            worktree_path: opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined,
+            branch: opts.branch,
+            session_id: opts.session,
+            pid: opts.pid,
+            last_summary: opts.summary,
+        };
+        const updated = open().ledger.updateAgent(id, patch);
+        refresh();
+        if (opts.json)
+            json(updated);
+        else
+            deps.out(`${updated.id}: ${updated.status}`);
+    });
+    agent
+        .command("show <id>")
+        .description("Print one agent as JSON.")
+        .action((id) => {
+        const found = open().ledger.getAgent(id);
+        if (!found)
+            throw new Error(`No agent with id ${id}`);
+        json(found);
+    });
+    const task = program.command("task").description("Add and update tasks.");
+    /** Move a task through its gate, in the project's enforcement mode. Returns false if refused. */
+    const move = (id, to, opts = {}) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const task = p.ledger.getTask(id);
+        if (!task)
+            throw new Error(`No task with id ${id}`);
+        if (opts.force && deps.env.ORCHID_ROLE)
+            throw new Error("--force is for the owner, not for agents.");
+        const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root, config };
+        const strict = effectiveMode(p.ledger, config, "review", task) === "strict";
+        let result = checkMove(ctx, task, to, { promoted: opts.promoted, strict });
+        // A high-risk plan asks the owner once; the answer is an ordinary ledger question.
+        if (!result.ok && to === "ready" && result.patch?.risk === "high" && !p.ledger.listQuestions().some((q) => q.agent_id === approvalTag(id))) {
+            const q = p.ledger.askQuestion({
+                agent_id: approvalTag(id),
+                text: `Approve the high-risk plan for ${id} (${task.title})? It is at ${result.patch.plan_path}.`,
+                options: ["Approve", "Reject"],
+            });
+            result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
+        }
+        // Planned regressions in a plan are approved by the owner at planning time, like a high-risk plan.
+        if (!result.ok && to === "ready" && result.gate === "approval" && /planned regressions/.test(result.reason ?? "") && !p.ledger.listQuestions().some((q) => q.agent_id === regressionTag(id))) {
+            const q = p.ledger.askQuestion({
+                agent_id: regressionTag(id),
+                kind: "confirm",
+                text: `${id} (${task.title}) plans to make some code health numbers worse for a while; see "Planned regressions" in ${result.patch?.plan_path}. Approve?`,
+            });
+            result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
+        }
+        // A strict task's spec is approved by the owner, asked once like a high-risk plan.
+        if (!result.ok && to === "ready" && result.gate === "spec" && /approves its spec/.test(result.reason ?? "") && !p.ledger.listQuestions().some((q) => q.agent_id === specTag(id))) {
+            const q = p.ledger.askQuestion({
+                agent_id: specTag(id),
+                kind: "confirm",
+                text: `Approve the spec for ${id} (${task.title})? Problem, acceptance criteria and non-goals are in ${result.patch?.plan_path}.`,
+            });
+            result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
+        }
+        const mode = effectiveMode(p.ledger, config, result.gate, result.patch?.risk ? { ...task, risk: result.patch.risk } : task);
+        const actor = deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? "agent" : "cli");
+        // Warn mode makes an agent think twice: it goes past a warning only with a one-line reason.
+        const outcome = enforce(p.ledger, mode, task, to, result, { force: opts.force, actor, reason: opts.reason, requireReason: Boolean(deps.env.ORCHID_ROLE), hookCommand: config.hookCommand });
+        if (!outcome.applied && outcome.warning) {
+            deps.err(outcome.warning);
+            return false;
+        }
+        // At done, warnings raised while the task was worked on need a reason too, or a fix.
+        if (outcome.applied && to === "done" && !opts.force) {
+            const open_ = openWarnings(p.ledger, id);
+            if (open_.length && opts.reason)
+                for (const w of open_)
+                    acknowledge(p.ledger, w.id, opts.reason, actor);
+            else if (open_.length && deps.env.ORCHID_ROLE) {
+                deps.err(`${id} has ${open_.length} warning(s) with no reason given:\n${open_.map((w) => `- ${formatWarning(w, config.hookCommand)}`).join("\n")}\nFix them, give each a reason, or rerun with --reason "<reason>".`);
+                return false;
+            }
+            else if (open_.length)
+                deps.err(`Note: ${open_.length} warning(s) on ${id} had no reason: ${open_.map((w) => `${w.id} [${w.rule}]`).join(", ")}.`);
+        }
+        if (!outcome.applied) {
+            if (result.gate?.startsWith("ratchet") && !/has no health check/.test(result.reason ?? "")) {
+                // Ratchet refusals share the task's retry budget, then go to the owner, so an agent does not loop on a metric.
+                const failures = ratchetFailures(p.ledger, id);
+                deps.err(`Refused: ${result.reason} ${refusalAdvice(id, mode === "strict")} (${failures} of ${config.retryBudget} tries used.)`);
+                if (failures >= config.retryBudget && !p.ledger.listQuestions().some((q) => q.agent_id === `ratchet-escalation:${id}`)) {
+                    const q = p.ledger.askQuestion({
+                        agent_id: `ratchet-escalation:${id}`,
+                        kind: "choose",
+                        text: `${id} failed its code-health ratchets ${failures} times: ${result.reason}`,
+                        options: ["Re-plan the task", "Grant an exception", "Make it a spike", "Drop it"],
+                    });
+                    p.ledger.updateTask(id, { status: "blocked" });
+                    deps.err(`${id} is blocked and the owner is asked (question #${q.id}).`);
+                }
+                return false;
+            }
+            deps.err(`Refused: ${result.reason}`);
+            return false;
+        }
+        if (outcome.warning)
+            deps.err(outcome.warning);
+        p.ledger.updateTask(id, { status: to, ...(result.patch ?? {}) });
+        if (to === "done") {
+            const fixed = markFixed(p.ledger, id, gitState(taskWorktree(ctx, task)).commit ?? undefined);
+            if (fixed)
+                deps.err(`Bug #${fixed.id} is marked fixed. Record what to remember so it does not come back: orchid bug lesson ${fixed.id} "<one line>"`);
+            // A stalled agent whose task another agent finished is history, not stuck work.
+            for (const a of p.ledger.listAgents().filter((x) => x.task_id === id && x.status === "stalled")) {
+                p.ledger.updateAgent(a.id, { status: "done", last_summary: `${id} was finished by another agent.` });
+            }
+        }
+        refresh();
+        deps.out(`${id}: ${to}`);
+        return true;
+    };
+    let taskExit = 0;
+    /** Draft a planned task's plan from its roadmap section, unless it has one. */
+    const draftFor = (id) => {
+        const p = open();
+        const task = p.ledger.getTask(id);
+        if (!task)
+            return undefined;
+        const r = draftPlan(p.paths.dir, p.paths.root, loadConfig(p.paths.root).roadmap, task, taskKind(p.ledger, id));
+        if (r.created)
+            p.ledger.logEvent("plan.drafted", { task: id, path: r.path });
+        return r.path;
+    };
+    /** A feature that has collected followUpCap open follow-ups pauses for the owner's review. */
+    const checkFollowUpCap = (parentId) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const parentTask = p.ledger.getTask(parentId);
+        if (!parentTask || !config.followUpCap)
+            return;
+        const children = p.ledger.listTasks().filter((t) => t.parent === parentId && t.status !== "done" && t.status !== "dropped");
+        if (children.length < config.followUpCap || parentTask.status === "blocked")
+            return;
+        if (p.ledger.listQuestions("open").some((q) => q.agent_id === `followups:${parentId}`))
+            return;
+        const q = p.ledger.askQuestion({
+            agent_id: `followups:${parentId}`,
+            text: `${parentId} (${parentTask.title}) has ${children.length} open follow-ups: ${children.map((c) => c.id).join(", ")}. It is paused until you review them. Carry on?`,
+            options: ["Carry on", "Drop the follow-ups", "I'll look"],
+        });
+        p.ledger.updateTask(parentId, { status: "blocked" });
+        p.ledger.logEvent("task.followup_cap", { task: parentId, children: children.map((c) => c.id), question: q.id });
+        deps.err(`${parentId} reached its follow-up cap (${config.followUpCap}); it is paused and the owner is asked (question #${q.id}).`);
+    };
+    const issueSource = () => {
+        const config = loadConfig(open().paths.root);
+        if (!config.github)
+            return undefined;
+        return { source: deps.issues ?? requireForge(open().paths.root, config).issues(), label: config.github.label ?? "orchid" };
+    };
+    const githubSync = async (opts = {}) => {
+        const gh = issueSource();
+        if (!gh)
+            throw new Error("GitHub sync is off. Set github.repo in orchid.config.json.");
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        if (opts.dryRun || (config.github?.dryRun && !opts.apply)) {
+            const { result, actions } = await previewGitHub(p.ledger, config, gh.source, recordOptions(p.paths.root, config, deps.board));
+            deps.out([`Dry run: nothing was changed on GitHub or in the ledger.${config.github?.dryRun ? ' (github.dryRun is on; run with --apply to write, or set it to false.)' : ""}`, formatRecordResult(result).replace(/^GitHub /, "GitHub would be: "), ...(actions.length ? [`${actions.length} write(s):`, ...actions.map((a) => `- ${a}`)] : ["No writes."])].join("\n"));
+            return;
+        }
+        const r = await syncGitHub(p.ledger, config, gh.source, recordOptions(p.paths.root, config, deps.board));
+        refresh();
+        deps.out(formatRecordResult(r));
+    };
+    task
+        .command("add <id> <title>")
+        .option("--ref <roadmapRef>", "roadmap section this task comes from")
+        .option("--depends <ids>", "comma-separated task ids", list)
+        .option("--owner <agentId>")
+        .option("--lane <lane>", "fix or feature", "feature")
+        .addOption(new Option("--severity <severity>").choices(SEVERITIES))
+        .option("--priority <n>", "higher runs sooner within its lane", parseIntStrict)
+        .option("--parent <id>", "the task this one follows up")
+        .option("--stream <id>", "stream to work it in")
+        .option("--area <path>", "a file or folder it touches; routes it to the stream that owns that area")
+        .option("--issue <n>", "an existing GitHub issue this task works on (the sync files none for it)", parseIntStrict)
+        .option("--milestone <name>", "the roadmap phase or GitHub milestone it belongs to")
+        .addOption(new Option("--kind <kind>", "feature (needs a spec), foundation (structure later work leans on; needs a spec and Unblocks), spike, or normal").choices(TASK_KINDS))
+        .addOption(new Option("--status <status>", "default: ready when you add it; for an agent, planned with --ref (roadmap work), else inbox").choices(TASK_STATUSES))
+        .action((id, title, opts) => {
+        // Work an agent finds goes to the inbox; you decide whether it is worth doing. Roadmap
+        // work (--ref) is already approved, so it starts planned and needs only its plan file.
+        const status = opts.status ?? (deps.env.ORCHID_ROLE ? (opts.ref ? "planned" : "inbox") : "ready");
+        let stream = opts.stream;
+        if (!stream && opts.area) {
+            const rel = path.relative(open().paths.root, path.resolve(deps.cwd, opts.area)).split(path.sep).join("/");
+            stream = open().ledger.listStreams().find((x) => x.status !== "merged" && x.status !== "dropped" && ownsPath(x.owned_paths, rel))?.id;
+        }
+        if (stream && !open().ledger.getStream(stream))
+            throw new Error(`No stream ${stream}`);
+        // An agent filing work while on a task files it as that task's follow-up.
+        const parent = opts.parent ?? (deps.env.ORCHID_ROLE && deps.env.ORCHID_TASK_ID ? deps.env.ORCHID_TASK_ID : undefined);
+        const dup = status === "inbox" ? findDuplicate(open().ledger, title) : undefined;
+        open().ledger.addTask({
+            stream_id: stream,
+            id,
+            title,
+            roadmap_ref: opts.ref,
+            depends_on: opts.depends,
+            owner_agent: opts.owner,
+            status,
+            lane: opts.lane,
+            severity: opts.severity,
+            priority: opts.priority,
+            parent,
+            issue: opts.issue,
+            milestone: opts.milestone,
+        });
+        if (dup) {
+            open().ledger.logEvent("inbox.duplicate", { task: id, like: dup.id, title: dup.title });
+            deps.err(`Note: this looks like ${dup.id} ("${dup.title}"). The owner can merge it.`);
+        }
+        // A roadmap section drafted as "Foundation: ..." (orchid adopt does) is a foundation task.
+        const kind = opts.kind ?? (/^\s*foundation:/i.test(opts.ref ?? "") ? "foundation" : undefined);
+        if (kind)
+            setTaskKind(open().ledger, id, kind);
+        if (parent)
+            checkFollowUpCap(parent);
+        if (status === "planned")
+            draftFor(id);
+        refresh();
+        deps.out(stream && !opts.stream ? `${id} (routed to stream ${stream})` : id);
+    });
+    task
+        .command("kind <id> <kind>")
+        .description("Set a task's kind: feature or foundation (both need a spec in the plan; a foundation also says what it unblocks and may go over new-code budgets), spike, or normal.")
+        .action((id, kind) => {
+        if (!TASK_KINDS.includes(kind))
+            throw new Error(`kind must be one of ${TASK_KINDS.join(", ")}`);
+        const p = open();
+        if (!p.ledger.getTask(id))
+            throw new Error(`No task with id ${id}`);
+        setTaskKind(p.ledger, id, kind);
+        refresh();
+        deps.out(`${id} is a ${kind} task.${kind === "feature" || kind === "foundation" ? " Its plan needs a spec: orchid spec template." : ""}`);
+    });
+    program
+        .command("spec")
+        .description("Specs for features, foundations and large tasks.")
+        .command("template")
+        .description("The spec sections a plan needs, to paste under the plan's own sections.")
+        .action(() => deps.out(SPEC_TEMPLATE.trimEnd()));
+    task
+        .command("update <id>")
+        .option("--title <title>")
+        .option("--ref <roadmapRef>")
+        .option("--depends <ids>", "comma-separated task ids", list)
+        .option("--owner <agentId>")
+        .option("--issue <n>", "link an existing GitHub issue", parseIntStrict)
+        .option("--milestone <name>")
+        .addOption(new Option("--status <status>").choices(TASK_STATUSES))
+        .option("--force", "owner only: move past a gate anyway (logged)")
+        .option("--reason <text>", "in warn mode, why it is right to go past the warning (one line, logged)")
+        .action((id, opts) => {
+        const t = open().ledger.updateTask(id, {
+            title: opts.title,
+            roadmap_ref: opts.ref,
+            depends_on: opts.depends,
+            owner_agent: opts.owner,
+            issue: opts.issue,
+            milestone: opts.milestone,
+        });
+        if (opts.status) {
+            if (!move(id, opts.status, { force: opts.force, reason: opts.reason }))
+                taskExit = 1;
+            return;
+        }
+        refresh();
+        deps.out(`${t.id}: ${t.status}`);
+    });
+    task
+        .command("promote <id>")
+        .description("Owner only: take a task out of the inbox (inbox → planned).")
+        .action(async (id) => {
+        if (deps.env.ORCHID_ROLE)
+            throw new Error("Only the owner promotes inbox items. Ask with `orchid question ask`.");
+        if (!move(id, "planned", { promoted: true })) {
+            taskExit = 1;
+            return;
+        }
+        open().ledger.logEvent("task.promoted", { task: id, via: "cli" });
+        draftFor(id);
+        const gh = issueSource();
+        if (!gh)
+            return;
+        const t = open().ledger.getTask(id);
+        if (t.issue)
+            await gh.source.addLabels(t.issue, [QUEUED_LABEL]);
+        else
+            deps.out(`Filed as issue #${await publishPromoted(open().ledger, gh.source, gh.label, id)}.`);
+    });
+    task
+        .command("drop <id>")
+        .description("Owner: drop a task (an inbox item not worth doing, for example).")
+        .option("--reason <text>")
+        .action((id, opts) => {
+        const t = open().ledger.updateTask(id, { status: "dropped" });
+        open().ledger.logEvent("task.dropped", { task: id, reason: opts.reason ?? null });
+        refresh();
+        deps.out(`${t.id}: dropped`);
+    });
+    task
+        .command("merge <id>")
+        .description("Owner: fold a duplicate into another task.")
+        .requiredOption("--into <other>", "the task that stays")
+        .action((id, opts) => {
+        const p = open();
+        const other = p.ledger.getTask(opts.into);
+        if (!other)
+            throw new Error(`No task with id ${opts.into}`);
+        p.ledger.updateTask(id, { status: "dropped" });
+        p.ledger.logEvent("task.merged", { task: id, into: opts.into });
+        refresh();
+        deps.out(`${id}: merged into ${opts.into}`);
+    });
+    task
+        .command("ready <id>")
+        .description("planned → ready: checks .orchid/plans/<id>.md (Scope, Risk, Test plan, Files); high risk needs your approval.")
+        .option("--force", "owner only: move past the gate anyway (logged)")
+        .option("--reason <text>", "in warn mode, why it is right to go past the warning (one line, logged)")
+        .action((id, opts) => {
+        if (!move(id, "ready", { force: opts.force, reason: opts.reason }))
+            taskExit = 1;
+    });
+    task
+        .command("done <id>")
+        .description("verifying → done: needs a passing `orchid run` on the task branch's head commit, from a clean tree.")
+        .option("--force", "owner only: move past the gate anyway (logged)")
+        .option("--reason <text>", "in warn mode, why it is right to go past the warnings (one line, logged)")
+        .action((id, opts) => {
+        if (!move(id, "done", { force: opts.force, reason: opts.reason }))
+            taskExit = 1;
+    });
+    const warn = program.command("warn").description("Warn-mode warnings: each names the file, line, rule and fix; going past one takes a one-line reason.");
+    warn
+        .command("ack <id> <reason...>")
+        .description("Go past a warning with a one-line reason (logged, so the owner sees which rules get overridden).")
+        .action((id, reason) => {
+        const p = open();
+        const w = acknowledge(p.ledger, id, reason.join(" "), deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner");
+        deps.out(`${w.id} [${w.rule}]: going ahead, because "${w.reason}".`);
+    });
+    warn
+        .command("list")
+        .description("Warnings, newest last: the open ones need a fix or a reason before the task is done.")
+        .option("--task <id>")
+        .option("--open", "only those with no reason yet")
+        .action((opts) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const rows = listWarnings(p.ledger, opts.task).filter((w) => !opts.open || !w.reason);
+        if (!rows.length)
+            return deps.out("No warnings.");
+        for (const w of rows)
+            deps.out(w.reason ? `${w.id} [${w.rule}] ${w.task ?? ""} ${w.file ?? ""}: went ahead, "${w.reason}"` : formatWarning(w, config.hookCommand));
+    });
+    warn
+        .command("report")
+        .description("For the owner: which rules get overridden most, with sample reasons.")
+        .action(() => {
+        const rows = overrideReport(open().ledger);
+        if (!rows.length)
+            return deps.out("No warnings yet.");
+        for (const r of rows)
+            deps.out(`${r.rule}: ${r.overridden} of ${r.raised} went ahead${r.reasons.length ? ` (${r.reasons.map((x) => `"${x}"`).join("; ")})` : ""}`);
+    });
+    task
+        .command("priority <id> <n>")
+        .description("Set a task's priority; higher runs sooner within its lane.")
+        .action((id, n) => {
+        const t = open().ledger.updateTask(id, { priority: parseIntStrict(n) });
+        refresh();
+        deps.out(`${t.id}: priority ${t.priority}`);
+    });
+    task
+        .command("show <id>")
+        .description("A task: status, stream, plan, risk, its effective gate mode, and its last runs and reviews.")
+        .option("--json", "print JSON")
+        .action((id, opts) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const t = p.ledger.getTask(id);
+        if (!t)
+            throw new Error(`No task with id ${id}`);
+        const mode = effectiveMode(p.ledger, config, undefined, t);
+        const runs = p.ledger.listRuns({ task_id: id, limit: 5 });
+        const reviews = p.ledger.listEvents({ kind: "task.reviewed", limit: 100_000 }).filter((e) => e.payload.task === id).slice(-3);
+        if (opts.json)
+            return json({ ...t, mode, runs, reviews: reviews.map((e) => e.payload) });
+        deps.out([
+            `${t.id}: ${t.title}`,
+            `Status ${t.status} · lane ${t.lane}${t.stream_id ? ` · stream ${t.stream_id}` : ""}${t.risk ? ` · ${t.risk} risk` : ""}${t.issue ? ` · issue #${t.issue}` : ""}`,
+            `Gate mode: ${mode}${mode === "strict" ? " (block, no ratchet exceptions, a clean adversarial review and evidence on the final commit)" : ""}`,
+            t.plan_path ? `Plan: ${t.plan_path}` : "",
+            t.depends_on.length ? `Depends on: ${t.depends_on.join(", ")}` : "",
+            ...(runs.length ? ["Runs:", ...runs.map((r) => `  #${r.id} ${r.kind} ${r.exit_code === 0 ? "passed" : r.exit_code === null ? "running" : `failed (${r.exit_code})`} on ${r.commit_sha?.slice(0, 10) ?? "?"}${r.clean ? "" : " (dirty tree)"}: ${r.command}`)] : []),
+            ...(reviews.length ? ["Reviews:", ...reviews.map((e) => `  ${e.payload.adversarial ? "adversarial " : ""}${e.payload.verdict} on ${String(e.payload.commit ?? "?").slice(0, 10)}${e.payload.summary ? `: ${e.payload.summary}` : ""}`)] : []),
+        ]
+            .filter(Boolean)
+            .join("\n"));
+    });
+    task
+        .command("review <id>")
+        .description("Record a review of the task's head commit (the orchid:reviewer subagent runs this). A strict task needs a clean adversarial one to be done; gaming flagged by a review counts as a failed attempt.")
+        .requiredOption("--verdict <verdict>", "clean, issues, or gaming (changes made to satisfy a metric, not to improve the code)")
+        .option("--adversarial", "an adversarial review (needed for strict tasks)")
+        .option("--summary <text>", "what was found, one issue per line with file and line")
+        .action((id, opts) => {
+        const p = open();
+        const t = p.ledger.getTask(id);
+        if (!t)
+            throw new Error(`No task with id ${id}`);
+        if (!["clean", "issues", "gaming"].includes(opts.verdict))
+            throw new Error("--verdict is clean, issues or gaming.");
+        const commit = gitState(taskWorktree({ ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root }, t)).commit;
+        p.ledger.logEvent("task.reviewed", { task: id, verdict: opts.verdict, adversarial: Boolean(opts.adversarial), commit, summary: opts.summary ?? null }, deps.env.ORCHID_ACTOR || "reviewer");
+        if (opts.verdict === "gaming") {
+            // Gaming a ratchet (meaningless assertions, artificial file splits) counts against the task's retry budget.
+            p.ledger.logEvent("ratchet.gaming", { task: id, commit, summary: opts.summary ?? null }, "reviewer");
+        }
+        refresh();
+        deps.out(`${id}: ${opts.adversarial ? "adversarial " : ""}review ${opts.verdict} on ${commit?.slice(0, 10) ?? "an unknown commit"}.`);
+    });
+    program
+        .command("issues")
+        .description("GitHub issues as intake (needs github.repo in orchid.config.json and a logged-in gh).")
+        .command("sync")
+        .description("Pull issues labelled for Orchid in (queued, closes, retitles, milestones, priority:<n>), then file tasks as issues, keep milestones and epics, close finished issues with the PR linked, and update the Projects board.")
+        .option("--dry-run", "show what it would create, change and close, and change nothing")
+        .option("--apply", "write, even with github.dryRun set")
+        .action((opts) => githubSync(opts));
+    const github = program.command("github").description("GitHub as the record: issues, milestones, epics and the Projects board.");
+    github
+        .command("sync")
+        .description("Same as `orchid issues sync`: pull issues in, then push tasks, phases and progress out.")
+        .option("--dry-run", "show what it would create, change and close, and change nothing")
+        .option("--apply", "write, even with github.dryRun set")
+        .action((opts) => githubSync(opts));
+    github
+        .command("doctor")
+        .description("Check what the gh login may do in the configured repository, and which parts of the sync will run.")
+        .action(async () => {
+        const gh = issueSource();
+        if (!gh)
+            throw new Error("GitHub sync is off. Set github.repo in orchid.config.json.");
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const forge = deps.issues ? undefined : projectForge(p.paths.root, config);
+        const a = await checkAccess(p.ledger, gh.source);
+        const yes = (b) => (b === "unknown" ? "unknown (fine-grained token: check its Projects permission)" : b ? "yes" : "no");
+        deps.out([
+            `Repository: ${config.github.repo}${forge ? ` on ${forge.host} (${forge.kind}, through ${forge.cli.bin})` : ""}`,
+            `Login: ${a.login ?? "none"}${a.scopes.length ? ` (scopes: ${a.scopes.join(", ")})` : ""}`,
+            `Write issues: ${yes(a.canWrite)}. Issues enabled: ${yes(a.hasIssues)}. Projects: ${yes(a.projects)}.`,
+            `Sync: intake ${a.login ? "on" : "off"}; filing, milestones and epics ${a.canWrite && a.hasIssues ? "on" : "off"}${config.github.roadmap === false ? " (roadmap off in config)" : ""}; board ${config.github.project ? (a.projects === false ? "off (no project scope)" : `on (project ${config.github.project.owner}#${config.github.project.number})`) : "not configured"}.`,
+            ...a.problems.map((x) => `- ${x}`),
+        ].join("\n"));
+        if (!a.canWrite || !a.hasIssues)
+            taskExit = 1;
+    });
+    program
+        .command("roadmap")
+        .description("ROADMAP.md as a view of the ledger and GitHub.")
+        .command("render")
+        .description("Render ROADMAP.md from the tasks, their milestones and issues. Prints it unless --write.")
+        .option("--write", "replace ROADMAP.md (its section text is kept under each heading)")
+        .action((opts) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const file = path.join(p.paths.root, config.roadmap);
+        const previous = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+        const epics = new Map();
+        for (const t of p.ledger.listTasks()) {
+            const n = t.milestone ? Number(p.ledger.getSetting(`github.epic:${t.milestone}`) ?? "0") : 0;
+            if (n)
+                epics.set(t.milestone, n);
+        }
+        const text = renderRoadmap(p.ledger.listTasks(), { previous, repo: config.github?.repo, epics, kind: (id) => taskKind(p.ledger, id) });
+        if (!opts.write)
+            return deps.out(text.trimEnd());
+        writeFileSync(file, text);
+        p.ledger.logEvent("roadmap.rendered", { file: config.roadmap });
+        deps.out(`Wrote ${config.roadmap}. It is now generated: edit the issues and milestones on GitHub instead.`);
+    });
+    const adr = program.command("adr").description("Decision records as GitHub issues (label adr), linked from the PRs that carry them out.");
+    adr
+        .command("add <title>")
+        .description("File a decision record. Without GitHub it is written to its own file in docs/decisions/ instead.")
+        .requiredOption("--decision <text>", "what was decided")
+        .option("--description <line>", "one line saying when to read it (default: the decision's first sentence)")
+        .option("--area <name>", "an area it applies to, so workers there are pointed at it (repeatable; `all` for every area)", (v, prev = []) => [...prev, v])
+        .option("--context <text>", "why it came up")
+        .option("--consequences <text>", "what changes, and what it rules out")
+        .addOption(new Option("--status <status>").choices(["proposed", "accepted", "superseded"]).default("accepted"))
+        .option("--task <id>", "the task it belongs to")
+        .option("--link <url>", "a related issue, PR or doc (repeatable)", (v, prev = []) => [...prev, v])
+        .option("--topic <words>", "what it decides about, shared by decisions on the same question (default: the title)")
+        .option("--reason <text>", "why it is not a duplicate of, or in conflict with, the similar decisions Orchid names")
+        .action(async (title, opts) => {
+        const p = open();
+        // A new decision first looks for the ones it may repeat or contradict.
+        {
+            const { activeDecisions, similarTo } = await import("../docs/decisions.js");
+            const cfg = loadConfig(p.paths.root);
+            const near = similarTo(activeDecisions(p.paths.root, cfg.docs), { title, description: opts.description, body: `${opts.decision}\n${opts.context ?? ""}`, topic: opts.topic });
+            if (near.length) {
+                const lines = near.map((n) => `- ${n.decision.name} (${n.why === "same-topic" ? `same topic "${n.decision.topic}"` : `${Math.round(n.score * 100)}% similar`}): ${n.decision.description ?? n.decision.title}`);
+                deps.err(`Orchid warning [decisions] "${title}" may repeat or contradict:\n${lines.join("\n")}\nRead them (orchid decisions pair <a> <b>). If one already covers it, extend that one with a merge (orchid decisions merge); if this replaces one, merge them; else add it with --reason "...".`);
+                if (!opts.reason) {
+                    if (deps.env.ORCHID_ROLE) {
+                        hookExit = 1;
+                        return;
+                    }
+                }
+                else
+                    p.ledger.logEvent("warning.overridden", { rule: "decisions", reason: opts.reason, message: `new decision ${title} near ${near.map((n) => n.decision.name).join(", ")}` }, deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner");
+            }
+        }
+        const links = [...(opts.task ? [`Task ${opts.task}${p.ledger.getTask(opts.task)?.issue ? ` (#${p.ledger.getTask(opts.task).issue})` : ""}`] : []), ...(opts.link ?? [])];
+        const body = adrBody({ ...opts, links });
+        const gh = issueSource();
+        if (gh) {
+            try {
+                const issue = await gh.source.create(`ADR: ${title}`, body, [ADR_LABEL, gh.label]);
+                p.ledger.logEvent("adr.filed", { issue: issue.number, title, task: opts.task ?? null });
+                return deps.out(`Filed ADR #${issue.number}${issue.url ? ` (${issue.url})` : ""}. Link it from the PR: "Decision: #${issue.number}".`);
+            }
+            catch (err) {
+                deps.err(`Could not file the ADR on GitHub (${err.message.split("\n")[0]}); writing it to docs/decisions/ instead.`);
+            }
+        }
+        const config = loadConfig(p.paths.root);
+        const description = opts.description ?? (/^[^.!?\n]+[.!?]?/.exec(opts.decision.trim())?.[0] ?? title).slice(0, 160);
+        const rel = writeDecision(p.paths.root, config.docs, { title, description, body, areas: opts.area, topic: opts.topic });
+        p.ledger.logEvent("adr.filed", { file: rel, title, task: opts.task ?? null });
+        deps.out(`Recorded "${title}" in ${rel}.`);
+    });
+    adr
+        .command("list")
+        .description("Decision records on GitHub.")
+        .action(async () => {
+        const gh = issueSource();
+        if (!gh)
+            throw new Error("GitHub sync is off. Set github.repo in orchid.config.json; decisions are in docs/decisions/.");
+        const issues = await gh.source.list(ADR_LABEL);
+        if (!issues.length)
+            return deps.out("No decision records yet. Add one with: orchid adr add <title> --decision <text>");
+        for (const i of issues)
+            deps.out(`#${i.number} ${i.state === "closed" ? "(closed) " : ""}${i.title}`);
+    });
+    const stream = program.command("stream").description("Streams: one branch in one worktree, one editing agent at a time.");
+    stream
+        .command("open <name>")
+        .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode.")
+        .option("--lane <lane>", "fix or feature", "feature")
+        .option("--display <name>", "name shown in Discord and the board")
+        .option("--branch <branch>")
+        .option("--worktree <path>")
+        .option("--owns <paths>", "comma-separated path globs this stream owns, e.g. web/**", list)
+        .option("--depends <ids>", "streams that must merge first; the stream waits until they do", list)
+        .option("--milestone <name>")
+        .option("--task <ids>", "comma-separated tasks to work in this stream", list)
+        .option("--force", "owner only: open even over the cap (logged)")
+        .action(async (name, opts) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const tasks = opts.task ?? [];
+        const critical = tasks.some((t) => p.ledger.getTask(t)?.severity === "critical");
+        const waitingOn = (opts.depends ?? []).filter((d) => p.ledger.getStream(d)?.status !== "merged");
+        if (!waitingOn.length) {
+            const check = canOpen(p.ledger, config, opts.lane, { critical, root: p.paths.root });
+            if (!check.ok) {
+                if (opts.force && deps.env.ORCHID_ROLE)
+                    throw new Error("--force is for the owner, not for agents.");
+                const event = { gate: "slots", stream: name, lane: opts.lane, reason: check.reason };
+                const mode = gateMode(config, "slots");
+                if (opts.force)
+                    p.ledger.logEvent("gate.forced", event);
+                else if (mode === "block") {
+                    p.ledger.logEvent("gate.blocked", event);
+                    deps.err(`Refused: no stream slot for lane ${opts.lane}: ${check.reason}.`);
+                    taskExit = 1;
+                    return;
+                }
+                else if (mode === "warn") {
+                    p.ledger.logEvent("gate.would_block", event);
+                    deps.err(`Warning (block mode would refuse this): no stream slot for lane ${opts.lane}: ${check.reason}.`);
+                }
+            }
+        }
+        const created = p.ledger.addStream({
+            id: name,
+            display_name: opts.display,
+            lane: opts.lane,
+            status: waitingOn.length ? "waiting" : "open",
+            branch: opts.branch,
+            worktree: opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined,
+            owned_paths: opts.owns,
+            depends_on: opts.depends,
+            milestone: opts.milestone,
+        });
+        for (const t of tasks)
+            p.ledger.updateTask(t, { stream_id: name });
+        const notes = streamNotesPath(p.paths.dir, name);
+        mkdirSync(path.dirname(notes), { recursive: true });
+        if (!existsSync(notes)) {
+            writeFileSync(notes, `# Stream ${name} notes\n\nConventions, pitfalls and decisions for this stream's area${created.owned_paths.length ? ` (${created.owned_paths.join(", ")})` : ""}. Every fresh agent in the stream reads this first; add to it with \`orchid stream note ${name} "..."\`.\n`);
+        }
+        refresh();
+        deps.out(`${name}: ${created.status}${waitingOn.length ? ` (waiting for ${waitingOn.join(", ")} to merge)` : ""}`);
+        // A failed setup leaves the stream open; orchid run there says so.
+        if (created.worktree)
+            reportSetup(p, await prepareStream(p, config, { worktree: created.worktree, stream: name }), name);
+    });
+    stream
+        .command("setup <name>")
+        .description("Run the project's worktreeSetup commands (such as npm ci) in the stream's worktree again, after a failure or a change.")
+        .action(async (name) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const s = p.ledger.getStream(name);
+        if (!s)
+            throw new Error(`No stream ${name}. See orchid stream list.`);
+        if (!s.worktree)
+            throw new Error(`Stream ${name} has no worktree. Set it with orchid stream update ${name} --worktree <path>.`);
+        const outcome = await prepareStream(p, config, { worktree: s.worktree, stream: name }, { force: true });
+        if (outcome.state === "none")
+            return deps.out("No worktreeSetup commands in orchid.config.json; nothing to run.");
+        if (outcome.state === "skipped")
+            return deps.out(`Nothing to set up: ${outcome.reason}.`);
+        // It waited for another process's setup, which then finished: say whose result this is.
+        if (outcome.state === "recorded") {
+            const r = outcome.record;
+            if (r.status === "passed")
+                return deps.err(`Another orchid process just set up stream ${name}'s worktree, and it passed (run${r.runs.length > 1 ? "s" : ""} #${r.runs.join(", #")}); not running it again.`);
+            deps.err(`The setup another orchid process just ran in stream ${name}'s worktree failed; this run did not run it.`);
+        }
+        // Like orchid run: 75 means try again later, 1 a setup that failed.
+        if (!reportSetup(p, outcome, name))
+            taskExit = outcome.state === "timeout" ? EXIT_WAIT_TIMEOUT : 1;
+    });
+    stream
+        .command("update <name>")
+        .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream.")
+        .addOption(new Option("--status <status>").choices(STREAM_STATUSES))
+        .option("--owns <paths>", "comma-separated path globs", list)
+        .option("--branch <branch>")
+        .option("--worktree <path>")
+        .option("--force", "mark it merged although its PR does not link every task's issue")
+        .action(async (name, opts) => {
+        const p = open();
+        const requirePr = opts.status === "merged" ? prRequired(p.paths.root, loadConfig(p.paths.root)) : undefined;
+        if (requirePr?.on) {
+            const config = loadConfig(p.paths.root);
+            const pr = await currentPr(p.ledger, deps.pulls ?? requireForge(p.paths.root, config).pulls(), name);
+            const branch = p.ledger.getStream(name)?.branch;
+            const problem = !pr ? "it has no PR" : !branch ? "it has no branch" : landedProblem(p.paths.root, config, branch, pr);
+            if (problem) {
+                p.ledger.logEvent("gate.blocked", { gate: "merge_pr", stream: name, pr: pr?.number ?? null, reason: problem });
+                deps.err(`Refused: ${name} is not on main (${problem}), and streams here reach main only through a merged PR (${requirePr.why}). Run orchid stream pr ${name}, then orchid stream merge ${name} once CI is green.`);
+                taskExit = 1;
+                return;
+            }
+            const links = prLinksVerdict({ ledger: p.ledger, root: p.paths.root, orchidDir: p.paths.dir, config }, name, pr, !!opts.force);
+            if (links.block) {
+                deps.err(`${links.block} (--force to record the merge anyway)`);
+                taskExit = 1;
+                return;
+            }
+            if (links.warn)
+                deps.err(links.warn);
+        }
+        else if (opts.status === "merged") {
+            // pr_links: the stream's PR should close its tasks' issues ("Closes #n"), so GitHub keeps the record.
+            const sig = p.ledger.getSetting(`github.prlinks:${name}`);
+            const missing = sig?.split(":")[1] ?? "";
+            if (missing) {
+                const mode = gateMode(loadConfig(p.paths.root), "pr_links");
+                const what = `The PR for ${name} does not link issue(s) ${missing.split(",").map((n) => `#${n}`).join(", ")}. Add "Closes #n" lines to its description.`;
+                if (mode === "block" && !opts.force) {
+                    p.ledger.logEvent("gate.blocked", { gate: "pr_links", stream: name, missing: missing.split(",").map(Number) });
+                    deps.err(`${what} (--force to merge anyway)`);
+                    taskExit = 1;
+                    return;
+                }
+                if (mode !== "off") {
+                    p.ledger.logEvent(opts.force && mode === "block" ? "gate.forced" : "gate.would_block", { gate: "pr_links", stream: name, missing: missing.split(",").map(Number) });
+                    deps.err(what);
+                }
+            }
+        }
+        if (opts.status === "merged" && spikeHeld(name, !!opts.force))
+            return;
+        const updated = p.ledger.updateStream(name, {
+            status: opts.status,
+            owned_paths: opts.owns,
+            branch: opts.branch,
+            worktree: opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined,
+        });
+        if (opts.status === "merged")
+            afterMerged(p.ledger, name);
+        refresh();
+        deps.out(`${updated.id}: ${updated.status}`);
+    });
+    /** A spike skips ratchets while it explores, but cannot reach main until they pass. True when held. */
+    const spikeHeld = (name, force) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        if (!healthOn(config))
+            return false;
+        for (const t of p.ledger.listTasks().filter((x) => x.stream_id === name && isSpike(p.ledger, x.id))) {
+            const record = healthRecord(p.ledger, t.id);
+            const findings = record?.findings.filter((f) => !f.allowedBy) ?? [];
+            if (record && !findings.length)
+                continue;
+            const gate = findings.some((f) => f.behavioural) || !record ? "ratchet" : "ratchet_vanity";
+            const mode = effectiveMode(p.ledger, config, gate, t);
+            const what = `${t.id} is a spike and cannot merge until its ratchets pass: ${record ? findings.slice(0, 3).map(formatFinding).join("; ") : "it has no health check"}. Run orchid health --task ${t.id}.`;
+            if ((mode === "block" || mode === "strict") && !force) {
+                p.ledger.logEvent("gate.blocked", { gate, stream: name, task: t.id, reason: what });
+                deps.err(what);
+                taskExit = 1;
+                return true;
+            }
+            if (mode !== "off") {
+                p.ledger.logEvent(force ? "gate.forced" : "gate.would_block", { gate, stream: name, task: t.id, reason: what });
+                deps.err(what);
+            }
+        }
+        return false;
+    };
+    const mergeEnv = () => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const forge = deps.pulls && deps.ci ? undefined : requireForge(p.paths.root, config);
+        return { p, env: { ledger: p.ledger, root: p.paths.root, orchidDir: p.paths.dir, config, pulls: deps.pulls ?? forge.pulls() }, ci: () => deps.ci ?? forge.ci() };
+    };
+    stream
+        .command("pr <name>")
+        .description("Push the stream's branch (never forced) and open its PR, or update it: Closes, Plan and Decision lines for its tasks.")
+        .action(async (name) => {
+        const { env } = mergeEnv();
+        const { pr, created } = await openStreamPr(env, name);
+        deps.out(`${created ? "Opened" : "Updated"} PR #${pr.number} for ${name}: ${pr.url}`);
+    });
+    stream
+        .command("merge <name>")
+        .description("Merge the stream's PR through the forge, once its tasks are done and the required CI checks on its head are green; then mark the stream merged.")
+        .action(async (name) => {
+        // Merging waits for the owner: the orchestrator runs it once they approve, never a worker.
+        const caller = mergeCallerProblem(open().ledger, open().paths.root, deps.env, deps.cwd);
+        if (caller)
+            throw new Error(`Refused: ${caller}. Open or update the PR with orchid stream pr ${name}; the orchestrator merges it from the main checkout once the owner approves.`);
+        const { p, env, ci } = mergeEnv();
+        if (!p.ledger.getStream(name))
+            throw new Error(`No stream ${name}.`);
+        if (p.ledger.getStream(name).status === "merged")
+            return deps.out(`${name}: merged`);
+        if (spikeHeld(name, false))
+            return;
+        const r = await mergeStreamPr({ ...env, ci: ci() }, name);
+        for (const w of r.warnings)
+            deps.err(w);
+        if (!r.merged) {
+            deps.err(`Refused: ${name} is not merged.\n${r.problems.map((x) => `- ${x}`).join("\n")}`);
+            taskExit = 1;
+            return;
+        }
+        p.ledger.updateStream(name, { status: "merged" });
+        afterMerged(p.ledger, name);
+        refresh();
+        deps.out(`Merged PR #${r.pr.number} for ${name}. ${syncBase(p.paths.root, env.config)}`);
+        deps.out(`${name}: merged`);
+    });
+    stream
+        .command("note <name> <text>")
+        .description("Add a line to the stream's notes, which every fresh agent in it reads.")
+        .action((name, text) => {
+        const p = open();
+        if (!p.ledger.getStream(name))
+            throw new Error(`No stream ${name}`);
+        const notes = streamNotesPath(p.paths.dir, name);
+        mkdirSync(path.dirname(notes), { recursive: true });
+        appendFileSync(notes, `- ${new Date().toISOString().slice(0, 10)}: ${text.replace(/\s+/g, " ").trim()}\n`);
+        deps.out(notes);
+    });
+    stream
+        .command("list")
+        .option("--json", "print JSON")
+        .action((opts) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const streams = p.ledger.listStreams();
+        if (opts.json)
+            return json(streams);
+        const budget = canOpen(p.ledger, config, "feature").budget;
+        const holding = streams.filter((x) => holdsSlot(p.ledger, x)).length;
+        deps.out(`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap ${config.maxStreams}; ${budget.reason})` : ""}.`);
+        for (const x of streams) {
+            const editor = activeEditor(p.ledger, x.id);
+            const tasks = p.ledger.listTasks().filter((t) => t.stream_id === x.id);
+            const doneCount = tasks.filter((t) => t.status === "done").length;
+            deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? " (done, waiting to merge; holds no slot)" : ""}  ${x.lane}  ${doneCount}/${tasks.length} tasks done${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
+        }
+    });
+    program
+        .command("next")
+        .description("What to work on next: continue a stream, open a new one, or wait (and why).")
+        .option("--json", "print JSON")
+        .action((opts) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const next = nextWork(p.ledger, config, p.paths.dir, p.paths.root);
+        if (opts.json)
+            return json(next);
+        const cmd = config.hookCommand;
+        switch (next.action) {
+            case "continue": {
+                const t = next.task;
+                if (next.adopt) {
+                    p.ledger.updateTask(t.id, { stream_id: next.stream.id });
+                    refresh();
+                    deps.out(`${t.id} is in stream ${next.stream.id}'s area (${next.stream.owned_paths.join(", ")}), so Orchid moved it there.`);
+                }
+                deps.out([
+                    `Continue stream ${next.stream.id} with ${t.id}: ${t.title}${next.resumed ? " (interrupted earlier; check its worktree for uncommitted work)" : ""}.`,
+                    `Register its editor: ${cmd} agent register --role worker --kind implementer --task ${t.id}`,
+                    `Point the agent at: the stream notes ${next.notes}${t.plan_path ? `, the plan ${t.plan_path}` : ""}${next.stream.worktree ? `, worktree ${next.stream.worktree}` : ""}.`,
+                ].join("\n"));
+                return;
+            }
+            case "open":
+                deps.out([
+                    `Open a ${next.lane} stream for ${next.task.id}: ${next.task.title}${next.critical ? " (critical)" : ""}.`,
+                    `${cmd} stream open ${next.suggestedName} --lane ${next.lane} --task ${next.task.id} --branch <branch> --worktree <path> [--owns <paths>]`,
+                ].join("\n"));
+                return;
+            case "plan": {
+                const t = next.task;
+                const file = next.exists ? next.plan : (draftFor(t.id) ?? next.plan);
+                deps.out([
+                    `Plan ${t.id}: ${t.title}${next.waiting ? ` (meanwhile ${next.waiting})` : ""}.`,
+                    `${next.exists ? "Its plan" : "Orchid drafted its plan from the roadmap"}: ${file}. Check Scope, Risk, Test plan and Files, delete the draft line if there is one, then run:`,
+                    `${cmd} task ready ${t.id}`,
+                ].join("\n"));
+                return;
+            }
+            case "roadmap":
+                deps.out([
+                    `Add the roadmap's tasks first${next.waiting ? ` (meanwhile ${next.waiting})` : ""}. These sections of ${next.roadmap} have no task:`,
+                    ...next.sections.map((h) => `- ${h}`),
+                    `For each: ${cmd} task add <id> "<title>" --ref "<section heading>" [--depends <ids>]. Orchid drafts each plan; then ask ${cmd} next again.`,
+                    "A section that is already done: mark its heading (done) in the roadmap.",
+                ].join("\n"));
+                return;
+            case "wait":
+                deps.out(`Nothing to start: ${next.reason}`);
+        }
+    });
+    const question = program.command("question").description("Questions waiting on you.");
+    question
+        .command("ask <text>")
+        .description("Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README).")
+        .option("--agent <agentId>")
+        .addOption(new Option("--type <kind>", "confirm (yes/no), choose (1-25 options), text (typed answer) or poll (non-urgent, with a default)").choices([...QUESTION_KINDS]))
+        .option("--options <choices>", "comma-separated choices", list)
+        .option("--default <option>", "poll: the answer if nobody votes before it closes")
+        .option("--expires <hours>", "poll: hours until it closes (1-168, default 24)", parseIntStrict)
+        .option("--multi", "poll: several options may be picked")
+        .action((text, opts) => {
+        const same = findOpenQuestion(open().ledger, text, opts.agent);
+        if (same) {
+            deps.err(`Question #${same.id} already asks this ("${same.text}"); it is still open.`);
+            deps.out(String(same.id));
+            return;
+        }
+        const q = open().ledger.askQuestion({
+            text,
+            agent_id: opts.agent,
+            options: opts.options,
+            kind: opts.type,
+            default_answer: opts.default,
+            expires_hours: opts.expires,
+            multi: opts.multi,
+        });
+        refresh();
+        deps.out(String(q.id));
+    });
+    question
+        .command("answer <id> <answer>")
+        .action((id, answer) => {
+        open().ledger.answerQuestion(parseIntStrict(id), answer);
+        refresh();
+        deps.out(`#${id} answered`);
+    });
+    program
+        .command("checkpoint")
+        .description("Save decisions, next steps and a note to the ledger before a clear.")
+        .requiredOption("--note <text>", "where things stand, in a few sentences")
+        .option("--decision <text>", "a decision made (repeatable)", collect, [])
+        .option("--next <text>", "a next step (repeatable)", collect, [])
+        .option("--question <text>", "an open question for the human (repeatable)", collect, [])
+        .option("--session <id>", "session id, if known")
+        .action((opts) => {
+        const p = open("orchestrator");
+        const cp = p.ledger.transaction(() => {
+            for (const text of opts.question)
+                p.ledger.askQuestion({ text, agent_id: "orchestrator" });
+            return p.ledger.addCheckpoint({
+                note: opts.note,
+                decisions: opts.decision,
+                next_steps: opts.next,
+                session_id: opts.session ?? deps.env.ORCHID_SESSION_ID,
+            });
+        });
+        refresh();
+        deps.out(`Checkpoint ${cp.id} saved. You can stop now.`);
+    });
+    program
+        .command("prompt")
+        .description("Print the prompt a fresh orchestrator would get.")
+        .action(() => {
+        const p = open();
+        deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root)));
+    });
+    let hookExit = 0;
+    program
+        .command("run [kind] [command...]")
+        .description("Run a test, build or check through the machine-wide queue and record it as evidence: orchid run test -- npm test. " +
+        "Start it in the background from an agent: a Bash call times out long before a busy queue does.")
+        .option("--task <id>", "task this run is evidence for (default: ORCHID_TASK_ID)")
+        .option("--stream <id>", "stream this run belongs to")
+        .option("--queue", "show who holds and who waits for each pool, and stop")
+        .option("--repeat <n>", "run it n times to tell a flaky test from a real failure", parseIntStrict)
+        .option("--json", "with --queue, print JSON")
+        .action(async (kind, command, opts) => {
+        const queue = deps.jobs ?? new JobQueue(defaultJobsDbPath(deps.env));
+        try {
+            if (opts.queue) {
+                const rows = queue.list();
+                if (opts.json)
+                    return json(rows);
+                if (!rows.length)
+                    return deps.out("No jobs running or waiting.");
+                deps.out(rows
+                    .map((j) => `${j.state === "running" ? "RUNNING" : "waiting"}  ${j.pool}/${j.kind}  ${j.task_id ?? "-"}  ${j.command}  (${j.project}, pid ${j.pid})`)
+                    .join("\n"));
+                return;
+            }
+            if (!kind || !command.length)
+                throw new Error("Usage: orchid run <kind> -- <command>. See orchid run --help.");
+            const p = open("run");
+            const config = loadConfig(p.paths.root);
+            const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || undefined);
+            const where = runLocation(p, deps.cwd, taskId, opts.stream);
+            if (where.note)
+                deps.err(where.note);
+            const joined = joinCommand(command);
+            // Without its dependencies the command would only fail on missing packages, so it does not
+            // run until the setup has passed. The setup commands themselves pass, to allow fixing by hand.
+            const wt = config.worktreeSetup.includes(joined) ? undefined : streamWorktreeFor(p.ledger, where.cwd, where.stream);
+            if (wt) {
+                const outcome = await prepareStream(p, config, wt, { queue });
+                if (outcome.state === "ran")
+                    reportSetup(p, outcome, wt.stream);
+                const refusal = outcome.state === "timeout" ? { code: EXIT_WAIT_TIMEOUT, why: describeSetupTimeout(outcome, wt.stream) }
+                    : (outcome.state === "ran" || outcome.state === "recorded") && outcome.record.status === "failed" ? { code: EXIT_SETUP_FAILED, why: describeFailedSetup(p.ledger, outcome.record, wt.stream) }
+                        : undefined;
+                if (refusal) {
+                    deps.err(`orchid run: not running "${joined}". ${refusal.why}`);
+                    hookExit = refusal.code;
+                    return;
+                }
+            }
+            const times = Math.max(1, opts.repeat ?? 1);
+            const codes = [];
+            const sb = streamSandbox(p.ledger, config, where.stream);
+            const runSandbox = sb ? { ...sb, worktree: p.ledger.getStream(where.stream)?.worktree ?? where.cwd, repo: p.paths.root } : undefined;
+            for (let i = 0; i < times; i++) {
+                const result = await runJob({
+                    kind,
+                    command: joined,
+                    cwd: where.cwd,
+                    project: p.paths.root,
+                    logDir: path.join(p.paths.dir, "runs"),
+                    config,
+                    ledger: p.ledger,
+                    queue,
+                    task_id: taskId,
+                    stream_id: where.stream,
+                    env: deps.env,
+                    pollMs: deps.jobPollMs,
+                    log: deps.err,
+                    echo: deps.echoRuns,
+                    repeating: times > 1,
+                    sandbox: runSandbox,
+                });
+                codes.push(result.exitCode);
+            }
+            const failed = codes.filter((c) => c !== 0).length;
+            if (times > 1) {
+                deps.err(`orchid run: ${times - failed} of ${times} passed${failed && failed < times ? ": flaky" : failed ? ": fails every time, a real failure" : ""}.`);
+            }
+            hookExit = codes.find((c) => c !== 0) ?? 0;
+        }
+        finally {
+            if (!deps.jobs)
+                queue.close();
+        }
+    });
+    program
+        .command("hook <name>")
+        .description(`Run a Claude Code hook (${Object.keys(HANDLERS).join(", ")}). Reads the payload from stdin.`)
+        .option("--via <source>", "who installed this hook: plugin (Orchid's Claude Code plugin) or settings")
+        .option("--plugin-root <dir>", "the plugin's folder, as Claude Code passes it")
+        .action(async (name, opts) => {
+        const handler = HANDLERS[name];
+        if (!handler)
+            throw new Error(`Unknown hook ${name}`);
+        const raw = await (deps.stdin ?? readStdin)();
+        const payload = raw.trim() ? JSON.parse(raw) : {};
+        // The same hook can arrive twice: from the plugin and from settings.json, or from two
+        // copies of the plugin. Only one may act (see pluginHookDuplicate).
+        if (opts.via === "plugin" && pluginHookDuplicate(name, projectPaths(deps.cwd, deps.env).root, deps.env, opts.pluginRoot))
+            return;
+        const p = open("hook");
+        const result = handler(payload, { project: p, config: loadConfig(p.paths.root), env: deps.env });
+        if (result.stdout)
+            deps.out(result.stdout);
+        if (result.stderr)
+            deps.err(result.stderr);
+        hookExit = result.exitCode;
+    });
+    program
+        .command("init")
+        .description("Set up this repository for Orchid: config, roadmap, hooks, .gitignore and the ledger.")
+        .option("--command <cmd>", "how hooks run Orchid", "orchid")
+        .addOption(new Option("--template <name>", "project template").choices(Object.keys(TEMPLATES)).default("default"))
+        .option("--rules <files>", "comma-separated rules files for the orchestrator", list)
+        .option("--no-lsp", "do not enable the TypeScript language server plugin")
+        .option("--no-plugin", "do not enable Orchid's Claude Code plugin (skills and role subagents)")
+        .addOption(new Option("--hooks <where>", "where Orchid's hooks live: settings.json, or only the plugin").choices(["settings", "plugin"]).default("settings"))
+        .addOption(new Option("--plugin-source <source>", "where Claude Code gets Orchid's plugin: GitHub (committed settings) or this Orchid checkout (settings.local.json)").choices(["github", "local"]).default("github"))
+        .action((opts) => {
+        const root = projectPaths(deps.cwd, deps.env).root;
+        const report = initProject({ root, command: opts.command, template: opts.template, rules: opts.rules, lsp: opts.lsp, plugin: opts.plugin, hooks: opts.hooks, pluginSource: opts.pluginSource, orchidRoot: deps.orchidRoot });
+        refresh();
+        if (report.created.length)
+            deps.out(`Created: ${report.created.join(", ")}`);
+        if (report.updated.length)
+            deps.out(`Updated: ${report.updated.join(", ")}`);
+        if (report.unchanged.length)
+            deps.out(`Left as is: ${report.unchanged.join(", ")}`);
+        for (const n of report.notes)
+            deps.out(n);
+        deps.out("Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
+    });
+    program
+        .command("catalog")
+        .description("What the project already has (components, icons, images, style tokens, utilities), so you reuse it instead of making your own.")
+        .option("--stream <id>", "the stream's area first")
+        .option("--area <globs>", "these paths first", list)
+        .option("--query <words>", "entries whose names match these words")
+        .option("--kind <kinds>", "only these kinds (component, icon, image, token, asset, function, ...)", list)
+        .option("--preview", "write a page showing every icon and image, and print where it is")
+        .option("--build", "rebuild it now")
+        .option("--json", "print JSON")
+        .action((opts) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        let catalog = opts.build ? buildCatalog(p.paths.root, config.reuse) : currentCatalog(p.paths.root, p.paths.dir, config);
+        if (opts.build)
+            saveCatalog(p.paths.dir, catalog);
+        if (opts.kind)
+            catalog = { ...catalog, entries: catalog.entries.filter((e) => opts.kind.includes(e.kind)) };
+        if (opts.preview) {
+            const match = opts.query ? new Set(similar(catalog, opts.query, 500).map((e) => e.file)) : undefined;
+            const file = writePreview(p.paths.dir, p.paths.root, catalog, match ? (e) => match.has(e.file) : undefined);
+            return deps.out(`Preview of the icons and images: ${file}`);
+        }
+        if (opts.json)
+            return json(catalog);
+        const area = opts.area ?? (opts.stream ? p.ledger.getStream(opts.stream)?.owned_paths : undefined);
+        if (opts.build)
+            deps.err(`Catalog: ${catalog.entries.length} entries from ${catalog.source === "typescript" ? "the TypeScript parser" : "a scan of export lines"}.`);
+        deps.out(formatCatalog(catalog, { area, query: opts.query, max: config.reuse.maxShown }));
+    });
+    program
+        .command("check")
+        .description("Check what this branch adds: project pattern rules, module boundaries, and code copied from elsewhere. Records a \"check\" run as evidence.")
+        .option("--task <id>", "the task (default: ORCHID_TASK_ID); runs in its worktree from the main checkout")
+        .option("--stream <id>", "run in this stream's worktree")
+        .option("--base <ref>", "compare with this ref (default: main or master)")
+        .option("--presets", "list the ready-made pattern rules")
+        .option("--json", "print JSON")
+        .action((opts) => {
+        if (opts.presets) {
+            if (opts.json)
+                return json(PATTERN_PRESETS);
+            for (const r of Object.values(PATTERN_PRESETS))
+                deps.out(`${r.id}: ${r.message}\n    /${r.pattern}/ in ${(r.paths ?? ["every file"]).join(", ")}${r.exclude ? `, not ${r.exclude.join(", ")}` : ""}`);
+            deps.out('Use one with "checks": { "patterns": ["raw-colour"] } in orchid.config.json.');
+            return;
+        }
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        // With only --stream, the check counts for the stream's task at hand (round 4: it was recorded with no task).
+        const streamTask = opts.stream
+            ? p.ledger
+                .listTasks()
+                .filter((t) => t.stream_id === opts.stream && ["running", "verifying", "ready", "paused"].includes(t.status))
+                .sort((a, b) => ["running", "verifying", "paused", "ready"].indexOf(a.status) - ["running", "verifying", "paused", "ready"].indexOf(b.status))[0]?.id
+            : undefined;
+        const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || streamTask);
+        const where = runLocation(p, deps.cwd, taskId, opts.stream);
+        if (where.note)
+            deps.err(where.note);
+        const streams = p.ledger
+            .listStreams()
+            .filter((s) => s.status !== "merged" && s.status !== "dropped")
+            .map((s) => ({ id: s.id, owned: s.owned_paths }));
+        const started = Date.now();
+        const state = gitState(where.cwd);
+        const result = runChecks(where.cwd, config, streams, opts.base);
+        const { blocked, modes } = enforceFindings(p.ledger, config, result.findings, deps.env.ORCHID_ROLE ? "agent" : "cli", taskId);
+        const run = p.ledger.startRun({
+            task_id: taskId,
+            stream_id: where.stream,
+            kind: "check",
+            command: `orchid check${opts.base ? ` --base ${opts.base}` : ""}`,
+            cwd: where.cwd,
+            branch: state.branch ?? undefined,
+            commit_sha: state.commit ?? undefined,
+            clean: state.clean ?? undefined,
+        });
+        p.ledger.finishRun(run.id, blocked ? 1 : 0, Date.now() - started);
+        if (opts.json) {
+            json({ ...result, blocked, modes, run: run.id });
+        }
+        else {
+            if (!result.base)
+                deps.err("No main or master branch to compare with; pass --base <ref>.");
+            if (result.findings.length) {
+                deps.out(formatFindings(result.findings));
+                const byGate = [...new Set(result.findings.map((f) => f.gate))].map((g) => `${g} (${modes[g] ?? "warn"})`);
+                deps.out(`${result.findings.length} finding${result.findings.length === 1 ? "" : "s"} in ${byGate.join(", ")}.`);
+            }
+            else {
+                deps.out(`No findings in ${result.files.length} changed file${result.files.length === 1 ? "" : "s"}.`);
+            }
+            if (result.stale.length)
+                deps.out(`Opt-outs that match nothing any more (delete them from orchid.config.json):\n${result.stale.map((s) => `  - ${s}`).join("\n")}`);
+            if (blocked)
+                deps.err("Blocked: fix the findings above, or add an opt-out with a reason to the rule in orchid.config.json.");
+        }
+        if (blocked)
+            taskExit = 1;
+    });
+    program
+        .command("image <file>")
+        .description("Share a picture (PNG, JPEG, GIF or WebP, up to 8 MB), such as a UI screenshot, in Discord: the stream's thread, #inbox with a question, or #orchestrator.")
+        .option("--caption <text>", "what it shows, in a sentence")
+        .option("--task <id>", "the task it belongs to (default: ORCHID_TASK_ID)")
+        .option("--stream <id>", "the stream whose thread gets it (default: the task's stream)")
+        .option("--question <id>", "show it in #inbox with this question", parseIntStrict)
+        .action((file, opts) => {
+        const p = open();
+        const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
+        const task = taskId ? p.ledger.getTask(taskId) : undefined;
+        if (taskId && !task)
+            throw new Error(`No task ${taskId}.`);
+        const stream = opts.stream ?? task?.stream_id ?? undefined;
+        if (stream && !p.ledger.getStream(stream))
+            throw new Error(`No stream ${stream}.`);
+        // Only files inside the project or one of its worktrees can be shared.
+        const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root };
+        const roots = [
+            p.paths.root,
+            ...p.ledger.listStreams().flatMap((x) => (x.worktree ? [x.worktree] : [])),
+            ...p.ledger.listAgents().flatMap((a) => (a.worktree_path ? [a.worktree_path] : [])),
+            ...(task ? [taskWorktree(ctx, task)] : []),
+        ];
+        const agent = p.ledger.listAgents().find((a) => a.task_id === taskId && a.status === "running")?.id;
+        const post = postImage(p.ledger, p.paths.dir, roots, path.resolve(deps.cwd, file), { caption: opts.caption, stream, task: taskId, question: opts.question, agent }, deps.env.ORCHID_ROLE ? "agent" : "cli");
+        const where = post.question ? `#inbox with question #${post.question}` : post.stream ? `stream ${post.stream}'s thread` : "#orchestrator";
+        deps.out(`Image ${post.id} (${post.name}) will appear in ${where}.`);
+    });
+    const gates = program.command("gates").description("The task and code gates.");
+    gates
+        .command("report")
+        .description("Per gate: how often block mode would have refused, which gates are quiet enough to move to block, and which streams could.")
+        .option("--days <n>", "how far back", parseIntStrict, 7)
+        .option("--json", "print JSON")
+        .action((opts) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const rows = gatesReport(p.ledger, config, opts.days);
+        const streams = streamPromotions(p.ledger, config, opts.days);
+        if (opts.json)
+            return json({ gates: rows, streams });
+        deps.out(formatGatesReport(rows, opts.days, streams));
+    });
+    gates
+        .command("set <gate> <mode>")
+        .description('Set a gate\'s mode ("all" for every gate) for a stream (off, warn, block) or a task (block, strict). Tightening applies at once; loosening a stream needs the owner, and a task never loosens.')
+        .option("--stream <id>", "the stream")
+        .option("--task <id>", "the task")
+        .action((gate, mode, opts) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        if (Boolean(opts.stream) === Boolean(opts.task))
+            throw new Error("Give --stream or --task (one of them).");
+        const actor = deps.env.ORCHID_ACTOR || (deps.env.ORCHID_ROLE ? deps.env.ORCHID_ROLE : "owner");
+        const r = opts.stream
+            ? setStreamMode(p.ledger, config, opts.stream, gate, mode, { owner: !deps.env.ORCHID_ROLE, actor })
+            : setTaskMode(p.ledger, config, opts.task, gate, mode, actor);
+        refresh();
+        deps.out(r.message);
+    });
+    gates
+        .command("show")
+        .description("The modes in force: the project's, each stream's, and each open task's effective mode.")
+        .action(() => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        deps.out(`Project: ${config.enforcement}${Object.keys(config.gates).length ? ` (${Object.entries(config.gates).map(([g, m]) => `${g} ${m}`).join(", ")})` : ""}`);
+        for (const s of p.ledger.listStreams().filter((x) => x.status !== "dropped" && x.status !== "merged")) {
+            deps.out(`Stream ${s.id}: ${describeStreamModes(p.ledger, config, s.id)}`);
+            for (const t of p.ledger.listTasks().filter((x) => x.stream_id === s.id && x.status !== "done" && x.status !== "dropped")) {
+                deps.out(`  ${t.id}${t.risk ? ` (${t.risk} risk)` : ""}: ${effectiveMode(p.ledger, config, undefined, t)}`);
+            }
+        }
+    });
+    program
+        .command("ci")
+        .description("GitHub CI as evidence.")
+        .command("sync")
+        .description("Record the GitHub checks on the task's head commit as a \"ci\" run (needs github.repo and a logged-in gh).")
+        .option("--task <id>", "the task (default: ORCHID_TASK_ID)")
+        .option("--stream <id>", "the stream's worktree")
+        .option("--sha <commit>", "this commit instead of the worktree's head")
+        .action(async (opts) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        if (!config.github && !deps.ci)
+            throw new Error("CI sync needs github.repo in orchid.config.json.");
+        const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
+        const where = runLocation(p, deps.cwd, taskId, opts.stream);
+        const state = gitState(where.cwd);
+        const sha = opts.sha ?? state.commit;
+        if (!sha)
+            throw new Error(`Could not read the head commit in ${where.cwd}.`);
+        const source = deps.ci ?? requireForge(p.paths.root, config).ci();
+        const verdict = ciVerdict(await source.checkRuns(sha));
+        const short = sha.slice(0, 10);
+        if (verdict.state === "none") {
+            deps.out(`No checks on ${short} yet. Push the branch, then run this again.`);
+            return;
+        }
+        if (verdict.state === "pending") {
+            deps.out(`CI on ${short} is still running: ${verdict.waiting.join(", ")}.`);
+            return;
+        }
+        const ok = verdict.state === "passed";
+        const last = p.ledger.listRuns({ task_id: taskId, limit: 200 }).filter((r) => r.kind === "ci" && r.commit_sha === sha).at(-1);
+        if (!last || (last.exit_code === 0) !== ok) {
+            const run = p.ledger.startRun({ task_id: taskId, stream_id: where.stream, kind: "ci", command: `github checks on ${short}`, cwd: where.cwd, branch: state.branch ?? undefined, commit_sha: sha, clean: true });
+            p.ledger.finishRun(run.id, ok ? 0 : 1, 0);
+            refresh();
+        }
+        if (ok)
+            deps.out(`CI passed on ${short} (${verdict.names.length} check${verdict.names.length === 1 ? "" : "s"}). Recorded as a ci run.`);
+        else {
+            deps.out(`CI failed on ${short}: ${verdict.failed.map((f) => `${f.name} (${f.conclusion})${f.url ? ` ${f.url}` : ""}`).join("; ")}.`);
+            taskExit = 1;
+        }
+    });
+    program
+        .command("reuse")
+        .description("Search before create.")
+        .command("justify <file>")
+        .description("Before a new file in a protected folder: name what you checked and why none of it fits.")
+        .requiredOption("--checked <names>", "catalog entries or files you looked at, comma-separated", list)
+        .requiredOption("--reason <text>", "why none of them fits")
+        .action((file, opts) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const r = justify(p.ledger, config, p.paths, path.resolve(deps.cwd, file), opts.checked, opts.reason, deps.env.ORCHID_ROLE ? "agent" : "cli");
+        if (r.unknown.length)
+            deps.err(`Not in the catalog: ${r.unknown.join(", ")}.`);
+        deps.out(`${r.rel}: noted. You may create it now.`);
+    });
+    const bug = program.command("bug").description("Bugs by class: the same failure seen twice is one bug with two hits.");
+    bug
+        .command("add [text]")
+        .description("Report an error, stack trace or failing output (from the text, --file, or stdin). Recurrences are counted, not filed again.")
+        .option("--file <path>", "read the failure from a file, such as a log")
+        .option("--task <id>", "the task it happened in (default: ORCHID_TASK_ID)")
+        .option("--stream <id>", "the stream it happened in")
+        .action(async (text, opts) => {
+        const p = open();
+        const config = loadConfig(p.paths.root);
+        const body = opts.file ? readFileSync(path.resolve(deps.cwd, opts.file), "utf8") : text && text !== "-" ? text : await (deps.stdin ?? readStdin)();
+        const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || undefined);
+        const r = recordBug(p.ledger, config, { text: body, kind: "error", source: deps.env.ORCHID_ROLE ? "agent" : "cli", task_id: taskId, stream_id: opts.stream });
+        if (r.action === "ignored")
+            throw new Error("Nothing in that looks like an error. Paste the error message or stack trace.");
+        const b = r.bug;
+        const seen = bugHits(p.ledger, b.id).length;
+        if (r.action === "new")
+            deps.out(`Bug #${b.id}: ${b.title}`);
+        else if (r.action === "recurred")
+            deps.out(`Bug #${b.id} again (${seen} hits): ${b.title}${b.lesson ? `\nLesson from its fix: ${b.lesson}` : ""}`);
+        else if (r.action === "escalated")
+            deps.out(`Bug #${b.id} has shown up in ${r.cases.join(", ")}. ${r.taskId} in the inbox is for its root cause.`);
+        else if (r.action === "reopened")
+            deps.out(`Bug #${b.id} was fixed at ${r.fixedCommit?.slice(0, 10) ?? "an earlier commit"} and is back. Reopened as ${r.taskId}.`);
+        refresh();
+    });
+    bug
+        .command("list")
+        .option("--status <status>", "open, fixed or wontfix")
+        .option("--json", "print JSON")
+        .action((opts) => {
+        const p = open();
+        const rows = listBugs(p.ledger, opts.status).map((b) => {
+            const all = bugHits(p.ledger, b.id);
+            return { ...b, hits: all.filter((h) => !h.flaky).length, flaky: all.filter((h) => h.flaky).length };
+        });
+        if (opts.json)
+            return json(rows);
+        if (!rows.length)
+            return deps.out("No bugs recorded.");
+        deps.out(rows.map((b) => `#${b.id} [${b.status}] ${b.hits} hit(s)${b.flaky ? ` (+${b.flaky} flaky)` : ""}${b.task_id ? ` ${b.task_id}` : ""}${b.reopened ? `, reopened ${b.reopened}x` : ""}: ${b.title}`).join("\n"));
+    });
+    bug
+        .command("show <id>")
+        .action((id) => {
+        const p = open();
+        const b = getBug(p.ledger, Number(id));
+        if (!b)
+            throw new Error(`No bug #${id}`);
+        json({ ...b, hits: bugHits(p.ledger, b.id) });
+    });
+    bug
+        .command("lesson <id> <text>")
+        .description("Record what to remember from a fix. It goes into the owning stream's notes, which every new agent there reads.")
+        .action((id, text) => {
+        const p = open();
+        const b = addLesson(p.ledger, p.paths.dir, Number(id), text);
+        deps.out(`Bug #${b.id}: lesson saved${b.stream_id || b.task_id ? " and added to the stream's notes" : ""}.`);
+    });
+    bug
+        .command("wontfix <id>")
+        .description("Owner only: stop tracking a bug; new hits are counted but nothing is filed.")
+        .action((id) => {
+        if (deps.env.ORCHID_ROLE)
+            throw new Error("Only the owner closes a bug as won't fix.");
+        const p = open();
+        p.ledger.db.prepare("UPDATE bugs SET status = 'wontfix' WHERE id = ?").run(Number(id));
+        p.ledger.logEvent("bug.wontfix", { bug: Number(id) });
+        deps.out(`Bug #${id}: wontfix`);
+    });
+    bug
+        .command("report")
+        .description("Recurring bug classes, the areas they come from, fixes that did not hold, and flaky tests.")
+        .option("--days <n>", "how far back (default: bugs.reportDays, 7)", parseIntStrict)
+        .option("--json", "print JSON")
+        .action((opts) => {
+        const p = open();
+        const r = bugReport(p.ledger, opts.days ?? loadConfig(p.paths.root).bugs.reportDays);
+        if (opts.json)
+            return json(r);
+        deps.out(formatBugReport(r));
+    });
+    program
+        .command("discord")
+        .description("Discord helpers.")
+        .command("setup")
+        .description("Create the channels Orchid needs that your server lacks (#inbox, #orchestrator, #alerts, #activity and the tasks forum), in an Orchid category, and save their ids. Uses DISCORD_TOKEN and DISCORD_GUILD_ID.")
+        .option("--category <name>", "the category to put them in", "Orchid")
+        .option("--no-category", "leave them outside any category")
+        .action(async (opts) => {
+        let client = deps.chat;
+        if (!client) {
+            const env = withOrchidEnv(deps.env);
+            for (const k of ["DISCORD_TOKEN", "DISCORD_GUILD_ID"])
+                if (!env[k])
+                    throw new Error(`Missing ${k}. Run orchid setup --discord.`);
+            const { DiscordJsChatClient } = await import("../discord/discordjs.js");
+            client = new DiscordJsChatClient(env.DISCORD_TOKEN, env.DISCORD_GUILD_ID);
+        }
+        await client.connect();
+        try {
+            let store;
+            try {
+                store = ledgerChannelStore(open().ledger);
+            }
+            catch {
+                store = undefined;
+            }
+            const r = await setupChannels(client, DEFAULT_CHANNELS, { store, category: opts.category, moveAll: true });
+            if (r.existing.length)
+                deps.out(`Already there: ${r.existing.join(", ")}`);
+            if (r.created.length)
+                deps.out(`Created: ${r.created.join(", ")}`);
+            if (r.recreated.length)
+                deps.out(`Made again (they had been deleted): ${r.recreated.join(", ")}`);
+            if (r.moved.length)
+                deps.out(`Moved into ${opts.category}: ${r.moved.join(", ")}`);
+            for (const f of r.failed)
+                deps.err(`Could not set up ${f.name}: ${f.error}`);
+            if (r.failed.length)
+                hookExit = 1;
+            else
+                deps.out("Discord is ready. Mute #activity and the tasks forum if you like.");
+        }
+        finally {
+            await client.disconnect();
+        }
+    });
+    registerUpdateCommand(program, deps, (code) => (hookExit = code));
+    registerMaintenanceCommands(program, { deps, open, json, refresh, setExit: (code) => (hookExit = code) });
+    registerDocsCommands(program, deps, (code) => (hookExit = code));
+    registerSetupCommands(program, deps, (code) => (hookExit = code));
+    registerReleaseCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
+    registerOpsCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
+    program
+        .command("skills")
+        .description("Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.")
+        .option("--filter <name>", "only skills whose name contains this")
+        .option("--usage", "how often agents used each skill, and when last (from the hook)")
+        .option("--json", "print JSON")
+        .action(async (opts) => {
+        const { listSkills, formatSkills } = await import("../skills/skills.js");
+        const { orchidRoot } = await import("../update/update.js");
+        const root = projectPaths(deps.cwd, deps.env).root;
+        const report = listSkills({
+            root,
+            orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin"),
+            home: deps.env.HOME,
+            required: loadConfig(root).requiredPlugins,
+            filter: opts.filter,
+        });
+        if (opts.usage) {
+            const { usageLines, markSeen } = await import("../skills/manage.js");
+            const p = open();
+            markSeen(p.ledger, report.skills);
+            return deps.out(usageLines(p.ledger, report).join("\n") || "No skills.");
+        }
+        if (opts.json)
+            return json(report);
+        deps.out(formatSkills(report));
+        if (report.missing.length)
+            hookExit = 1;
+    });
+    program
+        .command("supervise")
+        .description("Run the supervisor and the Discord bot until stopped (Ctrl+C).")
+        .option("--projects <file>", "JSON list of projects to run together (default: this repository)")
+        .option("--no-discord", "run without Discord (alerts go to the terminal)")
+        .option("--dashboard <port>", "serve a read-only status page on 127.0.0.1:<port>", parseIntStrict)
+        .option("--watch-only", "mirror the ledger to Discord without running an orchestrator")
+        .option("--no-keeper", "run the daemon in this process, without the keeper that applies updates and rolls them back")
+        .addOption(new Option("--child", "run as the keeper's daemon process").hideHelp())
+        .action(async (opts) => {
+        // The keeper: run the daemon as a child, restart it onto a new version when an update is ready.
+        if (opts.keeper && !opts.child) {
+            const { spawn } = await import("node:child_process");
+            const { runKeeper } = await import("../update/keeper.js");
+            const { writeKeeperPid, realShell, orchidRoot } = await import("../update/update.js");
+            writeKeeperPid(process.pid, deps.env);
+            let child;
+            const forward = (sig) => () => child?.kill(sig);
+            process.on("SIGINT", forward("SIGINT"));
+            process.on("SIGTERM", forward("SIGTERM"));
+            hookExit = await runKeeper({
+                spawnChild: () => new Promise((resolve) => {
+                    child = spawn(process.execPath, [process.argv[1], ...argv, "--child"], { stdio: "inherit", env: deps.env });
+                    child.on("exit", (code) => resolve(code));
+                }),
+                shell: deps.shell ?? realShell,
+                root: deps.orchidRoot ?? orchidRoot(),
+                env: deps.env,
+                log: deps.out,
+            });
+            return;
+        }
+        const { startDaemon, loadProjects } = await import("../daemon.js");
+        // One Claude login is shared by every project on the machine: pace and cap across them all.
+        // Sessions inherit this, so `orchid stream open` in any project sees the same account.
+        if (!deps.env.ORCHID_ACCOUNT_DB) {
+            const { defaultAccountDbPath } = await import("../streams/account.js");
+            deps.env.ORCHID_ACCOUNT_DB = defaultAccountDbPath(deps.env);
+        }
+        process.env.ORCHID_ACCOUNT_DB ??= deps.env.ORCHID_ACCOUNT_DB;
+        const projects = opts.projects
+            ? loadProjects(path.resolve(deps.cwd, opts.projects))
+            : [{ name: path.basename(projectPaths(deps.cwd, deps.env).root), root: projectPaths(deps.cwd, deps.env).root }];
+        if (opts.watchOnly)
+            for (const p of projects)
+                p.supervise = false;
+        let chat;
+        if (opts.discord) {
+            const env = withOrchidEnv(deps.env);
+            const need = (k) => {
+                const v = env[k];
+                if (!v)
+                    throw new Error(`Missing ${k}. Run orchid setup --discord, or start with --no-discord.`);
+                return v;
+            };
+            const { DiscordJsChatClient } = await import("../discord/discordjs.js");
+            chat = { client: new DiscordJsChatClient(need("DISCORD_TOKEN"), need("DISCORD_GUILD_ID")), ownerId: need("DISCORD_OWNER_ID") };
+        }
+        const { NtfyNotifier } = await import("../discord/notify.js");
+        const ntfy = withOrchidEnv(deps.env).NTFY_URL;
+        const notifier = ntfy ? new NtfyNotifier(ntfy) : undefined;
+        const { SdkSessionRunner } = await import("../supervisor/sdk.js");
+        const { authProblem, findClaude, readAuthStatus } = await import("../supervisor/auth.js");
+        // Make sure the orchestrator will run on the Claude subscription login.
+        const claude = findClaude();
+        const supervised = projects.filter((p) => p.supervise !== false);
+        if (supervised.length) {
+            if (!claude)
+                throw new Error("The `claude` CLI is not on PATH. Install Claude Code and log in first.");
+            const status = readAuthStatus(claude);
+            for (const p of supervised) {
+                const problem = authProblem(status, loadConfig(p.root).allowApiBilling);
+                if (problem)
+                    throw new Error(`${p.name}: ${problem}`);
+            }
+            deps.out(`Using ${claude} (logged in with ${status.authMethod ?? "unknown method"}). API key variables are removed from the orchestrator's environment.`);
+        }
+        let restart;
+        const daemon = await startDaemon({
+            projects,
+            runner: new SdkSessionRunner(),
+            chat,
+            notifier,
+            log: deps.out,
+            claudeExecutable: claude,
+            env: deps.env,
+            onRestart: opts.child ? () => restart?.() : undefined,
+            checkUpdates: true,
+        });
+        let server;
+        if (opts.dashboard) {
+            const { startDashboard } = await import("../dashboard.js");
+            server = await startDashboard(daemon.projects, opts.dashboard, "127.0.0.1", new JobQueue(defaultJobsDbPath(deps.env)));
+            deps.out(`Dashboard on http://127.0.0.1:${opts.dashboard}`);
+        }
+        const restarting = await new Promise((resolve) => {
+            process.once("SIGINT", () => resolve(false));
+            process.once("SIGTERM", () => resolve(false));
+            restart = () => resolve(true);
+        });
+        deps.out(restarting ? "Stopping for the update..." : "Stopping...");
+        if (restarting)
+            hookExit = RESTART_CODE;
+        server?.close();
+        await daemon.stop();
+    });
+    try {
+        await program.parseAsync(argv, { from: "user" });
+        return hookExit || taskExit;
+    }
+    catch (err) {
+        if (err instanceof CommanderError) {
+            return err.code === "commander.helpDisplayed" || err.code === "commander.version" ? 0 : err.exitCode || 1;
+        }
+        deps.err(`orchid: ${err.message}`);
+        return 1;
+    }
+    finally {
+        project?.close();
+    }
+}
+/** The package version, plus the commit when Orchid runs from a git checkout (npm link). */
+export function orchidVersion() {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+    let version = "unknown";
+    try {
+        version = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version;
+    }
+    catch {
+        // Not next to its package.json.
+    }
+    try {
+        const sha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        if (sha)
+            version += ` (${sha})`;
+    }
+    catch {
+        // Installed from a package, not a checkout.
+    }
+    return version;
+}

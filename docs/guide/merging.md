@@ -1,0 +1,116 @@
+# Landing streams on main
+
+<!-- orchid:description How a stream reaches main: orchid stream pr, orchid stream merge, required CI checks, the main-landing refusal and the release CI gate. -->
+
+Where a repository has an `origin` remote, a forge (`github.repo`) and CI files (GitHub
+Actions workflows, GitLab CI, Forgejo or Gitea Actions, or Woodpecker),
+a stream reaches main only as a pull request with green CI. Nothing is merged or pushed to main
+locally, and nothing is released unless CI is green on the forge (issue #45, ADRs #46 and #47).
+Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge interface.
+
+## The flow
+
+1. **`orchid stream pr <stream>`** pushes the stream's branch (never forced: if the remote
+   branch has commits the local one lacks, it stops and says so) and opens its PR into main, or
+   updates the open one. The title comes from the stream's tasks. The body carries, between
+   `<!-- orchid:links -->` markers, a line per task and the links the `pr_links` gate wants:
+   `Closes #n` for each task's issue, `Plan: .orchid/plans/<task>.md` for each plan, and
+   `Decision: #n` for each decision filed for its tasks (`orchid adr add --task`) or named in
+   its plan as "ADR #n". Text you write outside the markers is kept on every rerun. The PR's
+   number and link are saved on the stream in the ledger. A PR into another branch is not
+   updated: change its base on the forge. A merged PR that doesn't hold the branch's head
+   (commits added after the merge, or an old PR from a reused branch name) gets a new PR.
+2. **`orchid stream merge <stream>`** merges the PR through the forge, and only when all of
+   these hold, naming each that doesn't:
+   - the PR goes into main, is open, and its head is the branch's head (push new commits with
+     `stream pr`, and wait for CI on them);
+   - every task in the stream is done;
+   - the PR body has its links (the `pr_links` gate, read from the PR on the forge; it blocks in
+     block or strict mode, including the strict mode of a high-risk task);
+   - the required checks passed on that exact commit.
+
+   The forge merges only that commit, so a push after the checks makes the merge fail. Then the
+   stream is marked merged, waiting streams open, open streams get a "merge main in" task, and a
+   clean main checkout is fast-forwarded to `origin/main`. Merging still waits for your say-so:
+   the orchestrator runs it from the main checkout after you approve. It is refused for a worker
+   (`ORCHID_ROLE`, or a worker's session in the ledger), inside `orchid run`, from any other
+   checkout, and, through the hook, from any subagent however the command is wrapped.
+3. **`orchid stream update <stream> --status merged`** is refused unless the stream's PR into
+   main is merged on the forge and holds the branch's head (its merged head is the branch head,
+   or the branch head is on `origin/main`). If you merged it there yourself, this records it.
+   `--force` does not skip that; it only lets a `pr_links` refusal through, logged as forced.
+
+## The main-landing refusal
+
+The pre-tool-use hook refuses, for every session, what would move main locally: `git merge`,
+`rebase` and `cherry-pick` of other work while main is checked out, `git pull` from a source
+other than main's upstream, and `reset` of main to a commit that isn't one of its own;
+`branch -f main`, `update-ref refs/heads/main`, `checkout -B main` and `fetch x:main` from
+anywhere; and a `git push` that updates main (`main`, `HEAD:main`, `@`, `x:refs/heads/main`,
+`--all`, a bare `git push` on main, or a push that the remote's `push` config,
+`-c remote.<r>.push=...` or `push.default=upstream` sends to main). It points at
+`orchid stream pr` and `orchid stream merge`. It checks only the project's own repository and
+its worktrees; git in any other repository (a scratch repo under /tmp, say) is not checked.
+
+Everyday commands pass: bringing main up to date (`git pull`, `git pull --ff-only`,
+`git merge --ff-only origin/main`, `git merge -X theirs origin/main`,
+`git reset --hard origin/main`, `git branch -f main origin/main`, and `git merge FETCH_HEAD`
+after `git fetch origin main`, though not after fetching anything else), moving main back
+(`git reset --soft HEAD~1`), merging or
+rebasing main into a stream branch (`git rebase --onto origin/main main`,
+`git rebase --exec "npm test" main`), `git branch -f old main`, and pushing a stream branch or
+tags. The values of flags such as `--onto`, `-X`, `-s`, `-m` and `--exec` are not read as
+branches.
+
+The hook reads the command the way a shell would split it: quotes first (so
+`git commit -m "wip; git push origin main"` is fine), then `;`, `&&`, `||`, `|`, groups, and
+`$( )` and backticks, also inside double quotes. Heredoc bodies are data and are skipped, so
+the usual `git commit -m "$(cat <<'EOF' ... EOF)"` passes whatever the message says. It looks through `orchid run ... --`
+(including `node .../cli.js`), `env`, `command`, `timeout`, `nohup`, `sudo`, `sh -c`,
+`bash -c` and `eval`, absolute paths to git, `cd`, `git -C`, `--git-dir`, `--work-tree`,
+`GIT_DIR=`, and git aliases (from `-c alias.x=...` or the repository's config, `!` aliases
+too). Paths with `~`, `$HOME` or `${HOME}` are expanded; a path with any other variable or a
+command substitution (`cd $SOMEWHERE`, `cd "$(git rev-parse --show-toplevel)"`) counts as
+possibly the main checkout, so a merge there is refused with a message asking for a literal path.
+
+### What it is, and what it is not
+
+Owner's decision (ADR #72, amending #57): the hook is a guardrail against an agent landing on
+main by habit or mistake. It is not a sandbox, and it does not chase arbitrary interpreters.
+Where it cannot be sure (nesting of shells, evals or aliases past its depth limit, or an alias
+that calls itself) it fails closed: it refuses with a message saying the command is too deeply
+nested to check, and never lets it through. Out of scope, so not checked: piping a script into
+a shell (`echo ... | bash`) or a heredoc into one, `find -exec`, and `python -c`, `node -e` and
+other interpreters. The hard boundary is branch protection on the forge, so protect main there
+too.
+
+## Releases
+
+`orchid release` also asks the forge for CI on the commit it cuts from: every required check
+must have passed on it, on top of `release.checks`. The refusal names the failed, running and
+unreported checks. A release here never pushes a commit to main: one that would write a version
+commit (version files or a changelog) is refused unless cut with `--no-push`, so you can land
+that commit through a PR (for a stream, `orchid stream pr`) and then push the tag. A release
+that writes no files tags the green commit and pushes only the tag. Releasing through a PR by
+itself is a follow-up (GH-45-release-pr). `orchid release --dry-run` previews instead of
+refusing, and says what a real run would refuse. Milestone releases the daemon cuts after your
+approval pass the same gates. If the forge refuses a push because main is protected, that is
+expected and not retried.
+
+## Required checks
+
+The checks that must pass come from the forge's branch protection on main when it can be read
+(GitHub's required status checks, Gitea and Forgejo's status check contexts). Otherwise they
+come from `merge.requiredChecks`. With neither, nothing is green: Orchid refuses and asks you to
+set `merge.requiredChecks`, because "every check that ran passed" can be true before slower
+workflows have even started. A check that failed and then passed on a rerun counts as passed.
+
+```json
+"merge": { "requiredChecks": ["ubuntu-latest · Node 22", "ubuntu-latest · Node 24", "ubuntu-latest · Node 26"] }
+```
+
+## Turning it off
+
+`"merge": {"requirePr": false}` lets streams merge locally again, for a repository whose CI
+you don't want to wait on. With no remote, no forge or no CI files it is off by itself.
+`merge.base` names the branch streams land on when it isn't `release.branch` (default main).

@@ -2,12 +2,14 @@
   "areas": [
     { "name": "cli", "code": ["src/cli/**"], "docs": ["README.md", "docs/guide/commands.md"] },
     { "name": "config", "code": ["src/config.ts", "src/templates.ts"], "docs": ["docs/guide/configuration.md"] },
+    { "name": "worktrees", "code": ["src/streams/prepare.ts", "src/setup/lockfile.ts"], "docs": ["docs/guide/worktrees.md"] },
     { "name": "discord", "code": ["src/discord/**"], "docs": ["docs/guide/discord.md"] },
     { "name": "github", "code": ["src/github/**", "src/forge/**"], "docs": ["docs/guide/github.md"] },
     { "name": "quality", "code": ["src/maintenance/**", "src/docs/**", "src/ledger/gates.ts", "src/ledger/modes.ts", "src/checks/**"], "docs": ["docs/guide/quality.md", "docs/principles.md"] },
     { "name": "identity", "code": ["src/identity/**", "src/reuse/**"], "docs": ["docs/guide/quality.md"] },
     { "name": "operations", "code": ["src/schedule/**", "src/sandbox/**", "src/archive/**", "src/recall/**", "src/skills/manage.ts", "src/docs/decisions.ts", "src/cli/ops.ts"], "docs": ["docs/guide/operations.md"] },
     { "name": "building", "code": ["src/ledger/spec.ts", "src/ledger/warnings.ts", "src/ledger/review.ts", "src/maintenance/comments.ts", "src/maintenance/modularity.ts", "src/maintenance/diff.ts", "src/docs/lean.ts", "src/setup/principles.ts", "src/setup/hotspots.ts"], "docs": ["docs/guide/building-well.md"] },
+    { "name": "merging", "code": ["src/streams/merge.ts", "src/streams/landing.ts", "src/forge/pulls.ts"], "docs": ["docs/guide/merging.md"] },
     { "name": "release", "code": ["src/release/**", "src/cli/release.ts"], "docs": ["docs/guide/releases.md"] },
     { "name": "setup", "code": ["src/setup/**", "src/init.ts"], "docs": ["README.md", "docs/guide/setup.md"] },
     { "name": "updates", "code": ["src/update/**"], "docs": ["docs/guide/updates.md"] }

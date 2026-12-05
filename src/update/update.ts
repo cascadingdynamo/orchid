@@ -7,7 +7,8 @@ import { defaultJobsDbPath } from "../jobs/queue.js";
 
 /**
  * Safe live updates (design doc, "Live updates"). `orchid update` moves the Orchid checkout to
- * origin/main, builds it and smoke tests it. When a supervisor is running, the update waits for a
+ * a release tag (or another ref), reinstalls its dependencies and smoke tests it; dist/ is
+ * committed, so there is no build step. When a supervisor is running, the update waits for a
  * task boundary: the daemon checkpoints the orchestrator, exits with RESTART_CODE, and the keeper
  * process that started it applies the update and starts the new version. A new version that
  * fails its smoke test, or exits soon after starting, is rolled back automatically.
@@ -155,25 +156,27 @@ export interface ApplyResult {
   log: string[];
 }
 
-/** Install, build and smoke test the checkout as it is now. Throws on the first failure. */
-function buildAndSmoke(shell: Shell, root: string, expectSha: string, log: string[]): void {
+/**
+ * Install and smoke test the checkout as it is now. Throws on the first failure. There is no build
+ * step: dist/ is committed (a `prepare` script would break git installs), and an older commit
+ * without a committed dist/ builds it in its own `prepare` during `npm install`.
+ */
+function installAndSmoke(shell: Shell, root: string, expectSha: string, log: string[]): void {
   log.push("npm install");
   must(shell, "npm", ["install", "--no-audit", "--no-fund"], root, "npm install");
-  log.push("npm run build");
-  must(shell, "npm", ["run", "build"], root, "npm run build");
   log.push("smoke test: orchid --version");
   const out = must(shell, process.execPath, [path.join(root, "dist", "cli", "main.js"), "--version"], root, "smoke test (orchid --version)");
   if (!out.includes(expectSha.slice(0, 7))) throw new Error(`smoke test: the new build reports "${out}", not ${expectSha.slice(0, 7)}`);
 }
 
-/** Fast-forward to the plan's target, build and smoke test; on failure go back to where it was. */
+/** Fast-forward to the plan's target, install and smoke test; on failure go back to where it was. */
 export function applyUpdate(shell: Shell, plan: Pick<UpdatePlan, "root" | "from" | "to" | "pluginOnly" | "kind">): ApplyResult {
   if (plan.kind === "npm") return applyNpmUpdate(shell, plan.root, plan.from, plan.to);
   const log: string[] = [];
   try {
     log.push(`git merge --ff-only ${plan.to.slice(0, 7)}`);
     must(shell, "git", ["merge", "--ff-only", plan.to], plan.root, "git merge --ff-only");
-    if (!plan.pluginOnly) buildAndSmoke(shell, plan.root, plan.to, log);
+    if (!plan.pluginOnly) installAndSmoke(shell, plan.root, plan.to, log);
     return { ok: true, log };
   } catch (err) {
     const error = (err as Error).message;
@@ -210,12 +213,12 @@ function applyNpmUpdate(shell: Shell, root: string, from: string, to: string): A
   }
 }
 
-/** Put the checkout back on `sha` and rebuild it. */
+/** Put the checkout back on `sha`, reinstall and smoke test it. */
 export function rollback(shell: Shell, root: string, sha: string, skipBuild = false): ApplyResult {
   const log = [`rollback: git reset --keep ${sha.slice(0, 7)}`];
   try {
     must(shell, "git", ["reset", "--keep", sha], root, "git reset --keep");
-    if (!skipBuild) buildAndSmoke(shell, root, sha, log);
+    if (!skipBuild) installAndSmoke(shell, root, sha, log);
     return { ok: true, log };
   } catch (err) {
     log.push(`rollback failed: ${(err as Error).message}`);

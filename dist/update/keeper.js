@@ -1,0 +1,77 @@
+import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync } from "node:fs";
+import path from "node:path";
+import { applyUpdate, readUpdateState, RESTART_CODE, rollback, writeUpdateState } from "./update.js";
+/** Copy back the newest backup of each ledger taken after `since` (a migration the old version cannot read). */
+export function restoreLedgerBackups(projects, since, log) {
+    for (const root of projects) {
+        const dir = path.join(root, ".orchid", "backups");
+        if (!existsSync(dir))
+            continue;
+        const newest = readdirSync(dir)
+            .filter((f) => f.endsWith(".db"))
+            .map((f) => ({ f, t: statSync(path.join(dir, f)).mtimeMs }))
+            .filter((b) => b.t >= since)
+            .sort((a, b) => b.t - a.t)[0];
+        if (!newest)
+            continue;
+        const db = path.join(root, ".orchid", "orchid.db");
+        // The ledger being replaced is kept, with its WAL, beside the backups (Orchid deletes nothing).
+        const kept = path.join(dir, `replaced-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+        mkdirSync(kept, { recursive: true });
+        for (const ext of ["", "-wal", "-shm"])
+            if (existsSync(db + ext))
+                renameSync(db + ext, path.join(kept, path.basename(db) + ext));
+        copyFileSync(path.join(dir, newest.f), db);
+        log(`Restored ${root}'s ledger from ${newest.f}.`);
+    }
+}
+export async function runKeeper(deps) {
+    const now = deps.now ?? Date.now;
+    const healthyMs = deps.healthyMs ?? 120_000;
+    let crashes = 0;
+    for (;;) {
+        const started = now();
+        const code = await deps.spawnChild();
+        const state = readUpdateState(deps.env);
+        // The update just applied failed early: roll back.
+        if (state?.status === "applied" && code !== 0 && code !== RESTART_CODE && now() - started < healthyMs) {
+            deps.log(`Orchid ${state.to.slice(0, 7)} exited with ${code} right after the update; rolling back to ${state.from.slice(0, 7)}.`);
+            const back = rollback(deps.shell, deps.root, state.from, state.pluginOnly);
+            for (const l of back.log)
+                deps.log(l);
+            if (state.appliedAt)
+                restoreLedgerBackups(state.projects ?? [], Date.parse(state.appliedAt), deps.log);
+            writeUpdateState({ ...state, status: back.ok ? "rolled-back" : "failed", error: `exited with ${code} after starting${back.ok ? "" : `; rollback failed: ${back.error}`}`, announced: false }, deps.env);
+            if (!back.ok)
+                return 1;
+            continue;
+        }
+        if (state?.status === "applied" && now() - started >= healthyMs)
+            writeUpdateState({ ...state, status: "done" }, deps.env);
+        if (code === RESTART_CODE) {
+            crashes = 0;
+            if (state?.status === "ready")
+                applyReady(state, deps);
+            continue;
+        }
+        if (code === 0 || code === null)
+            return 0;
+        // A crash with no update in flight: restart a few times, then give up.
+        if (++crashes > (deps.maxCrashRestarts ?? 5)) {
+            deps.log(`Orchid exited with ${code} ${crashes} times in a row; the keeper stops. Check the log above.`);
+            return code;
+        }
+        deps.log(`Orchid exited with ${code}; restarting (${crashes}).`);
+    }
+}
+/** Apply a ready update and record the outcome for the next daemon to announce. */
+export function applyReady(state, deps) {
+    deps.log(`Applying the Orchid update ${state.from.slice(0, 7)} → ${state.to.slice(0, 7)}.`);
+    const r = applyUpdate(deps.shell, { root: deps.root, from: state.from, to: state.to, pluginOnly: state.pluginOnly, kind: state.kind });
+    for (const l of r.log)
+        deps.log(l);
+    const next = r.ok
+        ? { ...state, status: "applied", appliedAt: new Date().toISOString(), announced: false }
+        : { ...state, status: r.rolledBack ? "rolled-back" : "failed", error: r.error, announced: false };
+    writeUpdateState(next, deps.env);
+}

@@ -1,0 +1,155 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { planPath } from "./gates.js";
+import { SPEC_TEMPLATE } from "./spec.js";
+/**
+ * Draft plans (round 3 report). A roadmap task starts planned and needs a plan file before it
+ * is ready, but nothing wrote one, so roadmap work never started. Orchid now drafts the plan
+ * from the task's roadmap section when the task is added or promoted, and `orchid next` asks
+ * for it to be checked. The draft marker keeps it from passing the plan gate in block mode
+ * until someone has read it; warn mode lets it through and logs that.
+ */
+export const DRAFT_MARKER = "<!-- draft:";
+const DRAFT_LINE = `${DRAFT_MARKER} Orchid wrote this from the roadmap. Check each section, set the risk, then delete this line. -->`;
+export function isDraft(text) {
+    return text.includes(DRAFT_MARKER);
+}
+/**
+ * Headings and references compared as plain text: Markdown marks (`code`, *em*, **strong**)
+ * and repeated spaces don't count, so a heading with backticks matches its reference typed
+ * either way (kinetic setup: "Task 9: Kit look page, then `InlineNumber` upgrade").
+ */
+export function plainHeading(text) {
+    return text.replace(/[`*_]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+/** The text under the roadmap heading that names `ref`, up to the next heading of the same or a higher level. */
+export function roadmapSection(roadmap, ref) {
+    const lines = roadmap.split(/\r?\n/);
+    const want = plainHeading(ref);
+    if (!want)
+        return undefined;
+    const start = lines.findIndex((l) => /^#{1,6}\s/.test(l) && plainHeading(l).includes(want));
+    if (start < 0)
+        return undefined;
+    const level = /^(#+)/.exec(lines[start])[1].length;
+    const body = [];
+    for (const l of lines.slice(start + 1)) {
+        const h = /^(#+)\s/.exec(l);
+        if (h && h[1].length <= level)
+            break;
+        body.push(l);
+    }
+    const text = body.join("\n").trim();
+    return text || undefined;
+}
+/** Lines of the section that read like a done criterion or a test, for the test plan. */
+function testHints(section) {
+    return section
+        .split("\n")
+        .map((l) => l.replace(/^\s*[-*]\s*/, "").trim())
+        .filter((l) => /\b(done when|done criterion|done:|tests?\b|verified|passes)\b/i.test(l))
+        .slice(0, 5);
+}
+/** Paths the section mentions in backticks, for the files list. */
+function pathHints(section) {
+    return [...new Set([...section.matchAll(/`([\w./-]+\/[\w./-]*|[\w-]+\.[a-z]{1,5})`/g)].map((m) => m[1]))].slice(0, 10);
+}
+export function draftPlanText(task, roadmap, kind = "normal") {
+    const section = task.roadmap_ref && roadmap ? roadmapSection(roadmap, task.roadmap_ref) : undefined;
+    const tests = section ? testHints(section) : [];
+    const files = section ? pathHints(section) : [];
+    return [
+        DRAFT_LINE,
+        `# ${task.id}: ${task.title}`,
+        "",
+        "## Scope",
+        section ? `From the roadmap (${task.roadmap_ref}):\n\n${section}` : `${task.title}.${task.roadmap_ref ? ` (Roadmap: ${task.roadmap_ref}; no matching heading was found.)` : ""}`,
+        "",
+        "## Risk",
+        "medium. This is Orchid's guess: change it if the task is riskier or safer, and say why.",
+        "",
+        "## Test plan",
+        ...(tests.length ? tests.map((t) => `- ${t}`) : []),
+        `- Run with \`orchid run test --task ${task.id} -- <test command>\`.`,
+        "",
+        "## Files",
+        files.length ? files.map((f) => `- ${f}`).join("\n") : "- To be named while checking this plan.",
+        "",
+        ...(kind === "feature" || kind === "foundation" ? [SPEC_TEMPLATE, ...(kind === "foundation" ? ["## Unblocks", "The features or tasks this makes easier, and how.", ""] : [])] : []),
+    ].join("\n");
+}
+/** Write a draft plan for the task unless it has a plan already. Returns the path and whether it wrote one. */
+export function draftPlan(orchidDir, root, roadmapFile, task, kind = "normal") {
+    const file = planPath(orchidDir, task.id);
+    if (existsSync(file))
+        return { path: file, created: false };
+    let roadmap;
+    try {
+        roadmap = readFileSync(path.resolve(root, roadmapFile), "utf8");
+    }
+    catch {
+        roadmap = undefined;
+    }
+    try {
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, draftPlanText(task, roadmap, kind));
+        return { path: file, created: true };
+    }
+    catch {
+        return { path: file, created: false };
+    }
+}
+/** Headings of level 2 or deeper with no deeper heading under them: the roadmap's units of work. */
+export function roadmapLeaves(roadmap) {
+    const lines = roadmap.split(/\r?\n/);
+    const heads = lines.map((l, i) => ({ i, m: /^(#{2,6})\s+(.+?)\s*#*\s*$/.exec(l) })).filter((h) => h.m);
+    const out = [];
+    heads.forEach((h, k) => {
+        const level = h.m[1].length;
+        const next = heads[k + 1];
+        if (next && next.m[1].length > level)
+            return; // has children
+        const end = next ? next.i : lines.length;
+        out.push({ heading: h.m[2], body: lines.slice(h.i + 1, end).join("\n").trim() });
+    });
+    return out;
+}
+const DONE_MARK = /(✅|\[x\]|\(done\)|^status:\s*done\b|^done\.?$)/im;
+/**
+ * Roadmap sections that no task refers to and that are not marked done. A fresh ledger with a
+ * roadmap is not "done"; it has not been read yet (round 3: `next` said "the roadmap may be done").
+ */
+export function roadmapGaps(roadmap, tasks, taskHeading) {
+    // A plan-shaped roadmap has prose sections too ("How this plan runs"); taskHeading picks the work units.
+    const only = taskHeading ? new RegExp(taskHeading, "i") : undefined;
+    const refs = tasks.map((t) => plainHeading(t.roadmap_ref ?? "")).filter(Boolean);
+    const norm = plainHeading;
+    return roadmapLeaves(roadmap)
+        .filter((s) => !only || only.test(s.heading))
+        .filter((s) => !DONE_MARK.test(s.heading) && !DONE_MARK.test(s.body.split("\n")[0] ?? ""))
+        .filter((s) => {
+        const h = norm(s.heading);
+        return !refs.some((r) => h.includes(r) || r.includes(h));
+    })
+        .map((s) => s.heading);
+}
+/** The phase a roadmap reference belongs to: the level-2 heading above (or at) the heading naming it. */
+export function roadmapPhase(roadmap, ref) {
+    const want = plainHeading(ref);
+    if (!want)
+        return undefined;
+    const lines = roadmap.split(/\r?\n/);
+    let phase;
+    for (const l of lines) {
+        const h = /^(#{2,6})\s+(.+?)\s*#*\s*$/.exec(l);
+        if (!h)
+            continue;
+        if (h[1].length === 2)
+            phase = h[2];
+        if (plainHeading(h[2]).includes(want))
+            return phase;
+    }
+    return undefined;
+}
+/** A generated ROADMAP.md (from `orchid roadmap render`) is a view; it is never read for gaps. */
+export const GENERATED_ROADMAP = "<!-- orchid: generated roadmap";

@@ -1,4 +1,7 @@
-import { forgeProblem, projectForge } from "./forge/forge.js";
+import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
+import type { PullRequests } from "./forge/pulls.js";
+import type { CiSource } from "./github/ci.js";
+import { releaseGates } from "./streams/merge.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -61,7 +64,7 @@ export function loadProjects(file: string): ProjectEntry[] {
   });
 }
 
-/** Default channel names for project `name` when several projects share a server. */
+/** Channel names prefixed with project `name`'s slug (`app-inbox`), for several projects on one server. */
 export function prefixedChannels(name: string): ChannelNames {
   const slug = name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
   return Object.fromEntries(Object.entries(DEFAULT_CHANNELS).map(([k, v]) => [k, `${slug}-${v}`])) as unknown as ChannelNames;
@@ -81,9 +84,8 @@ export interface DaemonOptions {
   /** A Projects board, for tests; the real one comes from github.project. */
   board?: ProjectBoard;
   /**
-   * Called once an update is ready to apply: every orchestrator has checkpointed and stopped.
-   * `orchid supervise` exits with RESTART_CODE so its keeper applies the update. Without it, the
-   * daemon only says that a restart is due.
+   * Called once every orchestrator has checkpointed and stopped for an update: `orchid supervise`
+   * exits with RESTART_CODE so its keeper applies it. Without it, the daemon only says a restart is due.
    */
   onRestart?: () => void;
   /** Environment for the update state file (tests point it at a temporary folder). */
@@ -94,6 +96,8 @@ export interface DaemonOptions {
   releases?: (repo: string) => ReleasePublisher;
   /** git and the release checks, for milestone releases (tests use real temporary repos). */
   shell?: Shell;
+  /** Pull requests and CI for a project's milestone releases. Default: the project's forge (tests use fakes). */
+  forge?: (root: string) => { pulls(): PullRequests; ci(): CiSource };
   /** The Orchid install the update offer checks (default: the one this code runs from). */
   orchidRoot?: string;
   /** Look for new Orchid releases daily and offer them (`orchid supervise` turns this on; off in tests, which have no network). */
@@ -294,6 +298,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               compare: projectForge(root, cfg)?.compareUrl,
               publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases(),
               docs: () => checkDocs(root, cfg.docs).filter((f) => f.check === "stale" || f.check === "reference").map((f) => ({ file: f.file, message: f.message })),
+              ...releaseGates(root, cfg, () => {
+                const forge = options.forge?.(root) ?? requireForge(root, cfg);
+                return { pulls: forge.pulls(), ci: forge.ci() };
+              }),
             });
             const text = result.released ? `Released ${result.plan.tag} for milestone "${p.milestone}". ${result.url ?? ""}`.trim() : `Release for milestone "${p.milestone}" did not finish: ${result.steps.at(-1) ?? ""}`;
             settleProposal(r.project.ledger, p.milestone, result.released ? "released" : result.plan.version === "none" ? "nothing" : "failed", text);

@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { gateMode, type Enforcement, type OrchidConfig } from "../config.js";
 import type { Ledger } from "../ledger/ledger.js";
+import { GENERATED_OUTPUT } from "../maintenance/health-config.js";
 import { catalogFiles } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
 import type { BoundaryRule, PatternRule } from "./rules.js";
@@ -166,6 +167,8 @@ function windows(lines: { line: number; text: string }[], size: number): { hash:
   return out;
 }
 
+const generated = (file: string) => ownsPath([...GENERATED_OUTPUT], file);
+
 /** Blocks of added code that match code already elsewhere in the project. */
 export function duplicateFindings(root: string, config: OrchidConfig, added: Map<string, { line: number; text: string }[]>): Finding[] {
   const size = config.checks.duplicateMinLines;
@@ -175,7 +178,7 @@ export function duplicateFindings(root: string, config: OrchidConfig, added: Map
   // Index every window of existing code that is not itself part of the change.
   const index = new Map<string, { file: string; line: number }>();
   for (const file of catalogFiles(root, config.reuse.catalog)) {
-    if (/\.(svg)$/.test(file)) continue;
+    if (/\.(svg)$/.test(file) || generated(file)) continue;
     let text: string;
     try {
       text = readFileSync(path.join(root, file), "utf8");
@@ -188,6 +191,7 @@ export function duplicateFindings(root: string, config: OrchidConfig, added: Map
   }
   const out: Finding[] = [];
   for (const [file, ls] of added) {
+    if (generated(file)) continue;
     let lastReported = -Infinity;
     for (const w of windows(ls, size)) {
       const hit = index.get(w.hash);
@@ -208,7 +212,9 @@ export function duplicateFindings(root: string, config: OrchidConfig, added: Map
 
 /** Run every check on what the branch in `cwd` adds. */
 export function runChecks(cwd: string, config: OrchidConfig, streams: { id: string; owned: string[] }[], base?: string): CheckResult {
-  const { base: mergeBase, added } = addedLines(cwd, base);
+  const { base: mergeBase, added: all } = addedLines(cwd, base);
+  // Build output (Orchid commits its own dist/) mirrors the source; checking it repeats every finding.
+  const added = new Map([...all].filter(([file]) => !generated(file)));
   const used = new Set<string>();
   const findings: Finding[] = [];
   for (const [file, lines] of added) {

@@ -22,8 +22,15 @@ kinetic (its decision 0002). Every part of it can be set per project, in the `re
   2. refuses if the version is already inconsistent;
   3. computes the version;
   4. refuses with stale docs (`release.requireFreshDocs`) or a failing `release.checks` command;
-  5. writes the version files and the changelog and makes the release commit;
-  6. tags, pushes the branch and the tag, and creates the GitHub release.
+  5. where streams land through PRs, refuses unless the required CI checks all passed on the
+     forge for this exact commit, naming the failed, running or unreported ones (see
+     [Landing streams on main](merging.md));
+  6. writes the version files and the changelog and makes the release commit;
+  7. tags, pushes the branch and the tag, and creates the GitHub release. Where streams land
+     through PRs it never pushes a commit to the branch: a release that would write a version
+     commit is refused unless cut with `--no-push`, and one that writes no files pushes only the
+     tag. If the forge refuses the push because the branch is protected, that is expected and
+     not retried: the commit and tag stay local, to land through a PR (`orchid stream pr`).
 
   Only the owner runs it. Agents get a refusal.
   - `--version 1.4.0` releases exactly that version. It must fit the scheme and be newer than the last release.
