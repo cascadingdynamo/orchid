@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
-import { actor as callerOf } from "../authority/index.js";
+import { actor as callerOf, agentPath } from "../authority/index.js";
 import path from "node:path";
 import type { Command } from "commander";
 import { loadConfig } from "../config.js";
 import { effectiveMode } from "../ledger/modes.js";
 import type { Project } from "../ledger/project.js";
-import { formatFinding, initialBaseline, measure, projectAreas, readBaseline, writeBaseline, type MetricName } from "../maintenance/health.js";
+import { formatFinding, healthRuns, initialBaseline, measure, projectAreas, readBaseline, writeBaseline, type MetricName } from "../maintenance/health.js";
 import { healthRecord, metricBlocks, requestException, runHealthCheck, setSpike } from "../maintenance/ratchet.js";
 import { commitMessageProblem, runStandards } from "../maintenance/standards.js";
 import { formatSweep, runSweep, sweepCandidates } from "../maintenance/sweep.js";
@@ -34,7 +34,7 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
     .option("--write", "tighten improved bars and keep granted exceptions in the baseline file (commit it)")
     .option("--all", "judge everything, not just what the branch touched")
     .option("--json", "print JSON")
-    .action((opts: { task?: string; stream?: string; base?: string; write?: boolean; all?: boolean; json?: boolean }) => {
+    .action(async (opts: { task?: string; stream?: string; base?: string; write?: boolean; all?: boolean; json?: boolean }) => {
       const p = ctx.open();
       const config = loadConfig(p.paths.root);
       const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || undefined);
@@ -42,7 +42,9 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
       if (taskId && !task) throw new Error(`No task with id ${taskId}`);
       const where = runLocation(p, deps.cwd, taskId, opts.stream);
       if (where.note) deps.err(where.note);
-      const r = runHealthCheck({ ledger: p.ledger, config, root: p.paths.root, cwd: where.cwd, task, base: opts.base, write: opts.write, all: opts.all });
+      // The metric commands run first, where project code runs (the agent's shell, via the daemon).
+      const run = await healthRuns(config.health, [where.cwd, p.paths.root], deps.env);
+      const r = runHealthCheck({ ledger: p.ledger, config, root: p.paths.root, cwd: where.cwd, task, base: opts.base, write: opts.write, all: opts.all, run });
       ctx.refresh();
       if (opts.json) return ctx.json({ findings: r.judgement.findings, improved: r.judgement.improved, changed: r.changed });
       if (r.createdBaseline) deps.out(`Wrote the first baseline, ${path.relative(where.cwd, r.baselineFile)}: bars for what is over budget today, so nothing is flagged retroactively. Commit it.`);
@@ -61,12 +63,13 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
     .command("baseline")
     .description("Measure this checkout and write the baseline: a bar for everything over budget today.")
     .option("--force", "replace an existing baseline")
-    .action((opts: { force?: boolean }) => {
+    .action(async (opts: { force?: boolean }) => {
       const p = ctx.open();
       const config = loadConfig(p.paths.root);
       const file = path.join(deps.cwd, config.health.baseline);
       if (readBaseline(file) && !opts.force) throw new Error(`${config.health.baseline} exists. Bars only tighten through orchid health --write; use --force to start over.`);
-      const b = initialBaseline(measure({ cwd: deps.cwd, config: config.health, areas: projectAreas(p.ledger) }, { duplicateMinLines: config.checks.duplicateMinLines }), config.health);
+      const run = await healthRuns(config.health, [deps.cwd], deps.env);
+      const b = initialBaseline(measure({ cwd: deps.cwd, config: config.health, areas: projectAreas(p.ledger), run }, { duplicateMinLines: config.checks.duplicateMinLines }), config.health);
       writeBaseline(file, b);
       const n = Object.values(b.bars).reduce((sum, bars) => sum + Object.keys(bars ?? {}).length, 0);
       deps.out(`Wrote ${config.health.baseline}: ${n} bar(s) for code over budget. Commit it.`);
@@ -159,7 +162,7 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
     .command("commit-msg <file>")
     .description("Check one commit message file; call it from a commit-msg hook.")
     .action((file: string) => {
-      const problem = commitMessageProblem(readFileSync(path.resolve(deps.cwd, file), "utf8"));
+      const problem = commitMessageProblem(readFileSync(agentPath(deps.env, ctx.open().paths.root, deps.cwd, file), "utf8"));
       if (problem) {
         deps.err(problem);
         ctx.setExit(1);

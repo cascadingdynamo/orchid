@@ -20,7 +20,8 @@ point of the issue. In the worktree Orchid made for you on the default branch (r
 re-run the proof, then check each point against what the code really does. Write the report in
 the shape the checklist prints: under `## Proof`, the command you ran `=>` what it printed; under
 `## Checklist`, `- [x] <point> => <evidence>` for a point that holds, `- [ ] <point> => <what is wrong>`
-for one that does not. Record it: `orchid task verify <task> --file <report> --commit <sha you checked>`.
+for one that does not. Save it in your worktree (Orchid reads files only inside the project and its worktrees) and
+record it: `orchid task verify <task> --file <report> --commit <sha you checked>`.
 
 Tick a box only with evidence you saw. An unticked point keeps the issue open, which is the
 right outcome when the work is not finished.

@@ -1,5 +1,4 @@
 import { wrapCommand, type SandboxConfig } from "../sandbox/sandbox.js";
-import { spawn } from "node:child_process";
 import { createWriteStream, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { isFlaky, recordBug } from "../bugs/bugs.js";
@@ -9,6 +8,7 @@ import type { Ledger } from "../ledger/ledger.js";
 import { checkRepeatedFailure } from "../streams/heal.js";
 import { noteRunBase } from "../streams/landed.js";
 import type { JobQueue, JobRank } from "./queue.js";
+import { projectExec } from "./exec.js";
 
 /** Exit code when no slot came free in time (EX_TEMPFAIL, as heavy-lock scripts use). */
 export const EXIT_WAIT_TIMEOUT = 75;
@@ -130,48 +130,28 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
   options.ledger.db.prepare("UPDATE runs SET log_path = ? WHERE id = ?").run(logPath, run.id);
 
   const ran = Date.now();
-  const exitCode = await new Promise<number>((resolve) => {
-    const file = createWriteStream(logPath);
-    const actual = options.sandbox ? wrapCommand(options.sandbox.sandbox, options.command, { cwd: options.cwd, worktree: options.sandbox.worktree, repo: options.sandbox.repo }) : options.command;
-    if (options.sandbox) file.write(`[orchid] in the ${options.sandbox.name} sandbox\n`);
-    const child = spawn(actual, {
+  const file = createWriteStream(logPath);
+  const actual = options.sandbox ? wrapCommand(options.sandbox.sandbox, options.command, { cwd: options.cwd, worktree: options.sandbox.worktree, repo: options.sandbox.repo }) : options.command;
+  if (options.sandbox) file.write(`[orchid] in the ${options.sandbox.name} sandbox\n`);
+  let exitCode: number;
+  try {
+    // Here, or in the agent's own shell when the daemon carries out an agent's command (src/jobs/exec.ts).
+    exitCode = await projectExec().run(actual, {
       cwd: options.cwd,
-      shell: true,
-      detached: process.platform !== "win32",
-      env: { ...env, ORCHID_JOB_HELD: "1", ...(options.task_id ? { ORCHID_TASK_ID: options.task_id } : {}) },
-      stdio: ["ignore", "pipe", "pipe"],
+      baseEnv: env,
+      extraEnv: { ORCHID_JOB_HELD: "1", ...(options.task_id ? { ORCHID_TASK_ID: options.task_id } : {}) },
+      echo: options.echo !== false,
+      onStdout: (d) => file.write(d),
+      onStderr: (d) => file.write(d),
+      onStart: (pid) => {
+        if (jobId !== undefined) options.queue.setChild(jobId, pid);
+      },
     });
-    if (jobId !== undefined && child.pid) options.queue.setChild(jobId, child.pid);
-    const forward = (sig: NodeJS.Signals) => {
-      if (!child.pid) return;
-      try {
-        process.kill(process.platform === "win32" ? child.pid : -child.pid, sig);
-      } catch {
-        // Already gone.
-      }
-    };
-    const onSignal = (sig: NodeJS.Signals) => forward(sig);
-    process.on("SIGINT", onSignal);
-    process.on("SIGTERM", onSignal);
-    child.stdout!.on("data", (d: Buffer) => {
-      file.write(d);
-      if (options.echo !== false) process.stdout.write(d);
-    });
-    child.stderr!.on("data", (d: Buffer) => {
-      file.write(d);
-      if (options.echo !== false) process.stderr.write(d);
-    });
-    const done = (code: number) => {
-      process.off("SIGINT", onSignal);
-      process.off("SIGTERM", onSignal);
-      file.end(() => resolve(code));
-    };
-    child.on("error", (err) => {
-      file.write(`orchid run: could not start the command: ${err.message}\n`);
-      done(127);
-    });
-    child.on("close", (code, signal) => done(code ?? (signal ? 128 + signalNumber(signal) : 1)));
-  });
+  } catch (err) {
+    file.write(`orchid run: ${(err as Error).message}\n`);
+    exitCode = 1;
+  }
+  await new Promise<void>((resolve) => file.end(() => resolve()));
   const durationMs = Date.now() - ran;
   // A commit whose hook ran the checks (a pre-commit that runs check:fast, say): the evidence is
   // for the commit it made, not the one before it.
@@ -229,10 +209,6 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
   const where = git.commit ? ` on ${git.commit.slice(0, 10)}${git.clean ? "" : " (uncommitted changes, so it does not count as evidence)"}` : "";
   log(`orchid run: ${options.kind} ${exitCode === 0 ? "passed" : `failed (exit ${exitCode})`} in ${Math.round(durationMs / 100) / 10}s${where}. Run #${run.id}, log ${logPath}`);
   return { exitCode, runId: run.id, waitedMs };
-}
-
-function signalNumber(signal: NodeJS.Signals): number {
-  return ({ SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 } as Record<string, number>)[signal] ?? 1;
 }
 
 function sleep(ms: number): Promise<void> {

@@ -18,6 +18,8 @@ import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
 import { clearSupervisorLock, ensureSupervisorLock, writeSupervisorLock } from "./authority/index.js";
 import { ownerInteraction } from "./authority/applied.js";
+import { agentSocketPath, serveAgents, SOCKET_VAR, type AgentServer } from "./daemon/rpc.js";
+import { agentCliHandler } from "./daemon/agent-call.js";
 import { OwnerWatch, type Forgery } from "./authority/watch.js";
 import { enterIdle } from "./actors/index.js";
 import type { SessionRunner } from "./supervisor/session.js";
@@ -119,6 +121,8 @@ export interface DaemonOptions {
   orchidRoot?: string;
   /** Look for new Orchid releases daily and offer them (`orchid supervise` turns this on; off in tests, which have no network). */
   checkUpdates?: boolean;
+  /** Fakes for the CLI that carries out agents' commands (tests: the job queue, pull requests). */
+  agentCli?: Parameters<typeof agentCliHandler>[1];
 }
 
 export interface RunningProject {
@@ -130,6 +134,8 @@ export interface RunningProject {
   syncIssues?: () => Promise<void>;
   /** The watch over the owner's decisions, while a supervisor runs (src/authority/watch.ts). */
   watch?: OwnerWatch;
+  /** Where the project's agents send their orchid commands (src/daemon/rpc.ts). */
+  agents?: AgentServer;
 }
 
 export interface Daemon {
@@ -177,8 +183,20 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   for (const [i, entry] of options.projects.entries()) {
     const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
     const config = loadConfig(project.paths.root);
+    // Agents' orchid commands come here, over a socket only the owner's user can reach; their
+    // sandbox keeps them from the ledger and the owner's logins (src/daemon/rpc.ts).
+    let agents: AgentServer | undefined;
+    if (entry.supervise !== false) {
+      try {
+        agents = await serveAgents(agentSocketPath(project.paths.root), agentCliHandler(project.paths.root, options.agentCli), { log: (t) => log(`[${entry.name}] ${t}`) });
+      } catch (err) {
+        log(`[${entry.name}] Agents' orchid commands cannot reach the daemon: ${(err as Error).message}`);
+      }
+    }
     const supervisor =
-      entry.supervise === false ? undefined : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable });
+      entry.supervise === false
+        ? undefined
+        : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable, env: agents ? { [SOCKET_VAR]: agents.path } : undefined });
     let bot: ControlBot | undefined;
     if (options.chat) {
       // The bot finds its channels by saved id, and creates or recreates what is missing, with
@@ -267,7 +285,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       timers.push(timer);
       void sync();
     }
-    running.push({ entry, project, supervisor, bot, syncIssues: sync, watch });
+    running.push({ entry, project, supervisor, bot, syncIssues: sync, watch, agents });
     log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
   }
 
@@ -650,6 +668,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         await r.supervisor?.stop();
         await r.bot?.stop();
         r.watch?.stop();
+        await r.agents?.close();
         if (r.supervisor) clearSupervisorLock(r.project.paths.dir);
         r.project.close();
       }
