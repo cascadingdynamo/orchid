@@ -20,12 +20,33 @@ Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
 if (fs.existsSync("broken")) { console.error("npm ERR! cannot install"); process.exit(Number(fs.readFileSync("broken", "utf8")) || 2); }
 `;
 
+/**
+ * An install the test steps through: its nth run (counted like FAKE_INSTALL's) holds until the
+ * worktree has a file named go-n, so the test decides when each one ends.
+ */
+const STEPPED_INSTALL = `const fs = require("fs");
+fs.mkdirSync("node_modules", { recursive: true });
+fs.appendFileSync("node_modules/count", "x");
+const n = fs.readFileSync("node_modules/count", "utf8").length;
+const end = Date.now() + 30000;
+while (!fs.existsSync("go-" + n) && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+`;
+
+/** Resolves when `check` holds, polling; fails the test after a while instead of hanging. */
+async function until(check: () => boolean, what: string) {
+  const end = Date.now() + 20_000;
+  while (!check()) {
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 async function orchid(cwd: string, jobs: JobQueue, ...argv: string[]) {
   return orchidWith({}, cwd, jobs, ...argv);
 }
 
 /** `onErr` sees each stderr line as it is written, while the command still runs. */
-async function orchidWith(extra: { processes?: ProcessProbe; onErr?: (line: string) => void }, cwd: string, jobs: JobQueue, ...argv: string[]) {
+async function orchidWith(extra: { processes?: ProcessProbe; onErr?: (line: string) => void; now?: () => Date }, cwd: string, jobs: JobQueue, ...argv: string[]) {
   const out: string[] = [];
   const err: string[] = [];
   const code = await runCli(argv, {
@@ -40,6 +61,7 @@ async function orchidWith(extra: { processes?: ProcessProbe; onErr?: (line: stri
     jobPollMs: 10,
     echoRuns: false,
     processes: extra.processes,
+    now: extra.now,
   });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
@@ -71,6 +93,7 @@ function setup(config: Record<string, unknown> = { worktreeSetup: ["node setup.c
   // The build kind without its free-memory floor, so the test never waits on this machine's RAM.
   writeFileSync(path.join(repo, CONFIG_FILE), JSON.stringify({ ...config, jobKinds: { build: { pool: "heavy", patterns: [], ...build } } }));
   writeFileSync(path.join(repo, "setup.cjs"), FAKE_INSTALL);
+  writeFileSync(path.join(repo, "stepped.cjs"), STEPPED_INSTALL);
   writeFileSync(path.join(repo, ".gitignore"), "node_modules/\n.orchid/\n");
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "setup");
@@ -254,7 +277,7 @@ describe("preparing a fresh stream worktree (bug #1)", () => {
     expect(installs(wt)).toBe(0);
 
     const forced = await orchidWith({ processes: probe }, t.repo, t.jobs, "stream", "setup", "held");
-    expect(forced.code).toBe(1);
+    expect(forced.code).toBe(75); // try again later, as from orchid run; 1 is kept for a setup that failed
     expect(forced.err).toContain("still running in another orchid process");
     expect(installs(wt)).toBe(0);
   });
@@ -267,7 +290,7 @@ describe("preparing a fresh stream worktree (bug #1)", () => {
     const wt = await claimed(t, "stale", { pid: 4242, at: old });
     const run = await orchidWith({ processes: probe }, t.repo, t.jobs, "run", "test", "--stream", "stale", "--", "test", "-d", "node_modules");
     expect(run.code).toBe(0);
-    expect(run.err).toMatch(/Taking over the setup of .+ from pid 4242 since \d\d:\d\d: it is older than 12 min\./);
+    expect(run.err).toMatch(/Taking over the setup of .+ from pid 4242 since \d\d:\d\d: its last sign of life is older than 12 min\./);
     expect(installs(wt)).toBe(1);
 
     const ledger = t.ledger();
@@ -275,7 +298,7 @@ describe("preparing a fresh stream worktree (bug #1)", () => {
     ledger.close();
     const forced = await orchidWith({ processes: probe }, t.repo, t.jobs, "stream", "setup", "stale");
     expect(forced.code).toBe(0);
-    expect(forced.err).toContain("it is older than 12 min");
+    expect(forced.err).toContain("its last sign of life is older than 12 min");
     expect(forced.err).toMatch(/Set up stream stale's worktree/);
     expect(installs(wt)).toBe(2);
 
@@ -293,6 +316,67 @@ describe("preparing a fresh stream worktree (bug #1)", () => {
     expect(fresh.err).toContain("waiting up to 2 min");
     expect(fresh.err).not.toContain("Taking over");
     expect(installs(wt)).toBe(2);
+  });
+
+  it("AC2: a live setup renews its claim as each command starts, so a long wait for a slot does not make it look abandoned", async () => {
+    const t = setup({ worktreeSetup: ["node stepped.cjs", "node stepped.cjs"] });
+    let offset = 0;
+    const now = () => new Date(Date.now() + offset);
+    const wt = addWorktree(t.repo, "wt-beat");
+    await orchid(t.repo, t.jobs, "stream", "open", "beat");
+    await orchid(t.repo, t.jobs, "stream", "update", "beat", "--worktree", wt);
+    const a = orchidWith({ now }, t.repo, t.jobs, "run", "test", "--stream", "beat", "--", "test", "-d", "node_modules");
+    await until(() => installs(wt) === 1, "the first setup command");
+    // The first command (or its wait for a slot) takes an hour: past 2 x 20 + 10 minutes from the claim.
+    offset = 60 * 60_000;
+    writeFileSync(path.join(wt, "go-1"), "");
+    await until(() => installs(wt) === 2, "the second setup command");
+    const ledger = t.ledger();
+    const claim = JSON.parse(ledger.getSetting(settingKey(wt))!) as SetupRecord;
+    ledger.close();
+    expect(claim.status).toBe("running");
+    expect(Date.parse(claim.at) - Date.parse(claim.since!)).toBeGreaterThanOrEqual(60 * 60_000);
+
+    // A live waiter (by the same clock) sees a recent heartbeat, so it waits instead of taking over.
+    const b = await orchidWith({ now, processes: fakeProbe(true), onErr: (line) => line.includes("waiting up to") && writeFileSync(path.join(wt, "go-2"), "") }, t.repo, t.jobs, "run", "test", "--stream", "beat", "--", "true");
+    expect(b.code).toBe(0);
+    expect(b.err).not.toContain("Taking over");
+    expect((await a).code).toBe(0);
+    expect(installs(wt)).toBe(2);
+  });
+
+  it("AC2: a holder whose claim was taken over neither overwrites the new claim nor runs on its result; it waits for the new one", async () => {
+    const t = setup({ worktreeSetup: ["node stepped.cjs"] });
+    const wt = addWorktree(t.repo, "wt-over");
+    await orchid(t.repo, t.jobs, "stream", "open", "over");
+    await orchid(t.repo, t.jobs, "stream", "update", "over", "--worktree", wt);
+    const said = (text: string) => {
+      let seen = false;
+      return { onErr: (line: string) => void (seen ||= line.includes(text)), seen: () => seen };
+    };
+    // A takes the claim and starts installing.
+    const aSaid = said("took over the setup");
+    const a = orchidWith({ onErr: aSaid.onErr }, t.repo, t.jobs, "run", "test", "--stream", "over", "--", "test", "-d", "node_modules");
+    await until(() => installs(wt) === 1, "A's install");
+    // B judges A dead and takes the claim over; its install waits for A's build slot.
+    const bSaid = said("Taking over");
+    const b = orchidWith({ processes: fakeProbe(false), onErr: bSaid.onErr }, t.repo, t.jobs, "run", "test", "--stream", "over", "--", "test", "-d", "node_modules");
+    await until(bSaid.seen, "B's takeover");
+    // A finishes: its result must not replace B's claim while B's install is still to come.
+    writeFileSync(path.join(wt, "go-1"), "");
+    await until(aSaid.seen, "A to give way");
+    const ledger = t.ledger();
+    expect(JSON.parse(ledger.getSetting(settingKey(wt))!)).toMatchObject({ status: "running" });
+    expect(ledger.listEvents({ kind: "worktree.setup" })).toHaveLength(0);
+    ledger.close();
+
+    writeFileSync(path.join(wt, "go-2"), "");
+    const [ra, rb] = await Promise.all([a, b]);
+    expect([ra.code, rb.code]).toEqual([0, 0]);
+    expect(installs(wt)).toBe(2);
+    const after = t.ledger();
+    expect(setupRecord(after, wt)).toMatchObject({ status: "passed" });
+    after.close();
   });
 
   it("stream setup that waited for another process's setup says whose result it is, passed or failed", async () => {

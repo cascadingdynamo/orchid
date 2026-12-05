@@ -183,6 +183,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         pollMs: deps.jobPollMs,
         log: deps.err,
         probe: deps.processes,
+        now: deps.now,
         echo: deps.echoRuns,
         sandbox: sb ? { ...sb, worktree: at.worktree, repo: p.paths.root } : undefined,
       });
@@ -916,7 +917,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (r.status === "passed") return deps.err(`Another orchid process just set up stream ${name}'s worktree, and it passed (run${r.runs.length > 1 ? "s" : ""} #${r.runs.join(", #")}); not running it again.`);
         deps.err(`The setup another orchid process just ran in stream ${name}'s worktree failed; this run did not run it.`);
       }
-      if (!reportSetup(p, outcome, name)) taskExit = 1;
+      // Like orchid run: 75 means try again later, 1 a setup that failed.
+      if (!reportSetup(p, outcome, name)) taskExit = outcome.state === "timeout" ? EXIT_WAIT_TIMEOUT : 1;
     });
 
   stream

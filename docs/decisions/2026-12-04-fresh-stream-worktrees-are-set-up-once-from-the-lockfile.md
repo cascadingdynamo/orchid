@@ -37,13 +37,23 @@ each a different way. Fixed for the class, where worktrees enter Orchid:
   `build` kind's `maxWaitMinutes`), then refuse with exit 75. A claim whose process died, or
   whose pid now has another start time (reused), is taken over.
 - Liveness can be wrong: without a start time (Windows, a hidepid `/proc`) a reused pid looks
-  alive forever, and every run would wait out its budget. So a claim older than the wait budget
-  plus 10 minutes is taken over whatever its pid says, by `orchid run` and by
-  `orchid stream setup` alike; age is checked before liveness. A real setup waits at most
-  `maxWaitMinutes` for its slot, so only an install still running more than `maxWaitMinutes`
-  plus 10 minutes after getting one could be taken over by mistake. The busy message says from when the claim counts as
-  abandoned. `orchid stream setup` that waited for another process's setup says that the result
-  is that process's, passed or failed.
+  alive forever, and every run would wait out its budget. So a claim whose last heartbeat is
+  older than the wait budget plus 10 minutes is taken over whatever its pid says, by
+  `orchid run` and by `orchid stream setup` alike; age is checked before liveness. The holder
+  renews the claim's time (a heartbeat) as each setup command starts, because each command can
+  wait `maxWaitMinutes` for its own slot: with several commands, a claim dated once would age
+  out while healthy. So only one command still running more than `maxWaitMinutes` plus 10
+  minutes after getting its slot could be taken over by mistake. The busy message says from
+  when the claim counts as abandoned. `orchid stream setup` that waited for another process's
+  setup says that the result is that process's, passed or failed. Giving up on a busy claim or
+  a slot exits 75 from `orchid stream setup` as from `orchid run`: try again later, unlike a
+  failed setup (1).
+- A claim carries its own id. After a takeover, the old holder's writes (the heartbeat, its
+  final record, putting back the old record on a slot timeout) are made only if the record is
+  still its own claim, checked and written in one immediate transaction. Otherwise its result
+  would mark the worktree passed while the new holder's `npm ci` is still replacing
+  node_modules, or delete the new claim so a third process installs at the same time. A holder
+  that finds its claim taken waits for the new holder's outcome instead.
 - `orchid run` gates on the folder the command runs in. In a stream worktree with no record it
   sets it up first (covers a worktree given later with `stream update --worktree`). With a
   failed record it refuses with exit 78 (EX_CONFIG), naming the command, its log and
