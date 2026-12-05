@@ -11,6 +11,7 @@
     { "name": "operations", "code": ["src/schedule/**", "src/sandbox/**", "src/archive/**", "src/recall/**", "src/skills/manage.ts", "src/docs/decisions.ts", "src/cli/ops.ts"], "docs": ["docs/guide/operations.md"] },
     { "name": "building", "code": ["src/ledger/spec.ts", "src/ledger/warnings.ts", "src/ledger/review.ts", "src/maintenance/comments.ts", "src/maintenance/modularity.ts", "src/maintenance/diff.ts", "src/docs/lean.ts", "src/setup/principles.ts", "src/setup/hotspots.ts"], "docs": ["docs/guide/building-well.md"] },
     { "name": "branches", "code": ["src/git/branches.ts"], "docs": ["docs/guide/branches.md"] },
+    { "name": "direction", "code": ["src/direction/**", "src/cli/direction.ts"], "docs": ["docs/guide/direction.md"] },
     { "name": "shell", "code": ["src/shell/**", "src/supervisor/permissions.ts", "src/supervisor/readonly.ts"], "docs": ["docs/guide/operations.md", "docs/guide/landing-guard.md"] },
     { "name": "landing-guard", "code": ["src/streams/landing.ts"], "docs": ["docs/guide/landing-guard.md"] },
     { "name": "merging", "code": ["src/streams/merge.ts", "src/streams/land.ts", "src/streams/landed.ts", "src/streams/revert.ts", "src/forge/pulls.ts"], "docs": ["docs/guide/merging.md"] },

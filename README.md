@@ -36,6 +36,8 @@ the orchestrator gets its agents, tasks, open questions and last checkpoint from
 - [Configuration](docs/guide/configuration.md): `orchid.config.json` and its defaults.
 - [Fresh stream worktrees](docs/guide/worktrees.md): dependencies installed once per worktree.
 - [Branch upkeep](docs/guide/branches.md): merged branches deleted, idle ones archived, `orchid branch restore` to undo.
+- [What the work serves](docs/guide/direction.md): release goals only you set, Next release,
+  the evidence rule, Why this why now, Not now, and the precision badge.
 - [How we build here](docs/principles.md): Orchid's own principles for modules, interfaces
   and comments; read before adding a module.
 - [Building well](docs/guide/building-well.md): specs for features, the warn-mode standard,

@@ -80,4 +80,5 @@ gives each one's line, and `orchid docs find <topic>` returns the matching secti
 - 2026-12-05 [Versioning starts off for adopted projects](2026-12-05-versioning-starts-off-for-adopted-projects.md): Versioning starts off for adopted projects. Marc: "Versioning from adopting probably should be off.
 - 2026-12-05 [Versions from commits, configurable per project](2026-12-05-versions-from-commits-configurable-per-project.md): Versions from commits, configurable per project. Marc approved versioning enforcement and asked that it be customizable ("Versions through orchid need to be customizable").
 - 2026-12-05 [Visual identity: the project owns it, Orchid keeps it consistent](2026-12-05-visual-identity-the-project-owns-it-orchid-keeps-it-consiste.md): Visual identity: the project owns it, Orchid keeps it consistent. Marc confirmed the split.
+- 2026-12-05 [Work serves an owner goal](2026-12-05-work-serves-an-owner-goal.md): Every task names the owner goal, request or evidenced bug it serves; only the owner sets goals; sweeps write notes; Not now; ratchet bars apply from where a branch started. (src/direction, src/maintenance, src/discord)
 <!-- /orchid:generated -->
