@@ -9,6 +9,14 @@ import type { Shell } from "../update/update.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile } from "./env.js";
 
+/** Where to get git, by platform. */
+export const GIT_INSTALL =
+  process.platform === "win32"
+    ? "Install it from https://git-scm.com/download/win (or: winget install Git.Git)."
+    : process.platform === "darwin"
+      ? "Install it with: xcode-select --install (or brew install git, or https://git-scm.com/download/mac)."
+      : "Install it with your package manager (sudo apt install git, sudo dnf install git, ...) or see https://git-scm.com/download/linux.";
+
 /**
  * `orchid doctor`: everything Orchid needs, each with how to fix it. `orchid setup` runs the
  * same checks first. Secrets are reported as set or missing, never shown.
@@ -46,7 +54,7 @@ export function machineChecks(o: DoctorOptions): Check[] {
   out.push(major >= 20 ? { name: "Node.js", level: "ok", detail: node } : { name: "Node.js", level: "fail", detail: `${node}; Orchid needs 20 or newer`, fix: "Install Node.js 20 or newer (https://nodejs.org)." });
 
   const git = o.shell.run("git", ["--version"], os.tmpdir());
-  out.push(git.code === 0 ? { name: "git", level: "ok", detail: git.stdout.trim() } : { name: "git", level: "fail", detail: "not found", fix: "Install git." });
+  out.push(git.code === 0 ? { name: "git", level: "ok", detail: git.stdout.trim() } : { name: "git", level: "fail", detail: "not found; Orchid keeps every change on a git branch", fix: GIT_INSTALL });
 
   const orchid = which(o.shell, "orchid");
   out.push(
