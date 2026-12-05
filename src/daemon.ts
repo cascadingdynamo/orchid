@@ -31,7 +31,7 @@ import { recordJobUsage, SIZES, tick, type UsageView } from "./schedule/schedule
 import { takeSummary } from "./schedule/summary.js";
 import { afterRetire, applyProposals, suggestRetirements } from "./skills/manage.js";
 import { listSkills } from "./skills/skills.js";
-import { usageBudget, usageReadings, WINDOW_MS } from "./streams/usage.js";
+import { staleReading, usageBudget, usageReadings, WINDOW_MS } from "./streams/usage.js";
 import { warnAhead } from "./schedule/forecast.js";
 import { weekPerSession } from "./streams/ratio.js";
 
@@ -363,7 +363,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   // Scheduled jobs: the owner's plain-English times. Jobs that use Claude check usage first.
   const usageView = (r: RunningProject, cfg: ReturnType<typeof loadConfig>, now: number): UsageView => {
     const b = usageBudget(r.project.ledger, cfg, now, accountFromEnv(env));
-    const readings = usageReadings(r.project.ledger).filter((x) => !x.resetsAt || x.resetsAt > now);
+    // Reset and stale readings say nothing about what a job would cost now.
+    const readings = usageReadings(r.project.ledger).filter((x) => (!x.resetsAt || x.resetsAt > now) && !staleReading(x, cfg.usage, now));
     const windows = readings.flatMap((x) => (typeof x.utilization === "number" && x.resetsAt && x.window && WINDOW_MS[x.window] ? [{ window: x.window, used: x.utilization, resetsAt: x.resetsAt, length: WINDOW_MS[x.window]! }] : []));
     const top = [...windows].sort((a, c) => c.used - a.used)[0];
     return { level: b.level, reason: b.reason, used: top?.used, resetsAt: top?.resetsAt, windows };

@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
@@ -163,6 +164,16 @@ describe("usage limit", () => {
     expect(t.alerts).toHaveLength(1);
     expect(t.alerts[0]).toMatch(/^Usage is close to the 5-hour limit: 80% used with 4\.0 hours left of the five-hour window, ahead of an even pace \(25% of it\): 1 stream, fix lane only\. Resets <t:/);
     expect(t.supervisor.state).toBe("running");
+    await t.supervisor.stop();
+  });
+});
+
+describe("saved usage readings", () => {
+  it("record when they were taken and which project reported them", async () => {
+    const t = setup((_m, s) => s.emit({ type: "rate_limit", limit: { status: "allowed", utilization: 0.3, window: "five_hour", resetsAt: T0 + HOUR } }));
+    await t.supervisor.start();
+    await waitFor(() => t.ledger.getSetting("usage.window.five_hour") !== undefined, "reading");
+    expect(JSON.parse(t.ledger.getSetting("usage.window.five_hour")!)).toMatchObject({ at: "2026-12-04T19:00:00.000Z", from: path.basename(t.repo) });
     await t.supervisor.stop();
   });
 });

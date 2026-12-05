@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { DEFAULT_USAGE, readingBudget, usageBudget, type UsageConfig } from "../../src/streams/usage.js";
+import { DEFAULT_USAGE, readingBudget, usageBudget, usageLines, type UsageConfig } from "../../src/streams/usage.js";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -61,5 +61,73 @@ describe("usage pacing", () => {
     ledger.setSetting("usage.limit", "{}");
     expect(usageBudget(ledger, config, now).level).toBe("limited");
     ledger.close();
+  });
+});
+
+describe("stale and expired readings never block", () => {
+  const MIN = 60_000;
+  const config = (over: Partial<UsageConfig> = {}): OrchidConfig => ({ ...DEFAULT_CONFIG, maxStreams: 4, usage: usage(over) });
+  const at = (ago: number) => new Date(now - ago).toISOString();
+  const save = (ledger: Ledger, r: Record<string, unknown>) => ledger.setSetting(`usage.window.${(r.window as string) ?? "usage"}`, JSON.stringify(r));
+
+  it("treats a reading whose reset time has passed as reset", () => {
+    const ledger = new Ledger(":memory:");
+    save(ledger, { status: "rejected", utilization: 1, window: "five_hour", resetsAt: now - 3 * HOUR, at: at(4 * HOUR) });
+    expect(usageBudget(ledger, config(), now)).toMatchObject({ level: "ok", cap: 4 });
+    ledger.close();
+  });
+
+  it("blocks a rejection without a reset time for 15 minutes, then allows one probe session", () => {
+    const ledger = new Ledger(":memory:");
+    save(ledger, { status: "rejected", at: at(4 * MIN), from: "kinetic" });
+    const held = usageBudget(ledger, config(), now);
+    expect(held).toMatchObject({ level: "hard", cap: 0 });
+    expect(held.reason).toContain("no reset time");
+    expect(held.reason).toContain("4 minutes old, from kinetic");
+    save(ledger, { status: "rejected", at: at(16 * MIN), from: "kinetic" });
+    const probe = usageBudget(ledger, config(), now);
+    expect(probe).toMatchObject({ level: "soft", cap: 1 });
+    expect(probe.reason).toContain("one probe session");
+    ledger.close();
+  });
+
+  it("allows a probe for a rejection with neither a reset time nor a reading time", () => {
+    expect(readingBudget({ status: "rejected" }, usage(), 4, now)).toMatchObject({ level: "soft", cap: 1 });
+  });
+
+  it("ignores readings older than the window length, or usage.maxReadingAgeHours, and says so", () => {
+    const ledger = new Ledger(":memory:");
+    // 95% of the week, taken 8 days ago, with a reset time that never came round: stale.
+    save(ledger, { status: "allowed", utilization: 0.95, window: "seven_day", resetsAt: now + DAY, at: at(8 * DAY), from: "test" });
+    const b = usageBudget(ledger, config(), now);
+    expect(b).toMatchObject({ level: "ok", cap: 4 });
+    expect(b.stale).toEqual([expect.stringMatching(/^seven-day reading 8\.0 days old \(from test\): stale, ignored$/)]);
+    // The owner can shorten the age limit.
+    save(ledger, { status: "allowed", utilization: 0.95, window: "seven_day", resetsAt: now + DAY, at: at(7 * HOUR) });
+    expect(usageBudget(ledger, config(), now).level).toBe("hard");
+    expect(usageBudget(ledger, config({ maxReadingAgeHours: 6 }), now)).toMatchObject({ level: "ok", stale: [expect.stringContaining("source not recorded")] });
+    // A rejection without a reset time from long ago is stale too, not a probe.
+    ledger.db.prepare("DELETE FROM kv WHERE key LIKE 'usage.window.%'").run();
+    save(ledger, { status: "rejected", at: at(7 * HOUR) });
+    expect(usageBudget(ledger, config(), now)).toMatchObject({ level: "ok", cap: 4 });
+    ledger.close();
+  });
+
+  it("still stops at a real, current 90% weekly reading, naming its age and source", () => {
+    const ledger = new Ledger(":memory:");
+    save(ledger, { status: "allowed_warning", utilization: 0.9, window: "seven_day", resetsAt: now + 2 * DAY, at: at(20 * MIN), from: "orchid" });
+    const b = usageBudget(ledger, config(), now);
+    expect(b).toMatchObject({ level: "hard", cap: 0 });
+    expect(b.reason).toBe("usage at the hard limit (90% of the seven-day window): no new streams (reading 20 minutes old, from orchid)");
+    expect(b.stale).toBeUndefined();
+    ledger.close();
+  });
+
+  it("lists a stale reading and the reason in the usage lines", () => {
+    expect(usageLines({ cap: 0, level: "hard", reason: "usage at the hard limit: no new streams", stale: ["five-hour reading 7.0 hours old (from x): stale, ignored"] })).toEqual([
+      "Usage: usage at the hard limit: no new streams.",
+      "Usage: five-hour reading 7.0 hours old (from x): stale, ignored.",
+    ]);
+    expect(usageLines({ cap: 4, level: "ok" })).toEqual([]);
   });
 });

@@ -34,7 +34,8 @@ import { postImage } from "../ledger/images.js";
 import { QUESTION_KINDS } from "../ledger/questions.js";
 import { approvalTag, checkMove, enforce, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
-import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge } from "../streams/next.js";
+import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, usageBudget } from "../streams/next.js";
+import { usageLines } from "../streams/usage.js";
 import { afterMerged, currentPr, landedProblem, mergeCallerProblem, mergeStreamPr, openStreamPr, prLinksVerdict, prRequired, syncBase } from "../streams/merge.js";
 import type { PullRequests } from "../forge/pulls.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
@@ -224,12 +225,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--all", "include finished agents")
     .option("--no-reconcile", "only read the ledger; change nothing")
     .action((opts: { json?: boolean; all?: boolean; reconcile: boolean }) => {
-      const { snapshot, result } = open().snapshot({ reconcile: opts.reconcile, showAll: opts.all });
+      const p = open();
+      const { snapshot, result } = p.snapshot({ reconcile: opts.reconcile, showAll: opts.all });
       if (opts.json) {
         json({ ...snapshot, reconcile: result ?? null });
         return;
       }
-      const notes = result ? describeReconcile(result) : [];
+      const notes = [...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)))];
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
     });
@@ -1075,6 +1077,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const budget = canOpen(p.ledger, config, "feature").budget;
       const holding = streams.filter((x) => holdsSlot(p.ledger, x)).length;
       deps.out(`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap ${config.maxStreams}; ${budget.reason})` : ""}.`);
+      for (const line of usageLines({ ...budget, reason: undefined })) deps.out(line);
       for (const x of streams) {
         const editor = activeEditor(p.ledger, x.id);
         const tasks = p.ledger.listTasks().filter((t) => t.stream_id === x.id);

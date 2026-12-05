@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
-import { readingBudget, type UsageReading } from "../streams/usage.js";
+import { LIMIT_RETRY_MS, readingBudget, type SavedReading, type UsageReading } from "../streams/usage.js";
 import { accountFromEnv } from "../streams/account.js";
 import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
@@ -81,7 +81,7 @@ const SKILL_WINDOW_MS = 10 * 60_000;
 const FORCED: ReadonlySet<ClearReason> = new Set(["compaction", "manual", "update"]);
 
 /** When Claude Code gives no reset time, wait 15, then 30, then 60 minutes between tries. */
-const LIMIT_BACKOFF_MS = [15 * 60_000, 30 * 60_000, 60 * 60_000];
+const LIMIT_BACKOFF_MS = [LIMIT_RETRY_MS, 2 * LIMIT_RETRY_MS, 4 * LIMIT_RETRY_MS];
 export const RESUME_NOW = "Resume now (uses extra usage if your plan has it)";
 export const WAIT_FOR_RESET = "Wait for the reset";
 
@@ -352,7 +352,8 @@ export class Supervisor {
       case "rate_limit":
         this.lastLimit = event.limit;
         {
-          const reading = JSON.stringify({ ...event.limit, at: new Date(this.now()).toISOString() });
+          // When and where it was taken, so an old or foreign reading can be told apart (src/streams/usage.ts).
+          const reading = JSON.stringify({ ...event.limit, at: new Date(this.now()).toISOString(), from: path.basename(this.options.project.paths.root) } satisfies SavedReading);
           this.ledger.setSetting("usage.last", reading);
           // One reading per window, so the budget can pace the 5-hour and 7-day windows together.
           if (event.limit.window) this.ledger.setSetting(`usage.window.${event.limit.window}`, reading);

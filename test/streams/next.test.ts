@@ -93,6 +93,19 @@ describe("orchid next and the stream cap", () => {
     expect((await orchid(repo, ["stream", "open", "hotfix", "--lane", "fix", "--task", "C1"])).out).toBe("hotfix: open");
   });
 
+  it("shows a stale reading in stream list and status, and does not block on it", async () => {
+    const repo = repoWith({ maxStreams: 4 });
+    await orchid(repo, ["task", "add", "F1", "Feature"]);
+    const l = ledgerOf(repo);
+    // A leftover test fixture: a refusal with no reset time from a day ago.
+    l.setSetting("usage.window.five_hour", JSON.stringify({ status: "rejected", window: "five_hour", at: new Date(Date.now() - 24 * 3_600_000).toISOString(), from: "fixture" }));
+    l.close();
+    const list = (await orchid(repo, ["stream", "list"])).out;
+    expect(list).toContain("Stream slots: 0 of 4.");
+    expect(list).toContain("Usage: five-hour reading 1.0 days old (from fixture): stale, ignored.");
+    expect((await orchid(repo, ["status", "--no-reconcile"])).out).toContain("Usage: five-hour reading 1.0 days old (from fixture): stale, ignored.");
+  });
+
   it("lowers the cap past the soft usage limit and opens nothing past the hard one", async () => {
     const repo = repoWith({ maxStreams: 4, lanes: { fix: { min: 1 }, feature: { min: 1 } }, usage: { mode: "fixed" } });
     await orchid(repo, ["task", "add", "F1", "Feature"]);
