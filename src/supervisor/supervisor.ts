@@ -1,3 +1,4 @@
+import { SECRET_VARS } from "../setup/env.js";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -281,6 +282,8 @@ export class Supervisor {
         PATH: binDir ? `${binDir}${path.delimiter}${process.env.PATH ?? ""}` : process.env.PATH,
         // Run on the Claude Code subscription login, not API billing (see auth.ts).
         ...(config.allowApiBilling ? {} : Object.fromEntries(API_KEY_VARS.map((k) => [k, undefined]))),
+        // Orchid's own secrets (the bot token, the push URL) never reach an agent.
+        ...Object.fromEntries(SECRET_VARS.map((k) => [k, undefined])),
       },
       claudeExecutable: this.options.claudeExecutable,
       permissionMode: config.permissionMode,

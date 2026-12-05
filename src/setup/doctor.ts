@@ -1,0 +1,150 @@
+import { existsSync, readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { CONFIG_FILE, loadConfig } from "../config.js";
+import { ORCHID_PLUGIN } from "../plugin/plugin.js";
+import { listSkills } from "../skills/skills.js";
+import { authProblem, parseAuthStatus } from "../supervisor/auth.js";
+import type { Shell } from "../update/update.js";
+import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
+import { orchidEnvFile, readEnvFile } from "./env.js";
+
+/**
+ * `orchid doctor`: everything Orchid needs, each with how to fix it. `orchid setup` runs the
+ * same checks first. Secrets are reported as set or missing, never shown.
+ */
+
+export type CheckLevel = "ok" | "warn" | "fail";
+
+export interface Check {
+  name: string;
+  level: CheckLevel;
+  detail: string;
+  fix?: string;
+}
+
+export interface DoctorOptions {
+  /** The project folder (a git checkout), or undefined to check only the machine. */
+  root?: string;
+  env: NodeJS.ProcessEnv;
+  shell: Shell;
+  home?: string;
+  nodeVersion?: string;
+  /** Orchid's plugin folder. */
+  orchidPlugin?: string;
+}
+
+const which = (shell: Shell, cmd: string) => {
+  const r = shell.run(process.platform === "win32" ? "where" : "which", [cmd], os.tmpdir());
+  return r.code === 0 ? r.stdout.split(/\r?\n/)[0]?.trim() : undefined;
+};
+
+export function machineChecks(o: DoctorOptions): Check[] {
+  const out: Check[] = [];
+  const node = o.nodeVersion ?? process.version;
+  const major = Number(/^v?(\d+)/.exec(node)?.[1] ?? 0);
+  out.push(major >= 20 ? { name: "Node.js", level: "ok", detail: node } : { name: "Node.js", level: "fail", detail: `${node}; Orchid needs 20 or newer`, fix: "Install Node.js 20 or newer (https://nodejs.org)." });
+
+  const git = o.shell.run("git", ["--version"], os.tmpdir());
+  out.push(git.code === 0 ? { name: "git", level: "ok", detail: git.stdout.trim() } : { name: "git", level: "fail", detail: "not found", fix: "Install git." });
+
+  const orchid = which(o.shell, "orchid");
+  out.push(
+    orchid
+      ? { name: "orchid on PATH", level: "ok", detail: orchid }
+      : { name: "orchid on PATH", level: "fail", detail: "Claude Code's hooks call `orchid`, which is not on PATH", fix: "npm install -g github:cascadingdynamo/orchid (or `npm link` in your Orchid checkout)." },
+  );
+
+  const claude = which(o.shell, "claude");
+  if (!claude) {
+    out.push({ name: "Claude Code", level: "fail", detail: "the `claude` CLI is not on PATH", fix: "Install Claude Code (https://code.claude.com) and run `claude` once to log in." });
+  } else {
+    const version = parseClaudeVersion(o.shell.run(claude, ["--version"], os.tmpdir()).stdout);
+    let problem: string | undefined;
+    try {
+      problem = o.root && existsSync(path.join(o.root, CONFIG_FILE)) ? claudeVersionProblem(version, loadConfig(o.root).claudeCode) : undefined;
+    } catch {
+      problem = undefined;
+    }
+    out.push(problem ? { name: "Claude Code", level: "fail", detail: problem } : { name: "Claude Code", level: "ok", detail: `${version ?? "unknown version"} at ${claude}` });
+    const env = { ...o.env };
+    delete env.ANTHROPIC_API_KEY;
+    delete env.ANTHROPIC_AUTH_TOKEN;
+    const auth = o.shell.run(claude, ["auth", "status"], os.tmpdir());
+    let login: Check;
+    try {
+      const status = parseAuthStatus(auth.stdout);
+      const allowApi = o.root && existsSync(path.join(o.root, CONFIG_FILE)) ? loadConfig(o.root).allowApiBilling : false;
+      const p = authProblem(status, allowApi);
+      login = p ? { name: "Claude login", level: "fail", detail: p } : { name: "Claude login", level: "ok", detail: `${status.authMethod ?? "logged in"} (your subscription)` };
+    } catch {
+      login = { name: "Claude login", level: "fail", detail: "could not read `claude auth status`", fix: "Run `claude` once and log in with your Claude account." };
+    }
+    out.push(login);
+  }
+
+  const gh = which(o.shell, "gh");
+  if (!gh) out.push({ name: "GitHub CLI", level: "warn", detail: "not found; only needed for the GitHub sync and `orchid ci sync`", fix: "Install gh (https://cli.github.com) and run `gh auth login`." });
+  else {
+    const status = o.shell.run(gh, ["auth", "status"], os.tmpdir());
+    out.push(status.code === 0 ? { name: "GitHub CLI", level: "ok", detail: "logged in" } : { name: "GitHub CLI", level: "warn", detail: "not logged in; only needed for the GitHub sync", fix: "gh auth login" });
+  }
+
+  const file = orchidEnvFile(o.env);
+  const saved = readEnvFile(file);
+  const has = (k: string) => Boolean(o.env[k] || saved[k]);
+  const discord = ["DISCORD_TOKEN", "DISCORD_OWNER_ID", "DISCORD_GUILD_ID"];
+  const missing = discord.filter((k) => !has(k));
+  if (missing.length === discord.length) out.push({ name: "Discord", level: "warn", detail: "not set up; Orchid runs in the terminal (`orchid supervise --no-discord`)", fix: "orchid setup --discord" });
+  else if (missing.length) out.push({ name: "Discord", level: "fail", detail: `missing ${missing.join(", ")}`, fix: "orchid setup --discord" });
+  else out.push({ name: "Discord", level: "ok", detail: `token, owner and server set (${o.env.DISCORD_TOKEN ? "from the environment" : file})` });
+  return out;
+}
+
+export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
+  const out: Check[] = [];
+  const root = o.root;
+  if (!existsSync(path.join(root, ".git"))) {
+    out.push({ name: "Project", level: "fail", detail: `${root} is not a git checkout`, fix: "Run this in your project's repository (git init if it is new)." });
+    return out;
+  }
+  if (!existsSync(path.join(root, CONFIG_FILE))) {
+    out.push({ name: "Project", level: "fail", detail: `no ${CONFIG_FILE}`, fix: "orchid setup (or orchid init)" });
+    return out;
+  }
+  let config;
+  try {
+    config = loadConfig(root);
+    out.push({ name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` });
+  } catch (err) {
+    out.push({ name: "Project", level: "fail", detail: (err as Error).message });
+    return out;
+  }
+  const ignore = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";
+  out.push(/^\/?\.orchid\/?$/m.test(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" });
+
+  const settings = [".claude/settings.json", ".claude/settings.local.json"].map((f) => (existsSync(path.join(root, f)) ? readFileSync(path.join(root, f), "utf8") : "")).join("\n");
+  const hooks = /orchid(\.js)?["']? hook |orchid hook /.test(settings) || settings.includes(`"${ORCHID_PLUGIN}": true`);
+  out.push(hooks ? { name: "Hooks", level: "ok", detail: "Orchid's hooks or plugin are in .claude/settings" } : { name: "Hooks", level: "fail", detail: "Claude Code will not call Orchid", fix: "orchid init" });
+
+  const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings.includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
+  out.push(
+    report.missing.length
+      ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.join(", ")}`, fix: report.missing.map((p) => `claude plugin install ${p} --scope project`).join("; ") }
+      : { name: "Plugins", level: "ok", detail: `${report.plugins.length} plugin(s), ${report.skills.length} skill(s)` },
+  );
+  return out;
+}
+
+export function runDoctor(o: DoctorOptions): Check[] {
+  return [...machineChecks(o), ...(o.root ? projectChecks({ ...o, root: o.root }) : [])];
+}
+
+export function formatChecks(checks: Check[]): string {
+  const mark = { ok: "✓", warn: "!", fail: "✗" } as const;
+  const lines = checks.map((c) => `${mark[c.level]} ${c.name}: ${c.detail}${c.level !== "ok" && c.fix ? `\n    fix: ${c.fix}` : ""}`);
+  const fails = checks.filter((c) => c.level === "fail").length;
+  const warns = checks.filter((c) => c.level === "warn").length;
+  lines.push(fails ? `${fails} problem(s) to fix${warns ? `, ${warns} optional` : ""}.` : warns ? `Ready. ${warns} optional item(s).` : "Ready.");
+  return lines.join("\n");
+}

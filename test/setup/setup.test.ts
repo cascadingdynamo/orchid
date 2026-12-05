@@ -1,0 +1,114 @@
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli/app.js";
+import { FakeChatClient } from "../../src/discord/fake.js";
+import { formatChecks, runDoctor } from "../../src/setup/doctor.js";
+import { parseEnv, readEnvFile, withOrchidEnv, writeEnvFile } from "../../src/setup/env.js";
+import { detectTemplate } from "../../src/setup/wizard.js";
+import type { Shell } from "../../src/update/update.js";
+import { tempDir, tempRepo } from "../helpers.js";
+
+/** A machine with node, git, orchid, a logged-in claude and gh. */
+function fakeShell(overrides: Partial<Record<string, { code: number; stdout: string; stderr?: string }>> = {}): Shell & { calls: string[] } {
+  const calls: string[] = [];
+  return {
+    calls,
+    run(cmd, args) {
+      const key = `${path.basename(cmd)} ${args.join(" ")}`;
+      calls.push(key);
+      const hit = Object.entries(overrides).find(([k]) => key.startsWith(k))?.[1];
+      if (hit) return { stderr: "", ...hit };
+      if (cmd === "which" || cmd === "where") return { code: 0, stdout: `/usr/bin/${args[0]}\n`, stderr: "" };
+      if (key === "git --version") return { code: 0, stdout: "git version 2.45.0\n", stderr: "" };
+      if (key === "claude --version") return { code: 0, stdout: "2.1.211 (Claude Code)\n", stderr: "" };
+      if (key === "claude auth status") return { code: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" }), stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    },
+  };
+}
+
+function answers(...list: string[]) {
+  const asked: string[] = [];
+  return { asked, ask: async (q: string) => (asked.push(q), list.shift() ?? "") };
+}
+
+describe("Orchid's secrets file", () => {
+  it("parses, merges and writes a private file; the environment wins", () => {
+    const file = path.join(tempDir(), "orchid", ".env");
+    expect(parseEnv('# c\nexport A=1\nB="two"\nC=\n')).toEqual({ A: "1", B: "two" });
+    writeEnvFile(file, { DISCORD_TOKEN: "secret", DISCORD_GUILD_ID: "1" });
+    writeEnvFile(file, { DISCORD_GUILD_ID: "2" });
+    expect(readEnvFile(file)).toEqual({ DISCORD_TOKEN: "secret", DISCORD_GUILD_ID: "2" });
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(withOrchidEnv({ ORCHID_ENV_FILE: file, DISCORD_GUILD_ID: "9" })).toMatchObject({ DISCORD_TOKEN: "secret", DISCORD_GUILD_ID: "9" });
+  });
+});
+
+describe("orchid doctor", () => {
+  it("reports each prerequisite with a fix, and never shows a secret", () => {
+    const repo = tempRepo();
+    const env = { ORCHID_ENV_FILE: path.join(tempDir(), ".env"), DISCORD_TOKEN: "super-secret-token" };
+    const checks = runDoctor({ root: repo, env, shell: fakeShell({ "which orchid": { code: 1, stdout: "" }, "gh auth status": { code: 1, stdout: "" } }), home: tempDir() });
+    const text = formatChecks(checks);
+    expect(text).toContain("✓ Node.js");
+    expect(text).toContain("✓ Claude Code: 2.1.211");
+    expect(text).toContain("✗ orchid on PATH");
+    expect(text).toContain("! GitHub CLI: not logged in");
+    expect(text).toContain("✗ Discord: missing DISCORD_OWNER_ID, DISCORD_GUILD_ID");
+    expect(text).toContain("✗ Project: no orchid.config.json");
+    expect(text).not.toContain("super-secret-token");
+  });
+
+  it("refuses an API-key login", () => {
+    const checks = runDoctor({ env: {}, shell: fakeShell({ "claude auth status": { code: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: "api_key" }) } }) });
+    expect(checks.find((c) => c.name === "Claude login")).toMatchObject({ level: "fail", detail: expect.stringContaining("API key") });
+  });
+});
+
+describe("orchid setup", () => {
+  it("detects the preset from the files", () => {
+    const repo = tempRepo();
+    expect(detectTemplate(repo)).toBe("default");
+    writeFileSync(path.join(repo, "pyproject.toml"), "");
+    expect(detectTemplate(repo)).toBe("python");
+    writeFileSync(path.join(repo, "package.json"), "{}");
+    expect(detectTemplate(repo)).toBe("node");
+  });
+
+  it("sets up a project, installs the plugin and walks through Discord, saving the token outside the repo", async () => {
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "x", scripts: { test: "node --test" } }));
+    const envFile = path.join(tempDir(), "orchid", ".env");
+    const shell = fakeShell();
+    const a = answers("", "y", "y", "123456789012345678", "234567890123456789", "345678901234567890", "the-token");
+    const chat = new FakeChatClient({}, []);
+    const out: string[] = [];
+    const code = await runCli(["setup"], { cwd: repo, env: { ORCHID_ENV_FILE: envFile }, out: (s) => out.push(s), err: (s) => out.push(s), shell, ask: a.ask, chat, echoRuns: false });
+    const text = out.join("\n");
+    expect(code).toBe(0);
+    expect(a.asked[0]).toContain("Preset [node]");
+    expect(JSON.parse(readFileSync(path.join(repo, "orchid.config.json"), "utf8")).health.metrics.fileLines.on).toBe(true);
+    expect(shell.calls).toContain("claude plugin marketplace add cascadingdynamo/orchid");
+    expect(shell.calls).toContain("claude plugin install orchid@orchid --scope project");
+    expect(text).toContain("https://discord.com/oauth2/authorize?client_id=123456789012345678");
+    expect(readEnvFile(envFile)).toEqual({ DISCORD_TOKEN: "the-token", DISCORD_GUILD_ID: "234567890123456789", DISCORD_OWNER_ID: "345678901234567890", DISCORD_APP_ID: "123456789012345678" });
+    expect(text).not.toContain("the-token");
+    expect(existsSync(path.join(repo, ".env"))).toBe(false);
+    expect(text).toContain("Done. Start it here with: orchid supervise");
+  });
+
+  it("--yes takes the defaults and skips Discord; it stops on a missing prerequisite", async () => {
+    const repo = tempRepo();
+    const out: string[] = [];
+    const env = { ORCHID_ENV_FILE: path.join(tempDir(), ".env") };
+    expect(await runCli(["setup", "--yes", "--no-plugin-install"], { cwd: repo, env, out: (s) => out.push(s), err: (s) => out.push(s), shell: fakeShell(), echoRuns: false })).toBe(0);
+    expect(out.join("\n")).toContain("orchid supervise --no-discord");
+    expect(existsSync(path.join(repo, "orchid.config.json"))).toBe(true);
+
+    const out2: string[] = [];
+    const missing = fakeShell({ "which claude": { code: 1, stdout: "" } });
+    expect(await runCli(["setup", "--yes"], { cwd: tempRepo(), env, out: (s) => out2.push(s), err: (s) => out2.push(s), shell: missing, echoRuns: false })).toBe(1);
+    expect(out2.join("\n")).toContain("Fix the items marked ✗");
+  });
+});

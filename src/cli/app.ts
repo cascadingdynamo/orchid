@@ -37,6 +37,9 @@ import { findDuplicate, findOpenQuestion } from "../ledger/inbox.js";
 import { registerUpdateCommand } from "./update.js";
 import { registerMaintenanceCommands } from "./maintain.js";
 import { registerDocsCommands } from "./docs.js";
+import { registerSetupCommands } from "./setup.js";
+import { withOrchidEnv } from "../setup/env.js";
+import type { Ask } from "../setup/wizard.js";
 import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
 import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
@@ -73,6 +76,8 @@ export interface CliDeps {
   orchidRoot?: string;
   /** The running supervisor keeper's pid, if any (tests). */
   keeper?: () => number | undefined;
+  /** Questions for `orchid setup`; default the terminal. */
+  ask?: Ask;
 }
 
 async function readStdin(): Promise<string> {
@@ -1379,9 +1384,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .action(async () => {
       let client = deps.chat;
       if (!client) {
-        for (const k of ["DISCORD_TOKEN", "DISCORD_GUILD_ID"]) if (!deps.env[k]) throw new Error(`Missing ${k}. Copy .env.example to .env and fill it in.`);
+        const env = withOrchidEnv(deps.env);
+        for (const k of ["DISCORD_TOKEN", "DISCORD_GUILD_ID"]) if (!env[k]) throw new Error(`Missing ${k}. Run orchid setup --discord.`);
         const { DiscordJsChatClient } = await import("../discord/discordjs.js");
-        client = new DiscordJsChatClient(deps.env.DISCORD_TOKEN!, deps.env.DISCORD_GUILD_ID!);
+        client = new DiscordJsChatClient(env.DISCORD_TOKEN!, env.DISCORD_GUILD_ID!);
       }
       await client.connect();
       try {
@@ -1399,6 +1405,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   registerUpdateCommand(program, deps, (code) => (hookExit = code));
   registerMaintenanceCommands(program, { deps, open, json, refresh, setExit: (code) => (hookExit = code) });
   registerDocsCommands(program, deps, (code) => (hookExit = code));
+  registerSetupCommands(program, deps, (code) => (hookExit = code));
 
   program
     .command("skills")
@@ -1462,16 +1469,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
       let chat;
       if (opts.discord) {
+        const env = withOrchidEnv(deps.env);
         const need = (k: string) => {
-          const v = deps.env[k];
-          if (!v) throw new Error(`Missing ${k}. Set it, or run with --no-discord.`);
+          const v = env[k];
+          if (!v) throw new Error(`Missing ${k}. Run orchid setup --discord, or start with --no-discord.`);
           return v;
         };
         const { DiscordJsChatClient } = await import("../discord/discordjs.js");
         chat = { client: new DiscordJsChatClient(need("DISCORD_TOKEN"), need("DISCORD_GUILD_ID")), ownerId: need("DISCORD_OWNER_ID") };
       }
       const { NtfyNotifier } = await import("../discord/notify.js");
-      const notifier = deps.env.NTFY_URL ? new NtfyNotifier(deps.env.NTFY_URL) : undefined;
+      const ntfy = withOrchidEnv(deps.env).NTFY_URL;
+      const notifier = ntfy ? new NtfyNotifier(ntfy) : undefined;
       const { SdkSessionRunner } = await import("../supervisor/sdk.js");
       const { authProblem, findClaude, readAuthStatus } = await import("../supervisor/auth.js");
 
