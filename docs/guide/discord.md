@@ -63,6 +63,14 @@ Orchid's own and stay plain.
 How Orchid acknowledges what you write, the Waiting on you message, question types, owner
 actions, changing an answer, links and forum tags are in [Questions and messages](questions.md).
 
+Files you attach to a message in #orchestrator, #inbox, a reply or a question's thread are saved
+in the project, in `.orchid/attachments/<message id>/` (never committed), and 📎 joins 👀 on
+your message. The orchestrator gets each file's path and type: images, PDFs and text files it
+opens with Claude Code's Read tool; videos, archives and other files it only knows are there
+(archives are never unpacked). Files over 20 MB are not saved, and one reply names them. Folders
+older than 30 days move to `.orchid/archive/attachments/`. An edit that removes a file is
+followed like any other edit.
+
 Agents cannot post to Discord themselves: Orchid refuses commands that call Discord's API
 or a webhook, so every message, button and poll comes from Orchid.
 
