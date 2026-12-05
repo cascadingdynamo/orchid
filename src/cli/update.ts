@@ -4,7 +4,8 @@ import {
   applyUpdate,
   describePlan,
   orchidRoot,
-  planUpdate,
+  defaultUpdateRef,
+  planInstallUpdate,
   readUpdateState,
   realShell,
   runningKeeper,
@@ -29,13 +30,13 @@ export function registerUpdateCommand(program: Command, deps: UpdateCliDeps, set
   program
     .command("update")
     .description(
-      "Update Orchid from origin/main: pull, build, smoke test, roll back on failure. With a supervisor running, it waits for a task boundary, checkpoints the orchestrator and restarts it.",
+      "Update Orchid to its newest release (a git checkout pulls and builds; an npm install reinstalls), smoke test, roll back on failure. With a supervisor running, it waits for a task boundary, checkpoints the orchestrator and restarts it.",
     )
     .option("--check", "only say what would change (and the Claude Code version)")
     .option("--allow-migration", "allow an update that changes the ledger schema (each ledger is backed up first)")
-    .option("--ref <ref>", "what to update to", "origin/main")
+    .option("--ref <ref>", "what to update to: a release tag such as v0.3.0, or a branch such as origin/main (default: the newest release)")
     .option("--status", "show the update in flight, if any")
-    .action((opts: { check?: boolean; allowMigration?: boolean; ref: string; status?: boolean }) => {
+    .action((opts: { check?: boolean; allowMigration?: boolean; ref?: string; status?: boolean }) => {
       if (opts.status) {
         const s = readUpdateState(deps.env);
         deps.out(s ? `${s.status}: ${s.from.slice(0, 7)} → ${s.to.slice(0, 7)}${s.error ? ` (${s.error})` : ""}` : "No update in flight.");
@@ -43,7 +44,13 @@ export function registerUpdateCommand(program: Command, deps: UpdateCliDeps, set
       }
       const shell = deps.shell ?? realShell;
       const root = deps.orchidRoot ?? orchidRoot();
-      const plan = planUpdate(shell, root, opts.ref);
+      let ref = opts.ref;
+      if (!ref) {
+        const d = defaultUpdateRef(shell, root);
+        ref = d.ref;
+        if (d.note) deps.err(d.note);
+      }
+      const plan = planInstallUpdate(shell, root, ref);
       deps.out(describePlan(plan));
       if (opts.check) {
         const v = readClaudeVersion();
@@ -56,7 +63,7 @@ export function registerUpdateCommand(program: Command, deps: UpdateCliDeps, set
         setExit(1);
         return;
       }
-      const base = { from: plan.from, to: plan.to, allowMigration: Boolean(opts.allowMigration), pluginOnly: plan.pluginOnly, requestedAt: new Date().toISOString() };
+      const base = { kind: plan.kind, from: plan.from, to: plan.to, allowMigration: Boolean(opts.allowMigration), pluginOnly: plan.pluginOnly, requestedAt: new Date().toISOString() };
       const keeper = (deps.keeper ?? (() => runningKeeper(deps.env)))();
       if (keeper && !plan.pluginOnly) {
         writeUpdateState({ ...base, status: "requested", announced: false }, deps.env);
@@ -75,8 +82,8 @@ export function registerUpdateCommand(program: Command, deps: UpdateCliDeps, set
       }
       deps.out(
         plan.pluginOnly
-          ? `Updated to ${plan.to.slice(0, 7)}. Only the plugin changed: running sessions reload it when idle, new ones load it.`
-          : `Updated to ${plan.to.slice(0, 7)}. No supervisor is running; start it with \`orchid supervise\`.`,
+          ? `Updated to ${plan.tag ?? plan.to.slice(0, 7)}. Only the plugin changed: running sessions reload it when idle, new ones load it.`
+          : `Updated to ${plan.tag ?? plan.to.slice(0, 7)}. No supervisor is running; start it with \`orchid supervise\`.`,
       );
     });
 }

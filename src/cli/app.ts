@@ -1539,6 +1539,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         claudeExecutable: claude,
         env: deps.env,
         onRestart: opts.child ? () => restart?.() : undefined,
+        checkUpdates: true,
       });
       let server: import("node:http").Server | undefined;
       if (opts.dashboard) {

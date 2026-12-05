@@ -13,7 +13,8 @@ import type { SessionRunner } from "./supervisor/session.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import { GhIssueSource, type IssueSource } from "./github/issues.js";
 import { formatRecordResult, recordOptions, syncGitHub, type ProjectBoard } from "./github/record.js";
-import { readUpdateState, realShell, writeUpdateState, type Shell } from "./update/update.js";
+import { checkForUpdate, orchidRoot, planInstallUpdate, readUpdateState, realShell, writeUpdateState, type Shell } from "./update/update.js";
+import { approvedUpdate, offerUpdate } from "./update/offer.js";
 import { checkDocs } from "./docs/docs.js";
 import { accountFromEnv } from "./streams/account.js";
 import { reportClaim } from "./streams/next.js";
@@ -83,6 +84,10 @@ export interface DaemonOptions {
   releases?: (repo: string) => ReleasePublisher;
   /** git and the release checks, for milestone releases (tests use real temporary repos). */
   shell?: Shell;
+  /** The Orchid install the update offer checks (default: the one this code runs from). */
+  orchidRoot?: string;
+  /** Look for new Orchid releases daily and offer them (`orchid supervise` turns this on; off in tests, which have no network). */
+  checkUpdates?: boolean;
 }
 
 export interface RunningProject {
@@ -102,6 +107,8 @@ export interface Daemon {
   sweep(now?: number): void;
   /** Propose releases for finished milestones, and cut the ones the owner approved (also every hour). */
   releases(now?: Date): Promise<void>;
+  /** Look for a new Orchid release (at most daily) and offer it; request the update once approved (also every hour). */
+  offerUpdates(now?: number): void;
   stop(): Promise<void>;
 }
 
@@ -304,7 +311,33 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const claimTimer = setInterval(claims, 5 * 60_000);
   claimTimer.unref?.();
   timers.push(claimTimer);
+  // New Orchid releases: a confirm question, never an automatic update.
+  const offerUpdates = (now = Date.now()) => {
+    const first = running[0];
+    if (!first) return;
+    const shell = options.shell ?? realShell;
+    const root = options.orchidRoot ?? orchidRoot();
+    try {
+      const check = checkForUpdate(shell, root, env, now);
+      const q = offerUpdate(first.project.ledger, check);
+      if (q) log(`[${first.entry.name}] Orchid ${check.latest} is available; asked whether to update (question #${q}).`);
+      const tag = approvedUpdate(first.project.ledger);
+      if (!tag) return;
+      const plan = planInstallUpdate(shell, root, tag);
+      if (plan.upToDate) return;
+      writeUpdateState(
+        { kind: plan.kind, from: plan.from, to: plan.to, allowMigration: true, pluginOnly: plan.pluginOnly, requestedAt: new Date(now).toISOString(), status: "requested", announced: false },
+        env,
+      );
+      alertAll(`Updating Orchid to ${tag} at the next task boundary, as approved.`);
+      void checkUpdate();
+    } catch (err) {
+      log(`Orchid update check failed: ${(err as Error).message}`);
+    }
+  };
+  if (options.checkUpdates) offerUpdates();
   const sweepTimer = setInterval(() => {
+    if (options.checkUpdates) offerUpdates();
     sweep();
     void releases();
   }, 3_600_000);
@@ -316,6 +349,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     checkUpdate,
     sweep,
     releases,
+    offerUpdates,
     async stop() {
       for (const t of timers) clearInterval(t);
       for (const r of running) {

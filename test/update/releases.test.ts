@@ -1,0 +1,100 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { approvedUpdate, offerUpdate } from "../../src/update/offer.js";
+import { applyUpdate, checkForUpdate, defaultUpdateRef, describePlan, planInstallUpdate, readUpdateCheck, realShell, remoteReleaseTags, type Shell } from "../../src/update/update.js";
+import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+
+/** An origin with release tags and a clone standing for the Orchid checkout. */
+function released(tags: string[]) {
+  const dir = tempDir();
+  const origin = path.join(dir, "origin");
+  mkdirSync(origin);
+  git(origin, "init", "-q", "-b", "main");
+  git(origin, "config", "user.email", "t@example.com");
+  git(origin, "config", "user.name", "T");
+  writeFileSync(path.join(origin, "package.json"), JSON.stringify({ version: "0.1.0" }));
+  git(origin, "add", ".");
+  git(origin, "commit", "-q", "-m", "first");
+  const root = path.join(dir, "orchid");
+  git(dir, "clone", "-q", origin, root);
+  for (const t of tags) {
+    git(origin, "commit", "-q", "--allow-empty", "-m", t);
+    git(origin, "tag", t);
+  }
+  git(origin, "commit", "-q", "--allow-empty", "-m", "unreleased work on main");
+  return { root, origin, env: { ORCHID_JOBS_DB: path.join(dir, "state", "jobs.db") } as NodeJS.ProcessEnv };
+}
+
+describe("updates follow releases", () => {
+  it("lists final release tags in order and moves to the newest, not main's tip", () => {
+    const r = released(["v0.2.0", "v0.10.0", "v0.3.0-beta.1", "v0.9.1"]);
+    expect(remoteReleaseTags(realShell, r.root)).toEqual(["v0.2.0", "v0.9.1", "v0.10.0"]);
+    expect(defaultUpdateRef(realShell, r.root).ref).toBe("v0.10.0");
+    const plan = planInstallUpdate(realShell, r.root, "v0.10.0");
+    expect(plan).toMatchObject({ kind: "checkout", tag: "v0.10.0", upToDate: false });
+    expect(plan.to).toBe(git(r.origin, "rev-parse", "v0.10.0^{commit}"));
+    expect(describePlan(plan)).toMatch(/→ v0.10.0 \(2 commit/);
+  });
+
+  it("follows origin/main while there are no releases", () => {
+    const r = released([]);
+    expect(defaultUpdateRef(realShell, r.root)).toMatchObject({ ref: "origin/main", note: expect.stringMatching(/no releases yet/) });
+  });
+
+  it("moves a global npm install by reinstalling at the tag, and reinstalls the old one when the new one fails", () => {
+    const root = tempDir();
+    writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "0.1.0" }));
+    const plan = planInstallUpdate(realShell, root, "v0.2.0");
+    expect(plan).toMatchObject({ kind: "npm", from: "v0.1.0", to: "v0.2.0", upToDate: false });
+    expect(() => planInstallUpdate(realShell, root, "origin/main")).toThrow(/follows releases only/);
+    const calls: string[] = [];
+    let installed = "0.1.0";
+    const shell: Shell = {
+      run(cmd, args) {
+        calls.push([cmd, ...args].join(" "));
+        if (cmd === "npm") installed = args.at(-1)!.split("#v")[1]!;
+        if (cmd === "orchid") return { code: 0, stdout: installed === "0.2.0" ? "0.1.9" : installed, stderr: "" };
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    };
+    const r = applyUpdate(shell, plan);
+    expect(r).toMatchObject({ ok: false, rolledBack: true });
+    expect(r.error).toMatch(/reports "0.1.9", not v0.2.0/);
+    expect(calls.filter((c) => c.startsWith("npm"))).toEqual([
+      "npm install -g --no-audit --no-fund github:cascadingdynamo/orchid#v0.2.0",
+      "npm install -g --no-audit --no-fund github:cascadingdynamo/orchid#v0.1.0",
+    ]);
+  });
+});
+
+describe("noticing a new release", () => {
+  it("checks at most daily and remembers the answer", () => {
+    const r = released(["v0.2.0"]);
+    const now = Date.parse("2026-12-05T12:00:00Z");
+    const c = checkForUpdate(realShell, r.root, r.env, now);
+    expect(c).toMatchObject({ current: "v0.1.0", latest: "v0.2.0", available: true, url: "https://github.com/cascadingdynamo/orchid/releases/tag/v0.2.0" });
+    git(r.origin, "tag", "v0.3.0");
+    expect(checkForUpdate(realShell, r.root, r.env, now + 3_600_000).latest).toBe("v0.2.0");
+    expect(checkForUpdate(realShell, r.root, r.env, now + 86_400_001).latest).toBe("v0.3.0");
+    expect(readUpdateCheck(r.env)?.latest).toBe("v0.3.0");
+  });
+
+  it("asks the owner once per release, and only an approval requests the update", () => {
+    const p = new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe());
+    const check = { checkedAt: "", current: "v0.1.0", latest: "v0.2.0", available: true, url: "https://x/v0.2.0" };
+    const q = offerUpdate(p.ledger, check)!;
+    expect(p.ledger.getQuestion(q)).toMatchObject({ kind: "confirm" });
+    expect(p.ledger.getQuestion(q)!.text).toMatch(/Orchid v0.2.0 is out \(you run v0.1.0\)/);
+    expect(offerUpdate(p.ledger, check)).toBeUndefined();
+    expect(offerUpdate(p.ledger, { ...check, available: false })).toBeUndefined();
+    expect(approvedUpdate(p.ledger)).toBeUndefined();
+    p.ledger.answerQuestion(q, "Approved");
+    expect(approvedUpdate(p.ledger)).toBe("v0.2.0");
+    expect(approvedUpdate(p.ledger)).toBeUndefined();
+    const q2 = offerUpdate(p.ledger, { ...check, latest: "v0.3.0" })!;
+    p.ledger.answerQuestion(q2, "Rejected");
+    expect(approvedUpdate(p.ledger)).toBeUndefined();
+  });
+});
