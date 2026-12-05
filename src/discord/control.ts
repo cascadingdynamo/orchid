@@ -25,6 +25,9 @@ import type { PushNotifier } from "./notify.js";
 import { Links, linkingClient } from "./links.js";
 import { prRequired } from "../streams/merge.js";
 import { projectForge, type ForgeLinks } from "../forge/forge.js";
+import { actorRuns, enterIdle, idleState, isIdle, leaveIdle } from "../actors/index.js";
+import { TraceBatch } from "./trace-batch.js";
+import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
 
 /** How long an archived, locked or forbidden forum post is left before tagging it again. */
 const TAG_BACKOFF_MS = 60 * 60_000;
@@ -55,6 +58,8 @@ export interface SupervisorControl {
   requestClear(): void;
   pause(): Promise<void>;
   resume(): Promise<void>;
+  /** Idle was turned on or off: tell the orchestrator now instead of at the next tick. */
+  noticeIdle?(): void;
 }
 
 export interface ChannelNames {
@@ -262,7 +267,8 @@ export const COMMANDS: SlashCommand[] = [
   },
   { name: "agents", description: "List active agents" },
   { name: "pause", description: "Pause the orchestrator" },
-  { name: "resume", description: "Resume the orchestrator" },
+  { name: "resume", description: "Resume the orchestrator, and development if Orchid is idle" },
+  { name: "idle", description: "Stop development; the orchestrator stays on to chat" },
   { name: "clear", description: "Checkpoint and clear the orchestrator at the next turn boundary" },
   {
     name: "answer",
@@ -316,6 +322,11 @@ export class ControlBot {
   private readonly links: Links;
   /** The client, with issue and PR numbers linked in everything it posts. */
   private readonly client: ChatClient;
+  /** Actor trace lines for #activity, batched (src/actors/registry.ts). */
+  private readonly traces = new TraceBatch(
+    (t) => this.client.send(this.ids.activity, t),
+    (id, t) => this.client.editMessage(this.ids.activity, id, t),
+  );
 
   constructor(
     client: ChatClient,
@@ -414,6 +425,7 @@ export class ControlBot {
     if (this.timer) clearInterval(this.timer);
     // Let a sync that is under way finish before the daemon closes the ledger (round 3 crash).
     await this.inFlight?.catch(() => {});
+    await this.traces.flush(true);
     // A shared client belongs to the daemon, which disconnects it once.
     if (!this.options.shared) await this.client.disconnect();
   }
@@ -433,6 +445,7 @@ export class ControlBot {
 
   private async post(channel: Channel, text: string, fallback = URGENT.has(channel)): Promise<boolean> {
     try {
+      if (channel === "activity") this.traces.interrupted();
       // Linked before splitting, so no chunk grows past the limit afterwards.
       for (const chunk of splitMessage(this.links.refs(text))) await this.client.send(this.ids[channel], chunk);
       return true;
@@ -664,6 +677,7 @@ export class ControlBot {
   }
 
   private async syncOnce(): Promise<void> {
+    if (!actorRuns(this.ledger, loadConfig(this.options.project.paths.root), "discordSync")) return;
     const last = Number(this.ledger.getSetting("discord.lastEvent") ?? "0");
       for (const event of this.ledger.eventsSince(last)) {
         await this.handleEvent(event);
@@ -679,6 +693,7 @@ export class ControlBot {
       await this.updateTaskTags();
       await this.closeChangeWindows();
       await this.updateWaiting();
+      await this.traces.flush();
   }
 
   private async handleEvent(e: LedgerEvent): Promise<void> {
@@ -693,6 +708,13 @@ export class ControlBot {
         break;
       case "question.reminded":
         this.reminded.push(Number(p.id));
+        break;
+      case "actor.trace":
+        if (p.to === "activity") this.traces.add(String(p.line), Date.parse(e.ts));
+        break;
+      case "idle.entered":
+      case "idle.left":
+        await idleNotice(this.client, this.ledger, this.ids.alerts, e);
         break;
       case "agent.registered": {
         const a = p.agent as Agent;
@@ -1349,6 +1371,11 @@ export class ControlBot {
   private async onButton(press: ButtonPress): Promise<void> {
     const { customId, userId, reply } = press;
     if (userId !== this.options.ownerId) return reply("Orchid only takes answers from its owner.");
+    if (customId === IDLE_RESUME) {
+      // The notice's edit is the confirmation.
+      if (leaveIdle(this.ledger, "owner (Discord)")) this.options.supervisor?.noticeIdle?.();
+      return this.sync();
+    }
     const t = /^t:([^:]+):(promote|drop|merge)$/.exec(customId);
     if (t) return this.onInboxButton(t[1]!, t[2] as "promote" | "drop" | "merge", reply);
     const m = /^q:(\d+):(approve|reject|later|run|decline|change|note|form|o\d+)$/.exec(customId);
@@ -1439,8 +1466,10 @@ export class ControlBot {
     const peers = this.options.peers?.() ?? [this];
     const total = peers.reduce((n, b) => n + (b === this ? mine : b.waitingCount()), 0);
     const sup = this.options.supervisor?.status();
-    const state = sup?.limit ? "waiting for the usage limit" : sup?.state === "paused" ? "paused" : sup && sup.state !== "stopped" && sup.state !== "halted" ? "working" : "idle";
-    this.client.setStatus(total ? `${total} waiting on you` : state);
+    const state = sup?.limit ? "waiting for the usage limit" : sup?.state === "paused" ? "paused" : sup && sup.state !== "stopped" && sup.state !== "halted" ? "working" : "stopped";
+    // Idle is a lasting state, so it stays in the status line beside the waiting count.
+    const idle = isIdle(this.ledger);
+    this.client.setStatus(total ? `${idle ? "Idle · " : ""}${total} waiting on you` : idle ? "Idle" : state);
   }
 
   // ---- forum ----------------------------------------------------------------------
@@ -1530,7 +1559,17 @@ export class ControlBot {
         if (!sup) return needSup();
         await sup.pause();
         return reply("Paused. The orchestrator stops after its current step. /orchid resume to continue.");
+      case "idle": {
+        const entered = enterIdle(this.ledger, "owner (Discord)");
+        sup?.noticeIdle?.();
+        // The Idle notice in #alerts is the confirmation; this only acknowledges the command.
+        return reply(entered ? "✅ Idle" : "Already idle.", { ephemeral: true });
+      }
       case "resume":
+        if (leaveIdle(this.ledger, "owner (Discord)")) {
+          sup?.noticeIdle?.();
+          if (!sup || sup.state === "running") return reply("✅ Resumed", { ephemeral: true });
+        }
         if (!sup) return needSup();
         {
           const limited = sup.state === "limited";
@@ -1832,6 +1871,8 @@ export class ControlBot {
     } else {
       lines.push("No supervisor running.");
     }
+    const idle = idleState(this.ledger);
+    if (idle) lines.push(`**Idle** since <t:${Math.round(Date.parse(idle.since) / 1000)}:f>: no new development. /orchid resume continues it.`);
     const agents = this.ledger.listAgents();
     const count = (s: string) => agents.filter((a) => a.status === s).length;
     lines.push(`Agents: ${count("running")} running, ${count("queued")} queued, ${count("blocked")} blocked, ${count("stalled")} stalled.`);

@@ -1,6 +1,8 @@
 import { streamSandbox } from "../sandbox/sandbox.js";
 import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
+import { registerActorCommands } from "./actors.js";
+import { actorRuns, idleRefusal, isIdle } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
@@ -175,6 +177,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   };
   const json = (value: unknown) => deps.out(JSON.stringify(value, null, 2));
   const refresh = () => open().snapshot();
+  /** In Idle an agent's development move is refused; the owner's own command still goes through. True when refused. */
+  const idleHeld = (what: string): boolean => {
+    if (!deps.env.ORCHID_ROLE || !isIdle(open().ledger)) return false;
+    open().ledger.logEvent("idle.refused", { what });
+    deps.err(idleRefusal(what, loadConfig(open().paths.root).hookCommand));
+    return true;
+  };
   const prepareStream = async (p: Project, config: OrchidConfig, at: { worktree: string; stream: string }, opts: { queue?: JobQueue; force?: boolean } = {}): Promise<PrepareOutcome> => {
     if (!config.worktreeSetup.length) return { state: "none" };
     const queue = opts.queue ?? deps.jobs ?? new JobQueue(defaultJobsDbPath(deps.env));
@@ -271,6 +280,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--json", "print the agent as JSON")
     .action((opts) => {
       const p = open();
+      if (opts.role === "worker" && idleHeld("starting a worker")) {
+        taskExit = 1;
+        return;
+      }
       const stream = opts.stream ?? (opts.task ? p.ledger.getTask(opts.task)?.stream_id ?? undefined : undefined);
       const s = stream ? p.ledger.getStream(stream) : undefined;
       if (stream && !s) throw new Error(`No stream ${stream}`);
@@ -337,6 +350,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const task = p.ledger.getTask(id);
     if (!task) throw new Error(`No task with id ${id}`);
     if (opts.force && deps.env.ORCHID_ROLE) throw new Error("--force is for the owner, not for agents.");
+    if (to === "running" && idleHeld(`starting ${id}`)) return false;
     const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root, config };
     const strict = effectiveMode(p.ledger, config, "review", task) === "strict";
     let result = checkMove(ctx, task, to, { promoted: opts.promoted, strict });
@@ -497,7 +511,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .action((id: string, title: string, opts) => {
       // Work an agent finds goes to the inbox; you decide whether it is worth doing. Roadmap
       // work (--ref) is already approved, so it starts planned and needs only its plan file.
-      const status = (opts.status as TaskStatus | undefined) ?? (deps.env.ORCHID_ROLE ? (opts.ref ? "planned" : "inbox") : "ready");
+      // In Idle everything an agent files waits in the inbox: what the owner asked for, kept for later.
+      const idleInbox = Boolean(deps.env.ORCHID_ROLE) && isIdle(open().ledger);
+      const status = idleInbox ? "inbox" : ((opts.status as TaskStatus | undefined) ?? (deps.env.ORCHID_ROLE ? (opts.ref ? "planned" : "inbox") : "ready"));
       let stream: string | undefined = opts.stream;
       if (!stream && opts.area) {
         const rel = path.relative(open().paths.root, path.resolve(deps.cwd, opts.area)).split(path.sep).join("/");
@@ -923,6 +939,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--force", "owner only: open even over the cap (logged)")
     .action(async (name: string, opts) => {
       const p = open();
+      if (idleHeld(`opening stream ${name}`)) {
+        taskExit = 1;
+        return;
+      }
       const config = loadConfig(p.paths.root);
       const tasks: string[] = opts.task ?? [];
       const critical = tasks.some((t) => p.ledger.getTask(t)?.severity === "critical");
@@ -1049,7 +1069,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       refresh();
       deps.out(`${updated.id}: ${updated.status}`);
       const config = opts.status === "merged" ? loadConfig(p.paths.root) : undefined;
-      if (config?.branches.cleanup && updated.branch) {
+      if (config?.branches.cleanup && actorRuns(p.ledger, config, "branchCleanup") && updated.branch) {
         const tidy = cleanupMerged({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, updated.branch, ledgerRecorder(p.ledger, deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "owner"));
         if (tidy.done.length) deps.out(`Cleaned up: ${tidy.done.join("; ")}.${tidy.removed.length ? ` Undo with orchid branch restore ${updated.branch}.` : ""}`);
         for (const l of tidy.left) deps.err(l);
@@ -1428,7 +1448,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // copies of the plugin. Only one may act (see pluginHookDuplicate).
       if (opts.via === "plugin" && pluginHookDuplicate(name, projectPaths(deps.cwd, deps.env).root, deps.env, opts.pluginRoot)) return;
       const p = open("hook");
-      const result = handler(payload, { project: p, config: loadConfig(p.paths.root), env: deps.env });
+      const config = loadConfig(p.paths.root);
+      if (!actorRuns(p.ledger, config, "hooks")) return;
+      const result = handler(payload, { project: p, config, env: deps.env });
       if (result.stdout) deps.out(result.stdout);
       if (result.stderr) deps.err(result.stderr);
       hookExit = result.exitCode;
@@ -1793,6 +1815,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   registerSetupCommands(program, deps, (code) => (hookExit = code));
   registerReleaseCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
   registerOpsCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
+  registerActorCommands(program, { deps, open, json });
 
   program
     .command("skills")

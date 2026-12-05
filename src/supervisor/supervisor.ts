@@ -18,6 +18,7 @@ import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
+import { actorRuns, idleRefusal, idleState, isIdle, trace } from "../actors/index.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, UsageLimitInfo } from "./session.js";
 
 export type ClearReason = "task_boundary" | "compaction" | "context" | "manual" | "update";
@@ -186,6 +187,8 @@ export class Supervisor {
   private pluginHeldNoted = false;
   private reloadingPlugin = false;
   private readonly activeSkills = new Map<string, { name: string; at: number }>();
+  /** Idle as the orchestrator last heard it, so a change is told once. */
+  private idleTold?: boolean;
 
   constructor(private readonly options: SupervisorOptions) {
     this.now = options.now ?? Date.now;
@@ -237,6 +240,8 @@ export class Supervisor {
   /** Start supervising. Recovers from a previous crash, then launches the orchestrator. */
   async start(): Promise<void> {
     this.idleTimer = setInterval(() => {
+      this.noticeIdle();
+      if (!actorRuns(this.ledger, this.options.config, "supervisorTimer")) return;
       this.remindOpenQuestions();
       void this.healStreams();
       void this.reloadPluginIfChanged();
@@ -270,8 +275,13 @@ export class Supervisor {
 
   private launch(source: string, firstMessage?: string): void {
     const { project, config, runner } = this.options;
-    const result = project.reconcile();
-    if (result.abandoned.length || result.stalled.length || result.orphans.length) this.emit("reconciled", result);
+    if (actorRuns(this.ledger, config, "reconcile")) {
+      const result = project.reconcile();
+      if (result.abandoned.length || result.stalled.length || result.orphans.length) {
+        trace(this.ledger, "reconcile", `${[result.abandoned.length && `${result.abandoned.length} abandoned`, result.stalled.length && `${result.stalled.length} stalled`, result.orphans.length && `${result.orphans.length} orphan worktree(s)`].filter(Boolean).join(", ")} at start`);
+        this.emit("reconciled", result);
+      }
+    }
 
     // Claude Code CLI rules: a running session keeps its CLI, so check before each new one.
     if (config.claudeCode?.minVersion || config.claudeCode?.pinVersion) {
@@ -324,6 +334,12 @@ export class Supervisor {
       settingSources: ["user", "project", "local"],
       canUseTool: async (tool, input, ctx) => {
         const who = ctx.agentId ?? "orchestrator";
+        // Idle is enforced here, not left to the orchestrator's restraint: no new workers.
+        if ((tool === "Agent" || tool === "Task") && isIdle(this.ledger)) {
+          const reason = idleRefusal("starting a worker", config.hookCommand);
+          this.ledger.logEvent("idle.refused", { tool, agent: who }, "supervisor");
+          return { allow: false, message: reason };
+        }
         // Remember which skill a session is using, so the commands it runs get skillBash and a refusal names the skill.
         if (tool === "Skill") this.activeSkills.set(who, { name: String(input.skill ?? input.command ?? "?"), at: this.now() });
         const active = this.activeSkills.get(who);
@@ -343,6 +359,8 @@ export class Supervisor {
     });
     this.session = session;
     this.sessionId = id;
+    // The fresh prompt already says whether Orchid is idle.
+    this.idleTold = isIdle(this.ledger);
     this.compactions = 0;
     this.checkpointFailures = 0;
     this.turnsThisSession = 0;
@@ -457,12 +475,18 @@ export class Supervisor {
     const window = this.options.crashWindowMs ?? 10 * 60_000;
     this.crashTimes = [...this.crashTimes.filter((t) => now - t < window), now];
     const max = this.options.maxCrashes ?? 3;
+    if (!actorRuns(this.ledger, this.options.config, "crashRestart")) {
+      this.setState("halted");
+      this.emit("alert", `Orchestrator crashed (${error ?? "no error"}). Crash restart is off (actors.crashRestart); send /orchid resume to start it.`);
+      return;
+    }
     if (this.crashTimes.length >= max) {
       this.setState("halted");
       this.emit("alert", `Orchestrator crashed ${this.crashTimes.length} times in ${Math.round(window / 60_000)} minutes (${error ?? "no error"}). Stopped restarting; send /orchid resume when it is safe.`);
       return;
     }
     const delay = (this.options.restartDelayMs ?? 5000) * 2 ** (this.crashTimes.length - 1);
+    trace(this.ledger, "crashRestart", `restarting the orchestrator in ${Math.round(delay / 1000)}s after a crash`);
     this.emit("alert", `Orchestrator crashed (${error ?? "no error"}). Restarting in ${Math.round(delay / 1000)}s.`);
     this.setState("clearing");
     await sleep(delay);
@@ -694,6 +718,7 @@ export class Supervisor {
       }
       this.pluginPrint = print;
       this.ledger.logEvent("plugin.reloaded", { dir }, "supervisor");
+      trace(this.ledger, "supervisorTimer", "reloaded Orchid's plugin into the running orchestrator");
     } catch (err) {
       // Busy: a turn or a worker started meanwhile. Try again on the next tick.
       if ((err as { errorCode?: string }).errorCode !== "reload_plugins_busy") this.ledger.logEvent("plugin.reload_failed", { error: (err as Error).message }, "supervisor");
@@ -746,6 +771,22 @@ export class Supervisor {
       return true;
     };
     return { queued: !now, ...ticket, edit };
+  }
+
+  /**
+   * Tell the orchestrator when Idle turns on or off, once per change. Its context stays; a fresh
+   * session reads the same from its prompt instead.
+   */
+  noticeIdle(): void {
+    const idle = idleState(this.ledger);
+    if (this.idleTold === undefined || this.idleTold === !!idle || !this.session) return;
+    this.idleTold = !!idle;
+    const cmd = this.options.config.hookCommand;
+    this.sendFromHuman(
+      idle
+        ? `Orchid: Idle is on (turned on by ${idle.by}). Keep answering the owner, with the context you have. Start no development: Orchid refuses new streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs. Running work finishes. When the owner asks for work, file it with \`${cmd} task add\` (it goes to the inbox) and say it waits for resume.`
+        : `Orchid: Idle is off; development continues. Check \`${cmd} status\` and the inbox items filed while idle, then carry on.`,
+    );
   }
 
   /** How many messages wait ahead of a new one. */
@@ -870,7 +911,7 @@ export class Supervisor {
         return;
       }
     }
-    if (this.now() >= limit.resumeAt) this.resumeFromLimit("reset");
+    if (this.now() >= limit.resumeAt && actorRuns(this.ledger, this.options.config, "usageLimit")) this.resumeFromLimit("reset");
   }
 
   /** Leave the limited state and start a fresh orchestrator, interrupted tasks first. */
@@ -896,6 +937,7 @@ export class Supervisor {
       }
       this.ledger.logEvent("usage.resumed", { why, tasks: limit.pausedTasks }, "supervisor");
     });
+    if (why === "reset") trace(this.ledger, "usageLimit", `resumed after the usage limit reset`);
     this.crashTimes = [];
     const first = limit.pausedTasks.length
       ? `Orchid resumed you after a usage limit. These tasks were interrupted and come first: ${limit.pausedTasks.join(", ")}. Their worktrees may hold uncommitted work; check them before you dispatch again. Your state is in the system prompt.`
@@ -938,6 +980,8 @@ export class Supervisor {
         const beat = Date.parse(ledger.getSetting(`heartbeat:${a.id}`) ?? a.updated_at);
         if (now - beat >= config.stallMinutes * 60_000) {
           ledger.updateAgent(a.id, { status: "stalled", last_summary: `No tool call for ${config.stallMinutes}+ minutes.` }, "supervisor");
+          // The handoff that follows has its own alert; this records who marked it.
+          trace(ledger, "supervisorTimer", `marked ${a.id} stalled: no tool call for ${config.stallMinutes}+ minutes`, { to: "ledger" });
         }
       }
     }
@@ -952,6 +996,11 @@ export class Supervisor {
         if (to.status !== "stalled" && to.status !== "failed") continue;
         const agent = ledger.getAgent(String(e.payload.id));
         if (!agent || agent.role !== "worker") continue;
+        // A fresh agent is new development: in Idle the task waits, and resuming picks it up.
+        if (isIdle(ledger)) {
+          trace(ledger, "supervisorTimer", `${agent.id} ${to.status}${agent.task_id ? ` on ${agent.task_id}` : ""}; no fresh agent while Orchid is idle`);
+          continue;
+        }
         const outcome = healAfterFailure(ledger, config, agent, to.status);
         if (outcome.action === "respawn") {
           interrupt ||= to.status === "stalled";
@@ -975,6 +1024,7 @@ export class Supervisor {
           const notes = q.notes.length ? ` Their note${q.notes.length === 1 ? "" : "s"}: ${q.notes.join(" / ")}` : "";
           messages.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}.${notes}`);
           consumeAnswer(ledger, q);
+          trace(ledger, "supervisorTimer", `passed your answer to #${q.id} to the orchestrator`, { to: "ledger" });
         }
       } else if (e.kind === "stream.merge_approved") {
         const stream = ledger.getStream(String(e.payload.stream));

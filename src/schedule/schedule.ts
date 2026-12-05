@@ -209,12 +209,13 @@ function fire(ledger: Ledger, s: Schedule, now: number, u: UsageView | undefined
  * Deferred and skipped runs are logged. A job missed while Orchid was down runs once, not once per
  * missed time.
  */
-export function tick(ledger: Ledger, now: number, usage: () => UsageView, timeZone?: string): TickResult {
+export function tick(ledger: Ledger, now: number, usage: () => UsageView, timeZone?: string, hold?: (s: Schedule) => boolean): TickResult {
   const out: TickResult = { run: [], asked: [], skipped: [], deferred: [] };
   let view: UsageView | undefined;
   const u = () => (view ??= usage());
   for (const s of listSchedules(ledger)) {
-    if (s.paused) continue;
+    // A held job (Idle holds development jobs) stays due, and runs once when the hold ends.
+    if (s.paused || hold?.(s)) continue;
     let next: number;
     try {
       next = nextFor(ledger, s, now, timeZone);

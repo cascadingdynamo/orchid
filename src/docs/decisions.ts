@@ -214,7 +214,7 @@ export function requestMerge(ledger: Ledger, root: string, config: DocsConfig, i
 }
 
 /** Carry out approved merges: write the new decision, mark the old ones superseded and archive them. */
-export function applyMerges(ledger: Ledger, root: string, config: DocsConfig, now = new Date()): MergeRequest[] {
+export function applyMerges(ledger: Ledger, root: string, config: DocsConfig, now = new Date(), by?: string): MergeRequest[] {
   const out: MergeRequest[] = [];
   for (const q of ledger.listQuestions()) {
     if (!q.agent_id?.startsWith("decision-merge:") || q.status === "open") continue;
@@ -240,7 +240,7 @@ export function applyMerges(ledger: Ledger, root: string, config: DocsConfig, no
     moveToArchive(root, [r.draft], { reason: `the draft that became ${rel}`, by: r.by }, now);
     const next = { ...r, status: "merged" as const, file: rel };
     ledger.setSetting(mergeKey(r.id), JSON.stringify(next));
-    ledger.logEvent("decision.merged", { file: rel, supersedes: r.supersedes }, "owner");
+    ledger.logEvent("decision.merged", { file: rel, supersedes: r.supersedes, approved: { question: q.id, at: q.answered_at } }, by);
     out.push(next);
   }
   return out;

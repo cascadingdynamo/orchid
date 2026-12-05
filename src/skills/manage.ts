@@ -131,7 +131,7 @@ export function getProposal(ledger: Ledger, name: string): Proposal | undefined 
 }
 
 /** Install the approved proposals; mark refused ones. A replaced SKILL.md goes to the archive. */
-export function applyProposals(ledger: Ledger, root: string, now = new Date()): Proposal[] {
+export function applyProposals(ledger: Ledger, root: string, now = new Date(), by?: string): Proposal[] {
   const done: Proposal[] = [];
   for (const q of ledger.listQuestions()) {
     if (!q.agent_id?.startsWith("skill-proposal:") || q.status === "open") continue;
@@ -140,7 +140,7 @@ export function applyProposals(ledger: Ledger, root: string, now = new Date()): 
     consumeAnswer(ledger, q);
     if (!isYes(q)) {
       ledger.setSetting(proposalKey(p.name), JSON.stringify({ ...p, status: "refused" }));
-      ledger.logEvent("skill.refused", { name: p.name }, "owner");
+      ledger.logEvent("skill.refused", { name: p.name, question: q.id }, by);
       continue;
     }
     const draftDir = path.join(root, DRAFTS, p.name);
@@ -159,7 +159,7 @@ export function applyProposals(ledger: Ledger, root: string, now = new Date()): 
     }
     const next = { ...p, status: "added" as const };
     ledger.setSetting(proposalKey(p.name), JSON.stringify(next));
-    ledger.logEvent("skill.added", { name: p.extends ?? p.name, extends: p.extends ?? null }, "owner");
+    ledger.logEvent("skill.added", { name: p.extends ?? p.name, extends: p.extends ?? null, approved: { question: q.id, at: q.answered_at } }, by);
     done.push(next);
   }
   return done;
@@ -295,7 +295,7 @@ export function setSkillOverride(root: string, name: string, value: "off" | "on"
 }
 
 /** After an approved retire: turn the plugin off, file the cleanup task for mentions, remember it. */
-export function afterRetire(ledger: Ledger, root: string, r: ArchiveRequest): void {
+export function afterRetire(ledger: Ledger, root: string, r: ArchiveRequest, by?: string): void {
   const name = r.after?.skill;
   if (!name) return;
   if (r.after?.disablePlugin) disablePlugin(root, r.after.disablePlugin);
@@ -315,7 +315,7 @@ export function afterRetire(ledger: Ledger, root: string, r: ArchiveRequest): vo
       });
     }
   }
-  ledger.logEvent("skill.retired", { name, plugin: r.after?.disablePlugin ?? null, archived: r.paths }, "owner");
+  ledger.logEvent("skill.retired", { name, plugin: r.after?.disablePlugin ?? null, archived: r.paths, question: r.question ?? null }, by);
 }
 
 export function retiredSkills(ledger: Ledger): string[] {
