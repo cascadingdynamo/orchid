@@ -276,6 +276,42 @@ describe("owner actions", () => {
   });
 });
 
+describe("owner actions run once", () => {
+  it("refuses a second press while the command runs, and never runs a done action again: a change goes the undo way", async () => {
+    const runs: string[][] = [];
+    let finish: (() => void) | undefined;
+    const t = await setup({
+      supervised: true,
+      runOwnerCommand: async (argv) => {
+        runs.push(argv);
+        await new Promise<void>((r) => (finish = r));
+        return { code: 0, output: "web: open" };
+      },
+    });
+    const q = t.ledger.askQuestion({ text: "Web is over the cap; opening it lets T7 start.", kind: "action", run: "stream open web --force" });
+    await t.bot.sync();
+    const card = t.ledger.getQuestion(q.id)!.discord_message_id!;
+    const first = t.client.press(card, `q:${q.id}:run`, OWNER);
+    await waitFor(() => runs.length === 1, "first run");
+    await t.client.press(card, `q:${q.id}:run`, OWNER);
+    expect(t.client.replies.at(-1)!.text).toMatch(/already running/);
+    finish!();
+    await first;
+    expect(runs).toHaveLength(1);
+    expect(t.ledger.getQuestion(q.id)).toMatchObject({ status: "answered", answer: "Done: web: open" });
+    // Change answer inside the window: the run button does not run it again.
+    await t.client.press(card, `q:${q.id}:change`, OWNER);
+    await t.client.press(card, `q:${q.id}:run`, OWNER);
+    expect(runs).toHaveLength(1);
+    expect(t.client.replies.at(-1)!.text).toMatch(/already ran/);
+    // Declining instead is a changed answer, which the orchestrator undoes.
+    await t.client.press(card, `q:${q.id}:decline`, OWNER);
+    expect(t.ledger.listEvents({ kind: "question.answer_changed" }).at(-1)!.payload).toMatchObject({ outcome: "relay" });
+    await waitFor(() => t.runner.current!.received.some((m) => m.includes("changed their answer")), "undo request");
+    await t.supervisor!.stop();
+  });
+});
+
 describe("changing an answer and adding a note", () => {
   it("offers Change answer inside the window and removes it after", async () => {
     const t = await setup();

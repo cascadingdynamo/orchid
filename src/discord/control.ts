@@ -307,6 +307,8 @@ export class ControlBot {
   /** Inbox items seen in this sync, with a likely duplicate if one was flagged. */
   private readonly pendingInbox = new Map<string, string | undefined>();
   readonly acks: MessageAcks;
+  /** Owner actions whose command is running now, by question id. */
+  private readonly runningActions = new Set<number>();
   /** Jump links and forge links, from the one links module. */
   private readonly links: Links;
   /** The client, with issue and PR numbers linked in everything it posts. */
@@ -1298,10 +1300,21 @@ export class ControlBot {
   private async runOwnerAction(q: Question, reply: (t: string) => Promise<void>): Promise<void> {
     if (!q.action) return reply(`Question #${q.id} has no command to run.`);
     if (!this.options.runOwnerCommand) return reply("This Orchid cannot run commands from Discord. Answer with Decline, or run it where Orchid runs.");
-    const result = await this.options.runOwnerCommand(q.action);
+    // Once per question: a second press while it runs, or after it ran, never runs it again.
+    // Changing a done action's answer goes the undo way (the orchestrator), not through here.
+    if (this.runningActions.has(q.id)) return reply(`Question #${q.id}'s command is already running.`);
+    if (this.ledger.getSetting(`qran:${q.id}`)) return reply(`Question #${q.id}'s command already ran. To undo it, pick Decline: the orchestrator undoes it.`);
+    this.runningActions.add(q.id);
+    let result: { code: number; output: string };
+    try {
+      result = await this.options.runOwnerCommand(q.action);
+    } finally {
+      this.runningActions.delete(q.id);
+    }
     const first = result.output.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 300) ?? "";
     this.ledger.logEvent("owner.action", { question: q.id, argv: q.action, code: result.code }, "owner");
     if (result.code === 0) {
+      this.ledger.setSetting(`qran:${q.id}`, new Date().toISOString());
       this.ledger.setSetting(`qnote:${q.id}`, undefined);
       await this.settle(q, `Done${first ? `: ${first}` : ""}`);
       // It ran: a later change is undone by the orchestrator, not by replacing the answer.
