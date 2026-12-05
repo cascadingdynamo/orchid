@@ -91,7 +91,8 @@ function deleteVerdict(file: string | undefined, word: string, scope: Destructiv
   if (file === undefined) {
     return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid cannot resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false };
   }
-  if (within(tmp, file) && !within(file, boundary)) return undefined;
+  // Scratch space is free, unless the agent's place is itself in it (as in tests).
+  if (within(tmp, file) && !within(boundary, file) && !within(file, boundary)) return undefined;
   if (within(file, boundary)) return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes ${file === boundary ? "" : "the folder holding "}${scope.worktree ? "your worktree" : "the project"} (${boundary}). Orchid never lets an agent do that.` };
   if (!within(boundary, file)) return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes ${file}, outside ${scope.worktree ? "your worktree" : "the project"}. Agents delete only inside their own place.` };
   const rel = path.relative(boundary, file).split(path.sep).join("/");

@@ -1,0 +1,97 @@
+import { writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { destructiveCommand, gitWorkState, type WorkState } from "../../src/authority/index.js";
+import { backupNow, snapshotChanges } from "../../src/backup/index.js";
+import { addWorktree, git, tempRepo } from "../helpers.js";
+
+const root = "/p/proj";
+const wt = "/p/proj-worktrees/w1";
+function state(over: Partial<WorkState> = {}): WorkState {
+  return { changed: [], tracked: () => [], commits: () => [], headPushed: () => false, hasStash: () => false, branch: "feat/w1", ...over };
+}
+const worker = (command: string, s = state()) => destructiveCommand(command, { root, worktree: wt, cwd: wt, base: "main", state: s, tmp: "/tmp" });
+const orchestrator = (command: string, s = state()) => destructiveCommand(command, { root, cwd: root, base: "main", state: s, tmp: "/tmp" });
+
+describe("destructive commands: permanent deletion", () => {
+  it("asks before deleting a new file that was never committed", () => {
+    const v = worker("rm notes.md", state({ changed: [{ path: "notes.md", status: "A" }] }));
+    expect(v).toMatchObject({ class: "ask", kind: "delete", lost: ["notes.md (never committed)"], ownWork: true });
+  });
+  it("lets an ignored build output go without asking", () => {
+    expect(worker("rm -rf dist")).toBeUndefined();
+    expect(worker("rm -rf /tmp/scratch")).toBeUndefined();
+  });
+  it("never deletes the project, the worktree itself, git's files or anything outside", () => {
+    expect(worker(`rm -rf ${root}`)).toMatchObject({ class: "never" });
+    expect(worker("rm -rf .")).toMatchObject({ class: "never" });
+    expect(worker("rm .git")).toMatchObject({ class: "never" });
+    expect(worker("rm -rf /home/someone/Documents")).toMatchObject({ class: "never" });
+    expect(orchestrator(`rm -rf ${root}`)).toMatchObject({ class: "never" });
+    expect(worker("git worktree remove .")).toMatchObject({ class: "never" });
+  });
+  it("keeps the archive flow for tracked files of the main checkout", () => {
+    expect(orchestrator("rm README.md", state({ tracked: (r) => (r === "README.md" ? ["README.md"] : []) }))).toEqual({ class: "archive", paths: ["README.md"] });
+  });
+  it("sees deletes through find -exec, git clean, rsync --delete, cp over a file with work, and > truncation", () => {
+    const s = state({ changed: [{ path: "src/new.ts", status: "A" }, { path: "src/a.ts", status: "M" }] });
+    expect(worker("find src -name '*.ts' -exec rm {} ;", s)).toMatchObject({ class: "ask" });
+    expect(worker("git clean -fd", s)).toMatchObject({ class: "ask", kind: "discard", lost: ["src/new.ts (never committed)"] });
+    expect(worker("git clean -n", s)).toBeUndefined();
+    expect(worker("rsync -a --delete /tmp/x/ src", s)).toMatchObject({ class: "ask" });
+    expect(worker("cp other.ts src/a.ts", s)).toMatchObject({ class: "ask" });
+    expect(worker("echo hi > src/a.ts", s)).toMatchObject({ class: "ask" });
+    expect(worker("echo hi > src/fresh.ts", s)).toBeUndefined();
+  });
+  it("reads through sh -c and git -C", () => {
+    const s = state({ changed: [{ path: "a.txt", status: "A" }] });
+    expect(worker("sh -c 'rm a.txt'", s)).toMatchObject({ class: "ask" });
+    expect(worker(`git -C ${wt} clean -f`, s)).toMatchObject({ class: "ask" });
+  });
+});
+
+describe("destructive commands: discarding uncommitted work", () => {
+  const dirty = state({ changed: [{ path: "a.ts", status: "M" }] });
+  it("asks only when there is something to lose", () => {
+    expect(worker("git reset --hard", dirty)).toMatchObject({ class: "ask", kind: "discard", lost: ["a.ts (uncommitted changes)"] });
+    expect(worker("git reset --hard")).toBeUndefined();
+    expect(worker("git checkout -- .", dirty)).toMatchObject({ class: "ask" });
+    expect(worker("git restore a.ts", dirty)).toMatchObject({ class: "ask" });
+    expect(worker("git restore --staged a.ts", dirty)).toBeUndefined();
+    expect(worker("git switch --discard-changes main", dirty)).toMatchObject({ class: "ask" });
+    expect(worker("git stash drop", state({ hasStash: () => true }))).toMatchObject({ class: "ask" });
+  });
+});
+
+describe("destructive commands: history edits", () => {
+  it("asks for an amend, recommending Allow only for the agent's own unpushed work", () => {
+    expect(worker("git commit --amend -m x", state({ commits: () => ["abc123 wip"] }))).toMatchObject({ class: "ask", kind: "history", lost: ["abc123 wip"], ownWork: true });
+    expect(worker("git commit --amend -m x", state({ headPushed: () => true }))).toMatchObject({ ownWork: false });
+    expect(worker("git commit -m x")).toBeUndefined();
+  });
+  it("covers rebase, resets that move back, forced branch and tag changes, reflog, gc, prune, update-ref and forced pushes", () => {
+    for (const c of ["git rebase main", "git branch -D old", "git tag -d v1", "git reflog expire --expire=now --all", "git gc --prune=now", "git prune", "git update-ref -d refs/heads/x", "git push --force origin feat", "git push origin +feat", "git push origin :feat", "git worktree prune", "git filter-repo --path x"]) {
+      expect(worker(c), c).toMatchObject({ class: "ask", kind: "history" });
+    }
+    expect(worker("git reset --soft HEAD~1", state({ commits: (r) => (r === "HEAD~1..HEAD" ? ["abc last"] : []) }))).toMatchObject({ class: "ask", kind: "history" });
+    for (const c of ["git rebase --abort", "git cherry-pick --abort", "git push origin feat", "git branch -d merged", "git tag v2"]) expect(worker(c), c).toBeUndefined();
+  });
+  it("never recommends Allow for a force push", () => {
+    expect(worker("git push -f")).toMatchObject({ ownWork: false });
+  });
+});
+
+describe("destructive commands: state from a real snapshot", () => {
+  it("finds the uncommitted new file an agent is about to delete", () => {
+    const repo = tempRepo();
+    const w = addWorktree(repo, "w9");
+    writeFileSync(path.join(w, "new.ts"), "work\n");
+    writeFileSync(path.join(w, "README.md"), "changed\n");
+    const snap = backupNow(repo, w)!;
+    const head = git(w, "rev-parse", "HEAD");
+    const s = gitWorkState(repo, { head, branch: "feat/w9", changed: snapshotChanges(repo, snap.commit) });
+    expect(s.changed).toEqual(expect.arrayContaining([{ path: "new.ts", status: "A" }, { path: "README.md", status: "M" }]));
+    expect(destructiveCommand("rm new.ts", { root: repo, worktree: w, cwd: w, base: "main", state: s, tmp: os.tmpdir() })).toMatchObject({ class: "ask" });
+  });
+});
