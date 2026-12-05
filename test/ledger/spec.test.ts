@@ -19,7 +19,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) 
 const BASE = `# F1\n\n## Scope\nCSV export.\n\n## Risk\nlow\n\n## Test plan\nnode --test\n\n## Files\nexport.js\n\n## Redo-better candidates\nNone found.\n`;
 const SPEC = `## Problem\nUsers want their data out.\n\n## Extends\nThe JSON exporter in export.js.\n\n## Acceptance criteria\n- AC1: rows export as CSV.\n- AC2: commas are quoted.\n\n## Non-goals\nExcel.\n\n## Assumed reading\n"Export" means CSV, the format asked for.\n\n## Easier next time\nA format registry; not needed yet.\n`;
 
-function repo(gates: Record<string, string> = { spec: "block", acceptance: "block" }) {
+function repo(gates: Record<string, string> = { spec: "block", acceptance: "block", selfcheck: "off" }) {
   const r = tempRepo();
   writeFileSync(path.join(r, "orchid.config.json"), JSON.stringify({ enforcement: "block", gates }));
   git(r, "add", ".");
@@ -98,7 +98,7 @@ describe("specs", () => {
     writeFileSync(path.join(r, "test/export.test.js"), "// AC1: rows export as CSV\n// AC2: commas are quoted\n");
     git(r, "commit", "-qam", "test: quoting");
     await orchid(r, ["run", "test", "--task", "F1", "--", "true"]);
-    expect((await orchid(r, ["task", "done", "F1"])).out).toBe("F1: done");
+    expect((await orchid(r, ["task", "done", "F1"])).out).toBe("F1: built");
   });
 
   it("sets a task's kind, and a foundation needs Unblocks", async () => {

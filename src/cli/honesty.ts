@@ -1,0 +1,166 @@
+import type { Command } from "commander";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { changedSinceBase } from "../bugs/bugs.js";
+import { loadConfig } from "../config.js";
+import { gitState } from "../git/worktrees.js";
+import { taskWorktree } from "../ledger/gates.js";
+import type { Project } from "../ledger/project.js";
+import { isPromiseDoc, parseSelfCheck, recordSelfCheck, selfCheckProblems, selfCheckTemplate, taskDoneWhen } from "../ledger/selfcheck.js";
+import { blindBrief, finishBlindReview, pendingBlindReviews, recordFinding } from "../streams/blind-review.js";
+import { baseHead, baseOf } from "../streams/landed.js";
+import { awaitingVerification, CANT_REPRODUCE_LABEL, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
+import { recordVerification, statusLabel } from "../streams/work-state.js";
+import type { CliDeps } from "./app.js";
+
+/**
+ * The honesty commands (docs/guide/honesty.md): the done self-check, the verifier's reproduction
+ * and check before close, and the blind review of landed streams.
+ */
+
+interface Ctx {
+  deps: CliDeps;
+  open: (actor?: string) => Project;
+  refresh: () => void;
+  /** Make the command exit non-zero. */
+  fail: () => void;
+}
+
+const actorOf = (deps: CliDeps) => deps.env.ORCHID_ACTOR || deps.env.ORCHID_ROLE || "cli";
+
+/** Work for fresh agents that `orchid next` mentions beside its answer: verifiers and blind reviewers. */
+export function freshAgentWork(p: Project, cmd: string): string[] {
+  const out: string[] = [];
+  const toVerify = awaitingVerification(p.ledger);
+  if (toVerify.length) {
+    out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier before their issues close: ${toVerify.slice(0, 3).map((t) => `${t.id} (issue #${t.issue})`).join(", ")}. Register an agent (--kind reviewer) and spawn the orchid:verifier subagent with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file <report>\`.`);
+  }
+  const blind = pendingBlindReviews(p.ledger);
+  if (blind.length) {
+    out.push(`Also: ${blind.length} landed stream(s) wait for a blind review: ${blind.slice(0, 3).map((r) => r.stream).join(", ")}. Register an agent (--kind reviewer) and spawn the orchid:blind-reviewer subagent with only the output of \`${cmd} review brief <stream>\`, nothing else.`);
+  }
+  return out;
+}
+
+export function registerHonestyCommands(program: Command, task: Command, ctx: Ctx): void {
+  const { deps } = ctx;
+  const taskOf = (p: Project, id: string) => {
+    const t = p.ledger.getTask(id);
+    if (!t) throw new Error(`No task with id ${id}`);
+    return t;
+  };
+
+  task
+    .command("selfcheck <id>")
+    .description("Record the done self-check: each Done when line with the test that proves it, the three likeliest failures with their tests, and each changed doc's promises with theirs.")
+    .option("--file <path>", "the self-check, as markdown (see --template)")
+    .option("--template", "print a self-check to fill in, with the task's Done when lines and changed docs")
+    .action((id: string, opts: { file?: string; template?: boolean }) => {
+      const p = ctx.open();
+      const config = loadConfig(p.paths.root);
+      const t = taskOf(p, id);
+      const cwd = taskWorktree({ ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root }, t);
+      const docs = (changedSinceBase(cwd, baseOf(config)) ?? []).filter(isPromiseDoc);
+      const doneWhen = taskDoneWhen(p.ledger, t);
+      if (opts.template || !opts.file) return deps.out(selfCheckTemplate(doneWhen, docs));
+      const check = { ...parseSelfCheck(readFileSync(path.resolve(deps.cwd, opts.file), "utf8")), commit: gitState(cwd).commit ?? undefined };
+      recordSelfCheck(p.ledger, id, check, actorOf(deps));
+      const problems = selfCheckProblems(check, doneWhen, docs);
+      ctx.refresh();
+      deps.out(problems.length ? `${id}: self-check recorded, still incomplete: ${problems.join("; ")}.` : `${id}: self-check recorded, complete.`);
+      if (problems.length) ctx.fail();
+    });
+
+  task
+    .command("repro <id>")
+    .description("The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it.")
+    .option("--command <command>", "the command or test that shows the problem")
+    .option("--output <text>", "what it printed that is wrong")
+    .option("--test <name>", "the reproducing test (file or name); it stays in the suite, and CI on main failing in it reopens the issue")
+    .option("--cant <why>", "could not reproduce it: why")
+    .action((id: string, opts: { command?: string; output?: string; test?: string; cant?: string }) => {
+      const p = ctx.open();
+      const t = taskOf(p, id);
+      if (!t.issue) throw new Error(`${id} did not come from an issue; there is nothing to reproduce.`);
+      const actor = actorOf(deps);
+      if (opts.cant) {
+        const r = recordCantReproduce(p.ledger, t, opts.cant, actor, ownerFiled(p.ledger, t.issue));
+        ctx.refresh();
+        return deps.out(r.dropped ? `${id}: not reproduced, so not worked. Issue #${t.issue} gets the ${CANT_REPRODUCE_LABEL} label on the next sync.` : `${id}: not reproduced. The owner filed issue #${t.issue}, so it is blocked and they are asked (question #${r.question}).`);
+      }
+      if (!opts.command || !opts.output) throw new Error("Give --command and --output (what is wrong), or --cant <why>.");
+      recordReproduction(p.ledger, t, { command: opts.command, output: opts.output, test: opts.test, actor });
+      ctx.refresh();
+      deps.out(`${id}: issue #${t.issue} reproduced with \`${opts.command}\`${opts.test ? `; ${opts.test} stays in the suite` : ""}.`);
+    });
+
+  task
+    .command("checklist <id>")
+    .description("What the verifier checks before the task's issue closes: each point of the issue and the plan's Done when lines, and the proof to re-run.")
+    .action((id: string) => {
+      const p = ctx.open();
+      const t = taskOf(p, id);
+      const r = reproduction(p.ledger, t.id);
+      const left = uncheckedPoints(p.ledger, t, taskChecklist(p.ledger, t));
+      deps.out(
+        [
+          `${id}: ${t.title}${t.issue ? ` (issue #${t.issue})` : ""}, ${statusLabel(p.ledger, t)}.`,
+          r ? `Proof to re-run on the default branch: ${r.command}${r.test ? ` (test ${r.test})` : ""}; it showed: ${r.output}` : "No reproduction recorded: re-run the task's tests on the default branch.",
+          "## Proof",
+          "- <the command you re-ran on the default branch> => <what it printed>",
+          "## Checklist",
+          ...taskChecklist(p.ledger, t).map((pt) => `- [${left.includes(pt) ? " " : "x"}] ${pt} => <evidence; leave the box empty if it does not hold>`),
+        ].join("\n"),
+      );
+    });
+
+  task
+    .command("verify <id>")
+    .description("Record the verifier's check of landed work on the default branch: the proof it re-ran and each checklist point. The issue closes only when every point is checked.")
+    .requiredOption("--file <path>", "the report, in the shape orchid task checklist prints")
+    .option("--commit <sha>", "the default-branch commit checked (default: the default branch's head here)")
+    .action((id: string, opts: { file: string; commit?: string }) => {
+      const p = ctx.open();
+      const config = loadConfig(p.paths.root);
+      const t = taskOf(p, id);
+      const report = parseVerification(readFileSync(path.resolve(deps.cwd, opts.file), "utf8"));
+      if (!report.proof) throw new Error("The report has no ## Proof line: say what you re-ran on the default branch and what it printed.");
+      const commit = opts.commit ?? baseHead(p.paths.root, config);
+      if (!commit) throw new Error("Could not read the default branch's head here; pass --commit <sha>.");
+      recordVerification(p.ledger, id, { commit, proof: report.proof, points: report.points, actor: actorOf(deps) });
+      const left = uncheckedPoints(p.ledger, t, taskChecklist(p.ledger, t));
+      ctx.refresh();
+      deps.out(left.length ? `${id}: checked on ${commit.slice(0, 10)}; ${left.length} point(s) left, so the issue stays open: ${left.map((x) => `"${x}"`).join(", ")}.` : `${id}: every point checked on ${commit.slice(0, 10)}.`);
+      if (left.length) ctx.fail();
+    });
+
+  const review = program.command("review").description("The blind adversarial review of each landed stream: the brief a fresh reviewer gets, its findings, and its end.");
+  review
+    .command("brief <stream>")
+    .description("What the blind reviewer sees: the goal and the diff, never the author's notes or plans.")
+    .action((stream: string) => {
+      const p = ctx.open();
+      deps.out(blindBrief(p.ledger, stream, loadConfig(p.paths.root).hookCommand));
+    });
+  review
+    .command("finding <stream>")
+    .description("A finding the reviewer reproduced; it becomes an inbox task with its evidence, filed as an issue.")
+    .requiredOption("--title <text>", "the problem in a few words")
+    .requiredOption("--scenario <text>", "what a user does and what goes wrong")
+    .requiredOption("--evidence <text>", "the command that shows it, and its output")
+    .action((stream: string, opts: { title: string; scenario: string; evidence: string }) => {
+      const p = ctx.open();
+      const t = recordFinding(p.ledger, stream, opts, actorOf(deps));
+      ctx.refresh();
+      deps.out(`${t.id}: ${t.title} (in the inbox, with its evidence).`);
+    });
+  review
+    .command("done <stream>")
+    .description("End the blind review of a landed stream.")
+    .action((stream: string) => {
+      const p = ctx.open();
+      const r = finishBlindReview(p.ledger, stream, actorOf(deps));
+      ctx.refresh();
+      deps.out(r.findings.length ? `Blind review of ${stream}: ${r.findings.length} finding(s), ${r.findings.join(", ")}.` : `Blind review of ${stream}: nothing it could break.`);
+    });
+}

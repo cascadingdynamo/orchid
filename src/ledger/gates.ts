@@ -2,6 +2,10 @@ import { consumeAnswer, isYes } from "./answers.js";
 import { identityGate } from "../identity/identity.js";
 import { acceptanceGate, specGate } from "./spec.js";
 import { reviewGates } from "./review.js";
+import { selfCheckGate } from "./selfcheck.js";
+import { needsReproduction } from "../streams/verify.js";
+import { effectiveMode } from "./modes.js";
+import { baseOf } from "../streams/landed.js";
 import { acknowledge, formatWarning, GATE_FIX, getWarning, raiseWarning, settleWarnings, warningId, type WarningInput } from "./warnings.js";
 import { plannedRegressions } from "../maintenance/health.js";
 import { ratchetGate } from "../maintenance/ratchet.js";
@@ -182,6 +186,10 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       if (!/^#{1,3}\s+redo-better candidates\s*$/im.test(text)) {
         return { ok: false, reason: `The plan for ${task.id} has no "## Redo-better candidates" section. List what in this area should be redone better, with cost, benefit and a decision ("None found" is an answer).`, patch, gate: "redo_better" };
       }
+      // An issue's task is worked only once a fresh verifier has reproduced the issue (verify.ts).
+      if (needsReproduction(ctx.ledger, task)) {
+        return { ok: false, reason: `Issue #${task.issue} is not reproduced yet. Spawn the orchid:verifier subagent (not the implementer) to reproduce it and record the proof: orchid task repro ${task.id} --command "<command or test>" --output "<what is wrong>".`, patch, gate: "repro" };
+      }
       return { ok: true, patch };
     }
     case "running": {
@@ -255,6 +263,11 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         // Visual identity: search notes for new assets and tokens, look tests and screenshots for UI work.
         const look = identityGate(ctx.ledger, ctx.config, task, cwd, state.commit, Boolean(options.strict));
         if (look) return look;
+        // Last, so it never hides another gate's finding: the worker's self-check (selfcheck.ts).
+        if (effectiveMode(ctx.ledger, ctx.config, "selfcheck", task) !== "off") {
+          const checked = selfCheckGate(ctx.ledger, task, cwd, baseOf(ctx.config));
+          if (checked) return checked;
+        }
       }
       return { ok: true };
     }

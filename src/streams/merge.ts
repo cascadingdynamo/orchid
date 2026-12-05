@@ -10,6 +10,7 @@ import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
 import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
 import { savedPr } from "./work-state.js";
+import { requestBlindReview } from "./blind-review.js";
 
 /**
  * How a stream lands on main (issue #45, ADRs #46 and #47): only as a PR on the forge, merged
@@ -342,9 +343,12 @@ export function syncBase(root: string, config: LandingConfig): string {
 }
 
 /** A merged stream frees its waiters, and every open stream with work left gets a task to merge main in. */
-export function afterMerged(ledger: Ledger, name: string): void {
+export function afterMerged(ledger: Ledger, name: string, root?: string): void {
   // A revert that landed undoes its stream's work: those tasks are planned again.
   afterRevertLanded(ledger, name);
+  // Every landed stream gets a blind adversarial review (blind-review.ts); the diff is pinned now,
+  // before cleanup can delete the branch.
+  requestBlindReview(ledger, name, root);
   for (const other of ledger.listStreams()) {
     if (other.id === name) continue;
     if (other.status === "waiting" && other.depends_on.every((d) => ledger.getStream(d)?.status === "merged")) ledger.updateStream(other.id, { status: "open" });

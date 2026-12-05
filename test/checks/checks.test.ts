@@ -153,7 +153,7 @@ describe("orchid check", () => {
 
   it("is required for done when listed in checks.requiredKinds, and a check run alone is not test evidence", async () => {
     const r = repo({ requiredKinds: ["check"], duplicateMinLines: 0 });
-    write(r, "orchid.config.json", JSON.stringify({ enforcement: "block", checks: { requiredKinds: ["check"] } }));
+    write(r, "orchid.config.json", JSON.stringify({ enforcement: "block", gates: { selfcheck: "off" }, checks: { requiredKinds: ["check"] } }));
     git(r, "add", ".");
     git(r, "commit", "-q", "-m", "block");
     await orchid(r, ["task", "add", "T1", "x", "--status", "verifying"]);
@@ -163,7 +163,7 @@ describe("orchid check", () => {
     await orchid(r, ["task", "add", "T2", "y", "--status", "verifying"]);
     await orchid(r, ["run", "test", "--task", "T2", "--", "true"]);
     expect((await orchid(r, ["task", "done", "T2"])).err).toMatch(/also needs a passing check run.*orchid check --task T2/);
-    expect((await orchid(r, ["task", "done", "T1"])).out).toBe("T1: done");
+    expect((await orchid(r, ["task", "done", "T1"])).out).toBe("T1: built");
   });
 
   it("warns an agent about a raw colour as it writes it, through the hook", async () => {

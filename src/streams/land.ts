@@ -66,7 +66,7 @@ export function finishMerge(env: LandEnv, stream: string): string[] {
   const { ledger, root, config } = env;
   const s = ledger.getStream(stream)!;
   ledger.updateStream(stream, { status: "merged" });
-  afterMerged(ledger, stream);
+  afterMerged(ledger, stream, root);
   const after = [syncBase(root, config)];
   if (config.branches.cleanup && s.branch) {
     const r: TidyReport = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger));

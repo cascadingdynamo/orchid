@@ -19,6 +19,8 @@ export interface Issue {
   milestone?: string | null;
   url?: string;
   body?: string;
+  /** Who filed it (login); owner-filed issues are never dropped as not reproducible. */
+  author?: string;
   /** REST id (for sub-issues) and GraphQL node id (for Projects). */
   id?: number;
   nodeId?: string;
@@ -272,6 +274,7 @@ interface RawIssue {
   milestone?: { title: string } | null;
   html_url: string;
   pull_request?: unknown;
+  user?: { login?: string } | null;
 }
 
 function fromRaw(r: RawIssue): Issue {
@@ -286,6 +289,7 @@ function fromRaw(r: RawIssue): Issue {
     labels: r.labels.map((l) => l.name),
     milestone: r.milestone?.title ?? null,
     url: r.html_url,
+    author: r.user?.login ?? undefined,
   };
 }
 
@@ -404,6 +408,9 @@ export async function syncIssues(ledger: Ledger, source: IssueSource, label: str
       continue;
     }
     const { lane, severity } = laneAndSeverity(issue.labels);
+    // The body and author, for the task's "Done when" lines, the close checklist and the verify step.
+    if (issue.body !== undefined && ledger.getSetting(`github.body:${issue.number}`) !== issue.body) ledger.setSetting(`github.body:${issue.number}`, issue.body);
+    if (issue.author && ledger.getSetting(`github.author:${issue.number}`) !== issue.author) ledger.setSetting(`github.author:${issue.number}`, issue.author);
     if (!task) {
       if (issue.state === "closed") continue;
       task = ledger.addTask({ id, title: issue.title, status: "inbox", issue: issue.number, lane, severity, milestone: issue.milestone ?? undefined });
@@ -447,7 +454,7 @@ export async function syncIssues(ledger: Ledger, source: IssueSource, label: str
       const stream = task.stream_id ? ` in stream ${task.stream_id}` : "";
       const text: Record<string, string> = {
         running: `Orchid started work on this${stream}.`,
-        verifying: `The work${stream} is finished and being verified.`,
+        verifying: `The work${stream} is built and in review.`,
         blocked: `Orchid paused this${stream}: it is waiting on a question.`,
       };
       await source.comment(issue.number, text[task.status]!);

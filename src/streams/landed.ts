@@ -81,6 +81,16 @@ export const remoteOf = (config: { release?: { remote?: string } }) => config.re
 /** The default branch streams land on and releases gate on: the one resolver for both. */
 export const baseOf = (config: { merge?: { base?: string }; release?: { branch?: string } }) => config.merge?.base ?? config.release?.branch ?? "main";
 
+/** The default branch's head in this checkout: the last fetched remote copy, else the local branch. */
+export function baseHead(root: string, config: Parameters<typeof baseOf>[0] & Parameters<typeof remoteOf>[0]): string | undefined {
+  const base = baseOf(config);
+  for (const ref of [`refs/remotes/${remoteOf(config)}/${base}`, `refs/heads/${base}`]) {
+    const r = spawnSync("git", ["-C", root, "rev-parse", "--verify", "-q", ref], { encoding: "utf8" });
+    if (r.status === 0 && r.stdout.trim()) return r.stdout.trim();
+  }
+  return undefined;
+}
+
 const runBaseKey = (runId: number) => `run.onbase:${runId}`;
 
 /**

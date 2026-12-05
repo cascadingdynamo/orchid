@@ -1,0 +1,60 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
+import { FakeIssueSource } from "../../src/github/issues.js";
+import { syncGitHub } from "../../src/github/record.js";
+import { Ledger } from "../../src/ledger/ledger.js";
+import { blindBrief, blindReview, finishBlindReview, pendingBlindReviews, recordFinding } from "../../src/streams/blind-review.js";
+import { afterMerged } from "../../src/streams/merge.js";
+import { git, tempRepo } from "../helpers.js";
+
+function landed() {
+  const repo = tempRepo();
+  const start = git(repo, "rev-parse", "HEAD");
+  git(repo, "checkout", "-q", "-b", "orchid/lex");
+  writeFileSync(path.join(repo, "lex.ts"), "export const lex = (s: string) => s.split(' ');\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "feat: lexer");
+  const head = git(repo, "rev-parse", "HEAD");
+  const ledger = new Ledger(":memory:");
+  ledger.addStream({ id: "lex", branch: "orchid/lex" });
+  ledger.setSetting("stream.start:lex", start);
+  ledger.addTask({ id: "T1", title: "Tabs count as one column", status: "done", stream_id: "lex", issue: 7 });
+  ledger.setSetting("github.body:7", "The lexer drops tabs.\n\n- tabs count as one column\n- errors name the column\n");
+  ledger.updateStream("lex", { status: "merged" });
+  afterMerged(ledger, "lex", repo);
+  return { ledger, repo, start, head };
+}
+
+describe("blind review of a landed stream", () => {
+  it("is asked for when a stream lands, with the diff pinned before cleanup can delete the branch", () => {
+    const { ledger, start, head } = landed();
+    expect(blindReview(ledger, "lex")).toMatchObject({ status: "pending", start, head });
+    expect(pendingBlindReviews(ledger).map((r) => r.stream)).toEqual(["lex"]);
+  });
+
+  it("briefs the reviewer with the goal and the diff only, never the author's notes or plan", () => {
+    const { ledger, start, head } = landed();
+    const brief = blindBrief(ledger, "lex");
+    expect(brief).toContain(`git diff ${start}..${head}`);
+    expect(brief).toContain("- Tabs count as one column (issue #7)");
+    expect(brief).toContain("  - errors name the column");
+    expect(brief).not.toMatch(/NOTES\.md|HANDOFF|\.orchid\/plans/);
+  });
+
+  it("turns each reproduced finding into an inbox task with its evidence, filed as an issue", async () => {
+    const { ledger } = landed();
+    expect(() => recordFinding(ledger, "lex", { title: "x", scenario: "", evidence: "" }, "r1")).toThrow(/failure scenario/);
+    const t = recordFinding(ledger, "lex", { title: "Tabs at the start are dropped", scenario: "A file that starts with a tab loses its first column.", evidence: "$ node -e 'lex(\"\\tx\")'\n[ 'x' ]" }, "r1");
+    expect(t).toMatchObject({ id: "REV-lex-1", status: "inbox", lane: "fix", parent: "T1" });
+    expect(finishBlindReview(ledger, "lex", "r1")).toMatchObject({ status: "done", verdict: "issues", findings: ["REV-lex-1"] });
+    expect(pendingBlindReviews(ledger)).toEqual([]);
+    const gh = new FakeIssueSource();
+    const config: OrchidConfig = { ...DEFAULT_CONFIG, github: { repo: "me/app", label: "orchid", roadmap: false } };
+    await syncGitHub(ledger, config, gh);
+    const issue = [...gh.issues.values()].find((i) => i.title === "Tabs at the start are dropped")!;
+    expect(issue.body).toContain("**Scenario:** A file that starts with a tab loses its first column.");
+    expect(issue.body).toContain("[ 'x' ]");
+  });
+});

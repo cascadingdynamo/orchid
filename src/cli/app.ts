@@ -42,6 +42,9 @@ import { afterMerged, baseOf, currentPr, landedProblem, mergeCallerProblem, open
 import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
 import { clearLanding, landingProof, progressLine, statusLabel } from "../streams/work-state.js";
 import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
+import { formatSelfCheck, selfCheck } from "../ledger/selfcheck.js";
+import { needsReproduction } from "../streams/verify.js";
+import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
 import { landStream } from "../streams/land.js";
 import { revertStream } from "../streams/revert.js";
@@ -436,7 +439,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     refresh();
-    deps.out(`${id}: ${to}`);
+    // Done on a branch is built: the word "done" alone claims more than the gate checked.
+    deps.out(`${id}: ${to === "done" ? statusLabel(p.ledger, p.ledger.getTask(id)!) : to}`);
     return true;
   };
   let taskExit = 0;
@@ -706,7 +710,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const mode = effectiveMode(p.ledger, config, undefined, t);
       const runs = p.ledger.listRuns({ task_id: id, limit: 5 });
       const reviews = p.ledger.listEvents({ kind: "task.reviewed", limit: 100_000 }).filter((e) => e.payload.task === id).slice(-3);
-      if (opts.json) return json({ ...t, mode, runs, reviews: reviews.map((e) => e.payload) });
+      const check = selfCheck(p.ledger, id);
+      if (opts.json) return json({ ...t, state: statusLabel(p.ledger, t), mode, runs, reviews: reviews.map((e) => e.payload), selfcheck: check ?? null });
       deps.out(
         [
           `${t.id}: ${t.title}`,
@@ -715,6 +720,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           t.plan_path ? `Plan: ${t.plan_path}` : "",
           t.depends_on.length ? `Depends on: ${t.depends_on.join(", ")}` : "",
           ...(runs.length ? ["Runs:", ...runs.map((r) => `  #${r.id} ${r.kind} ${r.exit_code === 0 ? "passed" : r.exit_code === null ? "running" : `failed (${r.exit_code})`} on ${r.commit_sha?.slice(0, 10) ?? "?"}${r.clean ? "" : " (dirty tree)"}: ${r.command}`)] : []),
+          ...(check ? formatSelfCheck(check) : t.status === "verifying" || t.status === "done" ? ["Self-check: none recorded."] : []),
           ...(reviews.length ? ["Reviews:", ...reviews.map((e) => `  ${e.payload.adversarial ? "adversarial " : ""}${e.payload.verdict} on ${String(e.payload.commit ?? "?").slice(0, 10)}${e.payload.summary ? `: ${e.payload.summary}` : ""}`)] : []),
         ]
           .filter(Boolean)
@@ -745,6 +751,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   const issuesCommand = program.command("issues").description("Issues on the forge: read one, or sync them as intake (needs github.repo in orchid.config.json and a logged-in gh, glab or tea).");
   registerForgeShowCommands(program, issuesCommand, { deps, open });
+  registerHonestyCommands(program, task, { deps, open, refresh, fail: () => (taskExit = 1) });
   issuesCommand
     .command("sync")
     .description("Pull issues labelled for Orchid in (queued, closes, retitles, milestones, priority:<n>), then file tasks as issues, keep milestones and epics, close finished issues with the PR linked, and update the Projects board.")
@@ -1057,7 +1064,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         branch: opts.branch,
         worktree: opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined,
       });
-      if (opts.status === "merged") afterMerged(p.ledger, name);
+      if (opts.status === "merged") afterMerged(p.ledger, name, p.paths.root);
       refresh();
       deps.out(`${updated.id}: ${updated.status}`);
       const config = opts.status === "merged" ? loadConfig(p.paths.root) : undefined;
@@ -1211,6 +1218,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const next = nextWork(p.ledger, config, p.paths.dir, p.paths.root);
       if (opts.json) return json(next);
       const cmd = config.hookCommand;
+      // Verifiers and blind reviewers are fresh agents of their own, so they never hold up the next step.
+      for (const line of freshAgentWork(p, cmd)) deps.out(line);
       switch (next.action) {
         case "continue": {
           const t = next.task;
@@ -1241,6 +1250,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           const file = next.exists ? next.plan : (draftFor(t.id) ?? next.plan);
           deps.out(
             [
+              ...(needsReproduction(p.ledger, t)
+                ? [`Reproduce issue #${t.issue} first: register an agent (--kind reviewer) and spawn the orchid:verifier subagent, never the implementer. It records \`${cmd} task repro ${t.id} --command "..." --output "..." --test "..."\`, or \`--cant "<why>"\`.`]
+                : []),
               `Plan ${t.id}: ${t.title}${next.waiting ? ` (meanwhile ${next.waiting})` : ""}.`,
               `${next.exists ? "Its plan" : "Orchid drafted its plan from the roadmap"}: ${file}. Check Scope, Risk, Test plan and Files, delete the draft line if there is one, then run:`,
               `${cmd} task ready ${t.id}`,

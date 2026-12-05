@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { landingProof, recordLanding, statusLabel, workState } from "../../src/streams/work-state.js";
+import { landingProof, recordLanding, recordVerification, statusLabel, workState } from "../../src/streams/work-state.js";
+import { taskChecklist } from "../../src/streams/verify.js";
 import { describe, expect, it } from "vitest";
 import { recordBug } from "../../src/bugs/bugs.js";
 import { runCli } from "../../src/cli/app.js";
@@ -29,7 +30,8 @@ Point at the column.
 A form.
 `;
 
-function setup(over: Partial<NonNullable<OrchidConfig["github"]>> = {}, gates: Record<string, "off" | "warn" | "block"> = {}) {
+/** The verifier's check before close has its own tests below; the rest of the record is tested without it. */
+function setup(over: Partial<NonNullable<OrchidConfig["github"]>> = {}, gates: Record<string, "off" | "warn" | "block"> = { close_verify: "off" }) {
   const ledger = new Ledger(":memory:");
   const config: OrchidConfig = { ...DEFAULT_CONFIG, gates, github: { repo: "me/app", label: "orchid", ...over } };
   const gh = new FakeIssueSource();
@@ -52,8 +54,8 @@ function seed(ledger: Ledger) {
 }
 
 describe("GitHub as the record", () => {
-  it("files tasks as issues under milestones and epics, then closes them with the PR linked", async () => {
-    const { ledger, config, gh } = setup();
+  it("files tasks as issues under milestones and epics, then closes them with the PR linked once verified", async () => {
+    const { ledger, config, gh } = setup({}, {});
     seed(ledger);
     const r = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
     expect(r.skipped).toEqual([]);
@@ -100,9 +102,20 @@ describe("GitHub as the record", () => {
     expect(gh.posted.filter((c) => c.number === n1)).toHaveLength(1);
 
     gh.pulls.set("orchid/parser", { number: 40, url: "https://github.com/me/app/pull/40", body: `Closes #${n1}\nCloses #${n2}`, state: "closed", merged: true });
+    // Landed, but no verifier has checked it on main yet: the issues stay open, with what is left said once.
+    const unverified = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
+    expect(unverified.closedIssues).toEqual([]);
+    expect(unverified.unchecked.map((u) => u.task).sort()).toEqual(["T1", "T2"]);
+    expect(gh.posted.at(-1)!.body).toMatch(/^Landed on main \(PR #40\), not verified yet, so this stays open\. Left to check:\n- \[ \] /);
+    await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
+    expect(gh.posted.filter((c) => /not verified yet/.test(c.body))).toHaveLength(2);
+    for (const id of ["T1", "T2"]) {
+      const t = ledger.getTask(id)!;
+      recordVerification(ledger, id, { commit: "f00d", proof: "npm test => 12 passed", actor: "verifier", points: taskChecklist(ledger, t).map((text) => ({ text, ok: true, evidence: "checked" })) });
+    }
     const landed = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
     expect(landed.closedIssues.sort()).toEqual(["T1", "T2"]);
-    expect(workState(ledger, ledger.getTask("T1")!)).toBe("landed");
+    expect(workState(ledger, ledger.getTask("T1")!)).toBe("verified");
     expect(landingProof(ledger, ledger.getTask("T1")!)).toEqual({ label: "PR #40", url: "https://github.com/me/app/pull/40" });
     expect(gh.issues.get(n1)!.labels).not.toContain("orchid:waiting-to-land");
     expect(gh.issues.get(n1)).toMatchObject({ state: "closed", stateReason: "completed" });

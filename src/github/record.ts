@@ -1,7 +1,11 @@
 import { forgeLinks, projectForge, type ForgeLinks } from "../forge/forge.js";
 import { baseOf, remoteOf } from "../streams/merge.js";
 import { gitWorkProbe, revertedBy, taskLanding, tasksInBranch, type Landing, type WorkProbe } from "../streams/landed.js";
-import { recordLanding } from "../streams/work-state.js";
+import { landingProof, recordLanding, verification } from "../streams/work-state.js";
+import { CANT_REPRODUCE_LABEL, cantReproduce, failsReproduction, regressedBy, reopenForRegression, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
+import { baseHead } from "../streams/landed.js";
+import { evidenceLines } from "../streams/blind-review.js";
+import type { CiSource } from "./ci.js";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -47,6 +51,10 @@ export interface RecordResult extends SyncResult {
   unverified: string[];
   /** Done tasks whose issue stays open: their work is not on the default branch yet. */
   waiting: { task: string; branch?: string; pr?: number }[];
+  /** Landed tasks whose issue stays open: the verifier has not checked these points on the default branch. */
+  unchecked: { task: string; points: string[] }[];
+  /** Tasks planned again because CI on the default branch failed in their reproducing test. */
+  regressed: string[];
   /** Tasks linked to an issue their roadmap section already named. */
   linked: string[];
   closedIssues: string[];
@@ -68,6 +76,10 @@ export interface RecordOptions {
   probe?: WorkProbe;
   /** Web links for issues and PRs. Default: GitHub's, for github.repo. */
   links?: ForgeLinks;
+  /** CI on the default branch, to reopen an issue whose reproducing test fails there. */
+  ci?: CiSource;
+  /** The default branch's head, for that check. */
+  baseHead?: string;
 }
 
 /** The options a real sync uses: ROADMAP.md's text, and the configured board (if any). */
@@ -83,6 +95,8 @@ export function recordOptions(root: string, config: OrchidConfig, board?: Projec
     board: board ?? (project && onGitHub ? new GhProjectBoard(project.owner, project.number) : undefined),
     probe: gitWorkProbe(root, remoteOf(config), baseOf(config)),
     links: forge?.links,
+    ci: forge?.ci(),
+    baseHead: baseHead(root, config),
   };
 }
 
@@ -98,7 +112,7 @@ const BOARD_STATUS: Record<Task["status"], string> = {
   dropped: "Done",
 };
 
-function issueBody(task: Task): string {
+function issueBody(task: Task, evidence: string[] = []): string {
   return [
     task.title,
     "",
@@ -106,6 +120,7 @@ function issueBody(task: Task): string {
     task.parent ? `Follow-up to ${task.parent}.` : "",
     task.plan_path ? `Plan: \`.orchid/plans/${task.id}.md\`` : "",
     `Tracked in Orchid as ${task.id}.`,
+    ...evidence,
   ]
     .filter((l, i) => l || i < 2)
     .join("\n")
@@ -150,7 +165,7 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
   const label = gh.label ?? "orchid";
   const pulled = await syncIssues(ledger, source, label);
   const links = options.links ?? forgeLinks("github", gh.repo);
-  const r: RecordResult = { ...pulled, created: [], linked: [], unverified: [], waiting: [], closedIssues: [], reopened: [], milestones: [], epics: [], boardItems: 0, prLinks: [], skipped: [] };
+  const r: RecordResult = { ...pulled, created: [], linked: [], unverified: [], waiting: [], unchecked: [], regressed: [], closedIssues: [], reopened: [], milestones: [], epics: [], boardItems: 0, prLinks: [], skipped: [] };
   // Degrade, don't fail: without write access only the intake runs, and without the project
   // scope the board is left alone. Each is reported once per pass.
   const access = await knownAccess(ledger, source, options.now ?? Date.now());
@@ -204,7 +219,7 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
       const onRecord = t.status === "inbox" ? gh.fileInbox !== false : !!t.roadmap_ref || t.status !== "done";
       if (!onRecord) continue;
       const labels = [label, `lane:${t.lane}`, ...(t.severity !== "normal" ? [`severity:${t.severity}`] : []), ...(t.status !== "inbox" ? [QUEUED_LABEL] : []), ...(t.id.startsWith("BUG-") ? ["bug"] : [])];
-      const issue = await source.create(`${t.title}`, issueBody(t), labels, t.milestone ? milestoneNumbers.get(t.milestone) : undefined);
+      const issue = await source.create(`${t.title}`, issueBody(t, evidenceLines(ledger, t.id)), labels, t.milestone ? milestoneNumbers.get(t.milestone) : undefined);
       ledger.updateTask(t.id, { issue: issue.number });
       // So the pull pass doesn't comment on what is already true.
       ledger.setSetting(`github.status:${t.id}`, t.status);
@@ -234,6 +249,37 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
     }
   });
 
+  // The reproducing test of a closed issue failed in CI on the default branch: the problem is back.
+  if (options.ci?.failures && options.baseHead) {
+    const ci = options.ci;
+    const sha = options.baseHead;
+    await step("regressions", async () => {
+      const watched = ledger.listTasks().filter((t) => t.issue && t.status === "done" && reproduction(ledger, t.id)?.test && ledger.getSetting(`github.closed:${t.id}`));
+      if (!watched.length || ledger.getSetting("github.regressions.sha") === sha) return;
+      const failures = await ci.failures!(sha);
+      ledger.setSetting("github.regressions.sha", sha);
+      for (const t of watched) {
+        const hit = failsReproduction(reproduction(ledger, t.id), failures);
+        if (!hit) continue;
+        reopenForRegression(ledger, t, sha, hit);
+        r.regressed.push(t.id);
+      }
+    });
+  }
+
+  // Issues the verifier could not reproduce, filed by someone other than the owner: one label, one comment.
+  await step("not reproduced", async () => {
+    for (const t of ledger.listTasks()) {
+      const cant = cantReproduce(ledger, t.id);
+      if (!t.issue || !cant || cant.ownerFiled || ledger.getSetting(`github.cantrepro:${t.id}`)) continue;
+      ledger.setSetting(`github.cantrepro:${t.id}`, "1");
+      // Left open for the reporter to add detail; the close pass must not close it as not planned.
+      ledger.setSetting(`github.closed:${t.id}`, "cant-reproduce");
+      await source.addLabels(t.issue, [CANT_REPRODUCE_LABEL]);
+      await source.comment(t.issue, `Not reproduced, so Orchid is not working on this: ${cant.why} Add the steps that show it, and the owner can queue it again.`);
+    }
+  });
+
   // A task Orchid closed that is open again (a bug that came back, a reverted task): reopen its issue.
   await step("reopening", async () => {
     for (const t of ledger.listTasks()) {
@@ -251,7 +297,9 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
       const issue = await source.get(t.issue);
       if (issue?.state !== "closed" && !revertNote) continue;
       if (issue?.state === "closed") await source.update(t.issue, { state: "open" });
-      await source.comment(t.issue, revertNote ? `Reopened: the work for ${t.id} was reverted in [PR #${reverted.pr}](${reverted.url}), so it is ${t.status} again in Orchid.` : `Reopened: ${t.id} is ${t.status} again in Orchid.`);
+      const regressed = regressedBy(ledger, t.id);
+      const why = regressed ? ` CI on ${baseOf(config)} failed in its reproducing test ${regressed.test ?? ""} on ${regressed.sha.slice(0, 10)}${regressed.url ? ` (${regressed.url})` : ""}.` : "";
+      await source.comment(t.issue, revertNote ? `Reopened: the work for ${t.id} was reverted in [PR #${reverted.pr}](${reverted.url}), so it is ${t.status} again in Orchid.` : `Reopened: ${t.id} is ${t.status} again in Orchid.${why}`);
       r.reopened.push(t.issue);
     }
   });
@@ -332,6 +380,22 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
         continue;
       }
       const issue = await source.get(t.issue);
+      // Landed is not enough: a fresh verifier re-runs the proof on the default branch and checks
+      // every point of the issue first. What is left keeps the issue open, said once.
+      if (t.status === "done" && gateMode(config, "close_verify") !== "off" && issue?.state === "open") {
+        const left = uncheckedPoints(ledger, t, taskChecklist(ledger, t, issue.body));
+        if (left.length) {
+          r.unchecked.push({ task: t.id, points: left });
+          const sig = left.join("\n");
+          if (ledger.getSetting(`github.unchecked:${t.id}`) !== sig) {
+            ledger.setSetting(`github.unchecked:${t.id}`, sig);
+            const proof = landingProof(ledger, t, links.commit);
+            const v = verification(ledger, t.id);
+            await source.comment(t.issue, `Landed on ${base}${proof ? ` (${proof.label})` : ""}, not verified yet, so this stays open.${v ? ` The verifier checked ${v.commit.slice(0, 10)}.` : ""} Left to check:\n${left.map((p) => `- [ ] ${p}`).join("\n")}`);
+          }
+          continue;
+        }
+      }
       ledger.setSetting(`github.closed:${t.id}`, t.status);
       if (!issue || issue.state === "closed") continue;
       if (t.status === "done" && evidence) {
