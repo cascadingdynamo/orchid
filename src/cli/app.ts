@@ -3,6 +3,7 @@ import { streamSandbox } from "../sandbox/sandbox.js";
 import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
 import { registerActorCommands } from "./actors.js";
+import { registerUndoCommands } from "./undo.js";
 import { actorRuns, idleRefusal, isIdle } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
@@ -2030,6 +2031,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   registerReleaseCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
   registerOpsCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
   registerActorCommands(program, { deps, open, json });
+  registerUndoCommands(program, { deps, open });
 
   program
     .command("skills")
