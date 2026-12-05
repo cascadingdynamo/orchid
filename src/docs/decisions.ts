@@ -1,3 +1,4 @@
+import { isYes } from "../ledger/questions.js";
 import "../config.js";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -176,7 +177,6 @@ export function markDistinct(root: string, config: DocsConfig, a: string, b: str
 // ---- merges ------------------------------------------------------------------
 
 export const MERGE_DRAFTS = ".orchid/decisions/drafts";
-const YES = /^(y|yes|approve|approved|ok)$/i;
 
 export interface MergeRequest {
   id: string;
@@ -221,7 +221,7 @@ export function applyMerges(ledger: Ledger, root: string, config: DocsConfig, no
     const raw = ledger.getSetting(mergeKey(q.agent_id.slice("decision-merge:".length)));
     const r = raw ? (JSON.parse(raw) as MergeRequest) : undefined;
     if (!r || r.status !== "asked" || r.question !== q.id) continue;
-    if (q.status !== "answered" || !YES.test((q.answer ?? "").trim())) {
+    if (q.status !== "answered" || !isYes(q.answer ?? "")) {
       ledger.setSetting(mergeKey(r.id), JSON.stringify({ ...r, status: "refused" }));
       continue;
     }

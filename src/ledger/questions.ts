@@ -94,3 +94,6 @@ export function pollAnswer(q: { options: string[]; default_answer: string | null
   const picked = q.multi ? q.options.filter((_, i) => (counts[i] ?? 0) > 0) : top.slice(0, 1);
   return { answer: picked.join(", "), voted: true };
 }
+
+/** A yes to a confirm question. */
+export const isYes = (answer: string | null | undefined) => /^(y|yes|approve|approved|ok)$/i.test((answer ?? "").trim());

@@ -63,7 +63,7 @@ describe("decisions as data", () => {
     const err: string[] = [];
     const cli = (env: NodeJS.ProcessEnv, ...a: string[]) => runCli(a, { cwd: repo, env, out: () => undefined, err: (s) => err.push(s) });
     expect(await cli({ ORCHID_ROLE: "worker" }, "adr", "add", "Retry policy", "--decision", "Failed jobs retry three times with exponential backoff.", "--topic", "job retries")).toBe(1);
-    expect(err.join("\n")).toMatch(/may repeat or contradict:[\s\S]*- 2026-12-01-retries \(same topic "job retries"\)/);
+    expect(err.join("\n")).toMatch(/\[decisions\].*may repeat or contradict:.*2026-12-01-retries \(same topic "job retries"\)/);
     expect(await cli({ ORCHID_ROLE: "worker" }, "adr", "add", "Retry policy", "--decision", "Failed jobs retry three times with exponential backoff.", "--topic", "job retries", "--reason", "replaces both; a merge follows")).toBe(0);
   });
 });

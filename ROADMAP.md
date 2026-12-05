@@ -16,6 +16,7 @@ covered by tests (or, where it needs real Discord or a real Claude session, list
 | 8 | GitHub as the record | Built and tested with fakes (PR 4): tasks and inbox filed as issues, phases as milestones with epic issues, optional Projects board, ADR issues, PR links gate, generated ROADMAP.md. Needs a run against a real repository with `orchid github doctor`. |
 | 9 | Live updates, plugin, maintenance | Built and tested offline (PR 6): `orchid update` with a keeper and rollback, Orchid as a Claude Code plugin, skills in sessions, gate modes per stream and task, budgets and ratchets, the weekly sweep and poll, doc staleness and size checks, `orchid setup` and `orchid doctor`. Needs a local test. |
 | 10 | Releases, projects, identity, other hosts | Built and tested offline (PR 8): versions from commits with presets and `orchid release`, Discord channels by id in a category, one account across projects, the visual identity gate, `git init` in setup, release-tag updates offered on Discord, `orchid adopt`, and GitLab (glab) and Gitea/Forgejo (tea) beside GitHub. Needs a run against a real GitLab and Codeberg repository. |
+| 11 | Building well and running day to day | Built and tested offline (PR 8): specs and acceptance gates, the warn-mode standard, modularity and comment checks, lean docs, adopt foundations; scheduled jobs with a usage forecast, sandboxed streams, skill management, archive-not-delete, `orchid recall`, decisions as data. Needs a local test (below). |
 
 ## 1. Hello from Discord
 
@@ -80,25 +81,5 @@ without help. Milestones and epics came later, through GitHub (phase 8). Not bui
 
 ## Test locally
 
-Everything above runs offline against fakes. These need the real thing:
-
-1. **Discord (phases 1 and 5).** Run `orchid setup --discord` (see docs/guide/discord.md),
-   then `orchid supervise`, and try every slash command, a question button, and a task post.
-2. **Hooks (phase 3).** Run `orchid init` in a real repo, start Claude Code there, and
-   check the orchestrator's first message shows it knows the ledger. Register a worker,
-   type `/clear`, and check the fresh session still knows about it.
-3. **Supervisor (phase 4).** Run `orchid supervise` on a real roadmap for a few hours and
-   check the #alerts channel shows several context resets with orchestrator-written
-   checkpoints, and that no work is lost across them.
-4. **SDK details.** The Agent SDK adapter (`src/supervisor/sdk.ts`) and the discord.js
-   adapter (`src/discord/discordjs.ts`) are type-checked against the installed packages
-   but have never talked to the real services.
-5. **Phase 9.** On a fresh machine: install from GitHub and run `orchid setup` and
-   `orchid doctor`. Then run `orchid update` under `orchid supervise` across a task
-   boundary, and break a build on purpose to see the rollback. Check that `orchid skills`
-   lists the plugin's skills and that a supervised worker can use a project skill. Run
-   `orchid health baseline` and `orchid docs check` on kinetic (read only) and compare
-   with its own `docs:check`.
-6. **Phase 10.** With `glab` logged in, point `github.repo` at a scratch GitLab project and run
-   `orchid github doctor`, `orchid issues sync --dry-run`, then `--apply`; do the same on
-   Codeberg with `tea`. Cut a release with `orchid release` on each.
+Everything runs offline against fakes. What needs the real thing, per phase, and the known
+gaps: [docs/guide/test-locally.md](docs/guide/test-locally.md).

@@ -1,3 +1,4 @@
+import { isYes } from "../ledger/questions.js";
 import type { Ledger } from "../ledger/ledger.js";
 import type { Shell } from "../update/update.js";
 import type { ReleaseConfig } from "./config.js";
@@ -73,7 +74,6 @@ export function proposeReleases(o: { ledger: Ledger; config: ReleaseConfig; root
   return asked;
 }
 
-const YES = /^(y|yes|approve|approved|ok)$/i;
 
 /** Move answered proposals on: approved ones are returned to release, refused ones are closed. */
 export function approvedProposals(ledger: Ledger): Proposal[] {
@@ -83,7 +83,7 @@ export function approvedProposals(ledger: Ledger): Proposal[] {
     if (p.status !== "asked" || p.question === undefined) continue;
     const q = ledger.getQuestion(p.question);
     if (!q || q.status === "open") continue;
-    if (q.status === "answered" && YES.test((q.answer ?? "").trim())) {
+    if (q.status === "answered" && isYes(q.answer ?? "")) {
       p.status = "approved";
       out.push(p);
     } else p.status = "declined";

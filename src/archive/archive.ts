@@ -1,3 +1,4 @@
+import { isYes } from "../ledger/questions.js";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
@@ -13,7 +14,6 @@ import type { Ledger } from "../ledger/ledger.js";
  */
 
 export const ARCHIVE_DIR = ".archive";
-const YES = /^(y|yes|approve|approved|ok)$/i;
 
 export interface ArchiveRequest {
   id: string;
@@ -44,7 +44,8 @@ export function listArchiveRequests(ledger: Ledger): ArchiveRequest[] {
   });
 }
 
-function save(ledger: Ledger, r: ArchiveRequest) {
+/** Store a request (also for callers that ask their own question, such as turning a plugin off). */
+export function saveRequest(ledger: Ledger, r: ArchiveRequest) {
   ledger.setSetting(key(r.id), JSON.stringify(r));
   if (!ids(ledger).includes(r.id)) ledger.setSetting(INDEX, JSON.stringify([...ids(ledger), r.id]));
 }
@@ -79,7 +80,7 @@ export function requestArchive(
     text: `Archive ${shown}? Reason: ${input.reason.trim()}${input.detail ? `\n${input.detail}` : ""}\nNothing is deleted: the files move to ${ARCHIVE_DIR}/ with a note of why.`,
   });
   const r: ArchiveRequest = { id, paths, reason: input.reason.trim(), by: input.by, kind: input.kind ?? "file", after: input.after, question: q.id, status: "asked" };
-  save(ledger, r);
+  saveRequest(ledger, r);
   ledger.logEvent("archive.requested", { id, paths, reason: r.reason, kind: r.kind, question: q.id }, input.by);
   return r;
 }
@@ -132,14 +133,14 @@ export function applyApproved(ledger: Ledger, root: string, hooks: { after?: (r:
     if (r.status !== "asked" || r.question === undefined) continue;
     const q = ledger.getQuestion(r.question);
     if (!q || q.status === "open") continue;
-    if (q.status !== "answered" || !YES.test((q.answer ?? "").trim())) {
-      save(ledger, { ...r, status: "refused" });
+    if (q.status !== "answered" || !isYes(q.answer ?? "")) {
+      saveRequest(ledger, { ...r, status: "refused" });
       ledger.logEvent("archive.refused", { id: r.id, paths: r.paths }, "owner");
       continue;
     }
     const to = moveToArchive(root, r.paths, { reason: r.reason, by: r.by }, now);
     const next = { ...r, status: "archived" as const, archived_to: to };
-    save(ledger, next);
+    saveRequest(ledger, next);
     hooks.after?.(next);
     ledger.logEvent("archive.done", { id: r.id, paths: r.paths, to, kind: r.kind }, "owner");
     done.push(next);

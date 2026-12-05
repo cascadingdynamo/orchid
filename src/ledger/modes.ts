@@ -1,3 +1,4 @@
+import { isYes } from "./questions.js";
 import { gateMode, WARN_BY_DEFAULT, type Enforcement, type OrchidConfig } from "../config.js";
 import type { Ledger, Task } from "./ledger.js";
 
@@ -54,7 +55,6 @@ function setLevel<M extends { default?: string; gates: Record<string, string> }>
   else m.gates[gate] = mode;
 }
 
-const YES = /^(y|yes|approve|approved|ok)$/i;
 
 /** A stream's modes, with any loosening the owner has since approved applied (and refusals dropped). */
 export function streamModes(ledger: Ledger, streamId: string): StreamModes {
@@ -66,7 +66,7 @@ export function streamModes(ledger: Ledger, streamId: string): StreamModes {
     if (!q || q.status === "open") continue;
     m.pending = m.pending.filter((x) => x !== p);
     changed = true;
-    if (q.status === "answered" && YES.test((q.answer ?? "").trim())) {
+    if (q.status === "answered" && isYes(q.answer ?? "")) {
       const from = p.gate === ALL ? m.default : m.gates[p.gate];
       setLevel(m, p.gate, p.mode);
       ledger.logEvent("gates.changed", { stream: streamId, gate: p.gate, from: from ?? null, to: p.mode, by: p.by, approved: `question #${p.question}` }, "owner");

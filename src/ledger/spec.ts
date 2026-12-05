@@ -1,3 +1,5 @@
+import { isYes } from "./questions.js";
+import { TEST_FILE } from "../maintenance/diff.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -132,14 +134,13 @@ export function specGate(ledger: Ledger, config: OrchidConfig, task: Task, planF
   }
   if (effectiveMode(ledger, config, "spec", { ...task, risk: (risk ?? task.risk) as Task["risk"] }) === "strict") {
     const q = ledger.listQuestions().filter((x) => x.agent_id === specTag(task.id)).at(-1);
-    if (!q || q.status !== "answered" || !/^(y|yes|approve|approved|ok)$/i.test((q.answer ?? "").trim())) {
+    if (!q || q.status !== "answered" || !isYes(q.answer)) {
       return { ok: false, gate: "spec", reason: `${task.id} is strict, so the owner approves its spec first${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.` };
     }
   }
   return undefined;
 }
 
-const TEST_FILE = /(^|\/)(test|tests|__tests__|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$/;
 
 /** Test files the branch added or changed since it left main. */
 export function changedTests(cwd: string, base?: string): string[] | undefined {
