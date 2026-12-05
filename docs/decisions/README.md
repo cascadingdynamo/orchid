@@ -58,6 +58,7 @@ gives each one's line, and `orchid docs find <topic>` returns the matching secti
 - 2026-12-05 [Archive, never delete](2026-12-05-archive-never-delete.md): Orchid deletes nothing: files move to .archive/ once the owner approves. (all)
 - 2026-12-05 [Comment hygiene: comments say why](2026-12-05-comment-hygiene.md): Change-log comments, commented-out code, unlinked TODOs, stale comments and comment growth are flagged. (all)
 - 2026-12-05 [Decisions as data](2026-12-05-decisions-as-data.md): Decisions carry topic and status, so duplicates and conflicts are found in code and merged with approval. (all)
+- 2026-12-05 [Discord after the first real run](2026-12-05-discord-after-the-first-real-run.md): Owner messages acknowledged, one Waiting on you message, one question per decision, owner actions as buttons, no silent defaults, links, tags, edits and answer changes in windows. (src/discord, src/ledger)
 - 2026-12-05 [Discord channels by id, in a category](2026-12-05-discord-channels-by-id-in-a-category.md): Discord channels by id, in a category. Marc asked whether Orchid uses channel ids and wanted its channels in a category.
 - 2026-12-05 [Git required, setup offers git init](2026-12-05-git-required-setup-offers-git-init.md): Git required, setup offers git init. Marc: encourage git at a minimum; GitHub optional.
 - 2026-12-05 [Lean doc retrieval: find the part, not the file](2026-12-05-lean-doc-retrieval.md): Agents find docs by description and section instead of loading whole files; one decision per file. (docs)
