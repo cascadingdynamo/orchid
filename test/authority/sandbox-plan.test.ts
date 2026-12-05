@@ -138,3 +138,16 @@ describe("per-command approvals", () => {
     expect((await awaitApproval(l, ask("rm -rf build"), { waitMs: 30, pollMs: 5 })).status).toBe("denied");
   });
 });
+
+describe("orchid stream open", () => {
+  it("makes the stream's worktree with its admin folder outside .git/worktrees", async () => {
+    const { runCli } = await import("../../src/cli/app.js");
+    const root = tempRepo();
+    const wt = path.join(worktreesRoot(root), "parser");
+    const err: string[] = [];
+    await runCli(["stream", "open", "parser", "--branch", "orchid/parser", "--worktree", wt], { cwd: root, env: {}, out: () => {}, err: (t) => err.push(t) });
+    expect(err.join("")).toBe("");
+    expect(path.dirname(adminOf(wt)!)).toBe(path.join(worktreesRoot(root), ".git-admin"));
+    expect(git(wt, "branch", "--show-current").trim()).toBe("orchid/parser");
+  });
+});

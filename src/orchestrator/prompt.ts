@@ -1,3 +1,4 @@
+import { worktreesRoot } from "../authority/sandbox.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
@@ -44,6 +45,9 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     `  at most one editing agent at a time (\`${cmd} stream open|list|update|note\`). Each worker you spawn reads its`,
     "  stream's notes file and its task's plan first; tell it so, and tell it to add what it learns with",
     `  \`${cmd} stream note <stream> "..."\`. ${landing(cmd, prRequired(root, config).on)}`,
+    `- Let Orchid make each stream's worktree: \`${cmd} stream open <name> --branch <b> --worktree ${worktreesRoot(root)}/<name>\`.`,
+    "  Agents' commands run in an OS sandbox that cannot add git worktrees,",
+    "  write the main checkout or reach other sites than the package registry; see docs/guide/sandbox.md.",
     `- Before spawning a worker, register it: \`${cmd} agent register --role worker --task <id> [--worktree <path> --branch <b>]\`.`,
     "  Put the printed id in the Agent tool's prompt as `[orchid:<id>]`, or the spawn is refused. Spawn it with the",
     "  role subagent from Orchid's plugin: `orchid:implementer` for a task, `orchid:reviewer` at verifying (depth by",
