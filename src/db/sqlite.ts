@@ -1,4 +1,25 @@
-import { DatabaseSync } from "node:sqlite";
+import { createRequire } from "node:module";
+import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
+
+/**
+ * Load node:sqlite without its one-time "SQLite is an experimental feature" warning, which
+ * Node 22 prints to stderr on first load (24 and later do not). Every other warning still shows.
+ */
+function loadSqlite(): typeof import("node:sqlite") {
+  const emit = process.emitWarning;
+  process.emitWarning = function (this: NodeJS.Process, warning: string | Error, ...rest: unknown[]) {
+    const text = typeof warning === "string" ? warning : warning.message;
+    if (/SQLite is an experimental feature/.test(text)) return;
+    return (emit as (...a: unknown[]) => void).call(this, warning, ...rest);
+  } as typeof process.emitWarning;
+  try {
+    return createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+  } finally {
+    process.emitWarning = emit;
+  }
+}
+
+const { DatabaseSync } = loadSqlite();
 
 /**
  * Orchid's one way to open SQLite. It wraps Node's built-in `node:sqlite`, so installing Orchid
@@ -22,7 +43,7 @@ export type Transaction<A extends unknown[], T> = ((...args: A) => T) & {
 };
 
 export default class Database {
-  readonly raw: DatabaseSync;
+  readonly raw: DatabaseSyncType;
   private savepoints = 0;
 
   constructor(file: string) {

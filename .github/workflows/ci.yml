@@ -18,6 +18,10 @@ jobs:
     name: ${{ matrix.os }} · Node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    # Windows runs on every push so its state stays visible, but does not block yet: Orchid was
+    # never tested there before CI existed. Tracked in the Windows support issue; remove this
+    # line once Windows is green.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
