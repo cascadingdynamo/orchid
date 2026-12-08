@@ -1,9 +1,23 @@
 import { setTaskKind } from "../ledger/spec.js";
 import { kindMix } from "../streams/spike.js";
+import { rememberGit } from "./evidence.js";
 import { NEXT_RELEASE } from "./goals.js";
 import { recordServes, setFoundBy, TASK_ADMITTED } from "./record.js";
 import { admitAgentTask, followUpsTag, judgeServes, noteAgentFinding } from "./serves.js";
 export function fileTask(ledger, input) {
+    // Git before the write lock (#317): the evidence rule asks git about the red commit, so it is
+    // judged once here, outside the transaction, keeping git's answers; inside, the whole judgment and
+    // the claim run again under the lock from those answers, and a git question the first look did
+    // not ask is answered "cannot tell" (evidence.ts rememberGit), so git never runs while it is held.
+    const ctx = rememberGit(input.ctx);
+    const judge = (dry) => {
+        const t = input.task;
+        const claim = input.serves ?? (t.milestone ? `goal:${t.milestone}` : undefined);
+        return admitAgentTask(ledger, ctx, { task: t.id, serves: claim, repro: input.repro, observed: input.observed, wanted: t.status ?? "inbox", milestone: t.milestone, parent: t.parent, kind: input.kind ?? "normal", stream: t.stream_id, hold: input.hold, dry });
+    };
+    if (input.by.agent)
+        judge(true);
+    ctx.git.sealed = true;
     return ledger.transaction(() => {
         const t = input.task;
         if (ledger.getTask(t.id))
@@ -15,8 +29,7 @@ export function fileTask(ledger, input) {
         let admitted;
         let hint;
         if (input.by.agent) {
-            const claim = input.serves ?? (milestone ? `goal:${milestone}` : undefined);
-            const a = admitAgentTask(ledger, input.ctx, { task: t.id, serves: claim, repro: input.repro, observed: input.observed, wanted: status ?? "inbox", milestone, parent: t.parent, kind: input.kind ?? "normal", stream, hold: input.hold });
+            const a = judge(false);
             if (a.note)
                 return { note: noteAgentFinding(ledger, t.title, input.by.noteAs ?? input.by.id, a.note) };
             status = input.hold ? "inbox" : a.status;

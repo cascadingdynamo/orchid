@@ -298,6 +298,15 @@ export const MIGRATIONS = [
   CREATE INDEX IF NOT EXISTS agents_worktree ON agents (worktree_path);
   `,
     },
+    // Runs by commit (#286 D2, #317): admission and `orchid ci sync` look up every run on one commit
+    // (ledger.ts runsOnCommit, evidence.ts forgeRunsOn), and the flaky check reads runs on it too,
+    // without scanning all of history. An index only, IF NOT EXISTS: no row changes.
+    {
+        name: "runs-commit-index",
+        sql: `
+  CREATE INDEX IF NOT EXISTS runs_commit ON runs (commit_sha);
+  `,
+    },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 /** The ledger's schema version, without migrating it. */

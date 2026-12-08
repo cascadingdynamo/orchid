@@ -1,6 +1,22 @@
 import { bugHits, isFlaky } from "../bugs/bugs.js";
 import { spawnGit } from "../git/daemon-git.js";
 import { baseHead, remoteOf } from "../streams/landed.js";
+/** `ctx` with a fresh store of git's answers (GitAnswers). */
+export function rememberGit(ctx) {
+    return { ...ctx, git: { answers: new Map(), sealed: false } };
+}
+function askGit(ctx, key, ask, cannotTell) {
+    const kept = ctx.git;
+    if (!kept)
+        return ask();
+    if (kept.answers.has(key))
+        return kept.answers.get(key);
+    if (kept.sealed)
+        return cannotTell;
+    const answer = ask();
+    kept.answers.set(key, answer);
+    return answer;
+}
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const forgeKey = (runId) => `run.forge:${runId}`;
 /**
@@ -25,9 +41,11 @@ function forgeMark(ledger, runId) {
 export function isForgeRun(ledger, r) {
     return r.kind === "ci" && !!r.commit_sha && forgeMark(ledger, r.id)?.sha === r.commit_sha;
 }
-function isAncestor(cwd, sha, ref) {
-    const r = spawnGit(["-C", cwd, "merge-base", "--is-ancestor", sha, ref], { stdio: "ignore" });
-    return r.status === 0 ? true : r.status === 1 ? false : undefined;
+function isAncestor(ctx, cwd, sha, ref) {
+    return askGit(ctx, `ancestor\0${cwd}\0${sha}\0${ref}`, () => {
+        const r = spawnGit(["-C", cwd, "merge-base", "--is-ancestor", sha, ref], { stdio: "ignore" });
+        return r.status === 0 ? true : r.status === 1 ? false : undefined;
+    }, undefined);
 }
 /**
  * Whether `sha` is in the stream's branch: the copy brought back to the main checkout, the forge's
@@ -37,16 +55,16 @@ function onStreamBranch(ctx, ledger, streamId, sha) {
     const stream = ledger.getStream(streamId);
     if (!stream?.branch)
         return false;
-    if (isAncestor(ctx.root, sha, `refs/heads/${stream.branch}`))
+    if (isAncestor(ctx, ctx.root, sha, `refs/heads/${stream.branch}`))
         return true;
-    if (isAncestor(ctx.root, sha, `refs/remotes/${remoteOf(ctx.config)}/${stream.branch}`))
+    if (isAncestor(ctx, ctx.root, sha, `refs/remotes/${remoteOf(ctx.config)}/${stream.branch}`))
         return true;
-    return !!stream.worktree && isAncestor(stream.worktree, sha, `refs/heads/${stream.branch}`) === true;
+    return !!stream.worktree && isAncestor(ctx, stream.worktree, sha, `refs/heads/${stream.branch}`) === true;
 }
 /** Whether `sha` is on the default branch already; yes when this checkout cannot tell, so an unknown base proves nothing. */
 function onBase(ctx, sha) {
-    const base = baseHead(ctx.root, ctx.config);
-    return !base || isAncestor(ctx.root, sha, base) !== false;
+    const base = askGit(ctx, "base", () => baseHead(ctx.root, ctx.config), undefined);
+    return !base || isAncestor(ctx, ctx.root, sha, base) !== false;
 }
 /**
  * Why run `r` does not prove a failure in stream `stream`'s work, or undefined when it does. This
@@ -71,16 +89,17 @@ export function whyNotEvidence(ledger, ctx, r, stream) {
     return undefined;
 }
 /**
- * What a proving run is evidence of: the red commit of a stream, `<stream>:<commit>`. Every run
- * with the same identity is the same evidence, whichever task or sync recorded it (#317: one red
- * commit synced as no task, as P1 and as P2 made three runs). Admission claims this, never a run id.
+ * What a proving run is evidence of: its red commit. Every run on the same commit is the same
+ * evidence, whichever task, sync or stream recorded it (#317: one red commit synced as no task, as
+ * P1 and as P2 made three runs; relabelled under a second stream it made two claims). Admission
+ * claims this, never a run id; that the run's stream is the parent's is checked by whyNotEvidence.
  */
 export function evidenceIdentity(r) {
-    return `${r.stream_id ?? ""}:${r.commit_sha ?? ""}`;
+    return r.commit_sha ?? "";
 }
-/** The forge runs `orchid ci sync` recorded on `sha` for stream `stream`, under any task, oldest first. */
-export function forgeRunsOn(ledger, stream, sha) {
-    return ledger.runsOnCommit(sha).filter((r) => (r.stream_id ?? null) === (stream ?? null) && isForgeRun(ledger, r));
+/** The forge runs `orchid ci sync` recorded on `sha`, under any task or stream, oldest first. */
+export function forgeRunsOn(ledger, sha) {
+    return ledger.runsOnCommit(sha).filter((r) => isForgeRun(ledger, r));
 }
 /** A failed run for people: "CI failed on 1a2b3c4 (run #42)", or "`npm test` failed on ..." for any other run. */
 export function describeFailure(r) {

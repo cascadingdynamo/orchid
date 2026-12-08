@@ -92,10 +92,12 @@ function notTheOwners(ledger, ref) {
  * admission set or the kind is worked out from (milestone, roadmap_ref). Each path that changes one
  * asks record.ts admittedLock inside the same write transaction as its write: `task kind` and the
  * spike switch through spike.ts kindLockReason, `task update` for milestone and roadmap_ref,
- * recordServes for serves, `stream open --task` for stream; no command changes parent.
+ * recordServes for serves, record.ts assignStream (record.ts streamLock) for stream; no command
+ * changes parent.
  *
- * Orchid's own bookkeeping may still move these, as before admission: a failed landing or
- * verification puts the task back to planned with no stream (landed.ts, verify.ts). The GitHub
+ * Orchid's own bookkeeping may still move these, as before admission: a landed revert or a
+ * regression puts the task back to planned with no stream (landed.ts, verify.ts), and the stream is
+ * frozen only while it has one, so it may start again in a new stream. The GitHub
  * issue sync (github/issues.ts) takes a linked issue's title and milestone from GitHub; it is
  * trusted as the owner, since only the owner (and collaborators they chose) can edit the repo's
  * issues, and an agent's sandbox has no GitHub login to do it with.
@@ -155,7 +157,7 @@ export function admissionFor(ledger, ctx, facts) {
  * no other task. The owner approved that goal and the parent's work, so finishing it lies within
  * that approval. Citing a parent, or calling itself a fix, is not enough: anything else still
  * waits for Promote. `kind` is the task's final kind, worked out before this is asked; with
- * `hold` (Idle) nothing is admitted and no run is claimed.
+ * `hold` (Idle) nothing is admitted and no run is claimed; with `dry` nothing is claimed.
  */
 export function admitAgentTask(ledger, ctx, input) {
     const verdict = judgeServes(ledger, input, false, ctx);
@@ -172,7 +174,7 @@ export function admitAgentTask(ledger, ctx, input) {
         const { admitted, why } = admissionFor(ledger, ctx, { kind: input.kind, serves: verdict.record, parent: input.parent, stream: input.stream });
         if (!admitted)
             return wait(why);
-        const taken = claimEvidence(ledger, admitted.claims, input.task);
+        const taken = input.dry ? undefined : claimEvidence(ledger, admitted.claims, input.task);
         if (taken)
             return wait(taken);
         return { status: "planned", milestone: admitted.goal, record: verdict.record, admitted };

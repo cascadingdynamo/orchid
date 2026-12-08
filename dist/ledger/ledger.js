@@ -464,6 +464,8 @@ export class Ledger {
         return this.db.transaction(() => {
             if (this.getStream(input.id))
                 throw new Error(`Stream ${input.id} already exists`);
+            if (status !== "merged" && status !== "dropped")
+                this.requireOwnBranch(input.id, input.branch);
             const ts = this.ts();
             this.db
                 .prepare(`INSERT INTO streams (id, display_name, lane, status, branch, worktree, milestone, owned_paths, depends_on, created_at, updated_at)
@@ -490,6 +492,9 @@ export class Ledger {
             }
             if (Object.keys(changes).length === 0)
                 return before;
+            const status = changes.status ?? before.status;
+            if (("branch" in changes || "status" in changes) && status !== "merged" && status !== "dropped")
+                this.requireOwnBranch(id, changes.branch ?? before.branch);
             const params = { ...changes, updated_at: this.ts(), id };
             for (const f of ["owned_paths", "depends_on"])
                 if (params[f])
@@ -499,6 +504,20 @@ export class Ledger {
             this.event("stream.updated", { id, to: changes });
             return this.getStream(id);
         })();
+    }
+    /**
+     * One branch belongs to one live stream (#317): two streams on one branch would make one piece of
+     * work two streams' (its runs, its evidence, its landing). A merged or dropped stream's branch is
+     * free again. Asked inside addStream's and updateStream's own transactions.
+     */
+    requireOwnBranch(id, branch) {
+        if (!branch)
+            return;
+        const holder = this.db
+            .prepare("SELECT id FROM streams WHERE branch = ? AND id != ? AND status NOT IN ('merged', 'dropped') LIMIT 1")
+            .get(branch, id);
+        if (holder)
+            throw new Error(`Branch ${branch} is stream ${holder.id}'s; one branch belongs to one stream. Use another branch, or work in stream ${holder.id}.`);
     }
     getStream(id) {
         const row = this.db.prepare("SELECT * FROM streams WHERE id = ?").get(id);

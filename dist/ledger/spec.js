@@ -61,9 +61,11 @@ export function planApproval(ledger, taskId) {
 }
 /**
  * A line under ## Files that only names a path: `- src/a.ts`, `` `lib/b.js` ``, `* c.md`. It must
- * look like one (a folder, an extension or a glob), so a lone word such as "Everything" counts.
+ * look like one (a folder, an extension or a glob), so a lone word such as "Everything" counts, and
+ * not be prose shaped as a path (`also/rewrite/the/session/store`): the same rule as a test
+ * command's path argument (proseAsPath, #317 class 5).
  */
-const isBarePath = (line) => /^[\w./@*{}[\]+~-]+$/.test(line) && /\/|\.\w+$|\*/.test(line);
+const isBarePath = (line) => /^[\w./@*{}[\]+~-]+$/.test(line) && /\/|\.\w+$|\*/.test(line) && !proseAsPath(line);
 /** Shell operators, and a backtick inside the command: any of them makes a line more than one configured command. */
 const SHELL_OPERATOR = /&&|\|\||[;|&<>`]|\$\(/;
 /**
@@ -96,22 +98,38 @@ function subcommandWords(configured, words) {
     return 0;
 }
 /**
- * Folders and names a test path is made of: a path of nothing but plain words is prose shaped as a
- * path (`also/rewrite/the/session/store`), unless one of its words is one of these.
+ * Folders and names a project path is made of: a path of nothing but plain words is prose shaped as
+ * a path (`also/rewrite/the/session/store`), unless one of its words is one of these.
  */
-const TEST_PATH_WORDS = new Set("test tests spec specs __tests__ e2e unit integration src lib fixtures".split(" "));
-/** A file extension a test path ends in: left out before its words are read. */
-const CODE_EXTENSION = /\.(?:[cm]?[jt]sx?|py|rs|go|cs|java|kt|rb|php|swift|c|cc|cpp|h|hpp|json|snap)$/;
-/** Whether `token`, a path, is only plain words (two letters or more, no digits or `_`): prose shaped as a path. */
+const PATH_WORDS = new Set("test tests spec specs __tests__ e2e unit integration src lib fixtures docs".split(" "));
+/** A file extension a path ends in: left out before its words are read. */
+const FILE_EXTENSION = /\.(?:[cm]?[jt]sx?|py|rs|go|cs|java|kt|rb|php|swift|c|cc|cpp|h|hpp|json|snap|mdx?|txt|ya?ml|toml|css|scss|html|sql)$/;
+/** A path's words, its file extension and any `:test` suffix left out, and whether it had an extension. */
+function pathWords(token) {
+    const bare = token.replace(/:.*$/, "");
+    return { words: bare.replace(FILE_EXTENSION, "").split(/[/.]/).filter(Boolean), named: FILE_EXTENSION.test(bare) };
+}
+/** A plain word (two letters or more, no digits or `_`) that is not a project folder word (PATH_WORDS). */
+const plainWord = (w) => /^[a-z]{2,}$/i.test(w) && !PATH_WORDS.has(w.toLowerCase());
+/**
+ * The one rule for prose shaped as a path (#286 D3, #317 class 5), for a test command's path
+ * argument (plainArgument) and a path line under ## Files (isBarePath) alike: whether `token` is
+ * only plain words, and more than one word or no file extension (`export.js` and `README.md` are
+ * file names; `also/rewrite/the/store` and `rewrite.` are prose). Simple and over-refusing: a false
+ * departure only asks the owner again.
+ */
 function proseAsPath(token) {
-    const words = token.replace(/:.*$/, "").replace(CODE_EXTENSION, "").split(/[/.]/).filter(Boolean);
-    return words.length > 0 && words.every((w) => /^[a-z]{2,}$/i.test(w) && !TEST_PATH_WORDS.has(w.toLowerCase()));
+    const { words, named } = pathWords(token);
+    if (named && words.length === 1)
+        return false;
+    return words.length > 0 && words.every(plainWord);
 }
 /**
  * One argument after a configured command: a flag (`-x`, `--grep=keys`) or a path (`test/a.ts`,
  * `a.spec.js`), and nothing a shell reads specially. Prose shaped as either departs: a flag of more
- * than three dash-joined words (`--and-also-rewrite-the-session-store`), or a path of nothing but
- * plain words (proseAsPath). Simple and over-refusing: a false departure only asks the owner again.
+ * than three dash-joined words (`--and-also-rewrite-the-session-store`), a path of nothing but
+ * plain words (proseAsPath), or a lone file name of one plain word. Simple and over-refusing: a
+ * false departure only asks the owner again.
  */
 function plainArgument(token) {
     if (!/^[A-Za-z0-9_./=:@,+%*-]+$/.test(token))
@@ -122,6 +140,10 @@ function plainArgument(token) {
     if (token.startsWith("-") && name.split("-").filter(Boolean).length > 3)
         return false;
     if (!token.startsWith("-") && proseAsPath(token))
+        return false;
+    // A test argument names tests: a lone file name of one plain word (`evil.mjs`) is no test file,
+    // and could be a config or script the runner loads. Under ## Files it is just a file name.
+    if (!token.startsWith("-") && !token.includes("/") && pathWords(token).words.every(plainWord))
         return false;
     return !token
         .replace(/^-+/, "")

@@ -79,7 +79,7 @@ import { registerMaintenanceCommands } from "./maintain.js";
 import { registerDirectionCommands } from "./direction.js";
 import { listGoals } from "../direction/goals.js";
 import { getPurpose, withPurposeSection } from "../direction/purpose.js";
-import { admittedLock } from "../direction/record.js";
+import { admittedLock, assignStream, streamLock } from "../direction/record.js";
 import { markPromoted } from "../direction/serves.js";
 import { fileTask } from "../direction/admit.js";
 import { registerDocsCommands } from "./docs.js";
@@ -674,11 +674,8 @@ export async function runCli(argv, deps) {
             p.ledger.logEvent("plan.drafted", { task: id, path: r.path });
         return r.path;
     };
-    /** A task admitted to planned work stays in the stream it was admitted to (#286 D2, #317): moving it is the owner's. */
-    const requireStreamKept = (ledger, taskId, to) => {
-        const frozen = admittedLock(ledger, taskId);
-        if (!frozen || ledger.getTask(taskId)?.stream_id === to)
-            return;
+    /** Moving a task out of the stream it was admitted to is the owner's (record.ts streamLock): asked with the reason it is fixed. */
+    const ownerMovesStream = (taskId) => (frozen) => {
         try {
             requireOwner(me(), "task.admitted");
         }
@@ -687,6 +684,12 @@ export async function runCli(argv, deps) {
                 throw err;
             throw new Error(`Refused: ${taskId}'s stream is fixed, since ${frozen}. ${err.message}`);
         }
+    };
+    /** Refuse early, before anything is made, what assignStream would refuse. */
+    const requireStreamKept = (ledger, taskId, to) => {
+        const frozen = streamLock(ledger, taskId, to);
+        if (frozen)
+            ownerMovesStream(taskId)(frozen);
     };
     const issueSource = () => {
         const config = loadConfig(open().paths.root);
@@ -1368,23 +1371,23 @@ export async function runCli(argv, deps) {
                 addStreamWorktree(p.paths.root, at.name, opts.branch, from);
             }
         }
-        const created = p.ledger.addStream({
-            id: name,
-            display_name: opts.display,
-            lane: opts.lane,
-            status: waitingOn.length ? "waiting" : "open",
-            branch: opts.branch,
-            worktree,
-            owned_paths: opts.owns,
-            depends_on: opts.depends,
-            milestone: opts.milestone,
-        });
-        // Checked again with the write, in one transaction: an admission may have landed meanwhile (#317).
-        p.ledger.transaction(() => {
-            for (const t of tasks) {
-                requireStreamKept(p.ledger, t, name);
-                p.ledger.updateTask(t, { stream_id: name });
-            }
+        // The stream and its tasks in one write transaction, each task's stream checked again with
+        // the write (an admission may have landed meanwhile, #317): a refusal leaves no stream behind.
+        const created = p.ledger.transaction(() => {
+            const s = p.ledger.addStream({
+                id: name,
+                display_name: opts.display,
+                lane: opts.lane,
+                status: waitingOn.length ? "waiting" : "open",
+                branch: opts.branch,
+                worktree,
+                owned_paths: opts.owns,
+                depends_on: opts.depends,
+                milestone: opts.milestone,
+            });
+            for (const t of tasks)
+                assignStream(p.ledger, t, name, ownerMovesStream(t));
+            return s;
         });
         const notes = streamNotesPath(p.paths.dir, name);
         mkdirSync(path.dirname(notes), { recursive: true });
@@ -1699,7 +1702,7 @@ export async function runCli(argv, deps) {
             case "continue": {
                 const t = next.task;
                 if (next.adopt) {
-                    p.ledger.updateTask(t.id, { stream_id: next.stream.id });
+                    assignStream(p.ledger, t.id, next.stream.id, ownerMovesStream(t.id));
                     refresh();
                     deps.out(`${t.id} is in stream ${next.stream.id}'s area (${next.stream.owned_paths.join(", ")}), so Orchid moved it there.`);
                 }
@@ -2238,14 +2241,19 @@ export async function runCli(argv, deps) {
         if (!named)
             deps.err("The forge named no commit for its checks, so this run is not evidence of a failure.");
         // One record per answer: a task's own runs on this commit for the done gate's passing run, and
-        // a red forge answer once per stream and commit under any task, since that is one piece of
-        // evidence however many tasks sync it (#317; claims are keyed to it too, record.ts claimEvidence).
-        // Looked up and recorded in one write transaction, so two syncs at once record it once.
+        // a red forge answer once per commit under any task or stream, since that is one piece of
+        // evidence however many tasks or stream labels sync it (#317; claims are keyed to the commit
+        // too, record.ts claimEvidence). Looked up and recorded in one write transaction, so two syncs
+        // at once record it once.
+        let elsewhereRed;
         const recorded = p.ledger.transaction(() => {
             const mine = p.ledger.listRuns({ task_id: taskId, limit: 200 }).filter((r) => r.kind === "ci" && r.commit_sha === sha && isForgeRun(p.ledger, r) === named).at(-1);
-            const last = named && !ok ? forgeRunsOn(p.ledger, where.stream, sha).at(-1) : mine;
-            if (last && (last.exit_code === 0) === ok)
+            const last = named && !ok ? forgeRunsOn(p.ledger, sha).at(-1) : mine;
+            if (last && (last.exit_code === 0) === ok) {
+                if (!ok && last.stream_id !== where.stream)
+                    elsewhereRed = last;
                 return undefined;
+            }
             // clean: the forge tested the commit itself, never a working tree. What makes this run evidence is
             // the forge mark below (evidence.ts), set only here, where Orchid read the conclusion from the forge.
             const run = p.ledger.startRun({ task_id: taskId, stream_id: where.stream, kind: "ci", command: `github checks on ${short}`, cwd: where.cwd, branch: opts.sha ? undefined : (state.branch ?? undefined), commit_sha: sha, clean: true });
@@ -2258,6 +2266,8 @@ export async function runCli(argv, deps) {
             noteRunBase(p.ledger, recorded.id, sha, p.paths.root, config);
             refresh();
         }
+        if (elsewhereRed)
+            deps.err(`This red commit is already recorded as run #${elsewhereRed.id}${elsewhereRed.stream_id ? ` in stream ${elsewhereRed.stream_id}` : ", in no stream"}; it is one piece of evidence, so nothing new was recorded.`);
         if (ok)
             deps.out(`CI passed on ${short} (${verdict.names.length} check${verdict.names.length === 1 ? "" : "s"}). Recorded as a ci run.`);
         else {
