@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { appendLog, CLOSED_PIPE_EXIT, endOnClosedPipe, keepRunningOnClosedPipe, runsDaemon } from "../../src/cli/pipes.js";
@@ -71,5 +71,28 @@ describe("endQuietlyOnClosedPipe (#271)", () => {
     expect(readFileSync(`${file}.1`, "utf8")).toBe("x".repeat(64));
     // A folder where the log should be: nothing thrown, the daemon keeps running.
     expect(() => appendLog(path.dirname(file), "three")).not.toThrow();
+  });
+
+  it("appends even when the rotation fails, and sets the mode once, never through a link", () => {
+    const dir = tempDir();
+    const file = path.join(dir, "supervise.log");
+    writeFileSync(file, "x".repeat(64));
+    // The rename cannot happen (a folder with files is where the old log goes): the line still lands.
+    mkdirSync(`${file}.1`);
+    writeFileSync(path.join(`${file}.1`, "keep"), "k");
+    appendLog(file, "after", 64);
+    expect(readFileSync(file, "utf8")).toBe("x".repeat(64) + "after\n");
+    if (process.platform === "win32") return;
+    // The mode is set when the file is first opened, not on every line.
+    chmodSync(file, 0o640);
+    appendLog(file, "again", 1024);
+    expect(statSync(file).mode & 0o777).toBe(0o640);
+    // A link where the log should be is not followed.
+    const target = path.join(dir, "elsewhere.txt");
+    writeFileSync(target, "");
+    const link = path.join(dir, "linked.log");
+    symlinkSync(target, link);
+    appendLog(link, "line", 1024);
+    expect(readFileSync(target, "utf8")).toBe("");
   });
 });
