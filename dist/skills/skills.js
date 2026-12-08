@@ -150,10 +150,12 @@ export function listSkills(options) {
     const enabled = enabledIn(options.root, home, claudeDir);
     const required = options.required ?? [];
     const off = skillsOff(options.root, claudeDir);
+    // In Claude Code's order for a bare name: the user's (personal) skills over the project's.
+    // Orchid's and plugins' skills go by their namespaced name only, so their place does not matter.
     const skills = [
-        ...(options.orchidPlugin ? skillsIn(path.join(options.orchidPlugin, "skills"), "orchid") : []),
-        ...skillsIn(path.join(options.root, ".claude", "skills"), "project"),
         ...skillsIn(path.join(claudeDir, "skills"), "user"),
+        ...skillsIn(path.join(options.root, ".claude", "skills"), "project"),
+        ...(options.orchidPlugin ? skillsIn(path.join(options.orchidPlugin, "skills"), "orchid") : []),
     ];
     const ids = new Set([...installed.keys(), ...enabled.keys(), ...required]);
     const plugins = [...ids].sort().map((id) => {
@@ -196,11 +198,19 @@ function bundlesCode(dir) {
 }
 /**
  * Whether the skill the Skill tool calls `name` bundles code its commands may run (skillBash): its
- * folder found from the project, the user, Orchid's plugin, the enabled plugins and the plugin folders
- * the session reported. Undefined when no folder is found (Claude Code's own skills, or a source Orchid
- * does not read), so the caller can keep its old answer.
+ * folder found the way Claude Code finds it: a bare name from the user's skills, then the project's;
+ * `<plugin>:<skill>` from Orchid's plugin, the enabled plugins and the plugin folders the session
+ * reported. Undefined when no folder is found (Claude Code's own skills, or a source Orchid does not
+ * read), so the caller can keep its old answer. False, with no folder looked up, for a name the
+ * session did not report loading or one whose skill part is not a single folder name (#296): such a
+ * call runs nothing of Orchid's choosing, and a name like `p:../../x` must not reach another folder.
  */
 export function skillRunsCode(name, options) {
+    const part = name.slice(name.indexOf(":") + 1);
+    if (!part || part === "." || part === ".." || /[/\\]/.test(part))
+        return false;
+    if (options.loaded && !options.loaded.skills.includes(name))
+        return false;
     const found = listSkills({ ...options, loaded: undefined }).skills.find((s) => toolName(s).includes(name));
     if (found)
         return bundlesCode(path.dirname(found.path));
@@ -213,7 +223,7 @@ export function skillRunsCode(name, options) {
 function toolName(s) {
     if (s.plugin)
         return [`${s.plugin.split("@")[0]}:${s.name}`];
-    return s.source === "orchid" ? [`orchid:${s.name}`, s.name] : [s.name];
+    return s.source === "orchid" ? [`orchid:${s.name}`] : [s.name];
 }
 /**
  * The session's own list, each skill matched to its file on disk for the description and source; a

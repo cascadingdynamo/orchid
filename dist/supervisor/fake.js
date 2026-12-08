@@ -50,9 +50,9 @@ export class FakeSession {
     useSkill(name, agentId) {
         this.options.onSkill?.(name, agentId ? { agentId } : {});
     }
-    /** A Bash call finished with this output: what Orchid's PostToolUse hook adds to the agent's context. */
-    bashResult(command, output, agentId) {
-        return this.options.afterBash?.(command, output, agentId ? { agentId } : {});
+    /** A Bash call finished with this output (`failed`: it failed): what Orchid's PostToolUse hook adds to the agent's context. */
+    bashResult(command, output, agentId, failed = true) {
+        return this.options.afterBash?.(command, output, agentId ? { agentId, failed } : { failed });
     }
     /** Simulate the process dying. */
     crash(error = "process exited with code 1") {

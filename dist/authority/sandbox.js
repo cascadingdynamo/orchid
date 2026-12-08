@@ -273,26 +273,40 @@ export function skillReadPaths(root, home, plugins = []) {
 const READ_FAILED = /No such file|cannot access|can't open|cannot find|not found|does not exist/i;
 /** Absolute or ~/ paths in a piece of text. */
 const PATH_WORDS = /(?<![\w.\-/~$])(?:~(?=\/)|\/)[^\s'"`:;,()<>|&]+/g;
+/** A redirect and its target (`>`, `>>`, `2>`, `&>`, `>|`). */
+const REDIRECT = /[0-9&]?>>?\|?\s*\S+/g;
+/** A `tee` and its arguments, up to the end of its command. */
+const TEE = /(?<![\w.\-/])tee\b[^|;&<>\n]*/g;
 /**
  * Whether a failed command's "No such file" was the sandbox hiding a path, not a missing file (#264):
  * a path that a denied folder covers and no allowed read does. The path comes from the error lines
  * themselves when they name any, so a failure elsewhere is never blamed on a hidden path the command
- * only wrote to; only when they name none, the paths the command reads (redirect targets left out).
+ * only wrote to; only when they name none, the paths the command reads (redirect and tee targets
+ * left out). Of several hidden paths, one the command names comes first (#296).
  */
 export function hiddenRead(command, output, fs, home = os.homedir()) {
     const errors = output.split("\n").filter((l) => READ_FAILED.test(l));
     if (!errors.length)
         return undefined;
-    const named = errors.flatMap((l) => l.match(PATH_WORDS) ?? []);
-    const words = named.length ? named : (command.replace(/[0-9&]?>>?\|?\s*\S+/g, " ").match(PATH_WORDS) ?? []);
+    const expand = (word) => path.resolve(word.startsWith("~") ? path.join(home, word.slice(1)) : word);
+    const cmd = command.replace(/\$\{?HOME\}?(?=\/)/g, "~");
+    const targets = [...(cmd.match(REDIRECT) ?? []), ...(cmd.match(TEE) ?? [])];
+    const writes = targets.flatMap((t) => t.match(PATH_WORDS) ?? []).map(expand);
+    const reads = (cmd.replace(REDIRECT, " ").replace(TEE, " ").match(PATH_WORDS) ?? []).map(expand);
+    const inErrors = errors.flatMap((l) => l.match(PATH_WORDS) ?? []).map(expand);
+    const inError = inErrors.length > 0;
     const under = (p, dir) => p === dir || p.startsWith(dir + path.sep);
-    for (const word of words) {
-        const p = path.resolve(word.startsWith("~") ? path.join(home, word.slice(1)) : word);
+    const hits = [];
+    for (const p of inError ? inErrors : reads) {
         const folder = fs.denyRead.find((d) => under(p, d));
-        if (folder && !fs.allowRead.some((a) => under(p, a)))
-            return { path: p, folder };
+        if (!folder || fs.allowRead.some((a) => under(p, a)))
+            continue;
+        const names = (list) => list.some((c) => under(p, c) && under(c, folder));
+        const read = names(reads);
+        const write = !read && names(writes);
+        hits.push({ path: p, folder, inError, named: read || write, access: write ? "write" : "read" });
     }
-    return undefined;
+    return hits.find((h) => h.named) ?? hits[0];
 }
 /**
  * What the sandbox allows, for one project. Agents write only their own places (clones beside the
