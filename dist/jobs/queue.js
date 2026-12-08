@@ -53,6 +53,14 @@ export const osProcessProbe = {
         return Math.round(os.freemem() / 1024 / 1024);
     },
 };
+/** Room kept for the owner on top of a kind's recorded peak, when the kind sets none. */
+export const DEFAULT_HEADROOM_MB = 1024;
+/** How many recent runs of a kind the recorded peak is the highest of. */
+const PEAK_WINDOW = 5;
+/** "1.8 GB" for a number of MB. */
+export function formatMb(mb) {
+    return `${(mb / 1024).toFixed(1)} GB`;
+}
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS jobs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,17 +78,28 @@ CREATE TABLE IF NOT EXISTS jobs (
   pid_token   TEXT,
   child_pgid  INTEGER,
   enqueued_at TEXT NOT NULL,
-  started_at  TEXT
+  started_at  TEXT,
+  wait_reason TEXT
 );
 CREATE TABLE IF NOT EXISTS history (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   kind        TEXT NOT NULL,
   project     TEXT NOT NULL,
   duration_ms INTEGER NOT NULL,
-  ended_at    TEXT NOT NULL
+  ended_at    TEXT NOT NULL,
+  peak_mb     INTEGER
 );
 CREATE INDEX IF NOT EXISTS history_kind ON history (kind, id);
 `;
+/**
+ * Columns added after the first release, for a jobs.db made before them. Additive and nullable,
+ * so an older Orchid still reads and writes the file. No backup first, unlike the ledger: the
+ * queue holds only live jobs and recent measurements, which the next runs replace.
+ */
+const ADDED_COLUMNS = [
+    ["jobs", "wait_reason", "TEXT"],
+    ["history", "peak_mb", "INTEGER"],
+];
 export class JobQueue {
     db;
     probe;
@@ -92,6 +111,11 @@ export class JobQueue {
         this.db.pragma("journal_mode = WAL");
         this.db.pragma("busy_timeout = 10000");
         this.db.exec(SCHEMA);
+        for (const [table, column, type] of ADDED_COLUMNS) {
+            const cols = this.db.prepare(`PRAGMA table_info(${table})`).all();
+            if (!cols.some((c) => c.name === column))
+                this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+        }
         this.probe = options.probe ?? osProcessProbe;
         this.now = options.now ?? (() => new Date());
     }
@@ -106,9 +130,18 @@ export class JobQueue {
             .run(input.pool, input.slots, input.kind, input.project, input.task_id ?? null, input.command, input.cwd, input.rank?.urgency ?? 2, input.rank?.priority ?? 0, pid, this.probe.startToken(pid) ?? null, this.now().toISOString());
         return Number(info.lastInsertRowid);
     }
+    /** Free memory now, in MB, as the queue measures it. */
+    freeMb() {
+        return this.probe.freeMb();
+    }
     /**
      * Take a slot if this job is first in line for its pool and a slot is free.
      * Runs as one BEGIN IMMEDIATE transaction, so two processes never take the same slot.
+     *
+     * Memory: the job waits while free memory is below its kind's `minFreeMb`, or, while any other
+     * job on the machine is running, below the kind's recorded peak plus headroom. With nothing
+     * running it starts as before, so a peak measured too high can slow the queue but never stop it.
+     * A kind with no recorded peak waits only for `minFreeMb`. The pool's slots stay the ceiling.
      */
     tryAcquire(id, options = {}) {
         const take = this.db.transaction(() => {
@@ -118,28 +151,50 @@ export class JobQueue {
                 throw new Error(`Job ${id} is no longer queued`);
             if (me.state === "running")
                 return true;
+            // Held for a slot, the reason is cleared; held for memory, it says how much (one line in the queue).
+            const hold = (reason) => {
+                if (me.wait_reason !== reason)
+                    this.db.prepare("UPDATE jobs SET wait_reason = ? WHERE id = ?").run(reason, id);
+                return false;
+            };
             const rows = this.db.prepare("SELECT * FROM jobs WHERE pool = ?").all(me.pool);
             // The largest slot count any waiting or running job asked for wins.
             const slots = Math.max(...rows.map((r) => r.slots));
             const running = rows.filter((r) => r.state === "running").length;
             if (running >= slots)
-                return false;
+                return hold(null);
             const medians = this.medians();
             const waiting = rows.filter((r) => r.state === "waiting").sort((a, b) => compareJobs(a, b, medians));
             if (waiting[0]?.id !== id)
-                return false;
-            if (options.minFreeMb && this.probe.freeMb() < options.minFreeMb)
-                return false;
-            this.db.prepare("UPDATE jobs SET state = 'running', started_at = ? WHERE id = ?").run(this.now().toISOString(), id);
+                return hold(null);
+            const need = this.memoryNeed(me.kind, options);
+            if (need && this.probe.freeMb() < need)
+                return hold(`waiting for ${formatMb(need)} free`);
+            this.db.prepare("UPDATE jobs SET state = 'running', started_at = ?, wait_reason = NULL WHERE id = ?").run(this.now().toISOString(), id);
             return true;
         });
         return take.immediate();
+    }
+    /** The free memory, in MB, this kind needs now; 0 when it need not wait for any. */
+    memoryNeed(kind, options) {
+        const floor = options.minFreeMb ?? 0;
+        const busy = this.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'running'").get().n > 0;
+        const peak = busy ? this.peakMb(kind) : undefined;
+        return Math.max(floor, peak === undefined ? 0 : peak + (options.headroomMb ?? DEFAULT_HEADROOM_MB));
+    }
+    /** The kind's recorded peak memory: the highest over its last few measured runs, or undefined. */
+    peakMb(kind) {
+        const rows = this.db.prepare("SELECT peak_mb FROM history WHERE kind = ? AND peak_mb IS NOT NULL ORDER BY id DESC LIMIT ?").all(kind, PEAK_WINDOW);
+        return rows.length ? Math.max(...rows.map((r) => r.peak_mb)) : undefined;
     }
     /** Record the process group of the command, so it can be ended if its holder dies. */
     setChild(id, pgid) {
         this.db.prepare("UPDATE jobs SET child_pgid = ? WHERE id = ?").run(pgid, id);
     }
-    /** Give the slot back. A finished run's duration feeds the shorter-first ordering. */
+    /**
+     * Give the slot back. A finished run's duration feeds the shorter-first ordering, and its
+     * measured peak memory (when there is one) the memory check in `tryAcquire`.
+     */
     release(id, finished) {
         this.db.transaction(() => {
             const row = this.get(id);
@@ -148,8 +203,8 @@ export class JobQueue {
             this.db.prepare("DELETE FROM jobs WHERE id = ?").run(id);
             if (finished) {
                 this.db
-                    .prepare("INSERT INTO history (kind, project, duration_ms, ended_at) VALUES (?, ?, ?, ?)")
-                    .run(row.kind, row.project, finished.durationMs, this.now().toISOString());
+                    .prepare("INSERT INTO history (kind, project, duration_ms, ended_at, peak_mb) VALUES (?, ?, ?, ?, ?)")
+                    .run(row.kind, row.project, finished.durationMs, this.now().toISOString(), finished.peakMb ?? null);
             }
         })();
     }
@@ -162,6 +217,11 @@ export class JobQueue {
         const medians = this.medians();
         const rows = this.db.prepare("SELECT * FROM jobs").all();
         return rows.sort((a, b) => (a.state === b.state ? compareJobs(a, b, medians) : a.state === "running" ? -1 : 1));
+    }
+    /** One line per job of this project held for memory: "test waiting for 1.8 GB free (T3)". */
+    memoryWaits(project) {
+        const rows = this.db.prepare("SELECT kind, task_id, wait_reason FROM jobs WHERE state = 'waiting' AND wait_reason IS NOT NULL AND project = ? ORDER BY id").all(project);
+        return rows.map((r) => `${r.kind} ${r.wait_reason}${r.task_id ? ` (${r.task_id})` : ""}`);
     }
     /** Median duration per kind over the last 20 runs. */
     medians() {
