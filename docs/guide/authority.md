@@ -96,7 +96,9 @@ Under `.orchid/` the orchestrator edits only plans, stream notes and drafts (`.o
 same file, also the default `orchestratorEditable`). Paths are judged where they really lead,
 walked as the OS walks them (every symlink followed, a dangling one too, before a `..` after it);
 a symlink loop is refused. Each part that exists is judged in the letter case it has on disk, so on
-macOS and Windows `.ORCHID/backup.git` is `.orchid/backup.git` (#131). A worker also edits only inside
+macOS and Windows `.ORCHID/backup.git` is `.orchid/backup.git` (#131). A part that does not exist
+yet is compared as those file systems compare names: on macOS and Windows `.GIT` is `.git`, and on
+Windows so are `.git.`, `.git ` and `.git::$INDEX_ALLOCATION` (#164). A worker also edits only inside
 its own worktree and never under `.orchid/`. In a worktree's orchid.config.json it may change any
 key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,
 the agent sandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks and
@@ -125,9 +127,20 @@ These are refused before they run, for the orchestrator and workers alike:
   or `cd .orchid/backup.git && git ...`), `--git-dir` or `--work-tree`, which is a write there (the
   same for the rest of the daemon's state and `.git`). A checkout's own `.git` as `--git-dir` is
   fine. The sandbox would refuse these too; native Windows has none yet, so they are refused before
-  they run (#131). Other git writes into protected places (output-path options, local push
-  targets, `core.worktree`, planted repositories, new variant-case `.git` folders) are tracked in
-  #164.
+  they run (#131). `-c core.worktree=<dir>` and `git config core.worktree <dir>` count as
+  `--work-tree` (given as an absolute path; a relative one is refused).
+- Git writing a path a command names (#164): `--output` (log, diff, archive ...), `archive -o`,
+  `format-patch -o` / `--output-directory`, `bundle create <file>`, `--export-marks`,
+  `--separate-git-dir`, `--object-dir`, `--config-file`, `checkout-index --prefix`, `merge-file`,
+  `index-pack`, `pack-objects`, `mailinfo`, `mailsplit -o`, `bugreport -o`, `diagnose -o`, and the
+  folder of `init`, `clone` and `worktree add|move`. Each is a write to that path.
+- A local repository as a remote (#164): `git push|fetch|pull <path or file://...>`, `push --repo`,
+  `remote add|set-url`, and `remote.<n>.url` or `url.<base>.insteadOf` through `-c` or `git config`.
+  Git works inside that repository, so it is judged like `-C` into it. Remote names and network
+  URLs pass.
+- Turning off which repositories git trusts: `-c safe.*` or `git config safe.*`. Agents' git runs
+  with `safe.bareRepository=explicit`, so a folder of plain files an agent wrote is not opened as a
+  repository (#164).
 - Git options and subcommands that run a program: any option whose name has exec, pager, cmd,
   command, program, tool, editor, filter, template, upload-pack or receive-pack in it
   (`--open-files-in-pager`, `rebase --exec`, `--upload-pack`, `difftool --extcmd` ...), `rebase -x`,

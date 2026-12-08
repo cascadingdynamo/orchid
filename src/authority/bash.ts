@@ -59,6 +59,14 @@ const EXEC_KEYS = [
 
 const execKey = (key: string) => EXEC_KEYS.some((re) => re.test(key.toLowerCase()));
 
+/** `safe.*` decides which repositories git trusts; agents' git runs with safe.bareRepository=explicit (src/git/safe.ts, #164). */
+const safeKey = (key: string) => /^safe\./i.test(key);
+const SAFE_KEY = "`safe.*` decides which repositories git trusts; Orchid sets it for agents' git. Run git without changing it.";
+
+/** A relative core.worktree is read from the repository git finds, which the check does not look for: it must be absolute. */
+const RELATIVE_WORKTREE = "A relative core.worktree is read from the repository's folder, which Orchid does not look up. Give it as an absolute path, or use --work-tree=<dir>.";
+const absolute = (p: string) => path.isAbsolute(p) || /^~/.test(p);
+
 /** Variables that make git run a program, read other config, or work on another repository. */
 const GIT_ENV = /^GIT_/;
 
@@ -221,12 +229,89 @@ function gitTargetProblem(target: string, scope: ShellScope, repository: boolean
   return problem ? `git would work in ${target} and write there: ${problem.replace("/_ ", " ")}` : undefined;
 }
 
+/** gitTargetProblem for a word as written: a place Orchid cannot locate (`cd -` before it) is judged by its name. */
+function repoProblem(word: string, dir: string, scope: ShellScope, repository: boolean): string | undefined {
+  const p = expandPath(dir, word);
+  if (p !== UNKNOWN) return gitTargetProblem(p, scope, repository);
+  const problem = writeProblem(`${word}/_`, dir, scope);
+  return problem ? `git would work in ${word} and write there: ${problem}` : undefined;
+}
+
+/**
+ * The repository a remote word names when it is a local one (#164): a `file://` URL, a path, or a
+ * bare word naming an existing folder; undefined for a URL with another scheme, `host:path` (ssh)
+ * and a remote's name. Pushing to it, or fetching with it, runs git inside that repository.
+ */
+function localRepo(word: string, dir: string): string | undefined {
+  if (/^file:\/\//i.test(word)) return word.slice("file://".length).replace(/^\/(?=[A-Za-z]:)/, "");
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(word)) return undefined;
+  if (!/^[A-Za-z]:[\\/]/.test(word) && /^[^/\\]*:/.test(word)) return undefined;
+  if (/[\\/]/.test(word) || word === "." || word === "..") return word;
+  const p = expandPath(dir, word);
+  return p !== UNKNOWN && existsSync(p) ? word : undefined;
+}
+
+/** The repository a config key and value point a remote at: `remote.<n>.url`'s value, or `url.<base>.insteadOf`'s base. */
+function remoteOfConfig(key: string, value: string): string | undefined {
+  if (/^remote\..+\.(url|pushurl)$/i.test(key)) return value;
+  return /^url\.(.+)\.(insteadof|pushinsteadof)$/i.exec(key)?.[1];
+}
+
+/**
+ * Options that name a path git writes (#164), by subcommand-independent name: `--output` (the
+ * diff family, archive), `--export-marks` (fast-export, fast-import), `--config-file`
+ * (maintenance); and folders it writes in: `--output-directory` (format-patch, bugreport,
+ * diagnose), `--separate-git-dir` (init, clone), `--object-dir` (commit-graph,
+ * multi-pack-index). `--prefix` is a folder only for checkout-index (archive's is a name inside
+ * the archive).
+ */
+const OUTPUT_FILE = new Set(["--output", "--export-marks", "--config-file"]);
+const OUTPUT_DIR = new Set(["--output-directory", "--separate-git-dir", "--object-dir"]);
+/** Subcommands whose `-o` names an output; elsewhere `-o` is --origin, --push-option, --only. */
+const OUTPUT_SHORT: Record<string, "file" | "dir"> = { archive: "file", "index-pack": "file", "format-patch": "dir", bugreport: "dir", diagnose: "dir", mailsplit: "dir" };
+/** Options whose value is the next word, so it is not a positional (for the subcommands read below). */
+const VALUED = new Set(["-b", "-B", "--branch", "--origin", "--depth", "--deepen", "--reference", "--reference-if-able", "--shallow-since", "--shallow-exclude", "-j", "--jobs", "--server-option", "--push-option", "--reason", "-L", "--initial-branch", "--object-format", "--ref-format", "--refmap", "--negotiation-tip", "--recurse-submodules-default", "--bundle-uri", "--revision", "--filter", "--track", "--master", "--type", "--default", "--comment", "--value"]);
+const valued = (sub: string, name: string) => VALUED.has(name) || (name === "-o" && ["clone", "push", "fetch", "pull"].includes(sub)) || (sub === "remote" && (name === "-t" || name === "-m"));
+
+/** What a subcommand's positionals name for git to write: files, folders, and local repositories it works in. */
+function positionalWrites(sub: string, plain: string[], args: string[]): { files: string[]; dirs: string[]; repos: string[] } {
+  const at = (...i: number[]) => i.flatMap((n) => (plain[n] === undefined ? [] : [plain[n]!]));
+  const stdout = args.some((a) => a === "-p" || a === "--stdout");
+  switch (sub) {
+    case "bundle":
+      return { files: plain[0] === "create" ? at(1) : [], dirs: [], repos: [] };
+    case "init":
+      return { files: [], dirs: at(0), repos: [] };
+    case "clone":
+      return { files: [], dirs: plain.length >= 2 ? at(1) : [], repos: [] };
+    case "worktree":
+      return { files: [], dirs: plain[0] === "add" ? at(1) : plain[0] === "move" ? at(2) : [], repos: [] };
+    case "merge-file":
+    case "pack-objects":
+      return { files: stdout ? [] : at(0), dirs: [], repos: [] };
+    case "index-pack":
+      return { files: at(0), dirs: [], repos: [] };
+    case "mailinfo":
+      return { files: at(0, 1), dirs: [], repos: [] };
+    case "push":
+    case "fetch":
+    case "pull":
+      return { files: [], dirs: [], repos: at(0) };
+    case "remote":
+      return { files: [], dirs: [], repos: plain[0] === "add" || plain[0] === "set-url" ? at(2) : [] };
+    default:
+      return { files: [], dirs: [], repos: [] };
+  }
+}
+
 function gitProblem(words: string[], at: Where, scope: ShellScope): string | undefined {
   let dir = at.dir;
   /** Where git would write the working tree: `-C`, `--work-tree`, or the repository `--git-dir` names. */
   const trees: string[] = [];
   /** The repository and work tree git is pointed at, judged by gitTargetProblem. */
   const targets: { at: string; repository: boolean }[] = [];
+  /** Repositories `-c remote.<n>.url=` or `-c url.<base>.insteadOf=` point a remote at. */
+  const remotes: string[] = [];
   let i = 1;
   for (; i < words.length && words[i]!.startsWith("-"); i++) {
     const a = words[i]!;
@@ -239,7 +324,22 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
     } else if (flag === "-c" || flag === "--config-env") {
       const v = value();
       const key = v.split("=")[0]!;
+      const val = v.slice(key.length + 1);
       if (execKey(key)) return `\`git ${flag} ${key}=...\` makes git run a program Orchid never saw. Run git without it.`;
+      if (safeKey(key)) return SAFE_KEY;
+      const remote = remoteOfConfig(key, val);
+      const worktree = key.toLowerCase() === "core.worktree";
+      if (flag === "--config-env" && (worktree || remote !== undefined)) return `\`git --config-env ${key}=...\` takes a place from a variable Orchid cannot read. Name it with -c.`;
+      // core.worktree is --work-tree by another name (#164).
+      if (worktree) {
+        if (!absolute(val)) return RELATIVE_WORKTREE;
+        const out = leaves(scope, dir, val);
+        if (out) return out;
+        const p = expandPath(dir, val);
+        trees.push(p);
+        targets.push({ at: p, repository: false });
+      }
+      if (remote !== undefined) remotes.push(remote);
     } else if (flag === "-C") {
       const to = value();
       const out = leaves(scope, dir, to);
@@ -265,17 +365,66 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
   if (sub === undefined) return undefined;
   const runs = `\`git ${sub}\` runs a program Orchid never saw. Run git without it.`;
   if (EXEC_SUBS.has(sub) || (EXEC_SUB_ACTIONS[sub] !== undefined && args.includes(EXEC_SUB_ACTIONS[sub]!))) return runs;
+  /** The subcommand's positionals, and the paths its options name for git to write (#164). */
+  const plain: string[] = [];
+  const outputs: { word: string; folder: boolean }[] = [];
+  const repos: string[] = [...remotes];
   for (let k = 0; k < args.length; k++) {
     const a = args[k]!;
-    if (a === "--") break;
+    if (a === "--") {
+      plain.push(...args.slice(k + 1));
+      break;
+    }
     if (/(^|[^a-z])ext::/i.test(a)) return `\`${a}\`: an ext:: remote runs a program. ${runs}`;
-    if (!a.startsWith("-")) continue;
+    if (!a.startsWith("-") || a === "-") {
+      plain.push(a);
+      continue;
+    }
     const name = a.includes("=") ? a.slice(0, a.indexOf("=")) : a;
+    const inline = a.startsWith("--") && a.includes("=") ? a.slice(a.indexOf("=") + 1) : undefined;
     if (a.startsWith("--") ? execOption(name) : EXEC_SHORT[sub]?.test(a)) return `\`git ${sub} ${name}\` runs a program Orchid never saw. Run git without it.`;
     if ((sub === "clone" || sub === "submodule") && (name === "-c" || name === "--config")) {
       const v = a.includes("=") && name === "--config" ? a.slice(a.indexOf("=") + 1) : (args[++k] ?? "");
       if (execKey(v.split("=")[0]!)) return `\`git ${sub} ${name} ${v.split("=")[0]}=...\` makes git run a program Orchid never saw. Run git without it.`;
+      if (safeKey(v.split("=")[0]!)) return SAFE_KEY;
+      continue;
     }
+    if (OUTPUT_FILE.has(name) || OUTPUT_DIR.has(name) || (name === "--prefix" && sub === "checkout-index")) {
+      outputs.push({ word: inline ?? args[++k] ?? "", folder: !OUTPUT_FILE.has(name) });
+    } else if (a.startsWith("-o") && !a.startsWith("--") && OUTPUT_SHORT[sub]) {
+      outputs.push({ word: a.length > 2 ? a.slice(2) : (args[++k] ?? ""), folder: OUTPUT_SHORT[sub] === "dir" });
+    } else if (name === "--repo" && sub === "push") {
+      repos.push(inline ?? args[++k] ?? "");
+    } else if (inline === undefined && (a.startsWith("--") || a.length === 2) && valued(sub, name)) {
+      k++;
+    }
+  }
+  const named = positionalWrites(sub, plain, args);
+  for (const word of named.files) outputs.push({ word, folder: false });
+  for (const word of named.dirs) outputs.push({ word, folder: true });
+  repos.push(...named.repos);
+  if (sub === "config") {
+    // `git config core.worktree <dir>`, `remote.<n>.url <path>`, `url.<base>.insteadOf ...`: the same places, kept.
+    for (const key of configWrites(args)) {
+      const val = plain[plain.indexOf(key) + 1] ?? "";
+      if (safeKey(key)) return SAFE_KEY;
+      if (key.toLowerCase() === "core.worktree" && val !== "") {
+        if (!absolute(val)) return RELATIVE_WORKTREE;
+        const problem = gitTargetProblem(expandPath(dir, val), scope, false);
+        if (problem) return `\`git config core.worktree\`: ${problem}`;
+      }
+      const remote = remoteOfConfig(key, val);
+      if (remote !== undefined) repos.push(remote);
+    }
+  }
+  for (const o of outputs) {
+    const problem = o.folder ? repoProblem(o.word, dir, scope, false) : writeProblem(o.word, dir, scope);
+    if (problem) return `\`git ${sub}\` writes ${o.word}: ${problem}`;
+  }
+  for (const word of repos) {
+    const local = localRepo(word, dir);
+    const problem = local === undefined ? undefined : repoProblem(local, dir, scope, true);
+    if (problem) return `\`git ${sub}\` with the local repository ${word}: ${problem}`;
   }
   if (sub === "config") {
     const reads = args.some((a) => CONFIG_READS.has(a));
@@ -298,7 +447,10 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
     const after = dash < 0 ? [] : args.slice(dash + 1);
     // `git checkout <rev> <path>` without `--`: everything after the first word is a path, and the first may be one too.
     const paths = sub === "checkout" && dash < 0 ? plain : [...(sub === "checkout" ? [] : plain), ...after];
-    for (const p of paths) {
+    // checkout-index writes `<prefix><path>`: `--prefix=.cla ude/settings.json` is .claude/settings.json (#164).
+    const prefixAt = sub === "checkout-index" ? args.findIndex((a) => a === "--prefix" || a.startsWith("--prefix=")) : -1;
+    const prefix = prefixAt < 0 ? "" : args[prefixAt]!.includes("=") ? args[prefixAt]!.slice("--prefix=".length) : (args[prefixAt + 1] ?? "");
+    for (const p of paths.map((p) => prefix + p)) {
       const problem = writeProblem(p, dir, scope, true);
       if (problem) return `\`git ${sub} ${p}\` rewrites a protected file: ${problem}`;
     }

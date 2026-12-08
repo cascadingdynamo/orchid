@@ -393,3 +393,125 @@ describe("git aimed into a protected directory is a write there (#131)", () => {
     expect(decidePermission("Bash", { command: "git -C . commit -qm x" }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt }, DEFAULT_CONFIG)).toEqual({ allow: true });
   });
 });
+
+// #164: other ways git writes into a protected place, judged in the same shared git check.
+describe("git writes the check judges as writes (#164)", () => {
+  function project() {
+    const repo = tempRepo();
+    git(repo, "init", "-q", "--bare", path.join(repo, ".orchid", "backup.git"));
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    const wt = addWorktree(repo, "wt-164");
+    return { repo, wt };
+  }
+  /** Each class, written with `$R` for the main checkout so a worker in its worktree names the same place. */
+  const classes: Record<string, string[]> = {
+    "an option naming an output path": [
+      "git log -1 --format=x --output=$R/.git/config",
+      "git log -1 --format=x --output $R/.git/config",
+      "git diff --output=$R/.orchid/orchid.db",
+      "git archive -o $R/.orchid/backup.git/config HEAD",
+      "git archive --output=$R/.claude/settings.json HEAD",
+      "git format-patch -o $R/.orchid/backup.git HEAD",
+      "git format-patch --output-directory=$R/.orchid/run HEAD",
+      "git bundle create $R/.orchid/backup.git/packed-refs HEAD",
+      "git fast-export --export-marks=$R/.git/config HEAD",
+      "git merge-file $R/.claude/settings.json a b",
+      "git clone . $R/.orchid/x",
+      "git init $R/.orchid/y",
+      "git init --separate-git-dir=$R/.orchid/z here",
+      "git worktree add $R/.orchid/w",
+      "git checkout-index -a --prefix=$R/.orchid/run/",
+      "git checkout-index --prefix=$R/.cla ude/settings.json",
+    ],
+    "a local push or fetch target": [
+      "git push $R/.orchid/backup.git +HEAD:refs/heads/main",
+      "git push file://$R/.orchid/backup.git +HEAD:refs/heads/main",
+      "git push --repo=$R/.orchid/backup.git HEAD",
+      "git fetch $R/.orchid/backup.git",
+      "git remote add b $R/.orchid/backup.git",
+      "git remote set-url origin file://$R/.orchid/backup.git",
+      "git -c remote.origin.url=$R/.orchid/backup.git push origin HEAD",
+      "git -c url.$R/.orchid/backup.git.insteadOf=https://example.com/x push https://example.com/x HEAD",
+    ],
+    "core.worktree like --work-tree": [
+      "git -c core.worktree=$R/.orchid/run checkout HEAD -- .",
+      "git -c core.workTree=$R/.orchid/run status",
+      "git -c core.worktree=../.orchid/run status",
+      "git --config-env=core.worktree=SOMEVAR status",
+      "git config core.worktree $R/.orchid/run",
+    ],
+    "turning off the planted-repository guard": ["git -c safe.bareRepository=all status", "git config --global safe.bareRepository all"],
+  };
+  const all = Object.values(classes).flat();
+
+  it("refuses each class for the orchestrator, restricted and not, without asking", () => {
+    const { repo } = project();
+    for (const raw of all) {
+      const command = raw.replaceAll("$R", repo);
+      for (const restricted of [false, true]) {
+        const d = decidePermission("Bash", { command }, { root: repo, cwd: repo, restricted }, DEFAULT_CONFIG);
+        expect(d, `${restricted ? "restricted " : ""}${command}`).toMatchObject({ allow: false });
+        expect("ask" in d && d.ask, command).toBeFalsy();
+      }
+      expect(shellAuthorityProblem(command, { kind: "orchestrator", root: repo, cwd: repo }), command).toBeDefined();
+    }
+  });
+
+  it("refuses each class for a worker, restricted and not", () => {
+    const { repo, wt } = project();
+    for (const raw of all) {
+      const command = raw.replaceAll("$R", repo);
+      for (const restricted of [false, true]) {
+        const d = decidePermission("Bash", { command }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt, restricted }, DEFAULT_CONFIG);
+        expect(d, `${restricted ? "restricted " : ""}${command}`).toMatchObject({ allow: false });
+      }
+      expect(shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt }), command).toBeDefined();
+    }
+  });
+
+  it("keeps ordinary git allowed", () => {
+    const { repo, wt } = project();
+    const ordinary = ["git status", "git log --oneline -3", "git diff HEAD", "git commit -qm x", "git push origin HEAD", "git push -u origin HEAD", "git fetch origin", "git fetch origin main", `git -C ${wt} status`, "git --git-dir=.git log -1", "git log -1 --output=notes/log.txt", "git format-patch -o patches HEAD", "git archive -o out.tar HEAD", "git bundle create b.bundle HEAD", "git remote add up https://example.com/x.git", "git remote add up git@example.com:x.git", `git -c core.worktree=${wt} status`, "git clone https://example.com/x.git other"];
+    const sh = (command: string, kind: "orchestrator" | "worker") => shellAuthorityProblem(command, kind === "worker" ? { kind, root: repo, worktree: wt, cwd: wt } : { kind, root: repo, cwd: repo });
+    for (const command of ordinary) {
+      expect(sh(command, "worker"), `worker: ${command}`).toBeUndefined();
+      if (command !== "git commit -qm x") expect(sh(command, "orchestrator"), `orchestrator: ${command}`).toBeUndefined();
+      expect(decidePermission("Bash", { command }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt }, DEFAULT_CONFIG), command).toEqual({ allow: true });
+    }
+  });
+});
+
+describe("a .git folder under another spelling is .git where the file system folds names (#164)", () => {
+  const as = (platform: NodeJS.Platform, run: () => void) => {
+    const was = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: platform });
+    try {
+      run();
+    } finally {
+      Object.defineProperty(process, "platform", was);
+    }
+  };
+  const scope = { kind: "worker" as const, root: "/nowhere/repo" };
+  const variants = ["sub/.GIT/config", "sub/.Git/hooks/pre-commit", ".ORCHID/orchid.db", "sub/.Claude/Settings.json", "Orchid.Config.JSON"];
+  const windowsOnly = ["sub/.git./config", "sub/.git /config", "sub/.git::$INDEX_ALLOCATION/config", "orchid.config.json::$DATA"];
+
+  it("refuses them on Windows and macOS, by name, whatever the case", () => {
+    for (const platform of ["win32", "darwin"] as const) {
+      as(platform, () => {
+        for (const rel of variants) expect(shellWriteProblem(rel, scope), `${platform} ${rel}`).toBeDefined();
+      });
+    }
+  });
+
+  it("refuses a trailing dot, space or NTFS stream name on Windows", () => {
+    as("win32", () => {
+      for (const rel of windowsOnly) expect(shellWriteProblem(rel, scope), rel).toBeDefined();
+    });
+  });
+
+  it("keeps them distinct names on Linux, where git ignores them", () => {
+    as("linux", () => {
+      for (const rel of ["sub/.GIT/config", "sub/.git./config"]) expect(shellWriteProblem(rel, scope), rel).toBeUndefined();
+    });
+  });
+});
