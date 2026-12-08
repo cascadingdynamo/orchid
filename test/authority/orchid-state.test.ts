@@ -727,7 +727,7 @@ describe("git pointed at planted config or programs, and git lfs (#164)", () => 
         "declare -x EDITOR=./evil; git commit",
         "git status; export PAGER=./evil",
       ]) {
-        expect(sh(command), `${kind}: ${command}`).toMatch(/Run git without it|Leave them as they are|separate command/);
+        expect(sh(command), `${kind}: ${command}`).toMatch(/Run git without it|Leave them as they are|separate command|Run git directly/);
       }
       // Other programs keep their own variables.
       for (const command of ["PATH=/usr/local/bin:$PATH ls", "HOME=/tmp ls", "export EDITOR=vim; ls", "EDITOR=vim; echo x"]) expect(sh(command), `${kind}: ${command}`).toBeUndefined();
@@ -779,8 +779,8 @@ describe("git pointed at planted config or programs, and git lfs (#164)", () => 
     for (const kind of ["worker", "orchestrator"] as const) {
       const sh = (command: string) => shellAuthorityProblem(command, { kind, root: repo, worktree: kind === "worker" ? wt : undefined, cwd: kind === "worker" ? wt : repo });
       for (const a of assigns) {
-        expect(sh(`${a}; git fetch origin`), `${kind}: ${a}; git fetch origin`).toMatch(/Run git without it|Leave them as they are|separate command/);
-        expect(sh(`${a}\ngit status`), `${kind}: ${a} (newline) git status`).toMatch(/Run git without it|Leave them as they are|separate command/);
+        expect(sh(`${a}; git fetch origin`), `${kind}: ${a}; git fetch origin`).toMatch(/Run git without it|Leave them as they are|separate command|Run git directly/);
+        expect(sh(`${a}\ngit status`), `${kind}: ${a} (newline) git status`).toMatch(/Run git without it|Leave them as they are|separate command|Run git directly/);
       }
       expect(sh("function f { local PATH=$PWD/bin; git fetch origin; }; f"), kind).toMatch(/separate command/);
       for (const a of assigns.filter((x) => !/GIT_|unset/.test(x))) expect(sh(`${a}; npm test`), `${kind}: ${a}; npm test`).toBeUndefined();

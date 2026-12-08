@@ -47,7 +47,7 @@ describe("shell authority: the same refusals for both roles", () => {
     ["git config set core.hooksPath /tmp", /sets a program/],
     ["GIT_EXTERNAL_DIFF=x git diff", /can't set variables/],
     ["GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0=!x git z", /can't set variables/],
-    ["env GIT_PAGER=x git log", /run `env` in a separate command/],
+    ["env GIT_PAGER=x git log", /`env` runs git here/],
     ["env -u ORCHID_ROLE orchid question answer 1 approve", /env -u/],
     ["env -i orchid question answer 1 approve", /env -u/],
     ["env --unset=ORCHID_SESSION_ID orchid status", /env -u/],

@@ -621,7 +621,7 @@ export function shellAuthorityProblem(command: string, scope: ShellScope): strin
   const start = scope.cwd ?? (scope.kind === "worker" ? (scope.worktree ?? UNKNOWN) : scope.root);
   const parsed = parseShell(command);
   const git = mayRunGit(command, parsed, start);
-  const grammar = git ? gitLineProblem(parsed) : undefined;
+  const grammar = git ? gitLineProblem(parsed, git) : undefined;
   if (grammar) return grammar;
   return walkCommands<string | undefined>(
     command,
