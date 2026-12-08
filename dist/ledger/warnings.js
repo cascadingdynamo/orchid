@@ -141,6 +141,7 @@ export const GATE_FIX = {
     repro: "register the orchid:verifier subagent with orchid agent register --role worker --kind reviewer --reproduce <task> (its own worktree on the default branch), have it reproduce the issue there and record it with orchid task repro.",
     selfcheck: "record a self-check: each Done when line with its test, likely failure modes with tests (or none credible: <why>), changed docs' new or changed promises with tests (orchid task selfcheck <id> --template).",
     evidence: "commit, then run the tests through orchid run on that commit.",
+    evidence_command: "run the project's test command (release.checks) through orchid run on that commit.",
     docs: 'update the doc that covers the code, or add a commit trailer "Docs: unaffected — <reason>".',
     redo_better: 'add a "## Redo-better candidates" section to the plan ("None found" is an answer).',
     identity: "record a search note for the new asset, run the look tests, or post before and after screenshots.",

@@ -24,6 +24,15 @@ default; past them only the owner's yes to a question counts, never an agent's r
 gate runs before any mode applies, so a reason given for a warning never carries the move past a
 blocking `selfcheck` (the refusal names the warnings too).
 
+Evidence is a passing run on the final commit. When `release.checks` names a test command (one
+the `test` job kind's patterns match), the `evidence_command` gate notes evidence that ran something
+else, such as `orchid run test -- true`. The test command with more arguments counts, but not
+with a shell operator, a `${` or a comment after it: `npm test || true` always passes, and
+`npm test # note` is refused too. `npm run test` counts for `npm test` (and the reverse; likewise
+`pnpm run test` and `yarn run test`), and so does the package script that `npm test` (or pnpm,
+yarn, bun) runs. It warns by default
+([why](../decisions/2026-12-08-adopt-drafts-only-what-the-project-supports.md)).
+
 `orchid gates show` lists the modes, and the board shows them. `orchid gates report` says
 which gates still fire and which streams are ready for block mode. It also lists each quiet gate
 in block mode with what it guards against and when it last caught something, all history counted
