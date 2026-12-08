@@ -56,6 +56,22 @@ describe("doc staleness", () => {
     ]);
   });
 
+  it("says so when git can't read the branch's commits, rather than reading every file as excused (#308)", () => {
+    const repo = repoWithDocs();
+    git(repo, "checkout", "-q", "-b", "feat/x");
+    write(repo, "src/parser/index.ts", "export const a = 2;\n");
+    commit(repo);
+    write(repo, "other.txt", "x\n");
+    commit(repo);
+    const areas = docAreas(repo, docsConfig(undefined));
+    expect(touchedWithoutDocs(repo, areas)[0]!.message).toContain("src/parser/index.ts");
+    // A middle commit's tree is gone: the diff of the ends still works, but \`git log --name-only\` fails.
+    dropObject(repo, "HEAD~1^{tree}");
+    expect(touchedWithoutDocs(repo, areas)).toEqual([
+      { check: "touched", advice: true, file: "docs/parser.md", message: expect.stringMatching(/^Orchid can't tell whether code changed without its docs: git could not read the commits this branch made since [0-9a-f]{7}\.$/) },
+    ]);
+  });
+
   it("a trailer excuses only the files its own commit changed (#78)", () => {
     const repo = repoWithDocs();
     git(repo, "checkout", "-q", "-b", "feat/x");
