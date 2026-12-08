@@ -25,11 +25,74 @@ export function noHooks(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.P
   return platform === "win32" ? emptyDir(env) : "/dev/null";
 }
 
-export const SAFE_GIT_CONFIG: readonly [string, (env: NodeJS.ProcessEnv) => string][] = [
+/** A key of the owner's own global git config, read as data (ownerGlobalConfig in src/git/daemon-git.ts), or nothing. */
+export type OwnerConfig = (key: string) => string | undefined;
+
+/** `p` as one word for the shell git runs core.sshCommand with. */
+const shellWord = (p: string) => `'${p.replace(/'/g, "'\\''")}'`;
+
+/**
+ * The overrides (#184, #239, #240): every config key that is one value and names a program git
+ * runs, or turns one on, set to a value that runs nothing an agent chose. They go into the daemon's
+ * environment (safeGitEnv) and again as `-c` right before the subcommand of every git Orchid starts
+ * (daemon-git.ts), since git reads `-c` after `GIT_CONFIG_*` and the last value wins: no `-c` that
+ * reaches Orchid's git can beat them.
+ *
+ * Keys that take a name (`filter.<driver>.*`, `diff.<driver>.command`, `remote.<name>.uploadpack`,
+ * `url.<base>.insteadOf`, `alias.*`, `credential.<url>.helper`, `include.path`, `includeIf.*`) cannot
+ * be overridden this way, nor can `diff.external`, which has no value that means "none". Those are
+ * kept out at their source: Orchid's git never takes an agent's `-c` or variables (src/git/agent-git.ts),
+ * never reads an agent's git folder (the mirrors and scratch pins of daemon-git.ts and scratch.ts), and
+ * its diffs and blames run with `--no-ext-diff` and `--no-textconv` (NO_PROGRAMS). See
+ * docs/decisions/2026-12-08-git-config-agents-control.md.
+ *
+ * The keys the owner may set for themselves keep the owner's own global value (their global config
+ * is theirs, not an agent's): ssh, signing and its programs. core.sshCommand without one is GIT_SSH
+ * (which the config would otherwise beat), else plain ssh; GIT_SSH_COMMAND still beats it, as in git.
+ */
+export const SAFE_GIT_CONFIG: readonly [string, (env: NodeJS.ProcessEnv, owner: OwnerConfig) => string][] = [
   ["core.hooksPath", (env) => noHooks(env)],
   ["core.fsmonitor", () => "false"],
   ["protocol.ext.allow", () => "never"],
+  ["core.sshCommand", (env, owner) => owner("core.sshcommand") ?? (env.GIT_SSH ? shellWord(env.GIT_SSH) : "ssh")],
+  ["core.pager", () => "cat"],
+  // `:` is git's own "no editor": git does not start it.
+  ["core.editor", () => ":"],
+  ["sequence.editor", () => ":"],
+  ["core.askPass", () => ""],
+  ["core.alternateRefsCommand", () => ""],
+  // Signing, and checking signatures, as the owner's own global config says: a repository's config
+  // cannot turn it on, nor name the program.
+  ["commit.gpgSign", (_env, owner) => owner("commit.gpgsign") ?? "false"],
+  ["tag.gpgSign", (_env, owner) => owner("tag.gpgsign") ?? "false"],
+  ["push.gpgSign", (_env, owner) => owner("push.gpgsign") ?? "false"],
+  ["log.showSignature", (_env, owner) => owner("log.showsignature") ?? "false"],
+  ["merge.verifySignatures", (_env, owner) => owner("merge.verifysignatures") ?? "false"],
+  ["gpg.program", (_env, owner) => owner("gpg.program") ?? "gpg"],
+  ["gpg.openpgp.program", (_env, owner) => owner("gpg.openpgp.program") ?? owner("gpg.program") ?? "gpg"],
+  ["gpg.x509.program", (_env, owner) => owner("gpg.x509.program") ?? "gpgsm"],
+  ["gpg.ssh.program", (_env, owner) => owner("gpg.ssh.program") ?? "ssh-keygen"],
+  ["gpg.ssh.defaultKeyCommand", (_env, owner) => owner("gpg.ssh.defaultkeycommand") ?? ""],
 ];
+
+/** The overrides' values for `env`. */
+export function safeGitConfig(env: NodeJS.ProcessEnv, owner: OwnerConfig = () => undefined): [string, string][] {
+  return SAFE_GIT_CONFIG.map(([key, value]) => [key, value(env, owner)]);
+}
+
+/**
+ * Options that keep a subcommand from running the programs a diff driver names (#239): an external
+ * diff and textconv run in `git diff`, `log -p`, `show` and `blame`. Put right after the subcommand;
+ * Orchid's own git never needs either.
+ */
+export const NO_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
+  diff: ["--no-ext-diff", "--no-textconv"],
+  log: ["--no-ext-diff", "--no-textconv"],
+  show: ["--no-ext-diff", "--no-textconv"],
+  whatchanged: ["--no-ext-diff", "--no-textconv"],
+  blame: ["--no-textconv"],
+  annotate: ["--no-textconv"],
+};
 
 /** Records how many `GIT_CONFIG_*` entries were there before ours, so they can be taken off again. */
 const BASE_VAR = "ORCHID_GIT_CONFIG_BASE";
@@ -71,8 +134,8 @@ function dropConfig(env: NodeJS.ProcessEnv, marker: string, count: number): Node
  * makeProcessGitSafe): on Windows that checks the empty hooks folder again before each git, so a
  * hook put there after the last check is removed before git can run it (#184).
  */
-export function safeGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const pairs: [string, string][] = SAFE_GIT_CONFIG.map(([key, value]) => [key, value(env)]);
+export function safeGitEnv(env: NodeJS.ProcessEnv, owner?: OwnerConfig): NodeJS.ProcessEnv {
+  const pairs = safeGitConfig(env, owner);
   if (env[BASE_VAR] === undefined) return appendConfig(env, BASE_VAR, pairs);
   const base = Number(env[BASE_VAR]) || 0;
   const out: NodeJS.ProcessEnv = { ...env };
@@ -110,7 +173,7 @@ export function withoutAgentGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /** Apply the overrides to this process, for every git it starts from now on (the daemon, at start). */
-export function makeProcessGitSafe(): void {
-  const next = safeGitEnv(process.env);
+export function makeProcessGitSafe(owner?: OwnerConfig): void {
+  const next = safeGitEnv(process.env, owner);
   for (const [k, v] of Object.entries(next)) if (v !== undefined) process.env[k] = v;
 }

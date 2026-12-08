@@ -1,14 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { scratchRoot } from "../../src/git/scratch.js";
 import { inReleaseTree, removeReleaseTree, sweepReleaseTrees } from "../../src/release/tree.js";
 import { realShell } from "../../src/update/update.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
 
 /**
- * Release trees live in the temp folder and link the checkout's node_modules in (a junction on
+ * Release trees live in Orchid's scratch folder (#239) and link the checkout's node_modules in (a junction on
  * Windows, where CI runs these natively). Removing one must never reach through that link, and the
  * sweep of a killed run's leftovers must touch nothing but a dead run's own folder.
  */
@@ -30,9 +30,9 @@ function packages(): string {
 }
 const intact = (pkgs: string) => expect(readFileSync(path.join(pkgs, "dep", "index.js"), "utf8")).toContain("42");
 
-/** A folder in the temp folder named `name`, with a wt/node_modules junction to `pkgs` when given. */
+/** A folder in the scratch folder named `name`, with a wt/node_modules junction to `pkgs` when given. */
 function folder(name: string, pkgs?: string): string {
-  const dir = path.join(tmpdir(), name);
+  const dir = path.join(scratchRoot(), name);
   mkdirSync(path.join(dir, "wt"), { recursive: true });
   made.push(dir);
   if (pkgs) symlinkSync(pkgs, path.join(dir, "wt", "node_modules"), "junction");
@@ -61,6 +61,7 @@ describe("removing a release tree", () => {
     };
     inReleaseTree({ shell: realShell, root, from: "HEAD", write: link }, () => undefined);
     expect(path.basename(parent)).toMatch(new RegExp(`^orchid-release-${process.pid}-[A-Za-z0-9]{6}$`));
+    expect(path.dirname(parent)).toBe(scratchRoot());
     expect(existsSync(parent)).toBe(false);
     intact(pkgs);
     expect(() =>

@@ -21,8 +21,8 @@ import { gateMode, type OrchidConfig } from "../config.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { roadmapPhase } from "../ledger/plans.js";
 import { getGoal } from "../direction/goals.js";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
+import { scratchDir } from "../git/scratch.js";
 import { Ledger as LedgerClass } from "../ledger/ledger.js";
 import { EPIC_LABEL, QUEUED_LABEL, WAITING_LABEL, syncIssues, type GitHubAccess, type Issue, type IssueComment, type IssueSource, type Milestone, type PullRequest, type SyncResult } from "./issues.js";
 
@@ -679,7 +679,7 @@ export class DryRunBoard implements ProjectBoard {
  * `orchid issues sync` would do. The real ledger and GitHub are left as they are.
  */
 export async function previewGitHub(ledger: Ledger, config: OrchidConfig, source: IssueSource, options: RecordOptions = {}): Promise<{ result: RecordResult; actions: string[] }> {
-  const dir = mkdtempSync(path.join(tmpdir(), "orchid-dry-"));
+  const dir = scratchDir("orchid-dry-");
   const file = path.join(dir, "orchid.db");
   try {
     ledger.db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);

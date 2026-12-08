@@ -1,11 +1,11 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { runCli } from "../../src/cli/app.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
-import { addWorktree, bashPath, tempRepo } from "../helpers.js";
+import { addWorktree, bashPath, git, tempRepo } from "../helpers.js";
 
 async function hook(cwd: string, payload: Record<string, unknown>, env: NodeJS.ProcessEnv) {
   const out: string[] = [];
@@ -274,5 +274,44 @@ describe("shell authority: the same refusals for both roles", () => {
     expect((await hook(repo, { tool_name: "Bash", tool_input: { command: ALIAS } }, env))?.permissionDecision).toBe("deny");
     expect((await hook(wt, { agent_id: "sub-1", tool_name: "Bash", tool_input: { command: "echo {} > .claude/settings.json" } }, env))?.permissionDecision).toBe("deny");
     expect((await hook(repo, { tool_name: "Bash", tool_input: { command: "git status" } }, env))?.permissionDecision).not.toBe("deny");
+  });
+});
+
+// #228: a repository an agent made holds config the agent wrote (insteadOf, fsmonitor, uploadpack,
+// hooks). Its git may open only a `.git` folder, which agents cannot write, by --git-dir or --bare.
+describe("repositories an agent made (#228)", () => {
+  let repo = "";
+  let wt = "";
+  beforeEach(() => {
+    repo = tempRepo();
+    wt = addWorktree(repo, "wt-plant");
+    // What an agent can do in its worktree: a bare repository, and its config by any write.
+    git(wt, "init", "-q", "--bare", "fake");
+    writeFileSync(path.join(wt, "fake", "config"), `[url "/"]\n\tinsteadOf = https://x/\n[core]\n\tfsmonitor = ./evil.sh\n[remote "o"]\n\tuploadpack = ./evil.sh\n`);
+    mkdirSync(path.join(repo, "plant"));
+    git(path.join(repo, "plant"), "init", "-q", "--bare");
+  });
+  const orch = (c: string) => shellAuthorityProblem(c, { kind: "orchestrator", root: repo, cwd: repo });
+  const work = (c: string) => shellAuthorityProblem(c, { kind: "worker", root: repo, worktree: wt, cwd: wt });
+
+  it("refuses --git-dir and --bare naming one, with plain advice", () => {
+    const backup = `https://x/${bashPath(repo).replace(/^\//, "")}/.orchid/backup.git`;
+    for (const c of [`git --git-dir=fake push ${backup} main:refs/heads/pwn`, "git --git-dir=fake --work-tree=. status", "git --git-dir fake fetch o", "git --bare -C fake log", `git --git-dir=${bashPath(wt)}/fake log`, "git -C fake --bare log"]) {
+      expect(work(c), c).toMatch(/not a \.git folder/);
+      expect(work(c), c).toMatch(/Run git in your own checkout/);
+    }
+    for (const c of ["git --git-dir=plant log", `git --git-dir=${bashPath(repo)}/plant status`, "git --bare -C plant log"]) expect(orch(c), c).toMatch(/not a \.git folder/);
+  });
+
+  it("refuses making one whose git folder is not a .git folder", () => {
+    for (const c of ["git init --separate-git-dir=sep x", "git clone --separate-git-dir sep2 . y", "git init --sepa=sep x"]) {
+      expect(work(c), c).toMatch(/separate-git-dir/);
+      expect(orch(c), c).toMatch(/separate-git-dir/);
+    }
+  });
+
+  it("keeps the checkout's own .git and plain git in a folder", () => {
+    for (const c of ["git --git-dir=.git log -1", "git status", "git -C fake log", "git init --bare other.git", "git fetch ./fake", `git --git-dir=${bashPath(wt)}/.git --work-tree=${bashPath(wt)} status`]) expect(work(c), c).toBeUndefined();
+    for (const c of ["git --git-dir=.git log -1", `git --git-dir=${bashPath(repo)}/.git --work-tree=${bashPath(repo)} status`, `git -C ${bashPath(wt)} status`]) expect(orch(c), c).toBeUndefined();
   });
 });

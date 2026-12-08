@@ -250,6 +250,20 @@ function gitTargetProblem(target: string, scope: ShellScope, repository: boolean
   return problem ? `git would work in ${target} and write there: ${problem.replace("/_ ", " ")}` : undefined;
 }
 
+/**
+ * Why git may not open `target` as its repository (#228): `--git-dir` or `--bare` naming a folder
+ * that is not a `.git` folder (or inside one). Agents cannot write in a `.git` folder (the protected
+ * paths), but they can make a bare repository anywhere else and write its config by any means:
+ * `url.<base>.insteadOf` sends a push to a place the check never saw, and `core.fsmonitor`,
+ * `remote.<name>.uploadpack` and hooks run programs it never saw. Git discovers no bare repository
+ * for agents (safe.bareRepository=explicit, #164); naming one is refused here.
+ */
+function plantedRepoProblem(word: string, at: string): string | undefined {
+  const p = at === UNKNOWN ? word : (tryReal(at) ?? at);
+  if (p.split(/[\\/]/).some((c) => pathKey(c) === ".git")) return undefined;
+  return `\`${word}\` is not a .git folder, so its config may be one an agent wrote, and git would follow it (a URL rewrite, a program to run). Run git in your own checkout (git -C <dir>), or name its .git folder.`;
+}
+
 /** gitTargetProblem for a word as written: a place Orchid cannot locate (`cd -` before it) is judged by its name. */
 function repoProblem(word: string, dir: string, scope: ShellScope, repository: boolean): string | undefined {
   const unplaced = unplaceable(word);
@@ -445,6 +459,8 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
       if (out) return out;
       dir = expandPath(dir, o.value ?? "");
     } else if (o.name === "--bare") {
+      const planted = plantedRepoProblem(dir === UNKNOWN ? "." : dir, dir);
+      if (planted) return `\`git --bare\`: ${planted}`;
       targets.push({ at: dir, repository: true });
     }
   }
@@ -459,6 +475,8 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
       const out = leaves(scope, dir, v);
       if (out) return out;
       const p = expandPath(dir, v);
+      const planted = o.name === "--git-dir" ? plantedRepoProblem(v, p) : undefined;
+      if (planted) return `\`git --git-dir\`: ${planted}`;
       trees.push(o.name === "--git-dir" && p !== UNKNOWN ? path.dirname(p) : p);
       targets.push({ at: p, repository: o.name === "--git-dir" });
     } else if (o.name === "--shallow-file") {
@@ -498,6 +516,8 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
   for (const o of read.options) {
     const v = o.value ?? "";
     if (execOption(o.name)) return `\`git ${sub} ${o.name}\` runs a program Orchid never saw. Run git without it.`;
+    // #228: the new repository's git folder would be an ordinary folder, its config writable by agents.
+    if (o.name === "--separate-git-dir") return `\`git ${sub} --separate-git-dir\` puts the repository's git folder outside a .git folder, where its config could be one an agent wrote. Run git ${sub} without it.`;
     if (o.name === "--config" && sub === "clone") {
       const problem = setting(`${sub} ${o.name}`, ...pair(v));
       if (problem) return problem;

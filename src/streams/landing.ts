@@ -1,4 +1,4 @@
-import { execGit } from "../git/daemon-git.js";
+import { agentConfig, agentGitOut, agentGitWhere, agentGitWords, type AgentGitWhere } from "../git/agent-git.js";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -21,22 +21,12 @@ import { parseGitArgs } from "../authority/git-args.js";
  * forge is the hard boundary.
  */
 
-interface GitAt {
-  dir: string;
-  options: string[];
-  env: Record<string, string>;
-  /** --git-dir or --work-tree pointed somewhere the walker can't know. */
-  unknown: boolean;
-}
-
-function gitOut(g: GitAt, args: string[]): string | undefined {
-  if (g.dir === UNKNOWN || g.unknown) return undefined;
-  try {
-    return execGit(["-C", g.dir, ...g.options, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...g.env } }).trim();
-  } catch {
-    return undefined;
-  }
-}
+/**
+ * Where a git call works, read through src/git/agent-git.ts (#240): only its location reaches
+ * Orchid's git; its `-c` settings are read as data (agentConfig), never passed to git.
+ */
+type GitAt = AgentGitWhere;
+const gitOut = agentGitOut;
 
 /** git's own subcommands: never aliases, so no config lookup is needed for them. */
 const BUILTIN = new Set(
@@ -108,8 +98,8 @@ function remoteKey(url: string): string {
 /** FETCH_HEAD holds only main's branch from the remote, so merging it brings main up to date. */
 function fetchHeadIsUpstream(g: GitAt, base: string, remote: string): boolean {
   const file = gitOut(g, ["rev-parse", "--git-path", "FETCH_HEAD"]);
-  const url = gitOut(g, ["config", "--get", `remote.${remote}.url`]);
-  if (!file || !url) return false;
+  const url = agentConfig(g, `remote.${remote}.url`);
+  if (!file || !url || g.dir === undefined) return false;
   let text: string;
   try {
     text = readFileSync(path.resolve(g.dir, file), "utf8");
@@ -129,58 +119,48 @@ function fetchHeadIsUpstream(g: GitAt, base: string, remote: string): boolean {
 /** Whether one git call (the words after `git`) would land work on `base`; a string is the reason when it can't tell. */
 function gitLanding(words: string[], where: Where, base: string, remote: string, depth: number, walk: Walk, dynamic: boolean[] = []): boolean | string {
   if (depth >= LIMIT) return tooDeep(`git ${words.join(" ")}`);
-  const g: GitAt = { dir: where.dir, options: [], env: Object.fromEntries(Object.entries(where.env).filter(([k]) => k.startsWith("GIT_"))), unknown: false };
-  if (Object.values(g.env).some((v) => expandPath(g.dir, v) === UNKNOWN)) g.unknown = true;
-  const aliases = new Map<string, string>();
+  const gitEnv = Object.fromEntries(Object.entries(where.env).filter(([k]) => /^GIT_/i.test(k)));
   // Git's own options, read as git reads them (git-args.ts): one that takes a value takes the next
   // word (`--attr-source HEAD`), and git applies every -C before it reads a relative --git-dir or
   // --work-tree, from the last directory (#164 review).
   const head = parseGitArgs(words);
   const end = head.end;
-  // A value only known when it runs (`-c "$kv"`) could name anything.
-  if (dynamic.slice(0, end).some(Boolean)) g.unknown = true;
-  const places: [string, string][] = [];
-  for (const o of head.options) {
-    const value = o.value ?? "";
-    if (o.name === "-C") g.dir = expandPath(g.dir, value);
-    else if (o.name === "-c") {
-      const m = /^alias\.([^=]+)=(.*)$/s.exec(value);
-      if (m) aliases.set(m[1]!, m[2]!);
-      g.options.push("-c", value);
-    } else if (o.name === "--git-dir" || o.name === "--work-tree") places.push([o.name, value]);
-    else if (o.name !== "--namespace") g.options.push(o.value === undefined ? o.name : `${o.name}=${o.value}`);
-  }
-  // Git refuses an option it does not know; passed on, git refuses it here too.
-  g.options.push(...head.unknown);
-  for (const [flag, value] of places) {
-    const p = expandPath(g.dir, value);
-    if (p === UNKNOWN) g.unknown = true;
-    else g.options.push(`${flag}=${p}`);
-  }
+  const resolvePath = (from: string | undefined, p: string) => {
+    const r = expandPath(from ?? UNKNOWN, p);
+    return r === UNKNOWN ? undefined : r;
+  };
+  const g: GitAt = agentGitWhere(where.dir === UNKNOWN ? undefined : where.dir, head.options, gitEnv, resolvePath);
+  // A value only known when it runs (`-c "$kv"`, a variable's) could name anything.
+  if (dynamic.slice(0, end).some(Boolean) || Object.values(gitEnv).some((v) => expandPath(where.dir, v) === UNKNOWN)) g.unknown = true;
+  const aliases = new Map<string, string>();
+  for (const [k, v] of g.config) if (k.startsWith("alias.")) aliases.set(k.slice("alias.".length), v);
   const sub = words[end];
   if (!sub) return false;
-  const resolved = g.dir !== UNKNOWN && !g.unknown;
+  const resolved = g.dir !== undefined && !g.unknown;
   // Only the project's own repository and its worktrees are checked; a scratch repo is not.
   if (walk.repo && resolved && commonDir(g) !== walk.repo) return false;
   const args = words.slice(end + 1);
   const argsDynamic = dynamic.slice(end + 1);
   const unknownValue = `git ${words.join(" ")} ${UNKNOWN_VALUE}`;
   if (dynamic[end]) return unknownValue;
-  const alias = aliases.get(sub) ?? (BUILTIN.has(sub) ? undefined : gitOut(g, ["config", "--get", `alias.${sub}`]));
+  const alias = aliases.get(sub) ?? (BUILTIN.has(sub) ? undefined : agentConfig(g, `alias.${sub}`));
   if (alias !== undefined) {
     // Re-read as shell, an argument that held an expansion still does (its text keeps the $ or the braces).
-    if (alias.startsWith("!")) return landing(`${alias.slice(1)} ${args.join(" ")}`, g.dir === UNKNOWN ? where.dir : g.dir, base, remote, depth + 1, walk) ?? false;
+    if (alias.startsWith("!")) return landing(`${alias.slice(1)} ${args.join(" ")}`, g.dir ?? where.dir, base, remote, depth + 1, walk) ?? false;
     const parsed = parseShell(alias);
     const aliasWords = parsed.ok ? (parsed.script.list.pipelines[0]?.items[0] as Command | undefined)?.words : undefined;
     if (!aliasWords) return tooDeep(`git ${words.join(" ")}`);
+    // Where and what this call set stand in front of the alias's words, as git reads them; an
+    // unknown place stays unknown.
+    const prefix = agentGitWords(g);
     return gitLanding(
-      [...g.options, ...aliasWords.map((w) => w.text), ...args],
-      { ...where, dir: g.dir },
+      [...prefix, ...aliasWords.map((w) => w.text), ...args],
+      { ...where, dir: g.dir ?? where.dir, env: {} },
       base,
       remote,
       depth + 1,
       walk,
-      [...g.options.map(() => false), ...aliasWords.map((w) => w.expands || w.braces), ...argsDynamic],
+      [...prefix.map(() => g.unknown), ...aliasWords.map((w) => w.expands || w.braces), ...argsDynamic],
     );
   }
   // A ref only known when it runs could be main: fail closed (`git push origin HEAD:$B`, `xargs git push`).
@@ -195,7 +175,7 @@ function decide(g: GitAt, sub: string, args: string[], base: string, remote: str
   const plain = positional(sub, args);
   const has = (...flags: string[]) => args.some((a) => flags.includes(a));
   // Where the walker can't tell, it assumes main is checked out.
-  const current = () => (g.dir === UNKNOWN || g.unknown ? base : gitOut(g, ["symbolic-ref", "--short", "-q", "HEAD"]));
+  const current = () => (g.dir === undefined || g.unknown ? base : gitOut(g, ["symbolic-ref", "--short", "-q", "HEAD"]));
   // FETCH_HEAD counts as main's upstream only after a fetch of exactly that branch.
   const fetchHead = () => (walk.fetched ? walk.fetched === "upstream" : fetchHeadIsUpstream(g, base, remote));
   const upstreamish = (a: string | undefined) =>
@@ -254,12 +234,12 @@ function pushLands(g: GitAt, plain: string[], has: (...f: string[]) => boolean, 
   if (specs.length) return specs.some((s) => isBase(destination(s, head), base));
   if (has("--tags")) return false;
   if (head === base) return true;
-  const to = plain[0] ?? (head ? gitOut(g, ["config", "--get", `branch.${head}.pushRemote`]) || gitOut(g, ["config", "--get", "remote.pushDefault"]) || gitOut(g, ["config", "--get", `branch.${head}.remote`]) : undefined) ?? remote;
-  const configured = (gitOut(g, ["config", "--get-all", `remote.${to}.push`]) ?? "").split("\n").filter(Boolean);
+  const to = plain[0] ?? (head ? agentConfig(g, `branch.${head}.pushRemote`) || agentConfig(g, "remote.pushDefault") || agentConfig(g, `branch.${head}.remote`) : undefined) ?? remote;
+  const configured = (agentConfig(g, `remote.${to}.push`, true) ?? "").split("\n").filter(Boolean);
   if (configured.length) return configured.some((s) => s.replace(/^\+/, "") === ":" || isBase(destination(s, head), base));
-  const mode = gitOut(g, ["config", "--get", "push.default"]) || "simple";
+  const mode = agentConfig(g, "push.default") || "simple";
   if (mode === "matching") return true;
-  if ((mode === "upstream" || mode === "tracking") && head) return isBase(gitOut(g, ["config", "--get", `branch.${head}.merge`]), base);
+  if ((mode === "upstream" || mode === "tracking") && head) return isBase(agentConfig(g, `branch.${head}.merge`), base);
   return false;
 }
 
@@ -271,7 +251,7 @@ function pushLands(g: GitAt, plain: string[], has: (...f: string[]) => boolean, 
  * git calls in other repositories are not checked.
  */
 export function landsOnBase(command: string, cwd: string, base: string, remote: string, opts: { repo?: string } = {}): string | undefined {
-  const repo = opts.repo ? commonDir({ dir: opts.repo, options: [], env: {}, unknown: false }) : undefined;
+  const repo = opts.repo ? commonDir(agentGitWhere(opts.repo, [], {})) : undefined;
   return landing(command, cwd, base, remote, 0, { repo });
 }
 

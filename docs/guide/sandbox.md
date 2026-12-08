@@ -121,6 +121,23 @@ name a filter, a textconv or an fsmonitor program, and its `.git` can point anyw
   the base. This happens before every `orchid` command an agent runs and before each landing pass.
 - Older linked worktrees are read through the admin folder the main repository records. Under the
   sandbox agents cannot commit in them; make streams with `orchid stream open`.
+- Orchid's own scratch worktrees (a revert's branch, a release tree) and scratch copies are made in
+  its state folder (a `scratch` folder there, owner-only), not the temp folder, and git there is pinned the same
+  way: to the admin folder the main repository records, whatever the worktree's `.git` file says by
+  then. Git in a scratch folder Orchid did not pin runs not at all (#239). This holds on native
+  Windows, where nothing keeps an agent out of those folders.
+- Every git Orchid runs carries overrides for each config key that is one value and runs a program,
+  as `-c` right before the subcommand, where they beat any other `-c` and `GIT_CONFIG_*` entry:
+  hooks, fsmonitor, `ext::`, the pager, editors, askpass, the alternate-refs command, and signing
+  and its programs (kept as the owner's global config sets them, as is `core.sshCommand`). Its
+  diffs, logs, shows and blames run with `--no-ext-diff --no-textconv`. Keys that take a name (filters,
+  diff drivers, `remote.<n>.uploadpack`, `url.<base>.insteadOf`, aliases, credential helpers,
+  includes) cannot be overridden; Orchid's git never reads config an agent wrote, so they stay
+  out at their source (src/git/safe.ts).
+- Git Orchid runs to read an agent's command (the landing check) takes only where that command
+  works (`-C`, `--git-dir`, `--work-tree`, `GIT_DIR`, `GIT_WORK_TREE`). Its `-c` settings are read
+  as data, never passed to git, and its other options and variables are dropped (#240,
+  src/git/agent-git.ts).
 
 ### Platforms
 

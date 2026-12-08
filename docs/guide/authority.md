@@ -228,6 +228,11 @@ variables or loop in a separate command.
 - Turning off which repositories git trusts: `-c safe.*` or `git config safe.*`. Agents' git runs
   with `safe.bareRepository=explicit`, so a folder of plain files an agent wrote is not opened as a
   repository (#164).
+- Naming a repository that is not a `.git` folder (#228): `--git-dir=<dir>` or `--bare`, unless the
+  folder is a `.git` folder or inside one, and `init` or `clone` with `--separate-git-dir`. An agent
+  can make a bare repository anywhere and write its config; `url.<base>.insteadOf` there would send
+  a push where the check never looked, and `core.fsmonitor`, `remote.<n>.uploadpack` or a hook would
+  run a program. Run git in your own checkout (`git -C <dir>`), or name its `.git` folder.
 
 ### Git's programs and arguments
 
