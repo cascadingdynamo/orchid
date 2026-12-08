@@ -8,11 +8,12 @@ import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
 import { registerActorCommands } from "./actors.js";
 import { registerUndoCommands } from "./undo.js";
-import { actorRuns, idleRefusal, isIdle } from "../actors/index.js";
+import { actorRuns, fixesAllowed, idleHolds, idleRefusal, isFixWork } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
 import { forgeProblem, projectForge, requireForge } from "../forge/forge.js";
+import { checkRoadmapDone, roadmapDoneLine } from "../streams/roadmap-done.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { checkWorktree } from "../git/check-worktree.js";
@@ -214,12 +215,16 @@ export async function runCli(argv, deps) {
     const me = () => actor(deps.env);
     const whoHere = () => (isAgentEnv(deps.env) ? actor(deps.env, { agents: () => open().ledger.listAgents(), root: open().paths.root, cwd: deps.cwd }) : me());
     const refresh = () => open().snapshot();
-    /** In Idle an agent's development move is refused; the owner's own command still goes through. True when refused. */
-    const idleHeld = (what) => {
-        if (me().kind === "owner" || !isIdle(open().ledger))
+    /**
+     * In Idle an agent's development move is refused; the owner's own command still goes through.
+     * `fix`: the move serves fix work, which the roadmap-done variant lets through (#130). True when refused.
+     */
+    const idleHeld = (what, fix = false) => {
+        const ledger = open().ledger;
+        if (me().kind === "owner" || !idleHolds(ledger, fix))
             return false;
-        open().ledger.logEvent("idle.refused", { what });
-        deps.err(idleRefusal(what, loadConfig(open().paths.root).hookCommand));
+        ledger.logEvent("idle.refused", { what });
+        deps.err(idleRefusal(what, loadConfig(open().paths.root).hookCommand, fixesAllowed(ledger)));
         return true;
     };
     const prepareStream = async (p, config, at, opts = {}) => {
@@ -360,7 +365,7 @@ export async function runCli(argv, deps) {
             opts.kind = "reviewer";
             opts.task ??= opts.verify ?? opts.reproduce;
         }
-        if (opts.role === "worker" && idleHeld("starting a worker")) {
+        if (opts.role === "worker" && idleHeld("starting a worker", true)) {
             taskExit = 1;
             return;
         }
@@ -434,7 +439,7 @@ export async function runCli(argv, deps) {
             throw new Error(`No task with id ${id}`);
         if (opts.force)
             requireOwner(me(), "force");
-        if (to === "running" && idleHeld(`starting ${id}`))
+        if (to === "running" && idleHeld(`starting ${id}`, isFixWork(task)))
             return false;
         const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root, config };
         const strict = effectiveMode(p.ledger, config, "review", task) === "strict";
@@ -644,7 +649,7 @@ export async function runCli(argv, deps) {
         // An agent's task goes where admission says (inbox, or planned roadmap work); it never picks ready.
         if (agent && opts.status && opts.status !== "inbox")
             requireOwner(me(), "task.status");
-        const idleInbox = agent && isIdle(open().ledger);
+        const idleInbox = agent && idleHolds(open().ledger, opts.lane === "fix");
         let status = opts.status ?? (agent ? (opts.ref ? "planned" : "inbox") : "ready");
         let stream = opts.stream;
         if (!stream && opts.area) {
@@ -1113,7 +1118,13 @@ export async function runCli(argv, deps) {
         .option("--force", "owner only: open even over the cap (logged)")
         .action(async (name, opts) => {
         const p = open();
-        if (idleHeld(`opening stream ${name}`)) {
+        // A fix stream still opens when the roadmap is done (#130).
+        const fixTask = (id) => {
+            const t = p.ledger.getTask(id);
+            return !!t && isFixWork(t);
+        };
+        const forFix = opts.lane === "fix" || (opts.task ?? []).some(fixTask);
+        if (idleHeld(`opening stream ${name}`, forFix)) {
             taskExit = 1;
             return;
         }
@@ -1481,9 +1492,20 @@ export async function runCli(argv, deps) {
         .command("next")
         .description("What to work on next: continue a stream, open a new one, or wait (and why).")
         .option("--json", "print JSON")
-        .action((opts) => {
+        .action(async (opts) => {
         const p = open();
         const config = loadConfig(p.paths.root);
+        // When the roadmap is done, Orchid goes idle by itself (#130); a new ROADMAP task resumes it.
+        const issues = deps.issues ?? projectForge(p.paths.root, config)?.issues();
+        const done = await checkRoadmapDone(p.ledger, config, p.paths.dir, p.paths.root, issues ? (n) => issues.get(n) : undefined);
+        if (done.say)
+            deps.err(done.say);
+        if (done.changed === "entered")
+            deps.err(roadmapDoneLine(config.hookCommand));
+        if (done.changed === "left")
+            deps.err("A new ROADMAP task is in: Idle (roadmap done) is off, and development continues.");
+        if (done.changed)
+            refresh();
         const next = nextWork(p.ledger, config, p.paths.dir, p.paths.root);
         if (opts.json)
             return json(next);

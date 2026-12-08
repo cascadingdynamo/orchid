@@ -29,7 +29,7 @@ import { notNow, notNowText } from "../direction/not-now.js";
 import { precision, precisionBadge } from "../direction/record.js";
 import { markPromoted, whyLine } from "../direction/serves.js";
 import { projectForge } from "../forge/forge.js";
-import { actorRuns, enterIdle, idleState, isIdle, leaveIdle } from "../actors/index.js";
+import { actorRuns, enterIdle, idleState, isIdle, leaveIdle, ROADMAP_DONE } from "../actors/index.js";
 import { TraceBatch } from "./trace-batch.js";
 import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
 import { AgentImagePosts, imagePostRef } from "./agent-images.js";
@@ -2136,7 +2136,7 @@ export class ControlBot {
         }
         const idle = idleState(this.ledger);
         if (idle)
-            lines.push(`**Idle** since <t:${Math.round(Date.parse(idle.since) / 1000)}:f>: no new development. /orchid resume continues it.`);
+            lines.push(`**Idle** since <t:${Math.round(Date.parse(idle.since) / 1000)}:f>: ${idle.by === ROADMAP_DONE ? "the roadmap is done; only fixes run" : "no new development"}. /orchid resume continues it.`);
         const agents = this.ledger.listAgents();
         const count = (s) => agents.filter((a) => a.status === s).length;
         lines.push(`Agents: ${count("running")} running, ${count("queued")} queued, ${count("blocked")} blocked, ${count("stalled")} stalled.`);

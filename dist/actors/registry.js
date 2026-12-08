@@ -1,4 +1,4 @@
-import { isIdle } from "./idle.js";
+import { fixesAllowed, isIdle } from "./idle.js";
 import { isPaused } from "./pause.js";
 export const ACTORS = [
     { name: "githubSync", label: "issue sync", kind: "plumbing", trace: "activity", every: "every github.syncMinutes (5)", does: "Syncs forge issues, milestones and the Projects board with the ledger.", off: "No sync; `orchid issues sync` still runs it by hand." },
@@ -53,6 +53,11 @@ export function actorOn(config, name) {
  */
 const RUNS_WHILE_PAUSED = new Set(["hooks", "discordSync"]);
 /**
+ * Development actors that finish work already in flight, so they still run when Idle is the
+ * roadmap-done variant (#130): open PRs land, and a finished release goes out.
+ */
+const RUNS_WHEN_ROADMAP_DONE = new Set(["autoLand", "releases"]);
+/**
  * Whether an actor may run now: its switch is on, and neither the owner's pause nor Idle holds it. `kind` overrides
  * the actor's kind for one run (a scheduled summary is plumbing; a scheduled sweep is not).
  */
@@ -61,7 +66,7 @@ export function actorHeld(ledger, config, name, kind = actorSpec(name).kind) {
         return "off";
     if (!RUNS_WHILE_PAUSED.has(name) && isPaused(ledger))
         return "paused";
-    if (kind === "development" && isIdle(ledger))
+    if (kind === "development" && isIdle(ledger) && !(RUNS_WHEN_ROADMAP_DONE.has(name) && fixesAllowed(ledger)))
         return "idle";
     return undefined;
 }
