@@ -108,6 +108,8 @@ What a host lacks is turned off, and `orchid github doctor` says so:
 - **Epics.** GitHub uses sub-issues, GitLab links the tasks as related issues, and Gitea
   and Forgejo get a comment on the epic for each task.
 - **Pull requests.** GitLab's merge requests count as pull requests for the PR links gate.
+  On GitLab the review check before a merge reads each reviewer's state, the merge status,
+  and the threads the project requires resolved.
 - **CI.** GitLab pipeline statuses (newest retry per job; allowed failures pass) and Gitea or
   Forgejo commit statuses become `ci` runs.
 - **Releases.** Published on each host, with its own compare link. GitLab has no prerelease
