@@ -95,7 +95,8 @@ Under `.orchid/` the orchestrator edits only plans, stream notes and drafts (`.o
 `.orchid/streams/`, `.orchid/skills/drafts/`, `.orchid/decisions/drafts/`; `AGENT_STATE` in the
 same file, also the default `orchestratorEditable`). Paths are judged where they really lead,
 walked as the OS walks them (every symlink followed, a dangling one too, before a `..` after it);
-a symlink loop is refused. A worker also edits only inside
+a symlink loop is refused. Each part that exists is judged in the letter case it has on disk, so on
+macOS and Windows `.ORCHID/backup.git` is `.orchid/backup.git` (#131). A worker also edits only inside
 its own worktree and never under `.orchid/`. In a worktree's orchid.config.json it may change any
 key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,
 the agent sandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks and
@@ -120,6 +121,13 @@ These are refused before they run, for the orchestrator and workers alike:
   `.orchid/`, or a folder holding them (`cp -al .`, `cp -rl .claude`): it would be the same file
   under a name no path check knows.
 - A worker leaving its worktree with cd, pushd, `git -C`, `--git-dir`, `--work-tree` or `env -C`.
+- Git pointed into a protected place through its working directory (`git -C .orchid/backup.git ...`
+  or `cd .orchid/backup.git && git ...`), `--git-dir` or `--work-tree`, which is a write there (the
+  same for the rest of the daemon's state and `.git`). A checkout's own `.git` as `--git-dir` is
+  fine. The sandbox would refuse these too; native Windows has none yet, so they are refused before
+  they run (#131). Other git writes into protected places (output-path options, local push
+  targets, `core.worktree`, planted repositories, new variant-case `.git` folders) are tracked in
+  #164.
 - Git options and subcommands that run a program: any option whose name has exec, pager, cmd,
   command, program, tool, editor, filter, template, upload-pack or receive-pack in it
   (`--open-files-in-pager`, `rebase --exec`, `--upload-pack`, `difftool --extcmd` ...), `rebase -x`,
