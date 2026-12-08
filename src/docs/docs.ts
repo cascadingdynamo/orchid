@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
-import { checkHits, mappedAreas } from "./hits.js";
+import { checkHits, cleanArea, mappedAreas } from "./hits.js";
 import { checkStructure } from "./lean.js";
 import type { DocArea, DocsConfig } from "./docs-config.js";
 
@@ -96,7 +96,7 @@ export function docFiles(root: string, globs: string[]): string[] {
 
 /** Areas from the config, a project's docs/doc-map.json, and `orchid:covers` lines in docs. */
 export function docAreas(root: string, config: DocsConfig): DocArea[] {
-  const areas = mappedAreas(root, config).map((m) => m.area);
+  const areas = mappedAreas(root, config).flatMap((m) => cleanArea(m.area) ?? []);
   for (const doc of docFiles(root, config.scan)) {
     const m = COVERS.exec(readFileSync(path.join(root, doc), "utf8"));
     if (m) areas.push({ name: doc, code: m[1]!.split(/[,\s]+/).filter(Boolean), docs: [doc] });

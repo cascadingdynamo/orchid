@@ -119,9 +119,41 @@ describe("hits and doesNotHit in the doc map (#100)", () => {
   });
 
   it("the review lines leave out a does-not-hit area the diff itself touches", () => {
+    const alone = areaReachLines([PARSER], "review").join("\n");
+    expect(alone).toMatch(/## Don't wander into these\n[\s\S]*- export \(a change in parser does not reach it\)/);
     const lines = areaReachLines([PARSER, exporter], "review").join("\n");
     expect(lines).toContain("board");
-    expect(lines).not.toMatch(/Don't wander[\s\S]*export/);
+    expect(lines).not.toContain("Don't wander");
+  });
+
+  it("a malformed map never breaks a brief: bad entries are skipped there, and docs check reports them", async () => {
+    const bad = [
+      { name: "a", code: "src/a", docs: ["docs/parser.md"], hits: "abc", doesNotHit: "export" },
+      { name: "b", code: ["src/b/**"], docs: ["docs/parser.md"], hits: [null, 7, { area: "board" }, { path: 3, why: "x" }, { area: "export", why: "kept" }], doesNotHit: [null, 4, "board"] },
+      null,
+      "c",
+      { code: ["src/parser/**"] },
+      PARSER,
+      board,
+      exporter,
+    ] as never[];
+    expect(touchedAreas(["src/a/x.ts", "src/b/x.ts", "src/parser/x.ts"], bad).map((a) => a.name)).toEqual(["b", "parser"]);
+    const task = areaReachLines(bad, "task").join("\n");
+    expect(task).toContain("also hits export: kept");
+    expect(task).toContain("does not hit: board");
+    expect(task).not.toContain("abc");
+    expect(task).not.toContain("null");
+    expect(() => areaReachLines(bad, "review")).not.toThrow();
+    const repo = repoWithMap(bad);
+    await orchid(repo, ["task", "add", "T1", "Parse config files"]);
+    await orchid(repo, ["stream", "open", "parser", "--task", "T1", "--owns", "src/parser/**"]);
+    const next = await orchid(repo, ["next"]);
+    expect(next.out).toMatch(/^Continue stream parser with T1/);
+    expect(next.out).toContain("board: the board shows parse errors as they come");
+    const check = await orchid(repo, ["docs", "check", "--strict"]);
+    expect(check.code).toBe(1);
+    expect(check.out).toContain("hits is a list");
+    expect(check.out).toContain("not an area entry");
   });
 });
 

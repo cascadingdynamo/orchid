@@ -39,6 +39,30 @@ export function mappedAreas(root: string, config: DocsConfig): MappedArea[] {
 
 const target = (h: DocHit) => h.area ?? h.path ?? "";
 
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "") : []);
+
+/** A well-formed hits entry: exactly one of area or path, as a string, and a reason. */
+const goodHit = (h: unknown): h is DocHit => {
+  if (!h || typeof h !== "object") return false;
+  const { area, path: p, why } = h as Record<string, unknown>;
+  return (typeof area === "string") !== (typeof p === "string") && (area === undefined || p === undefined) && typeof why === "string" && why.trim() !== "";
+};
+
+/**
+ * An area as the briefs and the other checks may use it, or undefined for an entry that is not an
+ * area. Malformed parts are dropped (a list that is not a list, entries of the wrong type), so a
+ * hand-edited map never breaks a brief; checkHits reports them.
+ */
+export function cleanArea(raw: unknown): DocArea | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const a = raw as Record<string, unknown>;
+  if (typeof a.name !== "string" || !a.name.trim()) return undefined;
+  const out: DocArea = { ...(raw as DocArea), code: strings(a.code), docs: strings(a.docs) };
+  if (a.hits !== undefined) out.hits = Array.isArray(a.hits) ? a.hits.filter(goodHit) : [];
+  if (a.doesNotHit !== undefined) out.doesNotHit = strings(a.doesNotHit);
+  return out;
+}
+
 /** The line in `file` where the area is named, for the finding. */
 function areaLine(root: string, file: string, name: string): number | undefined {
   try {
@@ -66,7 +90,7 @@ function pathExists(root: string, tracked: string[], p: string): boolean {
  */
 export function checkHits(root: string, config: DocsConfig, names?: Set<string>): DocFinding[] {
   const mapped = mappedAreas(root, config);
-  const known = names ?? new Set(mapped.map((m) => m.area.name));
+  const known = names ?? new Set(mapped.flatMap((m) => cleanArea(m.area)?.name ?? []));
   let tracked: string[] = [];
   try {
     tracked = execGit(["-C", root, "ls-files"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 }).split("\n").filter(Boolean);
@@ -76,8 +100,13 @@ export function checkHits(root: string, config: DocsConfig, names?: Set<string>)
   const out: DocFinding[] = [];
   const silent = new Map<string, string[]>();
   for (const { area, file } of mapped) {
+    if (!cleanArea(area)) {
+      out.push({ check: "reference", file, message: `${JSON.stringify(area)} is not an area entry: each needs a "name", with "code" and "docs" lists.` });
+      continue;
+    }
     const line = areaLine(root, file, area.name);
     const add = (message: string) => out.push({ check: "reference", file, ...(line ? { line } : {}), message });
+    for (const key of ["code", "docs"] as const) if (!Array.isArray(area[key]) || area[key].some((x) => typeof x !== "string")) add(`area "${area.name}": ${key} is a list of paths or globs.`);
     const hits = area.hits;
     const not = area.doesNotHit;
     if (hits === undefined && not === undefined) {
@@ -86,7 +115,7 @@ export function checkHits(root: string, config: DocsConfig, names?: Set<string>)
     }
     if (hits !== undefined && !Array.isArray(hits)) add(`area "${area.name}": hits is a list of { "area" or "path", "why" }.`);
     for (const h of Array.isArray(hits) ? hits : []) {
-      if (!h || typeof h !== "object" || (h.area === undefined) === (h.path === undefined)) {
+      if (!h || typeof h !== "object" || (h.area === undefined) === (h.path === undefined) || ![h.area, h.path].every((x) => x === undefined || typeof x === "string")) {
         add(`area "${area.name}": each hits entry names one of area or path (${JSON.stringify(h)}).`);
         continue;
       }
@@ -96,7 +125,8 @@ export function checkHits(root: string, config: DocsConfig, names?: Set<string>)
     }
     if (not !== undefined && !Array.isArray(not)) add(`area "${area.name}": doesNotHit is a list of area names.`);
     for (const n of Array.isArray(not) ? not : []) {
-      if (!known.has(n)) add(`area "${area.name}" does not hit "${n}", which is not an area in the map.`);
+      if (typeof n !== "string") add(`area "${area.name}": doesNotHit holds area names, not ${JSON.stringify(n)}.`);
+      else if (!known.has(n)) add(`area "${area.name}" does not hit "${n}", which is not an area in the map.`);
       else if (Array.isArray(hits) && hits.some((h) => h?.area === n)) add(`area "${area.name}" both hits and does not hit "${n}". Keep one.`);
     }
   }
@@ -126,8 +156,8 @@ function overlaps(a: string, b: string): boolean {
 
 /** The areas whose code the files, folders or globs reach. */
 export function touchedAreas(files: string[], areas: DocArea[]): DocArea[] {
-  const clean = files.map((f) => f.trim()).filter(Boolean);
-  return areas.filter((a) => (a.code ?? []).some((g) => clean.some((f) => overlaps(g, f))));
+  const clean = strings(files).map((f) => f.trim());
+  return areas.flatMap((raw) => cleanArea(raw) ?? []).filter((a) => a.code.some((g) => clean.some((f) => overlaps(g, f))));
 }
 
 /**
@@ -135,7 +165,8 @@ export function touchedAreas(files: string[], areas: DocArea[]): DocArea[] {
  * worker. `review`: "check these too" and "don't wander into these" for the blind reviewer, leaving
  * out an area the change itself touches. Areas with neither list add nothing.
  */
-export function areaReachLines(touched: DocArea[], mode: "task" | "review"): string[] {
+export function areaReachLines(areas: DocArea[], mode: "task" | "review"): string[] {
+  const touched = areas.flatMap((raw) => cleanArea(raw) ?? []);
   const named = touched.filter((a) => a.hits?.length || a.doesNotHit?.length);
   if (!named.length) return [];
   if (mode === "task") {
