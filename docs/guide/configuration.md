@@ -110,6 +110,8 @@ test slots"); it is a heuristic, so change it if your tests are lighter or heavi
 memory is free), `headroomMb` (room kept for you on top of the kind's measured peak, default
 1024) and `maxWaitMinutes` (default 20). The pool is the ceiling; the queue runs fewer when
 memory is short: see [Tests and memory](quality.md#tests-and-memory).
+Of `make`, only the targets `build`, `test` and `check` have a kind; if bare `make` is your build,
+add `"make"` to `jobKinds.build.patterns` ([why](../decisions/2026-12-08-adopt-drafts-only-what-the-project-supports.md)).
 
 ## Checks for a project with its own architecture
 

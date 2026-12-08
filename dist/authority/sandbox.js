@@ -8,6 +8,7 @@ import { enabledPluginDirs } from "../skills/skills.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
 import { appMenuDirs, orchidPrivateDirs, orchidStateDirs, orchidStateFiles } from "../setup/user-paths.js";
 import { orchidEnvFile } from "../setup/env.js";
+import { lockfilesIn } from "../setup/lockfile.js";
 import { pathKey, streamless, tryReal } from "./real-path.js";
 export const DEFAULT_AGENT_SANDBOX = { required: true, extraWrite: [], extraDenyRead: [], restricted: { allow: [] } };
 /** Validate the `agentSandbox` section; `file` names the config in errors. */
@@ -189,23 +190,16 @@ export function socketDenies(env = process.env, uid = process.getuid?.()) {
         "/tmp/.X11-unix",
     ];
 }
-/** The hosts each lockfile's package manager downloads from. */
-const REGISTRIES = [
-    ["package-lock.json", ["registry.npmjs.org"]],
-    ["npm-shrinkwrap.json", ["registry.npmjs.org"]],
-    ["pnpm-lock.yaml", ["registry.npmjs.org"]],
-    ["yarn.lock", ["registry.yarnpkg.com", "registry.npmjs.org", "repo.yarnpkg.com"]],
-    ["bun.lockb", ["registry.npmjs.org"]],
-    ["requirements.txt", ["pypi.org", "files.pythonhosted.org"]],
-    ["poetry.lock", ["pypi.org", "files.pythonhosted.org"]],
-    ["uv.lock", ["pypi.org", "files.pythonhosted.org"]],
-    ["Cargo.lock", ["crates.io", "index.crates.io", "static.crates.io"]],
-    ["go.sum", ["proxy.golang.org", "sum.golang.org"]],
-];
-/** The default allowlist: the registries the project's lockfiles name, else npm's. */
+/**
+ * The default allowlist: the registries the project's lockfiles name (src/setup/lockfile.ts). npm's
+ * only with JS evidence (a package.json); a project Orchid can't read gets none, and doctor says how
+ * to set `allowedDomains` rather than letting a guess through (#250).
+ */
 export function defaultDomains(root, exists = existsSync) {
-    const hosts = REGISTRIES.filter(([f]) => exists(path.join(root, f))).flatMap(([, h]) => h);
-    return hosts.length ? [...new Set(hosts)] : ["registry.npmjs.org"];
+    const hosts = lockfilesIn(root, exists).flatMap((l) => l.hosts);
+    if (hosts.length)
+        return [...new Set(hosts)];
+    return exists(path.join(root, "package.json")) ? ["registry.npmjs.org"] : [];
 }
 /** Whether a program is on PATH. */
 export function onPath(name, env = process.env) {

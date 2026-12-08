@@ -8,6 +8,7 @@ import { enabledPluginDirs } from "../skills/skills.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
 import { appMenuDirs, orchidPrivateDirs, orchidStateDirs, orchidStateFiles } from "../setup/user-paths.js";
 import { orchidEnvFile } from "../setup/env.js";
+import { lockfilesIn } from "../setup/lockfile.js";
 import { pathKey, streamless, tryReal } from "./real-path.js";
 
 /**
@@ -25,7 +26,7 @@ import { pathKey, streamless, tryReal } from "./real-path.js";
 export interface AgentSandboxConfig {
   /** Refuse to start agents without the OS sandbox. Default true; false runs them unsandboxed in restricted mode. */
   required: boolean;
-  /** Hosts agents' shell commands may reach. Default: the package registry the project's lockfile uses. */
+  /** Hosts agents' shell commands may reach. Default: the registries the project's lockfiles use (npm's for a package.json without one), else none. */
   allowedDomains?: string[];
   /** More places agents may write (a tool's cache, say). */
   extraWrite: string[];
@@ -220,24 +221,15 @@ export function socketDenies(env: NodeJS.ProcessEnv = process.env, uid: number |
   ];
 }
 
-/** The hosts each lockfile's package manager downloads from. */
-const REGISTRIES: [file: string, hosts: string[]][] = [
-  ["package-lock.json", ["registry.npmjs.org"]],
-  ["npm-shrinkwrap.json", ["registry.npmjs.org"]],
-  ["pnpm-lock.yaml", ["registry.npmjs.org"]],
-  ["yarn.lock", ["registry.yarnpkg.com", "registry.npmjs.org", "repo.yarnpkg.com"]],
-  ["bun.lockb", ["registry.npmjs.org"]],
-  ["requirements.txt", ["pypi.org", "files.pythonhosted.org"]],
-  ["poetry.lock", ["pypi.org", "files.pythonhosted.org"]],
-  ["uv.lock", ["pypi.org", "files.pythonhosted.org"]],
-  ["Cargo.lock", ["crates.io", "index.crates.io", "static.crates.io"]],
-  ["go.sum", ["proxy.golang.org", "sum.golang.org"]],
-];
-
-/** The default allowlist: the registries the project's lockfiles name, else npm's. */
+/**
+ * The default allowlist: the registries the project's lockfiles name (src/setup/lockfile.ts). npm's
+ * only with JS evidence (a package.json); a project Orchid can't read gets none, and doctor says how
+ * to set `allowedDomains` rather than letting a guess through (#250).
+ */
 export function defaultDomains(root: string, exists: (p: string) => boolean = existsSync): string[] {
-  const hosts = REGISTRIES.filter(([f]) => exists(path.join(root, f))).flatMap(([, h]) => h);
-  return hosts.length ? [...new Set(hosts)] : ["registry.npmjs.org"];
+  const hosts = lockfilesIn(root, exists).flatMap((l) => l.hosts);
+  if (hosts.length) return [...new Set(hosts)];
+  return exists(path.join(root, "package.json")) ? ["registry.npmjs.org"] : [];
 }
 
 /** What the sandbox needs on this machine. */
