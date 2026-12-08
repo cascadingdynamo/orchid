@@ -77,7 +77,7 @@ describe("symlinks and letter case on the protected side (#226, Windows)", () =>
 
 describe("Grep, Glob and glob words on Windows (#226)", () => {
   it("refuses a search root above a protected path and a pattern with no literal base below one", () => {
-    for (const p of ["C:\\", HOME, "c:\\users\\ME", "C:/Users"]) refusedEverywhere("Grep", { pattern: "x", path: p });
+    for (const p of ["C:\\", HOME, "c:\\users\\ME", "C:/Users", "~", "~\\.config"]) refusedEverywhere("Grep", { pattern: "x", path: p });
     for (const pattern of ["C:/**", "C:\\Users\\*\\.ssh\\*", "c:/users/me/.SS*/id_rsa"]) refusedEverywhere("Glob", { pattern });
     for (const ctx of contexts) {
       expect(decidePermission("Glob", { pattern: "**/*.ts" }, ctx, DEFAULT_CONFIG), JSON.stringify(ctx)).toEqual({ allow: true });
@@ -105,7 +105,7 @@ describe("Grep, Glob and glob words on Windows (#226)", () => {
   });
 
   it("expands braces before judging, and judges a recursive reader's folders as search roots", () => {
-    for (const command of ["cat {,C:/Users/me/.ssh/}id_rsa", "cat {a.md,~/.ssh/id_rsa}", "rg token C:/Users/me", "grep -r token ~", "cat ~no-such-user-226/x"]) {
+    for (const command of ["cat {,C:/Users/me/.ssh/}id_rsa", "cat {a.md,~/.ssh/id_rsa}", "rg token C:/Users/me", "grep -r token ~", "cat ~no-such-user-226/x", "ls -laR 'C:\\Users\\me'"]) {
       expect(pathInCommand(command, wt, judge), command).toBeDefined();
       refusedEverywhere("Bash", { command });
     }

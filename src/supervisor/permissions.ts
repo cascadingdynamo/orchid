@@ -363,7 +363,7 @@ const READERS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead"]);
  */
 function readTargets(tool: string, input: Record<string, unknown>, cwd: string): [string, string | undefined][] {
   const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
-  const from = (base: string, p: string) => (path.isAbsolute(p) || p === "~" || p.startsWith("~/") ? p : base + path.sep + p);
+  const from = (base: string, p: string) => (path.isAbsolute(p) || p === "~" || p.startsWith("~/") || p.startsWith("~" + path.sep) ? p : base + path.sep + p);
   if (tool === "Grep" || tool === "Glob") {
     const given = str(input.path);
     const root = given ? from(cwd, given) : cwd;

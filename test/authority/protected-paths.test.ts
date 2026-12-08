@@ -163,7 +163,7 @@ describe("glob words in a command are judged by their literal part (#226)", () =
       "cat ~/.git-credential[s]",
       "cat ~/.config/g*/hosts.yml",
       "cat ~/.*",
-      `grep -r token ${home}/.config/*`,
+      `grep -r token '${home}'/.config/*`,
       "cat < ~/.ssh/id_*",
     ]) {
       expect(pathInCommand(command, place, judge), command).toBeDefined();
@@ -172,14 +172,14 @@ describe("glob words in a command are judged by their literal part (#226)", () =
     // $HOME is expanded for this check (judgeBash refuses the `$` word before it, a second line).
     expect(pathInCommand("head -n 5 $HOME/.ss*/id_rsa", place, judge)).toBeDefined();
     // A glob word with no separator, from where the command has moved to (a worker may not cd there at all).
-    const cd = `cd ${home} && cat .git-credential?`;
+    const cd = `cd '${home}' && cat .git-credential?`;
     expect(pathInCommand(cd, place, judge)).toBeDefined();
     expect((decidePermission("Bash", { command: cd }, { root: place, cwd: place }, DEFAULT_CONFIG) as { reason?: string }).reason).toContain("credentials");
   });
 
   it("lets a glob in the worktree, or one whose literal part holds no protected path, through", () => {
     const place = tempDir();
-    for (const command of ["cat *.md", `cat ${place}/*.md`, "cat src/*.ts docs/**/*.md", "ls ~/notes*", `ls ${home}/Projects/*`, "grep -rn 'a.*b' src/", "sed -n '/^export/,/^}/p' a.ts", "find . -name '*.ts'"]) {
+    for (const command of ["cat *.md", `cat '${place}'/*.md`, "cat src/*.ts docs/**/*.md", "ls ~/notes*", `ls '${home}'/Projects/*`, "grep -rn 'a.*b' src/", "sed -n '/^export/,/^}/p' a.ts", "find . -name '*.ts'"]) {
       expect(pathInCommand(command, place, judge), command).toBeUndefined();
     }
     for (const [who, ctx] of contexts(place)) expect(decidePermission("Bash", { command: "cat *.md" }, ctx, DEFAULT_CONFIG), `${who} cat *.md`).toEqual({ allow: true });
@@ -198,7 +198,7 @@ describe("braces, ~name and recursive readers (#226 review)", () => {
 
   it("expands braces before ~, and judges every alternative, in both roles and both modes", () => {
     const place = worktreeInHome();
-    const up = path.relative(path.join(place, "a"), home);
+    const up = path.relative(path.join(place, "a"), home).split(path.sep).join("/");
     expect(braceWords("{,~/.ssh/}id_rsa")).toEqual(expect.arrayContaining(["id_rsa", "~/.ssh/id_rsa"]));
     expect(braceWords("x{1..3}")).toEqual(["x*"]);
     expect(braceWords("${HOME}")).toEqual(["${HOME}"]);
@@ -242,14 +242,14 @@ describe("braces, ~name and recursive readers (#226 review)", () => {
       "find ~ -name hosts.yml",
       "du -sh ~/.config",
       "ls -R ~",
-      `ls -laR ${home}`,
+      `ls -laR '${home}'`,
     ]) {
       expect(pathInCommand(command, place, judge), command).toBeDefined();
       expectRefused("Bash", { command }, place);
     }
     // Where a recursive reader runs with no folder: the folder it is in.
-    expect(pathInCommand(`cd ${home} && rg token`, place, judge)).toBeDefined();
-    expect((decidePermission("Bash", { command: `cd ${home} && grep -r token` }, { root: place, cwd: place }, DEFAULT_CONFIG) as { reason?: string }).reason).toContain("credentials");
+    expect(pathInCommand(`cd '${home}' && rg token`, place, judge)).toBeDefined();
+    expect((decidePermission("Bash", { command: `cd '${home}' && grep -r token` }, { root: place, cwd: place }, DEFAULT_CONFIG) as { reason?: string }).reason).toContain("credentials");
     // tar, cp, rsync and zip read folders whole too (not allowed by default, but a configured list may allow them).
     for (const words of [["tar", "czf", "x.tgz", "~"], ["cp", "-r", "~/.config", "x"], ["cp", "-a", "a", "b"], ["rsync", "-av", "a", "b"], ["zip", "-r", "x.zip", "a"], ["grep", "-d", "recurse", "x"]]) expect(recursiveReader(words), words.join(" ")).toBe(true);
     for (const words of [["grep", "-n", "x", "a"], ["ls", "-la"], ["cp", "a", "b"], ["cat", "-r"]]) expect(recursiveReader(words), words.join(" ")).toBe(false);

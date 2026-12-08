@@ -106,9 +106,9 @@ export const CREDENTIAL_PATHS = [
   "~/.local/share/orchid",
 ] as const;
 
-/** `~/x` to an absolute path. */
+/** `~/x` (on Windows `~\\x` too) to an absolute path. */
 export function expandHome(p: string, home = os.homedir()): string {
-  return p === "~" ? home : p.startsWith("~/") ? path.join(home, p.slice(2)) : p;
+  return p === "~" ? home : p.startsWith("~/") || (process.platform === "win32" && p.startsWith("~\\")) ? path.join(home, p.slice(2)) : p;
 }
 
 /**
