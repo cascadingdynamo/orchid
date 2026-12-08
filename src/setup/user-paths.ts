@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, type Stats } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { osProcessProbe, type ProcessProbe } from "../jobs/process-probe.js";
@@ -71,23 +71,51 @@ export interface RunningRecordOptions {
 }
 
 /**
- * Why `p` is not yours alone, or undefined when it is: not a symlink, of the kind asked, owned by
- * you and open to no one else (mode & 0o077 === 0). Owner and mode are not checked on Windows,
- * where they mean nothing; its ACLs are set by writePrivateFile.
+ * Why `p`, as `st` describes it, is not yours alone, or undefined when it is: not a symlink, of the
+ * kind asked, owned by you and open to no one else (mode & 0o077 === 0). Owner and mode are not
+ * checked on Windows, where they mean nothing; its ACLs are set by writePrivateFile.
  */
-function notYoursAlone(p: string, kind: "file" | "folder", uid: number | undefined): string | undefined {
-  let st;
-  try {
-    st = lstatSync(p);
-  } catch {
-    return `${p} is not there`;
-  }
+function notYoursAlone(p: string, st: Stats, kind: "file" | "folder", uid: number | undefined): string | undefined {
   if (st.isSymbolicLink()) return `${p} is a symlink`;
   if (kind === "file" ? !st.isFile() : !st.isDirectory()) return `${p} is not a ${kind}`;
   if (process.platform === "win32") return undefined;
   if (uid !== undefined && st.uid !== uid) return `${p} belongs to another user`;
   if ((st.mode & 0o077) !== 0) return `${p} is open to other users (mode ${(st.mode & 0o777).toString(8)})`;
   return undefined;
+}
+
+/**
+ * The record file's text, judged on the very file read (#303 review, N1): opened without following
+ * a link (O_NOFOLLOW; Windows, which lacks it, checks with lstat first) and checked with fstat on
+ * that descriptor, so a file swapped in between a check and the read is never the one trusted.
+ */
+function readRecordFile(file: string, uid: number | undefined): { text: string } | { state: "none" } | { state: "untrusted"; reason: string } {
+  if (!constants.O_NOFOLLOW) {
+    try {
+      if (lstatSync(file).isSymbolicLink()) return { state: "untrusted", reason: `${file} is a symlink` };
+    } catch {
+      return { state: "none" };
+    }
+  }
+  let fd: number;
+  try {
+    // O_NONBLOCK: a FIFO planted there is opened without waiting for a writer, then refused by fstat.
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { state: "none" };
+    if (code === "ELOOP" || code === "EMLINK") return { state: "untrusted", reason: `${file} is a symlink` };
+    return { state: "untrusted", reason: `${file} cannot be read` };
+  }
+  try {
+    const bad = notYoursAlone(file, fstatSync(fd), "file", uid);
+    if (bad) return { state: "untrusted", reason: bad };
+    return { text: readFileSync(fd, "utf8") };
+  } catch {
+    return { state: "untrusted", reason: `${file} cannot be read` };
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
@@ -100,29 +128,24 @@ function notYoursAlone(p: string, kind: "file" | "folder", uid: number | undefin
 export function readRunningRecord(home: string = os.homedir(), o: RunningRecordOptions = {}): RunningRecordState {
   const file = runningUserDirRecord(home);
   const uid = o.uid ?? process.getuid?.();
-  let text: string;
-  try {
-    lstatSync(file);
-  } catch {
-    return { state: "none" };
-  }
-  const bad = notYoursAlone(file, "file", uid);
-  if (bad) return { state: "untrusted", reason: bad };
-  try {
-    text = readFileSync(file, "utf8");
-  } catch {
-    return { state: "untrusted", reason: `${file} cannot be read` };
-  }
+  const read = readRecordFile(file, uid);
+  if (!("text" in read)) return read;
   let rec: Partial<RunningRecord>;
   try {
-    rec = JSON.parse(text) as Partial<RunningRecord>;
+    rec = JSON.parse(read.text) as Partial<RunningRecord>;
   } catch {
     return { state: "untrusted", reason: `${file} is not a record Orchid wrote` };
   }
   if (!rec || typeof rec.dir !== "string" || typeof rec.pid !== "number" || !(typeof rec.token === "string" || rec.token === null)) return { state: "untrusted", reason: `${file} is not a record Orchid wrote` };
   const dir = rec.dir;
   if (!path.isAbsolute(dir) || path.basename(dir) !== "orchid") return { state: "untrusted", reason: `${dir} is not an absolute path to a folder named orchid` };
-  const badDir = notYoursAlone(dir, "folder", uid);
+  let st: Stats;
+  try {
+    st = lstatSync(dir);
+  } catch {
+    return { state: "untrusted", reason: `${dir} is not there` };
+  }
+  const badDir = notYoursAlone(dir, st, "folder", uid);
   if (badDir) return { state: "untrusted", reason: badDir };
   const record: RunningRecord = { dir, pid: rec.pid, token: rec.token ?? null };
   return { state: (o.probe ?? osProcessProbe).alive(rec.pid, rec.token) ? "ok" : "stale", ...record };

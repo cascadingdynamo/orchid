@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -221,7 +222,15 @@ describe("trusting the running Orchid's record (#303)", () => {
     symlinkSync(elsewhere, runningUserDirRecord(home));
     expect(runningUserDir(home)).toBeUndefined();
     expect(ownerUserDir({}, "linux", home)).toBe(orchidUserDir({}, "linux", home));
-    expect(readRunningRecord(home)).toMatchObject({ state: "untrusted" });
+    expect(readRunningRecord(home)).toMatchObject({ state: "untrusted", reason: expect.stringContaining("symlink") });
+  });
+
+  // #303 review (N1): judged on the descriptor read, never on a separate look at the path.
+  it.runIf(posix)("is judged on the file it reads: a FIFO there is refused without waiting for a writer", () => {
+    const { home } = recorded();
+    rmSync(runningUserDirRecord(home));
+    expect(spawnSync("mkfifo", [runningUserDirRecord(home)]).status).toBe(0);
+    expect(readRunningRecord(home)).toMatchObject({ state: "untrusted", reason: expect.stringContaining("not a file") });
   });
 
   it.runIf(posix)("is ignored when the record is readable or writable by others", () => {
