@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultJobsDbPath } from "../jobs/queue.js";
+import { BESIDE_JOBS_DB } from "../setup/user-paths.js";
 
 /**
  * Safe live updates (design doc, "Live updates"). `orchid update` moves the Orchid checkout to
@@ -74,7 +75,7 @@ export interface UpdateState {
 export type InstallKind = "checkout" | "npm";
 
 export function updateStateFile(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(orchidHome(env), "update.json");
+  return path.join(orchidHome(env), BESIDE_JOBS_DB.update);
 }
 
 export function readUpdateState(env: NodeJS.ProcessEnv = process.env): UpdateState | undefined {
@@ -248,7 +249,7 @@ export function describePlan(plan: UpdatePlan): string {
 
 /** The daemon's keeper, if one is running: { pid } in daemon.json, checked for life. */
 export function runningKeeper(env: NodeJS.ProcessEnv = process.env, alive: (pid: number) => boolean = isAlive): number | undefined {
-  const file = path.join(orchidHome(env), "daemon.json");
+  const file = path.join(orchidHome(env), BESIDE_JOBS_DB.daemon);
   if (!existsSync(file)) return undefined;
   try {
     const { pid } = JSON.parse(readFileSync(file, "utf8")) as { pid: number };
@@ -260,7 +261,7 @@ export function runningKeeper(env: NodeJS.ProcessEnv = process.env, alive: (pid:
 
 export function writeKeeperPid(pid: number, env: NodeJS.ProcessEnv = process.env): void {
   mkdirSync(orchidHome(env), { recursive: true });
-  writeFileSync(path.join(orchidHome(env), "daemon.json"), JSON.stringify({ pid, startedAt: new Date().toISOString() }) + "\n");
+  writeFileSync(path.join(orchidHome(env), BESIDE_JOBS_DB.daemon), JSON.stringify({ pid, startedAt: new Date().toISOString() }) + "\n");
 }
 
 function isAlive(pid: number): boolean {
@@ -340,7 +341,7 @@ export interface UpdateCheck {
   error?: string;
 }
 
-const checkFile = (env: NodeJS.ProcessEnv) => path.join(orchidHome(env), "update-check.json");
+const checkFile = (env: NodeJS.ProcessEnv) => path.join(orchidHome(env), BESIDE_JOBS_DB.updateCheck);
 
 export function readUpdateCheck(env: NodeJS.ProcessEnv = process.env): UpdateCheck | undefined {
   try {
