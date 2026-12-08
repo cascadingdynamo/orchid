@@ -117,7 +117,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid goal set <name>`: Set or change a release goal (a milestone or roadmap phase). From an agent, this asks the owner with a button that sets it.
 - `orchid goal list`: The release goals, who set each, and Orchid's precision (how much of what it found itself was worth fixing).
 - `orchid goal drop <name>`: Owner only: drop a release goal. New work for it waits in Next release.
-- `orchid plan`: The first plan, drafted from the owner's intent as pieces (goals, then the tasks under each), each accepted, changed or dropped by the owner on its own.
+- `orchid plan`: The first plan, drafted from the owner's intent as pieces (goals, then the tasks under each), each accepted, changed or dropped by the owner; a goal's Accept takes the tasks its question lists.
 - `orchid plan show`: Each drafted goal with its tasks under it, and where each stands: draft, asked, accepted or dropped.
 - `orchid plan propose-goal <name>`: Draft a release goal for the owner to accept, change or drop. It becomes a goal only when they accept it.
 - `orchid plan propose-task <id> <title>`: Draft a task under a drafted or set goal. It is asked once its goal is accepted, and becomes a planned task only when the owner accepts it.

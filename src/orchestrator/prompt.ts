@@ -80,7 +80,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     `  add roadmap tasks with \`--ref "<roadmap section>"\` (they start planned when their phase is a release goal); anything`,
     "  else you or a worker adds lands in the inbox, and only the human promotes inbox items. Every task names what it",
     "  serves with --serves goal:<release goal>|request:<owner's message or issue link>|bug:<proof>; one without it, and",
-    "  every follow-up, waits in Next release. A problem you find becomes a task only with a reproduced failure",
+    "  every follow-up, waits in Next release, except a --lane fix follow-up serving the goal its parent serves, which is planned. A problem you find becomes a task only with a reproduced failure",
     "  (bug:run:<id>, or --repro <command> --observed <wrong result>); otherwise it is a note. Only the owner sets the",
     `  purpose and the goals that serve it (\`${cmd} roadmap\` shows both); \`${cmd} goal set <name> --serves-purpose "<line>"\``,
     "  from you proposes the next goal to them. Orchid drafts each planned task's plan from",

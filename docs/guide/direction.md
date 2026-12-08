@@ -96,9 +96,18 @@ that issue. An agent's `request:` must point at something you wrote: an issue th
 file (not one Orchid filed, and not one whose author it does not know), or a Discord message you
 sent Orchid. A link it cannot confirm sends the task to the inbox, never to ready. An agent never
 picks a new task's status (`--status` other than `inbox` is refused): roadmap work for a release
-goal starts planned, everything else in the inbox. An agent's task that serves nothing valid, every follow-up, and every task the
-sweep or the bug tracker files itself go to the inbox under **Next release**, and nothing
-starts them until you promote them (Promote in #inbox, or `orchid task promote`).
+goal starts planned, everything else in the inbox. An agent's task that serves nothing valid, a
+follow-up (with one exception below), and every task the sweep or the bug tracker files itself
+go to the inbox under **Next release**, and nothing starts them until you promote them (Promote
+in #inbox, or `orchid task promote`).
+
+The exception: a fix follow-up (`--lane fix`, not a feature, spike or foundation) that serves an
+accepted release goal its parent task also serves goes straight to planned work for that goal.
+You approved the goal and the parent's work, so finishing it is inside that approval. #inbox gets
+a notice that needs no answer, with a Drop button that works until work on it starts. Naming a
+parent is not enough: a follow-up for another goal, a new feature, unrelated upkeep or anything
+that widens the scope still waits for Promote. The follow-up cap still pauses a parent that
+gathers too many.
 
 ## The evidence rule
 

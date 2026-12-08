@@ -46,12 +46,18 @@ adopt's drafted phases and `--apply` copying them whole, the found-purpose actio
 found purpose is now the recommended answer), the template's "1. First milestone", the prompt
 line that added every roadmap section as a task, and a milestone for every phase a task named.
 
-## Open owner question
+## Settled 2026-12-08: roadmap work and fix follow-ups under an accepted goal (#286 D2)
 
-Should tasks an agent adds later with `--ref` under an accepted goal also become pieces the
-owner accepts one by one? That would reverse [Roadmap tasks an agent adds start
-planned](2026-12-04-roadmap-tasks-an-agent-adds-start-planned.md), so it is not changed here:
-such tasks still start planned. It waits for the owner's call.
+The open question was whether tasks an agent adds later with `--ref` under an accepted goal
+should also become pieces the owner accepts one by one. The owner settled it: work Orchid files
+goes straight to planned work when it genuinely serves an accepted goal and lies within authority
+already delegated. So `--ref` roadmap work for a release goal keeps starting planned ([Roadmap
+tasks an agent adds start planned](2026-12-04-roadmap-tasks-an-agent-adds-start-planned.md)),
+and so does a fix follow-up (`--lane fix`, kind normal) that serves the accepted goal its parent
+task serves. Citing a parent alone is not enough (the owner's refinement): a follow-up for another
+goal, a feature, a spike, a foundation, unrelated upkeep or a scope expansion still waits for
+Promote. An admitted follow-up logs `task.admitted` and posts a notice in #inbox that needs no
+answer and keeps a Drop button; the follow-up cap still applies.
 
 ## Amended 2026-12-08: a goal is accepted with its listed tasks (#286 D1)
 

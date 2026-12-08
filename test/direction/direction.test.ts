@@ -113,6 +113,52 @@ describe("every task names what it serves", () => {
     l2.close();
   });
 
+  it("admits a fix follow-up straight to planned work when it serves the accepted goal its parent serves (#286 D2)", async () => {
+    const repo = repoWithRoadmap();
+    await orchid(repo, ["goal", "set", "M3"]);
+    await orchid(repo, ["goal", "set", "M4"]);
+    await orchid(repo, ["task", "add", "P1", "Parser", "--ref", "Parser"], AGENT);
+    const on = { ...AGENT, ORCHID_TASK_ID: "P1" };
+    const fixed = await orchid(repo, ["task", "add", "F1", "Parser rejects empty input", "--serves", "goal:M3", "--lane", "fix"], on);
+    expect(fixed.err).toContain('F1 is planned work for the goal "M3", like P1. The owner gets a notice and can drop it.');
+    // Citing the parent is not enough: another goal, a feature, a spike, or no goal at all waits for Promote.
+    await orchid(repo, ["task", "add", "F2", "Export parsed trees", "--serves", "goal:M4", "--lane", "fix"], on);
+    await orchid(repo, ["task", "add", "F3", "Parser plugins", "--serves", "goal:M3"], on);
+    await orchid(repo, ["task", "add", "F4", "Try a faster parser", "--serves", "goal:M3", "--lane", "fix", "--kind", "spike"], on);
+    await orchid(repo, ["task", "add", "F5", "Tidy the lexer", "--lane", "fix"], on);
+    const l = ledgerOf(repo);
+    expect(l.getTask("F1")).toMatchObject({ status: "planned", milestone: "M3", parent: "P1" });
+    expect(servesOf(l, "F1")).toEqual({ kind: "goal", ref: "M3" });
+    expect(existsSync(path.join(repo, ".orchid", "plans", "F1.md"))).toBe(true);
+    expect(l.listEvents({ kind: "task.admitted" }).map((e) => e.payload)).toEqual([{ task: "F1", goal: "M3", parent: "P1" }]);
+    for (const id of ["F2", "F3", "F4", "F5"]) expect(l.getTask(id)).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
+    l.close();
+  });
+
+  it("an admitted follow-up's notice needs no answer and offers only Drop (#286 D2)", async () => {
+    const repo = repoWithRoadmap();
+    await orchid(repo, ["goal", "set", "M3"]);
+    await orchid(repo, ["task", "add", "P1", "Parser", "--ref", "Parser"], AGENT);
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const client = new FakeChatClient({ inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity" }, ["tasks"]);
+    const bot = new ControlBot(client, { ownerId: OWNER, project, notifier: new MemoryNotifier(), pollMs: 0 });
+    try {
+      await bot.start();
+      await orchid(repo, ["task", "add", "F1", "Parser rejects empty input", "--serves", "goal:M3", "--lane", "fix"], { ...AGENT, ORCHID_TASK_ID: "P1" });
+      await bot.sync();
+      const notice = client.inChannel("inbox").find((m) => m.content.startsWith("**Added: F1**"))!;
+      expect(notice.content).toContain('Planned work for the goal "M3", which P1 serves too. Nothing to answer; Drop removes it.');
+      expect(notice.buttons!.map((b) => b.label)).toEqual(["Drop"]);
+      expect(project.ledger.listQuestions("open")).toEqual([]);
+      await client.press(notice.id, "t:F1:drop", OWNER);
+      expect(project.ledger.getTask("F1")!.status).toBe("dropped");
+      expect(notice.content).toMatch(/❌ Dropped$/);
+    } finally {
+      await bot.stop();
+      project.close();
+    }
+  });
+
   it("files an Orchid-found bug only with a reproduced failure; without one it is a note", async () => {
     const repo = repoWithRoadmap();
     const noted = await orchid(repo, ["task", "add", "B1", "Handlers may leak", "--serves", "bug:looks wrong"], AGENT);
