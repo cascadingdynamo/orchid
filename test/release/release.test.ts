@@ -120,7 +120,7 @@ describe("the release gates", () => {
     git(r, "checkout", "-q", "-b", "work");
     await expect(release(r)).rejects.toThrow(/cut from main/);
     git(r, "checkout", "-q", "main");
-    await expect(release(r, {}, { docs: () => [{ file: "README.md", message: "is stale" }] })).rejects.toThrow(/Docs are stale/);
+    await expect(release(r, {}, { docs: () => [{ file: "README.md", message: "links to nothing" }] })).rejects.toThrow(/Docs are broken/);
     await expect(release(r, { checks: ["exit 3"] })).rejects.toThrow(/`exit 3` failed/);
     expect(git(r, "tag", "--list")).toBe("");
     const dry = await release(r, { checks: ["true"] }, { dryRun: true });

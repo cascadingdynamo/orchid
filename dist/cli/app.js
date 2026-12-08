@@ -80,6 +80,7 @@ import { registerReleaseCommands } from "./release.js";
 import { withOrchidEnv } from "../setup/env.js";
 import { ratchetFailures, spikeHold } from "../maintenance/ratchet.js";
 import { refusalAdvice } from "../maintenance/health.js";
+import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
 import { describeStreamModes, effectiveMode, setStreamMode, setTaskMode } from "../ledger/modes.js";
 import { pluginHookDuplicate } from "../plugin/plugin.js";
 import { RESTART_CODE } from "../update/update.js";
@@ -1503,14 +1504,14 @@ export async function runCli(argv, deps) {
                     `Register its editor: ${cmd} agent register --role worker --kind implementer --task ${t.id}`,
                     `Point the agent at: the stream notes ${next.notes}${t.plan_path ? `, the plan ${t.plan_path}` : ""}${next.stream.worktree ? `, worktree ${next.stream.worktree}` : ""}.`,
                 ].join("\n"));
-                return;
+                break;
             }
             case "open":
                 deps.out([
                     `Open a ${next.lane} stream for ${next.task.id}: ${next.task.title}${next.critical ? " (critical)" : ""}.`,
                     `${cmd} stream open ${next.suggestedName} --lane ${next.lane} --task ${next.task.id} --branch <branch> --worktree ${next.suggestedName} [--owns <paths>]`,
                 ].join("\n"));
-                return;
+                break;
             case "plan": {
                 const t = next.task;
                 const file = next.exists ? next.plan : (draftFor(t.id) ?? next.plan);
@@ -1522,7 +1523,7 @@ export async function runCli(argv, deps) {
                     `${next.exists ? "Its plan" : "Orchid drafted its plan from the roadmap"}: ${file}. Check Scope, Risk, Test plan and Files, delete the draft line if there is one, then run:`,
                     `${cmd} task ready ${t.id}`,
                 ].join("\n"));
-                return;
+                break;
             }
             case "roadmap":
                 deps.out([
@@ -1531,10 +1532,13 @@ export async function runCli(argv, deps) {
                     `For each: ${cmd} task add <id> "<title>" --ref "<section heading>" [--depends <ids>]. Orchid drafts each plan; then ask ${cmd} next again.`,
                     "A section that is already done: mark its heading (done) in the roadmap.",
                 ].join("\n"));
-                return;
+                break;
             case "wait":
                 deps.out(`Nothing to start: ${next.reason}`);
         }
+        const share = maintenanceShare(p.ledger, config);
+        if (share.hours > 0)
+            deps.out(formatShare(share));
     });
     const question = program.command("question").description("Questions waiting on you.");
     question

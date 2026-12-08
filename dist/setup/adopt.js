@@ -191,7 +191,7 @@ export function draftRoadmap(s) {
         "",
         "Orchid runs in warn mode: gates warn and log, nothing is refused yet.",
         "",
-        `Done when: \`orchid doctor\` passes, ${s.testCommand ? `\`${s.testCommand}\` passes through \`orchid run test\`, ` : ""}\`orchid docs check\` is clean, and the first health baseline is committed.`,
+        `Done when: \`orchid doctor\` passes, ${s.testCommand ? `\`${s.testCommand}\` passes through \`orchid run test\`, ` : ""}\`orchid docs check --strict\` passes (its advice may stay), and the first health baseline is committed.`,
         "",
     ];
     let n = 2;

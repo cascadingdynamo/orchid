@@ -75,9 +75,8 @@ describe("draft plans for roadmap tasks", () => {
     // Block mode: the draft line must go first.
     expect((await orchid(repo, ["task", "ready", "M1"], ORCH)).err).toMatch(/a check of Orchid's draft/);
     writeFileSync(file, draft.split("\n").slice(1).join("\n"));
-    // The draft has no Redo-better section: a warning (redo_better warns by default), so the agent gives a reason.
-    expect((await orchid(repo, ["task", "ready", "M1"], ORCH)).err).toMatch(/Orchid warning W\w{6} \[redo_better\]/);
-    expect((await orchid(repo, ["task", "ready", "M1", "--reason", "nothing in this area to redo yet"], ORCH)).out).toBe("M1: ready");
+    // The draft has no Redo-better section, which is optional: redo_better is off by default (#140).
+    expect((await orchid(repo, ["task", "ready", "M1"], ORCH)).out).toBe("M1: ready");
     expect((await orchid(repo, ["next"], ORCH)).out).toMatch(/^Open a feature stream for M1/);
   });
 

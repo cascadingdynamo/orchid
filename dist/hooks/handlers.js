@@ -236,11 +236,6 @@ export function subagentStop(payload, ctx) {
     const task = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
     if (task?.status === "running")
         ledger.updateTask(task.id, { status: "verifying" });
-    // A handoff names what in its area should be redone better (warn by default: the agent has already stopped).
-    const full = payload.last_assistant_message ?? "";
-    if (task && full.trim() && !/redo[- ]better/i.test(full) && effectiveMode(ledger, ctx.config, "redo_better", task) !== "off") {
-        ledger.logEvent("gate.would_block", { gate: "redo_better", task: task.id, agent: agent.id, reason: `${agent.id}'s handoff has no "Redo-better candidates" section.` }, "hook");
-    }
     ctx.project.snapshot();
     return OK;
 }

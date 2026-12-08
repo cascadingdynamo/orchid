@@ -2069,7 +2069,7 @@ export class ControlBot {
             return;
         const budget = usageBudget(this.ledger, config);
         const gates = gatesReport(this.ledger, config, days)
-            .filter((g) => g.mode === "warn" && g.wouldBlock === 0)
+            .filter((g) => g.advice.startsWith("ready for block"))
             .map((g) => g.gate);
         const start = new Date(Math.ceil((now + 3_600_000) / 3_600_000) * 3_600_000);
         const description = [

@@ -209,7 +209,7 @@ export interface OrchidConfig {
   /** The maintenance lane: its share of stream time, the weekly sweep and the candidate poll. */
   /** Modularity review at done: a run of this many meaningful added lines found elsewhere is duplicated logic. */
   modularity: { window: number };
-  /** Comment hygiene: the most of a new file that may be comments. Existing files' comments may not grow. */
+  /** Comment hygiene: the most of a new file that may be comments. In an existing file, comments that grew are flagged: check each says why. */
   comments: { maxRatio: number };
   /** Feature intake: plans that touch this many files (or more) need a spec, like features and foundations. */
   intake: { specFiles: number };
@@ -230,7 +230,7 @@ export interface OrchidConfig {
   /** Project skills: at most `cap` of them, and a retire question for one unused for `retireAfterDays`. */
   skills: { cap: number; retireAfterDays: number };
   maintenance: {
-    /** Fraction of stream-hours over the window kept for maintenance work. Default 0.2. */
+    /** The owner's limit on the upkeep share (stream-hours in maintenance over the window), shown beside it; 0 (default) sets none. Never reorders or blocks (#140). */
     share: number;
     windowDays: number;
     /** Days between health sweeps (`orchid sweep`) the daemon runs. 0 turns it off. */
@@ -310,7 +310,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   actors: {},
   idle: {},
   comments: { maxRatio: 0.35 },
-  maintenance: { share: 0.2, windowDays: 7, sweepDays: 7, pollWinners: 2 },
+  maintenance: { share: 0, windowDays: 7, sweepDays: 7, pollWinners: 2 },
   standards: ["risk-review"],
   contracts: [],
   release: DEFAULT_RELEASE,
@@ -574,11 +574,15 @@ export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "
  */
 export const BLOCK_BY_DEFAULT: ReadonlySet<string> = new Set(["delete", "selfcheck", "close_verify"]);
 
+/** Gates that are off unless a project turns them on: the plan's "Redo-better candidates" section is optional (#140). Checked before WARN_BY_DEFAULT, so one a project turns on still stays advisory. */
+export const OFF_BY_DEFAULT: ReadonlySet<string> = new Set(["redo_better"]);
+
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
 export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, gate?: string): Enforcement {
   const own = gate && config.gates?.[gate];
   if (own) return own;
   if (gate && BLOCK_BY_DEFAULT.has(gate)) return "block";
+  if (gate && OFF_BY_DEFAULT.has(gate)) return "off";
   if (gate && WARN_BY_DEFAULT.has(gate) && config.enforcement === "block") return "warn";
   return config.enforcement;
 }

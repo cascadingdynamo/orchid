@@ -20,7 +20,8 @@ For every review:
 2. `orchid check --stream <stream>` and `orchid health --stream <stream>`.
 3. Look for ratchet gaming: tests with meaningless assertions written to lift coverage,
    files split along arbitrary lines to get under a size budget, lint or type rules
-   silenced inline, logic moved into excluded folders. Ratchets are a floor, not the goal.
+   silenced inline, logic moved into excluded folders. A worse number needs a one-line reason,
+   not necessarily a fix; gaming a number to avoid giving one is the problem.
 4. Record it: `orchid task review <task> --verdict clean|issues|gaming --summary "..."`
    (add `--adversarial` for a high-risk review). Issues go in the summary, one per line,
    each with a file and line. `gaming` counts against the task's retry budget, like a

@@ -1,4 +1,4 @@
-import { gateMode } from "../config.js";
+import { gateMode, WARN_BY_DEFAULT } from "../config.js";
 import { ALL, streamMode } from "./modes.js";
 /**
  * Per-gate promotion (research round 2): each gate starts in warn mode, and the report says
@@ -94,7 +94,9 @@ export function gatesReport(ledger, config, days, now = Date.now()) {
                     ? `forced past ${f.length} times: check the rule still fits`
                     : "in block mode"
                 : w.length === 0
-                    ? `ready for block: nothing would have been refused in ${days} days (set "gates": { "${gate}": "block" })`
+                    ? WARN_BY_DEFAULT.has(gate) && !config.gates?.[gate]
+                        ? `quiet for ${days} days; it warns by default, a mechanism that informs, so it is not suggested for block (#140)`
+                        : `ready for block: nothing would have been refused in ${days} days (set "gates": { "${gate}": "block" })`
                     : `keep warning: block mode would have refused ${w.length} time${w.length === 1 ? "" : "s"}`;
         rows.push({ gate, mode, wouldBlock: w.length, blocked: b.length, forced: f.length, top, last: all.at(-1), advice });
     }

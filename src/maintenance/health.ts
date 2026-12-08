@@ -13,8 +13,9 @@ import { captureOutput, localRunRefused } from "../jobs/exec.js";
  *
  * Every metric has a budget: a longest file, a coverage floor, no lint errors, and so on. New
  * code and new areas are judged against the budget. Code that is already outside its budget
- * gets a bar in a committed baseline file (orchid.health.json), at today's value: it may not
- * get worse, and each improvement tightens the bar until it reaches the budget and the entry
+ * gets a bar in a committed baseline file (orchid.health.json), at today's value: a worse number
+ * needs a one-line reason, not necessarily a fix (only type and lint errors need a fix or the
+ * owner's yes), and each improvement tightens the bar until it reaches the budget and the entry
  * goes away. So a fresh project starts with an empty baseline and only budgets apply, and an
  * existing one starts with bars for what is over budget, never with retroactive flags.
  *

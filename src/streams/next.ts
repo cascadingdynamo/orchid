@@ -1,4 +1,4 @@
-import { MAINTENANCE_LANE, maintenanceShare } from "../maintenance/sweep.js";
+import { MAINTENANCE_LANE } from "../maintenance/sweep.js";
 import { isIdle } from "../actors/index.js";
 import { existsSync, readFileSync } from "node:fs";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
@@ -265,14 +265,9 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     if (mine[0]) return { action: "continue", stream, task: mine[0], resumed: false, notes: streamNotesPath(orchidDir, stream.id), adopt: true };
   }
 
-  // 2. Otherwise open a stream for the best ready task that has a slot in its lane.
-  // Maintenance gets its reserved share (maintenance.share, 20% of stream-hours by default):
-  // while the week is below it, a ready maintenance task goes first.
+  // 2. Otherwise open a stream for the best ready task that has a slot in its lane. The upkeep
+  // share is shown by `orchid next`, never used to reorder (#140).
   const ready = unstreamedReady(ledger).sort(byRank);
-  if (config.maintenance.share > 0 && ready.some((t) => t.lane === MAINTENANCE_LANE)) {
-    const share = maintenanceShare(ledger, config);
-    if (share.used < share.target) ready.sort((a, b) => Number(b.lane === MAINTENANCE_LANE) - Number(a.lane === MAINTENANCE_LANE));
-  }
   const refusals: string[] = [];
   for (const task of ready) {
     const critical = task.severity === "critical";

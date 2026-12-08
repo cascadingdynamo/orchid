@@ -166,8 +166,15 @@ export function applyPoll(ledger: Ledger, config: OrchidConfig): string[] {
   return promoted;
 }
 
-/** Fraction of the window's stream-hours spent in maintenance streams, and the target. */
-export function maintenanceShare(ledger: Ledger, config: OrchidConfig, now = Date.now()): { used: number; target: number; hours: number } {
+/** The upkeep share: the window's stream-hours spent in maintenance streams, and the owner's limit (0: none). */
+export interface UpkeepShare {
+  used: number;
+  limit: number;
+  hours: number;
+}
+
+/** Fraction of the window's stream-hours spent in maintenance streams, and the owner's limit. Information only: it never reorders or blocks work (#140). */
+export function maintenanceShare(ledger: Ledger, config: OrchidConfig, now = Date.now()): UpkeepShare {
   const start = now - config.maintenance.windowDays * DAY;
   let total = 0;
   let maint = 0;
@@ -179,7 +186,7 @@ export function maintenanceShare(ledger: Ledger, config: OrchidConfig, now = Dat
     total += h;
     if (s.lane === MAINTENANCE_LANE) maint += h;
   }
-  return { used: total ? maint / total : 0, target: config.maintenance.share, hours: total };
+  return { used: total ? maint / total : 0, limit: config.maintenance.share, hours: total };
 }
 
 export interface SweepResult {
@@ -189,7 +196,14 @@ export interface SweepResult {
   notes: Candidate[];
   /** Findings agents recorded as notes since the last sweep (no reproduced failure). */
   agentNotes: FindingNote[];
-  share: { used: number; target: number; hours: number };
+  share: UpkeepShare;
+}
+
+/** The upkeep share as one line, for `orchid next` and the weekly report. */
+export function formatShare(s: UpkeepShare): string {
+  const pct = (n: number) => `${Math.round(n * 100)}%`;
+  const limit = s.limit > 0 ? (s.used > s.limit ? `; over your limit of ${pct(s.limit)}` : `; your limit ${pct(s.limit)}`) : "";
+  return `Upkeep share: ${pct(s.used)} of ${Math.round(s.hours)} stream-hour(s) in maintenance streams${limit}. Information only: it never reorders or blocks work.`;
 }
 
 /** Whether the weekly sweep is due (maintenance.sweepDays since the last one; 0 turns it off). */
@@ -225,7 +239,7 @@ export function formatSweep(r: SweepResult): string {
     all.length > REPORT_LINES ? `- and ${all.length - REPORT_LINES} more (orchid sweep --dry-run lists the metric ones).` : "",
     r.added.length ? `Bugs that keep coming back, in the inbox under Next release: ${r.added.map((t) => t.id).join(", ")}.` : "",
     r.promoted.length ? `Promoted from your earlier poll: ${r.promoted.join(", ")}.` : "",
-    `Maintenance share: ${Math.round(r.share.used * 100)}% of ${Math.round(r.share.hours)} stream-hour(s); target ${Math.round(r.share.target * 100)}%.`,
+    formatShare(r.share),
   ]
     .filter(Boolean)
     .join("\n");

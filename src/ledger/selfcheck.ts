@@ -6,9 +6,12 @@ import type { Ledger, Task } from "./ledger.js";
  * The done self-check (owner, 2026-12-05: work was called done when it was not). Before a task is
  * done, its worker records, and the reviewer reads:
  * - each "Done when" line of the task, mapped to the test or command that proves it;
- * - the three most likely ways the change fails, each with the test that would catch it;
- * - each changed doc's promises, each pinned by a test.
- * The done gate (`selfcheck`) refuses a missing or incomplete one, in the gate's mode.
+ * - the likely ways the change fails, in proportion to it, each with the test that would catch
+ *   it; a trivial change may say `none credible: <why>` instead (#140);
+ * - the promises each changed doc adds or changes, each pinned by a test; a doc whose promises
+ *   did not change says `<doc>: no promise changed: <why>` (#140).
+ * The done gate (`selfcheck`) refuses a missing or incomplete one, in the gate's mode. Every
+ * "Done when" line mapped to proof stays required.
  *
  * The worker writes it as markdown, one "claim => proof" bullet per line:
  *
@@ -20,7 +23,10 @@ import type { Ledger, Task } from "./ledger.js";
  *     - docs/guide/lex.md: tabs count as one column => test/lex.test.ts "tab width"
  */
 
-export const FAILURE_MODES = 3;
+/** A failure-mode entry for a trivial change: `none credible: <why>`, the reason required. */
+export const NONE_CREDIBLE = /^none credible\s*:\s*\S/i;
+/** A changed doc whose promises did not change: `<doc>: no promise changed: <why>`. */
+export const NO_PROMISE_CHANGED = /^no promise changed\s*:\s*\S/i;
 export const SELFCHECK_SECTIONS = ["Done when", "Failure modes", "Doc promises"] as const;
 
 export interface Mapped {
@@ -135,10 +141,9 @@ export function selfCheckProblems(check: SelfCheck | undefined, doneWhen: string
   const problems: string[] = [];
   const unmapped = doneWhen.filter((line) => !check.doneWhen.some((e) => e.proof && covers(line, e.text)));
   if (unmapped.length) problems.push(`these "Done when" lines have no test or command: ${unmapped.map((l) => `"${l}"`).join(", ")}`);
-  const modes = check.failureModes.filter((e) => e.text && e.proof);
-  if (modes.length < FAILURE_MODES) problems.push(`it names ${modes.length} of ${FAILURE_MODES} likely ways the change fails, each with a test`);
-  const unpinned = changedDocs.filter((d) => !check.docPromises.some((p) => p.proof && (p.doc === d || d.endsWith(`/${p.doc}`))));
-  if (unpinned.length) problems.push(`these changed docs have no promise pinned by a test: ${unpinned.join(", ")}`);
+  if (!check.failureModes.some((e) => (e.text && e.proof) || NONE_CREDIBLE.test(e.text))) problems.push('it names no likely way the change fails with a test (for a trivial change: "none credible: <why>")');
+  const unpinned = changedDocs.filter((d) => !check.docPromises.some((p) => (p.proof || NO_PROMISE_CHANGED.test(p.text)) && (p.doc === d || d.endsWith(`/${p.doc}`))));
+  if (unpinned.length) problems.push(`these changed docs have no promise pinned by a test (or "no promise changed: <why>"): ${unpinned.join(", ")}`);
   return problems;
 }
 
@@ -157,12 +162,11 @@ export function selfCheckTemplate(doneWhen: string[], docs: string[]): string {
     ...(doneWhen.length ? doneWhen.map((l) => `- ${l} => <test name or command that proves it>`) : ["- <no Done when lines found; map the plan's Scope instead> => <test>"]),
     "",
     "## Failure modes",
-    "- <the most likely way this change fails> => <test that catches it>",
-    "- <the second> => <test>",
-    "- <the third> => <test>",
+    "- <a likely way this change fails; as many as the change warrants> => <test that catches it>",
+    "- (or, for a trivial change: none credible: <why>)",
     "",
     "## Doc promises",
-    ...(docs.length ? docs.map((d) => `- ${d}: <what it promises> => <test that pins it>`) : ["- (no docs changed)"]),
+    ...(docs.length ? docs.map((d) => `- ${d}: <a promise it adds or changes> => <test that pins it> (or: ${d}: no promise changed: <why>)`) : ["- (no docs changed)"]),
     "",
   ].join("\n");
 }

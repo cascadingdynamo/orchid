@@ -47,7 +47,9 @@ and his list of ways ratchets harm development.
   ones are kept in the baseline with their reason. Strict tasks get none.
 - **Redo-better candidates** are a section of every plan (the ready gate's `redo_better`) and
   of every handoff (a `gate.would_block` from the SubagentStop hook). Both warn by default,
-  even when the project's enforcement is block (`WARN_BY_DEFAULT`).
+  even when the project's enforcement is block (`WARN_BY_DEFAULT`). Amended 2026-12-07 (#140):
+  the section is optional, the gate is off by default (`OFF_BY_DEFAULT`), and the handoff
+  warning is gone.
 - **Scout rule** is a nudge in `orchid health`'s output, never a gate: it is easy to fake.
 - **The weekly sweep** (`orchid sweep`, and the daemon every `maintenance.sweepDays`) files
   candidates in the inbox, lane `maintenance`, routed to the owning stream, each with cost and
@@ -56,10 +58,11 @@ and his list of ways ratchets harm development.
   more than `bugs.rootCauseAt` times. It uses built-in measures only and never runs project
   commands. It then posts a poll (at most 10 candidates, 48 hours, default the oldest) and
   promotes the `maintenance.pollWinners` (2) most-voted to planned on the next sweep.
-- **The 20% share** (`maintenance.share`) is measured in stream-hours over `windowDays`. While
-  the week is below it, `orchid next` opens a ready maintenance task before other lanes'.
-  Maintenance may also open in fix-only usage mode. It is a preference, not a reserved slot,
-  so it never leaves a slot idle.
+- **The share** is measured in stream-hours over `windowDays`. Maintenance may also open in
+  fix-only usage mode. Amended 2026-12-07 (#140): the 20% floor that reordered `orchid next`
+  is gone. The share is one upkeep-share readout, shown in `orchid next` and the weekly report;
+  `maintenance.share` (default 0, none) is the owner's limit shown beside it. It never reorders
+  or blocks work; telling the owner once over the limit is #103 rule 4.
 - **Standard checks as presets** (`standards`): `conventional-commits` (the branch's
   commits; `orchid standards commit-msg` for a hook), `docs-check` (links in tracked .md files
   resolve, and backticked paths in the rules files and roadmap exist), `contract-kits`

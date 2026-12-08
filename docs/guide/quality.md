@@ -37,8 +37,9 @@ All are off by default; the node and python presets turn on `fileLines` with a b
 boundaries when modifying), a hint, not a limit"). Size alone is not a defect.
 
 - New code is judged against the budget.
-- Code that is already over budget gets a bar in the committed `orchid.health.json`. It
-  cannot get worse, and each improvement tightens the bar (`orchid health --write`).
+- Code that is already over budget gets a bar in the committed `orchid.health.json`. A worse
+  number needs a one-line reason, not necessarily a fix; only the blocking metrics (type and
+  lint errors) take no exception without you. Each improvement tightens the bar (`orchid health --write`).
 - The first run writes bars for what is over budget today, so nothing is flagged
   retroactively.
 - Bars tighten only when work lands on main: the tightened file reaches main with the branch.
@@ -81,8 +82,11 @@ areas without tests, stale docs and bugs that keep coming back. Metric findings 
 short weekly report in #activity, with the notes agents recorded instead of tasks: never inbox
 tasks, never a poll. Only a bug that keeps coming back becomes a task, in the inbox under Next
 release ([what the work serves](direction.md)). Promoted maintenance work runs in the
-`maintenance` lane, which gets about 20% of stream time (`maintenance.share`). Plans and
-handoffs list "Redo-better candidates".
+`maintenance` lane. Its share of stream-hours, the upkeep share, is information: `orchid next`
+and the weekly report show it, beside the owner's limit when `maintenance.share` sets one, and
+it never reorders or blocks work (#140). `maintenance.share` is now that optional limit, shown
+as information (0, the default, sets none); before #140 it was a 20% floor that reordered work. Plans and handoffs may list "Redo-better candidates";
+the section is optional.
 
 ## Standard checks
 
@@ -92,7 +96,11 @@ handoffs list "Redo-better candidates".
 
 ## Docs that stay true
 
-`orchid docs check` finds docs that drifted from the code:
+`orchid docs check` finds docs that drifted from the code. Only correctness fails it (in the
+test, CI and releases): broken references, out-of-date generated sections, decision topics and
+frontmatter, missing descriptions, and a project's own `docs.maxLines` caps. Code touched
+without its doc, staleness, orphans, long sections and growth print as advice and never fail
+(#140).
 
 - **Covered code.** A doc says what it covers with `<!-- orchid:covers src/parser/** -->`, or
   in `docs.map`, or in `docs/doc-map.json`. A branch that changes covered code without
@@ -100,8 +108,8 @@ handoffs list "Redo-better candidates".
   (the note covers that commit's files only, not the rest of the branch). Workers get
   a nudge before they edit covered code, and the done gate warns.
 - **Staleness.** After `docs.staleAfterCommits` (10) commits to its code, a doc is stale until
-  it changes or `orchid docs verify <doc>` marks it checked. Stale docs become maintenance
-  candidates.
+  it changes or `orchid docs verify <doc>` marks it checked. Stale docs show in the weekly
+  report, as advice.
 - **References.** Backticked paths, links and anchors, `npm run` scripts, `orchid` commands,
   config keys and `name()` symbols must exist. History (docs/decisions/, and any docs/archive folder)
   is exempt. Put `<!-- docs-check: ignore-next-line -->` (or `ignore-next-block`) before an
@@ -116,7 +124,7 @@ handoffs list "Redo-better candidates".
   files instead of growing. A doc no hub links to is an orphan. A doc that grew by more than a
   quarter on a branch gets advice: split it, summarise it into an index, or archive what
   shipped. `orchid docs size` prints the report. A project can still set caps in
-  `docs.maxLines`.
+  `docs.maxLines`, and those caps do fail the check, since the project chose them.
 
 ## Visual identity
 

@@ -53,14 +53,15 @@ describe("the orchestrator prompt keeps one record per decision", () => {
   });
 });
 
-describe("mechanisms earn their place (#103, rules 1-3)", () => {
+describe("mechanisms earn their place (#103, rules 1-3; #140, the owner's principle)", () => {
   const flat = (text: string) => text.replace(/\s+/g, " ");
   const rule = (needle: string) => mechanismRules().find((r) => r.includes(needle));
 
-  it("states the evidence, recent-fix and boundary rules", () => {
+  it("states the evidence, recent-fix and boundary rules, and that metrics inform", () => {
     expect(rule("reproduced failure that cost something")).toBeDefined();
     expect(rule("last 14 days")).toContain("question ask \"...\" --type choose --options simplify,remove,keep --recommend <one> --why");
     expect(rule("names what it replaces or retires")).toBeDefined();
+    expect(rule("Metrics and thresholds inform, they don't dictate")).toContain("Correctness, security, explicit acceptance criteria and required verification are not relaxed.");
   });
 
   it("the orchestrator prompt carries each rule and points at the decision", () => {

@@ -46,6 +46,7 @@ describe("comment hygiene", () => {
     commit(repo);
     const kinds = commentFindings(repo, 0.35).map((f) => f.kind).sort();
     expect(kinds).toEqual(["changelog", "growth"]);
+    expect(commentFindings(repo, 0.35).find((f) => f.kind === "growth")!.message).toBe("comments grew from 1 to 2 lines: check each says why.");
   });
 
   it("warns at the moment an agent writes a bad comment, once, with the line", () => {

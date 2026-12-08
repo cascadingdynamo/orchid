@@ -7,8 +7,8 @@ import { prRequired } from "../streams/merge.js";
 import { idleState } from "../actors/index.js";
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 /**
- * Rules 1-3 of #103 (docs/decisions/2026-12-07-mechanisms-earn-their-place.md). The implementer
- * brief (plugin/agents/implementer.md) states the same lines; a test keeps the two in step.
+ * Rules 1-3 of #103 and the owner's principle from #140 (docs/decisions/2026-12-07-mechanisms-earn-their-place.md).
+ * The implementer brief (plugin/agents/implementer.md) states the same lines; a test keeps the two in step.
  */
 export function mechanismRules(cmd = "orchid") {
     return [
@@ -16,6 +16,7 @@ export function mechanismRules(cmd = "orchid") {
         "When a change fixes a mechanism added in the last 14 days, add no layer on top: ask the owner one question with your recommended answer " +
             `(\`${cmd} question ask "..." --type choose --options simplify,remove,keep --recommend <one> --why "..."\`; keep means keep it and add the fix).`,
         "Boundaries over parsing: prefer one enforced boundary (sandbox, ref permissions, snapshots) to several parsers. A new mechanism names what it replaces or retires, if anything.",
+        "Metrics and thresholds inform, they don't dictate: weigh impact, frequency, cost, risk, timing and proportion; a justified imperfection needs a one-line reason, not a fix or a filed task. Correctness, security, explicit acceptance criteria and required verification are not relaxed.",
     ];
 }
 function landing(cmd, viaPr) {

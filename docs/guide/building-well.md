@@ -27,7 +27,7 @@ spec, asked once as a confirm question.
 
 `orchid task kind <id> foundation` (or `--kind foundation`) marks structure that later work
 leans on: an interface, a registry, a split. Its spec adds **Unblocks**. New-code budgets only
-warn for it, but existing code must not get worse. The roadmap shows each task's kind.
+warn for it, and a worse number in existing code needs a one-line reason, not necessarily a fix. The roadmap shows each task's kind.
 `orchid adopt` drafts foundation tasks for an existing codebase only where the signals together
 justify one: a file over 3,000 lines, a large file (over 800) that also changes often and has no
 tests, or logic copied between files. Size is described by its [tier](#file-size), and the Done
@@ -62,19 +62,17 @@ why. It is tagged `areas: all`, so a worker editing code gets one line pointing 
 
 ## Mechanisms earn their place
 
-The orchestrator prompt and the implementer brief carry three rules against stacking guard on
-guard ([decision](../decisions/2026-12-07-mechanisms-earn-their-place.md), #103): no new check,
-warning, gate or guard without a reproduced failure that cost something or an owner request; a
-fix to a mechanism added in the last 14 days asks the owner to simplify it, remove it, or keep
-it and add the fix, with a recommended answer; and one enforced boundary (sandbox, ref
-permissions, snapshots) beats several parsers, so a new mechanism names what it replaces. They
-are instructions, not a gate: a check that refuses new checks would break the first rule.
+The rules against stacking guard on guard, and the owner's principle that metrics inform rather
+than dictate, live in one place: the
+[mechanisms decision](../decisions/2026-12-07-mechanisms-earn-their-place.md) (#103, #140). The
+orchestrator prompt and the implementer brief carry the same lines.
 
 ## The done self-check
 
-At done, the worker maps each "Done when" line to the test or command that proves it, names
-the three likeliest ways the change fails with a test for each, and pins each changed guide's
-promises with a test (gate `selfcheck`; [details](honesty.md#the-done-self-check)). The
+At done, the worker maps each "Done when" line to the test or command that proves it (always
+required), names the likely ways the change fails with a test for each, as many as the change
+warrants (`none credible: <why>` for a trivial one), and pins with a test each promise a changed
+guide adds or changes (gate `selfcheck`; [details](honesty.md#the-done-self-check)). The
 reviewer reads it in `orchid task show`.
 
 ## The warn-mode standard
@@ -102,7 +100,8 @@ open (modularity 2, comments 1)"); `orchid warn list --task <id> --open` lists t
 ## Modularity checks
 
 At done, on what the branch adds (gate `modularity`): runs of `modularity.window` (6) lines
-copied from elsewhere, and a third copy of a pattern, which should be extracted (a run the
+copied from elsewhere, and a third copy of a pattern: consider extracting it; a reason is enough
+if the copies may diverge (a run the
 same file already had at the merge base, such as re-indented or moved code, is not a copy); imports of
 another area's internal files when that area has an entry file; and new interfaces with
 methods that no decision note names. Build output and generated files (the health exclude
@@ -114,7 +113,8 @@ A comment says why, never what or when (gate `comments`). Flagged as they are wr
 again at done: change-log comments ("updated to fix", "previously", "added by Claude"),
 commented-out code, and TODOs with no issue link. At done: a comment above a function whose
 body changed while the comment did not (update it, delete it, or confirm it with a reason),
-comment growth in an existing file, and new files over `comments.maxRatio` (35%) comments.
+comment growth in an existing file ("comments grew: check each says why"), and new files over
+`comments.maxRatio` (35%) comments.
 
 ## Lean docs
 
@@ -132,5 +132,6 @@ Agents should find what they need without loading whole explainers.
   found in code ([decisions as data](operations.md#decisions-as-data)). Topics compare in lower
   case, words only; `adr add` refuses a second open one on a topic, so changes go through
   `orchid adr amend` or `--supersedes`.
-- `orchid docs check` flags a missing description, a section over `docs.sectionLines` (80)
-  lines with no subheading, and several decisions in one file. There are no size caps.
+- `orchid docs check` fails on a missing description or several decisions in one file, and
+  prints advice for a section over `docs.sectionLines` (80) lines with no subheading. There
+  are no size caps.

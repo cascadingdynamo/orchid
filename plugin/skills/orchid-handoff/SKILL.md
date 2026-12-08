@@ -20,8 +20,8 @@ The one thing the next agent should do first.
 Anything surprising: a flaky test, a file that is not what it looks like.
 
 ## Redo-better candidates
-Things you saw that should be redone better, each with cost, benefit and a decision.
-"None found" is an answer.
+Optional: things you saw that should be redone better, each with cost, benefit and a decision
+(now, later as an `orchid stream note`, or never). Leave it out when there are none.
 ```
 
 Before you write it:
@@ -30,5 +30,3 @@ Before you write it:
 2. Add lasting lessons to the stream's notes: `orchid stream note <stream> "..."`
    (the orchid-stream-notes skill says what belongs there).
 3. Report: `orchid agent update <your id> --status done --summary "<one line>"`.
-
-Orchid warns when a handoff has no "Redo-better candidates" section.

@@ -170,7 +170,7 @@ export function checkStructure(root: string, config: DocsConfig): DocFinding[] {
       for (const s of sections(text)) {
         const own = s.ownLines - generated.reduce((n, [a, b]) => n + Math.max(0, Math.min(b, s.start + s.ownLines) - Math.max(a, s.start) + 1), 0);
         if (own > config.sectionLines) {
-          out.push({ check: "structure", file, line: s.start, message: `the section "${s.heading}" runs ${own} lines with no subheading. Split it under subheadings so a reader can fetch only the part it needs.` });
+          out.push({ check: "structure", advice: true, file, line: s.start, message: `the section "${s.heading}" runs ${own} lines with no subheading. Split it under subheadings so a reader can fetch only the part it needs.` });
         }
       }
     }

@@ -31,7 +31,7 @@ import type { IssueSource } from "./github/issues.js";
 import { formatRecordResult, recordOptions, syncGitHub, type ProjectBoard } from "./github/record.js";
 import { checkForUpdate, orchidRoot, planInstallUpdate, readUpdateState, realShell, writeUpdateState, type Shell } from "./update/update.js";
 import { approvedUpdate, offerUpdate } from "./update/offer.js";
-import { checkDocs } from "./docs/docs.js";
+import { blockingDocFindings, checkDocs } from "./docs/docs.js";
 import { accountFromEnv } from "./streams/account.js";
 import { reportClaim } from "./streams/next.js";
 import { approvedProposals, proposeReleases, settleProposal } from "./release/propose.js";
@@ -403,7 +403,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               viaOrchid: cfg.attribution.orchid,
               compare: projectForge(root, cfg)?.compareUrl,
               publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases(),
-              docs: () => checkDocs(root, cfg.docs).filter((f) => f.check === "stale" || f.check === "reference").map((f) => ({ file: f.file, message: f.message })),
+              docs: () => blockingDocFindings(checkDocs(root, cfg.docs)).map((f) => ({ file: f.file, message: f.message })),
               ...releaseGates(root, cfg, () => {
                 const forge = options.forge?.(root) ?? requireForge(root, cfg);
                 return { pulls: forge.pulls(), ci: forge.ci() };

@@ -2,10 +2,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { OWNER } from "../../src/authority/index.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
+import { DEFAULT_CONFIG, gateMode, type OrchidConfig } from "../../src/config.js";
+import { checkMove } from "../../src/ledger/gates.js";
+import { effectiveMode } from "../../src/ledger/modes.js";
 import { recordBug } from "../../src/bugs/bugs.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
-import { applyPoll, fileFindings, formatSweep, maintenanceShare, MAINTENANCE_LANE, runSweep, sweepCandidates } from "../../src/maintenance/sweep.js";
+import { applyPoll, fileFindings, formatShare, formatSweep, maintenanceShare, MAINTENANCE_LANE, runSweep, sweepCandidates } from "../../src/maintenance/sweep.js";
 import { foundBy, servesOf } from "../../src/direction/record.js";
 import { NEXT_RELEASE } from "../../src/direction/goals.js";
 import { commitMessageProblem, contractKits, docsCheck, runStandards } from "../../src/maintenance/standards.js";
@@ -102,7 +104,9 @@ describe("the weekly health sweep", () => {
     t.ledger.addStream({ id: "f3", lane: "feature" });
     const share = maintenanceShare(t.ledger, t.config, Date.now() + 3_600_000);
     expect(share.used).toBeCloseTo(0.25, 1);
-    expect(share.target).toBe(0.2);
+    expect(share.limit).toBe(0);
+    expect(formatShare(share)).toMatch(/^Upkeep share: 2\d% of \d+ stream-hour\(s\) in maintenance streams\. Information only/);
+    expect(formatShare({ ...share, limit: 0.2 })).toContain("; over your limit of 20%.");
     t.p.close();
   });
 });
@@ -131,9 +135,7 @@ describe("standard checks", () => {
       "CLAUDE.md: line 1: path does not exist: `src/ghost.ts`",
       "docs/a.md: line 1: broken link: missing.md",
       "docs/a.md: line 1: broken link, no heading for #top: #top",
-      "docs/a.md: no hub links to it. Link it from a hub, merge it into another doc, or delete it.",
-      "docs/b.md: no hub links to it. Link it from a hub, merge it into another doc, or delete it.",
-    ]);
+    ]); // Orphans are advice in `orchid docs check`, so not a failing standard (#140).
     expect(contractKits(repo, [{ registry: "src/providers/**", tests: "test/contracts/{name}.test.ts" }]).map((f) => f.file)).toEqual(["src/providers/beta.ts"]);
 
     git(repo, "checkout", "-q", "-b", "feat/x");
@@ -146,8 +148,41 @@ describe("standard checks", () => {
   });
 });
 
-describe("redo-better candidates in handoffs", () => {
-  it("warns when a worker's handoff has no redo-better section", async () => {
+describe("redo-better candidates are optional (#140)", () => {
+  it("the redo_better gate is off by default, and a project can turn it on", () => {
+    expect(gateMode(DEFAULT_CONFIG, "redo_better")).toBe("off");
+    expect(gateMode({ ...DEFAULT_CONFIG, enforcement: "block" }, "redo_better")).toBe("off");
+    expect(gateMode({ ...DEFAULT_CONFIG, gates: { redo_better: "warn" } }, "redo_better")).toBe("warn");
+  });
+
+  it("a project that turns it on with warn is not tightened by risk tier", () => {
+    const t = setup();
+    const config = { ...t.config, gates: { redo_better: "warn" as const } };
+    const high = t.ledger.addTask({ id: "H1", title: "x", status: "planned", risk: "high" });
+    const medium = t.ledger.addTask({ id: "M1", title: "y", status: "planned", risk: "medium" });
+    expect(effectiveMode(t.ledger, config, "redo_better", high)).toBe("warn");
+    expect(effectiveMode(t.ledger, config, "redo_better", medium)).toBe("warn");
+    expect(effectiveMode(t.ledger, t.config, "redo_better", high)).toBe("off");
+    t.p.close();
+  });
+
+  it("a plan without the section passes the ready move, unless the project turns the gate on", () => {
+    const t = setup();
+    const dir = t.p.paths.dir;
+    mkdirSync(path.join(dir, "plans"), { recursive: true });
+    writeFileSync(path.join(dir, "plans", "T1.md"), "## Scope\nx\n## Risk\nlow\n## Test plan\nx\n## Files\nx\n");
+    const task = t.ledger.addTask({ id: "T1", title: "x", status: "planned" });
+    expect(checkMove({ ledger: t.ledger, orchidDir: dir, root: t.repo, config: t.config }, task, "ready")).toMatchObject({ ok: true });
+    const on = { ...t.config, gates: { redo_better: "warn" as const } };
+    expect(checkMove({ ledger: t.ledger, orchidDir: dir, root: t.repo, config: on }, task, "ready")).toMatchObject({ ok: false, gate: "redo_better" });
+    // Off, it never hides the reproduction an issue's task still needs.
+    const issue = t.ledger.addTask({ id: "GH-7", title: "Tabs", status: "planned", issue: 7, lane: "fix" });
+    writeFileSync(path.join(dir, "plans", "GH-7.md"), "## Scope\nx\n## Risk\nlow\n## Test plan\nx\n## Files\nx\n");
+    expect(checkMove({ ledger: t.ledger, orchidDir: dir, root: t.repo, config: t.config }, issue, "ready")).toMatchObject({ ok: false, gate: "repro" });
+    t.p.close();
+  });
+
+  it("a handoff without the section raises nothing", async () => {
     const { subagentStop } = await import("../../src/hooks/handlers.js");
     const t = setup();
     t.ledger.addTask({ id: "T1", title: "x", status: "running" });
@@ -156,8 +191,7 @@ describe("redo-better candidates in handoffs", () => {
     const ctx = { project: t.p, config: t.config, env: {} };
     subagentStop({ agent_id: "s1", last_assistant_message: "Done. Tests pass." } as never, ctx);
     subagentStop({ agent_id: "s2", last_assistant_message: "Done.\n\n## Redo-better candidates\nNone found." } as never, ctx);
-    const warned = t.ledger.eventsSince(0, "gate.would_block").filter((e) => e.payload.gate === "redo_better");
-    expect(warned.map((e) => e.payload.agent)).toEqual(["w1"]);
+    expect(t.ledger.eventsSince(0, "gate.would_block").filter((e) => e.payload.gate === "redo_better")).toEqual([]);
     t.p.close();
   });
 });

@@ -83,8 +83,8 @@ This comes before new features so that every feature after it is built under rul
 
 ### Mechanisms earn their place: rules 4 to 9 (#103)
 
-Show the share of landed work that is Orchid's own upkeep and start no new self-work over the owner's limit (4), propose retiring guards that never fire (5), no counted targets (6), workers don't edit their own Done when lines (7), run the tests before building (8), and prompt lines earn their place too (9).
-Done when: a self-work share over the limit blocks new self-work tasks, a mechanism idle past the limit produces one archive question, and rules 6 to 9 are in the code, prompt and brief, with tests where they can be checked.
+Show the upkeep share (`orchid next` and the weekly report already do, #140); over the owner's limit, tell the owner once or ask once, and never block or reorder work (4), propose retiring guards that never fire (5), no counted targets (6), workers don't edit their own Done when lines (7), run the tests before building (8), and prompt lines earn their place too (9).
+Done when: an upkeep share over the limit tells the owner once (or asks once) and blocks or reorders nothing, a mechanism idle past the limit produces one archive question, and rules 6 to 9 are in the code, prompt and brief, with tests where they can be checked.
 
 ### Review before merge for critical areas (#110)
 

@@ -88,14 +88,14 @@ describe("task gates in block mode", () => {
     await orchid(repo, ["run", "test", "--task", "T1", "--", "exit 1"]);
     expect((await orchid(repo, ["task", "done", "T1"])).code).toBe(1);
     await orchid(repo, ["run", "test", "--task", "T1", "--", "true"]);
-    // The worker's self-check comes last: three likely failures, each with its test.
+    // The worker's self-check comes last: likely failures, each with its test.
     const unchecked = await orchid(repo, ["task", "done", "T1"]);
     expect(unchecked.code).toBe(1);
     expect(unchecked.err).toMatch(/self-check is not complete: no self-check is recorded/);
     expect((await orchid(repo, ["task", "selfcheck", "T1", "--template"])).out).toContain("## Failure modes");
     const check = path.join(repo, "..", "check.md");
-    writeFileSync(check, "## Failure modes\n- sum of nothing throws => sum.test.js empty\n- strings concatenate => sum.test.js types\n");
-    expect((await orchid(repo, ["task", "selfcheck", "T1", "--file", check])).out).toMatch(/still incomplete: it names 2 of 3 likely ways/);
+    writeFileSync(check, "## Failure modes\n- sum of nothing throws =>\n");
+    expect((await orchid(repo, ["task", "selfcheck", "T1", "--file", check])).out).toMatch(/still incomplete: it names no likely way the change fails with a test/);
     writeFileSync(check, "## Failure modes\n- sum of nothing throws => sum.test.js empty\n- strings concatenate => sum.test.js types\n- floats drift => sum.test.js floats\n");
     expect((await orchid(repo, ["task", "selfcheck", "T1", "--file", check])).out).toBe("T1: self-check recorded, complete.");
     expect((await orchid(repo, ["task", "show", "T1"])).out).toContain("  - floats drift => sum.test.js floats");

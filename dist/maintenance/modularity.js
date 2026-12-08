@@ -70,7 +70,7 @@ export function duplicates(cwd, changes, size) {
             skipUntil = win.at(-1).line + 1;
             const where = others.slice(0, 3).map((o) => `${o.file}:${o.line}`).join(", ");
             out.push(others.length >= 2
-                ? { kind: "third-copy", file: c.file, line: win[0].line, message: `these ${size}+ lines are the third copy of a pattern (also at ${where}).`, fix: "extract it into one function or module and call that from each place.", spot: key }
+                ? { kind: "third-copy", file: c.file, line: win[0].line, message: `these ${size}+ lines are the third copy of a pattern (also at ${where}).`, fix: "consider extracting it into one function or module; a reason is enough if the copies may diverge.", spot: key }
                 : { kind: "duplicate", file: c.file, line: win[0].line, message: `these ${size}+ lines repeat ${where}.`, fix: "call or extend the existing code instead of copying it.", spot: key });
         }
     }

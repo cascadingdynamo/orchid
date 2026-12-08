@@ -63,8 +63,9 @@ Which tests prove it works, run with \`orchid run test --task <id> -- <command>\
 The files or folders this task will touch.
 
 ## Redo-better candidates
-What in this area should be redone better, each with its cost, its benefit and a decision
-(now, later as a maintenance task, or never). "None found" is an answer.
+Optional: leave it out when there is nothing worth naming. What in this area should be redone
+better, each with its cost, its benefit and a decision (now, later as an \`orchid stream note\`,
+or never).
 `;
 const ORDER = { inbox: 0, planned: 1, ready: 2, running: 3, verifying: 4, done: 5 };
 /** The plan-approval question for a task is tagged so it can be found again. */
@@ -157,7 +158,8 @@ export function checkMove(ctx, task, to, options = {}) {
                 if (spec)
                     return { ...spec, patch };
             }
-            if (!/^#{1,3}\s+redo-better candidates\s*$/im.test(text)) {
+            // Off by default (#140): checked only where a project turns the gate on, so it never hides the repro check below.
+            if (ctx.config && effectiveMode(ctx.ledger, ctx.config, "redo_better", task) !== "off" && !/^#{1,3}\s+redo-better candidates\s*$/im.test(text)) {
                 return { ok: false, reason: `The plan for ${task.id} has no "## Redo-better candidates" section. List what in this area should be redone better, with cost, benefit and a decision ("None found" is an answer).`, patch, gate: "redo_better" };
             }
             // An issue's task is worked only once a fresh verifier has reproduced the issue (verify.ts).
