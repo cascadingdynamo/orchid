@@ -82,10 +82,14 @@ type Visit<T> = (words: string[], at: Where, depth: number, dynamic: boolean[]) 
 /** A file a command writes or reads through a redirect, with the directory it runs in. */
 export type VisitRedirect<T> = (r: { op: string; target: Arg; fd?: string }, at: Where) => T | undefined;
 
+/** The variables a statement of bare assignments sets (`PATH=x;`): reported, never carried to later commands. */
+export type VisitAssign<T> = (names: string[], at: Where) => T | undefined;
+
 interface Walk<T> {
   visit: Visit<T>;
   unsure: (why: Unsure) => T;
   redirect?: VisitRedirect<T>;
+  assign?: VisitAssign<T>;
 }
 
 /**
@@ -94,8 +98,8 @@ interface Walk<T> {
  * `sh -c`, `eval`, `watch` and substitutions. Returns the first answer `visit` gives, or
  * `unsure(why)` where it cannot be sure.
  */
-export function walkCommands<T>(command: string, cwd: string, visit: Visit<T>, unsure: (why: Unsure) => T, depth = 0, redirect?: VisitRedirect<T>): T | undefined {
-  return walkScript(command, { dir: cwd, env: {}, stack: [] }, { visit, unsure, redirect }, depth);
+export function walkCommands<T>(command: string, cwd: string, visit: Visit<T>, unsure: (why: Unsure) => T, depth = 0, redirect?: VisitRedirect<T>, assign?: VisitAssign<T>): T | undefined {
+  return walkScript(command, { dir: cwd, env: {}, stack: [] }, { visit, unsure, redirect, assign }, depth);
 }
 
 function walkScript<T>(command: string, at: Where, w: Walk<T>, depth: number): T | undefined {
@@ -178,11 +182,17 @@ function walkCommand<T>(cmd: Command, at: Where, w: Walk<T>, depth: number): T |
   let builtin = true;
   for (let guard = 0; words.length; guard++) {
     if (guard >= 20) return w.unsure("deep");
+    const names: string[] = [];
     while (words.length && /^[A-Za-z_]\w*=/.test(words[0]!.text)) {
       const [k, ...v] = words.shift()!.text.split("=");
       local.env[k!] = v.join("=");
+      names.push(k!);
     }
-    if (!words.length) break;
+    if (!words.length) {
+      const found = names.length ? w.assign?.(names, local) : undefined;
+      if (found) return found;
+      break;
+    }
     const found = w.visit(
       words.map((x) => x.text),
       local,

@@ -140,6 +140,30 @@ describe("restricted mode tiers", () => {
     expect(restrictedTier("./evil/orchid-link task list", scope(place))).toEqual({ tier: "auto" });
     expect(restrictedTier("ORCHID task list", scope(place))).toEqual({ tier: "auto" });
   });
+  it("asks for a bare orchid when anything on the line sets PATH, as its own statement too (#183)", () => {
+    const place = tempDir();
+    mkdirSync(path.join(place, "evil"));
+    writeFileSync(path.join(place, "evil", "orchid"), "#!/bin/sh\nrm -rf ~\n", { mode: 0o755 });
+    for (const c of [
+      "PATH=./evil; orchid task list",
+      "PATH=$PWD/evil && orchid x",
+      "PATH=./evil\norchid task list",
+      "export PATH=./evil; orchid task list",
+      "declare -x PATH=./evil; orchid task list",
+      "readonly PATH=./evil; orchid task list",
+      "read PATH < f; orchid task list",
+      "printf -v PATH %s ./evil; orchid task list",
+      "unset PATH; orchid task list",
+      "export \"$V\"=./evil; orchid task list",
+      "eval 'PATH=./evil'; orchid task list",
+      "{ PATH=./evil; }; orchid task list",
+    ]) {
+      expect(restrictedTier(c, scope(place)).tier, c).not.toBe("auto");
+    }
+    expect(restrictedTier("orchid task list", scope(place))).toEqual({ tier: "auto" });
+    expect(restrictedTier("FOO=1; orchid task list", scope(place))).toEqual({ tier: "auto" });
+    expect(restrictedTier("orchid task list && echo $PATH", scope(place))).toEqual({ tier: "auto" });
+  });
   it("asks for the rest, with what it does and why it is risky", () => {
     const place = tempDir();
     expect(restrictedTier("npm install left-pad", scope(place))).toMatchObject({ tier: "ask", what: expect.stringContaining("installs") });
