@@ -8,19 +8,25 @@ import { taskOrder } from "./rank.js";
  * `orchid task list` pages through all of them.
  *
  * The selection, in this order, without repeats:
- * 1. active: every task not done or dropped: in flight (paused, running, verifying, blocked) first,
- *    then ready and planned, inbox last, each band in `orchid next`'s rank order;
+ * 1. active: every unfinished task but inbox ideas: in flight (paused, running, verifying, blocked)
+ *    first, then ready and planned, each band in `orchid next`'s rank order;
  * 2. built, not landed: done tasks on a stream that is still open, with no landing recorded;
- * 3. dependencies: the tasks an active task depends on directly (done or dropped);
- * 4. recent: the last `recent` finished tasks, newest first.
- * Past `cap` rows the rest is counted, not listed, except in-flight tasks: they are always listed,
- * even past the cap, so work under way is never hidden.
+ * 3. dependencies: the tasks an unfinished task depends on directly (done or dropped);
+ * 4. recent: the last `recent` finished tasks, newest first;
+ * 5. inbox: ideas nobody has planned yet, in rank order. They come last, so however many wait,
+ *    they never push built work, dependencies or history out of the list.
+ * Past `cap` rows the rest is counted by kind, not listed, except in-flight tasks: they are always
+ * listed, even past the cap, so work under way is never hidden.
  */
 export const CONTEXT_TASK_CAP = 60;
 export const RECENT_FINISHED = 10;
-/** Bands of the active group: work under way, then queued work, then inbox ideas. */
+/** Bands of the active group: work under way, then queued work. */
 const IN_FLIGHT = ["paused", "running", "verifying", "blocked"];
-const band = (t) => (IN_FLIGHT.includes(t.status) ? 0 : t.status === "inbox" ? 2 : 1);
+const band = (t) => (IN_FLIGHT.includes(t.status) ? 0 : 1);
+/** Groups of the selection, in listing order. */
+const ACTIVE = 1;
+const RECENT = 4;
+const INBOX = 5;
 const FINISHED = "('done', 'dropped')";
 const CLOSED_STREAM = "('merged', 'dropped')";
 /** Unfinished statuses as a list, not NOT IN, so SQLite reads them through the tasks_status index. */
@@ -44,7 +50,8 @@ export const SELECTION_SQL = `
     SELECT id, 1 AS grp FROM active UNION ALL SELECT id, 2 FROM built
     UNION ALL SELECT id, 3 FROM deps UNION ALL SELECT id, 4 FROM recent
   )
-  SELECT t.*, MIN(p.grp) AS grp FROM picked p CROSS JOIN tasks t ON t.id = p.id GROUP BY p.id`;
+  SELECT t.*, CASE WHEN t.status = 'inbox' THEN 5 ELSE MIN(p.grp) END AS grp
+  FROM picked p CROSS JOIN tasks t ON t.id = p.id GROUP BY p.id`;
 /** The tasks a fresh session sees, the count past the cap, and the history in counts. */
 export function contextTasks(ledger, options = {}) {
     const cap = options.cap ?? CONTEXT_TASK_CAP;
@@ -53,19 +60,28 @@ export function contextTasks(ledger, options = {}) {
         const { grp, ...row } = r;
         return { grp, task: taskFromRow(row) };
     });
-    const order = taskOrder(picked.filter((p) => p.grp === 1).map((p) => p.task));
+    // Every unfinished task, inbox ideas too, so priority inheritance sees all of them.
+    const order = taskOrder(picked.filter((p) => p.grp === ACTIVE || p.grp === INBOX).map((p) => p.task));
     picked.sort((a, b) => {
         if (a.grp !== b.grp)
             return a.grp - b.grp;
-        if (a.grp === 1)
+        if (a.grp === ACTIVE)
             return band(a.task) - band(b.task) || order(a.task, b.task);
-        if (a.grp === 4)
+        if (a.grp === INBOX)
+            return order(a.task, b.task);
+        if (a.grp === RECENT)
             return b.task.updated_at.localeCompare(a.task.updated_at) || b.task.seq - a.task.seq;
         return a.task.seq - b.task.seq;
     });
     // In-flight tasks sort first, so listing at least all of them never cuts one.
-    const shown = Math.max(cap, picked.filter((p) => p.grp === 1 && band(p.task) === 0).length);
-    return { tasks: picked.slice(0, shown).map((p) => p.task), more: Math.max(0, picked.length - shown), history: taskHistory(ledger) };
+    const shown = Math.max(cap, picked.filter((p) => p.grp === ACTIVE && band(p.task) === 0).length);
+    const rest = picked.slice(shown);
+    const hidden = {
+        queued: rest.filter((p) => p.grp === ACTIVE).length,
+        finished: rest.filter((p) => p.grp !== ACTIVE && p.grp !== INBOX).length,
+        inbox: rest.filter((p) => p.grp === INBOX).length,
+    };
+    return { tasks: picked.slice(0, shown).map((p) => p.task), more: rest.length, hidden, history: taskHistory(ledger) };
 }
 /** Finished tasks, the milestones they span and the closed streams, counted in SQL. */
 export function taskHistory(ledger) {
@@ -90,9 +106,15 @@ export function historyLine(h, cmd = "orchid") {
     return (`History: ${n(h.done)} done, ${n(h.dropped)} dropped${across.length ? ` ${across.join(", ")}` : ""}. ` +
         `Finished tasks not listed above are in the ledger: \`${cmd} task show <id>\`, \`${cmd} recall <topic>\`, \`${cmd} task list --all\`.`);
 }
-/** The line for selected tasks past the cap. */
-export function moreLine(more, cmd = "orchid") {
-    return more > 0 ? `${plural(more, "more task")} not shown. \`${cmd} task list\` pages through every unfinished task.` : undefined;
+/** The line for selected tasks past the cap: how many of each kind, and the command that lists them. */
+export function moreLine(hidden, cmd = "orchid") {
+    const parts = [
+        hidden.queued ? `${n(hidden.queued)} ready or planned (\`${cmd} task list --status ready,planned\`)` : "",
+        hidden.finished ? `${n(hidden.finished)} finished (\`${cmd} task list --all\`)` : "",
+        hidden.inbox ? `${plural(hidden.inbox, "inbox idea")} (\`${cmd} task list --status inbox\`)` : "",
+    ].filter(Boolean);
+    const more = hidden.queued + hidden.finished + hidden.inbox;
+    return more > 0 ? `${plural(more, "more task")} not shown: ${parts.join(", ")}.` : undefined;
 }
 /** One page of the task table, oldest first, and how many match in all. Reads only. */
 export function listTaskPage(ledger, q) {
