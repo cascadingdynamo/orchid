@@ -21,9 +21,7 @@ export class Account {
     db;
     constructor(file) {
         mkdirSync(path.dirname(file), { recursive: true });
-        this.db = new Database(file);
-        this.db.pragma("journal_mode = WAL");
-        this.db.pragma("busy_timeout = 5000");
+        this.db = new Database(file, { busyTimeoutMs: 5000 });
         this.db.exec(`
       CREATE TABLE IF NOT EXISTS readings (window TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);

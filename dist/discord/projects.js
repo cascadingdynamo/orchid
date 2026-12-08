@@ -25,9 +25,7 @@ export class DiscordProjects {
     constructor(file) {
         if (file !== ":memory:")
             mkdirSync(path.dirname(file), { recursive: true });
-        this.db = new Database(file);
-        this.db.pragma("journal_mode = WAL");
-        this.db.pragma("busy_timeout = 5000");
+        this.db = new Database(file, { busyTimeoutMs: 5000 });
         this.db.exec(`
       CREATE TABLE IF NOT EXISTS discord_claims (guild TEXT NOT NULL, channel TEXT NOT NULL, project TEXT NOT NULL, PRIMARY KEY (guild, channel));
       CREATE TABLE IF NOT EXISTS discord_projects (guild TEXT NOT NULL, project TEXT NOT NULL, label TEXT NOT NULL, anchor TEXT NOT NULL, status TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY (guild, project));

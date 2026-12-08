@@ -273,6 +273,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     deps.err(idleRefusal(what, loadConfig(open().paths.root).hookCommand));
     return true;
   };
+  /** This project's jobs held for memory, for `orchid status`; nothing when the machine has no queue yet. */
+  const queueWaitLines = (root: string): string[] => {
+    const file = defaultJobsDbPath(deps.env);
+    if (!deps.jobs && !existsSync(file)) return [];
+    const queue = deps.jobs ?? new JobQueue(file);
+    try {
+      return queue.memoryWaits(root).map((w) => `Queue: ${w}.`);
+    } finally {
+      if (!deps.jobs) queue.close();
+    }
+  };
+
   const prepareStream = async (p: Project, config: OrchidConfig, at: { worktree: string; stream: string }, opts: { queue?: JobQueue; force?: boolean } = {}): Promise<PrepareOutcome> => {
     if (!config.worktreeSetup.length) return { state: "none" };
     const queue = opts.queue ?? deps.jobs ?? new JobQueue(defaultJobsDbPath(deps.env));
@@ -358,7 +370,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return;
       }
       const badge = modeBadge(p.ledger);
-      const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)))];
+      const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root))), ...queueWaitLines(p.paths.root)];
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
     });
@@ -1655,7 +1667,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           if (!rows.length) return deps.out("No jobs running or waiting.");
           deps.out(
             rows
-              .map((j) => `${j.state === "running" ? "RUNNING" : "waiting"}  ${j.pool}/${j.kind}  ${j.task_id ?? "-"}  ${j.command}  (${j.project}, pid ${j.pid})`)
+              .map((j) => `${j.state === "running" ? "RUNNING" : "waiting"}  ${j.pool}/${j.kind}  ${j.task_id ?? "-"}  ${j.command}  (${j.project}, pid ${j.pid})${j.wait_reason ? `  [${j.wait_reason}]` : ""}`)
               .join("\n"),
           );
           return;

@@ -168,6 +168,45 @@ describe("a release through a PR where main is protected", () => {
     expect(res.out).toContain("Opened PR #101 for v0.1.0");
   });
 
+  it("after a cancelled release is rerun for the same tag, advances the new PR and leaves the cancelled one alone", async () => {
+    const w = world();
+    await w.orchid("release");
+    w.pulls.prs[0]!.state = "closed";
+    await w.complete();
+    expect((await w.orchid("release")).out).toContain("Opened PR #101 for v0.1.0");
+    const cancelled = pendingReleases(w.ledger())[0]!;
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    w.ci.set(tip, "failure");
+    // `orchid release` while #101 waits reports #101's state, not the cancelled #100's.
+    const waiting = await w.orchid("release");
+    expect(waiting.out).toBe(`Release v0.1.0 waits on PR #101: CI on ${tip.slice(0, 7)} is not green (failed: ubuntu).`);
+    w.ci.set(tip, "success");
+    const lines = await w.complete();
+    expect(lines).toEqual([expect.stringMatching(/^Released v0.1.0: PR #101 merged, and v0.1.0 is tagged at \w{7} and pushed/)]);
+    expect(w.pulls.calls.filter((c) => c.startsWith("merge"))).toEqual([`merge 101 ${tip}`]);
+    expect(git(w.remote, "rev-parse", "v0.1.0^{commit}")).toBe(tip);
+    const [first, second] = pendingReleases(w.ledger());
+    expect(first).toEqual(cancelled);
+    expect(second!.status).toBe("released");
+    expect(await w.complete()).toEqual([]);
+  });
+
+  it("cancels a rerun release whose PR is closed too, leaving the earlier cancelled one alone", async () => {
+    const w = world();
+    await w.orchid("release");
+    w.pulls.prs[0]!.state = "closed";
+    await w.complete();
+    await w.orchid("release");
+    const cancelled = pendingReleases(w.ledger())[0]!;
+    w.pulls.prs[1]!.state = "closed";
+    expect(await w.complete()).toEqual(["Release PR #101 for v0.1.0 was closed without merging, so v0.1.0 is cancelled. Run orchid release to start again."]);
+    const [first, second] = pendingReleases(w.ledger());
+    expect(first).toEqual(cancelled);
+    expect(second!.status).toBe("cancelled");
+    expect(git(w.remote, "tag", "--list")).toBe("");
+    expect(await w.complete()).toEqual([]);
+  });
+
   it("resumes after a restart between the merge and the tag, merging only once", async () => {
     const w = world();
     await w.orchid("release");
