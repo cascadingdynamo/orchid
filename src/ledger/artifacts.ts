@@ -4,6 +4,7 @@ import { crc32, gunzipSync, gzipSync, inflateRawSync } from "node:zlib";
 import { credentialPath } from "./agent-images.js";
 import { readInsideOnce } from "./images.js";
 import type { Ledger } from "./ledger.js";
+import { embeddedStreams, inflateLenient } from "./embedded.js";
 
 /**
  * Spike artifacts (#136): `orchid share` posts a file a spike made (an HTML prototype, a zip, a
@@ -253,14 +254,28 @@ function zipEnds(data: Buffer): number[] {
 }
 
 /**
+ * The end records that point at zip structure (#229): a central directory header where an
+ * extractor looks for one (at the recorded offset, or right before the record, as for a
+ * self-extracting zip), or a zip64 locator in front. A record that points at neither is four stray
+ * bytes: no extractor can list or unpack a file through it, so it is not read.
+ */
+function zipStructureEnds(data: Buffer): number[] {
+  const centralAt = (i: number) => i >= 0 && i + 4 <= data.length && data.readUInt32LE(i) === 0x02014b50;
+  return zipEnds(data).filter((e) => (e >= 20 && data.readUInt32LE(e - 20) === 0x07064b50) || centralAt(e - data.readUInt32LE(e + 12)) || centralAt(data.readUInt32LE(e + 16)));
+}
+
+/**
  * What the bytes are, by their magic numbers, not their name: a renamed archive, a .docx or an
  * .svgz is still read, and so is a zip with a stub in front (a self-extracting zip) or bytes after
- * it, found by its end record. Anything with an end record is a zip: read as one or refused, never
- * scanned as a plain file.
+ * it, found by its end record. A file that starts with a local file header, or has an end record
+ * that points at zip structure, or has both an end record and a local file header anywhere (a zip
+ * whose directory is broken), is a zip: read as one or refused, never scanned as a plain file. An
+ * end record alone is stray bytes in a plain file (#229).
  */
 function sniff(name: string, data: Buffer): Kind {
   const at = (i: number, ...b: number[]) => b.every((x, k) => data[i + k] === x);
-  if (at(0, 0x50, 0x4b, 0x03, 0x04) || zipEnds(data).length > 0) return "zip";
+  if (at(0, 0x50, 0x4b, 0x03, 0x04)) return "zip";
+  if (zipEnds(data).length > 0 && (zipStructureEnds(data).length > 0 || data.includes(LOCAL_SIG))) return "zip";
   if (at(0, 0x1f, 0x8b)) return "gzip";
   // A ustar header first: its file name sits at offset 0, where it could look like another magic.
   if (data.length >= 512 && data.subarray(257, 262).toString("latin1") === "ustar") return "tar";
@@ -317,7 +332,8 @@ const LOCAL_SIG = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
  * one that cannot be read and checked.
  */
 function zipEntries(zip: Buffer, label: string, room: Unpacked, layers: Layer[]): Entry[] {
-  const ends = zipEnds(zip);
+  // Stray end records (in an entry's data, say) are skipped: an extractor that picks one finds no files.
+  const ends = zipStructureEnds(zip);
   if (ends.length === 0 || ends.length > ZIP_ENDS_MAX) throw unreadableZip(label);
   return ends.flatMap((eocd) => zipEntriesAt(zip, eocd, label, room, layers));
 }
@@ -572,7 +588,8 @@ function tarEntries(tar: Buffer, label: string, layers: Layer[]): Entry[] {
 function contents(name: string, data: Buffer, label: string, room: Unpacked, layers: Layer[], depth = 0): Entry[] {
   const kind = sniff(name, data);
   if (kind === "opaque") throw new Error(`${label}: Orchid cannot look inside ${path.basename(name)} to check it. Share a zip instead.`);
-  if (kind === "file") return [{ name, data }];
+  // A plain file's compressed text (a PDF's Flate streams, a PNG's zTXt) is scanned as the file (#229).
+  if (kind === "file") return [{ name, data }, ...embeddedStreams(data, label, (raw) => room.inflate(inflateLenient, raw)).map((d) => ({ name, data: d }))];
   if (depth > 0) throw new Error(`${label} holds another archive (${name}), which Orchid does not unpack to check. Put its files in the zip directly.`);
   layers.push(data);
   const inside = (e: Entry) => contents(e.name, e.data, label, room, layers, depth + 1);

@@ -280,16 +280,20 @@ describe("nothing in an archive goes unscanned (#222)", () => {
     const brokenDir = Buffer.from(good);
     brokenDir.writeUInt32LE(0, good.length - 22 - 46 - 5);
     expect(artifactProblem("data.bin", Buffer.concat([stub, brokenDir, trailing]))).toMatch(/data\.bin looks like a zip but Orchid can't read it, so it isn't shared/);
-    expect(artifactProblem("notes.txt", Buffer.from("PK\x05\x06 is how a zip ends"))).toMatch(/notes\.txt looks like a zip but Orchid can't read it/);
     // A local header at the start and no end record.
     expect(artifactProblem("a.zip", good.subarray(0, 40))).toMatch(/looks like a zip but Orchid can't read it/);
-    // An end record pointing nowhere, after a real zip: both are checked, so it is refused.
+    // An end record pointing nowhere, after a real zip: no extractor lists a file through it, so
+    // only the real one is read (#229).
     const bogus = Buffer.alloc(22);
     bogus.writeUInt32LE(0x06054b50, 0);
     bogus.writeUInt16LE(1, 10);
     bogus.writeUInt32LE(46, 12);
     bogus.writeUInt32LE(9_999_999, 16);
-    expect(artifactProblem("a.zip", Buffer.concat([good, bogus]))).toMatch(/looks like a zip but Orchid can't read it/);
+    expect(artifactProblem("a.zip", Buffer.concat([good, bogus]))).toBeUndefined();
+    // One pointing at a central directory header that does not parse is read, and refused.
+    const pointing = Buffer.from(bogus);
+    pointing.writeUInt32LE(good.length - 22 - 46 - 5, 16);
+    expect(artifactProblem("a.zip", Buffer.concat([good, pointing]))).toMatch(/looks like a zip but Orchid can't read it/);
   });
 
   it("scans tar entries of types it does not know as files, as POSIX tar extracts them", () => {

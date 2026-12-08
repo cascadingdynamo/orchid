@@ -60,3 +60,7 @@ gate, state, timer or widget.
 45 minutes and 60 tool calls; one notice and never a kill; normal stream slots; above the cheap
 tier one choose question with Make it smaller recommended; findings in the stream notes; the
 finished spike's branch archived on this machine only.
+
+## Amendments
+
+- 2026-12-08: `orchid share` also scans what a plain file's compressed text unpacks to (a PDF's Flate streams, with their predictors undone; a PNG's zTXt, compressed iTXt and iCCP chunks), within the same unpack limit, and refuses PDF streams it cannot read and encrypted PDFs. Pictures (PNG pixels, PDF image streams) are not unpacked. An end-of-zip record counts only when it points at zip structure (a central directory header, or a zip64 locator), or sits in a file with a local file header; stray `PK\x05\x06` bytes in a plain file no longer refuse it (#229).
