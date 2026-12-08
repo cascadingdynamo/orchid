@@ -183,8 +183,11 @@ export function snapshotWorktree(root, worktree, options = {}) {
             return false;
         }
     });
-    // The worktree's own .git file and nested repositories' .git are not work to keep.
-    bgit(root, ["add", "-A", "--", ".", ":(exclude).git", ...skipped.map((f) => `:(exclude,literal)${f}`)], work);
+    // The worktree's own .git file is not work to keep, nor is a nested repository (ls-files lists
+    // one as `dir/`): its files are its own repository's, and git would keep only a gitlink, which
+    // later snapshots leave out (Orchid's git compares no gitlink, src/git/daemon-git.ts noNestedRepos).
+    const nested = candidates.filter((f) => f.endsWith("/")).map((f) => f.slice(0, -1));
+    bgit(root, ["add", "-A", "--", ".", ":(exclude).git", ...[...skipped, ...nested].map((f) => `:(exclude,literal)${f}`)], work);
     const tree = bgit(root, ["write-tree"], work);
     const last = latestSnapshot(root, key);
     if (last && !options.force && bgit(root, ["rev-parse", `${last.commit}^{tree}`]) === tree) {

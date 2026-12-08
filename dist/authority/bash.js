@@ -250,7 +250,7 @@ function plantedRepoProblem(word, at, scope) {
 }
 /** Where a `.git` file or link of the agent's may lead (git-repo.ts): its own worktree, or the main checkout for the orchestrator. */
 function ownPlaces(scope) {
-    return ownGitPlaces(scope.kind === "worker" && scope.worktree ? scope.worktree : scope.root);
+    return ownGitPlaces(scope.kind === "worker" && scope.worktree ? scope.worktree : scope.root, scope.root);
 }
 /** gitTargetProblem for a word as written: a place Orchid cannot locate (`cd -` before it) is judged by its name. */
 function repoProblem(word, dir, scope, repository) {
