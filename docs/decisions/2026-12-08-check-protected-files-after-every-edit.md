@@ -70,10 +70,26 @@ Claude Code's hooks reference (PostToolUse payload has `tool_name`, `tool_input`
 
 ## Linked protected files
 
-An owner may keep a protected file as a symlink (a dotfiles setup). The restore here and the
-owner watch's put-back (`restoreFile` in src/authority/protected-write.ts) resolve a symlink and
-replace its target by a rename in the target's own folder, so the link stays and the owner's file
-holds the kept text. A hard link is still only replaced by name, never written into. If the link
-cannot be resolved or its target cannot be written, Orchid refuses with a message naming the link
-and its target, alerts once, and leaves the link as it is. In the watch, a rename the system
-refuses (a file in use on Windows: EPERM, EBUSY) alerts once and is tried again on the next look.
+An owner may keep a protected file as a symlink (a dotfiles setup). The rule is that a link is
+followed only if the owner made it. The watch's baseline and the pre-edit copy (`keepBeforeEdit`)
+record, for each protected name, whether it was a symlink and its readlink text. At put-back
+(`restoreFile` in src/authority/protected-write.ts) the link is followed only when the baseline
+recorded a link and the name is still a link with the same text. Every other case replaces the name
+itself with `replaceFile` (a temporary file in the same folder, renamed over the name): a link an
+agent made, a link it retargeted, a plain file, a hard link, and a put-back with no baseline (the
+last-commit fallback in after-edit). That removes the agent's link and never writes through it, so
+`ln -sf ~/.bashrc .claude/settings.json` ends with a plain file holding the kept text and an
+untouched ~/.bashrc. The watch carries the recorded links forward and never re-reads them from
+disk, so an agent's link does not become the baseline; a name that is not the owner's link counts
+as a change even when its text is the same.
+
+An owner's link is resolved one level, from the recorded text, not by realpath through a chain. If
+its target is itself a link, is missing, or sits in a folder that is a link, Orchid refuses with a
+message naming the link and its target, alerts once, and leaves everything as it is. The target's
+folder is opened with O_DIRECTORY and O_NOFOLLOW, and the link and target are looked at again right
+before the rename. What remains: Node has no openat, so folders above the target's own are resolved
+by the system at the rename, and a swap in the instant between the last look and the rename is not
+excluded; only the owner's own link leads there, and an agent able to rewrite those folders is
+outside this check (the OS sandbox is the control). A hard link is only replaced by name, never
+written into. In the watch, a rename the system refuses (a file in use on Windows: EPERM, EBUSY)
+alerts once and is tried again on the next look.

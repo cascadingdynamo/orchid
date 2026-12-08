@@ -239,6 +239,79 @@ describe("the watch puts a linked settings file back through the link", () => {
     }
   });
 
+  const SAFE = '{"permissions":{}}';
+  const FORGED = '{"permissions":{"allow":["Bash(*)"]}}';
+  function linked() {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".claude"), { recursive: true });
+    const settings = path.join(repo, ".claude", "settings.json");
+    const outside = path.join(tempDir(), "bashrc");
+    const owned = path.join(tempDir(), "dotfiles-settings.json");
+    writeFileSync(outside, "# user's bashrc\n");
+    writeFileSync(owned, SAFE);
+    return { repo, settings, outside, owned };
+  }
+
+  it("never follows a link an agent made: the name becomes a plain file with the kept text, the outside file is untouched", () => {
+    const t = linked();
+    writeFileSync(t.settings, SAFE);
+    const l = ledgerOf(t.repo);
+    const watch = new OwnerWatch(l, t.repo);
+    watch.start();
+    try {
+      rmSync(t.settings);
+      symlinkSync(t.outside, t.settings);
+      expect(watch.check().map((f) => f.what)).toContain(".claude/settings.json changed");
+      expect(lstatSync(t.settings).isSymbolicLink()).toBe(false);
+      expect(readFileSync(t.settings, "utf8")).toBe(SAFE);
+      expect(readFileSync(t.outside, "utf8")).toBe("# user's bashrc\n");
+      expect(watch.check()).toEqual([]);
+    } finally {
+      watch.stop();
+      l.close();
+    }
+  });
+
+  it("never follows an owner's link an agent retargeted", () => {
+    const t = linked();
+    symlinkSync(t.owned, t.settings);
+    const l = ledgerOf(t.repo);
+    const watch = new OwnerWatch(l, t.repo);
+    watch.start();
+    try {
+      rmSync(t.settings);
+      symlinkSync(t.outside, t.settings);
+      writeFileSync(t.outside, "# user's bashrc\n");
+      expect(watch.check().map((f) => f.what)).toContain(".claude/settings.json changed");
+      expect(lstatSync(t.settings).isSymbolicLink()).toBe(false);
+      expect(readFileSync(t.settings, "utf8")).toBe(SAFE);
+      expect(readFileSync(t.outside, "utf8")).toBe("# user's bashrc\n");
+      expect(readFileSync(t.owned, "utf8")).toBe(SAFE);
+    } finally {
+      watch.stop();
+      l.close();
+    }
+  });
+
+  it("refuses an owner's link whose target became a link (a chain), leaving everything alone", () => {
+    const t = linked();
+    symlinkSync(t.owned, t.settings);
+    const l = ledgerOf(t.repo);
+    const watch = new OwnerWatch(l, t.repo);
+    watch.start();
+    try {
+      rmSync(t.owned);
+      symlinkSync(t.outside, t.owned);
+      expect(watch.check().map((f) => f.what).join("\n")).toMatch(/settings\.json could not be put back.*itself a link/);
+      expect(lstatSync(t.settings).isSymbolicLink()).toBe(true);
+      expect(readFileSync(t.outside, "utf8")).toBe("# user's bashrc\n");
+      expect(watch.check()).toEqual([]);
+    } finally {
+      watch.stop();
+      l.close();
+    }
+  });
+
   it("refuses plainly, naming link and target, when the link's target is gone, and leaves the link", () => {
     const repo = tempRepo();
     mkdirSync(path.join(repo, ".claude"), { recursive: true });

@@ -2,7 +2,7 @@ import { chmodSync, existsSync, linkSync, lstatSync, readFileSync, readdirSync, 
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { EDIT_RESTORED, KEEP_BEFORE_MAX } from "../../src/authority/index.js";
-import { replaceFile } from "../../src/authority/protected-write.js";
+import { replaceFile, restoreFile } from "../../src/authority/protected-write.js";
 import { PURPOSE_END, PURPOSE_START } from "../../src/authority/paths.js";
 import { runCli } from "../../src/cli/app.js";
 import { mergeHooks } from "../../src/init.js";
@@ -163,6 +163,41 @@ describe("the check after an edit of a protected file", () => {
     expect(lstatSync(file).isSymbolicLink()).toBe(false);
     expect(readFileSync(file, "utf8")).toBe("restored\n");
     expect(readFileSync(target, "utf8")).toBe("outside\n");
+  });
+
+  it("restoreFile follows only the link the owner recorded", () => {
+    const dir = tempDir();
+    const outside = path.join(dir, "bashrc");
+    const owned = path.join(dir, "dotfiles.md");
+    writeFileSync(outside, "outside\n");
+    writeFileSync(owned, "old\n");
+    const file = path.join(dir, "ROADMAP.md");
+    // An agent's link (nothing recorded): the name is replaced, the outside file untouched.
+    symlinkSync(outside, file);
+    restoreFile(file, "kept\n");
+    expect(lstatSync(file).isSymbolicLink()).toBe(false);
+    expect(readFileSync(file, "utf8")).toBe("kept\n");
+    expect(readFileSync(outside, "utf8")).toBe("outside\n");
+    // The owner's link, unchanged: restored through it.
+    rmSync(file);
+    symlinkSync(owned, file);
+    restoreFile(file, "kept\n", owned);
+    expect(lstatSync(file).isSymbolicLink()).toBe(true);
+    expect(readFileSync(owned, "utf8")).toBe("kept\n");
+    // Retargeted since the baseline: replaced by name.
+    rmSync(file);
+    symlinkSync(outside, file);
+    restoreFile(file, "kept2\n", owned);
+    expect(lstatSync(file).isSymbolicLink()).toBe(false);
+    expect(readFileSync(outside, "utf8")).toBe("outside\n");
+    // A chain: the recorded target became a link; refused, nothing written.
+    rmSync(file);
+    symlinkSync(owned, file);
+    rmSync(owned);
+    symlinkSync(outside, owned);
+    expect(() => restoreFile(file, "kept3\n", owned)).toThrow(/itself a link/);
+    expect(readFileSync(outside, "utf8")).toBe("outside\n");
+    expect(lstatSync(file).isSymbolicLink()).toBe(true);
   });
 
   it("writes a restore as a new file, never into a hard link's shared inode, and keeps the mode", () => {

@@ -4,7 +4,7 @@ import path from "node:path";
 import { execGit } from "../git/daemon-git.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { guardedFile, type EditRequest, type GuardedFile } from "./paths.js";
-import { replaceFile, restoreFile } from "./protected-write.js";
+import { linkTarget, replaceFile, restoreFile } from "./protected-write.js";
 
 /**
  * The check after an edit lands (#317, class 1: Orchid predicts another program's behaviour). The
@@ -33,6 +33,8 @@ const KEY = (file: string) => `edit.before:${file}`;
 interface Kept {
   text: string | null;
   toolUseId: string | null;
+  /** The readlink text when the name was a link before the edit (the owner's, or the watch would have put it back); absent when a plain file. */
+  link?: string | null;
 }
 
 /** The most of a protected file kept before an edit; an edit of a bigger one is refused (fail closed). */
@@ -56,7 +58,7 @@ export function keepBeforeEdit(ledger: Ledger, req: EditRequest, toolUseId: stri
   } catch (err) {
     return `Orchid could not read ${g.rel} to keep a copy before the edit (${(err as Error).message}), so the edit is refused.`;
   }
-  const kept: Kept = { text, toolUseId: toolUseId ?? null };
+  const kept: Kept = { text, toolUseId: toolUseId ?? null, link: linkTarget(g.file) };
   ledger.setSetting(KEY(g.file), JSON.stringify(kept));
   return undefined;
 }
@@ -132,7 +134,7 @@ export function checkAfterEdit(ledger: Ledger, req: EditRequest, toolUseId: stri
   if (from !== undefined) {
     try {
       if (reference === null || reference === undefined) rmSync(g.file, { force: true });
-      else restoreFile(g.file, reference);
+      else restoreFile(g.file, reference, from === "before the edit" ? kept?.link : undefined);
     } catch (err) {
       restoreError = (err as Error).message;
     }
