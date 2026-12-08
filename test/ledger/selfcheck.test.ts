@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { OWNER } from "../../src/authority/index.js";
 import { describe, expect, it } from "vitest";
@@ -55,6 +55,28 @@ describe("the done self-check", () => {
     ]);
     expect(selfCheckProblems(parseSelfCheck("## Failure modes\n- overflow =>\n"), [], [])).toEqual(['it names no likely way the change fails with a test (for a trivial change: "none credible: <why>")']);
     expect(selfCheckProblems(undefined, [], [])).toEqual(["no self-check is recorded"]);
+  });
+
+  it("a self-check entry covers a Done when line only when it holds the line or most of its words, not one word of it", () => {
+    const line = "sums two numbers and rejects strings";
+    const covered = (entry: string) => selfCheckProblems(parseSelfCheck(`## Done when\n- ${entry} => t1\n## Failure modes\n- none credible: tiny\n`), [line], []).length === 0;
+    expect(covered(line)).toBe(true);
+    expect(covered(`Sums two numbers, and rejects strings (both)`)).toBe(true);
+    // Reworded but keeping two thirds of the line's words.
+    expect(covered("sums two numbers, rejects strings")).toBe(true);
+    // One word, or half the line, is not the line.
+    expect(covered("sums")).toBe(false);
+    expect(covered("strings")).toBe(false);
+    expect(covered("sums two numbers")).toBe(false);
+  });
+
+  it("the selfcheck command and its doc ask for failures in proportion, not a fixed three (#140)", () => {
+    const root = path.resolve(import.meta.dirname, "../..");
+    for (const f of ["src/cli/honesty.ts", "docs/guide/commands.md"]) {
+      const text = readFileSync(path.join(root, f), "utf8");
+      expect(text, f).toMatch(/self-check: each Done when line[^\n]*in proportion to it/);
+      expect(text, f).not.toMatch(/three likeliest/);
+    }
   });
 
   it("failure modes are proportionate: one is enough, and a trivial change may say none credible with a reason (#140)", () => {

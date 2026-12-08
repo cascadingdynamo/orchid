@@ -99,11 +99,20 @@ export function doneWhenLines(text: string | undefined): string[] {
 
 const norm = (s: string) => s.toLowerCase().replace(/[`*_"'.,:;!?()]/g, "").replace(/\s+/g, " ").trim();
 
-/** Whether a self-check line is the given "Done when" line (copied, or a part of it). */
+/**
+ * Whether a self-check entry is the given "Done when" line: it holds the whole line (copied, maybe
+ * with more around it), or at least two thirds of the line's words (reworded a little). An entry
+ * that holds only a word or half of the line doesn't cover it, so "sums" can't stand for "sums
+ * two numbers and rejects strings".
+ */
 const covers = (line: string, entry: string) => {
   const a = norm(line);
   const b = norm(entry);
-  return !!b && (a === b || a.includes(b) || b.includes(a));
+  if (!a || !b) return false;
+  if (b.includes(a)) return true;
+  const words = new Set(a.split(" "));
+  const have = new Set(b.split(" "));
+  return [...words].filter((w) => have.has(w)).length * 3 >= words.size * 2;
 };
 
 const key = (task: string) => `task.selfcheck:${task}`;
