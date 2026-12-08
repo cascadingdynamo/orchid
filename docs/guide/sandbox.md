@@ -135,7 +135,8 @@ there is. So more of it needs you:
 
 - **Runs without asking:**
   - commands whose every part only reads (the read-only list), git's reading subcommands, and
-    `orchid` itself;
+    `orchid` itself. Git's own options are read as git reads them, so in
+    `git --attr-source log -c core.fsmonitor=x status` the subcommand is status, and that is asked;
   - the exact commands you list in `agentSandbox.restricted.allow`. The text must match exactly,
     apart from spaces. There are no patterns.
   - The list may not name a command that runs project code: package scripts and runners
