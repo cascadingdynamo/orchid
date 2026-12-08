@@ -65,8 +65,7 @@ export function reviewGates(ledger, config, task, cwd, head) {
 }
 /**
  * Run the review checks again when the task's head moved since they last ran, so warnings for
- * findings fixed since then drop out before the done move lists what still needs a reason. The
- * done gate runs them itself only when the gates before them pass.
+ * findings fixed since then drop out before the done move lists what still needs a reason.
  */
 export function refreshReview(ledger, config, task, cwd, head) {
     if (!head || ledger.getSetting(REVIEWED(task.id)) === head)
