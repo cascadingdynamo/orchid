@@ -107,6 +107,12 @@ export class Supervisor {
     sandboxPlan;
     backupTimer;
     alerted = new Set();
+    /** The refused-sandbox reason already told in this run (a fresh start tells it again, #111). */
+    sandboxTold;
+    /** How the owner resumes a halt, on the surface they use. */
+    get resumeHow() {
+        return this.options.resumeHow ?? "send /orchid resume";
+    }
     orchestratorCwd() {
         const root = this.options.project.paths.root;
         return this.sandboxPlan?.mode === "sandboxed" && existsSync(orchestratorPlace(root)) ? orchestratorPlace(root) : root;
@@ -254,7 +260,7 @@ export class Supervisor {
             if (problem) {
                 this.session = undefined;
                 this.setState("halted");
-                this.emit("alert", `Not starting the orchestrator: ${problem} Then /orchid resume.`);
+                this.emit("alert", `Not starting the orchestrator: ${problem} Then ${this.resumeHow}.`);
                 return;
             }
         }
@@ -266,13 +272,13 @@ export class Supervisor {
         if (plan.mode === "refused") {
             this.session = undefined;
             this.setState("halted");
-            if (this.ledger.getSetting("sandbox.alerted") !== plan.reason) {
-                this.ledger.setSetting("sandbox.alerted", plan.reason);
-                this.emit("alert", `Not starting agents: ${plan.reason}\n${plan.fix.join("\n")}\nThen /orchid resume.`);
+            if (this.sandboxTold !== plan.reason) {
+                this.sandboxTold = plan.reason;
+                this.emit("alert", `Not starting agents: ${plan.reason}\n${plan.fix.join("\n")}\nThen ${this.resumeHow}.`);
             }
             return;
         }
-        this.ledger.setSetting("sandbox.alerted", undefined);
+        this.sandboxTold = undefined;
         const pluginDir = this.pluginDir();
         this.pluginPrint = pluginDir ? pluginFingerprint(pluginDir) : undefined;
         this.pluginHeldNoted = false;
@@ -497,12 +503,12 @@ export class Supervisor {
         const max = this.options.maxCrashes ?? 3;
         if (!actorRuns(this.ledger, this.options.config, "crashRestart")) {
             this.setState("halted");
-            this.emit("alert", `Orchestrator crashed (${error ?? "no error"}). Crash restart is off (actors.crashRestart); send /orchid resume to start it.`);
+            this.emit("alert", `Orchestrator crashed (${error ?? "no error"}). Crash restart is off (actors.crashRestart); ${this.resumeHow} to start it.`);
             return;
         }
         if (this.crashTimes.length >= max) {
             this.setState("halted");
-            this.emit("alert", `Orchestrator crashed ${this.crashTimes.length} times in ${Math.round(window / 60_000)} minutes (${error ?? "no error"}). Stopped restarting; send /orchid resume when it is safe.`);
+            this.emit("alert", `Orchestrator crashed ${this.crashTimes.length} times in ${Math.round(window / 60_000)} minutes (${error ?? "no error"}). Stopped restarting; ${this.resumeHow} when it is safe.`);
             return;
         }
         const delay = (this.options.restartDelayMs ?? 5000) * 2 ** (this.crashTimes.length - 1);
