@@ -4,14 +4,16 @@ import type { Ledger } from "../ledger/ledger.js";
 
 /**
  * Rework ratio: how much of a stream's history fixes its own earlier commits. It is context for
- * the owner, never a score (#103 rule 6): no "high" flag, not shown to agents, and shown next to
- * the outcomes it stands for, findings after landing and a revert. The heuristic is deliberately
+ * the owner, never a score (#103 rule 6): no "high" flag, not shown to agents, and shown only once
+ * the stream has landed, next to the outcomes it stands for, findings after landing and a revert.
+ * It is measured at each done move all the same, so the number is ready then. The heuristic is deliberately
  * simple, and documented in docs/guide/honesty.md: a non-merge commit on the stream counts as
  * rework when
  * - its subject starts with `fixup!`, `squash!` or `amend!`; or
  * - it changes or deletes lines that an earlier commit of the same stream added (git blame on its
  *   parent, over the lines its diff touches).
- * A commit that says it fixes or addresses a review never counts: review is legitimate iteration.
+ * A commit that says it fixes or addresses review comments, feedback or findings never counts:
+ * review is legitimate iteration. A bare mention of "review" ("fix: the review gate") is not enough.
  */
 
 export interface Rework {
@@ -23,7 +25,7 @@ export interface Rework {
 }
 
 const SUBJECT = /^(fixup!|squash!|amend!)/i;
-const REVIEW_FIX = /\b(fix(es|ed)?|address(es|ed)?)\b[^\n]*\breview\b|\breview[- ]fix(es)?\b/i;
+const REVIEW_FIX = /\b(fix(es|ed|ing)?|address(es|ed|ing)?)\b[^\n]*\breview(er)?(['’]s)? (comments?|feedback|findings?)\b/i;
 
 function git(cwd: string, args: string[]): string | undefined {
   const r = spawnGit(["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
@@ -109,6 +111,8 @@ export function reworkRatio(ledger: Ledger, stream: string): Rework | undefined 
 
 /** What the stream's rework stands for: findings the blind review reproduced after landing, and whether it was reverted. */
 export interface LandedOutcomes {
+  /** Merged, or reverted after merging: only then is there an outcome to show the rework beside. */
+  landed: boolean;
   foundAfterLanding: number;
   reverted: boolean;
 }
@@ -116,12 +120,12 @@ export interface LandedOutcomes {
 export function landedOutcomes(ledger: Ledger, stream: string): LandedOutcomes {
   // Post-merge findings are REV-<stream>-<n> (blind-review.ts); a revert is the stream <stream>-revert (revert.ts).
   const foundAfterLanding = ledger.listTasks().filter((t) => t.id.startsWith(`REV-${stream}-`)).length;
-  return { foundAfterLanding, reverted: !!ledger.getStream(`${stream.slice(0, 25)}-revert`) };
+  const reverted = !!ledger.getStream(`${stream.slice(0, 25)}-revert`);
+  return { landed: reverted || ledger.getStream(stream)?.status === "merged", foundAfterLanding, reverted };
 }
 
-/** One short line for the owner's status page: "rework 2 of 5 · 1 found after landing · not reverted". */
-export function reworkLine(r: Rework | undefined, outcomes?: LandedOutcomes): string {
-  if (!r?.total) return "";
-  const after = outcomes ? ` · ${outcomes.foundAfterLanding} found after landing · ${outcomes.reverted ? "reverted" : "not reverted"}` : "";
-  return `rework ${r.rework} of ${r.total}${after}`;
+/** One short line for the owner's status page once the stream has landed: "rework 2 of 5 · 1 found after landing · not reverted"; empty before. */
+export function reworkLine(r: Rework | undefined, outcomes: LandedOutcomes): string {
+  if (!r?.total || !outcomes.landed) return "";
+  return `rework ${r.rework} of ${r.total} · ${outcomes.foundAfterLanding} found after landing · ${outcomes.reverted ? "reverted" : "not reverted"}`;
 }

@@ -30,7 +30,7 @@ export interface BoardRow {
   editor: { id: string; task: string | null } | null;
   /** The stream's gate modes, in one line. */
   gates: string;
-  /** For the owner: commits that fix the stream's own earlier ones, beside findings after landing and a revert (rework.ts); empty before any measure. */
+  /** For the owner, once the stream has landed: commits that fix the stream's own earlier ones, beside findings after landing and a revert (rework.ts); empty before. */
   rework: string;
   /** Tasks per stage; paused and blocked tasks sit with ready. */
   stages: Record<(typeof BOARD_STAGES)[number], BoardCard[]>;
