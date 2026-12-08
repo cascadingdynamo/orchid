@@ -22,7 +22,7 @@ export function expandPath(from, p) {
     // Not normalised: `link/..` is the link target's parent, which only real() can tell.
     if (path.isAbsolute(w))
         return w;
-    return from === UNKNOWN ? UNKNOWN : from + path.sep + w;
+    return from === UNKNOWN ? UNKNOWN : windowsPath(from + path.sep + w);
 }
 /**
  * On Windows, a path as Git for Windows' bash writes it, in Windows' own form: `/c/Users/x` is
