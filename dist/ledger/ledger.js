@@ -541,6 +541,10 @@ export class Ledger {
             : this.db.prepare("SELECT * FROM runs ORDER BY id DESC LIMIT ?").all(limit));
         return rows.reverse();
     }
+    /** Every run on exactly this commit, under any task, oldest first. */
+    runsOnCommit(commitSha) {
+        return this.db.prepare("SELECT * FROM runs WHERE commit_sha = ? ORDER BY id").all(commitSha);
+    }
     /** A passing run of the task on exactly this commit, from a clean tree: the done gate's evidence. */
     passingRun(taskId, commitSha, kind) {
         // Without a kind, any run but a `check` run: checks look at the diff, they don't test it.

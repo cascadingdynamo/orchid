@@ -70,6 +70,18 @@ export function whyNotEvidence(ledger, ctx, r, stream) {
         return `run ${r.id} is flaky: the same checks on that commit also passed`;
     return undefined;
 }
+/**
+ * What a proving run is evidence of: the red commit of a stream, `<stream>:<commit>`. Every run
+ * with the same identity is the same evidence, whichever task or sync recorded it (#317: one red
+ * commit synced as no task, as P1 and as P2 made three runs). Admission claims this, never a run id.
+ */
+export function evidenceIdentity(r) {
+    return `${r.stream_id ?? ""}:${r.commit_sha ?? ""}`;
+}
+/** The forge runs `orchid ci sync` recorded on `sha` for stream `stream`, under any task, oldest first. */
+export function forgeRunsOn(ledger, stream, sha) {
+    return ledger.runsOnCommit(sha).filter((r) => (r.stream_id ?? null) === (stream ?? null) && isForgeRun(ledger, r));
+}
 /** A failed run for people: "CI failed on 1a2b3c4 (run #42)", or "`npm test` failed on ..." for any other run. */
 export function describeFailure(r) {
     const what = r.kind === "ci" ? "CI" : `\`${r.command.trim()}\``;

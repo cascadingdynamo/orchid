@@ -67,7 +67,7 @@ import { landStream, protectedHold } from "../streams/land.js";
 import { revertStream } from "../streams/revert.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
 import { ciVerdict } from "../github/ci.js";
-import { isForgeRun, markForgeRun } from "../direction/evidence.js";
+import { forgeRunsOn, isForgeRun, markForgeRun } from "../direction/evidence.js";
 import { formatGatesReport, gatesReport, streamPromotions } from "../ledger/gates-report.js";
 import { publishPromoted, QUEUED_LABEL } from "../github/issues.js";
 import { checkAccess, formatRecordResult, previewGitHub, recordOptions, syncGitHub } from "../github/record.js";
@@ -77,10 +77,11 @@ import { listTaskPage } from "../ledger/context.js";
 import { registerUpdateCommand } from "./update.js";
 import { registerMaintenanceCommands } from "./maintain.js";
 import { registerDirectionCommands } from "./direction.js";
-import { listGoals, NEXT_RELEASE } from "../direction/goals.js";
+import { listGoals } from "../direction/goals.js";
 import { getPurpose, withPurposeSection } from "../direction/purpose.js";
-import { admittedLock, recordServes, setFoundBy, TASK_ADMITTED } from "../direction/record.js";
-import { admitAgentTask, followUpsTag, judgeServes, markPromoted, noteAgentFinding } from "../direction/serves.js";
+import { admittedLock } from "../direction/record.js";
+import { markPromoted } from "../direction/serves.js";
+import { fileTask } from "../direction/admit.js";
 import { registerDocsCommands } from "./docs.js";
 import { registerSetupCommands } from "./setup.js";
 import { registerReleaseCommands } from "./release.js";
@@ -673,29 +674,19 @@ export async function runCli(argv, deps) {
             p.ledger.logEvent("plan.drafted", { task: id, path: r.path });
         return r.path;
     };
-    /** A feature that has collected followUpCap open follow-ups pauses for the owner's review. */
-    const checkFollowUpCap = (parentId) => {
-        const p = open();
-        const config = loadConfig(p.paths.root);
-        const parentTask = p.ledger.getTask(parentId);
-        if (!parentTask || !config.followUpCap)
+    /** A task admitted to planned work stays in the stream it was admitted to (#286 D2, #317): moving it is the owner's. */
+    const requireStreamKept = (ledger, taskId, to) => {
+        const frozen = admittedLock(ledger, taskId);
+        if (!frozen || ledger.getTask(taskId)?.stream_id === to)
             return;
-        const children = p.ledger.listTasks().filter((t) => t.parent === parentId && t.status !== "done" && t.status !== "dropped");
-        if (children.length < config.followUpCap || parentTask.status === "blocked")
-            return;
-        if (p.ledger.listQuestions("open").some((q) => q.agent_id === followUpsTag(parentId)))
-            return;
-        const q = p.ledger.askQuestion({
-            agent_id: followUpsTag(parentId),
-            text: `${parentId} (${parentTask.title}) has ${children.length} open follow-ups: ${children.map((c) => c.id).join(", ")}. It is paused until you review them. Carry on?`,
-            // A re-plan is an outcome Orchid carries out; "I'll look" hands the review back to the owner (#285 F4).
-            options: ["Re-plan with the follow-ups", "Carry on", "Drop the follow-ups", "I'll look"],
-            recommend: "Re-plan with the follow-ups",
-            why: `${children.length} follow-ups on one task usually means its scope grew; a re-plan folds them into its plan, so the scope is checked once.`,
-        });
-        p.ledger.updateTask(parentId, { status: "blocked" });
-        p.ledger.logEvent("task.followup_cap", { task: parentId, children: children.map((c) => c.id), question: q.id });
-        deps.err(`${parentId} reached its follow-up cap (${config.followUpCap}); it is paused and the owner is asked (question #${q.id}).`);
+        try {
+            requireOwner(me(), "task.admitted");
+        }
+        catch (err) {
+            if (err instanceof ConfirmInDiscord)
+                throw err;
+            throw new Error(`Refused: ${taskId}'s stream is fixed, since ${frozen}. ${err.message}`);
+        }
     };
     const issueSource = () => {
         const config = loadConfig(open().paths.root);
@@ -756,65 +747,56 @@ export async function runCli(argv, deps) {
         }
         if (stream && !open().ledger.getStream(stream))
             throw new Error(`No stream ${stream}`);
-        if (open().ledger.getTask(id))
-            throw new Error(`Task ${id} already exists`);
         // Everything admission reads is decided here, before it is asked (#286 D2, #317): the kind
         // included, since a roadmap section drafted as "Foundation: ..." (orchid adopt does) makes one.
         const kind = kindFor(opts.kind, opts.ref);
-        const mixed = stream ? kindMix(open().ledger, stream, [{ task: id, spike: kind === "spike" }]) : undefined;
-        if (mixed)
-            throw new Error(`Refused: ${mixed}`);
         // An agent filing work while on a task files it as that task's follow-up.
         const parent = opts.parent ?? (me().kind !== "owner" && deps.env.ORCHID_TASK_ID ? deps.env.ORCHID_TASK_ID : undefined);
-        let milestone = opts.milestone;
-        let serves;
-        let admittedTo;
-        if (agent) {
-            const phase = milestone ?? (opts.ref ? roadmapPhaseOf(opts.ref) : undefined);
-            const claim = opts.serves ?? (phase ? `goal:${phase}` : undefined);
-            const admitted = admitAgentTask(open().ledger, { root: open().paths.root, config: loadConfig(open().paths.root) }, { task: id, serves: claim, repro: opts.repro, observed: opts.observed, wanted: status, milestone: phase, parent, kind: kind ?? "normal", hold: idleInbox });
-            if (admitted.note) {
-                const actor = deps.env.ORCHID_TASK_ID || whoHere().id;
-                deps.err(noteAgentFinding(open().ledger, title, actor, admitted.note));
-                refresh();
-                return;
-            }
-            status = idleInbox ? "inbox" : admitted.status;
-            admittedTo = admitted.admitted;
-            milestone = admitted.milestone;
-            serves = admitted.record;
-            if (admitted.hint)
-                deps.err(`${id} waits in ${NEXT_RELEASE} until the owner promotes it. ${admitted.hint}`);
-        }
-        else if (opts.serves) {
-            const v = judgeServes(open().ledger, { serves: opts.serves, repro: opts.repro, observed: opts.observed }, true);
-            if (!("ok" in v) || !v.ok)
-                throw new Error("hint" in v ? v.hint : "That is not something a task can serve.");
-            serves = v.record;
-        }
-        else
-            serves = { kind: "request", ref: "added by the owner" };
-        const dup = status === "inbox" ? findDuplicate(open().ledger, title) : undefined;
+        const root = open().paths.root;
+        const config = loadConfig(root);
+        // Likely duplicates, read before this task exists; noted below, not refused.
+        const like = findDuplicate(open().ledger, title);
         // Finished work is no longer all in the prompt (#247), so every add checks it, as a note.
-        const done = dup ? undefined : findFinishedDuplicate(open().ledger, title);
-        open().ledger.addTask({
-            stream_id: stream,
-            id,
-            title,
-            roadmap_ref: opts.ref,
-            depends_on: opts.depends,
-            owner_agent: opts.owner,
-            status,
-            lane: opts.lane,
-            severity: opts.severity,
-            priority: opts.priority,
-            parent,
-            issue: opts.issue,
-            milestone,
+        const likeDone = findFinishedDuplicate(open().ledger, title);
+        // Admission, the task and everything it records, in one write transaction (direction/admit.ts).
+        const filed = fileTask(open().ledger, {
+            task: {
+                stream_id: stream,
+                id,
+                title,
+                roadmap_ref: opts.ref,
+                depends_on: opts.depends,
+                owner_agent: opts.owner,
+                status,
+                lane: opts.lane,
+                severity: opts.severity,
+                priority: opts.priority,
+                parent,
+                issue: opts.issue,
+                milestone: agent ? (opts.milestone ?? (opts.ref ? roadmapPhaseOf(opts.ref) : undefined)) : opts.milestone,
+            },
+            kind,
+            by: { agent, id: me().id, noteAs: deps.env.ORCHID_TASK_ID || whoHere().id },
+            serves: opts.serves,
+            repro: opts.repro,
+            observed: opts.observed,
+            hold: idleInbox,
+            followUpCap: config.followUpCap,
+            ctx: { root, config },
         });
-        setFoundBy(open().ledger, id, agent ? "orchid" : "owner");
-        if (serves)
-            recordServes(open().ledger, id, serves, me().id);
+        if ("note" in filed) {
+            deps.err(filed.note);
+            refresh();
+            return;
+        }
+        status = filed.task.status;
+        stream = filed.task.stream_id ?? undefined;
+        if (filed.hint)
+            deps.err(filed.hint);
+        if (filed.cap)
+            deps.err(`${filed.cap.parent} reached its follow-up cap (${config.followUpCap}); it is paused and the owner is asked (question #${filed.cap.question}).`);
+        const dup = status === "inbox" ? like : undefined;
+        const done = dup ? undefined : likeDone;
         if (dup) {
             open().ledger.logEvent("inbox.duplicate", { task: id, like: dup.id, title: dup.title });
             deps.err(`Note: this looks like ${dup.id} ("${dup.title}"). The owner can merge it.`);
@@ -822,17 +804,10 @@ export async function runCli(argv, deps) {
         if (done) {
             const state = statusLabel(open().ledger, done);
             open().ledger.logEvent("task.duplicate_finished", { task: id, like: done.id, title: done.title, state });
-            deps.err(`Note: this looks like finished work: ${done.id} ("${done.title}", ${state}). \`${loadConfig(open().paths.root).hookCommand} task show ${done.id}\` shows it.`);
+            deps.err(`Note: this looks like finished work: ${done.id} ("${done.title}", ${state}). \`${config.hookCommand} task show ${done.id}\` shows it.`);
         }
-        if (kind)
-            setTaskKind(open().ledger, id, kind);
-        if (parent)
-            checkFollowUpCap(parent);
-        // Admitted to planned work under its parent's goal: a notice with Drop, nothing to answer (#286 D2).
-        if (admittedTo && open().ledger.getTask(id)?.status === "planned") {
-            open().ledger.logEvent(TASK_ADMITTED, { task: id, goal: admittedTo.goal, parent: admittedTo.parent, evidence: admittedTo.evidence, runs: admittedTo.runs }, me().id);
-            deps.err(`${id} is planned work for the goal "${admittedTo.goal}": it fixes a failure in ${admittedTo.parent}'s work (${admittedTo.evidence}). The owner gets a notice and can drop it.`);
-        }
+        if (filed.admitted)
+            deps.err(`${id} is planned work for the goal "${filed.admitted.goal}": it fixes a failure in ${filed.admitted.parent}'s work (${filed.admitted.evidence}). The owner gets a notice and can drop it.`);
         if (status === "planned")
             draftFor(id);
         // Created straight at ready: fix its Done when lines now, so a later ready move can't take them from a plan the worker edited.
@@ -848,14 +823,17 @@ export async function runCli(argv, deps) {
         if (!TASK_KINDS.includes(kind))
             throw new Error(`kind must be one of ${TASK_KINDS.join(", ")}`);
         const p = open();
-        const t = p.ledger.getTask(id);
-        if (!t)
-            throw new Error(`No task with id ${id}`);
-        requireKindChange(p.ledger, me(), t, taskKind(p.ledger, id), kind);
-        const mixed = t.stream_id ? kindMix(p.ledger, t.stream_id, [{ task: id, spike: kind === "spike" }]) : undefined;
-        if (mixed)
-            throw new Error(`Refused: ${mixed}`);
-        setTaskKind(p.ledger, id, kind);
+        // The lock is read in the write's own transaction, so an admission cannot land between them (#317).
+        p.ledger.transaction(() => {
+            const t = p.ledger.getTask(id);
+            if (!t)
+                throw new Error(`No task with id ${id}`);
+            requireKindChange(p.ledger, me(), t, taskKind(p.ledger, id), kind);
+            const mixed = t.stream_id ? kindMix(p.ledger, t.stream_id, [{ task: id, spike: kind === "spike" }]) : undefined;
+            if (mixed)
+                throw new Error(`Refused: ${mixed}`);
+            setTaskKind(p.ledger, id, kind);
+        });
         refresh();
         deps.out(`${id} is a ${kind} task.${kind === "feature" || kind === "foundation" ? " Its plan needs a spec: orchid spec template." : ""}`);
     });
@@ -877,27 +855,30 @@ export async function runCli(argv, deps) {
         .option("--force", "owner only: move past a gate anyway (logged)")
         .option("--reason <text>", "in warn mode, why it is right to go past the warning (one line, logged)")
         .action((id, opts) => {
-        // A task admitted to planned work keeps the milestone and roadmap section it was admitted with (#286 D2).
-        const before = open().ledger.getTask(id);
-        const frozen = before ? admittedLock(open().ledger, id) : undefined;
-        const moves = before && ((opts.milestone !== undefined && opts.milestone !== before.milestone) || (opts.ref !== undefined && opts.ref !== before.roadmap_ref));
-        if (frozen && moves) {
-            try {
-                requireOwner(me(), "task.admitted");
+        // A task admitted to planned work keeps the milestone and roadmap section it was admitted with
+        // (#286 D2), checked in the write's own transaction (#317).
+        const t = open().ledger.transaction(() => {
+            const before = open().ledger.getTask(id);
+            const frozen = before ? admittedLock(open().ledger, id) : undefined;
+            const moves = before && ((opts.milestone !== undefined && opts.milestone !== before.milestone) || (opts.ref !== undefined && opts.ref !== before.roadmap_ref));
+            if (frozen && moves) {
+                try {
+                    requireOwner(me(), "task.admitted");
+                }
+                catch (err) {
+                    if (err instanceof ConfirmInDiscord)
+                        throw err;
+                    throw new Error(`Refused: ${id}'s milestone and roadmap section are fixed, since ${frozen}. ${err.message}`);
+                }
             }
-            catch (err) {
-                if (err instanceof ConfirmInDiscord)
-                    throw err;
-                throw new Error(`Refused: ${id}'s milestone and roadmap section are fixed, since ${frozen}. ${err.message}`);
-            }
-        }
-        const t = open().ledger.updateTask(id, {
-            title: opts.title,
-            roadmap_ref: opts.ref,
-            depends_on: opts.depends,
-            owner_agent: opts.owner,
-            issue: opts.issue,
-            milestone: opts.milestone,
+            return open().ledger.updateTask(id, {
+                title: opts.title,
+                roadmap_ref: opts.ref,
+                depends_on: opts.depends,
+                owner_agent: opts.owner,
+                issue: opts.issue,
+                milestone: opts.milestone,
+            });
         });
         if (opts.status) {
             if (!move(id, opts.status, { force: opts.force, reason: opts.reason }))
@@ -1324,6 +1305,8 @@ export async function runCli(argv, deps) {
         }
         const config = loadConfig(p.paths.root);
         const tasks = opts.task ?? [];
+        for (const t of tasks)
+            requireStreamKept(p.ledger, t, name);
         const mixed = kindMix(p.ledger, name, tasks.map((t) => ({ task: t, spike: isSpikeTask(p.ledger, t) })));
         if (mixed)
             throw new Error(`Refused: ${mixed}`);
@@ -1396,8 +1379,13 @@ export async function runCli(argv, deps) {
             depends_on: opts.depends,
             milestone: opts.milestone,
         });
-        for (const t of tasks)
-            p.ledger.updateTask(t, { stream_id: name });
+        // Checked again with the write, in one transaction: an admission may have landed meanwhile (#317).
+        p.ledger.transaction(() => {
+            for (const t of tasks) {
+                requireStreamKept(p.ledger, t, name);
+                p.ledger.updateTask(t, { stream_id: name });
+            }
+        });
         const notes = streamNotesPath(p.paths.dir, name);
         mkdirSync(path.dirname(notes), { recursive: true });
         if (!existsSync(notes)) {
@@ -2249,15 +2237,25 @@ export async function runCli(argv, deps) {
         const named = checks.every((c) => c.sha?.toLowerCase() === sha);
         if (!named)
             deps.err("The forge named no commit for its checks, so this run is not evidence of a failure.");
-        const last = p.ledger.listRuns({ task_id: taskId, limit: 200 }).filter((r) => r.kind === "ci" && r.commit_sha === sha && isForgeRun(p.ledger, r) === named).at(-1);
-        if (!last || (last.exit_code === 0) !== ok) {
+        // One record per answer: a task's own runs on this commit for the done gate's passing run, and
+        // a red forge answer once per stream and commit under any task, since that is one piece of
+        // evidence however many tasks sync it (#317; claims are keyed to it too, record.ts claimEvidence).
+        // Looked up and recorded in one write transaction, so two syncs at once record it once.
+        const recorded = p.ledger.transaction(() => {
+            const mine = p.ledger.listRuns({ task_id: taskId, limit: 200 }).filter((r) => r.kind === "ci" && r.commit_sha === sha && isForgeRun(p.ledger, r) === named).at(-1);
+            const last = named && !ok ? forgeRunsOn(p.ledger, where.stream, sha).at(-1) : mine;
+            if (last && (last.exit_code === 0) === ok)
+                return undefined;
             // clean: the forge tested the commit itself, never a working tree. What makes this run evidence is
             // the forge mark below (evidence.ts), set only here, where Orchid read the conclusion from the forge.
             const run = p.ledger.startRun({ task_id: taskId, stream_id: where.stream, kind: "ci", command: `github checks on ${short}`, cwd: where.cwd, branch: opts.sha ? undefined : (state.branch ?? undefined), commit_sha: sha, clean: true });
             if (named)
                 markForgeRun(p.ledger, run, sha);
-            noteRunBase(p.ledger, run.id, sha, p.paths.root, config);
             p.ledger.finishRun(run.id, ok ? 0 : 1, 0);
+            return run;
+        });
+        if (recorded) {
+            noteRunBase(p.ledger, recorded.id, sha, p.paths.root, config);
             refresh();
         }
         if (ok)
