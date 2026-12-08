@@ -137,8 +137,12 @@ export class Supervisor {
         const repeat = this.haltTold === text;
         this.haltTold = text;
         const told = !this.options.terminal && this.ledger.getSetting(HALT_KEY) === text;
-        // Stored only once chat has it, so a failed send posts again on the next start.
-        const delivered = () => this.ledger.setSetting(HALT_KEY, text);
+        // Stored only once chat has it, so a failed send posts again on the next start; a confirmation
+        // that comes after a normal start cleared the halt stores nothing.
+        const delivered = () => {
+            if (this.haltTold === text)
+                this.ledger.setSetting(HALT_KEY, text);
+        };
         if (!repeat && !this.answering)
             this.emit("alert", text, { told, delivered });
     }

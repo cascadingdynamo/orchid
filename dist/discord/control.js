@@ -244,6 +244,8 @@ export class ControlBot {
     syncing = false;
     stopping = false;
     inFlight;
+    /** Supervisor alerts being posted; stop() waits for them. */
+    alertPosts = new Set();
     names;
     /** Inbox items seen in this sync, with a likely duplicate if one was flagged. */
     pendingInbox = new Map();
@@ -359,7 +361,19 @@ export class ControlBot {
         this.client.onReaction?.((r) => asOwner(r.userId, `reaction:${r.messageId}:${r.emoji}`, "reaction", () => this.onReaction(r)));
         this.client.onCommand((c) => asOwner(c.userId, c.interactionId ?? `command:${c.name}`, "command", () => this.routeCommand(c)));
         this.options.supervisor?.on({
-            alert: (t, o) => void (o?.told ? undefined : this.post("alerts", t).then((ok) => ok && o?.delivered?.())),
+            alert: (t, o) => {
+                if (o?.told)
+                    return;
+                // stop() waits for these, so the told key is written before the daemon closes the ledger.
+                const posting = this.post("alerts", t)
+                    .then((ok) => {
+                    if (ok)
+                        o?.delivered?.();
+                })
+                    .catch((err) => console.error("Could not record the delivered alert:", err.message))
+                    .finally(() => this.alertPosts.delete(posting));
+                this.alertPosts.add(posting);
+            },
             cleared: (c) => void this.post("alerts", `Context reset (${c.reason.replace("_", " ")}). Checkpoint: ${c.checkpoint === "agent" ? "written by the orchestrator" : "automatic"}. The fresh orchestrator is running.`),
         });
         await this.restoreQueue();
@@ -379,6 +393,7 @@ export class ControlBot {
             clearInterval(this.timer);
         // Let a sync that is under way finish before the daemon closes the ledger (round 3 crash).
         await this.inFlight?.catch(() => { });
+        await Promise.all(this.alertPosts);
         await this.traces.flush(true);
         await this.agentImages.flush(true);
         this.scope?.leave();
@@ -397,6 +412,7 @@ export class ControlBot {
     async alert(text) {
         await this.post("alerts", text);
     }
+    /** True once the owner has it: from Discord, or from the push fallback when Discord failed. */
     async post(channel, text, fallback = URGENT.has(channel)) {
         try {
             if (channel === "activity")
@@ -410,6 +426,8 @@ export class ControlBot {
             if (fallback && this.options.notifier) {
                 try {
                     await this.options.notifier.push(`Orchid${this.label}: #${this.names[channel]}`, text.slice(0, 3000));
+                    console.error(`Discord send to #${this.names[channel]} failed; sent by push instead:`, err.message);
+                    return true;
                 }
                 catch (pushErr) {
                     console.error("push fallback failed:", pushErr);
