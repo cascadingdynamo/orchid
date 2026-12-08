@@ -77,7 +77,9 @@ account's limit early. Three settings in `orchid.config.json` decide how:
   - `"off"` doesn't pace at all. Only `usage.hardLimit` stops new streams.
 - `usage.hardLimit` (default 0.9): at this share of any limit, no new streams open, whatever the
   mode. It can go up to 0.98. Orchid refuses anything higher: at 100% your account's usage limit
-  stops every session, the orchestrator's too, until that limit resets.
+  stops every session, the orchestrator's too, until that limit resets. Earlier versions took up to 1, and a
+  number in quotes. A config like that now fails to load, and `orchid doctor` says to set
+  `usage.hardLimit` to 0.98 or lower, as a number.
 - `usage.softLimit` (optional): the line for `"fixed"`, and in `"pace"` a floor that always slows
   streams. With `"off"` it does nothing, so Orchid refuses it there.
 

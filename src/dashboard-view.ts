@@ -25,6 +25,8 @@ export interface Badge {
   tone: Tone;
   /** Words the badge leaves out, for its tooltip. */
   title?: string;
+  /** "mode": the usage mode badge, drawn at a fixed width so its text changing moves nothing. */
+  kind?: "mode";
 }
 
 /** The owner's switch: paused beats idle beats active. Null when no orchestrator runs here. */
@@ -128,7 +130,7 @@ export function healthBadges(h: HealthInput): Badge[] {
     else out.push({ text: `API $${spent.toFixed(2)} of $${budget % 1 ? budget.toFixed(2) : budget}`, tone: spent >= budget ? "crit" : spent >= budget * h.softLimit ? "warn" : "plain", title: "Spent this month" });
   }
   // Last, so its text changing (Paced, Spending freely) moves no other badge.
-  if (h.mode) out.push({ text: h.mode.text, tone: h.mode.free ? "warn" : "plain", title: h.mode.title });
+  if (h.mode) out.push({ text: h.mode.text, tone: h.mode.free ? "warn" : "plain", title: h.mode.title, kind: "mode" });
   return out;
 }
 
@@ -231,9 +233,9 @@ export function projectView(src: ViewSource, now: number): ProjectView {
     slots: board.slots,
     cap: board.budget.cap,
     maxStreams: board.maxStreams,
-    capReason: holdReason(board.budget, config.usage) ?? board.budget.reason,
+    capReason: holdReason(board.budget, config.usage, { cmd: config.hookCommand }) ?? board.budget.reason,
     // Pacing applies to subscription limits only; API billing has its budget badge instead.
-    mode: api ? undefined : modeBadge(board.budget, config.usage),
+    mode: api ? undefined : modeBadge(board.budget, config.usage, config.hookCommand),
     windows: api ? [] : windows,
     api: api ? { budget: config.apiBudget.monthlyUsd, spent: ledger.apiSpent(monthOf(now)) } : undefined,
     // A stop at the API budget shows as the budget badge, red.

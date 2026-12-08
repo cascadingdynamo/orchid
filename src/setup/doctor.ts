@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CONFIG_FILE, loadConfig, type OrchidConfig } from "../config.js";
+import { CONFIG_FILE, ConfigError, loadConfig, type OrchidConfig } from "../config.js";
 import { claudeAttributionProblem } from "../attribution/attribution.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
 import { listSkills } from "../skills/skills.js";
@@ -128,7 +128,8 @@ function readConfig(root: string | undefined): ConfigRead {
   try {
     return { config: loadConfig(root) };
   } catch (err) {
-    return { check: { name: "Config", level: "fail", blocking: true, detail: (err as Error).message, fix: `Correct ${path.join(root, CONFIG_FILE)} (\`orchid doctor\` again to check).` } };
+    const fix = err instanceof ConfigError ? err.fix : `Correct ${path.join(root, CONFIG_FILE)}`;
+    return { check: { name: "Config", level: "fail", blocking: true, detail: err instanceof ConfigError ? err.detail : (err as Error).message, fix: `${fix.replace(/\.$/, "")} (\`orchid doctor\` again to check).` } };
   }
 }
 

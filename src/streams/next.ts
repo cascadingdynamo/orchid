@@ -123,11 +123,11 @@ export function canOpen(
   // Critical work may open a fix stream even over the cap, if none is open.
   if (options.critical && lane === "fix" && inLane("fix") === 0 && budget.level !== "limited") return { ok: true, budget };
   // Each refusal names the setting that holds it and what to change (usage-hold.ts, #232).
-  if (budget.level === "limited" || budget.level === "hard") return { ok: false, reason: holdReason(budget, config.usage, { lane }) ?? budget.reason, budget };
+  if (budget.level === "limited" || budget.level === "hard") return { ok: false, reason: holdReason(budget, config.usage, { lane, cmd: config.hookCommand }) ?? budget.reason, budget };
   // Maintenance keeps its share in fix-only mode: it is small and pays down what causes fixes.
-  if (budget.fixOnly && lane !== "fix" && lane !== MAINTENANCE_LANE) return { ok: false, reason: holdReason(budget, config.usage, { lane }) ?? budget.reason, budget };
+  if (budget.fixOnly && lane !== "fix" && lane !== MAINTENANCE_LANE) return { ok: false, reason: holdReason(budget, config.usage, { lane, cmd: config.hookCommand }) ?? budget.reason, budget };
   if (streams.length >= budget.cap) {
-    return { ok: false, reason: slotsReason(streams.length, budget, config.maxStreams, config.usage, lane), budget };
+    return { ok: false, reason: slotsReason(streams.length, budget, config.maxStreams, config.usage, lane, config.hookCommand), budget };
   }
   const min = config.lanes[lane]?.min ?? 0;
   if (inLane(lane) < min) return { ok: true, budget };

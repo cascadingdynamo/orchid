@@ -38,6 +38,10 @@ export interface Hold {
   note?: string;
   /** "limited" by the API budget (#142), not the subscription's limit. */
   apiBudget?: boolean;
+  /** For the API budget: this project's budget or the account's (apiBudget.accountMonthlyUsd). */
+  scope?: "project" | "account";
+  /** For the API budget: why spend could not be counted, when that is what stopped it. */
+  cause?: string;
 }
 export interface Budget {
   /** The cap Orchid enforces now. Pace can lower maxStreams, or raise it near a reset when boostStreams is set. */
@@ -219,7 +223,7 @@ function budgetFor(ledger: Ledger, config: OrchidConfig, now: number, account: A
   const max = config.maxStreams;
   if (ledger.getSetting("usage.limit")) {
     const held = limitHeld(ledger);
-    return { cap: 0, level: "limited", hold: { kind: "limited", resetsAt: held.resetsAt, ...(held.apiBudget ? { apiBudget: true } : {}) }, reason: held.apiBudget ? "stopped at the API budget" : "waiting for the usage limit to reset" };
+    return { cap: 0, level: "limited", hold: { kind: "limited", resetsAt: held.resetsAt, ...(held.apiBudget ? { apiBudget: true, scope: held.scope, ...(held.cause ? { cause: held.cause } : {}) } : {}) }, reason: held.apiBudget ? "stopped at the API budget" : "waiting for the usage limit to reset" };
   }
   const until = account?.limitedUntil(now);
   if (until) return { cap: 0, level: "limited", hold: { kind: "limited", resetsAt: Date.parse(until) }, reason: `the account reached its usage limit (another project hit it); it resets ${new Date(until).toISOString().slice(0, 16).replace("T", " ")} UTC` };
@@ -269,10 +273,15 @@ export function weeklyReset(ledger: Ledger, now = Date.now(), account: Account |
 }
 
 /** The supervisor's stop (the `usage.limit` setting): when it resumes, and whether it is the API budget's. */
-function limitHeld(ledger: Ledger): { resetsAt?: number; apiBudget?: boolean } {
+function limitHeld(ledger: Ledger): { resetsAt?: number; apiBudget?: boolean; scope?: "project" | "account"; cause?: string } {
   try {
-    const v = JSON.parse(ledger.getSetting("usage.limit") ?? "{}") as { resumeAt?: unknown; kind?: unknown };
-    return { resetsAt: typeof v.resumeAt === "number" ? v.resumeAt : undefined, apiBudget: v.kind === "budget" };
+    const v = JSON.parse(ledger.getSetting("usage.limit") ?? "{}") as { resumeAt?: unknown; kind?: unknown; scope?: unknown; cause?: unknown };
+    return {
+      resetsAt: typeof v.resumeAt === "number" ? v.resumeAt : undefined,
+      apiBudget: v.kind === "budget",
+      scope: v.scope === "account" ? "account" : "project",
+      cause: typeof v.cause === "string" && v.cause ? v.cause : undefined,
+    };
   } catch {
     return {};
   }

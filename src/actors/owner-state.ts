@@ -63,15 +63,19 @@ export async function ownerResume(ledger: Ledger, sup: ResumableSupervisor | und
  * - on: turned on, ending at `state.until`. already: it was on (state is the running one).
  * - no-reset: no weekly reset time is known yet, so there is nothing for it to end at.
  */
+/** A weekly window's length: the longest spending freely can last. */
+const WEEK_MS = 7 * 24 * 3_600_000;
+
 export type SpendFreelyOutcome = { kind: "on" | "already"; state: SpendFreely } | { kind: "no-reset" };
 
 export function ownerSpendFreely(ledger: Ledger, who: Actor, now = Date.now(), account?: Account): SpendFreelyOutcome {
   requireOwner(who, "usage.free");
   const running = spendFreely(ledger, now);
   if (running) return { kind: "already", state: running };
-  const until = weeklyReset(ledger, now, account);
-  if (!until) return { kind: "no-reset" };
-  return { kind: "on", state: setSpendFreely(ledger, until, who.id, now) };
+  const reset = weeklyReset(ledger, now, account);
+  if (!reset) return { kind: "no-reset" };
+  // Readings are files an agent without the OS sandbox could write: never past one week from now.
+  return { kind: "on", state: setSpendFreely(ledger, Math.min(reset, now + WEEK_MS), who.id, now) };
 }
 
 /** Back to paced before the reset. False when spending freely was not on. */

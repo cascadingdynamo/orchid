@@ -597,7 +597,7 @@ describe("protected files on a branch", () => {
   it("lets other keys of the config and the rest of ROADMAP.md through", async () => {
     const w = await world();
     const cfg = JSON.parse(execFileSync("git", ["-C", w.repo, "show", "main:orchid.config.json"], { encoding: "utf8" }));
-    onBranch(w, "orchid.config.json", JSON.stringify({ ...cfg, maxStreams: 5 }));
+    onBranch(w, "orchid.config.json", JSON.stringify({ ...cfg, stallMinutes: 30 }));
     const env = landEnv(w);
     finish(w);
     await landReady(env);

@@ -1276,7 +1276,7 @@ export class ControlBot {
     const budget = usageBudget(this.ledger, config);
     const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
     // What holds work back, and the spend-freely switch while it is on, in the shared words (usage-hold.ts, #232).
-    const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...holdLines(budget, config.usage)];
+    const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...holdLines(budget, config.usage, config.hookCommand)];
     for (const x of streams) {
       const mine = tasks.filter((t) => t.stream_id === x.id && t.status !== "dropped");
       const current = mine.find((t) => t.status === "running" || t.status === "verifying") ?? mine.find((t) => t.status === "blocked" || t.status === "paused");
@@ -1912,7 +1912,7 @@ export class ControlBot {
         if (set === "paced") return reply(ownerSpendPaced(this.ledger, who) ? "Paced again: usage pacing applies as orchid.config.json sets it." : "Not spending freely: pacing already applies.");
         if (set) return reply(`"${set}" is not a choice: use set:free or set:paced.`, { ephemeral: true });
         const budget = usageBudget(this.ledger, config);
-        return reply([modeLine(budget, config.usage), ...usageLines(budget, config.usage)].join("\n"));
+        return reply([modeLine(budget, config.usage), ...usageLines(budget, config.usage, config.hookCommand)].join("\n"));
       }
       case "clear":
         if (!sup) return needSup();
@@ -2072,7 +2072,7 @@ export class ControlBot {
     const streams = this.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
     const budget = usageBudget(this.ledger, config);
     const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
-    const lines = [`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...usageLines(budget, config.usage)];
+    const lines = [`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...usageLines(budget, config.usage, config.hookCommand)];
     for (const x of streams) {
       const editor = activeEditor(this.ledger, x.id);
       const tasks = this.ledger.listTasks().filter((t) => t.stream_id === x.id);
@@ -2188,7 +2188,7 @@ export class ControlBot {
     const start = new Date(Math.ceil((now + 3_600_000) / 3_600_000) * 3_600_000);
     const description = [
       bugs,
-      holdReason(budget, config.usage) ?? `Usage: ${budget.cap} of ${config.maxStreams} stream slots.`,
+      holdReason(budget, config.usage, { cmd: config.hookCommand }) ?? `Usage: ${budget.cap} of ${config.maxStreams} stream slots.`,
       ...gates,
     ]
       .filter(Boolean)

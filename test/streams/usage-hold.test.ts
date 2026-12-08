@@ -2,7 +2,11 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ownerSpendFreely, ownerSpendPaced, spendFreelyText } from "../../src/actors/owner-state.js";
-import { OWNER } from "../../src/authority/index.js";
+import { OWNER, protectedChange } from "../../src/authority/index.js";
+import { OwnerWatch } from "../../src/authority/watch.js";
+import Database from "../../src/db/sqlite.js";
+import { runDoctor } from "../../src/setup/doctor.js";
+import { realShell } from "../../src/update/update.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "../../src/config.js";
 import { projectView } from "../../src/dashboard-view.js";
@@ -267,5 +271,115 @@ describe("naming what holds work back (#232, #241)", () => {
     const next = (await orchid(repo, ["next"])).out;
     expect(next).toContain('feature: Held by usage.mode "pace": 87% of the weekly limit is used');
     expect(next).toContain("fix lane only (the feature lane waits). To use more before the reset, run `orchid usage free-until-reset`");
+  });
+});
+
+describe("only the owner changes what Orchid may spend (#232 review)", () => {
+  it("refuses an agent's change to usage, maxStreams, lanes, allowApiBilling or apiBudget in orchid.config.json", () => {
+    const before = JSON.stringify({ maxStreams: 4, usage: { mode: "pace", hardLimit: 0.9 } });
+    for (const after of [
+      { maxStreams: 4, usage: { mode: "off", hardLimit: 0.9 } },
+      { maxStreams: 4, usage: { mode: "pace", hardLimit: 0.98 } },
+      { maxStreams: 8, usage: { mode: "pace", hardLimit: 0.9 } },
+      { maxStreams: 4, usage: { mode: "pace", hardLimit: 0.9 }, lanes: { feature: { min: 4 } } },
+      { maxStreams: 4, usage: { mode: "pace", hardLimit: 0.9 }, allowApiBilling: true },
+      { maxStreams: 4, usage: { mode: "pace", hardLimit: 0.9 }, apiBudget: { monthlyUsd: 500 } },
+    ]) {
+      expect(protectedChange("orchid.config.json", before, JSON.stringify(after))).toMatch(/maxStreams, lanes, usage, allowApiBilling or apiBudget/);
+    }
+    // Other keys stay the agent's to change.
+    expect(protectedChange("orchid.config.json", before, JSON.stringify({ maxStreams: 4, usage: { mode: "pace", hardLimit: 0.9 }, stallMinutes: 30 }))).toBeUndefined();
+  });
+
+  it("the daemon's watch puts back spending freely and the pause when something else wrote them", () => {
+    const repo = tempRepo();
+    const file = path.join(repo, ".orchid", "orchid.db");
+    const l = testLedger(file);
+    const watch = new OwnerWatch(l, repo);
+    watch.start();
+    try {
+      // An agent's own process writes the ledger directly, past the CLI's check.
+      const db = new Database(file);
+      db.prepare("INSERT INTO kv (key, value) VALUES (?, ?)").run("usage.free", JSON.stringify({ until: Date.now() + DAY, since: "", by: "owner" }));
+      db.prepare("INSERT INTO kv (key, value) VALUES (?, ?)").run("paused", "1");
+      db.close();
+      const found = watch.check().map((f) => f.what);
+      expect(found).toEqual(expect.arrayContaining(["setting usage.free", "setting paused"]));
+      expect(l.getSetting("usage.free")).toBeUndefined();
+      expect(l.getSetting("paused")).toBeUndefined();
+      expect(watch.check()).toEqual([]);
+      // The owner's own action in the daemon's process is not a forgery.
+      l.setSetting("usage.window.seven_day", JSON.stringify({ status: "allowed", utilization: 0.5, window: "seven_day", resetsAt: Date.now() + DAY, at: new Date().toISOString() }));
+      expect(ownerSpendFreely(l, OWNER, Date.now(), undefined).kind).toBe("on");
+      expect(watch.check()).toEqual([]);
+      expect(spendFreely(l)).toBeDefined();
+    } finally {
+      watch.stop();
+    }
+  });
+
+  it("names the forged owner action's effects that cannot be put back", async () => {
+    const { OWNER_ONLY } = await import("../../src/authority/index.js");
+    expect(OWNER_ONLY["usage.free"]).toBe("Only the owner turns spending freely on or off. Ask with `orchid question ask`.");
+  });
+
+  it("never lets spending freely last past a week, whatever a reading says", () => {
+    const ledger = new Ledger(":memory:");
+    ledger.setSetting("usage.window.seven_day", JSON.stringify({ ...week(0.5, 30 * DAY), at: new Date(now).toISOString() }));
+    const o = ownerSpendFreely(ledger, OWNER, now, undefined);
+    expect(o).toMatchObject({ kind: "on", state: { until: now + 7 * DAY } });
+  });
+});
+
+describe("review follow-ups (#232)", () => {
+  it("an old hard limit fails with the fix named, in the error and doctor's fix line", () => {
+    for (const bad of [1, "0.9"]) {
+      const repo = repoWith({ usage: { hardLimit: bad } });
+      expect(() => loadConfig(repo)).toThrow("Set usage.hardLimit in orchid.config.json to 0.98 or lower, as a number without quotes (such as 0.9).");
+      const check = runDoctor({ root: repo, env: { PATH: process.env.PATH }, shell: realShell }).find((c) => c.name === "Config")!;
+      expect(check.detail).toMatch(/^orchid.config.json: usage.hardLimit must be a number above 0 and at most 0.98/);
+      expect(check.fix).toBe("Set usage.hardLimit in orchid.config.json to 0.98 or lower, as a number without quotes (such as 0.9) (`orchid doctor` again to check).");
+    }
+  });
+
+  it("names the API budget's key, the scope and when it resumes", () => {
+    const u = usage();
+    const limited = (hold: Budget["hold"]): Budget => ({ cap: 0, level: "limited", hold });
+    const next = Date.UTC(2027, 0, 1);
+    expect(holdReason(limited({ kind: "limited", apiBudget: true, scope: "project", resetsAt: next }), u)).toBe(
+      "Held by apiBudget.monthlyUsd: this month's API spend reached it, so no new streams. Orchid resumes 2027-01-01 00:00 UTC, at the start of next month, or raise apiBudget.monthlyUsd and run `orchid resume`.",
+    );
+    expect(holdReason(limited({ kind: "limited", apiBudget: true, scope: "account", resetsAt: next }), u, { cmd: "orc" })).toMatch(
+      /^Held by apiBudget.accountMonthlyUsd: this month's API spend across all projects reached it.*raise apiBudget.accountMonthlyUsd and run `orc resume`\.$/,
+    );
+    expect(holdReason(limited({ kind: "limited", apiBudget: true, cause: "the pending spend file x cannot be read" }), u)).toBe(
+      "Held by the API budget: Orchid can't count this month's API spend (the pending spend file x cannot be read), so it starts nothing rather than spend without a count. Fix that, then `orchid resume`.",
+    );
+    // From the supervisor's stored stop, as it saves it.
+    const ledger = new Ledger(":memory:");
+    ledger.setSetting("usage.limit", JSON.stringify({ resumeAt: next, kind: "budget", scope: "account", spent: 30, budget: 25, attempts: 0, pausedTasks: [], pausedAgents: [] }));
+    expect(holdReason(usageBudget(ledger, config(), now, undefined), u)).toMatch(/^Held by apiBudget.accountMonthlyUsd/);
+  });
+
+  it("uses the project's hookCommand in every command it names", () => {
+    const u = usage();
+    const pace = readingBudget(week(0.87, 4.2 * DAY), u, 4, now)!;
+    expect(holdReason(pace, u, { cmd: "npx orchid" })).toContain("run `npx orchid usage free-until-reset`");
+    const freeB: Budget = { cap: 4, level: "ok", freeUntil: Date.UTC(2026, 11, 10, 14) };
+    expect(usageLines(freeB, u, "npx orchid")[0]).toContain("`npx orchid usage paced` ends it sooner");
+    expect(modeBadge(freeB, u, "npx orchid").title).toContain("`npx orchid usage paced`");
+  });
+
+  it("the board keeps the plain reason where there is no hold to name", () => {
+    const b: Budget = { cap: 1, level: "soft", reason: "something older slowed streams" };
+    expect(usageLines(b, usage())).toEqual(["Usage: something older slowed streams."]);
+  });
+
+  it("draws the mode badge at a fixed width", async () => {
+    const { renderRegions } = await import("../../src/dashboard-page.js");
+    const ledger = new Ledger(":memory:");
+    const view = projectView({ name: "app", ledger, config: config(), login: "subscription", env: {} }, Date.now());
+    const html = JSON.stringify(renderRegions({ projects: [view], queue: null, waitingCount: 0, title: "app", builtAt: Date.now() }));
+    expect(html).toContain('class=\\"b plain mode\\"');
   });
 });
