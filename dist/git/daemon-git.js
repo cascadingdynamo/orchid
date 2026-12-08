@@ -1,7 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { safeGitEnv } from "./safe.js";
+import { NO_PROGRAMS, safeGitConfig, safeGitEnv } from "./safe.js";
+import { adminOf, scratchPin } from "./scratch.js";
 import { outsideProjects } from "../setup/empty-dir.js";
 import { gitCredentialEnv } from "../forge/cli.js";
 import { real, tryReal } from "../authority/real-path.js";
@@ -191,9 +192,61 @@ export function systemConfigEnv(platform = process.platform, settings, env = {})
     out.GIT_CONFIG_COUNT = String(base + list.length);
     return out;
 }
+/** The keys the overrides keep as the owner's global config sets them (SAFE_GIT_CONFIG). */
+const OWNER_KEYS = /^(core\.sshcommand|(commit|tag|push)\.gpgsign|log\.showsignature|merge\.verifysignatures|gpg\.(program|(openpgp|x509|ssh)\.program|ssh\.defaultkeycommand))$/;
+const ownerCache = new Map();
+/**
+ * The owner's own global git config for the keys the overrides keep (src/git/safe.ts), read once
+ * per global config location as data, outside every project. Agents cannot write the global config
+ * (the protected paths), so its values are the owner's. Nothing there is run here.
+ */
+export function ownerGlobalConfig(env = process.env) {
+    const where = [env.GIT_CONFIG_GLOBAL, env.HOME, env.USERPROFILE, env.XDG_CONFIG_HOME].join("\0");
+    let values = ownerCache.get(where);
+    if (!values) {
+        values = new Map();
+        try {
+            // Windows looks for git.exe in the working folder first: there it runs in Orchid's empty
+            // folder (which every git there checks anyway, for hooks). Elsewhere the working folder picks
+            // no program, and the root makes nothing in Orchid's state folder.
+            const at = process.platform === "win32" ? outsideProjects(systemReadEnv(env)) : { cwd: "/", env: { ...systemReadEnv(env), GIT_CEILING_DIRECTORIES: "/" } };
+            const out = execFileSync("git", ["config", "--global", "--null", "--get-regexp", OWNER_KEYS.source], { cwd: at.cwd, env: at.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+            for (const e of out.split("\0").filter(Boolean)) {
+                const nl = e.indexOf("\n");
+                // The last value wins, as git reads one; a key with no value is true.
+                if (nl < 0)
+                    values.set(e.toLowerCase(), "true");
+                else
+                    values.set(e.slice(0, nl).toLowerCase(), e.slice(nl + 1));
+            }
+        }
+        catch {
+            // No global config, or none of these keys: the overrides' own values.
+        }
+        ownerCache.set(where, values);
+    }
+    const found = values;
+    return (key) => found.get(key);
+}
+/**
+ * `args` with the overrides as `-c` right before the subcommand, where git reads them after every
+ * other `-c` and `GIT_CONFIG_*` entry, so they win (#240); and NO_PROGRAMS right after it (#239).
+ * Git without a subcommand (`--version`) is left as it is.
+ */
+export function hardened(args, env) {
+    const at = subcommandAt(args);
+    if (at < 0)
+        return args;
+    const sub = args[at];
+    const config = safeGitConfig(env, ownerGlobalConfig(env)).flatMap(([k, v]) => ["-c", `${k}=${v}`]);
+    const rest = args.slice(at + 1);
+    const after = sub === "stash" && rest[0] === "show" ? ["show", ...NO_PROGRAMS.diff] : (NO_PROGRAMS[sub] ?? []);
+    return [...args.slice(0, at), ...config, sub, ...after, ...rest.slice(sub === "stash" && rest[0] === "show" ? 1 : 0)];
+}
 /** `exact`: carry no system settings (git that must keep a file's bytes, see systemConfigEnv). */
 function baseEnv(extra = {}, exact = false) {
-    const safe = safeGitEnv({ ...process.env, ...extra });
+    const env = { ...process.env, ...extra };
+    const safe = safeGitEnv(env, ownerGlobalConfig(env));
     return { ...safe, ...systemConfigEnv(process.platform, exact ? [] : undefined, safe), GIT_TERMINAL_PROMPT: "0", ...REAL_HISTORY_ENV };
 }
 const LOCATION_VARS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"];
@@ -205,7 +258,8 @@ function ownEnv() {
     return env;
 }
 function plain(args, cwd) {
-    return execFileSync("git", args, { cwd, env: ownEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const env = ownEnv();
+    return execFileSync("git", hardened(args, env), { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 /** A cheap fingerprint of what the clone's git state is now: HEAD, the index and the refs. */
 function fingerprint(gitdir) {
@@ -319,27 +373,10 @@ export function syncMirror(p, force = false) {
  * from the place's `.git` file, which agents can rewrite.
  */
 function linkedAdmin(p) {
-    const common = path.join(p.root, ".git", "worktrees");
-    let names = [];
-    try {
-        names = readdirSync(common);
-    }
-    catch {
-        return undefined;
-    }
     const want = tryReal(path.join(p.place, ".git"));
     if (want === undefined)
         return undefined;
-    for (const n of names) {
-        const admin = path.join(common, n);
-        if (!isRealDir(admin))
-            continue;
-        const gitdir = cloneFile(path.join(admin, "gitdir"))?.trim();
-        // One worktree whose gitdir cannot be resolved (a link loop) is skipped, not fatal for every place.
-        if (gitdir && tryReal(gitdir) === want)
-            return admin;
-    }
-    return undefined;
+    return adminOf(path.join(p.root, ".git"), p.place, (gitdir) => tryReal(gitdir) === want);
 }
 /** The env that pins git aimed at an agent's place to folders Orchid owns. */
 export function placeEnv(p) {
@@ -416,7 +453,8 @@ function withoutLocation(args) {
  * GitHub login from the forge helper (src/forge/cli.ts): Orchid's narrow token, when set.
  */
 export function gitInvocation(args, cwd, env, options = {}) {
-    const inv = placedInvocation(args, cwd, env, options);
+    const placed = placedInvocation(args, cwd, env, options);
+    const inv = { args: hardened(placed.args, placed.env), env: placed.env };
     const at = subcommandAt(inv.args);
     if (at < 0)
         return inv;
@@ -462,6 +500,20 @@ function placedInvocation(args, cwd, env, { exact = false } = {}) {
         return { args, env: baseEnv(env, exact) };
     }
     const dirs = repoDirs(args, at, env);
+    // Orchid's scratch worktrees (#239): pinned to the repository that made them, or no git at all.
+    const scratch = dirs.map(scratchPin);
+    const refusedAt = dirs.find((_, i) => scratch[i] === "refused");
+    if (refusedAt)
+        throw new Error(`Orchid runs no git in ${refusedAt}: it is in Orchid's scratch folder but not a worktree Orchid made there for this run.`);
+    const pin = scratch.find((s) => typeof s === "object");
+    if (pin) {
+        if (scratch.some((s) => s && s !== pin))
+            throw new Error("Orchid runs no git across two scratch worktrees at once.");
+        const pinned = baseEnv(env, exact);
+        for (const k of LOCATION_VARS)
+            delete pinned[k];
+        return { args: withoutLocation(args), env: { ...pinned, ...pin } };
+    }
     const places = dirs.map(agentPlaceOf);
     const place = places.find(Boolean);
     // Fail closed: a folder in an agents' area that is not one of its places (the area itself, a
@@ -536,7 +588,7 @@ export function makePlace(root, area, name, opts) {
         const sha = plain(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", `${opts.from}^{commit}`], root);
         // --no-local: objects are copied through git, not hard-linked to the main repository's files.
         plain([...HARDENED_FETCH, "clone", "-q", "--no-local", "--no-checkout", root, staging], root);
-        const branchTip = opts.branch ? spawnSync("git", ["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", "-q", `refs/heads/${opts.branch}^{commit}`], { env: ownEnv(), encoding: "utf8" }).stdout.trim() : "";
+        const branchTip = opts.branch ? spawnSync("git", hardened(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", "-q", `refs/heads/${opts.branch}^{commit}`], ownEnv()), { env: ownEnv(), encoding: "utf8" }).stdout.trim() : "";
         const want = branchTip || sha;
         plain(["--git-dir", path.join(staging, ".git"), ...HARDENED_FETCH, "fetch", "-q", UPLOAD_PACK, "--no-tags", "--no-write-fetch-head", path.join(root, ".git"), want], root);
         const wt = ["--git-dir", path.join(staging, ".git"), "--work-tree", staging];

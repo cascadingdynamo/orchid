@@ -1,6 +1,6 @@
 import { spawnGit } from "../git/daemon-git.js";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { pinScratchWorktree, scratchDir, unpinScratchWorktree } from "../git/scratch.js";
+import { rmSync } from "node:fs";
 import path from "node:path";
 import { DEFAULT_ATTRIBUTION, withViaOrchid } from "../attribution/attribution.js";
 import { baseOf, remoteOf } from "./merge.js";
@@ -61,9 +61,14 @@ export async function revertStream(env, stream) {
     const args = revertArgs(root, baseRef, merged);
     if (!args)
         throw new Error(`Could not find what PR #${merged.pr} brought into ${remote}/${base}. Revert it on the forge.`);
-    const dir = path.join(mkdtempSync(path.join(tmpdir(), "orchid-revert-")), "wt");
-    if (!git(root, ["worktree", "add", "-q", "-b", branch, dir, baseRef]).ok)
+    // In Orchid's scratch folder, and pinned to this repository: git there never reads a git folder
+    // an agent points the worktree at (#239).
+    const dir = path.join(scratchDir("orchid-revert-"), "wt");
+    if (!git(root, ["worktree", "add", "-q", "-b", branch, dir, baseRef]).ok) {
+        rmSync(path.dirname(dir), { recursive: true, force: true });
         throw new Error(`Could not make branch ${branch}: does it exist already?`);
+    }
+    pinScratchWorktree(root, dir);
     try {
         const r = git(dir, args);
         if (!r.ok) {
@@ -83,6 +88,7 @@ export async function revertStream(env, stream) {
         throw err;
     }
     finally {
+        unpinScratchWorktree(dir);
         rmSync(path.dirname(dir), { recursive: true, force: true });
         git(root, ["worktree", "prune"]);
     }

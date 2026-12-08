@@ -46,6 +46,14 @@ export function orchidStateDir(env = process.env, platform = process.platform, h
 export function orchidEmptyDir(env = process.env, platform = process.platform, home = os.homedir()) {
     return path.join(orchidStateDir(env, platform, home), "empty");
 }
+/**
+ * Orchid's scratch folders (#239): the worktrees it makes for a revert or a release, and the copies
+ * it previews with. In the machine-state folder, which no agent writes or reads, not the temp
+ * folder, where agents can list and write. Made and checked by src/git/scratch.ts.
+ */
+export function orchidScratchDir(env = process.env, platform = process.platform, home = os.homedir()) {
+    return path.join(orchidStateDir(env, platform, home), "scratch");
+}
 /** Every folder that may be the machine-state folder, for the deny side (as orchidPrivateDirs). orchidStateDir is always one of them. */
 export function orchidStateDirs(env = process.env, home = os.homedir()) {
     const dirs = [path.join(home, ".local", "state", "orchid")];
