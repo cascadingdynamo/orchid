@@ -62,15 +62,16 @@ describe("stream self-healing", () => {
       t.ledger.setSetting(`heartbeat:${w.id}`, new Date(t.clock.now).toISOString());
       t.clock.now += 21 * 60_000;
       await waitFor(() => t.ledger.getAgent(w.id)!.status === "stalled", `w${attempt} stalled`);
-      await waitFor(() => t.alerts.length === attempt, `alert ${attempt}`);
+      if (attempt < 3) await waitFor(() => t.alerts.length === attempt, `alert ${attempt}`);
+      else await waitFor(() => t.ledger.getTask("T1")!.status === "blocked", "escalated");
       await waitFor(() => !t.supervisor.status().turnActive, "message delivered");
     }
 
-    expect(t.alerts.slice(0, 2)).toEqual([
+    // The escalation's one notice is its question card in #inbox: no alert repeats it (#285 F6).
+    expect(t.alerts).toEqual([
       "Worker w1 stalled on T1; a fresh agent takes over (attempt 2 of 3).",
       "Worker w2 stalled on T1; a fresh agent takes over (attempt 3 of 3).",
     ]);
-    expect(t.alerts[2]).toMatch(/^T1 failed 3 times and is paused\. Question #1 asks what next\./);
     expect(t.ledger.getTask("T1")!.status).toBe("blocked");
     expect(t.ledger.getQuestion(1)!.options).toEqual(["Re-plan the task", "Try again", "Drop it", "I'll look at it"]);
     const received = t.runner.current!.received.join("\n");

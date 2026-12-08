@@ -57,7 +57,9 @@ settle themselves, and they write down why in the plan, a stream note or an ADR.
 for your Promote on their card; agents do not ask about them.
 
 An escalation is one card. When a task fails past its retry budget, or fails the same way three
-runs in a row, Orchid asks what next on the task's card; the diagnoser's root cause, asked with
+runs in a row, Orchid asks what next on the task's card, and that card is its one notice: no
+#alerts post, feed line or thread status line repeats it (the stream's thread still records which
+worker failed); the diagnoser's root cause, asked with
 `--about heal:<task>`, replaces that card instead of adding a second one. Escalations recommend
 an outcome Orchid carries out, never "I'll look at it": a failing task and a task with too many
 follow-ups recommend a re-plan (or the diagnoser's fix, once it has one), and an issue the

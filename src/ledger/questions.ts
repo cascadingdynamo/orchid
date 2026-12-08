@@ -464,6 +464,20 @@ export function reminderPings(
   return !!q.unblocks;
 }
 
+/**
+ * The tasks an open question holds (#285 F6): the question is their one notice, so a blocked
+ * task with its own open question is not listed or announced a second time.
+ */
+export function tasksWithOpenQuestion(questions: { status: string; agent_id: string | null }[], agentTask: (agentId: string) => string | null | undefined): Set<string> {
+  const held = new Set<string>();
+  for (const q of questions) {
+    if (q.status !== "open") continue;
+    const id = questionTaskId(q, agentTask);
+    if (id) held.add(id);
+  }
+  return held;
+}
+
 /** Whether an answered question is still inside its change window. */
 export function changeable(q: { status: string; answered_at: string | null }, windowMs: number, now: number): boolean {
   if (q.status !== "answered" || !q.answered_at || windowMs <= 0) return false;

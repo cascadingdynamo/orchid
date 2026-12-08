@@ -4,7 +4,7 @@ import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
 import { eventGate, gatesReport, reviewSlotLines } from "../ledger/gates-report.js";
 import type { ImagePost } from "../ledger/images.js";
-import { changeable, noteable, pollAnswer, recommendationLine, widgetFor } from "../ledger/questions.js";
+import { changeable, noteable, pollAnswer, recommendationLine, tasksWithOpenQuestion, widgetFor } from "../ledger/questions.js";
 import type { HumanTicket } from "../supervisor/supervisor.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
@@ -440,6 +440,15 @@ export class ControlBot {
   }
 
   /** Whether finished streams land through PRs that Orchid opens and merges itself. */
+  /**
+   * Whether a task is blocked with its own open question (an escalation): the question's card in
+   * #inbox is its one notice, so #alerts, the feed and the thread do not repeat it (#285 F6).
+   */
+  private escalated(taskId: string | null | undefined): boolean {
+    if (!taskId || this.ledger.getTask(taskId)?.status !== "blocked") return false;
+    return tasksWithOpenQuestion(this.ledger.listQuestions("open"), (a) => this.ledger.getAgent(a)?.task_id).has(taskId);
+  }
+
   private landsItself(): boolean {
     try {
       const root = this.options.project.paths.root;
@@ -1038,7 +1047,9 @@ export class ControlBot {
       if (text) {
         // A handoff shows as one line in the stream's thread, and in #activity under the stream's name.
         await this.streamLine(agent.stream_id, `${agent.kind} ${agent.id} ${text}`);
-        await this.postAsStream(to.status === "failed" || to.status === "stalled" ? "alerts" : "activity", agent, `${agent.id} ${text}`);
+        // A failure that escalated has one notice, its question card (#285 F6).
+        const failure = to.status === "failed" || to.status === "stalled";
+        if (!(failure && this.escalated(agent.task_id))) await this.postAsStream(failure ? "alerts" : "activity", agent, `${agent.id} ${text}`);
         return;
       }
     }
@@ -1059,7 +1070,7 @@ export class ControlBot {
         await this.post("inbox", `${id} is stalled: it was running but its session is gone.${agent?.worktree_path ? ` Worktree: ${agent.worktree_path}` : ""}`);
         break;
       case "failed":
-        await this.post("alerts", `${id} failed${summary}`);
+        if (!this.escalated(agent?.task_id)) await this.post("alerts", `${id} failed${summary}`);
         break;
       case "abandoned":
         await this.post("alerts", `${id} was abandoned${summary}`);
@@ -1149,6 +1160,8 @@ export class ControlBot {
    * finished and waits to be merged.
    */
   private async feedLine(task: Task, status: string): Promise<void> {
+    // A task blocked with its own open question has one notice: that question's card (#285 F6).
+    if (status === "blocked" && this.escalated(task.id)) return;
     const where = task.stream_id ? ` in ${this.ledger.getStream(task.stream_id)?.display_name ?? task.stream_id}` : "";
     const line: Partial<Record<string, string>> = {
       running: `Started ${this.taskName(task)}${where}.`,
@@ -1827,7 +1840,7 @@ export class ControlBot {
           console.error("archiving task post failed:", (err as Error).message);
         }
       }
-      if (to.status) await this.streamLine(streamTask.stream_id, `${id}: ${statusLabel(this.ledger, streamTask)}${streamTask.owner_agent ? ` (${streamTask.owner_agent})` : ""}`);
+      if (to.status && !(to.status === "blocked" && this.escalated(id))) await this.streamLine(streamTask.stream_id, `${id}: ${statusLabel(this.ledger, streamTask)}${streamTask.owner_agent ? ` (${streamTask.owner_agent})` : ""}`);
       return;
     }
     // Inbox items live as cards in #inbox; they get a forum post once promoted.
@@ -1847,7 +1860,7 @@ export class ControlBot {
     try {
       await this.client.setPostArchived(threadId, false);
       await this.retag(threadId, `forum:tag:${task.id}`, taskTags(this.ledger, task));
-      await this.client.postInThread(threadId, `Status: ${statusLabel(this.ledger, task)}${task.owner_agent ? ` (owner ${task.owner_agent})` : ""}`);
+      if (!(to.status === "blocked" && this.escalated(task.id))) await this.client.postInThread(threadId, `Status: ${statusLabel(this.ledger, task)}${task.owner_agent ? ` (owner ${task.owner_agent})` : ""}`);
       if (to.status === "done" || to.status === "dropped") await this.client.setPostArchived(threadId, true);
     } catch (err) {
       if (discordError(err).code === DISCORD_ERRORS.unknownChannel) this.ledger.setSetting(`forum:tagstop:${threadId}`, "gone");

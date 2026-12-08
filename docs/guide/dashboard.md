@@ -48,8 +48,9 @@ The design and its reasons are in
   its limit is close or reached; hover it for the details. Orchid reads how you are logged in again
   every 5 minutes, so the badges follow a login change. Gate warning counts, precision,
   recommendations taken and rework stay in `orchid status`.
-- **Waiting on you** lists open questions, finished streams waiting to merge, blocked tasks and a
-  halted orchestrator, critical ones first. Each row is the question or problem, where it came
+- **Waiting on you** lists open questions, finished streams waiting for you to merge them, blocked
+  tasks and a halted orchestrator, critical ones first. A stream Orchid lands itself through its PR
+  is not listed, and a blocked task with its own open question is listed once, as that question. Each row is the question or problem, where it came
   from and how long it has waited, and the `orchid` command that answers it. Answering from the
   page is [#167](https://github.com/cascadingdynamo/orchid/issues/167).
 - **Streams**: one line per stream that is not merged, with its current task, a six-step track

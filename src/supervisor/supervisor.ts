@@ -1655,8 +1655,8 @@ export class Supervisor {
           );
           this.emit("alert", `Worker ${agent.id} ${to.status} on ${outcome.taskId}; a fresh agent takes over (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`);
         } else if (outcome.action === "escalate") {
+          // The owner's one notice is the question's card in #inbox (#285 F6); no alert repeats it.
           messages.push(`Orchid: ${outcome.taskId} is paused after ${outcome.attempts} failed attempts; the owner is asked (question #${outcome.questionId}). Work on something else.`);
-          this.emit("alert", `${outcome.taskId} failed ${outcome.attempts} times and is paused. Question #${outcome.questionId} asks what next.`);
         }
       } else if (e.kind === "question.answered") {
         // Answers reach the orchestrator whether they came from Discord, the CLI or the dashboard.
@@ -1691,8 +1691,6 @@ export class Supervisor {
           `Orchid: worker ${String(e.payload.agent)} in stream ${String(e.payload.stream ?? "?")} has compacted ${String(e.payload.compactions)} times, past its allowance. ` +
             "When it returns, do not send it more work: start a fresh agent for the stream's next step, pointed at HANDOFF.md.",
         );
-      } else if (e.kind === "task.escalated" && e.actor === "orchid-run") {
-        this.emit("alert", `${String(e.payload.task)} failed the same way several runs in a row and is paused. Question #${String(e.payload.question)} asks what next.`);
       }
     }
     if (events.length) ledger.setSetting("heal.lastEvent", String(events.at(-1)!.id));

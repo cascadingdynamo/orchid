@@ -314,6 +314,33 @@ describe("ControlBot", () => {
     expect(text("alerts")).toContain("Orphan worktree: /r/wt-x (feat/x)");
   });
 
+  it("posts an escalation once, as its question card: no #alerts post, feed line or thread status line repeats it (#285 F6)", async () => {
+    const t = await setup();
+    t.ledger.addStream({ id: "parser", display_name: "Parser", lane: "fix", branch: "fix/parser" });
+    t.ledger.addTask({ id: "T1", title: "Parse", status: "running", stream_id: "parser" });
+    t.ledger.addTask({ id: "T2", title: "Lex", status: "running", stream_id: "parser" });
+    t.ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", stream_id: "parser", status: "running" });
+    await t.bot.sync();
+    const before = t.client.sent.length;
+    // w1 fails past the budget: T1 is blocked and its heal card asks what next.
+    t.ledger.updateAgent("w1", { status: "failed", last_summary: "tests red" });
+    t.ledger.updateTask("T1", { status: "blocked" });
+    t.ledger.askQuestion({ text: "T1 (Parse) has failed 3 times. It is paused. What next?", agent_id: "heal:T1", subject: "heal:T1", options: ["Re-plan the task", "Drop it"], recommend: "Re-plan the task", why: "Test reason." });
+    // T2 is blocked with no question about it: its feed line still says so.
+    t.ledger.updateTask("T2", { status: "blocked" });
+    await t.bot.sync();
+    const after = t.client.sent.slice(before).map((m) => m.content);
+    expect(after.filter((c) => c.includes("Question #"))).toHaveLength(1);
+    expect(t.client.inChannel("alerts").map((m) => m.content).join("\n")).not.toContain("w1 failed");
+    expect(after.some((c) => c.includes("Blocked: **Parse**"))).toBe(false);
+    expect(after.some((c) => c.includes("Blocked: **Lex**"))).toBe(true);
+    // The stream's thread keeps its record of w1's failure, but adds no second notice that T1 is blocked.
+    const thread = t.client.posts.find((p) => p.title === "Parser" || p.title === "parser")!.messages;
+    expect(thread.some((m) => m.includes("w1 failed"))).toBe(true);
+    expect(thread.some((m) => m.startsWith("T1:") && /blocked/.test(m))).toBe(false);
+    expect(thread.some((m) => m.startsWith("T2:") && /blocked/.test(m))).toBe(true);
+  });
+
   it("does not repost old events after a restart", async () => {
     const t = await setup();
     t.ledger.registerAgent({ role: "worker", id: "w1" });
