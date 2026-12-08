@@ -53,19 +53,29 @@ should also become pieces the owner accepts one by one. The owner settled it: wo
 goes straight to planned work when it genuinely serves an accepted goal and lies within authority
 already delegated. So `--ref` roadmap work for a release goal keeps starting planned ([Roadmap
 tasks an agent adds start planned](2026-12-04-roadmap-tasks-an-agent-adds-start-planned.md)),
-and so does a fix follow-up (`--lane fix`, kind normal) that serves the accepted goal its parent
-task serves. Citing a parent alone is not enough (the owner's refinement): a follow-up for another
-goal, a feature, a spike, a foundation, unrelated upkeep or a scope expansion still waits for
-Promote. An admitted follow-up logs `task.admitted` and posts a notice in #inbox that needs no
+and so does a follow-up that fixes a proven failure in its parent's own approved work. All of
+these must hold (`admissionFor` in src/direction/serves.ts): it serves a recorded failure
+(`bug:run:<id>`, a run that exited non-zero, or `bug:bug#<n>`, a bug class with real hits) that
+belongs to the parent task or the parent's stream; the parent serves a release goal the owner
+accepted; the parent is not done, or is done in a stream that has not merged or been dropped; and
+it is kind normal. It then goes in the parent's goal. Citing a parent alone is not enough (the
+owner's refinement), and neither is the agent's own word: the first version trusted `--lane fix`,
+which an agent sets itself, and was changed after review. A follow-up without such proof, for
+another goal, a feature, a spike, a foundation, unrelated upkeep or a scope expansion still waits
+for Promote. An admitted follow-up logs `task.admitted` and posts a notice in #inbox that needs no
 answer and keeps a Drop button; the follow-up cap still applies.
 
 ## Amended 2026-12-08: a goal is accepted with its listed tasks (#286 D1)
 
 The owner reversed "there is no accept-all" for one case. A goal's question lists the task drafts
 under it (up to ten), and Accept on the goal accepts exactly those listed tasks: each becomes
-planned work serving the goal, as if accepted on its own. The list is kept on the goal's piece; a
-task drafted while the question is open updates the question in place, and a task reworded after
-the owner answered, or drafted later, is not taken from the card but asked on its own. After
+planned work serving the goal, as if accepted on its own. The list is frozen on the goal's piece
+when the question is asked, and the card is never updated in place, so an Accept can only cover
+what the owner saw (amended after review: the first version re-listed an open card, so an answer
+given on an older view could add a task the owner never saw). A task drafted, retitled or moved to
+another goal after the question was asked is not taken from the card but asked on its own once
+the goal is accepted; each such listed task logs `piece.skipped` with the reason. Beyond ten, the
+card says how many more drafts are asked on their own. After
 Change, the goal is accepted in the owner's words and its tasks are asked one by one. Each task
 can still be changed or dropped on its own afterwards. A first plan of three goals and fifteen
 tasks then needs three goal answers instead of eighteen piece answers.

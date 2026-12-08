@@ -119,7 +119,55 @@ export interface Admission {
   /** Set when the finding becomes a note instead of a task. */
   note?: string;
   /** Set when a follow-up went straight to planned work for the goal its parent serves (#286 D2). */
-  admitted?: { goal: string; parent: string };
+  admitted?: Admitted;
+}
+
+/** A follow-up admitted to planned work: the goal, the parent, and the failure that proves it. */
+export interface Admitted {
+  goal: string;
+  parent: string;
+  /** The recorded failure in the parent's work, for people: "failed run #42", "bug #3 (2 hits)". */
+  evidence: string;
+}
+
+/**
+ * Whether a follow-up fixes a proven failure in its parent's own approved work (#286 D2), and so
+ * goes straight to planned work. All of these must hold; the agent's word (its lane, its title, a
+ * cited goal) counts for none of them:
+ *
+ * - it serves a recorded failure (`bug:run:<id>`, a run that exited non-zero, or `bug:bug#<n>`, a
+ *   bug class with real hits) and that failure belongs to the parent: the run or hit is on the
+ *   parent task, or on the parent's stream;
+ * - the parent serves a release goal the owner accepted;
+ * - the parent is not done, or is done in a stream that has not landed (merged or dropped), so the
+ *   fix finishes the work already approved rather than starting new work;
+ * - it is ordinary work (kind normal), not a spike or a foundation.
+ *
+ * Unrelated maintenance, features and scope expansion fail the first test and wait for Promote.
+ */
+function admissionFor(ledger: Ledger, record: ServesRecord, parentId: string, kind: string): Admitted | undefined {
+  if (kind !== "normal" || record.kind !== "bug") return undefined;
+  const parent = ledger.getTask(parentId);
+  if (!parent || parent.status === "dropped") return undefined;
+  const from = servesOf(ledger, parent.id);
+  const goal = from?.kind === "goal" ? getGoal(ledger, from.ref) : undefined;
+  if (!goal) return undefined;
+  const stream = parent.stream_id ? ledger.getStream(parent.stream_id) : undefined;
+  if (parent.status === "done" && (!stream || stream.status === "merged" || stream.status === "dropped")) return undefined;
+  const ours = (at: { task_id: string | null; stream_id: string | null }) => at.task_id === parent.id || (!!parent.stream_id && at.stream_id === parent.stream_id);
+  const run = /^run:(\d+)$/.exec(record.ref);
+  if (run) {
+    const r = ledger.getRun(Number(run[1]));
+    if (!r || r.exit_code === null || r.exit_code === 0 || !ours(r)) return undefined;
+    return { goal: goal.name, parent: parent.id, evidence: `failed run #${r.id}` };
+  }
+  const bug = /^bug#(\d+)$/.exec(record.ref);
+  if (bug) {
+    const hits = bugHits(ledger, Number(bug[1])).filter((h) => !h.flaky && (h.run_id !== null || h.source !== "agent") && ours(h));
+    if (!hits.length) return undefined;
+    return { goal: goal.name, parent: parent.id, evidence: `bug #${bug[1]} (${hits.length} hit${hits.length === 1 ? "" : "s"})` };
+  }
+  return undefined;
 }
 
 /**
@@ -127,22 +175,18 @@ export interface Admission {
  * work, else inbox, or what it asked for). Follow-ups and tasks that serve nothing valid wait in
  * the inbox under Next release; a bug without a reproduced failure is a note.
  *
- * One kind of follow-up is admitted straight to planned work (#286 D2): a fix (lane fix, kind
- * normal) that serves an accepted release goal which its parent task also serves. The owner
- * approved that goal and the parent's work, so finishing it lies within that approval. Citing a
- * parent is not enough on its own: a follow-up naming another goal, a feature, a spike, a
- * foundation or anything else still waits for Promote.
+ * One kind of follow-up is admitted straight to planned work, in its parent's goal (#286 D2): one
+ * that fixes a proven failure in its parent's approved work (admissionFor). The owner approved
+ * that goal and the parent's work, so finishing it lies within that approval. Citing a parent,
+ * or calling itself a fix, is not enough: anything else still waits for Promote.
  */
-export function admitAgentTask(ledger: Ledger, input: ServesInput & { wanted: TaskStatus; milestone?: string; followUp: boolean; parent?: string; lane?: string; kind?: string }): Admission {
+export function admitAgentTask(ledger: Ledger, input: ServesInput & { wanted: TaskStatus; milestone?: string; followUp: boolean; parent?: string; kind?: string }): Admission {
   const verdict = judgeServes(ledger, input, false);
   if ("note" in verdict) return { status: "inbox", note: verdict.why };
   if (!verdict.ok) return { status: "inbox", milestone: NEXT_RELEASE, hint: verdict.hint };
   if (verdict.unproven) return { status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: `A typed command and output are not proof: run it with orchid run (then --serves bug:run:<id>), or the verifier reproduces it.` };
-  if (input.followUp && input.parent && verdict.record.kind === "goal" && input.lane === "fix" && (input.kind ?? "normal") === "normal") {
-    const from = servesOf(ledger, input.parent);
-    if (from?.kind === "goal" && from.ref === verdict.record.ref)
-      return { status: "planned", milestone: verdict.record.ref, record: verdict.record, admitted: { goal: verdict.record.ref, parent: input.parent } };
-  }
+  const admitted = input.followUp && input.parent ? admissionFor(ledger, verdict.record, input.parent, input.kind ?? "normal") : undefined;
+  if (admitted) return { status: "planned", milestone: admitted.goal, record: verdict.record, admitted };
   if (input.followUp) return { status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: "Follow-ups wait in Next release until the owner promotes them." };
   return { status: input.wanted, milestone: input.milestone ?? (verdict.record.kind === "goal" ? verdict.record.ref : undefined), record: verdict.record };
 }

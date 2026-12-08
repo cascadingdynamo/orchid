@@ -250,9 +250,19 @@ describe("roadmap references match issue numbers as whole tokens (#113)", () => 
 
 describe("what high risk means (#286 D4)", () => {
   const flat = (t: string) => t.replace(/\s+/g, " ");
-  it("names the boundaries and the hard-to-reverse changes, and says ordinary engineering is not high risk", () => {
-    for (const area of ["security, permissions or sandboxing", "spending", "data loss", "publishing", "the owner's config or protected files", "hard-to-reverse architecture change", "compatibility break", "data migration"])
+  it("names the boundaries and, proportionately, only the changes that are hard to undo, and says ordinary engineering is not high risk", () => {
+    for (const area of [
+      "security, permissions or sandboxing",
+      "spending",
+      "publishing",
+      "the owner's config or protected files",
+      "it can lose data",
+      "a consequential architecture change that is hard to reverse",
+      "a compatibility break or data migration that users or their data can't easily undo",
+    ])
       expect(HIGH_RISK_MEANS).toContain(area);
+    // Not every compatibility change or migration: only one that can't easily be undone.
+    expect(HIGH_RISK_MEANS).not.toMatch(/a compatibility break or a data migration\./);
     expect(HIGH_RISK_MEANS).toContain("Ordinary engineering (refactors, internal changes, tests) is not high risk.");
   });
 

@@ -39,11 +39,12 @@ three buttons, ⭐ **Accept**, **Change** and **Drop**, and a line saying why it
 Accept:
 
 - **Accept** on a goal makes it a release goal and adds the tasks its question lists as planned
-  work that serves it. The question lists the tasks drafted under the goal (up to ten), and a task
-  drafted while the question is open is added to it in place, so Accept covers exactly what the
-  card shows. Each task can still be changed or dropped on its own afterwards. A task drafted
-  after you answered, or reworded since, is asked on its own; Accept on a task adds it as planned
-  work that serves its goal.
+  work that serves it. The question lists the tasks drafted under the goal (up to ten, and says
+  how many more are asked on their own), fixed when it is asked: it never changes while you read
+  it, so Accept covers exactly what the card shows. A task drafted, retitled or moved to another
+  goal after the question was asked is not added; it is asked on its own once the goal is
+  accepted. Each task can still be changed or dropped on its own afterwards. Accept on a task
+  adds it as planned work that serves its goal.
 - **Change** asks how it should read, with the draft as the recommended answer; your wording is
   accepted as it stands. Write a goal as "name: what it is for". After Change on a goal, its
   tasks are asked one by one.
@@ -101,12 +102,15 @@ follow-up (with one exception below), and every task the sweep or the bug tracke
 go to the inbox under **Next release**, and nothing starts them until you promote them (Promote
 in #inbox, or `orchid task promote`).
 
-The exception: a fix follow-up (`--lane fix`, not a feature, spike or foundation) that serves an
-accepted release goal its parent task also serves goes straight to planned work for that goal.
-You approved the goal and the parent's work, so finishing it is inside that approval. #inbox gets
-a notice that needs no answer, with a Drop button that works until work on it starts. Naming a
-parent is not enough: a follow-up for another goal, a new feature, unrelated upkeep or anything
-that widens the scope still waits for Promote. The follow-up cap still pauses a parent that
+The exception: a follow-up that fixes a proven failure in its parent's own work goes straight to
+planned work for the parent's goal. It must serve a recorded failure, `bug:run:<id>` (a run that
+failed) or `bug:bug#<n>` (a bug class with real hits), from the parent task or its stream; the
+parent must serve a release goal you accepted, and must not be done unless its stream is still
+open. You approved the goal and the parent's work, so fixing what failed in it is inside that
+approval. #inbox gets a notice that needs no answer, naming the failure, with a Drop button that
+works until work on it starts. Naming a parent, or calling a task a fix (`--lane fix`), is not
+enough: a follow-up without that proof, for another goal, a new feature, unrelated upkeep or
+anything that widens the scope still waits for Promote. The follow-up cap still pauses a parent that
 gathers too many.
 
 ## The evidence rule

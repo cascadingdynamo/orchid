@@ -988,7 +988,7 @@ export class ControlBot {
         this.pendingInbox.set(String(p.task), String(p.like));
         break;
       case "task.admitted":
-        await this.postAdmittedNotice(String(p.task), String(p.goal), String(p.parent));
+        await this.postAdmittedNotice(String(p.task), String(p.goal), String(p.parent), p.evidence ? String(p.evidence) : undefined);
         break;
       case "run.finished": {
         const task = p.task_id ? this.ledger.getTask(String(p.task_id)) : undefined;
@@ -2140,15 +2140,16 @@ export class ControlBot {
   }
 
   /**
-   * A follow-up admitted straight to planned work for its parent's goal (#286 D2): a notice in
+   * A follow-up admitted straight to planned work for its parent's goal, because it fixes a proven
+   * failure in the parent's work (#286 D2): a notice in
    * #inbox that needs no answer, with Drop for the owner who disagrees. It is not a question, so
    * it never waits on them or reminds them.
    */
-  private async postAdmittedNotice(id: string, goal: string, parent: string): Promise<void> {
+  private async postAdmittedNotice(id: string, goal: string, parent: string, evidence?: string): Promise<void> {
     const task = this.ledger.getTask(id);
     if (!task || this.ledger.getSetting(`inbox:${id}`)) return;
     try {
-      const text = `**Added: ${id}** (follow-up to ${parent})${this.label}\n${task.title}\nPlanned work for the goal "${goal}", which ${parent} serves too. Nothing to answer; Drop removes it.`;
+      const text = `**Added: ${id}** (follow-up to ${parent})${this.label}\n${task.title}\nFixes a failure in ${parent}'s work${evidence ? ` (${evidence})` : ""}. Planned work for the goal "${goal}", which ${parent} serves. Nothing to answer; Drop removes it.`;
       const msg = await this.client.sendWithButtons(this.ids.inbox, text, [{ id: `t:${id}:drop`, label: "Drop", style: "danger" }]);
       this.ledger.setSetting(`inbox:${id}`, JSON.stringify({ message: msg.id, like: null, text, admitted: true }));
     } catch (err) {

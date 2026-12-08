@@ -89,7 +89,7 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
     if (now) return `Drafted ${what}. Asked the owner to accept, change or drop it (question #${now.question}).`;
     if (p.kind === "task") {
       const goal = getPiece(ledger, goalPieceId(p.goal!));
-      if (goal?.status === "asked" && goal.listed?.some((t) => t.task === p.task)) return `Drafted ${what}. It is listed on the goal's question (#${goal.question}): accepting the goal accepts it.`;
+      if (goal?.status === "asked" && goal.listed?.some((t) => t.task === p.task && t.title === p.name)) return `Drafted ${what}. It is listed on the goal's question (#${goal.question}): accepting the goal accepts it.`;
       return `Drafted ${what}. It is asked once the goal "${p.goal}" is accepted and fewer than ${PIECE_BATCH} plan questions are open.`;
     }
     return `Drafted ${what}. It is asked once fewer than ${PIECE_BATCH} plan questions are open.`;

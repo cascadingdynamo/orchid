@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { getGoal, listGoals } from "../../src/direction/goals.js";
-import { applyPieces, askPieces, getPiece, goalPieceId, listPieces, MAX_OPEN_PIECES, PIECE_BATCH, pieceTag, planView, proposeGoal, proposeTask, savePiece, taskPieceId } from "../../src/direction/plan-pieces.js";
+import { applyPieces, askPieces, getPiece, goalPieceId, LISTED_MAX, listPieces, MAX_OPEN_PIECES, PIECE_BATCH, pieceTag, planView, proposeGoal, proposeTask, savePiece, taskPieceId } from "../../src/direction/plan-pieces.js";
 import { servesOf } from "../../src/direction/record.js";
 import type { Ledger } from "../../src/ledger/ledger.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
@@ -39,7 +39,7 @@ describe("a goal's question lists its tasks, and Accept takes exactly those (#28
     expect(askPieces(ledger).map((p) => p.id)).toEqual([goalPieceId("Faster builds")]);
     const q = question(ledger, goalPieceId("Faster builds"));
     expect(q.text).toContain("Accept makes it a release goal and adds these 2 tasks as planned work for it:\n- T1 \"Cache dependencies\"\n- T2 \"Split the test job\"");
-    expect(q.text).toContain("Each can still be changed or dropped on its own afterwards; a task drafted later is asked on its own.");
+    expect(q.text).toContain("Each can still be changed or dropped on its own afterwards; a task drafted or reworded after this question is asked on its own.");
     answer(ledger, goalPieceId("Faster builds"), "Accept");
     const [o] = applyPieces(ledger, paths, "approvals");
     expect(o).toMatchObject({ outcome: "accepted", tasks: ["T1", "T2"] });
@@ -53,20 +53,57 @@ describe("a goal's question lists its tasks, and Accept takes exactly those (#28
     expect(ledger.listQuestions()).toHaveLength(1);
   });
 
-  it("a task drafted while the goal's card is open is added to the card in place, so Accept covers what it shows", () => {
+  it("the card's list is frozen when it is asked: a task drafted, retitled or moved while it is open is not added, and is asked on its own", () => {
     const { ledger, paths } = project();
     proposeGoal(ledger, { name: "G" }, "orchestrator");
+    proposeGoal(ledger, { name: "H" }, "orchestrator");
+    proposeTask(ledger, { task: "T1", title: "First", goal: "G" }, "orchestrator");
+    proposeTask(ledger, { task: "T2", title: "Second", goal: "G" }, "orchestrator");
+    proposeTask(ledger, { task: "T3", title: "Third", goal: "G" }, "orchestrator");
     askPieces(ledger);
     const before = question(ledger, "goal/g");
-    expect(before.text).not.toContain("adds these");
-    proposeTask(ledger, { task: "T1", title: "First", goal: "G" }, "orchestrator");
+    // While the card is open: T4 is drafted, T2 is retitled, T3 moves to another goal.
+    proposeTask(ledger, { task: "T4", title: "Fourth", goal: "G" }, "orchestrator");
+    proposeTask(ledger, { task: "T2", title: "Second, but bigger", goal: "G" }, "orchestrator");
+    proposeTask(ledger, { task: "T3", title: "Third", goal: "H" }, "orchestrator");
     const after = question(ledger, "goal/g");
+    // The card is exactly the list frozen when it was asked.
     expect(after.id).toBe(before.id);
-    expect(after.text).toContain('- T1 "First"');
-    expect(getPiece(ledger, "goal/g")!.listed).toEqual([{ task: "T1", title: "First" }]);
+    expect(after.text).toBe(before.text);
+    expect(after.text).not.toContain("T4");
+    expect(getPiece(ledger, "goal/g")!.listed).toEqual([
+      { task: "T1", title: "First" },
+      { task: "T2", title: "Second" },
+      { task: "T3", title: "Third" },
+    ]);
+    expect(ledger.listEvents({ kind: "piece.relisted" })).toEqual([]);
     answer(ledger, "goal/g", "Accept");
-    applyPieces(ledger, paths, "approvals");
+    const [o] = applyPieces(ledger, paths, "approvals");
+    expect(o).toMatchObject({ outcome: "accepted", tasks: ["T1"] });
     expect(ledger.getTask("T1")!.status).toBe("planned");
+    expect(ledger.getTask("T2")).toBeUndefined();
+    expect(ledger.getTask("T3")).toBeUndefined();
+    expect(ledger.getTask("T4")).toBeUndefined();
+    // Each listed task skipped at accept says why.
+    const skipped = ledger.listEvents({ kind: "piece.skipped" }).map((e) => [e.payload.id, e.payload.reason]);
+    expect(skipped).toEqual([
+      [taskPieceId("T2"), 'it was retitled "Second, but bigger" after the question was asked'],
+      [taskPieceId("T3"), 'it moved to the goal "H" after the question was asked'],
+    ]);
+    // T2 and T4 are asked on their own now that G is accepted (T3 waits for H).
+    expect(askPieces(ledger).map((p) => p.id)).toEqual([taskPieceId("T2"), taskPieceId("T4")]);
+    expect(question(ledger, taskPieceId("T2")).text).toContain('"Second, but bigger"');
+  });
+
+  it("the card says how many further drafts are asked on their own beyond the ones it lists", () => {
+    const { ledger } = project();
+    proposeGoal(ledger, { name: "G" }, "orchestrator");
+    for (let i = 1; i <= LISTED_MAX + 3; i++) proposeTask(ledger, { task: `T${i}`, title: `Task ${i}`, goal: "G" }, "orchestrator");
+    askPieces(ledger);
+    const q = question(ledger, "goal/g");
+    expect(q.text).toContain(`adds these ${LISTED_MAX} tasks`);
+    expect(q.text).toContain("3 more drafted tasks will be asked on their own once the goal is accepted.");
+    expect(q.text).not.toContain(`- T${LISTED_MAX + 1} `);
   });
 
   it("accepts only what was listed: a task reworded after the card was answered is asked on its own, as is a later one", () => {
@@ -225,7 +262,8 @@ describe("the plan, piece by piece (#97)", () => {
     const g = await orchid(repo, ["plan", "propose-goal", "Faster builds", "--text", "CI under five minutes", "--why", "Your answer asked for quicker CI."], AGENT);
     expect(g.out).toMatch(/^Drafted the goal "Faster builds"\. Asked the owner to accept, change or drop it \(question #\d+\)\.$/);
     const t = await orchid(repo, ["plan", "propose-task", "T1", "Cache dependencies", "--goal", "Faster builds"], AGENT);
-    expect(t.out).toMatch(/^Drafted the task T1 "Cache dependencies" for the goal "Faster builds"\. It is listed on the goal's question \(#\d+\): accepting the goal accepts it\.$/);
+    // Drafted after the goal's card was asked: the card is frozen, so T1 waits for the goal and is asked on its own.
+    expect(t.out).toMatch(/^Drafted the task T1 "Cache dependencies" for the goal "Faster builds"\. It is asked once the goal "Faster builds" is accepted and fewer than 5 plan questions are open\.$/);
     const bad = await orchid(repo, ["plan", "propose-task", "T2", "Other", "--goal", "Nope"], AGENT);
     expect(bad.err).toMatch(/No goal "Nope" is proposed or set/);
     expect((await orchid(repo, ["plan"])).out).toMatch(/^Goal "Faster builds": CI under five minutes \[asked, question #\d+\]\n {2}T1 "Cache dependencies" \[draft\]$/);
@@ -239,7 +277,8 @@ describe("the plan, piece by piece (#97)", () => {
     p.close();
     expect((await orchid(repo, ["question", "answer", String(goalQ), "Accept"])).code).toBe(0);
     const applied = await orchid(repo, ["plan", "apply"]);
-    expect(applied.out).toMatch(/^Goal "Faster builds": accepted, with T1\./);
+    expect(applied.out).toMatch(/^Goal "Faster builds": accepted\./);
+    expect(applied.out).not.toContain("with T1");
   });
 
   it("the daemon's approvals pass applies the intent and piece answers, traces an accepted piece once, and asks the next", async () => {

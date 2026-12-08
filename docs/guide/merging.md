@@ -27,8 +27,9 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    it was opened, and merges it through the forge once the checks below pass. Nobody is asked
    per PR. High-risk work (a task with risk `high`) lands on your approval of its plan, given
    once when the task became ready. Orchid asks you again in #inbox only when the work departs
-   from that plan: its scope, risk or spec changed since you approved it (other files touched or
-   more tests do not count), a gate on it was forced past after your yes, or it has no approval
+   from that plan: the plan reads differently from when you approved it (adding or removing a
+   bare file path under Files does not count; any other wording there or in the Test plan does),
+   a gate on it was forced past after your yes, or it has no approval
    on record. That question is asked once per push. The protected-file question and the release
    question stay separate. In restricted mode (agents without
    the operating system sandbox, [The agent sandbox](sandbox.md#restricted-mode-no-operating-system-sandbox))

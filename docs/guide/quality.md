@@ -15,9 +15,9 @@ New gates start in warn mode. Modes come in layers:
 - **Task:** strict only, for one task: block, plus no ratchet exceptions, a clean adversarial
   review of the final commit, and evidence on that commit. A high-risk task is strict and a
   medium one is at least block. High risk means the work touches security, permissions or
-  sandboxing; spending; data loss; publishing; your config or protected files; or it is a
-  consequential, hard-to-reverse architecture change, a compatibility break or a data
-  migration. Ordinary engineering (refactors, internal changes, tests) is not high risk. The
+  sandboxing; spending; publishing; your config or protected files; or it can lose data; or it
+  is a consequential architecture change that is hard to reverse, or a compatibility break or
+  data migration that users or their data can't easily undo. Ordinary engineering (refactors, internal changes, tests) is not high risk. The
   plan template, drafted plans and the gate's message carry this definition.
 
 Three gates keep claims honest ([built, landed, verified](honesty.md)): `selfcheck` (the worker's

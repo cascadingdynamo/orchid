@@ -123,9 +123,9 @@ describe("specs", () => {
       expect(planDeparture(l2, task())).toBeUndefined();
       expect(ownerHold(l2, "s1", pr, [task()])).toEqual({});
       expect(l2.listEvents({ kind: "stream.land_covered" }).map((e) => e.payload)).toEqual([{ stream: "s1", pr: 9, sha: "aaa", tasks: ["H1"] }]);
-      // A new push, more tests and other touched files: still the approved plan, no question.
+      // A new push and other touched files: still the approved plan, no question.
       const file = task().plan_path!;
-      writeFileSync(file, HIGH.replace("export.js", "export.js\nformat.js").replace("node --test", "node --test\nnpm run e2e"));
+      writeFileSync(file, HIGH.replace("## Files\nexport.js", "## Files\nexport.js\n- `src/format.js`"));
       expect(planFingerprint(readFileSync(file, "utf8"))).toBe(planFingerprint(HIGH));
       expect(ownerHold(l2, "s1", { ...pr, headSha: "bbb" }, [task()])).toEqual({});
       expect(l2.listQuestions("open")).toEqual([]);
@@ -137,6 +137,22 @@ describe("specs", () => {
     } finally {
       l2.close();
     }
+  });
+
+  it("the plan digest ignores a pure file-path list change, but counts prose under Files or Test plan and new headings (#286 D3)", () => {
+    const HIGH = BASE.replace("## Risk\nlow", "## Risk\nhigh: it changes who can sign releases.") + SPEC;
+    const digest = planFingerprint(HIGH);
+    // Adding or removing bare path lines, in any list style, and whitespace: the same plan.
+    expect(planFingerprint(HIGH.replace("## Files\nexport.js", "## Files\nexport.js\nsrc/format.js\n- `lib/csv/quote.ts`\n*   test/export.test.js"))).toBe(digest);
+    expect(planFingerprint(HIGH.replace("## Files\nexport.js\n", "## Files\n"))).toBe(digest);
+    expect(planFingerprint(HIGH.replace("## Scope\nCSV export.", "## Scope\n  CSV   export.  \n"))).toBe(digest);
+    // The reviewer's probes: each departs from the approved plan.
+    expect(planFingerprint(HIGH.replace("## Files\nexport.js", "## Files\nexport.js\nAlso move signing keys into the release bucket."))).not.toBe(digest);
+    expect(planFingerprint(HIGH.replace("## Files\nexport.js", "## Files\nexport.js — and rewrite the key store"))).not.toBe(digest);
+    expect(planFingerprint(HIGH.replace("node --test", "node --test\nAlso ships key rotation to every user."))).not.toBe(digest);
+    expect(planFingerprint(HIGH.replace("## Files\nexport.js", "## Files\nEverything."))).not.toBe(digest);
+    expect(planFingerprint(HIGH.replace("node --test", "node --test\nnpm run e2e"))).not.toBe(digest);
+    expect(planFingerprint(HIGH.replace("CSV export.", "CSV export.\n### Test plan\nRotate every key and delete the old ones."))).not.toBe(digest);
   });
 
   it("a gate forced after the plan approval is a departure from it; no approval at all still asks (#286 D3)", () => {

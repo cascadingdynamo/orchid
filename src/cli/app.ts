@@ -81,7 +81,7 @@ import { registerDirectionCommands } from "./direction.js";
 import { listGoals, NEXT_RELEASE } from "../direction/goals.js";
 import { getPurpose, withPurposeSection } from "../direction/purpose.js";
 import { recordServes, setFoundBy, type ServesRecord } from "../direction/record.js";
-import { admitAgentTask, judgeServes, markPromoted, noteAgentFinding } from "../direction/serves.js";
+import { admitAgentTask, judgeServes, markPromoted, noteAgentFinding, type Admitted } from "../direction/serves.js";
 import { registerDocsCommands } from "./docs.js";
 import { registerSetupCommands } from "./setup.js";
 import { registerReleaseCommands } from "./release.js";
@@ -746,11 +746,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const parent: string | undefined = opts.parent ?? (me().kind !== "owner" && deps.env.ORCHID_TASK_ID ? deps.env.ORCHID_TASK_ID : undefined);
       let milestone: string | undefined = opts.milestone;
       let serves: ServesRecord | undefined;
-      let admittedTo: { goal: string; parent: string } | undefined;
+      let admittedTo: Admitted | undefined;
       if (agent) {
         const phase = milestone ?? (opts.ref ? roadmapPhaseOf(opts.ref) : undefined);
         const claim = opts.serves ?? (phase ? `goal:${phase}` : undefined);
-        const admitted = admitAgentTask(open().ledger, { serves: claim, repro: opts.repro, observed: opts.observed, wanted: status, milestone: phase, followUp: !!parent, parent, lane: opts.lane, kind: opts.kind });
+        const admitted = admitAgentTask(open().ledger, { serves: claim, repro: opts.repro, observed: opts.observed, wanted: status, milestone: phase, followUp: !!parent, parent, kind: opts.kind });
         if (admitted.note) {
           const actor = deps.env.ORCHID_TASK_ID || whoHere().id;
           deps.err(noteAgentFinding(open().ledger, title, actor, admitted.note));
@@ -796,8 +796,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (parent) checkFollowUpCap(parent);
       // Admitted to planned work under its parent's goal: a notice with Drop, nothing to answer (#286 D2).
       if (admittedTo && open().ledger.getTask(id)?.status === "planned") {
-        open().ledger.logEvent("task.admitted", { task: id, goal: admittedTo.goal, parent: admittedTo.parent }, me().id);
-        deps.err(`${id} is planned work for the goal "${admittedTo.goal}", like ${admittedTo.parent}. The owner gets a notice and can drop it.`);
+        open().ledger.logEvent("task.admitted", { task: id, goal: admittedTo.goal, parent: admittedTo.parent, evidence: admittedTo.evidence }, me().id);
+        deps.err(`${id} is planned work for the goal "${admittedTo.goal}": it fixes a failure in ${admittedTo.parent}'s work (${admittedTo.evidence}). The owner gets a notice and can drop it.`);
       }
       if (status === "planned") draftFor(id);
       // Created straight at ready: fix its Done when lines now, so a later ready move can't take them from a plan the worker edited.

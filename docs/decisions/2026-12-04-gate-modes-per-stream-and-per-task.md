@@ -36,9 +36,14 @@ The owner approves a high-risk plan once. Where the spec gate holds the task (bl
 the spec is written before the plan approval is asked, and that yes approves the spec as well,
 since both are the same file: the spec question is skipped while the plan reads as it did when
 the owner was asked. Landing then needs no new yes: the plan approval covers it until the work
-departs materially from the plan, risk or authority. That means the plan's scope, risk or spec
-sections changed since the owner was asked (a different ## Files list or more tests do not count
-on their own), a gate on the task was forced past after the yes, or no approval is on record.
+departs materially from the plan, risk or authority. That means the plan reads differently from
+when the owner was asked, a gate on the task was forced past after the yes, or no approval is on
+record. The plan is compared as a digest of every line, whitespace aside, headings included
+(`planFingerprint` in src/ledger/spec.ts). Only a bare path line under ## Files is left out, so
+adding or removing a file to touch is not a departure on its own; prose under Files, any change
+to the Test plan and any added heading (a `### Test plan` inside Scope, say) are, since they can
+widen the scope. (Amended after review: the first version left Files and Test plan out entirely,
+so scope written there slipped past the approval.)
 Only then does landing ask, once per head commit, naming what departed. The adversarial review,
 the evidence on the final commit, the protected-file question and the release question are
 unchanged.
@@ -46,10 +51,12 @@ unchanged.
 ## Amended 2026-12-08: what high risk means (#286 D4)
 
 The owner defined high risk proportionately. Work is high risk when it touches security,
-permissions or sandboxing; spending; data loss; publishing; the owner's config or protected
-files; or when it is a consequential, hard-to-reverse architecture change, a compatibility break
-or a data migration, where that is justified. Ordinary engineering work, such as refactors,
-internal changes and tests, is not high risk. The definition lives in one constant
+permissions or sandboxing; spending; publishing; the owner's config or protected files; when it
+can lose data; or when it is a consequential architecture change that is hard to reverse, or a
+compatibility break or data migration that users or their data can't easily undo. "Where
+justified" is part of the definition: a compatibility change or migration that is easy to undo
+is not high risk on that account. Ordinary engineering work, such as refactors, internal changes
+and tests, is not high risk. The definition lives in one constant
 (`HIGH_RISK_MEANS` in src/ledger/gates.ts). The plan template and drafted plans carry it as a
 comment in ## Risk, so it never sets the tier itself, and the approval gate's message repeats it.
 

@@ -67,8 +67,9 @@ export function checkPlan(text: string): PlanCheck {
  * gates use this one definition. High risk is strict and waits for the owner's plan approval.
  */
 export const HIGH_RISK_MEANS =
-  "High risk means it touches security, permissions or sandboxing; spending; data loss; publishing; the owner's config or protected files; " +
-  "or it is a consequential, hard-to-reverse architecture change, a compatibility break or a data migration. " +
+  "High risk means it touches security, permissions or sandboxing; spending; publishing; the owner's config or protected files; " +
+  "or it can lose data; or it is a consequential architecture change that is hard to reverse, " +
+  "or a compatibility break or data migration that users or their data can't easily undo. " +
   "Ordinary engineering (refactors, internal changes, tests) is not high risk.";
 
 export const PLAN_TEMPLATE = `# <task id>: <title>
