@@ -82,4 +82,32 @@ describe("copying the owner's local Claude Code files into a place (#265)", () =
     expect(() => copyOwnerSessionFiles(t.root, t.place)).toThrow(/is a link/);
     expect(execFileSync("ls", ["-A", t.outside], { encoding: "utf8" })).toBe("");
   });
+
+  it("says in one message what to remove when a file's place is a folder", () => {
+    const t = layout();
+    mkdirSync(t.local);
+    writeFileSync(path.join(t.local, "keep.txt"), "x");
+    expect(() => copyOwnerSessionFiles(t.root, t.place)).toThrow(`Orchid could not copy the owner's local Claude Code files into ${t.place}: ${t.local} is a folder; remove it.`);
+    expect(readFileSync(path.join(t.local, "keep.txt"), "utf8")).toBe("x");
+  });
+
+  links("names the link to remove when a folder on the way is a link", () => {
+    const t = layout();
+    const claude = path.join(t.place, ".claude");
+    symlinkSync(t.outside, claude);
+    expect(() => copyOwnerSessionFiles(t.root, t.place)).toThrow(`Orchid could not copy the owner's local Claude Code files into ${t.place}: ${claude} is a link; remove the link at ${claude}.`);
+  });
+
+  it("says why it adds no git exclude lines where .git is a file pointing elsewhere", () => {
+    const t = layout();
+    const gitdir = path.join(t.outside, "gitdir");
+    mkdirSync(path.join(gitdir, "info"), { recursive: true });
+    rmSync(path.join(t.place, ".git"), { recursive: true, force: true });
+    writeFileSync(path.join(t.place, ".git"), `gitdir: ${gitdir}\n`);
+    const r = copyOwnerSessionFiles(t.root, t.place);
+    expect(r.excludeSkipped).toContain(`${path.join(t.place, ".git")} is a file pointing at another git folder`);
+    // Nothing is written outside the place.
+    expect(execFileSync("ls", ["-A", path.join(gitdir, "info")], { encoding: "utf8" })).toBe("");
+    expect(readFileSync(t.local, "utf8")).toBe("Owner notes.\n");
+  });
 });

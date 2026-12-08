@@ -303,6 +303,24 @@ describe("the worker pool (#106)", () => {
     expect(t.ledger.getAgent("wr")!.session_id).toBe(info.session);
   });
 
+  it("refuses to start, with one plain reason and a ledger event, when the owner's files cannot be copied in", async () => {
+    const t = setup();
+    const local = path.join(t.a.worktree_path!, "CLAUDE.local.md");
+    mkdirSync(local);
+    await expect(t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(`Not starting wa: Orchid could not copy the owner's local Claude Code files into ${t.a.worktree_path}: ${local} is a folder; remove it.`);
+    expect(t.ledger.listEvents({ kind: "worker.refused" })[0]!.payload).toMatchObject({ agent: "wa", place: t.a.worktree_path, reason: expect.stringContaining("is a folder; remove it") });
+    expect(t.ledger.getAgent("wa")).toMatchObject({ status: "queued", session_id: null });
+    expect(t.runner.sessions).toHaveLength(0);
+  });
+
+  it("records why a worker's place gets no git exclude lines when its .git is a file", async () => {
+    const t = setup();
+    t.runner.script = () => new Promise(() => {});
+    writeFileSync(path.join(t.a.worktree_path!, ".git"), "gitdir: /nowhere\n");
+    await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+    expect(t.ledger.listEvents({ kind: "worker.git_exclude_skipped" })[0]!.payload).toMatchObject({ agent: "wa", reason: expect.stringContaining("is a file pointing at another git folder") });
+  });
+
   it("puts the agent row back when its session cannot start", async () => {
     const t = setup();
     t.runner.start = () => {

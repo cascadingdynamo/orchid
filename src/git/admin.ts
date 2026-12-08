@@ -69,7 +69,9 @@ export function ensureOrchestratorPlace(root: string, base: string, remote: stri
   } catch {
     makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: "HEAD", own: true, snapshot: snapshotBeforeRemaking(root) });
   }
-  copyOwnerSessionFiles(root, dir);
+  // A clone has a .git folder; were it ever a .git file, the reason no exclude lines went in is said.
+  const { excludeSkipped } = copyOwnerSessionFiles(root, dir);
+  if (excludeSkipped) console.warn(`orchid: ${excludeSkipped}`);
   // Every Claude Code file the session reads exists, so the sandbox can keep each read-only (a
   // denied path that does not exist yet could be created).
   for (const [f, empty] of [["CLAUDE.md", ""], [".mcp.json", '{ "mcpServers": {} }\n']] as const) if (!existsSync(path.join(dir, f))) writeFileSync(path.join(dir, f), empty);
@@ -92,17 +94,43 @@ const OWNER_FILE_EMPTY: Record<string, string> = { [OWNER_SESSION_FILES[0]!]: "{
  * An agent writes its place, so nothing there is trusted: each file is replaced (written beside it,
  * then renamed over it), never written through a link an agent left, and a folder on the way that
  * is a link is refused. Only these two files are copied, and their contents are never logged.
+ *
+ * Throws one message that names what to remove when the place is in the way. Returns why the git
+ * exclude step was skipped, when it was: a `.git` file points at a git folder outside the place,
+ * which Orchid does not write, so the caller records it.
  */
-export function copyOwnerSessionFiles(root: string, dir: string): void {
+export function copyOwnerSessionFiles(root: string, dir: string): { excludeSkipped?: string } {
+  try {
+    return copyInto(root, dir);
+  } catch (err) {
+    throw new Error(`Orchid could not copy the owner's local Claude Code files into ${dir}: ${placeProblem(err)}`);
+  }
+}
+
+/** A file error as what to do about it: Orchid's own refusals already say; a few codes get a fix named. */
+function placeProblem(err: unknown): string {
+  const e = err as NodeJS.ErrnoException & { dest?: string };
+  const where = e.dest ?? e.path;
+  if (where && (e.code === "EACCES" || e.code === "EPERM")) return `${where} cannot be written; give your user write access to it, or remove it.`;
+  return e instanceof Error ? e.message : String(err);
+}
+
+function copyInto(root: string, dir: string): { excludeSkipped?: string } {
   realFolder(path.join(dir, ".claude"));
   for (const f of OWNER_SESSION_FILES) {
     const from = path.join(root, f);
     replaceFile(path.join(dir, f), (tmp) => (existsSync(from) ? copyFileSync(from, tmp, fsConstants.COPYFILE_EXCL) : writeFileSync(tmp, OWNER_FILE_EMPTY[f]!, { flag: "wx" })));
   }
-  // Orchid's places are clones with a .git folder of their own; anything else is left alone.
-  const git = lstatSync(path.join(dir, ".git"), { throwIfNoEntry: false });
-  if (git?.isSymbolicLink()) throw new Error(`${path.join(dir, ".git")} is a link; Orchid writes nothing through it.`);
-  if (!git?.isDirectory()) return;
+  // Orchid's places are clones with a .git folder of their own. A .git file (a linked worktree or a
+  // submodule) points at a git folder outside the place, which Orchid never writes: said, not silent.
+  const dotGit = path.join(dir, ".git");
+  const git = lstatSync(dotGit, { throwIfNoEntry: false });
+  if (git?.isSymbolicLink()) throw new Error(`${dotGit} is a link; remove the link at ${dotGit}, or make the place again.`);
+  if (git?.isFile()) {
+    const lines = OWNER_SESSION_FILES.map((f) => "/" + f.split(path.sep).join("/")).join(" and ");
+    return { excludeSkipped: `${dotGit} is a file pointing at another git folder, which Orchid does not write, so git there is not told to ignore ${lines}. Add them to that repository's info/exclude, or a commit in ${dir} may take them.` };
+  }
+  if (!git?.isDirectory()) return {};
   const info = path.join(dir, ".git", "info");
   realFolder(info);
   const exclude = path.join(info, "exclude");
@@ -111,20 +139,23 @@ export function copyOwnerSessionFiles(root: string, dir: string): void {
   const have = st?.isFile() && st.nlink === 1 ? readFileSync(exclude, "utf8") : "";
   const lines = new Set(have.split(/\r?\n/));
   const add = OWNER_SESSION_FILES.map((f) => "/" + f.split(path.sep).join("/")).filter((l) => !lines.has(l));
-  if (!add.length && st?.isFile() && st.nlink === 1) return;
+  if (!add.length && st?.isFile() && st.nlink === 1) return {};
   replaceFile(exclude, (tmp) => writeFileSync(tmp, `${have}${have && !have.endsWith("\n") ? "\n" : ""}${add.join("\n")}${add.length ? "\n" : ""}`, { flag: "wx" }));
+  return {};
 }
 
 /** Make `dir` a folder if it is missing; refuse one that is a link or a file. */
 function realFolder(dir: string): void {
   const st = lstatSync(dir, { throwIfNoEntry: false });
-  if (st?.isSymbolicLink()) throw new Error(`${dir} is a link; Orchid writes nothing through it.`);
-  if (st && !st.isDirectory()) throw new Error(`${dir} is not a folder; Orchid writes nothing there.`);
+  if (st?.isSymbolicLink()) throw new Error(`${dir} is a link; remove the link at ${dir}.`);
+  if (st && !st.isDirectory()) throw new Error(`${dir} is a file where a folder belongs; remove it.`);
   if (!st) mkdirSync(dir, { recursive: true });
 }
 
 /** Replace `file` with what `write` puts in a new file beside it: a link or hard link at `file` is replaced, not followed. */
 function replaceFile(file: string, write: (tmp: string) => void): void {
+  // A rename never replaces a folder: say so before writing anything.
+  if (lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${file} is a folder; remove it.`);
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.orchid-${process.pid}-${randomBytes(4).toString("hex")}`);
   try {
     write(tmp);
