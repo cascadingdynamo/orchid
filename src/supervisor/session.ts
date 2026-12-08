@@ -75,6 +75,8 @@ export interface StartOptions {
   claudeExecutable?: string;
   /** Tools allowed without asking, in Claude Code rule syntax. */
   allowedTools?: string[];
+  /** The only built-in tools the session has (a reviewer's Read, Grep, Glob, Bash); unset: all of them. */
+  tools?: string[];
   /** Plugin folders to load (Orchid's own plugin), on top of the ones the settings enable. */
   plugins?: string[];
   /**

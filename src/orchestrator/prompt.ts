@@ -40,10 +40,24 @@ function landing(cmd: string, viaPr: boolean): string {
 }
 
 /**
+ * How the orchestrator starts a registered worker. Under `orchid supervise` each worker runs in a
+ * Claude Code session of its own, with its own sandbox and socket (#106); a plain `claude` session
+ * has no daemon to start one, so there it is a subagent.
+ */
+function startWorker(cmd: string, workers: "sessions" | "subagents"): string[] {
+  if (workers === "subagents") return ["  Spawn it with the Agent tool, its type below, and the printed id in the prompt as `[orchid:<id>]`, or the spawn is refused."];
+  return [
+    `  Start it in a session of its own: \`${cmd} agent start <id> --type <type> --prompt - <<'EOF'\` with its brief on the`,
+    "  following lines and EOF last. Its sandbox writes only its own worktree, and its last message comes back to you as a",
+    "  message from Orchid when it finishes. Explore and Plan subagents are fine for reading; Orchid's types never run as subagents.",
+  ];
+}
+
+/**
  * The fresh orchestrator's prompt. The supervisor and the SessionStart hook both
  * build it from the ledger; the old orchestrator never writes it.
  */
-export function buildOrchestratorPrompt(project: Project, config: OrchidConfig): string {
+export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, options: { workers?: "sessions" | "subagents" } = {}): string {
   const { snapshot } = project.snapshot({ reconcile: true });
   const checkpoint = project.ledger.latestCheckpoint();
   const root = project.paths.root;
@@ -62,7 +76,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     "Working rules:",
     `- Ask \`${cmd} next\` what to do; never pick a task yourself. It says which stream to continue, or which`,
     "  stream to open when a slot is free, or why to wait. Work happens in streams: one branch in one worktree,",
-    `  at most one editing agent at a time (\`${cmd} stream open|list|update|note\`). Each worker you spawn reads its`,
+    `  at most one editing agent at a time (\`${cmd} stream open|list|update|note\`). Each worker you start reads its`,
     "  stream's notes file and its task's plan first; tell it so, and tell it to add what it learns with",
     `  \`${cmd} stream note <stream> "..."\`. ${landing(cmd, prRequired(root, config).on)}`,
     `- When \`${cmd} next\` says nothing can start, tell the owner its reason as given: it names the setting that holds work`,
@@ -70,9 +84,9 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     `- Let Orchid make each stream's worktree: \`${cmd} stream open <name> --branch <b> --worktree <name>\` (Orchid makes ${worktreesRoot(root)}/<name>).`,
     "  Agents' commands run in an OS sandbox that cannot add git worktrees,",
     "  write the main checkout or reach other sites than the package registry; see docs/guide/sandbox.md.",
-    `- Before spawning a worker, register it: \`${cmd} agent register --role worker --task <id> [--worktree <path> --branch <b>]\`.`,
-    "  Put the printed id in the Agent tool's prompt as `[orchid:<id>]`, or the spawn is refused. Spawn it with the",
-    "  role subagent from Orchid's plugin: `orchid:implementer` for a task, `orchid:reviewer` at verifying (depth by",
+    `- Before starting a worker, register it: \`${cmd} agent register --role worker --task <id> [--worktree <path> --branch <b>]\`.`,
+    ...startWorker(cmd, options.workers ?? "subagents"),
+    "  Its type is a role from Orchid's plugin: `orchid:implementer` for a task, `orchid:reviewer` at verifying (depth by",
     "  risk), `orchid:diagnoser` for an escalation. The plugin's skills (orchid-plan, orchid-handoff,",
     "  orchid-stream-notes, orchid-bug, orchid-redo-better) teach the formats the gates check; the project's,",
     "  the user's and enabled plugins' skills load too, and your Skill tool lists exactly what loaded.",

@@ -297,6 +297,12 @@ describe("orchid stream open", () => {
 });
 
 describe("one session's sandbox (#106)", () => {
+  it("gives each agent a cache folder directly inside the agents' cache folder, and refuses an id that would leave it", () => {
+    const root = path.join(tempDir(), "proj");
+    expect(sessionCacheDir(root, "worker-1")).toBe(path.join(path.resolve(worktreesRoot(root)), ".agent-cache", "worker-1"));
+    for (const id of ["../../..", "..", ".", "a/b", "a/../..", ""]) expect(() => sessionCacheDir(root, id)).toThrow(/does not name a folder of its own/);
+  });
+
   /** A project with two workers' places, sockets and caches. */
   function layout() {
     const home = tempDir();
@@ -320,6 +326,8 @@ describe("one session's sandbox (#106)", () => {
     expect(s.filesystem.allowWrite).not.toContain(path.join(t.wt, "B"));
     expect(s.filesystem.allowWrite).not.toContain("/tmp");
     expect(s.filesystem.denyWrite).toContain(t.root);
+    // The owner's local Claude Code files Orchid copies into its place stay read-only to it (#265).
+    expect(s.filesystem.denyWrite).toEqual(expect.arrayContaining([path.join(a.place, ".claude", "settings.local.json"), path.join(a.place, "CLAUDE.local.md")]));
     // Its caches and temp files go to its own folders, which exist before it starts.
     expect(plan.env).toMatchObject({ npm_config_cache: path.join(a.cache, "npm"), XDG_CACHE_HOME: a.cache, TMPDIR: a.tmp });
     expect(plan.mkdirs).toEqual(expect.arrayContaining([a.cache, a.tmp]));
