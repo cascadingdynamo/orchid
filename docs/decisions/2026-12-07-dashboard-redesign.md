@@ -82,8 +82,12 @@ and shares it between viewers; `/api/status`, the raw status for tools, is built
 
 - Security for the state button and Stop. Agents run as the owner's user and can reach
   127.0.0.1, so the page carries no secret: an action needs the session cookie (HttpOnly,
-  SameSite=Strict) that a one-time link sets, printed in the owner's terminal at start or by the
-  owner-only `orchid dashboard --link`. It also needs a JSON body, the page's own origin, a
+  SameSite=Strict, 12 hours at most, 2 hours unused) that a one-time link sets. The link is
+  never printed, since `orchid supervise` may run as a service whose output lands in the journal,
+  which agents can read: it is written to `~/.config/orchid/dashboard-link`, a file only the owner
+  can read and the sandbox denies, and `orchid dashboard --open` (the app-menu entry "Orchid
+  dashboard" on Linux) reads it, asking the running dashboard for a new one if needed, and opens
+  the browser. It also needs a JSON body, the page's own origin, a
   loopback Host and no proxy headers, so another website open in the browser can't trigger it;
   other Host names are refused unless allowed with `--dashboard-host`, and read-only there. A hook
   guard denies agents' commands aimed at the port, as defence in depth. Actions go through the same

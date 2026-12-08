@@ -1,13 +1,14 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { isIdle } from "../src/actors/index.js";
-import { printDashboardLink, startDashboard, type DashboardOptions } from "../src/dashboard.js";
+import { LINK_READY, MAX_SESSIONS, printDashboardLink, startDashboard, type DashboardOptions } from "../src/dashboard.js";
+import { linkRequestFile } from "../src/dashboard-link.js";
 import { ORCHID_ICON_SVG } from "../src/dashboard-icon.js";
 import { startDaemon, type Daemon } from "../src/daemon.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
-import { tempRepo } from "./helpers.js";
+import { tempDir, tempRepo } from "./helpers.js";
 
 let cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -15,20 +16,21 @@ afterEach(async () => {
   cleanup = [];
 });
 
-async function serve(opts: DashboardOptions = {}, supervise = true): Promise<{ daemon: Daemon; base: string; port: number; server: Server; log: string[] }> {
+async function serve(opts: DashboardOptions = {}, supervise = true): Promise<{ daemon: Daemon; base: string; port: number; server: Server; log: string[]; file: string }> {
   const daemon = await startDaemon({ projects: [{ name: "app", root: tempRepo(), supervise }], runner: new FakeSessionRunner(), log: () => {}, watchMs: 0 });
   const log: string[] = [];
-  const server = await startDashboard(daemon.projects, 0, "127.0.0.1", undefined, { log: (l) => log.push(l), ...opts });
+  const file = path.join(tempDir(), "orchid", "dashboard-link");
+  const server = await startDashboard(daemon.projects, 0, "127.0.0.1", undefined, { log: (l) => log.push(l), linkFile: file, requestPollMs: 20, ...opts });
   cleanup.push(async () => {
     server.close();
     await daemon.stop();
   });
   const port = (server.address() as { port: number }).port;
-  return { daemon, server, port, base: `http://127.0.0.1:${port}`, log };
+  return { daemon, server, port, base: `http://127.0.0.1:${port}`, log, file };
 }
 
-/** The one-time link the dashboard printed last, as the owner's terminal shows it. */
-const lastLink = (log: string[]) => /(http:\/\/127\.0\.0\.1:\d+\/\?t=[\w-]+)/.exec(log.filter((l) => l.includes("?t=")).at(-1) ?? "")?.[1];
+/** The one-time link in the dashboard's link file, as `orchid dashboard --open` reads it; undefined when the file is gone. */
+const lastLink = (file: string) => (existsSync(file) ? readFileSync(file, "utf8").trim() : undefined);
 
 /** Open a one-time link as the browser does: the cookie it sets ("name=value"), or undefined. */
 async function exchange(link: string): Promise<{ status: number; location: string | null; setCookie: string | null; cookie?: string }> {
@@ -37,8 +39,8 @@ async function exchange(link: string): Promise<{ status: number; location: strin
   return { status: res.status, location: res.headers.get("location"), setCookie, cookie: setCookie?.split(";")[0] };
 }
 
-async function signIn(log: string[]): Promise<string> {
-  const { cookie } = await exchange(lastLink(log)!);
+async function signIn(file: string): Promise<string> {
+  const { cookie } = await exchange(lastLink(file)!);
   return cookie!;
 }
 
@@ -83,16 +85,31 @@ describe("dashboard server", () => {
     expect((await (await fetch(`${base}/api/view`)).json()).title).toBe("app");
   });
 
-  it("prints a one-time link at start; opening it sets a session cookie and drops the code from the address", async () => {
-    const { base, log } = await serve();
-    const link = lastLink(log)!;
-    expect(link).toMatch(new RegExp(`^${base}/\\?t=`));
+  it("writes a one-time link at start, to a file only you can read, and prints none", async () => {
+    const { base, file, log } = await serve();
+    const link = lastLink(file)!;
+    expect(link).toMatch(new RegExp(`^${base}/\\?t=[\\w-]+$`));
+    expect(readFileSync(file, "utf8")).toBe(`${link}\n`);
+    if (process.platform !== "win32") {
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
+    }
+    // supervise's output may land in a journal agents can read: it only says the link is ready.
+    expect(log).toEqual([LINK_READY]);
+    expect(log.join("\n")).not.toContain("?t=");
+  });
+
+  it("opening the link sets a session cookie, drops the code from the address and deletes the file", async () => {
+    const { base, file } = await serve();
+    const link = lastLink(file)!;
     const first = await exchange(link);
     expect(first.status).toBe(303);
     expect(first.location).toBe("/");
     expect(first.setCookie).toMatch(/HttpOnly/);
     expect(first.setCookie).toMatch(/SameSite=Strict/);
     expect(first.setCookie).toMatch(/Path=\//);
+    expect(first.setCookie).toMatch(/Max-Age=43200/);
+    expect(existsSync(file)).toBe(false);
     // With the cookie the state button works; the page itself carries no secret.
     const html = await (await fetch(`${base}/`, { headers: { cookie: first.cookie! } })).text();
     expect(html).not.toContain('class="state" type="button" data-state="active" disabled');
@@ -106,33 +123,125 @@ describe("dashboard server", () => {
 
   it("lets a one-time link expire", async () => {
     let now = Date.parse("2026-12-07T12:00:00Z");
-    const { log } = await serve({ now: () => now });
+    const { file } = await serve({ now: () => now });
     now += 11 * 60_000;
-    expect((await exchange(lastLink(log)!)).setCookie).toBeNull();
+    expect((await exchange(lastLink(file)!)).setCookie).toBeNull();
   });
 
-  it("mints a fresh link on request, printed where the dashboard prints, never returned", async () => {
-    const { base, log } = await serve();
-    const before = lastLink(log);
+  it("deletes the link file when the link expires", async () => {
+    const { file } = await serve({ linkMs: 60 });
+    expect(existsSync(file)).toBe(true);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("refuses a wrong code and keeps the right one working", async () => {
+    const { base, file } = await serve();
+    const wrong = await exchange(`${base}/?t=${"A".repeat(32)}`);
+    expect(wrong.status).toBe(303);
+    expect(wrong.setCookie).toBeNull();
+    expect(existsSync(file)).toBe(true);
+    expect((await exchange(lastLink(file)!)).cookie).toBeDefined();
+  });
+
+  it("never redeems a link through a proxy or at another host name", async () => {
+    const { port, file } = await serve({ allowHosts: ["box.tail1234.ts.net"] });
+    const pathOf = new URL(lastLink(file)!).pathname + new URL(lastLink(file)!).search;
+    const proxied = await raw(port, { path: pathOf, headers: { host: `127.0.0.1:${port}`, "x-forwarded-for": "100.64.0.2" } });
+    expect(proxied.headers["set-cookie"]).toBeUndefined();
+    const named = await raw(port, { path: pathOf, headers: { host: "box.tail1234.ts.net", "x-forwarded-for": "100.64.0.2" } });
+    expect(named.headers["set-cookie"]).toBeUndefined();
+    expect((await raw(port, { path: pathOf, headers: { host: `evil.example:${port}` } })).status).toBe(403);
+    // Still unused, so this machine's own browser can open it.
+    expect((await exchange(lastLink(file)!)).cookie).toBeDefined();
+  });
+
+  it("mints a fresh link on request, replacing the file, never returned", async () => {
+    const { file } = await serve();
+    const before = lastLink(file)!;
     expect(printDashboardLink()).toBe(true);
-    const fresh = lastLink(log)!;
+    const fresh = lastLink(file)!;
     expect(fresh).not.toBe(before);
+    // One link at a time: the replaced one no longer works.
+    expect((await exchange(before)).setCookie).toBeNull();
     expect((await exchange(fresh)).cookie).toBeDefined();
-    expect(base).toBeTruthy();
   });
 
-  it("without the cookie the page is read-only and says to open the link from the terminal", async () => {
+  it("answers `orchid dashboard --open`'s request file with a new link", async () => {
+    const { file } = await serve();
+    await exchange(lastLink(file)!);
+    expect(existsSync(file)).toBe(false);
+    writeFileSync(linkRequestFile(file), "1\n");
+    for (let i = 0; i < 50 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 20));
+    expect(lastLink(file)).toMatch(/\?t=/);
+    expect(existsSync(linkRequestFile(file))).toBe(false);
+  });
+
+  it("closed, deletes the link file and mints no more", async () => {
+    const { server, file } = await serve();
+    server.close();
+    expect(existsSync(file)).toBe(false);
+    expect(printDashboardLink()).toBe(false);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("ends a session after 2 hours unused or 12 hours in all, and says so", async () => {
+    let now = Date.parse("2026-12-07T08:00:00Z");
+    const { base, file, daemon } = await serve({ now: () => now, linkMs: 60_000 });
+    const ledger = daemon.projects[0]!.project.ledger;
+    const cookie = await signIn(file);
+    const post = (a: string) => action(base, { project: "app", action: a }, { cookie, origin: base });
+    // Used every 90 minutes it lasts, up to 12 hours.
+    for (let i = 0; i < 7; i++) {
+      now += 90 * 60_000;
+      expect((await post(i % 2 ? "active" : "idle")).status, `step ${i}`).toBe(200);
+    }
+    now += 90 * 60_000;
+    const ended = await post("active");
+    expect(ended.status).toBe(403);
+    expect(await ended.text()).toBe("Your session ended. Open the dashboard again from the app menu.");
+    // Idle: 2 hours without use ends it.
+    printDashboardLink();
+    const second = await signIn(file);
+    now += 2 * 60 * 60_000 + 1;
+    expect((await action(base, { project: "app", action: "idle" }, { cookie: second, origin: base })).status).toBe(403);
+    expect(ledger).toBeTruthy();
+  });
+
+  it("keeps a bounded number of sessions, dropping the oldest", async () => {
+    const { base, file } = await serve();
+    const cookies: string[] = [];
+    for (let i = 0; i < MAX_SESSIONS + 1; i++) {
+      printDashboardLink();
+      cookies.push(await signIn(file));
+    }
+    const status = async (cookie: string) => (await action(base, { project: "app", action: "active" }, { cookie, origin: base })).status;
+    expect(await status(cookies[0]!)).toBe(403);
+    expect(await status(cookies.at(-1)!)).toBe(200);
+  });
+
+  it("follows a login change on each view it builds", async () => {
+    let kind: "api" | "subscription" = "subscription";
+    const { base } = await serve({ cacheMs: 0, login: () => kind });
+    const before = JSON.stringify(await (await fetch(`${base}/api/view`)).json());
+    kind = "api";
+    const after = JSON.stringify(await (await fetch(`${base}/api/view`)).json());
+    expect(before).not.toContain("API budget");
+    expect(after).toContain("API budget");
+  });
+
+  it("without the cookie the page is read-only and says to open it from the app menu", async () => {
     const { base } = await serve({ onStop: () => {} });
     const html = await (await fetch(`${base}/`)).text();
     expect(html).toContain('data-state="active" disabled');
-    expect(html).toContain("open the dashboard link printed in the terminal");
+    expect(html).toContain("Read-only: open the dashboard from Orchid dashboard in your app menu, or run <code>orchid dashboard --open</code>.");
     expect(html).not.toContain("Stop Orchid…");
     expect(html).not.toContain("orchid-token");
   });
 
   it("turns Idle on and off from the state button, as the owner, through the shared layer", async () => {
-    const { daemon, base, log } = await serve({ cacheMs: 60_000 });
-    const cookie = await signIn(log);
+    const { daemon, base, file } = await serve({ cacheMs: 60_000 });
+    const cookie = await signIn(file);
     const ledger = daemon.projects[0]!.project.ledger;
     const res = await action(base, { project: "app", action: "idle" }, { cookie, origin: base });
     expect(res.status).toBe(200);
@@ -151,16 +260,17 @@ describe("dashboard server", () => {
     expect(isIdle(ledger)).toBe(false);
   });
 
-  it("refuses a local agent that reads the page and posts as the owner", async () => {
+  it("refuses a post without a session cookie, whatever it read from the page", async () => {
     const { daemon, base } = await serve({ onStop: () => {} });
     const ledger = daemon.projects[0]!.project.ledger;
-    // node -e "fetch('http://127.0.0.1:7420/')": the page has no secret to take.
+    // The page has no secret to take; the only way in is the link in a file only the owner can read.
     const html = await (await fetch(`${base}/`)).text();
     const meta = /<meta name="orchid-token" content="([^"]*)">/.exec(html)?.[1] ?? "";
     expect(meta).toBe("");
     for (const act of ["idle", "stop"]) {
       const res = await action(base, { project: "app", action: act }, { "x-orchid-token": meta });
       expect(res.status, act).toBe(403);
+      expect(await res.text(), act).toBe("Open the dashboard from the app menu first, then try again.");
     }
     expect(isIdle(ledger)).toBe(false);
     daemon.checkOwners();
@@ -168,8 +278,8 @@ describe("dashboard server", () => {
   });
 
   it("refuses an action without the cookie, from another origin, another host name or through a proxy", async () => {
-    const { daemon, base, port, log } = await serve();
-    const cookie = await signIn(log);
+    const { daemon, base, port, file } = await serve();
+    const cookie = await signIn(file);
     const ledger = daemon.projects[0]!.project.ledger;
     expect((await action(base, { project: "app", action: "idle" }, {})).status).toBe(403);
     expect((await action(base, { project: "app", action: "idle" }, { cookie: `${cookie.split("=")[0]}=wrong` })).status).toBe(403);
@@ -204,10 +314,10 @@ describe("dashboard server", () => {
   });
 
   it("never puts the cookie or a code in the view or the raw status", async () => {
-    const { base, log } = await serve();
-    const link = lastLink(log)!;
+    const { base, file } = await serve();
+    const link = lastLink(file)!;
     const code = new URL(link).searchParams.get("t")!;
-    const cookie = await signIn(log);
+    const cookie = await signIn(file);
     const value = cookie.split("=")[1]!;
     for (const path of ["/api/view", "/api/status", "/"]) {
       const text = await (await fetch(`${base}${path}`, { headers: { cookie } })).text();
@@ -226,8 +336,8 @@ describe("dashboard server", () => {
   });
 
   it("refuses OPTIONS and an oversized body", async () => {
-    const { base, log } = await serve();
-    const cookie = await signIn(log);
+    const { base, file } = await serve();
+    const cookie = await signIn(file);
     expect((await fetch(`${base}/api/action`, { method: "OPTIONS" })).status).toBe(405);
     expect((await fetch(`${base}/`, { method: "OPTIONS" })).status).toBe(405);
     const big = await fetch(`${base}/api/action`, { method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify({ project: "app", action: "idle", pad: "x".repeat(10_000) }) });
@@ -242,21 +352,21 @@ describe("dashboard server", () => {
   it("stops Orchid through the handler it was given, and refuses Stop without one", async () => {
     let stops = 0;
     const withStop = await serve({ onStop: () => stops++ });
-    const cookie = await signIn(withStop.log);
+    const cookie = await signIn(withStop.file);
     expect((await action(withStop.base, { project: "app", action: "stop" }, { cookie })).status).toBe(202);
     await new Promise((r) => setTimeout(r, 10));
     expect(stops).toBe(1);
 
     const without = await serve();
-    const other = await signIn(without.log);
+    const other = await signIn(without.file);
     const html = await (await fetch(`${without.base}/`, { headers: { cookie: other } })).text();
     expect(html).not.toContain("Stop Orchid…");
     expect((await action(without.base, { project: "app", action: "stop" }, { cookie: other })).status).toBe(409);
   });
 
   it("refuses unknown projects and actions, and Idle where no orchestrator runs", async () => {
-    const { base, log } = await serve({}, false);
-    const cookie = await signIn(log);
+    const { base, file } = await serve({}, false);
+    const cookie = await signIn(file);
     expect((await action(base, { project: "nope", action: "idle" }, { cookie })).status).toBe(404);
     expect((await action(base, { project: "app", action: "explode" }, { cookie })).status).toBe(400);
     expect((await action(base, { project: "app", action: "idle" }, { cookie })).status).toBe(409);

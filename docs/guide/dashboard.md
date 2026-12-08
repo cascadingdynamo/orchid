@@ -4,10 +4,9 @@
 
 ## What it shows
 
-`orchid supervise --dashboard 7420` serves a status page on `http://127.0.0.1:7420`. As it
-starts, it prints a one-time link in that terminal, like `http://127.0.0.1:7420/?t=...`: open it
-in your browser on the same machine to use the state button (see
-[Opening it](#opening-it)). The page answers three questions, top to bottom: is anything waiting
+`orchid supervise --dashboard 7420` serves a status page on `http://127.0.0.1:7420`. To use its
+state button, open it from **Orchid dashboard** in your app menu, or run `orchid dashboard --open`
+(see [Opening it](#opening-it)). The page answers three questions, top to bottom: is anything waiting
 on me, is everything healthy, what's moving.
 The design and its reasons are in
 [the dashboard redesign](../decisions/2026-12-07-dashboard-redesign.md).
@@ -44,24 +43,46 @@ nothing new, as `/orchid idle` does ([Idle](actors.md#idle)); "Active" ends it, 
 then stops agents, saves their work and exits, as Ctrl+C does. Start it again with
 `orchid supervise`.
 
-If an action does not go through, a short notice under the button says to reload the page.
+If an action does not go through, a short notice under the button says why, for example "Your
+session ended. Open the dashboard again from the app menu.", or to reload the page.
 
 ## Opening it
 
 Agents run as your user and can reach `127.0.0.1` too, so the page itself never carries a secret
 and a plain request cannot act. The state button works only in a browser holding the session
-cookie a one-time link sets:
+cookie a one-time link sets, and that link is never printed: `orchid supervise` often runs as a
+service whose output goes to the system journal, and agents can read the journal.
 
-- `orchid supervise --dashboard 7420` prints the link in its terminal as it starts. Open it on the
-  same machine. It works once, within 10 minutes; Orchid swaps the code for a cookie (HttpOnly,
-  SameSite=Strict) and takes you to the page without the code in the address. The cookie lasts
-  until you close the browser or Orchid restarts.
-- For a new link, run `orchid dashboard --link`. It is owner-only: while Orchid runs agents it asks
-  you in Discord first, as every owner-only terminal command does, and once you press Run the new
-  link is printed in the terminal where `orchid supervise` runs, never in Discord or the ledger.
+- **Orchid dashboard** in your app menu opens the page in your browser, signed in. It runs
+  `orchid dashboard --open`, which you can also run yourself.
+- `orchid dashboard --open` reads the link from `~/.config/orchid/dashboard-link`; when there is
+  no live link it asks the running dashboard for a new one, then opens your browser. It prints
+  nothing secret, and it refuses to run for an agent.
+- The link file is readable only by you (folder 0700, file 0600; on Windows it sits in your
+  private `%APPDATA%\orchid` folder) and holds one line. The dashboard writes it as it starts and
+  when asked, replacing the last one, and deletes it when the link is used, when it expires and when
+  Orchid stops. `~/.config/orchid` is closed to agents: the sandbox denies reading it, and
+  restricted mode and the Read tools refuse it ([What is enforced](authority.md#what-is-enforced)).
+- A link works once, within 10 minutes; Orchid swaps the code for a cookie (HttpOnly,
+  SameSite=Strict) and takes you to the page without the code in the address. The session lasts
+  12 hours at most and ends after 2 hours without use, or when Orchid restarts; then open the
+  dashboard again from the app menu.
+- `orchid dashboard --link` writes a new link to the file. It is owner-only: while Orchid runs
+  agents it asks you in Discord first, as every owner-only terminal command does.
 
-Without the cookie the page is read-only: the button is disabled and the footer says to open the
-link from your terminal.
+`orchid setup` adds the app-menu entry on Linux
+(`~/.local/share/applications/orchid-dashboard.desktop`, with the Orchid icon); add it again any
+time with `orchid dashboard --install-launcher`. It runs Orchid with the full paths of node and
+Orchid, since an app menu often lacks your terminal's PATH. On macOS and Windows there is no
+app-menu entry yet: run `orchid dashboard --open`.
+
+Without a session the page is read-only: the button is disabled and the footer says to open the
+dashboard from the app menu.
+
+Browsers scope cookies by host name, not by port: any other page on `127.0.0.1` (a dev server an
+agent started on `127.0.0.1:3000`, say) receives the dashboard's cookie when you open that page in
+the same browser. The cookie only works on the dashboard, and the session times out, but avoid
+opening agents' local pages in the browser you use the dashboard from while a session is live.
 
 Any website open in your browser can send requests to `127.0.0.1` as well, so an action is also
 refused unless it comes as JSON, from the page's own origin, at `127.0.0.1`, `localhost` or

@@ -12,16 +12,29 @@ import { renderPage, renderRegions } from "./dashboard-page.js";
 import { buildView, type DashboardView } from "./dashboard-view.js";
 import type { LoginKind } from "./supervisor/auth.js";
 import { DASHBOARD_PORT_SETTING } from "./hooks/dashboard-guard.js";
+import { existsSync } from "node:fs";
+import { LINK_MS, linkRequestFile, readLiveLink, removeFile, writeLinkFile } from "./dashboard-link.js";
+
+export { LINK_MS };
 
 export interface DashboardOptions {
   /** Stop Orchid: the same sequence as Ctrl+C (stop agents, save, exit). Without it the page offers no Stop. */
   onStop?: () => void;
   /** How long one built view is shared between viewers (default 10 s; the page asks every 15 s). */
   cacheMs?: number;
-  /** Where the one-time links are printed: the owner's terminal running `orchid supervise`. */
+  /** Where the dashboard says it is ready (`orchid supervise`'s output). Never given a link. */
   log?: (line: string) => void;
-  /** How Claude Code is logged in, for the health badges (src/dashboard-view.ts). */
-  login?: LoginKind;
+  /**
+   * The file the one-time link is written to (src/dashboard-link.ts; ~/.config/orchid/dashboard-link
+   * in `orchid supervise`). Without it no link is written anywhere.
+   */
+  linkFile?: string;
+  /** How long a one-time link works (default LINK_MS). */
+  linkMs?: number;
+  /** How often the dashboard looks for a request for a new link (default 250 ms). */
+  requestPollMs?: number;
+  /** How Claude Code is logged in, for the health badges (src/dashboard-view.ts); a function is asked on each build. */
+  login?: LoginKind | (() => LoginKind | undefined);
   /** Other names the page may be read by, such as a Tailscale name (`--dashboard-host`). Read-only. */
   allowHosts?: string[];
   /** The clock, for tests. */
@@ -33,17 +46,24 @@ export const DASHBOARD_OWNER_LABEL = "owner (dashboard)";
 const ACTIONS = ["idle", "active", "stop"] as const;
 type Action = (typeof ACTIONS)[number];
 const TEXT = "text/plain; charset=utf-8";
-/** How long a one-time link works. */
-export const LINK_MS = 10 * 60_000;
 const MAX_BODY = 4096;
+/** A session ends 12 hours after the link was opened, or after 2 hours without an action or a page load. */
+export const SESSION_MS = 12 * 60 * 60_000;
+export const SESSION_IDLE_MS = 2 * 60 * 60_000;
+/** The most sessions kept; opening one more drops the oldest. */
+export const MAX_SESSIONS = 8;
+/** What the owner line says when Orchid supervise starts a dashboard: the link itself is never printed. */
+export const LINK_READY = "Dashboard link ready: run `orchid dashboard --open`, or use Orchid dashboard in your app menu.";
+const SESSION_ENDED = "Your session ended. Open the dashboard again from the app menu.";
+const NOT_SIGNED_IN = "Open the dashboard from the app menu first, then try again.";
 
 /** The dashboard this process runs, for `orchid dashboard --link` run here by the owner's Discord Run. */
 let running: { link: () => void } | undefined;
 
 /**
- * Print a fresh one-time link where the running dashboard prints (the owner's terminal), never
- * returning it, so a command whose output reaches the ledger or Discord cannot leak it. False when
- * no dashboard runs in this process.
+ * Write a fresh one-time link to the running dashboard's link file, never returning it, so a
+ * command whose output reaches the ledger or Discord cannot leak it. False when no dashboard runs
+ * in this process.
  */
 export function printDashboardLink(): boolean {
   if (!running) return false;
@@ -58,8 +78,11 @@ export function printDashboardLink(): boolean {
  *
  * Its one control is the state button (Idle, Active, Stop). Agents run as the owner's user and can
  * reach 127.0.0.1, so no plain request may act: an action needs the session cookie a one-time link
- * sets. The link is printed in the owner's terminal at start (and by `orchid dashboard --link`,
- * owner-only); it works once, for LINK_MS. Any website open in the browser can send requests to
+ * sets. The link is never printed (a service's output lands in the journal, which agents can
+ * read): it is written to the link file only the owner can read, at start, when `orchid dashboard
+ * --open` asks for one, and by `orchid dashboard --link` (owner-only). It works once, for LINK_MS,
+ * and the file goes when it is used, when it expires and when the server closes. A session lasts
+ * SESSION_MS at most, SESSION_IDLE_MS unused. Any website open in the browser can send requests to
  * 127.0.0.1 too, so an action also needs a JSON body (a cross-site form cannot send one), no
  * foreign Origin, and this machine's loopback name with no proxy in between. Other names are
  * refused, except the allowed ones, which get the page read-only. Answering questions from the
@@ -68,36 +91,65 @@ export function printDashboardLink(): boolean {
 export function startDashboard(projects: RunningProject[], port: number, host = "127.0.0.1", jobs?: JobQueue, options: DashboardOptions = {}): Promise<Server> {
   const now = options.now ?? Date.now;
   const log = options.log ?? (() => {});
+  const linkMs = options.linkMs ?? LINK_MS;
+  const linkFile = options.linkFile;
+  const login = typeof options.login === "function" ? options.login : () => options.login as LoginKind | undefined;
   const allowed = new Set((options.allowHosts ?? []).map((h) => h.toLowerCase()));
   const cacheMs = options.cacheMs ?? 10_000;
-  /** Unused one-time codes and when each stops working. */
-  const codes: { code: Buffer; until: number }[] = [];
-  /** Session cookie values handed out by this start. */
-  const sessions: Buffer[] = [];
+  /** The unused one-time code, if any, and when it stops working: one at a time, as the file holds one. */
+  let pending: { code: Buffer; until: number; timer: NodeJS.Timeout } | undefined;
+  /** Sessions handed out by this start: the cookie value, when it began and when it was last used. */
+  const sessions: { value: Buffer; started: number; used: number }[] = [];
+  let requestTimer: NodeJS.Timeout | undefined;
   let cookieName = "orchid_dashboard";
   let address = "";
   let cached: DashboardView | undefined;
   let interactions = 0;
   const view = (): DashboardView => {
-    if (!cached || Date.now() - cached.builtAt >= cacheMs) cached = buildView(projects, jobs, undefined, options.login);
+    if (!cached || Date.now() - cached.builtAt >= cacheMs) cached = buildView(projects, jobs, undefined, login());
     return cached;
   };
   const fresh = () => {
     cached = undefined;
     return view();
   };
+  /** Forget the unused code and delete the link file. */
+  const dropLink = () => {
+    if (pending) clearTimeout(pending.timer);
+    pending = undefined;
+    if (linkFile) removeFile(linkFile);
+  };
+  /** A new one-time code, replacing the last: written to the link file, never printed or returned. */
   const link = () => {
-    const t = now();
-    for (let i = codes.length - 1; i >= 0; i--) if (codes[i]!.until <= t) codes.splice(i, 1);
+    dropLink();
     const code = randomBytes(24).toString("base64url");
-    codes.push({ code: Buffer.from(code), until: t + LINK_MS });
-    log(`To use the dashboard's state button, open this link once in your browser on this machine (it works once, within ${LINK_MS / 60_000} minutes): ${address}/?t=${code}`);
+    // Expired, the code goes and so does the file.
+    const timer = setTimeout(dropLink, linkMs);
+    timer.unref();
+    pending = { code: Buffer.from(code), until: now() + linkMs, timer };
+    if (linkFile) writeLinkFile(linkFile, `${address}/?t=${code}`);
   };
-  /** Whether the request carries a session cookie from this start. */
-  const signedIn = (req: IncomingMessage) => {
+  /** `orchid dashboard --open` asked for a link: a request file appeared beside the link file. */
+  const answerRequest = () => {
+    if (!linkFile || !existsSync(linkRequestFile(linkFile))) return;
+    removeFile(linkRequestFile(linkFile));
+    if (!readLiveLink(linkFile) || !pending) link();
+  };
+  /** The session the request's cookie names, judged: "ok", "ended" (it had one), or "none". */
+  const session = (req: IncomingMessage): "ok" | "ended" | "none" => {
     const given = cookieValue(req.headers.cookie, cookieName);
-    return given !== undefined && sessions.some((s) => sameSecret(given, s));
+    if (given === undefined) return "none";
+    const t = now();
+    for (let i = sessions.length - 1; i >= 0; i--) {
+      const s = sessions[i]!;
+      if (t - s.started >= SESSION_MS || t - s.used >= SESSION_IDLE_MS) sessions.splice(i, 1);
+    }
+    const s = sessions.find((x) => sameSecret(given, x.value));
+    if (!s) return "ended";
+    s.used = t;
+    return "ok";
   };
+  const signedIn = (req: IncomingMessage) => session(req) === "ok";
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const [url, query = ""] = (req.url ?? "/").split("?");
@@ -125,12 +177,14 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
     if (code !== null) {
       // A one-time link: trade the code for a session cookie, then drop the code from the address.
       const headers: Record<string, string> = { location: "/", "cache-control": "no-store", "referrer-policy": "no-referrer" };
-      const i = localRequest(req) ? codes.findIndex((c) => c.until > now() && sameSecret(code, c.code)) : -1;
-      if (i >= 0) {
-        codes.splice(i, 1);
-        const session = randomBytes(32).toString("base64url");
-        sessions.push(Buffer.from(session));
-        headers["set-cookie"] = `${cookieName}=${session}; HttpOnly; SameSite=Strict; Path=/`;
+      if (localRequest(req) && pending && pending.until > now() && sameSecret(code, pending.code)) {
+        // Used, the code and its file go.
+        dropLink();
+        const value = randomBytes(32).toString("base64url");
+        const t = now();
+        sessions.push({ value: Buffer.from(value), started: t, used: t });
+        if (sessions.length > MAX_SESSIONS) sessions.splice(0, sessions.length - MAX_SESSIONS);
+        headers["set-cookie"] = `${cookieName}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}`;
       }
       res.writeHead(303, headers);
       res.end();
@@ -151,7 +205,7 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
 
   async function act(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.method !== "POST") return send(res, 405, TEXT, "Method not allowed");
-    const refused = actionRefusal(req) ?? (signedIn(req) ? undefined : "Refused: open the dashboard link printed in your terminal, then reload the page.");
+    const refused = actionRefusal(req) ?? { ok: undefined, ended: SESSION_ENDED, none: NOT_SIGNED_IN }[session(req)];
     if (refused) return send(res, 403, TEXT, refused);
     let text: string;
     try {
@@ -199,6 +253,8 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
   const close = server.close.bind(server);
   server.close = ((cb?: (err?: Error) => void) => {
     if (running === me) running = undefined;
+    clearInterval(requestTimer);
+    dropLink();
     return close(cb);
   }) as typeof server.close;
   return new Promise((resolve, reject) => {
@@ -211,6 +267,13 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
       for (const p of projects) p.project.ledger.setSetting(DASHBOARD_PORT_SETTING, String(actual));
       running = me;
       link();
+      if (linkFile) {
+        // A request left over from before this start is answered by the link just written.
+        removeFile(linkRequestFile(linkFile));
+        requestTimer = setInterval(answerRequest, options.requestPollMs ?? 250);
+        requestTimer.unref();
+      }
+      log(LINK_READY);
       resolve(server);
     });
   });
