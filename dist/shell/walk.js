@@ -172,16 +172,20 @@ function walkCommand(cmd, at, w, depth) {
         }
         words = words.slice(words[0].text === "function" ? 2 : 1);
     }
-    const local = { ...clone(at) };
+    const local = { ...clone(at), prefix: [] };
     for (let guard = 0; words.length; guard++) {
         if (guard >= 20)
             return w.unsure("deep");
         for (let set = assignmentWord(words[0]?.text ?? ""); set; set = assignmentWord(words[0]?.text ?? "")) {
-            const text = words.shift().text;
-            const value = text.slice(text.indexOf("=") + 1);
-            // `PATH[0]=x` and `PATH+=x` set PATH too; a subscript's own arithmetic (`a[HOME=1]=x`) sets HOME.
-            for (const name of set)
+            const word = words.shift();
+            const value = word.text.slice(word.text.indexOf("=") + 1);
+            // `PATH[0]=x` and `PATH+=x` set PATH too; a subscript's own arithmetic (`a[HOME=1]=x`) sets
+            // HOME, and so does an expansion in the value (`x=$((HOME=1))`).
+            const names = word.dynamic ? [...set, ...expansionAssignments(word.text)] : set;
+            for (const name of names)
                 local.env[name] = value;
+            if (/^[A-Za-z_]\w*\+?=/.test(word.text) && !Object.hasOwn(at.env, set[0]) && names.length === 1)
+                local.prefix.push(set[0]);
         }
         // A bare assignment (`PATH=x; git ...`) sets the shell's own variable: an exported one (PATH,
         // HOME) reaches every command after it, so later commands see it as theirs (#164 review).
@@ -200,8 +204,14 @@ function walkCommand(cmd, at, w, depth) {
             let i = 1;
             for (; i < words.length; i++) {
                 const a = words[i].text;
-                if (a === "-S" || a === "--split-string")
-                    return script(words.slice(i + 1), local, w, depth);
+                // `-S 'a b'`, `-S'a b'`, `-vS'a b'` and `--split-string='a b'`: env splits the string into
+                // more of its own arguments (`-u NAME`, `NAME=v`, the command), so it is read as `env a b ...`.
+                const ENV = { text: "env", dynamic: false };
+                if (a === "-S" || a === "--split-string" || /^-[a-zA-Z0-9]*S$/.test(a))
+                    return script([ENV, ...words.slice(i + 1)], local, w, depth);
+                const split = /^--split-string=([\s\S]*)$/.exec(a) ?? /^-[a-zA-Z0-9]*?S([\s\S]+)$/.exec(a);
+                if (split)
+                    return script([ENV, { text: split[1], dynamic: words[i].dynamic }, ...words.slice(i + 1)], local, w, depth);
                 if (a === "-C" || a === "--chdir")
                     local.dir = expandPath(local.dir, words[++i]?.text ?? "");
                 else if (a === "-u" || a === "--unset")
@@ -273,25 +283,73 @@ function nameOperand(text) {
     if (/[$`]/.test(text))
         return [UNKNOWN_VARIABLE];
     const m = /^([A-Za-z_]\w*)(?:\[(.*)\])?$/s.exec(text);
-    return m ? [m[1], ...arithmeticAssignments(m[2] ?? "")] : [];
+    return m ? [m[1], ...arithmeticNames(m[2] ?? "")] : [];
 }
-/** A `NAME=value` word (`NAME[i]=v` and `NAME+=v` too): the variables it sets, the subscript's arithmetic included; undefined for any other word. */
+/** A `NAME=value` word (`NAME[i]=v`, `NAME[a[i]]=v` and `NAME+=v` too): the variables it sets, the subscript's arithmetic included; undefined for any other word. */
 export function assignmentWord(text) {
-    const m = /^([A-Za-z_]\w*)(?:\[([^\]]*)\])?\+?=/.exec(text);
-    return m ? [m[1], ...arithmeticAssignments(m[2] ?? "")] : undefined;
+    const name = /^[A-Za-z_]\w*/.exec(text)?.[0];
+    if (!name)
+        return undefined;
+    let i = name.length;
+    let subscript;
+    if (text[i] === "[") {
+        let depth = 0;
+        let end = i;
+        for (; end < text.length; end++) {
+            if (text[end] === "[")
+                depth++;
+            else if (text[end] === "]" && --depth === 0)
+                break;
+        }
+        if (end >= text.length)
+            return undefined;
+        subscript = text.slice(i + 1, end);
+        i = end + 1;
+    }
+    if (text[i] === "+")
+        i++;
+    if (text[i] !== "=")
+        return undefined;
+    return [name, ...(subscript === undefined ? [] : arithmeticNames(subscript))];
 }
 /** `x=1`, `x+=1`, `x<<=1`, `a[i]=1`, `x++`, `--x`: the variables an arithmetic expression assigns. */
 const ARITH_SET = /([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*(?:\*\*|<<|>>|[-+*/%&|^])?=(?!=)|(?:\+\+|--)\s*([A-Za-z_]\w*)|([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*(?:\+\+|--)/g;
 export function arithmeticAssignments(expr) {
     return [...expr.matchAll(ARITH_SET)].map((m) => (m[1] ?? m[2] ?? m[3]));
 }
-/** What expansions in a word assign: `$((x=1))`, `$[x=1]` and `${x:=v}` / `${x=v}`. */
+/** Expansions that are always a number: `$#`, `$?`, `$$`, `$!` and `${#name}`. */
+const NUMBER_EXPANSION = /\$[#?$!]|\$\{#[A-Za-z_]\w*\}/g;
+/** A name the arithmetic reads: anything but the target of a plain `name=` (or `name[i]=`). */
+const ARITH_READ = /(?<![\w#@])[A-Za-z_]\w*\b(?!\s*(?:\[[^\]]*\])?\s*=(?!=))/;
+/**
+ * The variables arithmetic assigns, as an expression bash evaluates (`(( ))`, `let`, `$(( ))`,
+ * subscripts, offsets, `[[ a -eq b ]]`), plus UNKNOWN_VARIABLE when it holds an expansion or reads
+ * a variable: bash evaluates a variable's value as an expression too, so `x='PATH=1'; ((x))` sets
+ * PATH (#164 review). Numbers (`0x1f`, `16#ff`) and the expansions that are always one are read.
+ */
+export function arithmeticNames(expr) {
+    const out = arithmeticAssignments(expr);
+    const rest = expr.replace(NUMBER_EXPANSION, "0").replace(/(?<![\w#@])\d[\w#@]*/g, "0");
+    if (/[$`]/.test(rest) || ARITH_READ.test(rest))
+        out.push(UNKNOWN_VARIABLE);
+    return out;
+}
+/**
+ * What expansions in a word assign: `$((x=1))`, `$[x=1]`, `${x:=v}` / `${x=v}`, and the arithmetic
+ * of a subscript (`${a[x=1]}`) or a substring's offset and length (`${s:x=1:2}`).
+ */
 function expansionAssignments(word) {
     const out = [];
     for (const m of word.matchAll(/\$\(\(([\s\S]*?)\)\)|\$\[([^\]]*)\]/g))
-        out.push(...arithmeticAssignments(m[1] ?? m[2] ?? ""));
+        out.push(...arithmeticNames(m[1] ?? m[2] ?? ""));
     for (const m of word.matchAll(/\$\{([A-Za-z_]\w*)(?:\[[^\]]*\])?:?=/g))
         out.push(m[1]);
+    for (const m of word.matchAll(/\$\{[#!]?[A-Za-z_]\w*\[([^\]]*)\]/g))
+        if (m[1] !== "@" && m[1] !== "*")
+            out.push(...arithmeticNames(m[1]));
+    for (const m of word.matchAll(/\$\{(?:[A-Za-z_]\w*|[@*\d])(?:\[[^\]]*\])?:(?![-=?+])([^}:]*)(?::([^}]*))?\}/g)) {
+        out.push(...arithmeticNames(m[1]), ...arithmeticNames(m[2] ?? ""));
+    }
     return out;
 }
 /** Leading options of a builtin as bash's getopt reads them: the letters given, the values taken (by letter), and where the operands start. */
@@ -316,6 +374,8 @@ function builtinOptions(args, valued, plus = false) {
     return { letters, values, operands: i };
 }
 const DECLARES = new Set(["declare", "typeset", "local", "readonly", "export"]);
+/** `[[`'s arithmetic comparisons: both sides are evaluated as arithmetic. */
+const ARITH_TEST = /^-(eq|ne|lt|le|gt|ge)$/;
 /**
  * The variables a command sets, unsets, exports or un-exports in the shell that runs it, for the
  * guards that care what a later command inherits (#164: `declare PATH=$PWD/bin; git fetch` runs a
@@ -340,6 +400,10 @@ export function assignedVariables(words, dynamic) {
         // -p prints; -f and -F work on functions.
         if (/[pfF]/.test(letters))
             return out;
+        // A name reference or an integer variable assigns through every later assignment to it
+        // (`declare -n r; r=PATH`, `declare -i x; x='PATH=1'`): what it will set is unknown.
+        if (name !== "export" && /[in]/.test(letters))
+            out.push(UNKNOWN_VARIABLE);
         for (const op of args.slice(operands)) {
             const set = assignmentWord(op);
             if (!set) {
@@ -353,7 +417,7 @@ export function assignedVariables(words, dynamic) {
                 out.push(...nameOperand(value));
             // -i evaluates the value as arithmetic, which may assign.
             if (letters.includes("i"))
-                out.push(...arithmeticAssignments(value));
+                out.push(...arithmeticNames(value));
             if (/[$`]/.test(op.slice(0, op.indexOf("="))))
                 out.push(UNKNOWN_VARIABLE);
         }
@@ -396,7 +460,19 @@ export function assignedVariables(words, dynamic) {
     }
     if (name === "let" || name === "((") {
         for (const a of args)
+            out.push(...arithmeticNames(a));
+        return out;
+    }
+    if (name === "[[" || name === "test" || name === "[") {
+        args.forEach((a, i) => {
             out.push(...arithmeticAssignments(a));
+            // `-v a[i]` evaluates the subscript, and `[[ a -eq b ]]` both sides, as arithmetic.
+            const subscript = /^[A-Za-z_]\w*\[(.*)\]$/s.exec(a);
+            if (subscript)
+                out.push(...arithmeticNames(subscript[1]));
+            if (name === "[[" && (ARITH_TEST.test(args[i - 1] ?? "") || ARITH_TEST.test(args[i + 1] ?? "")))
+                out.push(...arithmeticNames(a));
+        });
         return out;
     }
     if ((name === "for" || name === "select") && args[0] !== undefined) {

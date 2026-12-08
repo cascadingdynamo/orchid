@@ -56,14 +56,22 @@ const GIT_ENV = /^GIT_/;
  * `PATH=$PWD/bin:$PATH git fetch` runs a planted ssh or git-<name>, the editors and pagers run
  * whatever they name, BASH_ENV and ENV are sourced by a new shell, LD_* and DYLD_* load a library
  * into git, SHELLOPTS and BASHOPTS turn on alias expansion, PS4 is expanded (and runs `$(...)`)
- * under `set -x`, IFS and GLOBIGNORE change how the words of the git command split. With GIT_ENV
- * they are refused on a line that runs git; other lines keep them.
+ * under `set -x`, IFS and GLOBIGNORE change how the words of the git command split. A line that
+ * runs git now sets only lowercase names (notLowercase); this list still holds there on Windows,
+ * where `path` is PATH. Other lines keep them.
  */
 const GIT_PROGRAM_ENV = /^(HOME|XDG_CONFIG_HOME|PATH|EDITOR|VISUAL|PAGER|SSH_ASKPASS|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|IFS|GLOBIGNORE|LD_\w*|DYLD_\w*)$/;
 /** A variable's name as the system compares names: Windows reads `git_dir` and `Path` as GIT_DIR and PATH. */
 const envName = (name) => (process.platform === "win32" ? name.toUpperCase() : name);
 const gitVariable = (name) => GIT_ENV.test(envName(name));
 const gitProgramVariable = (name) => gitVariable(name) || GIT_PROGRAM_ENV.test(envName(name));
+/**
+ * Whether a line that runs git may not set `name` (#164 review, round 7). The list above leaked
+ * again (BASH_CMDS, BASH_ALIASES), so such a line sets only lowercase names: every variable bash,
+ * git, the dynamic loader and libc read is uppercase or mixed case. On Windows `path` is PATH, so
+ * the list still applies there; UNKNOWN_VARIABLE is never lowercase.
+ */
+const notLowercase = (name) => !/^[a-z_][a-z0-9_]*$/.test(name) || gitProgramVariable(name);
 /** `git config` modes that only read. */
 const CONFIG_READS = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list", "--show-origin", "--show-scope", "--name-only", "get", "list"]);
 /** Whether `p` is in `dir`, links followed; a path that cannot be resolved is in nothing. */
@@ -618,7 +626,9 @@ function setProblem(args) {
 /** Why `words` may not run on a line that runs git, or undefined for git and the commands of BESIDE_GIT used plainly. */
 function besideGitProblem(words) {
     const [name = "", ...args] = words;
-    if (/[$`]/.test(name))
+    if (name === "env" && envOptionProblem(args))
+        return "A line that runs git may use `env` only with `-C`, `-S` and variables; run it in a separate command.";
+    if (/[$`*?]|\[.*\]/.test(name) && maybeGit(name))
         return `\`${name}\` is a command named by a variable, which may be git with anything in front of it. Name the program.`;
     if (name === "function")
         return "A line that runs git may not define shell functions: a function can stand in for git. Define and call it in a separate command.";
@@ -639,12 +649,9 @@ function commandProblem(words, at, scope, runsGit, dynamic) {
     const marker = env.find((k) => AGENT_MARKERS.includes(k) || k === "ORCHID_ACTOR");
     if (marker)
         return `\`${marker}=...\` changes who Orchid thinks is calling. Run the command as it is.`;
-    const gitVar = runsGit ? env.find(gitProgramVariable) : undefined;
-    if (gitVar)
-        return `\`${gitVar}=...\` can point git at config, programs or a repository Orchid never saw, or change how the shell runs it. Run git without it.`;
     const name = path.basename(words[0] ?? "");
     const args = words.slice(1);
-    if (name === "env" && args.some((a) => /^-[a-zA-Z]*[ui]|^--unset|^--ignore-environment|^-$/.test(a))) {
+    if (name === "env" && args.some((a) => /^-[a-zA-Z]*[ui]|^--unset|^--ignore-environment|^-$/.test(a.replace(/^(-[a-zA-Z0-9]*?[SC])[\s\S]*$/, "$1")))) {
         return "`env -u` and `env -i` drop the variables that tell Orchid who is calling. Run the command as it is.";
     }
     if (name === "env") {
@@ -663,10 +670,14 @@ function commandProblem(words, at, scope, runsGit, dynamic) {
     if (orchidVar || (exports && (assigned.some(gitVariable) || (name === "export" && args.includes("-n"))))) {
         return `\`${name}\` of Orchid's or git's variables changes who Orchid thinks is calling. Leave them as they are.`;
     }
-    const changed = runsGit ? assigned.find((a) => a === UNKNOWN_VARIABLE || gitProgramVariable(a)) : undefined;
+    // Every name the line sets: its assignments, and the shell's or this command's variables; a
+    // prefix on `read` is scoped to it (`IFS= read -r f`), and read sets nothing git sees.
+    const scoped = words[0] === "read" ? (at.prefix ?? []) : [];
+    const changed = runsGit ? [...env.filter((k) => !scoped.includes(k)), ...assigned].find(notLowercase) : undefined;
     if (changed) {
-        const what = changed === UNKNOWN_VARIABLE ? "a variable Orchid cannot name" : changed;
-        return `\`${name}\` changes ${what}, which can point the git this command runs at config or programs Orchid never saw. Run git without it.`;
+        if (changed === UNKNOWN_VARIABLE)
+            return "A line that runs git may set only lowercase variables; here a variable Orchid cannot name is set (by an expansion, or by arithmetic that reads a variable). Run git without it.";
+        return `A line that runs git may set only lowercase variables; \`${changed}\` is one bash, git or a program they load can read. Run git without it.`;
     }
     if (name === "set" && args.some((a, i) => /^-[a-zA-Z]*a/.test(a) || (a === "allexport" && /^-[a-zA-Z]*o$/.test(args[i - 1] ?? "")))) {
         return "`set -a` exports every variable set after it, git's and Orchid's too, where Orchid cannot see them. Export the variables you need by name.";
@@ -703,14 +714,58 @@ function commandProblem(words, at, scope, runsGit, dynamic) {
     }
     return undefined;
 }
+/** Whether `env`'s options (before its command) include one the walker does not read. */
+function envOptionProblem(args) {
+    for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === "--" || !a.startsWith("-"))
+            return false;
+        if (a === "-C" || a === "--chdir")
+            i++;
+        else if (!/^(--chdir=|-[a-zA-Z0-9]*S|--split-string)/.test(a))
+            return true;
+    }
+    return false;
+}
 const WRITE_OPS = new Set([">", ">>", ">|", "&>", "&>>"]);
-/** Whether a command name could be git: git itself, or a name only known when it runs. */
-const maybeGit = (word) => path.basename(word) === "git" || /[$`]/.test(word);
+/** The part of a command name after its last `/` outside an expansion: `$(echo /x/git)` has none. */
+function lastPart(word) {
+    let depth = 0;
+    let tick = false;
+    let last = -1;
+    for (let i = 0; i < word.length; i++) {
+        const c = word[i];
+        if (c === "`")
+            tick = !tick;
+        else if (c === "$" && (word[i + 1] === "(" || word[i + 1] === "{")) {
+            depth++;
+            i++;
+        }
+        else if (depth > 0 && (c === "(" || c === "{"))
+            depth++;
+        else if (depth > 0 && (c === ")" || c === "}"))
+            depth--;
+        else if (c === "/" && depth === 0 && !tick)
+            last = i;
+    }
+    return word.slice(last + 1);
+}
+/**
+ * Whether a command name could be git: git itself, or a name whose last part is only known when
+ * it runs (`$G`, `/usr/bin/$x`, `/usr/bin/gi?`). A known name under an unknown folder
+ * (`$HOME/bin/tool`) is that program.
+ */
+const maybeGit = (word) => {
+    const last = lastPart(word);
+    return path.basename(word) === "git" || last === "git" || /[$`*?]|\[.*\]/.test(last);
+};
 /** Why an agent may not run `command`, or undefined. Shell Orchid cannot read is judged by judgeBash, unless it may run git. */
 export function shellAuthorityProblem(command, scope) {
     const start = scope.cwd ?? (scope.kind === "worker" ? (scope.worktree ?? UNKNOWN) : scope.root);
     let unread = false;
-    const seen = walkCommands(command, start, (words) => (maybeGit(words[0] ?? "") ? true : undefined), () => {
+    // find's -exec, -execdir, -ok and -okdir run their command, git too.
+    const runs = (words) => maybeGit(words[0] ?? "") || (path.basename(words[0] ?? "") === "find" && words.some((x, i) => /^-(exec|execdir|ok|okdir)$/.test(words[i - 1] ?? "") && maybeGit(x)));
+    const seen = walkCommands(command, start, (words) => (runs(words) ? true : undefined), () => {
         unread = true;
         return false;
     });
