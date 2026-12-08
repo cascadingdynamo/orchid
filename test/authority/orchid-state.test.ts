@@ -229,13 +229,19 @@ describe("a path an agent names is stored as it was checked (#117 re-review)", (
   });
 
   it("stream update --worktree stores the place placeProblem judged", async () => {
-    const repo = linkedRepo();
+    // A stream's worktree may not sit inside the main checkout, so the link leads into a real
+    // worktree next to it: the OS walks `l/../..` to that worktree; folding `..` as text would
+    // give the folder above the repo.
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "wt-s");
+    mkdirSync(path.join(wt, "a", "b"), { recursive: true });
+    symlinkSync(path.join(wt, "a", "b"), path.join(repo, "l"));
     expect((await orchid(repo, ["stream", "open", "s"])).code).toBe(0);
-    const r = await orchid(repo, ["stream", "update", "s", "--worktree", "l/../../../outside"], AGENT);
+    const r = await orchid(repo, ["stream", "update", "s", "--worktree", "l/../.."], AGENT);
     expect(r.code, r.err).toBe(0);
     const stored = new Ledger(path.join(repo, ".orchid", "orchid.db")).getStream("s")?.worktree;
-    expect(stored).toBe(path.join(real(repo), "outside"));
-    expect(stored).not.toBe(path.join(real(path.dirname(repo)), "outside"));
+    expect(stored).toBe(wt);
+    expect(stored).not.toBe(real(path.dirname(repo)));
   });
 
   it("agent register --worktree stores the place placeProblem judged", async () => {
