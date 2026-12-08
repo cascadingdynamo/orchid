@@ -153,26 +153,31 @@ const within = (dir, p) => {
     const rel = path.relative(top, at);
     return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 };
-/** Builtins that set (or unset) a variable named by an argument: `export PATH=x`, `read PATH`, `printf -v PATH`, `declare -n p=PATH`. */
-const SETS_VARIABLE = new Set(["export", "declare", "typeset", "readonly", "local", "read", "unset", "printf", "mapfile", "readarray", "getopts"]);
 /**
- * Whether anything on the line may set PATH (#183): a prefix (`PATH=x orchid`), a statement of its
- * own (`PATH=./evil; orchid`), a builtin naming it (`export`, `read`, `printf -v`, `unset` ...), or
- * one that names its variable through an expansion. Then a bare `orchid` may be any program, so it
- * is asked about. On Windows the name is matched in any case (`Path`). The walker reports bare
- * assignments without carrying them to later commands; this reads the whole line instead.
+ * Builtins that change the shell's state for the commands after them: set or unset a variable
+ * (`export`, `read`, `printf -v` ...), or change how a name is found or what it runs (`hash -p`,
+ * `alias`, `enable -f`, `source` and `.`, which can do any of these). Matched as written, as bash
+ * finds a builtin only by its exact name (see commandName).
  */
-function lineSetsPath(command, cwd) {
-    const isPath = (name) => (process.platform === "win32" ? name.toUpperCase() === "PATH" : name === "PATH");
-    const names = process.platform === "win32" ? /(^|[^\w$])path([^\w]|$)/i : /(^|[^\w$])PATH([^\w]|$)/;
+const CHANGES_SHELL = new Set(["export", "declare", "typeset", "readonly", "local", "read", "unset", "printf", "mapfile", "readarray", "getopts", "hash", "alias", "enable", "source", ".", "set", "shopt", "builtin", "command", "eval", "exec", "trap", "function"]);
+/**
+ * Whether anything on the line may change what a bare `orchid` runs or how it runs (#183): any
+ * variable assignment at all, as a prefix (`NODE_OPTIONS=--require=./e.js orchid`) or a statement
+ * of its own (`FOO=1; orchid`, `BASH_CMDS[orchid]=x`), whatever the name, since NODE_OPTIONS,
+ * NODE_PATH, LD_PRELOAD and PATH each make Orchid's own program run other code; a builtin in
+ * CHANGES_SHELL; a function definition; or shell it cannot read. Then `orchid` is asked about like
+ * any other program. It reads the line itself, so it holds whatever ran before it (judgeBash or
+ * not). The walker reports bare assignments without carrying them to later commands.
+ */
+function lineSetsEnv(command, cwd) {
+    if (/\(\s*\)|(^|[\s;&|(])function\s/.test(command))
+        return true;
     let sets = false;
-    walkCommands(command, cwd, (words, at, _depth, dynamic) => {
-        if (Object.keys(at.env).some(isPath))
-            return (sets = true);
-        if (SETS_VARIABLE.has(words[0] ?? "") && words.slice(1).some((w, i) => dynamic[i + 1] || names.test(w)))
+    walkCommands(command, cwd, (words, at) => {
+        if (Object.keys(at.env).length || CHANGES_SHELL.has(words[0] ?? "") || /^[A-Za-z_]\w*\[/.test(words[0] ?? ""))
             return (sets = true);
         return undefined;
-    }, () => (sets = true), 0, undefined, (assigned) => (assigned.some(isPath) ? (sets = true) : undefined));
+    }, () => (sets = true), 0, undefined, () => (sets = true));
     return sets;
 }
 export function restrictedTier(command, scope) {
@@ -189,7 +194,7 @@ export function restrictedTier(command, scope) {
     };
     let never;
     let asks;
-    const setsPath = lineSetsPath(command, scope.cwd);
+    const setsEnv = lineSetsEnv(command, scope.cwd);
     walkCommands(command, scope.cwd, (words, at) => {
         const name = commandName(words[0] ?? "");
         if (WRITERS.has(name)) {
@@ -200,10 +205,8 @@ export function restrictedTier(command, scope) {
                 never ??= outside(at.dir, target);
         }
         // Orchid itself, by its bare name or its real install path; a program merely named orchid asks (#183).
-        // The owner's hook command too, as long as nothing on the line sets the PATH it is found on.
-        const env = setsPath ? { ...at.env, PATH: "" } : at.env;
-        const ownPath = env.PATH === undefined && env.Path === undefined;
-        if (isOwnOrchid(words[0] ?? "", at.dir, env) || (words[0] === scope.hookCommand && ownPath))
+        // The owner's hook command too, as long as nothing on the line changes the shell it runs in (lineSetsEnv).
+        if (!setsEnv && (isOwnOrchid(words[0] ?? "", at.dir, at.env) || words[0] === scope.hookCommand))
             return undefined;
         // The builtin only (see commandName): a program named CD is asked like any other.
         if (words[0] === "cd")

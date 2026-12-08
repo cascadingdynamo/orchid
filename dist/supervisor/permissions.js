@@ -147,17 +147,20 @@ export function bashAllowed(command, prefixes, scope = {}) {
 /** The variables a private folder is named through (`$APPDATA/orchid/env`, `${XDG_CONFIG_HOME}/orchid`). */
 const DIR_VARS = new Set(["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]);
 /**
- * `text` with those variables expanded, from the command's own assignments or else Orchid's
- * environment, for the deny-side check only (#183): expandPath leaves a `$` word unknown, which
- * would let `cat $APPDATA/orchid/env` through unjudged. Any other variable is left as it is.
+ * `text` with those variables expanded from Orchid's own environment, for the deny-side check only
+ * (#183): expandPath leaves a `$` word unknown, which would let `cat $APPDATA/orchid/env` through
+ * unjudged. Never from the command's own assignments: bash expands a word before a prefix
+ * assignment applies (`APPDATA=x cat $APPDATA/...` reads Orchid's APPDATA), so those could show the
+ * checker a path bash does not read. Any other variable is left as it is. A second line only:
+ * judgeBash refuses any `$` word before this runs, and this relies on that for the rest.
  */
-function expandDirs(text, env) {
+function expandDirs(text) {
     const win = process.platform === "win32";
     return text.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, braced, bare) => {
         const k = (braced ?? bare);
         if (!DIR_VARS.has(win ? k.toUpperCase() : k))
             return m;
-        return env[k] ?? process.env[k] ?? m;
+        return process.env[k] ?? m;
     });
 }
 /** A path a Bash command names (any word, or a redirect) that `judge` flags: credentials and the folders no agent writes, refused in every mode. */
@@ -168,7 +171,7 @@ export function pathInCommand(command, cwd, judge) {
     const pathLike = (v) => /[/~]/.test(v) || (win && /\\|^[A-Za-z]:/.test(v));
     walkCommands(command, cwd, (words, at) => {
         for (const word of words.slice(1)) {
-            const w = expandDirs(word, at.env);
+            const w = expandDirs(word);
             const v = w.includes("=") && !w.startsWith("/") && !w.startsWith("~") ? w.slice(w.indexOf("=") + 1) : w;
             if (!pathLike(v))
                 continue;
@@ -178,7 +181,7 @@ export function pathInCommand(command, cwd, judge) {
         }
         return undefined;
     }, () => undefined, 0, (r, at) => {
-        const p = expandPath(at.dir, expandDirs(r.target.text, at.env));
+        const p = expandPath(at.dir, expandDirs(r.target.text));
         if (p !== UNKNOWN)
             hit ??= judge(p) ? p : undefined;
         return undefined;
@@ -188,7 +191,7 @@ export function pathInCommand(command, cwd, judge) {
     // (cmd, PowerShell) reads that file. So each drive path in the text is judged as written too (#180).
     // The folder variables are expanded there first (`$APPDATA\orchid\env`, which Git Bash reads as `$APPDATAorchidenv`).
     if (win)
-        for (const m of expandDirs(command, {}).matchAll(/(?<![^\s'"=<>|;&(])[A-Za-z]:[\\/][^\s'"|;&<>()]*/g))
+        for (const m of expandDirs(command).matchAll(/(?<![^\s'"=<>|;&(])[A-Za-z]:[\\/][^\s'"|;&<>()]*/g))
             hit ??= judge(m[0]) ? m[0] : undefined;
     return hit;
 }
