@@ -15,6 +15,11 @@ const LOCKFILES = [
  * project's lockfile, or none. Without a lockfile there is nothing to reproduce, so no guess.
  */
 export function setupFromLockfile(root) {
+    const hit = lockfileIn(root);
+    return hit ? [hit.command] : [];
+}
+/** The project's lockfile and its install command, or undefined without one. */
+export function lockfileIn(root) {
     const hit = LOCKFILES.find(([file]) => existsSync(path.join(root, file)));
-    return hit ? [hit[1]] : [];
+    return hit && { file: hit[0], command: hit[1] };
 }

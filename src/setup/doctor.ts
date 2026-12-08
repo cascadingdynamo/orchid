@@ -9,6 +9,7 @@ import { authProblem, parseAuthStatus } from "../supervisor/auth.js";
 import type { Shell } from "../update/update.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile } from "./env.js";
+import { lockfileIn } from "./lockfile.js";
 import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 
 /** Where to get git, by platform. */
@@ -31,6 +32,8 @@ export interface Check {
   level: CheckLevel;
   detail: string;
   fix?: string;
+  /** A failure here stops `orchid setup`: nothing after it can work. Others it reports and goes on. */
+  blocking?: boolean;
 }
 
 export interface DoctorOptions {
@@ -82,7 +85,7 @@ function readConfig(root: string | undefined): ConfigRead {
   try {
     return { config: loadConfig(root) };
   } catch (err) {
-    return { check: { name: "Config", level: "fail", detail: (err as Error).message, fix: `Correct ${path.join(root, CONFIG_FILE)} (\`orchid doctor\` again to check).` } };
+    return { check: { name: "Config", level: "fail", blocking: true, detail: (err as Error).message, fix: `Correct ${path.join(root, CONFIG_FILE)} (\`orchid doctor\` again to check).` } };
   }
 }
 
@@ -95,10 +98,10 @@ export function machineChecks(o: DoctorOptions): Check[] {
   const [major = 0, minor = 0] = (/^v?(\d+)\.(\d+)/.exec(node)?.slice(1) ?? []).map(Number);
   // node:sqlite (the ledger and job queue) is unflagged from 22.13.
   const nodeOk = major > 22 || (major === 22 && minor >= 13);
-  out.push(nodeOk ? { name: "Node.js", level: "ok", detail: node } : { name: "Node.js", level: "fail", detail: `${node}; Orchid needs 22.13 or newer`, fix: "Install Node.js 22.13 or newer, ideally the current LTS (https://nodejs.org)." });
+  out.push(nodeOk ? { name: "Node.js", level: "ok", detail: node } : { name: "Node.js", level: "fail", blocking: true, detail: `${node}; Orchid needs 22.13 or newer`, fix: "Install Node.js 22.13 or newer, ideally the current LTS (https://nodejs.org)." });
 
   const git = o.shell.run("git", ["--version"], os.tmpdir());
-  out.push(git.code === 0 ? { name: "git", level: "ok", detail: git.stdout.trim() } : { name: "git", level: "fail", detail: "not found; Orchid keeps every change on a git branch", fix: GIT_INSTALL });
+  out.push(git.code === 0 ? { name: "git", level: "ok", detail: git.stdout.trim() } : { name: "git", level: "fail", blocking: true, detail: "not found; Orchid keeps every change on a git branch", fix: GIT_INSTALL });
 
   const orchid = which(o.shell, "orchid");
   out.push(
@@ -109,11 +112,11 @@ export function machineChecks(o: DoctorOptions): Check[] {
 
   const claude = which(o.shell, "claude");
   if (!claude) {
-    out.push({ name: "Claude Code", level: "fail", detail: "the `claude` CLI is not on PATH", fix: "Install Claude Code (https://code.claude.com) and run `claude` once to log in." });
+    out.push({ name: "Claude Code", level: "fail", blocking: true, detail: "the `claude` CLI is not on PATH", fix: "Install Claude Code (https://code.claude.com) and run `claude` once to log in." });
   } else {
     const version = parseClaudeVersion(o.shell.run(claude, ["--version"], os.tmpdir()).stdout);
     const problem = config ? claudeVersionProblem(version, config.claudeCode) : undefined;
-    out.push(problem ? { name: "Claude Code", level: "fail", detail: problem } : { name: "Claude Code", level: "ok", detail: `${version ?? "unknown version"} at ${claude}` });
+    out.push(problem ? { name: "Claude Code", level: "fail", blocking: true, detail: problem } : { name: "Claude Code", level: "ok", detail: `${version ?? "unknown version"} at ${claude}` });
     const env = { ...o.env };
     delete env.ANTHROPIC_API_KEY;
     delete env.ANTHROPIC_AUTH_TOKEN;
@@ -128,9 +131,9 @@ export function machineChecks(o: DoctorOptions): Check[] {
     const p = status && authProblem(status, config?.allowApiBilling ?? false);
     out.push(
       !status
-        ? { name: "Claude login", level: "fail", detail: "could not read `claude auth status`", fix: "Run `claude` once and log in with your Claude account." }
+        ? { name: "Claude login", level: "fail", blocking: true, detail: "could not read `claude auth status`", fix: "Run `claude` once and log in with your Claude account." }
         : p
-          ? { name: "Claude login", level: "fail", detail: p }
+          ? { name: "Claude login", level: "fail", blocking: true, detail: p }
           : { name: "Claude login", level: "ok", detail: `${status.authMethod ?? "logged in"} (your subscription)` },
     );
   }
@@ -186,6 +189,8 @@ export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
       : { name: "Attribution", level: "ok", detail: `Claude Code's credit lines ${config.attribution.claude ? "on" : "off"}, "via Orchid" ${config.attribution.orchid ? "on" : "off"}` },
   );
 
+  out.push(...worktreeSetupCheck(root, config));
+
   const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings.includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
   out.push(
     report.missing.length
@@ -193,6 +198,18 @@ export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
       : { name: "Plugins", level: "ok", detail: `${report.plugins.length} plugin(s), ${report.skills.length} skill(s)` },
   );
   return out;
+}
+
+/**
+ * Projects set up before `worktreeSetup` existed have a lockfile but no key, so their stream
+ * worktrees start without packages (BUG-1). A key the owner set, even to [], is their choice.
+ */
+function worktreeSetupCheck(root: string, config: OrchidConfig): Check[] {
+  if (config.worktreeSetup.length) return [{ name: "Worktree setup", level: "ok", detail: `new stream worktrees run ${config.worktreeSetup.join(", ")}` }];
+  const lock = lockfileIn(root);
+  const raw = JSON.parse(readFileSync(path.join(root, CONFIG_FILE), "utf8")) as Record<string, unknown>;
+  if (!lock || "worktreeSetup" in raw) return [];
+  return [{ name: "Worktree setup", level: "warn", detail: `${lock.file} is here but worktreeSetup is not set, so new stream worktrees start without packages`, fix: `Add "worktreeSetup": ["${lock.command}"] to ${CONFIG_FILE}.` }];
 }
 
 export function runDoctor(o: DoctorOptions): Check[] {

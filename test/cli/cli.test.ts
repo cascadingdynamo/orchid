@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -139,5 +139,70 @@ describe("orchid CLI", () => {
     await orchid(repo, "status", "--no-reconcile");
     const json = JSON.parse((await orchid(repo, "agent", "show", "w1")).out);
     expect(json.status).toBe("running");
+  });
+  it("refuses a place name with a leading dash, or one that is another stream's or the orchestrator's place", async () => {
+    const repo = tempRepo();
+    const places = `${repo}-worktrees`;
+    const dash = await orchid(repo, "stream", "open", "s0", "--branch", "feat0", "--worktree=-x");
+    expect(dash.code).toBe(1);
+    expect(existsSync(path.join(places, "-x"))).toBe(false);
+    expect((await orchid(repo, "stream", "open", "s1", "--branch", "feat1", "--worktree", "s1")).code).toBe(0);
+    const taken = await orchid(repo, "stream", "open", "s3", "--branch", "feat3", "--worktree", "s1");
+    expect(taken.code).toBe(1);
+    expect(taken.err).toMatch(/stream s1's/);
+    expect(JSON.parse((await orchid(repo, "stream", "list", "--json")).out).map((s: { id: string }) => s.id)).toEqual(["s1"]);
+    mkdirSync(path.join(places, ".orchestrator"), { recursive: true });
+    const orch = await orchid(repo, "stream", "open", "s4", "--worktree", path.join(places, ".orchestrator"));
+    expect(orch.code).toBe(1);
+    expect(orch.err).toMatch(/orchestrator's/);
+  });
+  it("stream update --worktree refuses another stream's place or the orchestrator's, and keeps its own", async () => {
+    const repo = tempRepo();
+    const places = `${repo}-worktrees`;
+    expect((await orchid(repo, "stream", "open", "s1", "--branch", "feat1", "--worktree", "s1")).code).toBe(0);
+    expect((await orchid(repo, "stream", "open", "s2")).code).toBe(0);
+    const taken = await orchid(repo, "stream", "update", "s2", "--worktree", path.join(places, "s1"));
+    expect(taken.code).toBe(1);
+    expect(taken.err).toMatch(/stream s1's/);
+    mkdirSync(path.join(places, ".orchestrator"), { recursive: true });
+    const orch = await orchid(repo, "stream", "update", "s2", "--worktree", path.join(places, ".orchestrator"));
+    expect(orch.code).toBe(1);
+    expect(orch.err).toMatch(/orchestrator's/);
+    const streams = JSON.parse((await orchid(repo, "stream", "list", "--json")).out) as { id: string; worktree: string | null }[];
+    expect(streams.find((s) => s.id === "s2")?.worktree ?? null).toBeNull();
+    // A stream's own place is not someone else's.
+    expect((await orchid(repo, "stream", "update", "s1", "--worktree", path.join(places, "s1"))).code).toBe(0);
+  });
+  it("stream open and update refuse a worktree inside another stream's place, the orchestrator's, or the main checkout", async () => {
+    const repo = tempRepo();
+    const places = `${repo}-worktrees`;
+    expect((await orchid(repo, "stream", "open", "s1", "--branch", "feat1", "--worktree", "s1")).code).toBe(0);
+    mkdirSync(path.join(places, "s1", "sub"), { recursive: true });
+    mkdirSync(path.join(places, ".orchestrator", "sub"), { recursive: true });
+    mkdirSync(path.join(repo, "sub"), { recursive: true });
+    const cases: [string, RegExp][] = [
+      [path.join(places, "s1", "sub"), /stream s1's/],
+      [path.join(places, ".orchestrator", "sub"), /orchestrator's/],
+      [repo, /main checkout/],
+      [path.join(repo, "sub"), /main checkout/],
+    ];
+    for (const [dir, why] of cases) {
+      const opened = await orchid(repo, "stream", "open", "s9", "--worktree", dir);
+      expect(opened.code, dir).toBe(1);
+      expect(opened.err).toMatch(why);
+    }
+    expect((await orchid(repo, "stream", "open", "s2")).code).toBe(0);
+    for (const [dir, why] of cases) {
+      const updated = await orchid(repo, "stream", "update", "s2", "--worktree", dir);
+      expect(updated.code, dir).toBe(1);
+      expect(updated.err).toMatch(why);
+    }
+    const streams = JSON.parse((await orchid(repo, "stream", "list", "--json")).out) as { id: string; worktree: string | null }[];
+    expect(streams.map((s) => s.id).sort()).toEqual(["s1", "s2"]);
+    expect(streams.find((s) => s.id === "s2")?.worktree ?? null).toBeNull();
+    // An unrelated worktree outside the project, and a stream's own place, are fine.
+    const outside = addWorktree(repo, "wt-outside");
+    expect((await orchid(repo, "stream", "update", "s2", "--worktree", outside)).code).toBe(0);
+    expect((await orchid(repo, "stream", "update", "s1", "--worktree", path.join(places, "s1"))).code).toBe(0);
   });
 });
