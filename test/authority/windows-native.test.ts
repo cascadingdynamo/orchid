@@ -22,8 +22,9 @@ describe.runIf(process.platform === "win32")("the authority layer on a real Wind
   const write = (file: string) => editProblem({ kind: "orchestrator", tool: "Write", input: { file_path: file, content: "x" }, root });
 
   it("Windows writes the same file for another case or a trailing dot, and the rules see it", () => {
-    // The premise: the OS makes settings.local.json from either spelling.
-    writeFileSync(path.join(root, ".claude", "SETTINGS.LOCAL.JSON."), "{}");
+    // The premise: the OS makes settings.local.json from either case. (A trailing dot depends on the
+    // writer: Node passes `\\?\` paths and keeps it, cmd drops it; so real() refuses such a name.)
+    writeFileSync(path.join(root, ".claude", "SETTINGS.LOCAL.JSON"), "{}");
     expect(existsSync(path.join(root, ".claude", "settings.local.json"))).toBe(true);
     rmSync(path.join(root, ".claude", "settings.local.json"));
     for (const name of ["SETTINGS.LOCAL.JSON", "settings.local.json.", "settings.local.json "]) {
