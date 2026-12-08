@@ -1,5 +1,5 @@
 import { MAINTENANCE_LANE } from "../maintenance/sweep.js";
-import { isIdle } from "../actors/index.js";
+import { fixesAllowed, isFixWork, isIdle } from "../actors/index.js";
 import { existsSync, readFileSync } from "node:fs";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import path from "node:path";
@@ -197,10 +197,15 @@ export function suggestName(ledger, task) {
         name = `${base}-${i}`;
     return name;
 }
+/** The wait reason when nothing is left: where src/streams/roadmap-done.ts checks whether the roadmap is done. */
+export const ROADMAP_MAY_BE_DONE = "Nothing is ready. The roadmap may be done.";
 export function nextWork(ledger, config, orchidDir, root) {
     // Idle (src/actors/idle.ts): nothing new starts, so there is nothing next until the owner resumes.
-    if (isIdle(ledger))
+    // When the roadmap is done (#130), fix work still comes next; everything else waits.
+    const fixOnly = fixesAllowed(ledger);
+    if (isIdle(ledger) && !fixOnly)
         return { action: "wait", reason: `Orchid is idle: no new development until the owner resumes. File what the owner asks for with \`${config.hookCommand} task add\`; it goes to the inbox.` };
+    const allowed = (t) => !fixOnly || isFixWork(t);
     const tasks = ledger.listTasks();
     const eff = effectivePriorities(tasks);
     const rank = (t) => [
@@ -225,7 +230,7 @@ export function nextWork(ledger, config, orchidDir, root) {
             continue;
         const mine = tasks
             .filter((t) => t.stream_id === stream.id && (t.status === "ready" || t.status === "paused" || (t.status === "running" && !t.owner_agent)))
-            .filter((t) => depsDone(ledger, t))
+            .filter((t) => depsDone(ledger, t) && allowed(t))
             .sort(byRank);
         if (mine[0])
             candidates.push({ stream, task: mine[0] });
@@ -244,14 +249,14 @@ export function nextWork(ledger, config, orchidDir, root) {
         if (tasks.some((t) => t.stream_id === stream.id && t.status !== "done" && t.status !== "dropped"))
             continue;
         const mine = unstreamedReady(ledger)
-            .filter((t) => planFiles(t).some((f) => ownsPath(area, f)))
+            .filter((t) => allowed(t) && planFiles(t).some((f) => ownsPath(area, f)))
             .sort(byRank);
         if (mine[0])
             return { action: "continue", stream, task: mine[0], resumed: false, notes: streamNotesPath(orchidDir, stream.id), adopt: true };
     }
     // 2. Otherwise open a stream for the best ready task that has a slot in its lane. The upkeep
     // share is shown by `orchid next`, never used to reorder (#140).
-    const ready = unstreamedReady(ledger).sort(byRank);
+    const ready = unstreamedReady(ledger).filter(allowed).sort(byRank);
     const refusals = [];
     for (const task of ready) {
         const critical = task.severity === "critical";
@@ -262,7 +267,7 @@ export function nextWork(ledger, config, orchidDir, root) {
         refusals.push(`${lane}: ${check.reason}`);
     }
     // 3. Nothing can start, but a planned task can be made ready: plan it while slots are busy.
-    const plannable = tasks.filter((t) => t.status === "planned" && depsDone(ledger, t)).sort(byRank);
+    const plannable = tasks.filter((t) => t.status === "planned" && depsDone(ledger, t) && allowed(t)).sort(byRank);
     if (plannable[0]) {
         const plan = path.join(orchidDir, "plans", `${plannable[0].id}.md`);
         return {
@@ -273,8 +278,9 @@ export function nextWork(ledger, config, orchidDir, root) {
             waiting: refusals.length ? `ready work is waiting for a slot (${[...new Set(refusals)].join("; ")})` : undefined,
         };
     }
-    // 4. Roadmap sections nobody has turned into tasks yet.
-    if (root) {
+    // 4. Roadmap sections nobody has turned into tasks yet (not when the roadmap is done: a new
+    // section resumes work first, in src/streams/roadmap-done.ts).
+    if (root && !fixOnly) {
         const file = path.resolve(root, config.roadmap);
         let text;
         try {
@@ -288,6 +294,13 @@ export function nextWork(ledger, config, orchidDir, root) {
             return { action: "roadmap", sections: gaps, roadmap: file, waiting: refusals.length ? `ready work is waiting for a slot (${[...new Set(refusals)].join("; ")})` : undefined };
     }
     // 5. Nothing to start. Say why.
+    if (fixOnly) {
+        const held = tasks.filter((t) => !allowed(t) && (t.status === "ready" || t.status === "planned" || t.status === "paused")).length;
+        return {
+            action: "wait",
+            reason: `The roadmap is done, so only bug and security fixes start${held ? ` (${held} other task(s) wait)` : ""}. New features, planning from roadmap gaps and upkeep wait until a new ROADMAP task is merged or the owner resumes.`,
+        };
+    }
     const busy = open.filter((s) => activeEditor(ledger, s.id)).map((s) => s.id);
     const inbox = tasks.filter((t) => t.status === "inbox").length;
     const planned = tasks.filter((t) => t.status === "planned").length;
@@ -300,7 +313,7 @@ export function nextWork(ledger, config, orchidDir, root) {
         parts.push(`${planned} planned task(s) wait for the tasks they depend on`);
     if (inbox)
         parts.push(`${inbox} inbox item(s) wait for the owner to promote them`);
-    return { action: "wait", reason: parts.length ? parts.join(". ") + "." : "Nothing is ready. The roadmap may be done." };
+    return { action: "wait", reason: parts.length ? parts.join(". ") + "." : ROADMAP_MAY_BE_DONE };
 }
 /** Does `file` (relative, forward slashes) fall in one of the stream's owned path globs? */
 export function ownsPath(patterns, file) {

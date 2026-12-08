@@ -1,5 +1,5 @@
 import type { Ledger } from "../ledger/ledger.js";
-import { isIdle } from "./idle.js";
+import { fixesAllowed, isIdle } from "./idle.js";
 import { isPaused } from "./pause.js";
 
 /**
@@ -97,13 +97,19 @@ export type Held = "off" | "idle" | "paused";
 const RUNS_WHILE_PAUSED: ReadonlySet<string> = new Set(["hooks", "discordSync"]);
 
 /**
+ * Development actors that finish work already in flight, so they still run when Idle is the
+ * roadmap-done variant (#130): open PRs land, and a finished release goes out.
+ */
+const RUNS_WHEN_ROADMAP_DONE: ReadonlySet<string> = new Set(["autoLand", "releases"]);
+
+/**
  * Whether an actor may run now: its switch is on, and neither the owner's pause nor Idle holds it. `kind` overrides
  * the actor's kind for one run (a scheduled summary is plumbing; a scheduled sweep is not).
  */
 export function actorHeld(ledger: Ledger, config: { actors?: ActorSwitches }, name: ActorName, kind: ActorKind = actorSpec(name).kind): Held | undefined {
   if (!actorOn(config, name)) return "off";
   if (!RUNS_WHILE_PAUSED.has(name) && isPaused(ledger)) return "paused";
-  if (kind === "development" && isIdle(ledger)) return "idle";
+  if (kind === "development" && isIdle(ledger) && !(RUNS_WHEN_ROADMAP_DONE.has(name) && fixesAllowed(ledger))) return "idle";
   return undefined;
 }
 

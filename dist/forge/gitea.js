@@ -1,4 +1,4 @@
-import { fromRawComment } from "../github/issues.js";
+import { fromRawComment, getIssue, isNotFound } from "../github/issues.js";
 import { execRunner, firstLine } from "./cli.js";
 import { latestReviewers } from "./pulls.js";
 /**
@@ -124,13 +124,8 @@ export class TeaIssueSource {
     async create(title, body, labels, milestone) {
         return teaIssue((await this.t.api("POST", this.t.r("/issues"), { title, body, labels: await this.t.labels(labels, true), milestone })));
     }
-    async get(number) {
-        try {
-            return teaIssue((await this.t.api("GET", this.t.r(`/issues/${number}`))));
-        }
-        catch {
-            return undefined;
-        }
+    async get(number, opts = {}) {
+        return getIssue(async () => teaIssue((await this.t.api("GET", this.t.r(`/issues/${number}`)))), opts.strict);
     }
     async update(number, patch) {
         const fields = { state: patch.state, title: patch.title, body: patch.body, milestone: patch.milestone === null ? 0 : patch.milestone };
@@ -276,7 +271,7 @@ export class TeaPullRequests {
             r = (await this.t.api("GET", this.t.r(`/branches/${encodeURIComponent(branch)}`)));
         }
         catch (err) {
-            if (/404|Not Found/i.test(String(err.stderr ?? err.message)))
+            if (isNotFound(err))
                 return undefined;
             throw err;
         }
