@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { agentSocketPath } from "../daemon/rpc.js";
@@ -142,6 +142,20 @@ export function checksRoot(root) {
 export function agentCacheDir(root) {
     return path.join(worktreesRoot(root), ".agent-cache");
 }
+/** One agent's own package caches, inside agentCacheDir: a session's sandbox writes only its own (#106). */
+export function sessionCacheDir(root, agent) {
+    return path.join(agentCacheDir(root), agent);
+}
+/** The other agents' caches beside `own` in agentCacheDir. */
+function otherCaches(root, own) {
+    const dir = agentCacheDir(root);
+    if (!existsSync(dir))
+        return [];
+    return readdirSync(dir, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => path.join(dir, e.name))
+        .filter((p) => p !== own);
+}
 /**
  * Unix sockets that reach past the sandbox: the session and system buses (`systemd-run --user`
  * starts a process outside it), Docker, the SSH and GPG agents. On Linux the sandbox's seccomp
@@ -221,14 +235,17 @@ export function installHelp(support) {
  * What the sandbox allows, for one project. Agents write only their own places (clones beside the
  * project, src/git/admin.ts), the temp folder and their caches: the main repository, its `.git`
  * included, is read-only to them, and so is Orchid's machine state. The orchestrator's cwd is its
- * own place, so Claude Code's always-writable cwd is not the main checkout.
+ * own place, so Claude Code's always-writable cwd is not the main checkout. With `session`, the plan
+ * is that one session's: only its place, cache and temp folder are writable, and of the daemon's
+ * sockets it reaches only its own.
  */
 export function sandboxPlan(input) {
     const home = input.home ?? os.homedir();
-    const tmp = input.tmp ?? os.tmpdir();
+    const session = input.session;
+    const tmp = session?.tmp ?? input.tmp ?? os.tmpdir();
     const root = input.root;
-    const cache = agentCacheDir(root);
-    const env = { npm_config_cache: path.join(cache, "npm"), XDG_CACHE_HOME: cache, PIP_CACHE_DIR: path.join(cache, "pip"), YARN_CACHE_FOLDER: path.join(cache, "yarn") };
+    const cache = session?.cache ?? agentCacheDir(root);
+    const env = { npm_config_cache: path.join(cache, "npm"), XDG_CACHE_HOME: cache, PIP_CACHE_DIR: path.join(cache, "pip"), YARN_CACHE_FOLDER: path.join(cache, "yarn"), ...(session ? { TMPDIR: tmp } : {}) };
     const support = input.support ?? sandboxSupport();
     const fix = installHelp(support);
     if (!support.supported) {
@@ -249,13 +266,17 @@ export function sandboxPlan(input) {
     // Each place Orchid made, never the areas themselves: only Orchid creates places (a folder an
     // agent made at an area's top, or its .git, would be somewhere Orchid's git might run). The plan
     // is made again before every command, so a place made mid-session is writable from then on.
-    const places = input.places ?? [...placesIn(root, "worktrees"), ...placesIn(root, "checks")];
+    const allPlaces = input.places ?? [...placesIn(root, "worktrees"), ...placesIn(root, "checks")];
+    const places = session ? [session.place] : allPlaces;
+    // A session's own place and cache only, whatever extraWrite covers: every other place and agent
+    // cache stays read-only to it (denyWrite wins over allowWrite).
+    const others = session ? [...allPlaces.filter((p) => p !== session.place), ...otherCaches(root, session.cache)] : [];
     const allowWrite = [...places, cache, tmp, ...input.config.extraWrite.map(expand)];
     // The whole main checkout (and its .git, .orchid with the ledger, mirrors and backup.git), and the
     // Claude Code files the orchestrator's session reads from its cwd.
     const place = orchestratorPlace(root);
     const planEnv = input.env ?? process.env;
-    const denyWrite = [root, ...SESSION_FILES.map((f) => path.join(place, f)), ...writeDeniedPaths(planEnv, home)];
+    const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...writeDeniedPaths(planEnv, home)];
     // Other projects next to this one stay unread; this project, its worktrees and checks do not.
     const parent = path.dirname(root);
     // Only a folder of projects inside the home directory (~/Projects): never home itself, /tmp or /.
@@ -269,13 +290,15 @@ export function sandboxPlan(input) {
     // Claude Code's own folder (transcripts of every session, settings), Orchid's machine state (the
     // job queue, account readings, update requests) and the daemon's mirrors of agents' clones.
     const private_ = [path.join(home, ".claude"), path.join(home, ".local", "state", "orchid"), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git"), path.join(root, ".orchid", "staging")];
-    const denyRead = [...credentialPaths(planEnv, home), ...private_, ...siblings, ...sockets, ...input.config.extraDenyRead.map(expand)];
+    // A session reaches the daemon only through its own socket: the others in .orchid/run/ are hidden.
+    const run = session ? [path.join(root, ".orchid", "run")] : [];
+    const denyRead = [...credentialPaths(planEnv, home), ...private_, ...siblings, ...sockets, ...run, ...input.config.extraDenyRead.map(expand)];
     // Claude Code sources its shell snapshot from ~/.claude before each command.
-    const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots")];
+    const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...(session ? [session.socket] : [])];
     return {
         mode: "sandboxed",
         env,
-        mkdirs: [wt, checksRoot(root), cache].filter((d) => d !== tmp),
+        mkdirs: session ? [wt, checksRoot(root), cache, tmp] : [wt, checksRoot(root), cache].filter((d) => d !== tmp),
         fix: [],
         settings: {
             enabled: true,
@@ -286,14 +309,14 @@ export function sandboxPlan(input) {
             // False: Claude Code ignores dangerouslyDisableSandbox, so no allow rule can approve an unsandboxed retry.
             allowUnsandboxedCommands: false,
             excludedCommands: [],
-            filesystem: { allowWrite: [...new Set(allowWrite)], denyWrite: [...new Set(denyWrite)], denyRead: [...new Set(denyRead)], allowRead: [...new Set(allowRead)].filter((p) => exists(p) || p === root) },
+            filesystem: { allowWrite: [...new Set(allowWrite)], denyWrite: [...new Set(denyWrite)], denyRead: [...new Set(denyRead)], allowRead: [...new Set(allowRead)].filter((p) => exists(p) || p === root || p === session?.socket) },
             network: {
                 allowedDomains: input.config.allowedDomains ?? defaultDomains(root, exists),
                 strictAllowlist: true,
                 allowLocalBinding: false,
-                // The daemon's socket, through which agents' `orchid` commands run (src/daemon/rpc.ts). Honoured
+                // The daemon's socket (a session's own, with `session`), through which agents' `orchid` commands run (src/daemon/rpc.ts). Honoured
                 // on macOS; on Linux the list is ignored, so all Unix sockets are open and socketDenies hides the dangerous ones.
-                allowUnixSockets: [agentSocketPath(root)],
+                allowUnixSockets: [session?.socket ?? agentSocketPath(root)],
                 allowAllUnixSockets: linux,
             },
         },

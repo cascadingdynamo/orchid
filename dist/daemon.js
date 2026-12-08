@@ -98,7 +98,7 @@ export async function startDaemon(options) {
         let agents;
         if (entry.supervise !== false) {
             try {
-                agents = await serveAgents(agentSocketPath(project.paths.root), agentCliHandler(project.paths.root, options.agentCli), { log: (t) => log(`[${entry.name}] ${t}`) });
+                agents = await serveAgents(agentSocketPath(project.paths.root), agentCliHandler(project.paths.root, options.agentCli), { log: (t) => log(`[${entry.name}] ${t}`), sharedClaims: true });
             }
             catch (err) {
                 log(`[${entry.name}] Agents' orchid commands cannot reach the daemon: ${err.message}`);

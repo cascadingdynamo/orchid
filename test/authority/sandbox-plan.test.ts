@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { agentSandboxConfig, ALLOW, credentialPath, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, sandboxPlan, sandboxSupport, worktreesRoot } from "../../src/authority/index.js";
+import { agentSandboxConfig, ALLOW, credentialPath, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, checksRoot, sandboxPlan, sandboxSupport, sessionCacheDir, worktreesRoot } from "../../src/authority/index.js";
 import { addStreamWorktree, ensureOrchestratorPlace, isMainPlace } from "../../src/git/admin.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { restrictedTier, runsProjectCode } from "../../src/supervisor/restricted.js";
@@ -252,5 +252,73 @@ describe("orchid stream open", () => {
     expect(err.join("")).toBe("");
     expect(lstatSync(path.join(wt, ".git")).isDirectory()).toBe(true);
     expect(git(wt, "branch", "--show-current").trim()).toBe("orchid/parser");
+  });
+});
+
+describe("one session's sandbox (#106)", () => {
+  /** A project with two workers' places, sockets and caches. */
+  function layout() {
+    const home = tempDir();
+    const root = path.join(home, "code", "proj");
+    const wt = worktreesRoot(root);
+    const run = path.join(root, ".orchid", "run");
+    for (const d of [path.join(wt, "A"), path.join(wt, "B"), run]) mkdirSync(d, { recursive: true });
+    const session = (who: string) => ({ place: path.join(wt, who), socket: path.join(run, `${who}.sock`), cache: sessionCacheDir(root, who), tmp: path.join(tempDir(), "tmp") });
+    return { home, root, wt, run, session };
+  }
+
+  it("writes only the session's own place, cache and temp folder, and the owner's extra writes", () => {
+    const t = layout();
+    const a = t.session("A");
+    const config = { ...DEFAULT_AGENT_SANDBOX, extraWrite: ["/opt/data"] };
+    const plan = sandboxPlan({ root: t.root, config, base: "main", remote: "origin", home: t.home, tmp: "/tmp", platform: "linux", support: supported, env: {}, session: a });
+    const s = plan.settings!;
+    expect(s.filesystem.allowWrite.sort()).toEqual([a.place, a.cache, a.tmp, "/opt/data"].sort());
+    expect(a.cache).toBe(path.join(t.wt, ".agent-cache", "A"));
+    // Not B's place, the shared cache or the machine's temp folder.
+    expect(s.filesystem.allowWrite).not.toContain(path.join(t.wt, "B"));
+    expect(s.filesystem.allowWrite).not.toContain("/tmp");
+    expect(s.filesystem.denyWrite).toContain(t.root);
+    // Its caches and temp files go to its own folders, which exist before it starts.
+    expect(plan.env).toMatchObject({ npm_config_cache: path.join(a.cache, "npm"), XDG_CACHE_HOME: a.cache, TMPDIR: a.tmp });
+    expect(plan.mkdirs).toEqual(expect.arrayContaining([a.cache, a.tmp]));
+  });
+
+  it("keeps other workers' places and caches read-only even when the owner's extra writes cover them", () => {
+    const t = layout();
+    const a = t.session("A");
+    const b = t.session("B");
+    const check = path.join(checksRoot(t.root), "c1");
+    for (const d of [check, a.cache, b.cache]) mkdirSync(d, { recursive: true });
+    const config = { ...DEFAULT_AGENT_SANDBOX, extraWrite: [path.dirname(t.root)] };
+    const s = sandboxPlan({ root: t.root, config, base: "main", remote: "origin", home: t.home, tmp: "/tmp", platform: "linux", support: supported, env: {}, session: a }).settings!;
+    expect(s.filesystem.allowWrite).toContain(path.dirname(t.root));
+    expect(s.filesystem.denyWrite).toEqual(expect.arrayContaining([b.place, check, b.cache]));
+    expect(s.filesystem.denyWrite).not.toContain(a.place);
+    expect(s.filesystem.denyWrite).not.toContain(a.cache);
+  });
+
+  it("hides every daemon socket but the session's own", () => {
+    const t = layout();
+    const a = t.session("A");
+    for (const platform of ["linux", "darwin"] as const) {
+      const s = sandboxPlan({ root: t.root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: t.home, tmp: "/tmp", platform, support: supported, env: {}, session: a }).settings!;
+      expect(s.filesystem.denyRead).toContain(t.run);
+      expect(s.filesystem.allowRead).toContain(a.socket);
+      expect(s.filesystem.allowRead).not.toContain(t.session("B").socket);
+      // Honoured on macOS; on Linux every Unix socket stays open and the read deny hides the others.
+      expect(s.network.allowUnixSockets).toEqual([a.socket]);
+      expect(s.network.allowAllUnixSockets).toBe(platform === "linux");
+    }
+  });
+
+  it("is unchanged without a session", () => {
+    const t = layout();
+    const input = { root: t.root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: t.home, tmp: "/tmp", platform: "linux" as const, support: supported, env: {} };
+    const plan = sandboxPlan(input);
+    expect(plan.settings!.filesystem.allowWrite).toEqual(expect.arrayContaining([path.join(t.wt, "A"), path.join(t.wt, "B"), path.join(t.wt, ".agent-cache"), "/tmp"]));
+    expect(plan.settings!.filesystem.denyRead).not.toContain(t.run);
+    expect(plan.settings!.network.allowUnixSockets).toEqual([path.join(t.root, ".orchid", "run", "agent.sock")]);
+    expect(plan.env.TMPDIR).toBeUndefined();
   });
 });
