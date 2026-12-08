@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { execGit, ownerGlobalConfig } from "../../src/git/daemon-git.js";
+import { execGit, historyCopy, ownerGlobalConfig } from "../../src/git/daemon-git.js";
 import { agentConfig, agentGitOut, agentGitWhere } from "../../src/git/agent-git.js";
 import { safeGitConfig } from "../../src/git/safe.js";
 import { measureRework } from "../../src/streams/rework.js";
@@ -171,6 +171,14 @@ describe("a promisor remote an agent names runs nothing (PR #283 review)", () =>
     writeFileSync(path.join(plainRepo, "g"), "1\nX\n");
     git(plainRepo, "commit", "-qam", "g again");
     expect(measureRework(plainRepo, from, "HEAD")).toMatchObject({ rework: 1, total: 2 });
+  });
+
+  it("historyCopy refuses a repository that borrows objects from elsewhere, as a clone that does is refused", () => {
+    const repo = tempRepo();
+    const other = tempRepo();
+    writeFileSync(path.join(repo, ".git", "objects", "info", "alternates"), `${path.join(other, ".git", "objects")}\n`);
+    expect(() => historyCopy(repo, [["HEAD", "refs/x/to"]])).toThrow(/borrows objects from elsewhere/);
+    expect(measureRework(repo, "HEAD", "HEAD")).toBeUndefined();
   });
 
   it("git Orchid runs on an agent's command never lazy-fetches", () => {

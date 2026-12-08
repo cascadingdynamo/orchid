@@ -1,4 +1,4 @@
-import { agentPlaceOf, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, RECEIVE_PACK, syncMirror } from "../git/daemon-git.js";
+import { agentPlaceOf, agentRepoGit, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, syncMirror } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -63,10 +63,10 @@ function fromStamp(s: string): number {
  * No system config and none of the settings Orchid's git carries from it (exact), on Windows too:
  * core.autocrlf would change the bytes a snapshot stores and writes back.
  */
-function bgit(root: string, args: string[], extra: Record<string, string> = {}, input?: string): string {
+function bgit(root: string, args: string[], extra: Record<string, string> = {}, input?: string, run: typeof execGit = execGit): string {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("GIT_")) env[k] = v;
-  return execGit(args, {
+  return run(args, {
     encoding: "utf8",
     stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     input,
@@ -294,7 +294,8 @@ export function restoreRef(root: string, ref: string, commit: string): void {
     if (!place) throw new Error(`The clone ${m[1]} is gone; its saved commit ${commit.slice(0, 9)} is in .orchid/backup.git.`);
     const problem = cloneProblem(place);
     if (problem) throw new Error(`Not restoring into ${place}: ${problem}.`);
-    bgit(root, [...HARDENED_FETCH, "push", "-q", "--no-verify", RECEIVE_PACK, path.join(place, ".git"), `+${commit}:refs/heads/${m[2]}`]);
+    // Into the clone, through the one hardened entry (#317): its receive-pack runs no hook, gc or maintenance of the clone's.
+    bgit(root, [...HARDENED_FETCH, "push", "-q", "--no-verify", path.join(place, ".git"), `+${commit}:refs/heads/${m[2]}`], {}, undefined, agentRepoGit);
     return;
   }
   execGit(["-C", root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", backupDir(root), `+${commit}:refs/orchid/restored`], { stdio: "ignore" });

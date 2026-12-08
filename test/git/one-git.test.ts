@@ -1,6 +1,11 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
+
 import path from "node:path";
+import { existsSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { agentRepoGit, execGit, spawnGit } from "../../src/git/daemon-git.js";
+import { addStreamWorktree, worktreesRoot } from "../../src/git/admin.js";
+import { git, tempDir, tempRepo } from "../helpers.js";
 
 const SRC = path.join(__dirname, "..", "..", "src");
 
@@ -35,5 +40,57 @@ describe("one way to run git", () => {
           .filter(({ line }) => !/^\s*(\/\/|\*)/.test(line) && short.test(line) && !/(message|Error|`[^`]*\b(not|on|Fetched|could|of|into)\b)/.test(line)),
       );
     expect(offenders.map((o) => `${o.at}: ${o.line.trim()}`)).toEqual([]);
+  });
+});
+
+// #317, class 2: Orchid's own git running with config or hooks an agent can write. One hardened
+// entry point (agentRepoGit) for every git on, from or into an agent's repository.
+describe("one hardened way into an agent's repository (#317)", () => {
+  it("refuses git that reaches into an agents' area any other way", () => {
+    const root = tempRepo();
+    addStreamWorktree(root, "s1", "orchid/s1", "HEAD");
+    const clone = path.join(worktreesRoot(root), "s1", ".git");
+    const head = git(root, "rev-parse", "HEAD");
+    for (const args of [
+      ["-C", root, "push", "-q", clone, `${head}:refs/heads/x`],
+      ["-C", root, "fetch", "-q", clone, "HEAD"],
+      ["-C", root, "fetch", "-q", `file://${clone}`, "HEAD"],
+      ["-C", root, "ls-remote", clone],
+      ["clone", "-q", "--bare", clone, path.join(tempDir(), "c.git")],
+    ]) {
+      expect(() => execGit(args, { stdio: "pipe" }), args.join(" ")).toThrow(/only through agentRepoGit/);
+      expect(spawnGit(args, { encoding: "utf8" }).status, args.join(" ")).not.toBe(0);
+    }
+  });
+
+  it("runs the other side with no hook, gc or maintenance of the agent's repository", () => {
+    const root = tempRepo();
+    addStreamWorktree(root, "s2", "orchid/s2", "HEAD");
+    const place = path.join(worktreesRoot(root), "s2");
+    const proof = path.join(tempDir(), "ran");
+    const hook = path.join(tempDir(), "hook");
+    writeFileSync(hook, `#!/bin/sh\necho ran >> ${proof}\n`, { mode: 0o755 });
+    for (const h of ["pre-receive", "post-receive", "reference-transaction", "post-update"]) writeFileSync(path.join(place, ".git", "hooks", h), `#!/bin/sh\necho ran >> ${proof}\n`, { mode: 0o755 });
+    for (const [k, v] of [["gc.auto", "1"], ["gc.autoPackLimit", "1"], ["gc.autoDetach", "false"], ["gc.recentObjectsHook", hook], ["maintenance.auto", "true"], ["maintenance.autoDetach", "false"], ["receive.unpackLimit", "1"], ["core.alternateRefsCommand", hook], ["core.fsmonitor", hook]]) git(place, "config", k!, v!);
+    const junk = path.join(tempDir(), "junk");
+    writeFileSync(junk, "junk\n");
+    git(place, "hash-object", "-w", junk);
+    writeFileSync(path.join(root, "n.txt"), "new\n");
+    git(root, "add", "n.txt");
+    git(root, "-c", "user.name=a", "-c", "user.email=a@x", "commit", "-qm", "n");
+    agentRepoGit(["-C", root, "push", "-q", "--no-verify", path.join(place, ".git"), "HEAD:refs/heads/pushed"], { stdio: "pipe" });
+    expect(git(place, "-c", "core.hooksPath=/dev/null", "rev-parse", "refs/heads/pushed")).toBe(git(root, "rev-parse", "HEAD"));
+    expect(existsSync(proof)).toBe(false);
+  });
+
+  it("is the only code that builds the other side's command or turns lazy fetch and auto gc off", () => {
+    // git-args.ts and config.ts read these options in agents' and the owner's words, they never set them;
+    // scratch.ts pins Orchid's own history copies, which the entry fills.
+    const exempt = new Set(["git/daemon-git.ts", "authority/git-args.ts", "config.ts", "git/scratch.ts"]);
+    const built = /--(upload|receive)-pack=|GIT_NO_LAZY_FETCH|receive\.autogc|GIT_CONFIG_GLOBAL:/;
+    const offenders = files(SRC).filter((f) => !exempt.has(rel(f)) && readFileSync(f, "utf8").split("\n").some((l) => !/^\s*(\/\/|\*)/.test(l) && built.test(l)));
+    expect(offenders.map(rel)).toEqual([]);
+    // The landing check's probes of an agent's repository run only through the entry.
+    expect(readFileSync(path.join(SRC, "git", "agent-git.ts"), "utf8")).not.toMatch(/\b(execGit|spawnGit)\b/);
   });
 });

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { execGit, NO_AUTO_MAINTENANCE, NO_LAZY_FETCH } from "./daemon-git.js";
+import { agentRepoGit, globalConfigValues } from "./daemon-git.js";
 
 /**
  * Git Orchid runs to read what an agent's git command would do (#240): the landing check
@@ -119,9 +119,8 @@ export function agentGitWords(w: AgentGitWhere): string[] {
 export function agentGitOut(w: AgentGitWhere, args: string[]): string | undefined {
   if (w.unknown || w.dir === undefined) return undefined;
   try {
-    // The repository may be one the agent made: a promisor remote its config names is never fetched
-    // from, and no gc or maintenance starts there.
-    return execGit([...w.args, ...NO_AUTO_MAINTENANCE.flatMap((c) => ["-c", c]), ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...NO_LAZY_FETCH } }).trim();
+    // The repository may be one the agent made: through the one hardened entry (#317).
+    return agentRepoGit([...w.args, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     return undefined;
   }
@@ -129,14 +128,18 @@ export function agentGitOut(w: AgentGitWhere, args: string[]): string | undefine
 
 /**
  * A config value as the command's git would read it: the last `-c` that sets it, else the
- * repository's (Orchid's git reads that as data). `all`: every value, the repository's first.
+ * repository's, else the owner's global config's. Orchid's git reads each as data: the repository's
+ * through the hardened entry, which reads no global config (#317), so the global value is read on
+ * its own (globalConfigValues). `all`: every value, the global ones first.
  */
 export function agentConfig(w: AgentGitWhere, key: string, all = false): string | undefined {
   const k = configKey(key);
   const set = w.config.filter(([ck]) => ck === k).map(([, v]) => v);
   if (!all && set.length) return set.at(-1);
+  if (w.unknown || w.dir === undefined) return undefined;
   const stored = agentGitOut(w, ["config", all ? "--get-all" : "--get", key]);
-  if (!all) return stored;
-  const values = [...(stored ? stored.split("\n") : []), ...set];
+  const global = globalConfigValues(key);
+  if (!all) return stored ?? global.at(-1);
+  const values = [...global, ...(stored ? stored.split("\n") : []), ...set];
   return values.length ? values.join("\n") : stored;
 }

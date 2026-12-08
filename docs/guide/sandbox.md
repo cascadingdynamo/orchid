@@ -147,6 +147,12 @@ name a filter, a textconv or an fsmonitor program, and its `.git` can point anyw
   "lazily" (`GIT_NO_LAZY_FETCH=1`): a promisor remote in its config would run its `uploadpack`. That
   covers the mirrors, the other side of every fetch from or push into a clone, and the probes of
   agents' commands. Your main repository is left out, since it may really be a partial clone.
+  Git honours this from 2.45.1; `orchid doctor` warns on an older git.
+- All of that git goes through one hardened entry point (`agentRepoGit`, #317): no system or
+  global config, no hooks, every program-valued key overridden, and no automatic gc or maintenance,
+  which would run the repository's `gc.recentObjectsHook`. A push into a clone (putting a saved
+  branch back) and a fetch from one run the other side the same way. Git that would reach an
+  agent's repository any other way is refused.
 - Collecting a measured run (scripts/measure.ts collect) reads the arm's history (its rework) from a copy Orchid makes in its
   scratch folder by the same hardened fetch, never from the arm's own git folder.
 
