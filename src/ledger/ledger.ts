@@ -302,6 +302,15 @@ export interface OwnerState {
 /** The first string after every string that starts with `prefix`, for a key range (`>= prefix AND < end`). */
 const prefixEnd = (prefix: string) => prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
 
+/**
+ * What an unreadable depends_on reads as (#299): one dependency that is never done, so the deps
+ * gate and stream merges fail closed on a row nobody can read. Not a valid task or stream id.
+ */
+export const UNREADABLE_DEPENDENCY = "(unreadable depends_on)";
+
+/** The last malformed-row event the owner was told about (Ledger.takeMalformedNotes). */
+const MALFORMED_TOLD = "ledger.malformed.told";
+
 export class Ledger {
   readonly db: Database;
   private readonly now: () => Date;
@@ -958,23 +967,29 @@ export class Ledger {
    * goes through it (getTask, listTasks, streamTasks, context.ts, inbox.ts).
    */
   taskFromRow(row: TaskRow): Task {
-    return { ...row, depends_on: this.listField("task", row.id, "depends_on", row.depends_on) };
+    return { ...row, depends_on: this.listField("task", row.id, "depends_on", row.depends_on, [UNREADABLE_DEPENDENCY]) };
   }
 
   /** A streams row as a Stream, its JSON lists read the same careful way. */
   streamFromRow(row: RawStream): Stream {
-    return { ...row, owned_paths: this.listField("stream", row.id, "owned_paths", row.owned_paths), depends_on: this.listField("stream", row.id, "depends_on", row.depends_on) };
+    return {
+      ...row,
+      owned_paths: this.listField("stream", row.id, "owned_paths", row.owned_paths, []),
+      depends_on: this.listField("stream", row.id, "depends_on", row.depends_on, [UNREADABLE_DEPENDENCY]),
+    };
   }
 
   private readonly malformedSeen = new Set<string>();
 
   /**
    * A JSON list column. A value that is not a list of strings (a hand edit, a bad import) reads as
-   * empty, so one bad row can't take down every view that lists tasks, and one event names the row
-   * (task.malformed or stream.malformed) so it can be found and fixed. Logged once per row and field,
-   * not on every read; a failure to log never fails the read.
+   * `fallback`, so one bad row can't take down every view that lists tasks: a depends_on as one
+   * unfinished dependency (UNREADABLE_DEPENDENCY), so the row fails closed, never as "no
+   * dependencies". One event names the row (task.malformed or stream.malformed) so it can be found
+   * and fixed, and `orchid status` tells the owner once (takeMalformedNotes). Logged once per row and
+   * field, not on every read; a failure to log never fails the read.
    */
-  private listField(table: "task" | "stream", id: string, field: string, text: string): string[] {
+  private listField(table: "task" | "stream", id: string, field: string, text: string, fallback: string[]): string[] {
     const list = jsonList(text);
     if (list) return list;
     const key = `${table}:${id}:${field}`;
@@ -990,7 +1005,30 @@ export class Ledger {
         // Logging is a courtesy: the read goes on.
       }
     }
-    return [];
+    return [...fallback];
+  }
+
+  /**
+   * One line per unreadable row logged since the owner was last told, then marks them told: each
+   * malformed event reaches the owner once (`orchid status`), not on every read.
+   */
+  takeMalformedNotes(): string[] {
+    const after = Number(this.getSetting(MALFORMED_TOLD) ?? 0) || 0;
+    const rows = this.db.prepare("SELECT * FROM events WHERE kind IN ('task.malformed', 'stream.malformed') AND id > ? ORDER BY id").all(after) as { id: number; kind: string; payload: string }[];
+    if (!rows.length) return [];
+    this.setSetting(MALFORMED_TOLD, String(rows.at(-1)!.id));
+    return rows.flatMap((r) => {
+      let p: { task?: string; stream?: string; field?: string; value?: string };
+      try {
+        p = JSON.parse(r.payload) as typeof p;
+      } catch {
+        return [];
+      }
+      const value = `("${p.value ?? ""}")`;
+      if (p.task) return [`Task ${p.task}: its ${p.field} in the ledger can't be read ${value}, so it waits as if on an unfinished task. Set it again: orchid task update ${p.task} --depends <ids>.`];
+      if (p.field === "owned_paths") return [`Stream ${p.stream}: its owned_paths in the ledger can't be read ${value}, so it owns no paths. Set them again: orchid stream update ${p.stream} --owns <paths>.`];
+      return [`Stream ${p.stream}: its ${p.field} in the ledger can't be read ${value}, so it stays waiting until the row is fixed.`];
+    });
   }
 
   // ---- lookups bounded by what they ask for (#248) -------------------------

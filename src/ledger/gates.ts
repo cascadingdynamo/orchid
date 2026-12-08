@@ -19,7 +19,7 @@ import path from "node:path";
 import { regressionTestCheck } from "../bugs/bugs.js";
 import type { Enforcement, OrchidConfig } from "../config.js";
 import { gitState, type GitState } from "../git/worktrees.js";
-import type { Ledger, Task } from "./ledger.js";
+import { UNREADABLE_DEPENDENCY, type Ledger, type Task } from "./ledger.js";
 import type { Risk, TaskStatus } from "./schema.js";
 
 /**
@@ -210,6 +210,9 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       }
       if (fromRank !== undefined && fromRank < ORDER.ready!) {
         return { ok: false, reason: `${task.id} is ${from}. It must be ready (planned, with a plan file) before work starts.`, gate: "order" };
+      }
+      if (task.depends_on.includes(UNREADABLE_DEPENDENCY)) {
+        return { ok: false, reason: `${task.id}'s depends_on in the ledger can't be read, so it counts as waiting on an unfinished task. Set it again: orchid task update ${task.id} --depends <ids>.`, gate: "deps" };
       }
       const waiting = task.depends_on.filter((id) => ctx.ledger.getTask(id)?.status !== "done");
       if (waiting.length) return { ok: false, reason: `${task.id} depends on ${waiting.join(", ")}, not done yet.`, gate: "deps" };
