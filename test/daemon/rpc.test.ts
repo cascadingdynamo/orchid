@@ -9,11 +9,9 @@ import { startDaemon } from "../../src/daemon.js";
 import { agentCliHandler, agentEnv } from "../../src/daemon/agent-call.js";
 import { agentSocketPath, callIdentity, DAEMON_DOWN, EXIT_DAEMON_DOWN, serveAgents, type AgentServer, type CallIdentity, type ServeOptions } from "../../src/daemon/rpc.js";
 import { localExec, withProjectExec, type ProjectExec } from "../../src/jobs/exec.js";
-import { JobQueue } from "../../src/jobs/queue.js";
-import { Ledger } from "../../src/ledger/ledger.js";
 import { measure, DEFAULT_HEALTH } from "../../src/maintenance/health.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, testLedger, testQueue } from "../helpers.js";
 
 const servers: AgentServer[] = [];
 afterEach(async () => {
@@ -35,7 +33,7 @@ function spyExec(): ProjectExec & { ran: { command: string; cwd: string }[] } {
 
 async function project() {
   const repo = tempRepo();
-  const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
+  const jobs = testQueue(path.join(tempDir(), "jobs.db"));
   const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs, jobPollMs: 10 }), { sharedClaims: true });
   servers.push(server);
   const exec = spyExec();
@@ -52,7 +50,7 @@ async function project() {
     });
     return { code, out: out.join("\n"), err: err.join("\n") };
   };
-  const ledger = () => new Ledger(path.join(repo, ".orchid", "orchid.db"));
+  const ledger = () => testLedger(path.join(repo, ".orchid", "orchid.db"));
   return { repo, server, agent, exec, ledger, jobs };
 }
 
@@ -257,7 +255,15 @@ describe("agents act through the daemon", () => {
 
   it("gives an agent's command an agent's markers, never the owner's, and never the daemon's own identity", () => {
     const env = agentEnv("/p", { identity: { role: "owner", session: "s" } }, { PATH: "/bin", ORCHID_ACTOR: "owner (Discord)", ORCHID_ROLE: "x", ORCHID_ROOT: "/elsewhere", GH_TOKEN: "t" });
-    expect(env).toMatchObject({ PATH: "/bin", GH_TOKEN: "t", ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "s", ORCHID_ROOT: "/p", ORCHID_SUPERVISED: "daemon" });
+    expect(env).toMatchObject({ PATH: "/bin", ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "s", ORCHID_ROOT: "/p", ORCHID_SUPERVISED: "daemon" });
+    // No GitHub login: the forge helper gives gh its login itself (#80), so an agent's command
+    // (and the tests it runs) never carries one.
+    const FAKE = "github_pat_FAKE_for_tests_only_agentenv";
+    const secrets = path.join(tempDir(), ".env");
+    writeFileSync(secrets, `ORCHID_GITHUB_TOKEN=${FAKE}\n`);
+    const logins = { ORCHID_ENV_FILE: secrets, ORCHID_GITHUB_TOKEN: FAKE, GH_TOKEN: FAKE, GITHUB_TOKEN: FAKE, GH_ENTERPRISE_TOKEN: FAKE, GITHUB_ENTERPRISE_TOKEN: FAKE };
+    const agent = agentEnv("/p", { identity: { role: "worker" } }, { PATH: "/bin", ...logins });
+    expect(Object.values(agent).some((v) => v?.includes(FAKE))).toBe(false);
     expect(env.ORCHID_ACTOR).toBeUndefined();
     expect(agentEnv("/p", { identity: { role: "worker" } }).ORCHID_ROLE).toBe("worker");
     expect(agentEnv("/p", { identity: { role: "orchestrator" } }).ORCHID_ROLE).toBe("orchestrator");
@@ -383,7 +389,7 @@ describe("a socket's identity (#106)", () => {
 
   it("refuses the orchestrator's commands on an unbound socket, whatever the call claims", async () => {
     const repo = tempRepo();
-    const server = await serveAgents(freshSocket(), agentCliHandler(repo, { jobs: new JobQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }));
+    const server = await serveAgents(freshSocket(), agentCliHandler(repo, { jobs: testQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }));
     servers.push(server);
     const err: string[] = [];
     const code = await runThroughDaemon(["stream", "merge", "nope"], { cwd: repo, env: { ORCHID_DAEMON_SOCKET: server.path, ORCHID_ROLE: "orchestrator" }, out: () => {}, err: (t) => err.push(t) });

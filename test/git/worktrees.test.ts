@@ -1,10 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
-import os from "node:os";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { GitWorktreeSource, mainRepoRoot, parseWorktreePorcelain } from "../../src/git/worktrees.js";
-import { addWorktree, tempRepo } from "../helpers.js";
+import { addWorktree, tempDir, tempRepo } from "../helpers.js";
 
 describe("parseWorktreePorcelain", () => {
   it("parses main, branch, detached and prunable entries", () => {
@@ -69,7 +68,7 @@ describe("mainRepoRoot", () => {
   });
 
   it("says plainly when the folder is not in a repository", () => {
-    const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "orchid-norepo-")));
+    const dir = tempDir("orchid-norepo-");
     const ceiling = process.env.GIT_CEILING_DIRECTORIES;
     process.env.GIT_CEILING_DIRECTORIES = path.dirname(dir);
     try {

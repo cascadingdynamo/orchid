@@ -2,7 +2,7 @@ import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
-import { machineChecks, recommendTestSlots, runDoctor } from "../../src/setup/doctor.js";
+import { formatChecks, machineChecks, recommendTestSlots, runDoctor } from "../../src/setup/doctor.js";
 import type { Shell } from "../../src/update/update.js";
 import { tempDir, tempRepo } from "../helpers.js";
 
@@ -87,11 +87,14 @@ describe("orchid doctor's login check", () => {
         return base.run(cmd, args, cwd, runEnv);
       },
     };
-    runDoctor({ env: { ...env(), PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk-x", ANTHROPIC_AUTH_TOKEN: "t" }, shell, home: tempDir() });
+    const logins = { ORCHID_GITHUB_TOKEN: "f", GH_TOKEN: "f", GITHUB_TOKEN: "f", GH_ENTERPRISE_TOKEN: "f", GITHUB_ENTERPRISE_TOKEN: "f", DISCORD_TOKEN: "f", NTFY_URL: "f" };
+    runDoctor({ env: { ...env(), PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk-x", ANTHROPIC_AUTH_TOKEN: "t", ...logins }, shell, home: tempDir() });
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ PATH: "/usr/bin" });
     expect(seen[0]).not.toHaveProperty("ANTHROPIC_API_KEY");
     expect(seen[0]).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
+    // Nor Orchid's secrets (#80): claude is not a forge CLI.
+    for (const k of Object.keys(logins)) expect(seen[0], k).not.toHaveProperty(k);
   });
 });
 
@@ -144,5 +147,70 @@ describe("orchid doctor's test-slot recommendation (#150)", () => {
     const check = machineChecks({ root: repoWithConfig({ pools: { test: 2 } }), env: env(), shell: fakeShell(), threads: 8, totalMb: 16 * 1024 }).find((c) => c.name === "Test slots");
     expect(check?.detail).toContain("8 CPU threads, 16 GB: 3 test slots recommended (a heuristic");
     expect(check?.detail).toContain("pools.test is 2");
+  });
+});
+
+describe("orchid doctor's GitHub login check (#80)", () => {
+  const FAKE = "github_pat_FAKE_for_tests_only";
+  /** A shell whose `gh api repos/o/r` answers `permissions`, recording the environment gh got. */
+  function ghShell(permissions: object | undefined) {
+    const seen: (NodeJS.ProcessEnv | undefined)[] = [];
+    const base = fakeShell();
+    const shell: Shell = {
+      run(cmd, args, cwd, e) {
+        if (path.basename(cmd) === "gh" && args[0] === "api") {
+          seen.push(e);
+          return permissions ? { code: 0, stdout: JSON.stringify(permissions), stderr: "" } : { code: 1, stdout: "", stderr: "HTTP 401: Bad credentials" };
+        }
+        return base.run(cmd, args, cwd, e);
+      },
+    };
+    return { shell, seen };
+  }
+  const project = () => repoWithConfig({ github: { repo: "o/r" } });
+  const withToken = () => {
+    const file = path.join(tempDir(), ".env");
+    writeFileSync(file, `ORCHID_GITHUB_TOKEN=${FAKE}\n`);
+    return { ORCHID_ENV_FILE: file };
+  };
+  const line = (checks: ReturnType<typeof runDoctor>) => checks.filter((c) => c.name === "GitHub login");
+
+  it("warns when the login in use is an admin of the repo, naming the secrets file", () => {
+    const e = withToken();
+    const { shell, seen } = ghShell({ admin: true, push: true, pull: true });
+    const checks = line(runDoctor({ root: project(), env: e, shell, home: tempDir() }));
+    expect(checks).toEqual([
+      {
+        name: "GitHub login",
+        level: "warn",
+        detail: `Orchid's GitHub login can change repo settings and delete the repo; create a fine-grained token for this repo only (contents, pull requests, issues: read and write) and put it in ${e.ORCHID_ENV_FILE} as ORCHID_GITHUB_TOKEN.`,
+      },
+    ]);
+    // gh was asked with the token, in its environment only.
+    expect(seen[0]?.GH_TOKEN).toBe(FAKE);
+    expect(formatChecks(checks)).toContain(e.ORCHID_ENV_FILE);
+    expect(formatChecks(checks)).not.toContain(FAKE);
+  });
+
+  it("is quiet about a token that is not an admin", () => {
+    const { shell } = ghShell({ admin: false, maintain: false, push: true, pull: true });
+    expect(line(runDoctor({ root: project(), env: withToken(), shell, home: tempDir() }))).toMatchObject([{ level: "ok", detail: expect.stringContaining("no admin rights on o/r") }]);
+  });
+
+  it("recommends a narrow token in one line when none is set, and warns on an admin gh login", () => {
+    const plain = ghShell({ admin: false, push: true });
+    const none = line(runDoctor({ root: project(), env: env(), shell: plain.shell, home: tempDir() }));
+    expect(none).toHaveLength(1);
+    expect(none[0]).toMatchObject({ level: "warn", detail: expect.stringContaining("a fine-grained token for this repo only is recommended") });
+    expect(plain.seen[0]?.GH_TOKEN).toBeUndefined();
+    const admin = line(runDoctor({ root: project(), env: env(), shell: ghShell({ admin: true }).shell, home: tempDir() }));
+    expect(admin).toMatchObject([{ level: "warn", detail: expect.stringMatching(/^Orchid's GitHub login can change repo settings and delete the repo/) }]);
+  });
+
+  it("says when the token cannot read the repo, and says nothing off GitHub", () => {
+    const { shell } = ghShell(undefined);
+    expect(line(runDoctor({ root: project(), env: withToken(), shell, home: tempDir() }))).toMatchObject([{ level: "warn", detail: expect.stringContaining("HTTP 401") }]);
+    const gitlab = repoWithConfig({ github: { repo: "o/r" }, forge: { kind: "gitlab", host: "gitlab.example.com" } });
+    expect(line(runDoctor({ root: gitlab, env: withToken(), shell, home: tempDir() }))).toEqual([]);
   });
 });

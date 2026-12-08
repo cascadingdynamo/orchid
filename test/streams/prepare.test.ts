@@ -7,7 +7,7 @@ import { JobQueue, osProcessProbe, type ProcessProbe } from "../../src/jobs/queu
 import { Ledger } from "../../src/ledger/ledger.js";
 import { EXIT_SETUP_FAILED, prepareWorktree, settingKey, setupRecord, worktreeIdentity, type SetupRecord } from "../../src/streams/prepare.js";
 import { loadConfig } from "../../src/config.js";
-import { addWorktree, git, tempDir, tempRepo } from "../helpers.js";
+import { addWorktree, git, tempDir, tempRepo, testLedger, testQueue } from "../helpers.js";
 
 /**
  * A stand-in for `npm ci`: counts its runs in node_modules/count, takes a moment (so two runs can
@@ -101,8 +101,8 @@ function setup(config: Record<string, unknown> = { worktreeSetup: ["node setup.c
   writeFileSync(path.join(repo, ".gitignore"), "node_modules/\n.orchid/\n");
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "setup");
-  const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
-  return { repo, jobs, ledger: () => new Ledger(path.join(repo, ".orchid", "orchid.db")) };
+  const jobs = testQueue(path.join(tempDir(), "jobs.db"));
+  return { repo, jobs, ledger: () => testLedger(path.join(repo, ".orchid", "orchid.db")) };
 }
 
 const installs = (wt: string) => (existsSync(path.join(wt, "node_modules", "count")) ? readFileSync(path.join(wt, "node_modules", "count"), "utf8").length : 0);

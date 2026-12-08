@@ -1,5 +1,4 @@
 import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
 import { GhCiSource, type CiSource } from "../github/ci.js";
 import { GhIssueSource, type IssueSource } from "../github/issues.js";
 import { GhReleasePublisher, type ReleasePublisher } from "../release/publisher.js";
@@ -11,8 +10,9 @@ import { GhPullRequests, type PullRequests } from "./pulls.js";
 
 /**
  * Where the project's issues, CI and releases live. GitHub through gh, GitLab through glab,
- * Gitea and Forgejo (Codeberg) through tea. Each CLI holds its own login, so Orchid stores no
- * token for any host. The host comes from the `forge` setting, else from the origin remote.
+ * Gitea and Forgejo (Codeberg) through tea, each run by the one forge helper (src/forge/cli.ts).
+ * Each CLI holds its own login; on GitHub, Orchid's narrow token from the secrets file replaces
+ * gh's when set (#80). The host comes from the `forge` setting, else from the origin remote.
  */
 export type { ForgeKind } from "./remote.js";
 export { kindOfHost, parseRemote } from "./remote.js";
@@ -132,9 +132,9 @@ export function makeForge(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kin
     notes: [],
     compareUrl: (from, to) => `https://${host}/${repo}/compare/${from}...${to}`,
     links: forgeLinks(kind, repo, host),
-    issues: () => new GhIssueSource(repo),
-    ci: () => new GhCiSource(repo),
-    releases: () => new GhReleasePublisher(repo),
+    issues: () => new GhIssueSource(repo, "gh", run),
+    ci: () => new GhCiSource(repo, "gh", run),
+    releases: () => new GhReleasePublisher(repo, "gh", run),
     pulls: () => new GhPullRequests(repo, run),
   };
 }

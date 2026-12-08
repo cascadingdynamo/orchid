@@ -6,8 +6,8 @@ import { JobQueue } from "../../src/jobs/queue.js";
 import { joinCommand, runJob } from "../../src/jobs/run.js";
 import { unwrappedKind } from "../../src/jobs/kinds.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { Ledger } from "../../src/ledger/ledger.js";
-import { git, selfChecked, tempDir, tempRepo } from "../helpers.js";
+
+import { git, selfChecked, tempDir, tempRepo, testLedger, testQueue } from "../helpers.js";
 
 async function orchid(cwd: string, jobs: JobQueue, env: NodeJS.ProcessEnv, ...argv: string[]) {
   const out: string[] = [];
@@ -19,8 +19,8 @@ async function orchid(cwd: string, jobs: JobQueue, env: NodeJS.ProcessEnv, ...ar
 
 function setup() {
   const repo = tempRepo();
-  const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
-  return { repo, jobs, ledger: () => new Ledger(path.join(repo, ".orchid", "orchid.db")) };
+  const jobs = testQueue(path.join(tempDir(), "jobs.db"));
+  return { repo, jobs, ledger: () => testLedger(path.join(repo, ".orchid", "orchid.db")) };
 }
 
 describe("orchid run", () => {
@@ -164,13 +164,13 @@ describe("orchid run and memory (#150)", () => {
   /** Free memory the test sets; everything else as the real machine. */
   function memoryQueue() {
     const probe = { free: 8000, startToken: () => undefined, alive: () => true, killGroup: () => {}, freeMb() { return this.free; } };
-    return { probe, jobs: new JobQueue(path.join(tempDir(), "jobs.db"), { probe }) };
+    return { probe, jobs: testQueue(path.join(tempDir(), "jobs.db"), { probe }) };
   }
 
   it("records the run's peak memory as the drop in free memory while it ran", async () => {
     const repo = tempRepo();
     const { probe, jobs } = memoryQueue();
-    const ledger = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    const ledger = testLedger(path.join(repo, ".orchid", "orchid.db"));
     const readings = [8000, 7000, 6200, 6500];
     probe.freeMb = function () {
       return readings.length > 1 ? readings.shift()! : readings[0]!;
@@ -198,7 +198,7 @@ describe("orchid run and memory (#150)", () => {
     const lines: string[] = [];
     const run = runJob({
       kind: "test", command: "true", cwd: repo, project: repo, logDir: path.join(tempDir(), "runs"), task_id: "T7",
-      config: DEFAULT_CONFIG, ledger: new Ledger(path.join(repo, ".orchid", "orchid.db")), queue: jobs, env: { PATH: process.env.PATH },
+      config: DEFAULT_CONFIG, ledger: testLedger(path.join(repo, ".orchid", "orchid.db")), queue: jobs, env: { PATH: process.env.PATH },
       echo: false, log: (l) => lines.push(l), pollMs: 10, git: () => ({ branch: "main", commit: "abc", clean: true }),
     });
     await new Promise((r) => setTimeout(r, 100));
@@ -225,7 +225,7 @@ describe("orchid run and memory (#150)", () => {
     const config = { ...DEFAULT_CONFIG, jobKinds: { ...DEFAULT_CONFIG.jobKinds, test: { ...DEFAULT_CONFIG.jobKinds.test!, maxWaitMinutes: 0.001 } } };
     const r = await runJob({
       kind: "test", command: "true", cwd: repo, project: repo, logDir: path.join(tempDir(), "runs"),
-      config, ledger: new Ledger(path.join(repo, ".orchid", "orchid.db")), queue: jobs, env: { PATH: process.env.PATH },
+      config, ledger: testLedger(path.join(repo, ".orchid", "orchid.db")), queue: jobs, env: { PATH: process.env.PATH },
       echo: false, log: (l) => lines.push(l), pollMs: 10, git: () => ({ branch: "main", commit: "abc", clean: true }),
     });
     expect(r.exitCode).toBe(75);

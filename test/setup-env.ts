@@ -1,4 +1,5 @@
-import { afterAll, vi } from "vitest";
+import { afterAll, afterEach, vi } from "vitest";
+import { runningTicks } from "../src/db/ticks.js";
 import { takeForceClosed } from "./open-databases.js";
 import { isProtected, prepare, PROTECTED_VAR } from "./global-setup.js";
 
@@ -35,8 +36,30 @@ vi.mock("../src/db/sqlite.js", async (importOriginal) => {
   return { ...real, default: GuardedDatabase };
 });
 
-// Leaks stay visible: one line per test file that left databases for the cleanup to close.
+/**
+ * Leaks fail the test that made them (#178). A recurring timer left running (a supervisor or daemon
+ * the test never stopped) fires after the test's ledger is closed and crashes the run from inside
+ * a timer, blamed on whatever test runs then; a database left open blocks removing the test's
+ * folder on Windows. This runs after the test's own cleanup and test/helpers.ts's (hooks run last
+ * registered first), which closed what was left: here it is reported. Fix the test so it stops or
+ * closes what it opened, e.g. with onCleanup() from test/helpers.ts.
+ */
+afterEach(() => {
+  const ticks = runningTicks();
+  for (const t of ticks) t.stop();
+  const dbs = takeForceClosed();
+  const left: string[] = [];
+  if (ticks.length) left.push(`${ticks.length} timer(s) still running (${[...new Set(ticks.map((t) => t.label))].join(", ")}): stop the supervisor or daemon the test started`);
+  if (dbs.length) left.push(`${dbs.length} database(s) still open (${shortNames(dbs)}): close the Project, Ledger or queue the test opened`);
+  if (left.length) throw new Error(`The test left ${left.join("; and ")}.`);
+});
+
+// A database opened in beforeAll and left open past the file's end.
 afterAll(() => {
   const files = takeForceClosed();
-  if (files.length) process.stderr.write(`test cleanup closed ${files.length} database(s) left open: ${[...new Set(files.map((f) => f.split(/[\\/]/).slice(-2).join("/")))].join(", ")}\n`);
+  if (files.length) throw new Error(`The test file left ${files.length} database(s) open: ${shortNames(files)}.`);
 });
+
+function shortNames(files: string[]): string {
+  return [...new Set(files.map((f) => f.split(/[\\/]/).slice(-2).join("/")))].join(", ");
+}

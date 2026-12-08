@@ -8,10 +8,9 @@ import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { FakeIssueSource, GhIssueSource } from "../../src/github/issues.js";
 import { makeForge } from "../../src/forge/forge.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { checkRoadmapDone, type IssueLookup } from "../../src/streams/roadmap-done.js";
 import { nextWork } from "../../src/streams/next.js";
-import { FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
+import { tempDir, tempRepo, testProject } from "../helpers.js";
 
 const OWNER = "owner-1";
 const AGENT = { ORCHID_ROLE: "orchestrator" };
@@ -30,7 +29,7 @@ async function orchid(cwd: string, env: NodeJS.ProcessEnv, issues: FakeIssueSour
 function doneProject(issueState: "open" | "closed" = "closed") {
   const repo = tempRepo();
   writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n\n## Phase 1 ✅\n\nThe parser.\n");
-  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const project = testProject(repo);
   project.ledger.addTask({ id: "T1", title: "Parser", milestone: "Phase 1", issue: 5, status: "done" });
   const issues = new FakeIssueSource();
   issues.add({ number: 5, title: "Parser", state: issueState });
@@ -44,7 +43,7 @@ describe("Idle when the roadmap is done (#130)", () => {
   it("a roadmap whose tasks are all done enters Idle as roadmap done, once", async () => {
     const repo = tempRepo();
     writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n\n## Phase 1 ✅\n\nThe parser.\n");
-    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const project = testProject(repo);
     // No issue number: the ledger says it is done, and no forge is needed.
     project.ledger.addTask({ id: "T1", title: "Parser", milestone: "Phase 1", status: "done" });
     const check = () => checkRoadmapDone(project.ledger, DEFAULT_CONFIG, project.paths.dir, repo, undefined);
@@ -56,13 +55,13 @@ describe("Idle when the roadmap is done (#130)", () => {
 
   it("no roadmap, or a roadmap with no task, is nothing planned, not done", async () => {
     const fresh = tempRepo();
-    const p1 = new Project(projectPaths(fresh, {}), new FakeSessionProbe());
+    const p1 = testProject(fresh);
     expect(await checkRoadmapDone(p1.ledger, DEFAULT_CONFIG, p1.paths.dir, fresh, undefined)).toEqual({});
     expect(isIdle(p1.ledger)).toBe(false);
 
     const empty = tempRepo();
     writeFileSync(path.join(empty, "ROADMAP.md"), "# Roadmap\n");
-    const p2 = new Project(projectPaths(empty, {}), new FakeSessionProbe());
+    const p2 = testProject(empty);
     p2.ledger.addTask({ id: "X", title: "Owner chore", status: "done" });
     expect(await checkRoadmapDone(p2.ledger, DEFAULT_CONFIG, p2.paths.dir, empty, undefined)).toEqual({});
     expect(isIdle(p2.ledger)).toBe(false);

@@ -2,13 +2,12 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { buildOrchestratorPrompt, mechanismRules } from "../../src/orchestrator/prompt.js";
 import { orchidRoot } from "../../src/update/update.js";
-import { FakeSessionProbe, git, tempRepo } from "../helpers.js";
+import { git, tempRepo, testProject } from "../helpers.js";
 
 function prompt(repo: string): string {
-  return buildOrchestratorPrompt(new Project(projectPaths(repo, {}), new FakeSessionProbe()), loadConfig(repo));
+  return buildOrchestratorPrompt(testProject(repo), loadConfig(repo));
 }
 
 describe("the orchestrator prompt teaches how streams land", () => {

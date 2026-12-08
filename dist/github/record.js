@@ -11,10 +11,9 @@ import { createHash } from "node:crypto";
 const closecheckTag = (task) => `closecheck:${task}`;
 /** One key per set of unchecked points, so a new verifier report asks again. */
 const closeKey = (points) => createHash("sha256").update(points.join("\n")).digest("hex").slice(0, 10);
-import { execFile } from "node:child_process";
+import { execRunner } from "../forge/cli.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
 import { bugHits, listBugs } from "../bugs/bugs.js";
 import { gateMode } from "../config.js";
 import { roadmapPhase } from "../ledger/plans.js";
@@ -499,18 +498,19 @@ export class GhProjectBoard {
     owner;
     number;
     gh;
-    run = promisify(execFile);
+    run;
     project;
-    constructor(owner, number, gh = "gh") {
+    constructor(owner, number, gh = "gh", run = execRunner) {
         this.owner = owner;
         this.number = number;
         this.gh = gh;
+        this.run = run;
     }
     async graphql(query, vars) {
         const args = ["api", "graphql", "-f", `query=${query}`];
         for (const [k, v] of Object.entries(vars))
             args.push(typeof v === "number" ? "-F" : "-f", `${k}=${v}`);
-        const { stdout } = await this.run(this.gh, args, { maxBuffer: 10 * 1024 * 1024 });
+        const stdout = await this.run(this.gh, args);
         const body = JSON.parse(stdout);
         if (body.errors?.length)
             throw new Error(body.errors.map((e) => e.message).join("; "));

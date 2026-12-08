@@ -8,6 +8,7 @@ import { Ledger } from "../ledger/ledger.js";
 import { projectPaths } from "../ledger/project.js";
 import { bringBackStreams } from "../streams/bring-back.js";
 import { baseOf } from "../streams/landed.js";
+import { GITHUB_LOGIN_VARS } from "../setup/env.js";
 /**
  * Commands an agent never runs through the daemon: they start or change Orchid itself, set up a
  * project, or open the dashboard signed in, and are the owner's, from their own terminal. Hooks run in Claude Code's own process,
@@ -21,8 +22,8 @@ export function commandOf(argv) {
     return argv.find((a) => !a.startsWith("-"));
 }
 /**
- * The environment an agent's command runs with in the daemon: the daemon's own (PATH, the forge's
- * login), the project's root, and the agent's identity. It always carries an agent's markers, so
+ * The environment an agent's command runs with in the daemon: the daemon's own (PATH) less any
+ * GitHub login, the project's root, and the agent's identity. It always carries an agent's markers, so
  * the authority check (src/authority/actor.ts) can never take it for the owner, whatever the call
  * claims: the role is a worker's or the orchestrator's, nothing else. Only a call that names the
  * orchestrator is run as it; no role or any other role gets a worker's rights (#105).
@@ -30,6 +31,10 @@ export function commandOf(argv) {
 export function agentEnv(root, call, base = process.env) {
     const env = { ...base };
     for (const k of CALLER_VARS)
+        delete env[k];
+    // No GitHub login: the forge helper (src/forge/cli.ts) gives gh and git theirs from the daemon's
+    // own environment and the secrets file, so nothing an agent's command starts (a test run) gets one.
+    for (const k of GITHUB_LOGIN_VARS)
         delete env[k];
     const id = call.identity;
     return {

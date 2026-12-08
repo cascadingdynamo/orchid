@@ -1,12 +1,15 @@
 import { setPaused } from "../../src/actors/index.js";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { OWNER } from "../../src/authority/index.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
+import { Project } from "../../src/ledger/project.js";
 import { FakeSessionRunner, type FakeScript, type FakeSession } from "../../src/supervisor/fake.js";
-import { plainTimestamps, Supervisor, type ClearReason } from "../../src/supervisor/supervisor.js";
-import { bashPath, FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
+import { plainTimestamps, type ClearReason } from "../../src/supervisor/supervisor.js";
+import { runningTicks } from "../../src/db/ticks.js";
+import { bashPath, tempDir, tempRepo, testProject } from "../helpers.js";
+import { testSupervisor } from "../test-supervisor.js";
 import { sessionPath } from "../../src/shell/command-name.js";
 
 async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
@@ -19,9 +22,9 @@ async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Prom
 
 function setup(script: FakeScript = () => {}, config: Partial<OrchidConfig> = {}) {
   const repo = tempRepo();
-  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const project = testProject(repo);
   const runner = new FakeSessionRunner(script);
-  const supervisor = new Supervisor({
+  const supervisor = testSupervisor({
     project,
     // Most tests here exercise the clear triggers, so they start with no compaction allowance.
     config: { ...DEFAULT_CONFIG, compactionsAllowed: { orchestrator: 0, stream: 0 }, ...config },
@@ -54,6 +57,27 @@ function obedient(project: () => Project, extra?: FakeScript): FakeScript {
 }
 
 describe("Supervisor", () => {
+  it("stops its timers instead of throwing when the ledger closes under it (#178)", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const t = setup();
+      await t.supervisor.start();
+      expect(runningTicks().map((k) => k.label)).toEqual(expect.arrayContaining(["supervisor idle", "supervisor backup"]));
+      t.project.close();
+      expect(() => vi.advanceTimersByTime(60 * 60_000)).not.toThrow();
+      expect(runningTicks().filter((k) => k.label.startsWith("supervisor"))).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears every timer on stop", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    await t.supervisor.stop();
+    expect(runningTicks().filter((k) => k.label.startsWith("supervisor"))).toEqual([]);
+  });
+
   it("starts the orchestrator with a prompt built from the ledger and the supervisor env", async () => {
     const t = setup();
     t.ledger.addTask({ id: "T1", title: "Write the parser" });
@@ -83,6 +107,25 @@ describe("Supervisor", () => {
       await allowed.supervisor.stop();
     } finally {
       delete process.env.ANTHROPIC_API_KEY;
+    }
+  });
+
+  it("never gives an agent session a GitHub login: not Orchid's narrow token, not the owner's (#80)", async () => {
+    const FAKE = "github_pat_FAKE_for_tests_only_supervisor";
+    const file = path.join(tempDir(), ".env");
+    writeFileSync(file, `ORCHID_GITHUB_TOKEN=${FAKE}\n`);
+    const vars = { ORCHID_ENV_FILE: file, ORCHID_GITHUB_TOKEN: FAKE, GH_TOKEN: FAKE, GITHUB_TOKEN: FAKE, GH_ENTERPRISE_TOKEN: FAKE, GITHUB_ENTERPRISE_TOKEN: FAKE };
+    Object.assign(process.env, vars);
+    try {
+      const t = setup();
+      await t.supervisor.start();
+      const env = t.runner.current!.options.env;
+      for (const k of ["ORCHID_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]) expect(env[k], k).toBeUndefined();
+      expect(Object.values(env).some((v) => v?.includes(FAKE))).toBe(false);
+      expect(JSON.stringify(t.runner.current!.options)).not.toContain(FAKE);
+      await t.supervisor.stop();
+    } finally {
+      for (const k of Object.keys(vars)) delete process.env[k];
     }
   });
 
@@ -403,7 +446,7 @@ describe("Supervisor", () => {
     expect(t.runner.sessions).toHaveLength(1);
 
     // A new supervisor process stays paused and starts nothing.
-    const again = new Supervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner });
+    const again = testSupervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner });
     await again.start();
     expect(again.state).toBe("paused");
     expect(t.runner.sessions).toHaveLength(1);
@@ -430,7 +473,7 @@ describe("Supervisor", () => {
     // The terminal's `orchid resume` with no daemon: only the stored pause changes.
     setPaused(t.ledger, false);
 
-    const again = new Supervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner });
+    const again = testSupervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner });
     await again.start();
     expect(again.state).toBe("running");
     expect(t.runner.sessions).toHaveLength(2);

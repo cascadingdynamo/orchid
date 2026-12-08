@@ -2,10 +2,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { OWNER } from "../../src/authority/index.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { approvedUpdate, offerUpdate } from "../../src/update/offer.js";
 import { applyUpdate, checkForUpdate, defaultUpdateRef, describePlan, planInstallUpdate, readUpdateCheck, realShell, remoteReleaseTags, type Shell } from "../../src/update/update.js";
-import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, testProject } from "../helpers.js";
 
 /** An origin with release tags and a clone standing for the Orchid checkout. */
 function released(tags: string[]) {
@@ -83,7 +82,7 @@ describe("noticing a new release", () => {
   });
 
   it("asks the owner once per release, and only an approval requests the update", () => {
-    const p = new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe());
+    const p = testProject(tempRepo());
     const check = { checkedAt: "", current: "v0.1.0", latest: "v0.2.0", available: true, url: "https://x/v0.2.0" };
     const q = offerUpdate(p.ledger, check)!;
     expect(p.ledger.getQuestion(q)).toMatchObject({ kind: "confirm" });

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { checksState, FakePullRequests, OPEN_THREADS } from "../../src/forge/pulls.js";
 import type { CheckRun, CiSource } from "../../src/github/ci.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
+import { Project } from "../../src/ledger/project.js";
 import { landedProblem, missingLinks, prBody, prRequired } from "../../src/streams/merge.js";
 import { landReady } from "../../src/streams/land.js";
 import { ownsPath } from "../../src/streams/next.js";
@@ -14,7 +14,7 @@ import { blindBrief, blindReview, claimReviewerSession, finishBlindReview, pendi
 import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { loadConfig } from "../../src/config.js";
-import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, testProject } from "../helpers.js";
 
 /**
  * Streams land on main only through a PR with green CI (issue #45). Each test runs the real
@@ -90,7 +90,7 @@ async function world(config: Record<string, unknown> = {}): Promise<World> {
     pulls,
     ci,
     orchid,
-    ledger: () => new Project(projectPaths(repo, {}), new FakeSessionProbe()).ledger,
+    ledger: () => testProject(repo).ledger,
     head: () => git(repo, "rev-parse", "refs/heads/orchid/parser"),
     commitOnBranch: (msg) => {
       git(repo, "checkout", "-q", "orchid/parser");
@@ -455,7 +455,7 @@ describe("one default branch", () => {
 
 describe("Orchid lands its own work", () => {
   const landEnv = (w: World) => {
-    const project = new Project(projectPaths(w.repo, {}), new FakeSessionProbe());
+    const project = testProject(w.repo);
     return { ledger: project.ledger, root: w.repo, orchidDir: project.paths.dir, config: loadConfig(w.repo), pulls: w.pulls, ci: w.ci };
   };
 
@@ -557,7 +557,7 @@ describe("Orchid lands its own work", () => {
 
 describe("protected files on a branch", () => {
   const landEnv = (w: World) => {
-    const project = new Project(projectPaths(w.repo, {}), new FakeSessionProbe());
+    const project = testProject(w.repo);
     return { ledger: project.ledger, root: w.repo, orchidDir: project.paths.dir, config: loadConfig(w.repo), pulls: w.pulls, ci: w.ci };
   };
   const onBranch = (w: World, file: string, text: string) => {
@@ -609,7 +609,7 @@ describe("protected files on a branch", () => {
 
 describe("review before merge for critical areas (#110)", () => {
   const landEnv = (w: World) => {
-    const project = new Project(projectPaths(w.repo, {}), new FakeSessionProbe());
+    const project = testProject(w.repo);
     return { ledger: project.ledger, root: w.repo, orchidDir: project.paths.dir, config: loadConfig(w.repo), pulls: w.pulls, ci: w.ci };
   };
   /** main's doc map marks src/authority as before-merge; the branch then changes `file`. */
@@ -935,7 +935,7 @@ describe("review before merge for critical areas (#110)", () => {
   it("a reviewer's session is claimed once, whichever ledger connection gets there first", async () => {
     const { w, env } = await heldForReview();
     const rev = await spawnedReviewer(w, env.ledger);
-    const other = new Project(projectPaths(w.repo, {}), new FakeSessionProbe()).ledger;
+    const other = testProject(w.repo).ledger;
     expect(claimReviewerSession(env.ledger, rev.id, "sub-1")).toBe(true);
     expect(claimReviewerSession(other, rev.id, "sub-2")).toBe(false);
     expect(claimReviewerSession(env.ledger, rev.id, "sub-3")).toBe(false);
@@ -1113,7 +1113,7 @@ describe("orchid stream revert", () => {
     expect(() => git(w.remote, "show", "revert/parser:lexer.ts")).toThrow();
     expect(git(w.remote, "show", "main:lexer.ts")).toContain("tokens");
     expect(git(w.repo, "worktree", "list")).not.toContain("orchid-revert-");
-    const project = new Project(projectPaths(w.repo, {}), new FakeSessionProbe());
+    const project = testProject(w.repo);
     w.ci.set(git(w.remote, "rev-parse", "refs/heads/revert/parser"), "success");
     const landed = await landReady({ ledger: project.ledger, root: w.repo, orchidDir: project.paths.dir, config: loadConfig(w.repo), pulls: w.pulls, ci: w.ci });
     expect(landed).toMatchObject([{ stream: "parser-revert", action: "merged", pr: 101 }]);

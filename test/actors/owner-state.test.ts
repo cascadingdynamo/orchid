@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { isIdle, isPaused, setPaused } from "../../src/actors/index.js";
 import { ownerIdle, ownerResume, type ResumableSupervisor } from "../../src/actors/owner-state.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
-import { FakeSessionProbe, tempRepo } from "../helpers.js";
+import { tempRepo, testProject } from "../helpers.js";
 
-const ledgerFor = () => new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe()).ledger;
+const ledgerFor = () => testProject(tempRepo()).ledger;
 
 /** A supervisor stand-in: resume() lifts the pause and moves to the state the test names. */
 function fakeSup(state: string, after = "running") {

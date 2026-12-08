@@ -67,8 +67,12 @@ Project code never runs in the daemon: for `orchid run`, worktree setup and the 
 commands the daemon sends the command back to the agent's shell, which runs it inside its
 sandbox and streams the output back, while the daemon keeps the queue slot, the record and the
 log. Pushing a stream's branch and opening or merging its PR happen in the daemon; workers'
-commits stay in their worktree. If the daemon is not running, agents get "Orchid's daemon is not
-running; agents can't act." Your terminal, without the variable, works as before
+commits stay in their worktree. The narrow GitHub token ([A narrow GitHub token](github.md#a-narrow-github-token))
+is in the environment of each gh or git the daemon starts while it runs; on Linux the sandbox
+starts agents' commands in their own process namespace (bubblewrap's `--unshare-pid`, with a
+fresh /proc), so they cannot see those processes or read their environment, but on native Windows
+(restricted mode) nothing hides it from a program running as you. If the daemon is not running,
+agents get "Orchid's daemon is not running; agents can't act." Your terminal, without the variable, works as before
 ([the decision](../decisions/2026-12-05-agents-act-through-the-daemon.md)).
 
 ## What only you do

@@ -8,11 +8,22 @@ import { orchidUserDir } from "./user-paths.js";
  * Orchid's own secrets file, outside every repository: ~/.config/orchid/.env (XDG_CONFIG_HOME,
  * or %APPDATA%\orchid on Windows), mode 0600. `orchid setup` writes it; `orchid supervise`,
  * `orchid discord setup` and `orchid doctor` read it for variables the environment does not
- * set. It is never read into an agent's environment.
+ * set, and the forge helper (src/forge/cli.ts) reads the narrow GitHub token from it at each
+ * call. It is never read into an agent's environment.
  */
 
-/** Variables Orchid itself needs and agents never do. They are removed from every session's environment. */
-export const SECRET_VARS = ["DISCORD_TOKEN", "DISCORD_BOT_TOKEN", "NTFY_URL", "DISCORD_WEBHOOK_URL"] as const;
+/** Orchid's narrow GitHub token, in the secrets file (issue #80; used by src/forge/cli.ts). */
+export const GITHUB_TOKEN_VAR = "ORCHID_GITHUB_TOKEN";
+
+/** Variables that carry a GitHub login: Orchid's token and the ones gh itself reads. */
+export const GITHUB_LOGIN_VARS = [GITHUB_TOKEN_VAR, "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] as const;
+
+/**
+ * Variables Orchid itself needs and agents never do. They are removed from every session's
+ * environment: the bot token, the push URL, and every GitHub login (Orchid's narrow token and any
+ * gh token of the owner's), since only Orchid acts on the forge (src/forge/cli.ts).
+ */
+export const SECRET_VARS = ["DISCORD_TOKEN", "DISCORD_BOT_TOKEN", "NTFY_URL", "DISCORD_WEBHOOK_URL", ...GITHUB_LOGIN_VARS] as const;
 
 export const ENV_KEYS = ["DISCORD_TOKEN", "DISCORD_OWNER_ID", "DISCORD_GUILD_ID", "DISCORD_APP_ID", "NTFY_URL"] as const;
 

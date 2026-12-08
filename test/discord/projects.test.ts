@@ -4,8 +4,7 @@ import { enterIdle } from "../../src/actors/index.js";
 import { CHANNELS_SETTING, ControlBot, type StoredChannels } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { combinedPresence, DiscordProjects, OUTSIDE_REPLY } from "../../src/discord/projects.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
-import { FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
+import { tempDir, tempRepo, testProject } from "../helpers.js";
 
 const OWNER = "owner-1";
 const open: { bots: ControlBot[]; registries: DiscordProjects[] } = { bots: [], registries: [] };
@@ -23,7 +22,7 @@ function registry(file = path.join(tempDir(), "account.db")) {
 
 /** One Orchid daemon: its own project, the shared fake server (one bot token), the machine-wide record. */
 async function daemon(client: FakeChatClient, projects: DiscordProjects, label: string) {
-  const project = new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe());
+  const project = testProject(tempRepo());
   const bot = new ControlBot(client, { ownerId: OWNER, project, pollMs: 0, label, projects });
   await bot.start();
   open.bots.push(bot);
@@ -58,7 +57,7 @@ describe("several projects on one Discord server (issue #22)", () => {
     const cat = await client.createChannel("Orchid", "category");
     for (const id of ["c-inbox", "c-orch", "c-alerts", "c-activity", "f-tasks"]) await client.moveChannel(id, cat);
     const projects = registry();
-    const project = new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe());
+    const project = testProject(tempRepo());
     project.ledger.setSetting(CHANNELS_SETTING, JSON.stringify({ category: cat, inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity", tasks: "f-tasks" }));
     const orchid = new ControlBot(client, { ownerId: OWNER, project, pollMs: 0, projects });
     await orchid.start();
@@ -74,7 +73,7 @@ describe("several projects on one Discord server (issue #22)", () => {
     const client = new FakeChatClient({}, []);
     const projects = registry();
     const orchid = await daemon(client, projects, "orchid");
-    const project = new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe());
+    const project = testProject(tempRepo());
     project.ledger.setSetting(CHANNELS_SETTING, JSON.stringify(orchid.ids));
     const myApp = new ControlBot(client, { ownerId: OWNER, project, pollMs: 0, label: "my-app", projects });
     await myApp.start();
