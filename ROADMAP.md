@@ -188,3 +188,8 @@ Done when: #167's Done when has tests and the issue is closed.
 
 The owner approved this for v1 on 2026-12-08, after pacing held the #107 pilot at "fix lane only" while the owner wanted to spend toward 95% before the weekly reset. A plain `usage.mode: "off"` setting: no pace or soft throttling, so only the hard limit applies. The hard limit can be raised to about 0.98, with doctor saying plainly what happens at 100%. Optionally, a "spend freely until the reset" switch from Discord or the dashboard, which ends at the reset. `orchid status` names the setting holding work back. Doctor, setup and the dashboard show the mode.
 Done when: #232's Done when has tests and the issue is closed.
+
+### Pick models per role and task size (#242)
+
+The owner approved this for v1 on 2026-12-08. Today one model runs everything: the orchestrator's `model` setting, or Claude Code's default, and the worker roles inherit it. Add a model per role (orchestrator, implementer, reviewer, verifier, diagnoser, blind reviewer); security and blind reviews always run on the strongest model. Optionally choose by task size and risk tier, and step up to a stronger model after a failed retry. When one model's weekly window is ahead of pace, route eligible work to another model instead of throttling streams. `orchid status`, the dashboard and Discord show each stream's model, and the ledger records it. Unset keeps today's behaviour.
+Done when: #242's Done when has tests and the issue is closed.
