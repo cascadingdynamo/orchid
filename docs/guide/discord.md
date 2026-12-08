@@ -49,7 +49,11 @@ folder does not need to be trusted first, and every refusal shows up in #alerts.
 there ends with one line of warning counts per gate. In Discord, every command is under `/orchid`, so
 it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resume`, `idle`, `clear`,
 `answer`, `next`, `streams`, `priority`. `/orchid idle` stops development while the orchestrator
-stays on to chat, and `/orchid resume` ends it ([Idle](actors.md#idle)). Talk to the orchestrator
+stays on to chat, and `/orchid resume` ends it ([Idle](actors.md#idle)). A pause is stored and
+outlasts a restart; `orchid pause` and `orchid resume` in your terminal do the same as the slash
+commands, so a pause set here can be lifted without Discord (while Orchid runs, the terminal's
+command asks you to confirm it in #inbox, and the orchestrator follows at once; with
+`--no-discord`, stop Orchid, run `orchid resume`, and start it again). Talk to the orchestrator
 in #orchestrator. Inbox items get Promote, Merge and Drop buttons in #inbox. Each stream gets
 one thread in the `tasks` forum, and its agents post in #activity under the stream's name.
 The thread also says when Orchid merges the stream's PR, or what the PR still waits for. It

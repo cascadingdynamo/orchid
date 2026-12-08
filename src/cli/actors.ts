@@ -36,6 +36,28 @@ export function registerActorCommands(program: Command, ctx: Ctx): void {
       else deps.out(leaveIdle(p.ledger, who()) ? "Idle is off; development continues." : "Not idle.");
     });
 
+  // The same stored pause as /orchid pause and /orchid resume (#120). Run from Discord's Run in the
+  // daemon's process, the supervisor follows it at once (daemon.ts); with no daemon, at the next start.
+  for (const verb of ["pause", "resume"] as const) {
+    program
+      .command(verb)
+      .description(verb === "pause" ? "Pause Orchid, as /orchid pause does: the orchestrator stops and nothing starts until `orchid resume`. Owner only." : "Lift a pause, as /orchid resume does; the orchestrator starts again. Owner only.")
+      .action(() => {
+        const p = ctx.open();
+        requireOwner(callerOf(deps.env), "pause");
+        const paused = p.ledger.getSetting("paused") === "1";
+        if (verb === "pause") {
+          if (paused) return deps.out("Already paused.");
+          p.ledger.setSetting("paused", "1");
+          deps.out(deps.ownerGrant ? "Paused." : "Paused: the orchestrator does not start until `orchid resume`.");
+        } else {
+          if (!paused) return deps.out("Not paused.");
+          p.ledger.setSetting("paused", undefined);
+          deps.out(deps.ownerGrant ? "Resumed." : "Pause lifted: the orchestrator starts when `orchid supervise` runs.");
+        }
+      });
+  }
+
   program
     .command("actors")
     .description("What acts on its own: every autonomous part, its switch in orchid.config.json, and whether it runs now.")

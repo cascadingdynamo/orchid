@@ -201,6 +201,8 @@ export class Supervisor {
   private readonly activeSkills = new Map<string, { name: string; at: number }>();
   /** Idle as the orchestrator last heard it, so a change is told once. */
   private idleTold?: boolean;
+  /** The ledger's pause as last followed; undefined until start. */
+  private pauseSeen?: boolean;
   /** How the current session's agents run: sandboxed, restricted (no OS sandbox) or refused. */
   private sandboxPlan?: SandboxPlan;
   private backupTimer?: ReturnType<typeof setInterval>;
@@ -296,8 +298,10 @@ export class Supervisor {
 
   /** Start supervising. Recovers from a previous crash, then launches the orchestrator. */
   async start(): Promise<void> {
+    this.pauseSeen = this.ledger.getSetting("paused") === "1";
     this.idleTimer = setInterval(() => {
       this.noticeIdle();
+      void this.noticePause();
       if (!actorRuns(this.ledger, this.options.config, "supervisorTimer")) return;
       this.remindOpenQuestions();
       void this.healStreams();
@@ -903,8 +907,21 @@ export class Supervisor {
     void this.decide();
   }
 
+  /**
+   * The owner's `orchid pause|resume` changed the stored pause (#120): follow it, once per change,
+   * as /orchid pause and /orchid resume would.
+   */
+  async noticePause(): Promise<void> {
+    if (this.pauseSeen === undefined) return;
+    const paused = this.ledger.getSetting("paused") === "1";
+    if (paused === this.pauseSeen) return;
+    if (paused) await this.pause();
+    else await this.resume();
+  }
+
   async pause(): Promise<void> {
     this.ledger.setSetting("paused", "1");
+    this.pauseSeen = true;
     this.stopLimitTimer();
     this.setState("paused");
     if (this.turnActive && this.session) await this.interruptTurn(this.session);
@@ -912,6 +929,7 @@ export class Supervisor {
 
   async resume(): Promise<void> {
     this.ledger.setSetting("paused", undefined);
+    this.pauseSeen = false;
     if (this.limit) {
       this.resumeFromLimit("manual");
       return;

@@ -67,5 +67,5 @@ While idle, Orchid itself refuses new development, whatever the orchestrator tri
 
 Work already running finishes. Your own commands from a terminal still go through. Discord
 shows one notice in #alerts when Idle begins, edited when it ends, and the bot's status line
-says Idle (beside the Waiting on you count when something waits). Idle is not `/orchid pause`,
-which stops the orchestrator altogether.
+says Idle (beside the Waiting on you count when something waits). Idle is not `/orchid pause`
+(or `orchid pause` in your terminal), which stops the orchestrator altogether.
