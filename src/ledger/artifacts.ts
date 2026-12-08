@@ -15,8 +15,9 @@ import type { Ledger } from "./ledger.js";
  *   key and settings files such as .env, *.pem, id_rsa, .npmrc), or one in .git or .orchid;
  * - content with a secret in it: a private-key header or a common token prefix (ghp_, github_pat_,
  *   sk-, xox., glpat-, AKIA), in the file, inside a zip, or inside a gzip (and a tar in it);
- * - HTML or SVG that reaches outside itself: src/href/url() to another host, @import, <base>,
- *   a meta refresh, or a network call (fetch, XMLHttpRequest, WebSocket, EventSource, sendBeacon);
+ * - HTML or SVG that reaches other hosts in a common way (best effort, externalIn): src, href,
+ *   srcset or url() to another host, @import, <base>, a meta refresh, or a network call (fetch,
+ *   XMLHttpRequest, WebSocket, EventSource, sendBeacon);
  * - an archive Orchid cannot look inside (encrypted, zip64, an unknown method, nested, 7z, rar...).
  *
  * The copy lives in `.orchid/artifacts`, so it outlives the worktree; the Discord bot uploads it
@@ -81,9 +82,49 @@ const EXTERNAL: [RegExp, string][] = [
 
 const PAGE = /\.(?:html?|xhtml|svg)$/i;
 
-/** Why an HTML or SVG page is not self-contained, or undefined when it is. */
+const NAMED: Record<string, string> = { colon: ":", sol: "/", bsol: "\\", period: ".", lpar: "(", rpar: ")", quot: '"', apos: "'", amp: "&", lt: "<", gt: ">", tab: "\t", newline: "\n", nbsp: " " };
+
+/** The page with character references decoded (`&#x2F;`, `&#47`, `&colon;`...), as a browser reads attribute values. */
+function decodeEntities(text: string): string {
+  return text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));?/gi, (m, hex: string | undefined, dec: string | undefined, name: string | undefined) => {
+    if (hex || dec) {
+      const code = parseInt(hex ?? dec!, hex ? 16 : 10);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    }
+    return NAMED[name!.toLowerCase()] ?? m;
+  });
+}
+
+/** Quoted attribute values with whitespace and control characters taken out: browsers skip them in a URL (`h t\ttps://`). */
+function squeezeValues(text: string): string {
+  return text.replace(/(=\s*)(["'])([\s\S]*?)\2/g, (_m, eq: string, q: string, v: string) => `${eq}${q}${v.replace(/[\s\u0000-\u001f]+/g, "")}${q}`);
+}
+
+/** A srcset with a candidate on another host, after the first one too (`a.png 1x, https://x/b.png 2x`). */
+function srcsetExternal(text: string): boolean {
+  for (const m of text.matchAll(/\b(?:srcset|imagesrcset)\s*=\s*(["'])([\s\S]*?)\1/gi)) {
+    for (const candidate of m[2]!.split(",")) {
+      const url = candidate.trim().split(/\s+/)[0] ?? "";
+      if (new RegExp(`^${SCHEME}`, "i").test(url.replace(/[\u0000-\u001f]/g, ""))) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Why an HTML or SVG page reaches another host, or undefined. Best effort: it catches the common
+ * ways (src/href/srcset/url()/@import to another host, <base>, a meta refresh, network calls),
+ * after decoding character references and taking whitespace out of attribute values. It is not a
+ * sandbox; a page written to hide a fetch can get past it.
+ */
 export function externalIn(page: string): string | undefined {
-  return EXTERNAL.find(([re]) => re.test(page))?.[1];
+  const decoded = decodeEntities(page);
+  if (srcsetExternal(decoded)) return "a srcset image on another host";
+  for (const text of [decoded, squeezeValues(decoded)]) {
+    const hit = EXTERNAL.find(([re]) => re.test(text))?.[1];
+    if (hit) return hit;
+  }
+  return undefined;
 }
 
 /** Archive formats Orchid cannot look inside, by name. */

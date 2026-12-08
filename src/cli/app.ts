@@ -1980,7 +1980,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   program
     .command("share <file>")
-    .description("Spikes: share a file the spike made (an HTML prototype, a zip, a diagram, a report, data) in the spike's Discord thread, with a note on what to evaluate. Refused: files that hold or look like secrets, and HTML that loads anything from another host.")
+    .description("Spikes: share a file the spike made (an HTML prototype, a zip, a diagram, a report, data) in the spike's Discord thread, with a note on what to evaluate. Refused: files that hold or look like secrets, and HTML using common ways a page reaches other hosts (best effort).")
     .requiredOption("--note <text>", "what to look at or try, and any limits, in a sentence or two")
     .option("--task <id>", "the spike it belongs to (default: ORCHID_TASK_ID)")
     .option("--preview <file>", "a smaller preview or subset, posted when the file is too large for Discord")

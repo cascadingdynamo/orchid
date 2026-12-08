@@ -175,3 +175,15 @@ describe("archives are read by what they are, within a real size limit (#136 rev
   });
 });
 
+describe("HTML checks see through encoding (#136 review)", () => {
+  it("catches later srcset candidates, character references and whitespace inside attribute values", () => {
+    expect(externalIn('<img srcset="a.png 1x, https://example.com/b.png 2x">')).toMatch(/srcset/);
+    expect(externalIn('<img srcset="a.png 1x, b.png 2x" src="a.png">')).toBeUndefined();
+    expect(externalIn('<script src="https&#58;//example.com/x.js"></script>')).toMatch(/another host/);
+    expect(externalIn('<img src="&#x2F;&#x2F;example.com/a.png">')).toMatch(/another host/);
+    expect(externalIn('<a href="ht&Tab;tps://example.com">x</a>')).toMatch(/another host/);
+    expect(externalIn('<img src=" /\n/example.com/a.png">')).toMatch(/another host/);
+    expect(externalIn(PAGE)).toBeUndefined();
+  });
+});
+

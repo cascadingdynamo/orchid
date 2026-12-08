@@ -1,5 +1,5 @@
 ---
-description: A spike is a short exploration task in a stream of its own; it never lands (no push, no PR, no merge, no merged record), passes ready with a Scope and done with a finding, gets one notice at its budget and is never stopped, and shows the owner what it made with orchid share in its own thread; secrets and HTML that reaches other hosts are refused (#136).
+description: A spike is a short exploration task in a stream of its own; it never lands (no push, no PR, no merge, no merged record), passes ready with a Scope and done with a finding, gets one notice at its budget and is never stopped, and shows the owner what it made with orchid share in its own thread; files with secrets are refused, and so are common ways a page reaches other hosts (best effort) (#136).
 topic: spikes exploration never land share artifacts
 status: active
 areas: src/streams, src/ledger, src/discord, src/cli, src/hooks, src/orchestrator, plugin
@@ -42,8 +42,10 @@ when to spike, and pictures were the only way to show the owner something.
 - **`orchid share`** reuses the picture path's single open, roots and link check
   (`readInsideOnce` in images.ts) and the existing thread upload. Because the file leaves the
   machine it also refuses credential paths, private-key headers and common token prefixes in
-  the content (inside zips and gzips too), HTML or SVG that reaches another host or makes a
-  network call, and archives it cannot look inside. The limit is the server's (by boost
+  the content (inside zips, gzips and tars, recognised by their bytes, within a real unpack
+  limit), common ways an HTML or SVG page reaches other hosts (best effort: entities decoded,
+  whitespace in attribute values ignored, every srcset candidate; not a sandbox), and archives
+  it cannot look inside. The limit is the server's (by boost
   level), else Discord's "too large"; over it, one gzip, then the path and size (and a
   preview) in the thread and one alert. The stream notes keep the record.
 - **Retired:** "Make it a spike" in the ratchet escalation. A spike is not a way past
