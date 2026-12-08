@@ -1,5 +1,7 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { spawn } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import Database from "../../src/db/sqlite.js";
 import { defaultJobsDbPath, JobQueue, type ProcessProbe } from "../../src/jobs/queue.js";
 import { tempDir } from "../helpers.js";
@@ -161,19 +163,65 @@ describe("JobQueue", () => {
       expect(q.get(ids[2]!)?.wait_reason).toBeNull(); // held for a slot, not memory
     });
 
-    it("adds the new columns to a jobs.db made before them", () => {
-      const file = path.join(tempDir(), "jobs.db");
+    /** A jobs.db as Orchid made it before #150. */
+    const oldJobsDb = (file: string) => {
       const old = new Database(file);
       old.exec("CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, project TEXT NOT NULL, duration_ms INTEGER NOT NULL, ended_at TEXT NOT NULL)");
       old.exec("CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, pool TEXT NOT NULL, slots INTEGER NOT NULL, kind TEXT NOT NULL, project TEXT NOT NULL, task_id TEXT, command TEXT NOT NULL, cwd TEXT NOT NULL, urgency INTEGER NOT NULL DEFAULT 2, priority INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, pid INTEGER NOT NULL, pid_token TEXT, child_pgid INTEGER, enqueued_at TEXT NOT NULL, started_at TEXT)");
       old.exec("INSERT INTO history (kind, project, duration_ms, ended_at) VALUES ('test', '/p', 1000, '2026-12-01T00:00:00Z')");
       old.close();
+    };
+
+    it("adds the new columns to a jobs.db made before them", () => {
+      const file = path.join(tempDir(), "jobs.db");
+      oldJobsDb(file);
       const q = new JobQueue(file, { probe: new FakeProbe() });
       expect(q.peakMb("test")).toBeUndefined();
       expect(q.medians()).toEqual({ test: 1000 });
       recordPeak(q, "test", 700);
       expect(q.peakMb("test")).toBe(700);
       q.close();
+    });
+
+    it("lets many processes open an old jobs.db at the same moment", async () => {
+      const file = path.join(tempDir(), "jobs.db");
+      oldJobsDb(file);
+      const at = Date.now() + 1500;
+      const src = pathToFileURL(path.resolve("src/jobs/queue.ts")).href;
+      const script = `const { JobQueue } = await import(${JSON.stringify(src)}); while (Date.now() < ${at}) {} try { new JobQueue(${JSON.stringify(file)}).close(); console.log("ok"); } catch (e) { console.log("ERR " + e.message); }`;
+      const one = () =>
+        new Promise<string>((resolve) => {
+          const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+          let out = "";
+          child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+          child.on("close", () => resolve(out.trim()));
+        });
+      const results = await Promise.all(Array.from({ length: 8 }, one));
+      expect(results).toEqual(Array(8).fill("ok"));
+      const q = new JobQueue(file, { probe: new FakeProbe() });
+      expect(q.peakMb("test")).toBeUndefined();
+      q.close();
+    }, 30_000);
+
+    it("does not hold a job for another pool's running job", () => {
+      const { q, probe } = queue();
+      recordPeak(q, "test", 3000);
+      const build = q.enqueue(job(101, { pool: "heavy", kind: "build" }));
+      expect(q.tryAcquire(build)).toBe(true);
+      probe.free = 500;
+      const t = q.enqueue(job(102));
+      expect(q.tryAcquire(t)).toBe(true);
+    });
+
+    it("on macOS waits only for minFreeMb, since its free memory leaves out the cache", () => {
+      const probe = new FakeProbe();
+      const q = new JobQueue(path.join(tempDir(), "jobs.db"), { probe, platform: "darwin" });
+      recordPeak(q, "test", 3000);
+      const a = q.enqueue(job(101, { slots: 2 }));
+      expect(q.tryAcquire(a)).toBe(true);
+      probe.free = 500;
+      const b = q.enqueue(job(102, { slots: 2 }));
+      expect(q.tryAcquire(b)).toBe(true);
     });
   });
 
