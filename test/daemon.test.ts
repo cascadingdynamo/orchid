@@ -129,16 +129,26 @@ describe("daemon", () => {
       const port = (server.address() as { port: number }).port;
       const brand = readFileSync(path.join(import.meta.dirname, "..", "assets", "brand", "orchid-icon-transparent.svg"), "utf8").replace(/\r\n/g, "\n"); // CRLF on a Windows checkout
       expect(ORCHID_ICON_SVG).toBe(brand);
+      // The served copies add only a class on the petal outline (a knockout in the light background
+      // colour) and, in the favicon, a dark-scheme rule recolouring it. Stripping those additions gives
+      // back the brand file byte for byte, so the shapes and the light rendering are the brand's.
+      const strip = (svg: string) => svg.replace(/<style>[^<]*<\/style>/, "").replaceAll('class="knockout" ', "");
       for (const route of ["/favicon.svg", "/favicon.ico"]) {
         const icon = await fetch(`http://127.0.0.1:${port}${route}`);
         expect(icon.status, route).toBe(200);
         expect(icon.headers.get("content-type"), route).toBe("image/svg+xml");
-        expect(await icon.text(), route).toBe(brand);
+        const svg = await icon.text();
+        expect(svg, route).toContain("<style>@media (prefers-color-scheme:dark){.knockout{stroke:#292039}}</style>");
+        expect(svg.match(/class="knockout" stroke="#faf9fc"/g), route).toHaveLength(3);
+        expect(strip(svg), route).toBe(brand);
       }
       const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
       expect(html).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg">');
-      expect(html).toContain('<h1><img class="logo" src="/favicon.svg" width="32" height="32" alt="">Orchid</h1>');
-      expect(html).toContain(".logo{flex:none;width:32px;height:32px}");
+      const header = html.match(/<h1>(<svg[\s\S]*?<\/svg>)Orchid<\/h1>/)?.[1];
+      expect(header).toBeDefined();
+      expect(header).toMatch(/^<svg class="logo" width="32" height="32" aria-hidden="true" focusable="false" viewBox="0 0 360 360">/);
+      expect(strip(header!).replace(/^<svg[^>]*>/, "")).toBe(brand.replace(/^<svg[^>]*>/, ""));
+      expect(html).toContain(".logo{flex:none;width:32px;height:32px}.logo .knockout{stroke:var(--bg)}");
       expect(html).not.toMatch(/(src|href)="https?:/);
     } finally {
       server.close();

@@ -26,3 +26,20 @@ export const ORCHID_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="3
 <path d="M-10 -3 Q-10 -16 0 -17 Q10 -16 10 -3 Q8 6 0 8 Q-8 6 -10 -3Z" fill="#f5eafc" stroke="#563579" stroke-width="2"/>
 </g>
 </svg>`;
+
+// The petals' thin #faf9fc outline is a knockout in the brand's light background colour. On a dark
+// page it would show as light edges, so both uses below tag it and let it take the background.
+const KNOCKOUT = 'stroke="#faf9fc"';
+const tagKnockout = (svg: string) => svg.replaceAll(KNOCKOUT, `class="knockout" ${KNOCKOUT}`);
+
+/** The favicon: the brand file, plus a dark-scheme rule that draws the outline in the dark page background. */
+export const ORCHID_FAVICON_SVG = tagKnockout(ORCHID_ICON_SVG).replace(
+  /^(<svg[^>]*>)/,
+  "$1<style>@media (prefers-color-scheme:dark){.knockout{stroke:#292039}}</style>",
+);
+
+/** The header icon, inline at a fixed 32×32; the page's CSS strokes `.knockout` with var(--bg). */
+export const ORCHID_HEADER_SVG = tagKnockout(ORCHID_ICON_SVG).replace(
+  /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" width="360" height="360"/,
+  '<svg class="logo" width="32" height="32" aria-hidden="true" focusable="false"',
+);
