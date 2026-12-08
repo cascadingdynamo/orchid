@@ -63,6 +63,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid stream merge <name>`: Merge the stream's PR through the forge now, once its tasks are done, its review is clean and the required CI checks on its head are green; then mark the stream merged and clean up its branch. Orchid also does this by itself.
 - `orchid stream revert <name>`: Undo a merged stream: open a PR that reverts what its PR brought into main. It lands like any stream, once its checks are green; nothing is pushed to main.
 - `orchid stream note <name> <text>`: Add a line to the stream's notes, which every fresh agent in it reads.
+- `orchid stream notes <name>`: Print the stream's notes.
 - `orchid stream list`
 - `orchid stream not-now <name>`: Owner only: the stream can wait. Its open tasks go back to the inbox under Next release, the stream stops, and its branch is kept and archived as refs/archive/<branch>.
 - `orchid branch`: Branch upkeep: merged branches are deleted, idle unmerged ones archived, and either can be restored.

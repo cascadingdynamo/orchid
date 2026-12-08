@@ -5,7 +5,7 @@ description: Add a lasting lesson to a stream's notes (conventions, pitfalls, de
 
 # Update a stream's notes
 
-Every fresh agent in a stream reads `.orchid/streams/<stream>/NOTES.md` first. It stays under
+Every fresh agent in a stream reads `.orchid/streams/<stream>/NOTES.md` first (`orchid stream notes <stream>` prints it). It stays under
 about 150 lines, so only what will still matter next week goes in.
 
 Good notes:
