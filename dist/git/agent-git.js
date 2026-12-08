@@ -1,5 +1,5 @@
 import path from "node:path";
-import { execGit, NO_LAZY_FETCH } from "./daemon-git.js";
+import { agentRepoGit, globalConfigValues } from "./daemon-git.js";
 /** Variables that change which config or repository git reads beyond GIT_DIR and GIT_WORK_TREE: Orchid cannot follow them. */
 const UNFOLLOWED = /^GIT_(COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_PARAMETERS|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM)$/;
 /**
@@ -97,8 +97,8 @@ export function agentGitOut(w, args) {
     if (w.unknown || w.dir === undefined)
         return undefined;
     try {
-        // The repository may be one the agent made: a promisor remote its config names is never fetched from.
-        return execGit([...w.args, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...NO_LAZY_FETCH } }).trim();
+        // The repository may be one the agent made: through the one hardened entry (#317).
+        return agentRepoGit([...w.args, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     }
     catch {
         return undefined;
@@ -106,16 +106,21 @@ export function agentGitOut(w, args) {
 }
 /**
  * A config value as the command's git would read it: the last `-c` that sets it, else the
- * repository's (Orchid's git reads that as data). `all`: every value, the repository's first.
+ * repository's, else the owner's global config's. Orchid's git reads each as data: the repository's
+ * through the hardened entry, which reads no global config (#317), so the global value is read on
+ * its own (globalConfigValues). `all`: every value, the global ones first.
  */
 export function agentConfig(w, key, all = false) {
     const k = configKey(key);
     const set = w.config.filter(([ck]) => ck === k).map(([, v]) => v);
     if (!all && set.length)
         return set.at(-1);
+    if (w.unknown || w.dir === undefined)
+        return undefined;
     const stored = agentGitOut(w, ["config", all ? "--get-all" : "--get", key]);
+    const global = globalConfigValues(key);
     if (!all)
-        return stored;
-    const values = [...(stored ? stored.split("\n") : []), ...set];
+        return stored ?? global.at(-1);
+    const values = [...global, ...(stored ? stored.split("\n") : []), ...set];
     return values.length ? values.join("\n") : stored;
 }

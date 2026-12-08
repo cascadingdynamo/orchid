@@ -22,6 +22,12 @@ import { emptyDir } from "../setup/empty-dir.js";
 export function noHooks(env = process.env, platform = process.platform) {
     return platform === "win32" ? emptyDir(env) : "/dev/null";
 }
+/**
+ * core.alternateRefsCommand that reads no alternate refs and runs no program: git runs a value with
+ * a space through the shell, which runs its own `exit` (the `#` drops the repository path git
+ * appends). An empty value made git fail to start a program named "" on every read of alternates.
+ */
+export const ALTERNATE_REFS_NONE = "exit 0 #";
 /** `p` as one word for the shell git runs core.sshCommand with. */
 const shellWord = (p) => `'${p.replace(/'/g, "'\\''")}'`;
 /**
@@ -57,7 +63,7 @@ export const SAFE_GIT_CONFIG = [
     ["core.editor", () => ":"],
     ["sequence.editor", () => ":"],
     ["core.askPass", () => ""],
-    ["core.alternateRefsCommand", () => ""],
+    ["core.alternateRefsCommand", () => ALTERNATE_REFS_NONE],
     // Signing, and checking signatures, as the owner's own global config says: a repository's config
     // cannot turn it on, nor name the program.
     ["commit.gpgSign", (_env, owner) => owner("commit.gpgsign") ?? "false"],

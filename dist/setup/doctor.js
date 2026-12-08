@@ -115,6 +115,18 @@ export function usagePacingCheck(config) {
         detail: `${modeText(config.usage)}. At 100% of a limit, your account's usage limit stops every session, the orchestrator's too, until that limit resets`,
     };
 }
+/**
+ * git's version. Orchid's git in agents' repositories sets GIT_NO_LAZY_FETCH (src/git/daemon-git.ts),
+ * which git honours from 2.45.1: an older git may fetch a missing object from a promisor remote an
+ * agent's config names, running that remote's upload-pack. A warning, not a minimum (PR #283 review).
+ */
+function gitVersionCheck(text) {
+    const [major = 0, minor = 0, patch = 0] = (/(\d+)\.(\d+)(?:\.(\d+))?/.exec(text)?.slice(1) ?? []).map((n) => Number(n ?? 0));
+    const ok = major > 2 || (major === 2 && (minor > 45 || (minor === 45 && patch >= 1)));
+    if (ok)
+        return { name: "git", level: "ok", detail: text };
+    return { name: "git", level: "warn", detail: `${text}; git before 2.45.1 ignores GIT_NO_LAZY_FETCH, so Orchid's git in an agent's repository could fetch a missing object from a remote that repository's config names`, fix: `Update git to 2.45.1 or newer. ${GIT_INSTALL}` };
+}
 export function machineChecks(o) {
     const out = [];
     // Read the project config once, in its own try: a bad config is its own line, never a login or version problem.
@@ -127,7 +139,7 @@ export function machineChecks(o) {
     const nodeOk = major > 22 || (major === 22 && minor >= 13);
     out.push(nodeOk ? { name: "Node.js", level: "ok", detail: node } : { name: "Node.js", level: "fail", blocking: true, detail: `${node}; Orchid needs 22.13 or newer`, fix: "Install Node.js 22.13 or newer, ideally the current LTS (https://nodejs.org)." });
     const git = o.shell.run("git", ["--version"], emptyDir(o.env), plainEnv(o.env));
-    out.push(git.code === 0 ? { name: "git", level: "ok", detail: git.stdout.trim() } : { name: "git", level: "fail", blocking: true, detail: "not found; Orchid keeps every change on a git branch", fix: GIT_INSTALL });
+    out.push(git.code === 0 ? gitVersionCheck(git.stdout.trim()) : { name: "git", level: "fail", blocking: true, detail: "not found; Orchid keeps every change on a git branch", fix: GIT_INSTALL });
     const orchid = which(o.shell, "orchid", o.env);
     out.push(orchid
         ? { name: "orchid on PATH", level: "ok", detail: orchid }

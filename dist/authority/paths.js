@@ -112,7 +112,9 @@ function protectedHit(rel, kind, mainCheckout) {
 /** Whether `rel` is the checkout's own `name` (orchid.config.json, ROADMAP.md) as the file system compares names. */
 const isTop = (rel, name) => foldPath(rel) === foldName(name);
 export const PROTECTED = [
-    { match: (rel) => segments(rel).includes(".git"), why: () => "Agents do not edit .git." },
+    // `.git ` and `.git.` too (PR #283 review): Windows opens them as `.git`, and elsewhere they are a
+    // repository a `.git` file can name (`gitdir: ../.git `) whose config would then be the agent's.
+    { match: (rel) => segments(rel).some((s) => /^\.git[. ]*$/.test(s)), why: () => "Agents do not edit .git." },
     // Git's own config can name programs git runs (aliases with !, pagers, hooks).
     { match: (rel) => /(^|\/)\.gitconfig$|(^|\/)\.config\/git\//.test(rel), why: () => "Git's config can run programs; only the owner changes it." },
     { match: (rel) => SETTINGS.test(rel), why: (rel) => `${rel} holds Claude Code's permissions; only the owner changes it.` },

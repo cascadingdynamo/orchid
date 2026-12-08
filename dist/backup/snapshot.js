@@ -1,4 +1,4 @@
-import { agentPlaceOf, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, RECEIVE_PACK, syncMirror } from "../git/daemon-git.js";
+import { agentPlaceOf, agentRepoGit, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, syncMirror } from "../git/daemon-git.js";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 export const DEFAULT_BACKUPS = { retentionDays: 14, intervalMinutes: 5, maxFileMb: 20 };
@@ -34,12 +34,12 @@ function fromStamp(s) {
  * No system config and none of the settings Orchid's git carries from it (exact), on Windows too:
  * core.autocrlf would change the bytes a snapshot stores and writes back.
  */
-function bgit(root, args, extra = {}, input) {
+function bgit(root, args, extra = {}, input, run = execGit) {
     const env = {};
     for (const [k, v] of Object.entries(process.env))
         if (!k.startsWith("GIT_"))
             env[k] = v;
-    return execGit(args, {
+    return run(args, {
         encoding: "utf8",
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         input,
@@ -268,7 +268,8 @@ export function restoreRef(root, ref, commit) {
         const problem = cloneProblem(place);
         if (problem)
             throw new Error(`Not restoring into ${place}: ${problem}.`);
-        bgit(root, [...HARDENED_FETCH, "push", "-q", "--no-verify", RECEIVE_PACK, path.join(place, ".git"), `+${commit}:refs/heads/${m[2]}`]);
+        // Into the clone, through the one hardened entry (#317): its receive-pack runs no hook, gc or maintenance of the clone's.
+        bgit(root, [...HARDENED_FETCH, "push", "-q", "--no-verify", path.join(place, ".git"), `+${commit}:refs/heads/${m[2]}`], {}, undefined, agentRepoGit);
         return;
     }
     execGit(["-C", root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", backupDir(root), `+${commit}:refs/orchid/restored`], { stdio: "ignore" });
