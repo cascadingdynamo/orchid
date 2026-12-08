@@ -223,6 +223,50 @@ describe("the plan, piece by piece (#97)", () => {
     expect(text).toMatch(/stand for the owner's intent/);
   });
 
+  it("an intent answer the owner gave but Orchid has not applied yet is still coming: wait for it, never 'none is coming' (#211)", async () => {
+    const { firstPlanSection } = await import("../../src/orchestrator/prompt.js");
+    const { askIntent, applyIntent } = await import("../../src/direction/intent.js");
+    const { paths, ledger } = project();
+    const asked = askIntent(ledger, "app", { headings: [{ file: "ROADMAP.md", heading: "Parser" }], milestones: [], purpose: undefined }).asked;
+    for (const q of asked) ledger.answerQuestion(q.id, q.agent_id === "intent:release" ? "Fix the crash on export" : "x", OWNER);
+    const text = firstPlanSection(ledger, "orchid", 1).join("\n");
+    expect(text).not.toMatch(/none is coming/);
+    expect(text).toMatch(/Wait for the owner's answers \(questions #\d+, #\d+, #\d+\) before drafting/);
+    expect(text).toMatch(/Orchid applies the answers within a minute/);
+    // Once applied, the prompt drafts from it.
+    applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), "approvals");
+    const applied = firstPlanSection(ledger, "orchid", 1).join("\n");
+    expect(applied).not.toMatch(/Wait for/);
+    expect(applied).toContain("- The owner's answer about the next release: Fix the crash on export.");
+  });
+
+  it("with no answer about the next release, none coming and no open roadmap section, drafts nothing and waits for the owner's request (#285)", async () => {
+    const { firstPlanSection } = await import("../../src/orchestrator/prompt.js");
+    const { ledger } = project();
+    const text = firstPlanSection(ledger, "orchid", 0).join("\n");
+    expect(text).toMatch(/Draft nothing/);
+    expect(text).toMatch(/wait for the owner's request/);
+    expect(text).not.toMatch(/plan propose-goal/);
+    expect(text).not.toMatch(/stand for the owner's intent/);
+    expect(firstPlanSection(ledger, "orchid", 2).join("\n")).toMatch(/stand for the owner's intent/);
+  });
+
+  it("a bug-report answer with task pieces drafted but none in the fix lane says so in the prompt (#241)", async () => {
+    const { firstPlanSection } = await import("../../src/orchestrator/prompt.js");
+    const { askIntent, applyIntent } = await import("../../src/direction/intent.js");
+    const { paths, ledger } = project();
+    const asked = askIntent(ledger, "app", { headings: [], milestones: [], purpose: undefined }).asked;
+    ledger.answerQuestion(asked.find((q) => q.agent_id === "intent:release")!.id, "Fix the crash on export and add dark mode", OWNER);
+    applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), "approvals");
+    const NONE = /No task piece drafted so far has `--lane fix`/;
+    expect(firstPlanSection(ledger, "orchid", 0).join("\n")).not.toMatch(NONE);
+    proposeGoal(ledger, { name: "v0.2" }, "orchestrator");
+    proposeTask(ledger, { task: "D1", title: "Dark mode", goal: "v0.2" }, "orchestrator");
+    expect(firstPlanSection(ledger, "orchid", 0).join("\n")).toMatch(NONE);
+    proposeTask(ledger, { task: "X1", title: "Export no longer crashes", goal: "v0.2", lane: "fix" }, "orchestrator");
+    expect(firstPlanSection(ledger, "orchid", 0).join("\n")).not.toMatch(NONE);
+  });
+
   it("a goal the owner dropped with goal drop frees its name: it can be proposed again as a new piece (#211)", () => {
     const { ledger, paths } = project();
     proposeGoal(ledger, { name: "Faster builds" }, "orchestrator");

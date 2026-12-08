@@ -46,15 +46,20 @@ export interface FoundInRepo {
   headings: { file: string; heading: string }[];
 }
 
-export function foundInRepo(root: string, input: { roadmap?: string; description?: string; milestones?: string[] } = {}): FoundInRepo {
+/** The headings of ROADMAP.md (or the configured roadmap) and TODO.md that are not marked done. */
+export function openSections(root: string, roadmap = "ROADMAP.md"): FoundInRepo["headings"] {
   const headings: FoundInRepo["headings"] = [];
-  for (const file of [input.roadmap ?? "ROADMAP.md", "TODO.md"]) {
+  for (const file of [roadmap, "TODO.md"]) {
     const full = path.join(root, file);
     if (!existsSync(full)) continue;
     const leaves = roadmapLeaves(readFileSync(full, "utf8")).filter((s) => !/✅|\(done\)|\[x\]/i.test(s.heading));
     for (const s of leaves) headings.push({ file, heading: s.heading.trim() });
   }
-  return { purpose: findPurpose(root), description: input.description, milestones: input.milestones ?? [], headings };
+  return headings;
+}
+
+export function foundInRepo(root: string, input: { roadmap?: string; description?: string; milestones?: string[] } = {}): FoundInRepo {
+  return { purpose: findPurpose(root), description: input.description, milestones: input.milestones ?? [], headings: openSections(root, input.roadmap) };
 }
 
 const quoteList = (xs: string[], max = 4) => xs.slice(0, max).map((x) => `"${x}"`).join(", ") + (xs.length > max ? `, and ${xs.length - max} more` : "");
@@ -134,6 +139,17 @@ export function askIntent(ledger: Ledger, name: string, found: FoundInRepo): Int
     asked.push(ask);
   }
   return { asked };
+}
+
+/**
+ * The intent questions whose answer is still to come into the plan: of a kind not applied yet, and
+ * not cancelled. An open one waits for the owner; one the owner answered waits for the next
+ * approvals pass (every minute) to apply it.
+ */
+export function awaitedIntents(ledger: Ledger): Question[] {
+  return INTENT_KINDS.filter((kind) => !getIntent(ledger, kind))
+    .map((kind) => latest(ledger, kind))
+    .filter((q): q is Question => !!q);
 }
 
 /** The owner's answer of a kind, once applied. */
