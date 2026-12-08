@@ -1458,7 +1458,7 @@ export async function runCli(argv, deps) {
         const head = pr.headSha ?? (branch ? `refs/heads/${branch}` : undefined);
         const guarded = head ? protectedHold(env.ledger, env.root, env.config, name, { number: pr.number, headSha: head }) : {};
         if (guarded.hold)
-            deps.err(`PR #${pr.number} changes protected files: ${guarded.hold}`);
+            deps.err(`PR #${pr.number}: ${guarded.hold}`);
         deps.out(`${created ? "Opened" : "Updated"} PR #${pr.number} for ${name}: ${pr.url}`);
     });
     stream
@@ -1850,7 +1850,7 @@ export async function runCli(argv, deps) {
         if (opts.via === "plugin" && pluginHookDuplicate(name, projectPaths(deps.cwd, deps.env).root, deps.env, opts.pluginRoot))
             return;
         const p = open("hook");
-        const result = handler(payload, { project: p, config: loadConfig(p.paths.root), env: deps.env });
+        const result = handler(payload, { project: p, config: loadConfig(p.paths.root), env: deps.env, cwd: deps.cwd });
         if (result.stdout)
             deps.out(result.stdout);
         if (result.stderr)

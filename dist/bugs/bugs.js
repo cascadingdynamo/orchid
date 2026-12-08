@@ -193,8 +193,12 @@ function rootCauseTask(ledger, bug, seenIn, why) {
     ledger.logEvent("bug.task", { bug: bug.id, task: id, why }, "orchid");
     return id;
 }
-/** Files changed on the task's branch since it left the main line. */
-export function changedSinceBase(cwd, base = "main") {
+/**
+ * Files changed on the task's branch since it left the main line: none known (no `files`) when
+ * there is no main line, and a `problem` when git found the branch point but could not list the
+ * files (#293), which a gate reading them fails closed on.
+ */
+export function branchFiles(cwd, base = "main") {
     const git = (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     let mergeBase;
     for (const b of baseRefs(base === "main" ? undefined : base)) {
@@ -207,21 +211,27 @@ export function changedSinceBase(cwd, base = "main") {
         }
     }
     if (!mergeBase)
-        return undefined;
+        return {};
     try {
         const out = git("diff", "--name-only", mergeBase, "HEAD");
-        return out ? out.split("\n") : [];
+        return { files: out ? out.split("\n") : [] };
     }
     catch {
-        return undefined;
+        return { problem: `git could not list the files this branch changes since ${mergeBase.slice(0, 7)}` };
     }
+}
+/** Files changed on the task's branch since it left the main line, or undefined when not known. */
+export function changedSinceBase(cwd, base = "main") {
+    return branchFiles(cwd, base).files;
 }
 /** The extra done-gate rule for a bug's root-cause task: a test file changed on its branch. */
 export function regressionTestCheck(ledger, config, task, cwd) {
     const bug = bugForTask(ledger, task.id);
     if (!bug)
         return undefined;
-    const changed = changedSinceBase(cwd);
+    const { files: changed, problem } = branchFiles(cwd);
+    if (problem)
+        return `${task.id} fixes bug #${bug.id} (${bug.title.slice(0, 80)}) and needs a regression test, but Orchid can't tell whether one changed: ${problem}.`;
     if (!changed)
         return undefined; // No main line to compare with; the evidence rule still applies.
     const pattern = new RegExp(config.bugs.testPattern);

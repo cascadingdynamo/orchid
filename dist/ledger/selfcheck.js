@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { changedSinceBase } from "../bugs/bugs.js";
+import { branchFiles } from "../bugs/bugs.js";
 /**
  * The done self-check (owner, 2026-12-05: work was called done when it was not). Before a task is
  * done, its worker records, and the reviewer reads:
@@ -161,8 +161,9 @@ export function selfCheckProblems(check, doneWhen, changedDocs) {
 }
 /** The done gate's self-check rule. */
 export function selfCheckGate(ledger, task, cwd, base) {
-    const docs = (changedSinceBase(cwd, base) ?? []).filter(isPromiseDoc);
-    const problems = selfCheckProblems(selfCheck(ledger, task.id), taskDoneWhen(ledger, task), docs);
+    const changed = branchFiles(cwd, base);
+    const docs = (changed.files ?? []).filter(isPromiseDoc);
+    const problems = [...selfCheckProblems(selfCheck(ledger, task.id), taskDoneWhen(ledger, task), docs), ...(changed.problem ? [`Orchid can't tell which docs changed: ${changed.problem}`] : [])];
     if (!problems.length)
         return undefined;
     return { ok: false, gate: "selfcheck", reason: `${task.id}'s self-check is not complete: ${problems.join("; ")}. Write it and record it: orchid task selfcheck ${task.id} --file <file> (orchid task selfcheck ${task.id} --template prints one to fill in).` };

@@ -7,7 +7,7 @@ import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStreamPr, prLinks, prRequired, remoteOf, streamTasks, syncBase } from "./merge.js";
 import { awaitingMerge } from "./next.js";
-import { changedAgainstBase, preMergeHold } from "./pre-merge.js";
+import { changedAgainstBase, preMergeHold, unknownChanges } from "./pre-merge.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
 /** Tasks whose risk tier means the owner approves the landing. */
 export function highRiskTasks(ledger, stream) {
@@ -58,10 +58,16 @@ function gitOut(root, args) {
 }
 /**
  * The protected files (src/authority/paths.ts) a branch changes against its base, with why each
- * is protected, and a digest of those changes. Empty when it changes none.
+ * is protected, and a digest of those changes. Empty when it changes none; `problem` says why
+ * the changed files can't be known (#293). With `baseSha` (the forge's head of the base) that is
+ * the base, as in changedAgainstBase: the local refs are agent-writable.
  */
-export function protectedFilesChanged(root, config, headSha) {
-    const { from, names } = changedAgainstBase(root, config, headSha);
+export function protectedFilesChanged(root, config, headSha, baseSha) {
+    const changed = changedAgainstBase(root, config, headSha, baseSha);
+    const problem = unknownChanges(config, headSha, changed);
+    if (problem)
+        return { files: [], stat: "", digest: "", problem };
+    const { from, names } = changed;
     const files = names.flatMap((p) => {
         const why = protectedChange(p, gitOut(root, ["show", `${from}:${p}`]), gitOut(root, ["show", `${headSha}:${p}`]));
         return why ? [{ path: p, why }] : [];
@@ -78,10 +84,13 @@ const protectedKey = (stream) => `land.protected:${stream}`;
  * A PR that changes protected files (Claude Code's settings, the owner keys of the config, the
  * purpose, git's config, the ledger) waits for the owner: one question per PR, asked again only
  * when those changes differ, with Decline recommended. Undefined when it changes none or the owner
- * said yes, else why the merge waits.
+ * said yes, else why the merge waits. When its changed files can't be known it waits, with no
+ * question, and says why (#293).
  */
 export function protectedHold(ledger, root, config, stream, pr) {
-    const found = protectedFilesChanged(root, config, pr.headSha);
+    const found = protectedFilesChanged(root, config, pr.headSha, pr.baseSha);
+    if (found.problem)
+        return { hold: `Orchid can't tell whether it changes protected files, because ${found.problem}, so it waits.` };
     if (!found.files.length)
         return {};
     let saved;
