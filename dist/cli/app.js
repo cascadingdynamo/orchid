@@ -52,8 +52,8 @@ import { usageLines } from "../streams/usage.js";
 import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
 import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
 import { clearLanding, landingProof, progressLine, statusLabel } from "../streams/work-state.js";
-import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
-import { formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
+import { refreshRework } from "../streams/rework.js";
+import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { actor, agentPath, askerTag, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
@@ -562,6 +562,8 @@ export async function runCli(argv, deps) {
         if (outcome.warning)
             deps.err(outcome.warning);
         p.ledger.updateTask(id, { status: to, ...(result.patch ?? {}) });
+        if (to === "ready")
+            fixDoneWhen(p.ledger, p.ledger.getTask(id), whoHere().kind !== "worker");
         if (to === "done") {
             // A new done is new work on a branch: an older landing or verification no longer speaks for it.
             clearLanding(p.ledger, id);
@@ -1513,8 +1515,7 @@ export async function runCli(argv, deps) {
         for (const x of streams) {
             const editor = activeEditor(p.ledger, x.id);
             const tasks = p.ledger.listTasks().filter((t) => t.stream_id === x.id);
-            const rework = reworkLine(reworkRatio(p.ledger, x.id));
-            deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? " (built, waiting to merge; holds no slot)" : ""}  ${x.lane}  ${progressLine(p.ledger, tasks)} tasks${rework ? `  ${rework}` : ""}${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
+            deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? " (built, waiting to merge; holds no slot)" : ""}  ${x.lane}  ${progressLine(p.ledger, tasks)} tasks${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
         }
     });
     program

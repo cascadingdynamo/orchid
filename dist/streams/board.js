@@ -4,7 +4,7 @@ import { warningLine } from "../ledger/warnings.js";
 import { precision, precisionBadge } from "../direction/record.js";
 import { activeEditor, holdsSlot, usageBudget } from "./next.js";
 import { workState } from "./work-state.js";
-import { reworkRatio } from "./rework.js";
+import { landedOutcomes, reworkLine, reworkRatio } from "./rework.js";
 /** Finished work is split into built, landed and verified (work-state.ts); there is no done column. */
 export const BOARD_STAGES = ["ready", "running", "verifying", "built", "landed", "verified"];
 /** Column headings where the stage key reads wrong next to "verified". */
@@ -19,7 +19,7 @@ export function buildBoard(ledger, config) {
         const stage = (t) => (t.status === "done" ? workState(ledger, t) : t.status === "running" || t.status === "verifying" ? t.status : "ready");
         const stages = Object.fromEntries(BOARD_STAGES.map((st) => [st, mine.filter((t) => stage(t) === st).map(card)]));
         const editor = activeEditor(ledger, s.id);
-        return { stream: s.id, display: s.display_name, lane: s.lane, status: s.status, editor: editor ? { id: editor.id, task: editor.task_id } : null, gates: describeStreamModes(ledger, config, s.id), rework: reworkRatio(ledger, s.id), stages };
+        return { stream: s.id, display: s.display_name, lane: s.lane, status: s.status, editor: editor ? { id: editor.id, task: editor.task_id } : null, gates: describeStreamModes(ledger, config, s.id), rework: reworkLine(reworkRatio(ledger, s.id), landedOutcomes(ledger, s.id)), stages };
     });
     const loose = tasks.filter((t) => !t.stream_id);
     return {
