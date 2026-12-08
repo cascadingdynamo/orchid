@@ -10,7 +10,7 @@ import Database from "../../src/db/sqlite.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { git, tempRepo } from "../helpers.js";
+import { git, orchidSourceArgs, tempRepo } from "../helpers.js";
 
 const SUP: Supervision = { running: true, pid: 100, token: null, discord: true, at: "", cgroup: "/user.slice/user-1000.slice/user@1000.service/app.slice/orchid.service" };
 
@@ -55,7 +55,8 @@ async function orchid(cwd: string, argv: string[], deps: Partial<Parameters<type
 /** The real `orchid`, as a child of this (the daemon's) process, with no agent variables. */
 function cli(cwd: string, argv: string[]) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("ORCHID_")));
-  return spawnSync(path.resolve("node_modules/.bin/tsx"), [path.resolve("src/cli/main.ts"), ...argv], { cwd, env, encoding: "utf8" });
+  const [node, args] = orchidSourceArgs(...argv);
+  return spawnSync(node, args, { cwd, env, encoding: "utf8" });
 }
 
 async function daemonOn(repo: string) {

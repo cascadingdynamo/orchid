@@ -236,7 +236,8 @@ describe("#89 routes onto unmerged work: Orchid refuses and reports, never resto
   it("include.path pulls in config that redirects the remote", async () => {
     const w = world();
     const inc = path.join(tempDir(), "redirect.gitconfig");
-    writeFileSync(inc, `[url "${evilRemote(w)}"]\n\tinsteadOf = ${w.remote}\n`);
+    // Written by git, which escapes the `\` of a Windows path the way its config files need.
+    git(path.dirname(inc), "config", "-f", inc, `url.${evilRemote(w)}.insteadOf`, w.remote);
     git(w.repo, "config", "include.path", inc);
     git(w.repo, "fetch", "-q", "origin");
     git(w.repo, "merge", "-q", "--ff-only", "origin/main");

@@ -5,7 +5,7 @@ import { ALLOW, getUndoPoint, OWNER } from "../../src/authority/index.js";
 import { snapshotKeys } from "../../src/backup/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
-import { addWorktree, FakeSessionProbe, git, tempRepo } from "../helpers.js";
+import { addWorktree, bashPath, FakeSessionProbe, git, tempRepo } from "../helpers.js";
 
 /** The PreToolUse hook with no supervisor around (a plain Claude Code session): it snapshots and asks itself. */
 async function bash(repo: string, cwd: string, command: string) {
@@ -62,7 +62,7 @@ describe("destructive commands in the hook, without a supervisor", () => {
 
   it("rm -rf <project root> is never allowed, and asks nobody", async () => {
     const t = setup();
-    const r = await bash(t.repo, t.wt, `rm -rf ${t.repo}`);
+    const r = await bash(t.repo, t.wt, `rm -rf ${bashPath(t.repo)}`);
     expect(r.decision).toBe("deny");
     expect(t.ledger.listQuestions("open")).toEqual([]);
     expect(existsSync(t.repo)).toBe(true);

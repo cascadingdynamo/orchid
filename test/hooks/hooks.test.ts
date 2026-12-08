@@ -6,7 +6,7 @@ import { runCli } from "../../src/cli/app.js";
 import { isEditable } from "../../src/hooks/handlers.js";
 import { mergeHooks } from "../../src/init.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { addWorktree, tempDir, tempRepo } from "../helpers.js";
+import { addWorktree, orchidSourceArgs, tempDir, tempRepo } from "../helpers.js";
 
 async function orchid(cwd: string, argv: string[], options: { stdin?: unknown; env?: NodeJS.ProcessEnv } = {}) {
   const out: string[] = [];
@@ -345,10 +345,9 @@ describe("isEditable", () => {
 describe("hook binary", () => {
   it("reads stdin and exits 2 when blocking, as Claude Code expects", () => {
     const repo = tempRepo();
-    const tsx = path.resolve("node_modules/.bin/tsx");
-    const main = path.resolve("src/cli/main.ts");
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ compactionsAllowed: 0 }));
-    const r = spawnSync(tsx, [main, "hook", "pre-compact"], {
+    const [node, args] = orchidSourceArgs("hook", "pre-compact");
+    const r = spawnSync(node, args, {
       cwd: repo,
       input: JSON.stringify({ trigger: "auto", session_id: "s1", cwd: repo }),
       env: { ...process.env, ORCHID_SUPERVISED: "1" },

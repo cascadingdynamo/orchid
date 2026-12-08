@@ -12,7 +12,7 @@ import { restrictedTier } from "../../src/supervisor/restricted.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { isEditable } from "../../src/hooks/handlers.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
-import { addWorktree, FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+import { addWorktree, bashPath, FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 
 // #117: the daemon's own state under .orchid/ (backup.git, run/, staging/, mirrors, the ledger,
 // the lock) is written by no agent through the Edit tools, not only through the shell.
@@ -145,7 +145,7 @@ describe("no caller normalises a path before its links are read", () => {
     const sh = (cmd: string) => shellAuthorityProblem(cmd, { kind: "orchestrator", root: repo, cwd: repo });
     expect(sh("echo '{}' > .orchid/plans/cl/../settings.json")).toMatch(/settings/);
     expect(sh("cp /tmp/f .orchid/plans/cl/../settings.json")).toMatch(/settings/);
-    expect(sh(`echo x > ${repo}/.orchid/plans/cl/../settings.json`)).toMatch(/settings/);
+    expect(sh(`echo x > ${bashPath(repo)}/.orchid/plans/cl/../settings.json`)).toMatch(/settings/);
   });
 
   it("the shell check: no agent makes a link under .orchid/", () => {
@@ -154,7 +154,7 @@ describe("no caller normalises a path before its links are read", () => {
     const sh = (cmd: string, kind: "orchestrator" | "worker" = "orchestrator") => shellAuthorityProblem(cmd, { kind, root: repo, cwd: repo });
     expect(sh("ln -s ../../.claude/x .orchid/plans/cl")).toMatch(/link under \.orchid/);
     expect(sh("ln -s ../src .orchid/plans/")).toBeDefined();
-    expect(sh(`ln -sf /etc ${repo}/.orchid/streams/s`)).toMatch(/link under \.orchid/);
+    expect(sh(`ln -sf /etc ${bashPath(repo)}/.orchid/streams/s`)).toMatch(/link under \.orchid/);
     expect(sh("ln -s a docs/b")).toBeUndefined();
   });
 
@@ -341,7 +341,7 @@ describe("no hard-linked copy of a folder holding protected files (#117 review)"
     expect(sh("cp -rl ./ docs/snap")).toMatch(/hard-links/);
     expect(sh("cp -al . /tmp/snap")).toMatch(/hard-links/);
     expect(sh("cp -al .claude /tmp/snap")).toMatch(/hard-links/);
-    expect(sh(`cp -al ${path.dirname(repo)} /tmp/snap`)).toMatch(/hard-links/);
+    expect(sh(`cp -al ${bashPath(path.dirname(repo))} /tmp/snap`)).toMatch(/hard-links/);
     expect(sh("cp -al src snap")).toBeUndefined();
   });
 });
@@ -378,7 +378,7 @@ describe("git aimed into a protected directory is a write there (#131)", () => {
     const wt = addWorktree(repo, "wt-git");
     for (const command of into) {
       expect(shellAuthorityProblem(command, { kind: "orchestrator", root: repo, cwd: repo }), command).toBeDefined();
-      expect(shellAuthorityProblem(command.replace(/\.orchid|\.git(?= )/, `${repo}/$&`), { kind: "worker", root: repo, worktree: wt, cwd: wt }), command).toBeDefined();
+      expect(shellAuthorityProblem(command.replace(/\.orchid|\.git(?= )/, `${bashPath(repo)}/$&`), { kind: "worker", root: repo, worktree: wt, cwd: wt }), command).toBeDefined();
     }
   });
 
@@ -386,10 +386,10 @@ describe("git aimed into a protected directory is a write there (#131)", () => {
     const repo = project();
     const wt = addWorktree(repo, "wt-ok");
     const asOrchestrator = (command: string, restricted = false) => decidePermission("Bash", { command }, { root: repo, cwd: repo, restricted }, DEFAULT_CONFIG);
-    for (const command of ["git status", `git -C ${wt} status`, `git -C ${wt} log --oneline`, `cd ${wt} && git diff`, `git --git-dir=${repo}/.git --work-tree=${repo} status`, "git --git-dir=.git log -1", "git -C .orchid/plans status"]) {
+    for (const command of ["git status", `git -C ${bashPath(wt)} status`, `git -C ${bashPath(wt)} log --oneline`, `cd ${bashPath(wt)} && git diff`, `git --git-dir=${bashPath(repo)}/.git --work-tree=${bashPath(repo)} status`, "git --git-dir=.git log -1", "git -C .orchid/plans status"]) {
       expect(asOrchestrator(command), command).toEqual({ allow: true });
     }
-    expect(asOrchestrator(`git -C ${wt} log --oneline`, true)).toEqual({ allow: true });
+    expect(asOrchestrator(`git -C ${bashPath(wt)} log --oneline`, true)).toEqual({ allow: true });
     expect(decidePermission("Bash", { command: "git -C . commit -qm x" }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt }, DEFAULT_CONFIG)).toEqual({ allow: true });
   });
 });

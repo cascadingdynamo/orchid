@@ -11,7 +11,7 @@ import { agentSocketPath, serveAgents, type AgentServer } from "../../src/daemon
 import { localExec } from "../../src/jobs/exec.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { addWorktree, FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+import { addWorktree, bashPath, FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 import { execFileSync } from "node:child_process";
 
 const servers: AgentServer[] = [];
@@ -91,11 +91,11 @@ describe("the daemon's git runs no code from a worktree", () => {
     const marker = path.join(tempDir(), "ran");
     mkdirSync(path.join(repo, ".hooks"));
     const script = path.join(repo, ".hooks", "pre-commit");
-    writeFileSync(script, `#!/bin/sh\ntouch ${marker}\n`);
+    writeFileSync(script, `#!/bin/sh\ntouch ${bashPath(marker)}\n`);
     chmodSync(script, 0o755);
     git(repo, "config", "core.hooksPath", ".hooks");
     const monitor = path.join(repo, "monitor.sh");
-    writeFileSync(monitor, `#!/bin/sh\ntouch ${marker}\n`);
+    writeFileSync(monitor, `#!/bin/sh\ntouch ${bashPath(marker)}\n`);
     chmodSync(monitor, 0o755);
     git(repo, "config", "core.fsmonitor", monitor);
     const env = safeGitEnv({ ...process.env });

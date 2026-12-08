@@ -1308,11 +1308,12 @@ export class Supervisor {
     }
 }
 /**
- * Write `.orchid/bin/orchid`, a shell script that runs the configured command,
- * and return its folder. Skipped on Windows and when the command is plain `orchid`.
+ * Write `.orchid/bin/orchid`, a shell script that runs the configured command, and return its
+ * folder. Skipped when the command is plain `orchid`. On Windows too: agents' commands run in Git
+ * for Windows' bash there (src/shell/posix.ts), which runs the script by its #! line.
  */
 export function writeOrchidShim(orchidDir, command) {
-    if (process.platform === "win32" || command === "orchid")
+    if (command === "orchid")
         return undefined;
     const dir = path.join(orchidDir, "bin");
     mkdirSync(dir, { recursive: true });

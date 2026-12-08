@@ -10,7 +10,8 @@ import { tempDir, tempRepo } from "../helpers.js";
 function fakeShell(overrides: Partial<Record<string, { code: number; stdout: string; stderr?: string }>> = {}): Shell {
   return {
     run(cmd, args) {
-      const key = `${path.basename(cmd)} ${args.join(" ")}`;
+      // Doctor looks programs up with `where` on Windows; the overrides name the lookup `which`.
+      const key = `${cmd === "where" ? "which" : path.basename(cmd)} ${args.join(" ")}`;
       const hit = Object.entries(overrides).find(([k]) => key.startsWith(k))?.[1];
       if (hit) return { stderr: "", ...hit };
       if (cmd === "which" || cmd === "where") return { code: 0, stdout: `/usr/bin/${args[0]}\n`, stderr: "" };

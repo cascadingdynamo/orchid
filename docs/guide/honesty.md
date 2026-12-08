@@ -125,3 +125,76 @@ gets one on the default branch with `--verify <task>`, or `--reproduce <task>` t
 It tries to break the change by running it, and reports only what it reproduced:
 `orchid review finding <stream> --title ... --scenario ... --evidence ...`. Each finding becomes
 an inbox task whose issue carries the scenario and evidence. `orchid review done <stream>` ends it.
+A reviewer that noticed something it did not report as a finding says so with
+`orchid review done <stream> --flagged "<note>"` (once per note). The review's record keeps the
+notes, and a review that flagged something but had no findings is recorded as approved anyway
+(`flagged_approved` on its `stream.reviewed` event), so how often reviewers wave through what they
+noticed can be measured (#107).
+
+## Review before merge for critical areas
+
+Some areas are too costly to get wrong after the fact: permissions and authority
+(`src/authority`, `src/hooks`, `src/supervisor/permissions.ts`), ledger migrations
+(`src/ledger/schema.ts`, and `src/ledger/ledger.ts`, which runs them and backs the ledger up
+first), release machinery (`src/release`, `.github/workflows`), the supervisor and daemon
+(`src/supervisor`, `src/daemon.ts`, `src/daemon`), and the merging code that enforces this
+review (`src/streams/pre-merge.ts`, `land.ts`, `merge.ts`, `blind-review.ts`, `src/forge`,
+`src/cli/honesty.ts`, `src/docs/docs-config.ts` and `src/authority/review-gate.ts`; these go beyond
+the issue's list, so the gate can't be weakened without a review). Their areas in
+`docs/doc-map.json` carry `"review": "before-merge"` (#110). When a stream's PR changes a file
+in one of them, the landing check ([Landing streams on main](merging.md#the-flow)) holds it,
+after every other check passes, until a fresh `orchid:blind-reviewer` passes the PR's diff at its
+head. The hold applies to `orchid stream merge` run by you too.
+
+- `orchid next` asks the orchestrator for the reviewer. It registers it with
+  `--review <stream>`, which makes the reviewer's worktree at the PR's head, and the brief says
+  the review comes before the merge. Only you or the orchestrator register a reviewer; a worker is
+  refused, and a shell with no agent's variables while Orchid runs agents asks you in Discord. The
+  reviewer is a fresh agent: an `--id` that is the caller's own session or already names another
+  agent is refused. Only you pass `--session`: the orchestrator's reviewer gets its session from
+  Claude Code's SubagentStart when it starts, so the orchestrator can't pick a session and then run
+  under it.
+- Each finding becomes a fix task in the stream itself (`PRE-<stream>-<n>`, with the scenario and
+  evidence in `orchid task show`), not an inbox task or an issue. The stream works again, its new
+  head goes up with `orchid stream pr`, and that head gets a fresh review.
+- A review with no findings passes the PR; the rest of the landing check goes on as before.
+- Only the reviewer registered for that stream records the review (`review finding` and
+  `review done`), and only for the head it was registered for: a push while the review is
+  pending needs a fresh reviewer. The stream's worker and the orchestrator are refused. The
+  reviewer runs these from its own worktree under its own session: knowing its session or id from
+  elsewhere is not enough. Both are frozen when the reviewer is bound, apart from its agent row,
+  so editing the row later (`orchid agent update --session` or `--worktree`) can't turn another
+  agent into the reviewer. Only you or the orchestrator change any agent's session or worktree, and
+  a `--session` another agent already holds is refused, in `agent update` and `agent register`. The owner may record it themselves; it is kept as theirs (`by_owner` on
+  the event). A finding needs a review that waits: once the review is done, it is refused.
+- A branch that changes a `review` field of `docs/doc-map.json` (or a before-merge area's code
+  globs) touches a critical area itself.
+- It fails closed: when Orchid can't find the base branch, where the branch left it, or can't
+  read or parse the base's doc map, the PR waits and the reason is said once. Only a base with no
+  doc map at all means no critical areas.
+- After three review rounds on one stream, the owner is told once in the stream's landing line;
+  the reviews go on.
+- PRs that touch no such area are unchanged. Every stream, critical or not, still gets the
+  blind review after it lands.
+
+The areas are read from the doc map at the base's head as the forge has it, not a local ref an
+agent could move, so neither a branch nor `git update-ref` can drop the field for its own PR.
+
+How the reviewer's session is taken: SubagentStart's payload has no prompt, so it claims the
+oldest queued spawn that fits the subagent's type. A reviewer registered with `--review` is
+claimed only by an `orchid:blind-reviewer` start, and that type claims nothing else; Orchid's
+other role types (`orchid:implementer`, `orchid:reviewer`, `orchid:verifier`) claim only their own
+kind, so a reviewer and a worker spawned together each get their own row. The reviewer's session
+is written once, in one locked transaction, so two starts at the same moment can't both take it.
+
+Known limit: the reviewer's session is whatever the SubagentStart hook is told, and `orchid hook
+subagent-start` reads its payload from stdin. Orchid takes a reviewer's session only from a hook
+run with `ORCHID_ROLE=orchestrator` (what Claude Code passes the hook under the supervisor) or, when
+no supervisor runs, from a shell with no agent's variables (your own session). It refuses the cases
+where the environment is intact: a worker's command carries `ORCHID_ROLE=worker`, and a shell that
+dropped every variable while the supervisor runs counts as unconfirmed. A worker that can run node
+or python can still set `ORCHID_ROLE=orchestrator` itself and claim a queued reviewer for a session
+it chose, just as it can already write the ledger directly; and the orchestrator's own shell can't
+be told apart from Claude Code running the hook, since nothing Claude Code passes a hook is secret
+from the session it runs for. Closing this needs a signed spawn record from the supervisor, which
+is a larger change.

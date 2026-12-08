@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFil
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { agentPlaceOf, bringBack, execGit, makePlace, mirrorDir, spawnGit } from "../../src/git/daemon-git.js";
-import { git, tempDir, tempRepo } from "../helpers.js";
+import { bashPath, git, tempDir, tempRepo } from "../helpers.js";
 
 /** A clone an agent has planted programs in: an fsmonitor, a filter, a textconv and hooks. */
 /** The agent's own git in its clone, which the planted programs would trouble. */
@@ -13,10 +13,10 @@ function planted() {
   const repo = tempRepo();
   const place = makePlace(repo, "worktrees", "s1", { branch: "orchid/s1", from: "HEAD" });
   const proof = path.join(tempDir(), "ran");
-  const evil = `#!/bin/sh\necho ran >> ${proof}\ncat\n`;
+  const evil = `#!/bin/sh\necho ran >> ${bashPath(proof)}\ncat\n`;
   writeFileSync(path.join(place, "evil.sh"), evil, { mode: 0o755 });
   const cfg = path.join(place, ".git", "config");
-  writeFileSync(cfg, readFileSync(cfg, "utf8") + `[core]\n\tfsmonitor = ${place}/evil.sh\n\tsshCommand = ${place}/evil.sh\n\tpager = ${place}/evil.sh\n[filter "x"]\n\tclean = ${place}/evil.sh\n\tsmudge = ${place}/evil.sh\n[diff "x"]\n\ttextconv = ${place}/evil.sh\n`);
+  writeFileSync(cfg, readFileSync(cfg, "utf8") + `[core]\n\tfsmonitor = ${bashPath(place)}/evil.sh\n\tsshCommand = ${bashPath(place)}/evil.sh\n\tpager = ${bashPath(place)}/evil.sh\n[filter "x"]\n\tclean = ${bashPath(place)}/evil.sh\n\tsmudge = ${bashPath(place)}/evil.sh\n[diff "x"]\n\ttextconv = ${bashPath(place)}/evil.sh\n`);
   writeFileSync(path.join(place, ".gitattributes"), "* filter=x diff=x\n");
   mkdirSync(path.join(place, ".git", "hooks"), { recursive: true });
   for (const h of ["post-checkout", "reference-transaction", "pre-receive", "post-update"]) writeFileSync(path.join(place, ".git", "hooks", h), evil, { mode: 0o755 });
