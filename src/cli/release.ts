@@ -9,7 +9,7 @@ import { loadConfig, type OrchidConfig } from "../config.js";
 import { blockingDocFindings, checkDocs } from "../docs/docs.js";
 import type { Project } from "../ledger/project.js";
 import { checkVersioning, planRelease, runRelease, type IssueRef, type ReleaseOverride } from "../release/release.js";
-import { completeReleases, pendingReleases, releaseInFlight } from "../release/through-pr.js";
+import { completeReleases, pendingByPr, pendingReleases, releaseInFlight } from "../release/through-pr.js";
 import { BUMPS } from "../release/version.js";
 import { loadCatalog } from "../reuse/catalog.js";
 import { realShell, type Shell } from "../update/update.js";
@@ -100,7 +100,7 @@ export function registerReleaseCommands(program: Command, ctx: Ctx): void {
         // A release already waits on its PR: move it on now (the owner's run is their yes) instead of starting another.
         const forge = deps.ci && deps.pulls ? undefined : requireForge(root, config);
         await completeReleases({ ledger, root, shell, config, pulls: deps.pulls ?? forge!.pulls(), ci: deps.ci ?? forge!.ci(), publisher: deps.releases ?? projectForge(root, config)?.releases() });
-        return deps.out(pendingReleases(ledger).find((p) => p.tag === waiting.tag)?.said ?? `Release ${waiting.tag} waits on PR #${waiting.pr}.`);
+        return deps.out(pendingByPr(pendingReleases(ledger), waiting.pr)?.said ?? `Release ${waiting.tag} waits on PR #${waiting.pr}.`);
       }
       const prev = planRelease({ root, config: rc, shell, override: override(opts), omit: [] }).previous;
       const r = await runRelease({
