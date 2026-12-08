@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
+import { tryReal } from "./real-path.js";
 
 /**
  * Commands that lose work for good (owner: "I've seen agents go 'sorry but I can't continue
@@ -53,8 +54,9 @@ export interface DestructiveScope {
   state: WorkState;
 }
 
+/** Whether `p` is in `dir`, both as the OS spells them (src/authority/real-path.ts): TEMP may be a short name on Windows. */
 const within = (dir: string, p: string) => {
-  const rel = path.relative(dir, p);
+  const rel = path.relative(tryReal(dir) ?? path.resolve(dir), tryReal(p) ?? path.resolve(p));
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 };
 
