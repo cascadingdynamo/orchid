@@ -244,6 +244,11 @@ describe("a file not made yet, in any case or with trailing dots and spaces (#18
     expect(credentialPath("C:\\Users\\me\\.Claude\\.Credentials.json", [], home)).toBeDefined();
     expect(credentialPath("C:\\Users\\me\\.ssh.\\id_rsa", [], home)).toBeDefined();
     expect(credentialPath("C:\\Users\\me\\src\\a.ts", [], home)).toBeUndefined();
+    // A `:` past the drive names a stream of a file, which is that file: a URL in a command
+    // (`https://x` from a folder) is no unresolvable path, and a credential's stream is the credential.
+    expect(credentialPath("C:\\Users\\me\\src\\https:\\example.com\\x.git", [], home)).toBeUndefined();
+    expect(credentialPath("C:\\Users\\me\\.ssh\\id_rsa::$DATA", [], home)).toBeDefined();
+    expect(credentialPath("C:\\Users\\me\\.ssh:x\\id_rsa", [], home)).toBeDefined();
   });
 });
 

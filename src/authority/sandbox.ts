@@ -7,7 +7,7 @@ import { placesIn } from "../git/daemon-git.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
 import { appMenuDirs, orchidPrivateDirs } from "../setup/user-paths.js";
 import { orchidEnvFile } from "../setup/env.js";
-import { pathKey, tryReal } from "./real-path.js";
+import { pathKey, streamless, tryReal } from "./real-path.js";
 
 /**
  * The operating-system sandbox around every agent's shell commands (#80): Claude Code's own
@@ -134,7 +134,8 @@ export function writeDeniedPaths(env: NodeJS.ProcessEnv = process.env, home = os
 function pathUnder(file: string, list: string[], home: string, allowed: string[], unresolved: "hit" | "pass" = "hit"): string | undefined {
   const raw = expandHome(file, home);
   // Judged where it really leads (links followed, `link/..` as the OS walks it) and as written.
-  const real = tryReal(path.isAbsolute(raw) ? raw : process.cwd() + path.sep + raw);
+  // A stream (`id_rsa::$DATA`, or `https:` from a URL in a command) is judged as its file (#180).
+  const real = tryReal(streamless(path.isAbsolute(raw) ? raw : process.cwd() + path.sep + raw));
   if (real === undefined) return unresolved === "hit" ? file : undefined;
   // Compared by pathKey (#180): on Windows and macOS `~/.SSH/id_rsa` is ~/.ssh/id_rsa, made yet or not.
   const judge = (at: string) => {

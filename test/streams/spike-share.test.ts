@@ -71,7 +71,7 @@ describe("orchid share", () => {
     expect(t.uploads()).toHaveLength(1);
     expect(t.uploads()[0]!.files).toEqual(["index.html"]);
     expect(t.uploads()[0]!.content).toContain("a7 shared `index.html` for **Try the layout** (S1): Try the two-column layout at 1280px; the save button is not wired.");
-    expect(t.notes()).toMatch(/artifact: \S+artifacts\/1-index\.html — posted index\.html: Try the two-column layout/);
+    expect(t.notes()).toMatch(/artifact: \S+artifacts[\\/]1-index\.html — posted index\.html: Try the two-column layout/);
     // A revision lands in the same thread, marked as one.
     t.file("proto/index.html", PAGE.replace("Two columns", "Two columns, wider preview"));
     expect((await t.orchid("share", "proto/index.html", "--task", "S1", "--note", "Wider preview column.")).code).toBe(0);
@@ -128,7 +128,7 @@ describe("orchid share", () => {
     await t.sync();
     const last = t.uploads().at(-1)!;
     expect(last.files).toEqual(["shot.txt"]);
-    expect(last.content).toMatch(/`app\.bin` is too large to upload \(0\.1 MB; the limit here is 0\.0 MB\), so it stays on this machine: \S+artifacts\/1-app\.bin/);
+    expect(last.content).toMatch(/`app\.bin` is too large to upload \(0\.1 MB; the limit here is 0\.0 MB\), so it stays on this machine: \S+artifacts[\\/]1-app\.bin/);
     expect(last.content).toContain("A smaller preview is attached.");
     expect(t.alerts()).toHaveLength(1);
     expect(t.alerts()[0]).toContain("Spike S1: `app.bin` is too large to upload");
