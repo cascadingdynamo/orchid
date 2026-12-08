@@ -50,7 +50,9 @@ describe("Orchid's scratch folders (#239)", () => {
     const wt = path.join(scratchDir("orchid-test-"), "wt");
     execGit(["-C", repo, "worktree", "add", "-q", "-b", "revert/x", wt, "HEAD"]);
     expect(pinScratchWorktree(repo, wt)).toBe(true);
-    // The agent swaps the worktree's .git for its own git folder.
+    // The agent swaps the worktree's .git for its own git folder. (Git for Windows marks the file
+    // hidden, and Windows will not open a hidden file to overwrite it: it is removed first.)
+    rmSync(path.join(wt, ".git"), { force: true });
     writeFileSync(path.join(wt, ".git"), `gitdir: ${bashPath(agentGitdir(e.script))}\n`);
     writeFileSync(path.join(wt, ".gitattributes"), "* filter=x\n");
     writeFileSync(path.join(wt, "README.md"), "reverted\n");
