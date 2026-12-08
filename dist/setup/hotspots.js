@@ -2,6 +2,7 @@ import { execGit } from "../git/daemon-git.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { CODE_FILE, commentText, TEST_FILE } from "../maintenance/diff.js";
+import { importSpecifiers, reExportSpecifiers, resolveImport } from "../maintenance/imports.js";
 const git = (root, ...args) => {
     try {
         return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 100 * 1024 * 1024 });
@@ -59,34 +60,26 @@ export function hotspots(root, max = 5) {
     }
     return out.sort((a, b) => b.score - a.score).slice(0, max);
 }
-const SPECIFIER = /\b(?:from|import|require)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g;
-const RE_EXPORT = /\bexport\s+(?:\*|\{[^}]*\})(?:\s+as\s+\w+)?\s+from\s+["'](\.{1,2}\/[^"']+)["']/g;
-/** The repo file a relative JS/TS import names: `./x.js` may be `x.ts`, and a folder means its index. */
-function resolveImport(from, spec, files) {
-    const base = path.posix.normalize(path.posix.join(path.posix.dirname(from), spec));
-    const stem = base.replace(/\.[cm]?[jt]sx?$/, "");
-    const exts = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs", ".vue", ".svelte"];
-    return [base, ...exts.map((e) => stem + e), ...exts.map((e) => `${base}/index${e}`)].find((c) => files.has(c));
-}
 /** Source files a test imports, directly or through modules that re-export them. */
 function importedByTests(root, tests, files) {
     const read = (f) => {
         const full = path.join(root, f);
         return existsSync(full) && statSync(full).size <= 600_000 ? readFileSync(full, "utf8") : "";
     };
+    const has = (f) => files.has(f);
     const out = new Set();
     const queue = [];
     for (const t of tests) {
-        for (const m of read(t).matchAll(SPECIFIER)) {
-            const hit = resolveImport(t, m[1], files);
+        for (const spec of importSpecifiers(read(t))) {
+            const hit = resolveImport(t, spec, has);
             if (hit && !out.has(hit))
                 (out.add(hit), queue.push(hit));
         }
     }
     while (queue.length) {
         const f = queue.pop();
-        for (const m of read(f).matchAll(RE_EXPORT)) {
-            const hit = resolveImport(f, m[1], files);
+        for (const spec of reExportSpecifiers(read(f))) {
+            const hit = resolveImport(f, spec, has);
             if (hit && !out.has(hit))
                 (out.add(hit), queue.push(hit));
         }
