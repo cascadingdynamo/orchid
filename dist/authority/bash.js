@@ -645,7 +645,7 @@ export function shellAuthorityProblem(command, scope) {
     const start = scope.cwd ?? (scope.kind === "worker" ? (scope.worktree ?? UNKNOWN) : scope.root);
     const parsed = parseShell(command);
     const git = mayRunGit(command, parsed, start);
-    const grammar = git ? gitLineProblem(parsed) : undefined;
+    const grammar = git ? gitLineProblem(parsed, git) : undefined;
     if (grammar)
         return grammar;
     return walkCommands(command, start, (words, at, _depth, dynamic) => commandProblem(words, at, scope, dynamic), () => (git ? "Orchid cannot read all of this line, and it may run git. Run git on a line of its own, with plain words beside it." : undefined), 0, (r, at) => {
