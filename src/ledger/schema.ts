@@ -330,12 +330,14 @@ export const MIGRATIONS: readonly Migration[] = [
   CREATE INDEX IF NOT EXISTS agents_worktree ON agents (worktree_path);
   `,
   },
-  // One stream's agents (Ledger.streamAgents, the forum tags per stream) without reading every
-  // agent ever registered (#248). Index only, IF NOT EXISTS: no row changes, and safe to run again.
+  // Lookups that must not read all of history (#248): one stream's agents (Ledger.streamAgents,
+  // the forum tags per stream) and the open questions (every ask, via planAskInput). Indexes only,
+  // IF NOT EXISTS: no row changes, and safe to run again.
   {
-    name: "stream-agents-index",
+    name: "history-lookup-indexes",
     sql: `
   CREATE INDEX IF NOT EXISTS agents_stream ON agents (stream_id, started_at);
+  CREATE INDEX IF NOT EXISTS questions_status ON questions (status);
   `,
   },
 ];

@@ -130,13 +130,15 @@ describe("status, stream list and the dashboard read no table of history in full
     expect([...bad]).toEqual([]);
   }, 120_000);
 
-  it("one stream's agents are read through an index (the stream-agents-index migration)", () => {
+  it("one stream's agents and the open questions are read through an index (the history-lookup-indexes migration)", () => {
     const ledger = new Ledger(path.join(tempRepo(), ".orchid", "orchid.db"));
     try {
       const plan = (sql: string) => (ledger.db.raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((r) => r.detail);
       const streamAgents = plan("SELECT * FROM agents WHERE stream_id = ? ORDER BY started_at, id");
       expect(streamAgents.filter((d) => /^SCAN agents\b/.test(d))).toEqual([]);
       expect(streamAgents.join("\n")).toMatch(/SEARCH agents USING INDEX agents_stream \(stream_id=\?\)/);
+      const open = plan("SELECT * FROM questions WHERE status = ? ORDER BY id");
+      expect(open.join("\n")).toMatch(/SEARCH questions USING INDEX questions_status \(status=\?\)/);
     } finally {
       ledger.close();
     }

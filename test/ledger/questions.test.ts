@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
-import { asksToRunCommand, referencedQuestions } from "../../src/ledger/questions.js";
+import { asksToRunCommand, planAskInput, referencedQuestions } from "../../src/ledger/questions.js";
 import { ownerAction } from "../../src/ledger/owner-actions.js";
 import { tempRepo, testProject } from "../helpers.js";
 
@@ -76,5 +76,29 @@ describe("one question per decision", () => {
     expect(() => ownerAction("stream open web --force; rm -rf /")).toThrow(/one plain orchid command/);
     expect(referencedQuestions("Fixes #14 in the parser")).toEqual([]);
     expect(referencedQuestions("#14: how?")).toEqual([14]);
+  });
+});
+
+describe("planAskInput: what planAsk reads, chosen in one place (#248)", () => {
+  const q = (id: number, status: "open" | "answered", subject: string | null = null) => ({ id, agent_id: null, text: `q${id}`, status, answer: status === "answered" ? "yes" : null, subject });
+
+  it("reads the open questions and the ones the text names by number, each once, never the whole table", () => {
+    const calls: string[] = [];
+    const rows = new Map([1, 2, 3].map((id) => [id, q(id, id === 3 ? "open" : "answered")]));
+    const source = {
+      openQuestions: () => (calls.push("open"), [rows.get(3)!]),
+      question: (id: number) => (calls.push(`#${id}`), rows.get(id)),
+    };
+    const input = planAskInput("Question #1: still? See question #3 and question #9.", source);
+    expect(input.map((x) => x.id).sort()).toEqual([1, 3]);
+    // #3 is open, so it is not fetched again; #9 does not exist.
+    expect(calls).toEqual(["open", "#1", "#9"]);
+  });
+
+  it("is what the ledger's ask reads: restating an answered question by number is refused", () => {
+    const project = testProject(tempRepo());
+    const first = project.ledger.askQuestion({ text: "Ship the parser now?", kind: "text" });
+    project.ledger.answerQuestion(first.id, "yes", OWNER);
+    expect(() => project.ledger.askQuestion({ text: `Question #${first.id}: ship the parser now?`, kind: "text" })).toThrow(/already answered/);
   });
 });

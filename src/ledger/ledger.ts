@@ -1,7 +1,7 @@
 import type Database from "../db/sqlite.js";
 import { openLedgerDb } from "./open.js";
 import type { GateEventKind, GateEventPayload } from "./gate-names.js";
-import { changeable, normalizeQuestion, noteable, planAsk, referencedQuestions, tookRecommendation, type QuestionInput, type QuestionKind } from "./questions.js";
+import { changeable, normalizeQuestion, noteable, planAsk, planAskInput, tookRecommendation, type QuestionInput, type QuestionKind } from "./questions.js";
 import { requireOwner, type Actor } from "../authority/index.js";
 import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
@@ -534,10 +534,8 @@ export class Ledger {
   ask(input: QuestionInput): { question: Question; outcome: AskOutcome; why?: string } {
     const q = normalizeQuestion(input, Date.parse(this.ts()));
     return this.db.transaction(() => {
-      // What planAsk reads: the open questions, and the ones the text names by number (#248).
-      const open = this.listQuestions("open");
-      const named = referencedQuestions(input.text).filter((id) => !open.some((o) => o.id === id)).map((id) => this.getQuestion(id)).filter((x): x is Question => !!x);
-      const plan = planAsk(q, [...open, ...named], input.text);
+      const existing = planAskInput(input.text, { openQuestions: () => this.listQuestions("open"), question: (id) => this.getQuestion(id) });
+      const plan = planAsk(q, existing, input.text);
       if (plan.do === "same") return { question: this.getQuestion(plan.id)!, outcome: "same" as const };
       const action = q.action ? JSON.stringify(q.action) : null;
       if (plan.do === "update") {
