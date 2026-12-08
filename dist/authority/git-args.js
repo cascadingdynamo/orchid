@@ -86,6 +86,11 @@ const SUBCOMMANDS = {
     "pack-objects": "--stdout --index-version= --max-pack-size= --window= --window-memory= --depth= --threads= --keep-pack= --compression= --filter= --missing= --uri-protocol= --name-hash-version=",
     mailinfo: "--encoding= --quoted-cr=",
     config: "!-f,--file= !--blob= -t,--type= --default= --comment= --value= --fixed-value -e,--edit -l,--list",
+    // The landing guard reads these subcommands' branches (src/streams/landing.ts).
+    merge: "-m,--message= -F,--file= -s,--strategy= -X,--strategy-option= --into-name= --cleanup=",
+    "cherry-pick": "-m,--mainline= -s,--strategy= -X,--strategy-option= --cleanup=",
+    "update-ref": "-m=",
+    switch: "-c,--create= -C,--force-create= --orphan= --conflict=",
     branch: "!-u,--set-upstream-to= --unset-upstream --contains= --no-contains= --merged= --no-merged= --sort= --points-at= --format=",
     rebase: "!-x,--exec= --trailer= -s,--strategy= -X,--strategy-option= --onto= -C= --whitespace= --empty=",
     // git-lfs's subcommands that write (git lfs <name> -h), read as `lfs <name>`: checkout --to writes a file.
