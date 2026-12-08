@@ -1506,11 +1506,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   branch
     .command("restore <name>")
-    .description("Bring back a branch Orchid removed, at the commit it pointed at (or from refs/archive/<name>), here and on the remote.")
+    .description("Bring back a branch Orchid removed, at the commit it pointed at (or from refs/archive/<name>), here and on the remote (a spike's branch here only).")
     .action((name: string) => {
       const p = open();
       const config = loadConfig(p.paths.root);
-      const msg = restoreBranch({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, name, removedTip(p.ledger, name));
+      // A spike branch comes back here only: spike code is never pushed (#136).
+      const msg = restoreBranch({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, name, removedTip(p.ledger, name), { local: spikeBranches(p.ledger).has(name) });
       p.ledger.logEvent("branch.restored", { branch: name }, me().id);
       deps.out(msg);
     });

@@ -162,5 +162,22 @@ describe("spike branches (#136)", () => {
     expect(r.done[0]).toBe("archived orchid/try-ui (no commits for 20 days) as refs/archive/orchid/try-ui here only");
     expect(git(w.root, "rev-parse", "refs/archive/orchid/try-ui")).toBe(tip);
     expect(() => git(w.remote, "rev-parse", "--verify", "-q", "refs/archive/orchid/try-ui")).toThrow();
+    // Restoring it brings it back here only: a spike branch is never pushed.
+    expect(restoreBranch(w.place, "orchid/try-ui", tip, { local: true })).toBe(`Restored orchid/try-ui at ${tip.slice(0, 7)}, here only.`);
+    expect(git(w.root, "rev-parse", "refs/heads/orchid/try-ui")).toBe(tip);
+    expect(w.has(w.remote, "orchid/try-ui")).toBe(false);
+  });
+
+  it("a branch archived with no remote keeps the old wording; only spikes say here only", () => {
+    const root = tempRepo();
+    const when = new Date(Date.now() - 20 * DAY).toISOString();
+    for (const name of ["orchid/idle", "orchid/try-ui"]) {
+      git(root, "checkout", "-q", "-b", name, "main");
+      execFileSync("git", ["commit", "-q", "--allow-empty", "-m", `work on ${name}`], { cwd: root, env: { ...process.env, GIT_COMMITTER_DATE: when, GIT_AUTHOR_DATE: when } });
+      git(root, "checkout", "-q", "main");
+    }
+    const owned = new Map([["orchid/idle", { merged: false }], ["orchid/try-ui", { merged: false }]]);
+    const r = tidyBranches({ root, remote: "origin", base: "main" }, { days: 14, owned, localOnly: new Set(["orchid/try-ui"]) });
+    expect(r.done).toEqual(["archived orchid/idle (no commits for 20 days) as refs/archive/orchid/idle", "archived orchid/try-ui (no commits for 20 days) as refs/archive/orchid/try-ui here only"]);
   });
 });

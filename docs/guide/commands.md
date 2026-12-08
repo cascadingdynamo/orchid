@@ -68,7 +68,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid stream not-now <name>`: Owner only: the stream can wait. Its open tasks go back to the inbox under Next release, the stream stops, and its branch is kept and archived as refs/archive/<branch>.
 - `orchid branch`: Branch upkeep: merged branches are deleted, idle unmerged ones archived, and either can be restored.
 - `orchid branch tidy`: Tidy Orchid's own stream branches: delete merged ones (with their clean worktrees); archive unmerged ones with no commits for branches.archiveAfterDays as refs/archive/<name>, never deleting them. Live streams' branches and branches with an open PR are left alone.
-- `orchid branch restore <name>`: Bring back a branch Orchid removed, at the commit it pointed at (or from refs/archive/<name>), here and on the remote.
+- `orchid branch restore <name>`: Bring back a branch Orchid removed, at the commit it pointed at (or from refs/archive/<name>), here and on the remote (a spike's branch here only).
 - `orchid next`: What to work on next: continue a stream, open a new one, or wait (and why).
 - `orchid question`: Questions waiting on you.
 - `orchid question ask <text>`: Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README). One question per decision: restating an open one, or reusing its --about, updates it.

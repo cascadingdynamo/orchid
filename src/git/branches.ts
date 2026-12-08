@@ -274,7 +274,7 @@ export function tidyBranches(p: BranchPlace, o: TidyOptions): TidyReport {
       if (git(p.root, ["push", "-q", p.remote, "--delete", name]).ok) git(p.root, ["update-ref", "-d", `refs/remotes/${p.remote}/${name}`]);
       else report.left.push(`${name}: archived, but could not delete it on ${p.remote}.`);
     }
-    report.done.push(`archived ${name} (no commits for ${idle} days) as ${archive}${remote && !here ? ` on ${p.remote}` : " here only"}`);
+    report.done.push(`archived ${name} (no commits for ${idle} days) as ${archive}${here ? " here only" : remote ? ` on ${p.remote}` : ""}`);
   }
   return report;
 }
@@ -304,9 +304,10 @@ export function archiveBranch(p: BranchPlace, name: string, o: { local?: boolean
 
 /**
  * Bring a removed branch back at `tip` (from the ledger's record), else at refs/archive/<name>
- * (here, or fetched from the remote), and push it. Refuses to move a branch that exists.
+ * (here, or fetched from the remote), and push it. Refuses to move a branch that exists. `local`
+ * restores it here only, never pushed: a spike branch (src/streams/spike.ts, #136).
  */
-export function restoreBranch(p: BranchPlace, name: string, tip?: string): string {
+export function restoreBranch(p: BranchPlace, name: string, tip?: string, o: { local?: boolean } = {}): string {
   if (sha(p.root, `refs/heads/${name}`)) throw new Error(`${name} already exists here; nothing to restore.`);
   const archive = `refs/archive/${name}`;
   if (!tip && !sha(p.root, archive) && hasRemote(p)) git(p.root, ["fetch", "-q", p.remote, `${archive}:${archive}`]);
@@ -315,6 +316,7 @@ export function restoreBranch(p: BranchPlace, name: string, tip?: string): strin
   if (!sha(p.root, at) && hasRemote(p)) git(p.root, ["fetch", "-q", p.remote, at]);
   if (!sha(p.root, at)) throw new Error(`Commit ${short(at)} for ${name} is not in this checkout or on ${p.remote}.`);
   if (!git(p.root, ["branch", name, at]).ok) throw new Error(`Could not create ${name} at ${short(at)}.`);
+  if (o.local) return `Restored ${name} at ${short(at)}, here only.`;
   if (hasRemote(p) && !git(p.root, ["push", "-q", p.remote, `refs/heads/${name}:refs/heads/${name}`]).ok) return `Restored ${name} at ${short(at)} here; pushing it to ${p.remote} failed, so push it by hand.`;
   return `Restored ${name} at ${short(at)}${hasRemote(p) ? `, here and on ${p.remote}` : ""}.`;
 }
