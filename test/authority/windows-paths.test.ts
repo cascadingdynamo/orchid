@@ -4,9 +4,11 @@ import { afterAll, describe, expect, it, vi } from "vitest";
  * #180: Windows' other spellings of a path. CI's Linux runs this file as Windows would read the
  * paths: node:path is path.win32 and process.platform is "win32" for the modules under test (the
  * folders do not exist here, so each path is resolved as written, as for a file not made yet).
- * A long path (`\\?\C:\...`), a device path (`\\.\C:\...`, `\??\C:\...`), `\\?\UNC\server\share`
- * and the local admin share (`\\localhost\C$\...`) all name the same file as `C:\...`, so the
- * protected-path rules must see them as that.
+ * A long path (`\\?\C:\...`) and a device path (`\\.\C:\...`, `\??\C:\...`) name the same file
+ * as `C:\...`, so the protected-path rules must see them as that. A UNC path (`\\server\share`,
+ * `\\?\UNC\...`) can be this machine under countless names (`\\127.1\C$`, `\\0x7f.1\C$`, its
+ * FQDN or LAN IP, a share of a project folder), so it is never judged: it is refused, as is an
+ * alternate data stream (`.orchid::$INDEX_ALLOCATION`).
  */
 vi.mock("node:path", async (load) => {
   const actual = await load<typeof import("node:path")>();
@@ -26,6 +28,26 @@ const wt = "C:\\proj-worktrees\\w1";
 const orchestratorWrite = (file: string) => editProblem({ kind: "orchestrator", tool: "Write", input: { file_path: file, content: "x" }, root });
 const workerWrite = (file: string) => editProblem({ kind: "worker", tool: "Write", input: { file_path: file, content: "x" }, root, worktree: wt });
 
+/** UNC spellings, many of them this machine: none is judged as written. */
+const UNC_SPELLINGS = [
+  "\\\\server\\share\\x",
+  "//server/share/x",
+  "\\\\?\\UNC\\server\\share\\x",
+  "\\\\?\\unc\\Server\\Share\\x",
+  "\\\\localhost\\C$\\proj\\a.txt",
+  "\\\\127.0.0.1\\c$\\proj\\a.txt",
+  "\\\\?\\UNC\\localhost\\c$\\proj\\a.txt",
+  "\\\\.\\UNC\\LOCALHOST\\C$\\proj",
+  "\\\\127.1\\C$\\proj\\a.txt",
+  "\\\\2130706433\\C$\\proj\\a.txt",
+  "\\\\0x7f.1\\C$\\proj\\a.txt",
+  "\\\\0\\C$\\proj\\a.txt",
+  "\\\\localhost.\\C$\\proj\\a.txt",
+  "\\\\host.corp.example\\C$\\proj\\a.txt",
+  "\\\\192.168.1.20\\C$\\proj\\a.txt",
+  "\\\\127.1\\proj\\a.txt",
+];
+
 describe("one spelling for a Windows path (#180)", () => {
   it("strips the long-path and device prefixes and folds the drive letter", () => {
     expect(real("\\\\?\\C:\\proj\\a.txt")).toBe("C:\\proj\\a.txt");
@@ -36,13 +58,13 @@ describe("one spelling for a Windows path (#180)", () => {
     expect(real("\\\\?\\C:")).toBe("C:\\");
     expect(real("c:\\proj")).toBe("C:\\proj");
   });
-  it("reads \\\\?\\UNC\\ as the UNC path, and the local admin share as the drive", () => {
-    expect(real("\\\\?\\UNC\\server\\share\\x")).toBe("\\\\server\\share\\x");
-    expect(real("\\\\?\\unc\\Server\\Share\\x")).toBe("\\\\server\\share\\x");
-    expect(real("\\\\localhost\\C$\\proj\\a.txt")).toBe("C:\\proj\\a.txt");
-    expect(real("\\\\127.0.0.1\\c$\\proj\\a.txt")).toBe("C:\\proj\\a.txt");
-    expect(real("\\\\?\\UNC\\localhost\\c$\\proj\\a.txt")).toBe("C:\\proj\\a.txt");
-    expect(real("\\\\.\\UNC\\LOCALHOST\\C$\\proj")).toBe("C:\\proj");
+  it("refuses every UNC path, whatever machine it names, rather than guess which names are this one", () => {
+    for (const p of UNC_SPELLINGS) expect(() => real(p), p).toThrow(UnresolvablePath);
+  });
+  it("refuses an alternate data stream it cannot resolve", () => {
+    for (const p of ["C:\\proj\\.orchid::$INDEX_ALLOCATION\\orchid.db", "C:\\proj\\.orchid\\backup.git::$DATA", "C:\\proj\\.orchid\\orchid.db:evil", "C:\\proj\\a.txt:x:$DATA"]) {
+      expect(() => real(p), p).toThrow(UnresolvablePath);
+    }
   });
   it("refuses a device path it cannot map to a drive (a volume GUID, a device)", () => {
     expect(() => real("\\\\?\\Volume{0b1c2d3e-0000-0000-0000-000000000000}\\proj\\a.txt")).toThrow(UnresolvablePath);
@@ -54,7 +76,7 @@ describe("one spelling for a Windows path (#180)", () => {
 describe("the protected paths hold for every spelling (#180)", () => {
   const spellings = (rel: string, base = root) => {
     const tail = base.slice(2) + "\\" + rel.replace(/\//g, "\\");
-    return [`\\\\?\\C:${tail}`, `\\\\?\\c:${tail}`, `//?/C:${tail.replace(/\\/g, "/")}`, `\\\\.\\C:${tail}`, `\\??\\C:${tail}`, `\\\\localhost\\C$${tail}`, `\\\\?\\UNC\\127.0.0.1\\c$${tail}`];
+    return [`\\\\?\\C:${tail}`, `\\\\?\\c:${tail}`, `//?/C:${tail.replace(/\\/g, "/")}`, `\\\\.\\C:${tail}`, `\\??\\C:${tail}`];
   };
   it("refuses the orchestrator's edits of the ledger, the backup repo and .git", () => {
     for (const rel of [".orchid/orchid.db", ".orchid/backup.git/HEAD", ".orchid/supervisor.json", ".git/config", ".claude/settings.json"]) {
@@ -71,6 +93,28 @@ describe("the protected paths hold for every spelling (#180)", () => {
   });
   it("refuses an edit through a path it cannot map, rather than judging it as written", () => {
     expect(orchestratorWrite("\\\\?\\Volume{0b1c2d3e-0000-0000-0000-000000000000}\\proj\\.orchid\\orchid.db")).toBeDefined();
+  });
+  it("refuses edits, shell writes and deletes through any UNC path, even of a worker's own files", () => {
+    const viaUnc = (host: string, file: string) => `\\\\${host}\\C$${file.slice(2)}`;
+    for (const host of ["localhost", "127.1", "2130706433", "0x7f.1", "0", "localhost.", "host.corp.example", "192.168.1.20"]) {
+      expect(orchestratorWrite(viaUnc(host, root + "\\.orchid\\orchid.db")), host).toBeDefined();
+      expect(orchestratorWrite(viaUnc(host, root + "\\src\\a.ts")), host).toBeDefined();
+      expect(workerWrite(viaUnc(host, wt + "\\src\\a.ts")), host).toBeDefined();
+      expect(shellWriteProblem(viaUnc(host, root + "\\.orchid\\orchid.db"), { kind: "orchestrator", root }), host).toBeDefined();
+    }
+    expect(workerWrite("\\\\127.1\\proj\\.orchid\\orchid.db")).toBeDefined();
+    const state = { changed: [{ path: "src/new.ts", status: "A" as const }], tracked: () => [], commits: () => [], headPushed: () => false, hasStash: () => false, branch: "feat/w1" };
+    for (const target of ["\\\\127.1\\C$\\proj-worktrees\\w1\\.git", "\\\\127.1\\C$\\proj-worktrees\\w1\\src\\new.ts"]) {
+      const v = destructiveCommand(`rm -rf '${target}'`, { root, worktree: wt, cwd: wt, base: "main", state, tmp: "C:\\tmp" });
+      expect(v, target).toBeDefined();
+      expect(v, target).not.toMatchObject({ class: "archive" });
+    }
+  });
+  it("refuses edits through an alternate data stream", () => {
+    expect(orchestratorWrite(root + "\\.orchid::$INDEX_ALLOCATION\\orchid.db")).toBeDefined();
+    expect(orchestratorWrite(root + "\\.orchid\\backup.git::$DATA")).toBeDefined();
+    expect(orchestratorWrite(root + "\\.orchid\\orchid.db:evil")).toBeDefined();
+    expect(workerWrite(wt + "\\src\\a.ts:hidden")).toBeDefined();
   });
   it("the destructive guard judges a device path where it leads", () => {
     const state = { changed: [{ path: "src/new.ts", status: "A" as const }], tracked: () => [], commits: () => [], headPushed: () => false, hasStash: () => false, branch: "feat/w1" };

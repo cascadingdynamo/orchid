@@ -100,10 +100,13 @@ same file, also the default `orchestratorEditable`). Paths are judged where they
 walked as the OS walks them (every symlink followed, a dangling one too, before a `..` after it);
 a symlink loop is refused. Each part that exists is judged in the letter case it has on disk, so on
 macOS and Windows `.ORCHID/backup.git` is `.orchid/backup.git` (#131). On Windows every spelling of
-a path is judged as its plain form: a long or device path (`\\?\C:\...`, `\\.\C:\...`,
-`\\?\UNC\server\share\...`) and this machine's admin share (`\\localhost\C$\...`) are the plain
-path, and one that names no drive (a volume GUID, another share of this machine) is refused
-(#180). A worker also edits only inside
+a path is judged as its plain form: a long or device path (`\\?\C:\...`, `\\.\C:\...`) is the
+plain path, and one that names no drive (a volume GUID, a device) is refused. Every UNC path
+(`\\server\share\...`, `\\?\UNC\...`) is refused too, since this machine answers to more names
+than Orchid can list (`\\127.1\C$`, its full name or LAN address, a share of the project folder),
+and so is a file name with a `:` (an alternate data stream, such as `.orchid::$INDEX_ALLOCATION`)
+(#180). So a project on a network share is not supported for agents: opened by its UNC path, or
+on a mapped drive the OS reports as one, every edit, write and delete there is refused or asked. A worker also edits only inside
 its own worktree and never under `.orchid/`. In a worktree's orchid.config.json it may change any
 key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,
 the agent sandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks and
