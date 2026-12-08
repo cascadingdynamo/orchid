@@ -1,5 +1,5 @@
 import type { CheckRun, CiSource } from "../github/ci.js";
-import type { GitHubAccess, Issue, IssueComment, IssueSource, Milestone, PullRequest } from "../github/issues.js";
+import { getIssue, isNotFound, type GitHubAccess, type Issue, type IssueComment, type IssueSource, type Milestone, type PullRequest } from "../github/issues.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { execRunner, firstLine, type CliRunner } from "./cli.js";
 import { OPEN_THREADS, type PullRequestInfo, type PullRequests } from "./pulls.js";
@@ -107,12 +107,8 @@ export class GlabIssueSource implements IssueSource {
     return glIssue((await this.gl.api("POST", `${this.gl.project}/issues`, { title, description: body, labels: labels.join(","), milestone_id: milestone })) as RawGlIssue);
   }
 
-  async get(number: number): Promise<Issue | undefined> {
-    try {
-      return glIssue((await this.gl.api("GET", `${this.gl.project}/issues/${number}`)) as RawGlIssue);
-    } catch {
-      return undefined;
-    }
+  async get(number: number, opts: { strict?: boolean } = {}): Promise<Issue | undefined> {
+    return getIssue(async () => glIssue((await this.gl.api("GET", `${this.gl.project}/issues/${number}`)) as RawGlIssue), opts.strict);
   }
 
   async update(number: number, patch: { state?: "open" | "closed"; stateReason?: "completed" | "not_planned"; title?: string; body?: string; milestone?: number | null }): Promise<void> {
@@ -290,7 +286,7 @@ export class GlabPullRequests implements PullRequests {
     try {
       r = (await this.gl.api("GET", `${this.gl.project}/repository/branches/${encodeURIComponent(branch)}`)) as typeof r;
     } catch (err) {
-      if (/404|Not Found/i.test(String((err as { stderr?: string }).stderr ?? (err as Error).message))) return undefined;
+      if (isNotFound(err)) return undefined;
       throw err;
     }
     return r?.name === branch ? r.commit?.id : undefined;

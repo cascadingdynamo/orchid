@@ -1,6 +1,21 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { foundBy } from "../direction/record.js";
+/** Whether a forge CLI's failure (gh, glab, tea) means the thing does not exist (HTTP 404), not that the forge can't be reached. */
+export function isNotFound(err) {
+    return /\b404\b|Not Found/i.test(String(err?.stderr ?? err?.message ?? err));
+}
+/** IssueSource.get for every forge: not found is undefined; another failure throws when `strict`, else is undefined. */
+export async function getIssue(fetch, strict = false) {
+    try {
+        return await fetch();
+    }
+    catch (err) {
+        if (strict && !isNotFound(err))
+            throw err;
+        return undefined;
+    }
+}
 export const fromRawComment = (c) => ({ author: c.user?.login ?? "unknown", at: c.created_at, body: c.body ?? "" });
 /**
  * The last `limit` comments on GitHub issue or pull request `number` (they share the issues
@@ -87,14 +102,8 @@ export class GhIssueSource {
         const r = JSON.parse(raw);
         return { number: r.number, id: r.id, nodeId: r.node_id, title: r.title, state: "open", labels, url: r.html_url, body };
     }
-    async get(number) {
-        try {
-            const r = JSON.parse(await this.api(["-X", "GET", `repos/${this.repo}/issues/${number}`]));
-            return fromRaw(r);
-        }
-        catch {
-            return undefined;
-        }
+    async get(number, opts = {}) {
+        return getIssue(async () => fromRaw(JSON.parse(await this.api(["-X", "GET", `repos/${this.repo}/issues/${number}`]))), opts.strict);
     }
     async update(number, patch) {
         const args = [];
