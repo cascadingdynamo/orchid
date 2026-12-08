@@ -7,7 +7,7 @@ import { credentialPaths } from "../../src/authority/sandbox.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission, pathInCommand, recursiveReader, type PermissionContext } from "../../src/supervisor/permissions.js";
 import { braceWords, expandPath, UNKNOWN } from "../../src/shell/walk.js";
-import { READ_ONLY, READ_ONLY_NAMES, readOnlyProblem } from "../../src/supervisor/readonly.js";
+import { gnuLong, gnuValue, READ_ONLY, READ_ONLY_NAMES, readOnlyProblem } from "../../src/supervisor/readonly.js";
 import { tempDir } from "../helpers.js";
 
 /**
@@ -292,7 +292,23 @@ describe("every read-only program declares whether it recurses (#226 re-review)"
     for (const name of READ_ONLY_NAMES) {
       const r = READ_ONLY[name]!.recurses;
       if (r === "never") continue;
-      const flags = r === "always" ? [""] : [...[...r.short].map((c) => `-${c}`), ...r.long, ...(r.pairs ?? []).map(([o, v]) => `${o} ${v}`)];
+      // Each option as written, bundled, and as GNU abbreviates its name and its value (#226 round 3).
+      const flags =
+        r === "always"
+          ? [""]
+          : [
+              ...[...r.short].flatMap((c) => [`-${c}`, `-n${c}`]),
+              ...r.long.flatMap((l) => [l, l.slice(0, 5)]),
+              ...(r.valued ?? []).flatMap((v) =>
+                v.values.flatMap((value) => [
+                  `${v.long}=${value}`,
+                  `${v.long} ${value}`,
+                  `${v.long.slice(0, 5)}=${value.slice(0, 3)}`,
+                  `${v.long.slice(0, 5)} ${value.slice(0, 3)}`,
+                  ...(v.short ? [`-${v.short} ${value}`, `-${v.short}${value}`, `-${v.short}${value.slice(0, 3)}`, `-n${v.short} ${value.slice(0, 3)}`] : []),
+                ]),
+              ),
+            ];
       for (const flag of flags) {
         for (const command of [`${name} ${flag} ~`.replace(/\s+/g, " "), `${name} ${flag} ~/.config x`.replace(/\s+/g, " ")]) {
           expect(pathInCommand(command, place, judge), command).toBeDefined();
@@ -326,5 +342,44 @@ describe("every read-only program declares whether it recurses (#226 re-review)"
       expect(readOnlyProblem(words), words.join(" ")).toBeTruthy();
     }
     expect(readOnlyProblem(["wc", "-l", "a"])).toBeUndefined();
+  });
+});
+
+describe("GNU abbreviations and jq's program text (#226 round 3)", () => {
+  const judge = (p: string) => credentialPath(p, [], home);
+
+  it("reads grep's --directories as GNU does: abbreviated name, abbreviated value, short and bundled", () => {
+    const place = tempDir();
+    for (const command of ["grep --dir=recurse x ~", "grep --direc=rec x ~", "grep --directories=rec x ~", "grep --dir rec x ~", "grep -d rec x ~", "grep -drec x ~", "grep -nd rec x ~", "grep --recur x ~"]) {
+      expect(pathInCommand(command, place, judge), command).toBeDefined();
+      expectRefused("Bash", { command }, place);
+    }
+    for (const words of [["grep", "--directories=skip", "x"], ["grep", "-d", "read", "x"], ["grep", "-dskip", "x"]]) expect(recursiveReader(words), words.join(" ")).toBe(false);
+    expect(gnuLong("--dir", "--directories")).toBe(true);
+    expect(gnuLong("--", "--directories")).toBe(false);
+    expect(gnuValue("rec", ["recurse"])).toBe(true);
+    expect(gnuValue("", ["recurse"])).toBe(false);
+  });
+
+  it("refuses jq's library path, module imports, a program from a file, and the environment", () => {
+    const place = tempDir();
+    for (const command of [
+      `jq -n -L ~ 'import ".docker/config" as $c; $c'`,
+      `jq -n --library-path / 'import "home/me/.docker/config" as $c; $c'`,
+      `jq -n -L~/.config 'import "gcloud/x" as $c; $c'`,
+      `jq -nL ~ '$c'`,
+      `jq --lib ~ -n '1'`,
+      `jq -n 'include "x"; 1'`,
+      `jq -n 'import "x" as $c; $c'`,
+      "jq -n env",
+      "jq -n '$ENV.HOME'",
+      "jq -f prog.jq a.json",
+      "jq --from-file prog.jq a.json",
+    ]) expect(readOnlyProblem(command.match(/'[^']*'|\S+/g)!.map((w) => w.replace(/^'|'$/g, ""))), command).toBeTruthy();
+    for (const command of [`jq -n -L ~ 'import ".docker/config" as $c; $c'`, "jq -n env"]) {
+      for (const [who, ctx] of contexts(place)) expect(decidePermission("Bash", { command }, ctx, DEFAULT_CONFIG).allow, `${who} ${command}`).toBe(false);
+    }
+    // Ordinary jq still runs, also on a file named env.json and with --arg values that say env.
+    for (const words of [["jq", ".a", "f.json"], ["jq", "-r", ".[] | .name", "env.json"], ["jq", "--arg", "k", "env", "-n", "$k"], ["jq", "--indent", "2", "."]]) expect(readOnlyProblem(words), words.join(" ")).toBeUndefined();
   });
 });

@@ -170,7 +170,8 @@ and `env cd` are programs that move nothing (#180).
     configured list tar, tree, cp -r, rsync -r, zip -r, `git --no-index`) has each folder it is
     given, and the folder it runs in, judged like a Grep search folder: `grep -r token ~`,
     `diff -r ~/.config x` and `rg token ~/.config` are refused, `grep -rn foo src` is not. Every
-    read-only program declares whether it recurses (src/supervisor/readonly.ts).
+    read-only program declares whether it recurses (src/supervisor/readonly.ts). Options are
+    matched as GNU reads them, abbreviations included: `grep --dir=rec x ~` is `-r`.
   - A long or device path in a command (`\\?\C:\Users\me\.ssh\id_rsa`) is judged as its drive path;
     its `?` is not a wildcard.
 - Writing the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`),

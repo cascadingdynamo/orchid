@@ -148,14 +148,41 @@ const uniqCheck: ArgCheck = (args) => {
 const FIND_ADVICE = "Use find only to list, without -exec, -ok, -delete or -fprint; read what it finds with the Read tool, and remove files with `orchid archive <paths> --reason \"...\"`.";
 
 /**
+ * An option that takes one of a fixed set of values (`--directories=recurse`), some of which make
+ * the program recurse.
+ */
+interface ValuedOption {
+  /** Its short letter, if any (`d`), given as `-d recurse`, `-drecurse`, or last in a bundle (`-nd recurse`). */
+  short?: string;
+  /** Its long name (`--directories`), given as `--name=value` or `--name value`. */
+  long: string;
+  /** The values that make it recurse. */
+  values: string[];
+}
+
+/**
  * Whether a program reads every file under a folder it is given (#226), for the credential check,
  * which then judges each folder operand (and the folder it runs in) as a search root: refused when
  * a protected path lies under it. `never`: it reads only the files named. `always`: it recurses
  * by default (rg, find, du). Otherwise the options that make it recurse: short letters (also
- * bundled, `-rq`), long options (also `--name=value`, and any prefix GNU accepts of at least three
- * characters), and option-value pairs (`-d recurse`).
+ * bundled, `-rq`), long options, and options whose value does (`valued`). Every long name and
+ * every value is matched as GNU reads it (gnuLong, gnuValue), so no abbreviation walks around it.
  */
-export type Recursion = "never" | "always" | { short: string; long: string[]; pairs?: [string, string][] };
+export type Recursion = "never" | "always" | { short: string; long: string[]; valued?: ValuedOption[] };
+
+/**
+ * Whether `given` (`--dir`, the part before any `=`) may be GNU getopt's abbreviation of `name`:
+ * getopt takes any prefix of at least `--x` that is unambiguous. Ambiguity is not judged: a prefix
+ * that could mean another option too counts as a match (the program then refuses it anyway).
+ */
+export function gnuLong(given: string, name: string): boolean {
+  return given.length >= 3 && given.startsWith("--") && name.startsWith(given);
+}
+
+/** Whether `given` may be GNU argmatch's abbreviation of one of `values` (`rec` for `recurse`): any non-empty prefix. */
+export function gnuValue(given: string, values: string[]): boolean {
+  return given !== "" && values.some((v) => v.startsWith(given));
+}
 
 /** Whether `args` make a program with `r` recurse. */
 export function recurses(args: string[], r: Recursion): boolean {
@@ -163,13 +190,23 @@ export function recurses(args: string[], r: Recursion): boolean {
   if (r === "always") return true;
   const end = args.indexOf("--");
   const opts = end < 0 ? args : args.slice(0, end);
+  const valued = r.valued ?? [];
   return opts.some((a, i) => {
-    if (/^-[^-]/.test(a) && [...a.slice(1)].some((c) => r.short.includes(c))) return true;
     if (a.startsWith("--")) {
-      const [name, value] = a.split(/=(.*)/s) as [string, string | undefined];
-      if (name.length >= 3 && r.long.some((l) => (l.includes("=") ? `${name}=${value}` === l : l.startsWith(name)))) return true;
+      const eq = a.indexOf("=");
+      const name = eq < 0 ? a : a.slice(0, eq);
+      if (r.long.some((l) => gnuLong(name, l))) return true;
+      return valued.some((v) => gnuLong(name, v.long) && gnuValue(eq < 0 ? (opts[i + 1] ?? "") : a.slice(eq + 1), v.values));
     }
-    return (r.pairs ?? []).some(([o, v]) => a === o && opts[i + 1] === v);
+    if (!/^-[^-]/.test(a)) return false;
+    // A bundle of short options: flags until the first one that takes a value, which takes the rest (or the next word).
+    for (let j = 1; j < a.length; j++) {
+      const c = a[j]!;
+      if (r.short.includes(c)) return true;
+      const v = valued.find((o) => o.short === c);
+      if (v) return gnuValue(j + 1 < a.length ? a.slice(j + 1) : (opts[i + 1] ?? ""), v.values);
+    }
+    return false;
   });
 }
 
@@ -194,7 +231,43 @@ function refuseFiles0(program: string): ArgCheck {
   };
 }
 
-const GREP: ReadOnly = { check: anyArgs, recurses: { short: "rR", long: ["--recursive", "--dereference-recursive", "--directories=recurse"], pairs: [["-d", "recurse"], ["--directories", "recurse"]] } };
+const GREP: ReadOnly = { check: anyArgs, recurses: { short: "rR", long: ["--recursive", "--dereference-recursive"], valued: [{ short: "d", long: "--directories", values: ["recurse"] }] } };
+
+/**
+ * jq reads files its program names, not only its operands (#226): `import "x" as $m` and
+ * `include "x"` load a module from the library path (-L, and ~/.jq by default), so `-L ~` with
+ * `import ".docker/config" as $c` prints that file. `env` and `$ENV` print the environment, and
+ * -f/--from-file takes the program from a file Orchid does not read. All refused, in every word,
+ * since jq bundles short options (`-nL`) and takes the program from any operand.
+ */
+const JQ_ADVICE = "Run jq with its program written out, without -L/--library-path, -f/--from-file, import, include, env or $ENV.";
+/** jq's options that take two words (`--arg name value`) or one (`--indent 2`). */
+const JQ_TWO = ["--arg", "--argjson", "--slurpfile", "--rawfile"];
+const JQ_ONE = ["--indent"];
+const jqCheck: ArgCheck = (args) => {
+  let program: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--") {
+      program ??= args[i + 1];
+      break;
+    }
+    if (/^-[^-]/.test(a)) {
+      if (/[Lf]/.test(a.slice(1))) return JQ_ADVICE;
+      continue;
+    }
+    if (a.startsWith("--")) {
+      const name = a.split("=")[0]!;
+      if (["--library-path", "--from-file"].some((n) => gnuLong(name, n))) return JQ_ADVICE;
+      if (JQ_TWO.includes(name)) i += 2;
+      else if (JQ_ONE.includes(name)) i += 1;
+      continue;
+    }
+    // The first operand is the program; the rest are input files, judged as paths by the credential check.
+    program ??= a;
+  }
+  return program !== undefined && /\b(import|include|env)\b|\$ENV\b/.test(program) ? JQ_ADVICE : undefined;
+};
 
 /**
  * Every read-only program. Each says whether it recurses (`recurses`), so a new one cannot be added
@@ -218,7 +291,7 @@ export const READ_ONLY: Record<string, ReadOnly> = {
   diff: { check: anyArgs, recurses: { short: "r", long: ["--recursive"] } },
   cmp: { check: anyArgs, recurses: "never" },
   comm: { check: anyArgs, recurses: "never" },
-  jq: { check: anyArgs, recurses: "never" },
+  jq: { check: jqCheck, recurses: "never" },
   sort: { check: sortCheck, recurses: "never" },
   uniq: { check: uniqCheck, recurses: "never" },
   sed: { check: sedCheck, recurses: "never" },
