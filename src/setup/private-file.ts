@@ -45,6 +45,8 @@ export interface PrivateFileOptions {
   ifAbsent?: boolean;
   /** What the owner does after fixing what the write refused: default "save again". */
   again?: string;
+  /** Stands in for opening the file (tests). */
+  openFile?: typeof openSync;
 }
 
 function runFile(cmd: string, args: string[]): CommandResult {
@@ -140,13 +142,52 @@ function linkThere(file: string, again: string): Error {
   return new Error(`${file} is a symlink; Orchid writes its private files only as real files. Delete the link, then ${again}.`);
 }
 
-/** An error from opening `file`, in plain words where the code says what is there. */
-function openError(file: string, e: unknown, again: string): Error {
+/**
+ * What a failed open (or stat, or read) of a private file found at the path (#317 class 4): never
+ * judged by the errno alone, because the errno differs by OS (a socket opened with O_NONBLOCK is
+ * ENXIO on Linux and EOPNOTSUPP on macOS). The path is lstat'd and classified by what is there:
+ * nothing, a symlink, or something that is not a regular file (a folder, a socket, a named pipe, a
+ * device). The errno decides only when lstat finds a regular file ("denied" for no permission,
+ * else "other": an errno claiming a socket or a folder there means the path changed meanwhile) or
+ * when lstat itself fails. The one classifier for writePrivateFile's openError and readFailure.
+ */
+export type OpenFailure = { kind: "missing" } | { kind: "link" } | { kind: "not-file"; what: string } | { kind: "denied"; code: string } | { kind: "other" };
+
+/** Errnos for no permission, which last until the owner acts. */
+const DENIED_ERRNOS = new Set(["EACCES", "EPERM"]);
+
+export function openFailure(file: string, e: unknown): OpenFailure {
   const code = (e as NodeJS.ErrnoException).code;
-  if (code === "ELOOP" || code === "EMLINK") return linkThere(file, again);
-  if (code === "EISDIR") return notAFile(file, "a folder", again);
-  // ENXIO: a socket, or a FIFO no one is reading, opened for writing without waiting.
-  if (code === "ENXIO") return notAFile(file, "a socket or a named pipe (FIFO)", again);
+  let st: Stats;
+  try {
+    st = lstatSync(file);
+  } catch (le) {
+    const lcode = (le as NodeJS.ErrnoException).code;
+    if (lcode === "ENOENT" || lcode === "ENOTDIR") return { kind: "missing" };
+    return byErrno(code);
+  }
+  if (st.isSymbolicLink()) return { kind: "link" };
+  if (!st.isFile()) return { kind: "not-file", what: kindOf(st) };
+  if (code === "ENOENT") return { kind: "missing" };
+  if (code && DENIED_ERRNOS.has(code)) return { kind: "denied", code };
+  return { kind: "other" };
+}
+
+/** Only when lstat could not look: the errno, the best there is. */
+function byErrno(code: string | undefined): OpenFailure {
+  if (code === "ENOENT" || code === "ENOTDIR") return { kind: "missing" };
+  if (code === "ELOOP" || code === "EMLINK") return { kind: "link" };
+  if (code === "EISDIR") return { kind: "not-file", what: "a folder" };
+  if (code === "ENXIO" || code === "EOPNOTSUPP") return { kind: "not-file", what: "a socket or a named pipe (FIFO)" };
+  if (code && DENIED_ERRNOS.has(code)) return { kind: "denied", code };
+  return { kind: "other" };
+}
+
+/** An error from opening `file`, in plain words where what is at the path says what is wrong. */
+function openError(file: string, e: unknown, again: string): Error {
+  const found = openFailure(file, e);
+  if (found.kind === "link") return linkThere(file, again);
+  if (found.kind === "not-file") return notAFile(file, found.what, again);
   return e as Error;
 }
 
@@ -154,7 +195,7 @@ function openError(file: string, e: unknown, again: string): Error {
  * Open `file` to rewrite it: the file that is there, never through a link, else a new one made
  * exclusively (so nothing planted meanwhile is written through). `made` says which.
  */
-function openForRewrite(file: string, platform: NodeJS.Platform, again: string, ifAbsent: boolean): { fd: number; made: boolean } | undefined {
+function openForRewrite(file: string, platform: NodeJS.Platform, again: string, ifAbsent: boolean, open: typeof openSync = openSync): { fd: number; made: boolean } | undefined {
   if (platform === "win32" || !NOFOLLOW) {
     // No O_NOFOLLOW here: a link at the file is refused by name first.
     try {
@@ -165,13 +206,13 @@ function openForRewrite(file: string, platform: NodeJS.Platform, again: string, 
   }
   if (!ifAbsent) {
     try {
-      return { fd: openSync(file, constants.O_WRONLY | NOFOLLOW | NONBLOCK), made: false };
+      return { fd: open(file, constants.O_WRONLY | NOFOLLOW | NONBLOCK), made: false };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw openError(file, e, again);
     }
   }
   try {
-    return { fd: openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW | NONBLOCK, 0o600), made: true };
+    return { fd: open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW | NONBLOCK, 0o600), made: true };
   } catch (e) {
     // Made meanwhile, or already there: with ifAbsent, what is there is left alone.
     if (ifAbsent && (e as NodeJS.ErrnoException).code === "EEXIST") return undefined;
@@ -217,7 +258,7 @@ export function writePrivateFile(file: string, body: string, o: PrivateFileOptio
   const dir = path.dirname(file);
   const user = platform === "win32" ? windowsUser(o) : "";
   makePrivateFolder(dir, platform, o, user, o.folder ?? "private");
-  const opened = openForRewrite(file, platform, again, o.ifAbsent === true);
+  const opened = openForRewrite(file, platform, again, o.ifAbsent === true, o.openFile);
   if (!opened) return;
   const { fd, made } = opened;
   let closed = false;
@@ -273,23 +314,21 @@ function readAll(fd: number): string {
 /** An error that passes: the read failed for a reason that may not last, so the caller (and the keeper) tries again. */
 export class TransientReadError extends Error {}
 
-/** Errors that last until the owner acts: the file is a link, a socket, a folder, or not allowed. */
-const LASTING_ERRNOS = new Set(["EACCES", "EPERM", "ELOOP", "EMLINK", "ENOTDIR", "EISDIR", "ENXIO"]);
-
 /**
- * The one place a failed open, stat or read of a private file is classified: nothing there (ENOENT,
- * and ENOTDIR for a missing folder in the path); a lasting cause the owner must fix ("bad": a link,
- * a socket, a folder, no permission); or anything else (EMFILE, ENFILE, EIO, EAGAIN, EINTR, EBUSY,
- * ENOMEM, unknown), which throws a plain Error so the process exits 1 and the keeper restarts it,
- * never exit 78, which stops Orchid for good.
+ * The one place a failed open, stat or read of a private file is classified, by what openFailure
+ * finds at the path: nothing there; a lasting cause the owner must fix ("bad": a link, a socket, a
+ * named pipe, a folder, a device, no permission); or anything else (EMFILE, ENFILE, EIO, EAGAIN,
+ * EINTR, EBUSY, ENOMEM, unknown, or an errno that contradicts the regular file there), which throws
+ * a plain Error so the process exits 1 and the keeper restarts it, never exit 78, which stops
+ * Orchid for good.
  */
 export function readFailure(file: string, e: unknown): PrivateRead {
+  const found = openFailure(file, e);
+  if (found.kind === "missing") return { state: "none" };
+  if (found.kind === "link") return { state: "bad", reason: `${file} is a symlink` };
+  if (found.kind === "not-file") return { state: "bad", reason: `${file} is ${found.what}, not a regular file` };
+  if (found.kind === "denied") return { state: "bad", reason: `${file} cannot be read (${found.code})` };
   const code = (e as NodeJS.ErrnoException).code;
-  if (code === "ENOENT" || code === "ENOTDIR") return { state: "none" };
-  if (code === "ELOOP" || code === "EMLINK") return { state: "bad", reason: `${file} is a symlink` };
-  if (code === "ENXIO") return { state: "bad", reason: `${file} is a socket, not a regular file` };
-  if (code === "EISDIR") return { state: "bad", reason: `${file} is a folder, not a regular file` };
-  if (code && LASTING_ERRNOS.has(code)) return { state: "bad", reason: `${file} cannot be read (${code})` };
   throw new TransientReadError(`${file} could not be read for now (${code ?? (e as Error).message}); Orchid will try again`, { cause: e });
 }
 
