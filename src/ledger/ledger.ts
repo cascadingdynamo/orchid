@@ -98,8 +98,6 @@ export interface Question {
   recommend_why: string | null;
   /** Whether the owner's answer took the recommendation; null while open or with none. */
   recommend_taken: boolean | null;
-  /** On Orchid's shared card, after a finding added options: the ones the card's asker set (null: all are). */
-  asker_options?: string[] | null;
   /** "owner" when the owner answered; null while open, and for answers from before it was recorded. */
   answered_by: string | null;
 }
@@ -544,12 +542,11 @@ export class Ledger {
         // A finding on Orchid's shared card keeps Orchid's lead line and options, quotes the finding
         // and says whose it is (#285 F3).
         const text = plan.finding ? withFinding(before.text, plan.finding, q.text) : q.text;
-        const askerOptions = plan.finding ? JSON.stringify(before.asker_options ?? before.options) : null;
         this.db
           .prepare(
-            "UPDATE questions SET text = ?, options = ?, kind = ?, expires_at = ?, multi = ?, subject = COALESCE(?, subject), action = ?, unblocks = COALESCE(?, unblocks), recommended = ?, recommend_why = ?, asker_options = ? WHERE id = ?",
+            "UPDATE questions SET text = ?, options = ?, kind = ?, expires_at = ?, multi = ?, subject = COALESCE(?, subject), action = ?, unblocks = COALESCE(?, unblocks), recommended = ?, recommend_why = ? WHERE id = ?",
           )
-          .run(text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, askerOptions, plan.id);
+          .run(text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, plan.id);
         const question = this.getQuestion(plan.id)!;
         this.event("question.updated", { id: plan.id, from: before.text, why: plan.why, by: q.agent_id ?? "orchestrator" });
         return { question, outcome: "updated" as const, why: plan.why };
@@ -994,13 +991,12 @@ export class Ledger {
 
 type RawStream = Omit<Stream, "owned_paths" | "depends_on"> & { owned_paths: string; depends_on: string };
 
-type RawQuestion = Omit<Question, "options" | "multi" | "action" | "notes" | "recommend_taken" | "asker_options"> & {
+type RawQuestion = Omit<Question, "options" | "multi" | "action" | "notes" | "recommend_taken"> & {
   options: string;
   multi: number;
   action: string | null;
   notes: string;
   recommend_taken: number | null;
-  asker_options: string | null;
 };
 
 function parseQuestion(row: RawQuestion): Question {
@@ -1012,7 +1008,6 @@ function parseQuestion(row: RawQuestion): Question {
     notes: JSON.parse(row.notes ?? "[]") as string[],
     recommend_taken: row.recommend_taken === null || row.recommend_taken === undefined ? null : !!row.recommend_taken,
     answered_by: row.answered_by ?? null,
-    asker_options: row.asker_options ? (JSON.parse(row.asker_options) as string[]) : null,
   };
 }
 

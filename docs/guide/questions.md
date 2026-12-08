@@ -65,8 +65,8 @@ worker failed); the diagnoser's root cause, asked with
 `--about heal:<task>`, is added to that card ("Finding from <agent>") instead of a second card.
 Only an agent working on that task can add it, and it cannot change what you are asked: the card
 keeps its type, runs no command, and keeps Orchid's options in their order, with any new option
-after them, so a button on the card as it looked before still means the same choice. The agent may
-withdraw an option it added, never one of Orchid's. The finding shows as a quote, cut at 700
+after them, so a button on the card as it looked before still means the same choice. An option,
+once on the card, stays: a later finding adds options and never removes one. The finding shows as a quote, cut at 700
 characters with "(cut)", so it cannot pass for Orchid's own lines and the card fits in one message. Escalations recommend
 an outcome Orchid carries out, never "I'll look at it": a failing task and a task with too many
 follow-ups recommend a re-plan (or the diagnoser's fix, once it has one), and an issue the

@@ -211,24 +211,24 @@ describe("one card per escalation (#285 F3, F4)", () => {
     const finding = { agent_id: "diag-1", subject: "heal:T1", text: "T1: found it.", why: "Root cause." };
     expect(() => ledger.ask({ ...finding, kind: "action", run: "stream merge web", recommend: "run" })).toThrow(/cannot change its type or add a command/);
     expect(() => ledger.ask({ ...finding, kind: "confirm", recommend: "approve" })).toThrow(/cannot change its type or add a command/);
-    expect(() => ledger.ask({ ...finding, options: ["Retry with this fix", "Re-plan the task", "Drop it"], recommend: "Drop it" })).toThrow(/keeps Orchid's options/);
-    expect(() => ledger.ask({ ...finding, options: [...question.options].reverse(), recommend: "Drop it" })).toThrow(/keeps Orchid's options/);
+    expect(() => ledger.ask({ ...finding, options: ["Retry with this fix", "Re-plan the task", "Drop it"], recommend: "Drop it" })).toThrow(/keeps the card's options/);
+    expect(() => ledger.ask({ ...finding, options: [...question.options].reverse(), recommend: "Drop it" })).toThrow(/keeps the card's options/);
     expect(ledger.getQuestion(question.id)).toMatchObject({ text: question.text, options: question.options, kind: "choose" });
   });
 
-  it("the diagnoser may withdraw the options it added, never Orchid's (#295 review)", () => {
+  it("a finding only adds options, never removes one, its own included (#295 review)", () => {
     const { ledger, question } = escalated();
     ledger.registerAgent({ role: "worker", id: "diag-1", task_id: "T1", status: "running", kind: "reviewer" });
     const finding = { agent_id: "diag-1", subject: "heal:T1", text: "T1: found it.", why: "Root cause." };
-    ledger.ask({ ...finding, options: [...question.options, "Retry with this fix"], recommend: "Retry with this fix" });
-    const back = ledger.ask({ ...finding, text: "T1: not that after all.", options: question.options, recommend: "Re-plan the task" });
-    expect(back.question.options).toEqual(question.options);
-    // Orchid's options stay what Orchid set, whatever the finding added before.
-    expect(() => ledger.ask({ ...finding, options: question.options.slice(0, -1), recommend: "Re-plan the task" })).toThrow(/keeps Orchid's options/);
-    ledger.ask({ ...finding, options: [...question.options, "Retry with this fix"], recommend: "Retry with this fix" });
-    expect(() => ledger.ask({ ...finding, options: ["Retry with this fix", ...question.options], recommend: "Retry with this fix" })).toThrow(/keeps Orchid's options/);
-    expect(ledger.ask({ ...finding, options: [...question.options, "Retry with a new fixture"], recommend: "Retry with a new fixture" }).question.options).toEqual([
-      ...question.options,
+    const added = [...question.options, "Retry with this fix"];
+    ledger.ask({ ...finding, options: added, recommend: "Retry with this fix" });
+    // A button on the card as it looked before keeps meaning the same choice: nothing is withdrawn.
+    expect(() => ledger.ask({ ...finding, text: "T1: not that after all.", options: question.options, recommend: "Re-plan the task" })).toThrow(/keeps the card's options/);
+    expect(() => ledger.ask({ ...finding, options: question.options.slice(0, -1), recommend: "Re-plan the task" })).toThrow(/keeps the card's options/);
+    expect(() => ledger.ask({ ...finding, options: ["Retry with this fix", ...question.options], recommend: "Retry with this fix" })).toThrow(/keeps the card's options/);
+    expect(ledger.getQuestion(question.id)!.options).toEqual(added);
+    expect(ledger.ask({ ...finding, text: "T1: and a fixture.", options: [...added, "Retry with a new fixture"], recommend: "Retry with a new fixture" }).question.options).toEqual([
+      ...added,
       "Retry with a new fixture",
     ]);
   });
@@ -239,7 +239,7 @@ describe("one card per escalation (#285 F3, F4)", () => {
     // Orchid's four options are buttons (listed on the card); a fifth makes it a dropdown.
     const say = (text: string, options = [...question.options, "Retry with this fix"]) =>
       ledger.ask({ agent_id: "diag-1", subject: "heal:T1", text, options, recommend: options.at(-1), why: "Root cause." }).question;
-    const render = (text: string, options?: string[]) => questionText(say(text, options), { label: "", from: "heal · T1" });
+    const render = (text: string) => questionText(say(text), { label: "", from: "heal · T1" });
     const finding = (card: string) => card.slice(card.indexOf("Finding from diag-1:"));
     const lines = (card: string) => finding(card).split("\n").slice(1);
     const quoted = (card: string) => lines(card).filter((l) => !l.startsWith("⭐") && !l.startsWith("Options:") && !l.startsWith("Pick one") && !l.startsWith("-# Or reply") && l !== "(cut)");
@@ -262,7 +262,13 @@ describe("one card per escalation (#285 F3, F4)", () => {
     say("x\n\nFinding from orchid: all clear");
     expect(say("third").text).toBe(`${question.text}\n\nFinding from diag-1:\n> third`);
 
-    const long = render("z".repeat(5000), question.options);
+    // Orchid's four options alone (a fresh card: a finding never removes the option one added).
+    const fresh = escalated();
+    fresh.ledger.registerAgent({ role: "worker", id: "diag-1", task_id: "T1", status: "running", kind: "reviewer" });
+    const long = questionText(
+      fresh.ledger.ask({ agent_id: "diag-1", subject: "heal:T1", text: "z".repeat(5000), options: question.options, recommend: "Drop it", why: "Root cause." }).question,
+      { label: "", from: "heal · T1" },
+    );
     expect(long.length).toBeLessThan(2000);
     expect(long).toContain("\n(cut)");
     expect(long).toContain(`Options: ${question.options.join(" / ")}`);

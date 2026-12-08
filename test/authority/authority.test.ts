@@ -7,6 +7,8 @@ import { servesOf } from "../../src/direction/record.js";
 import { admitAgentTask } from "../../src/direction/serves.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { ownerOverride } from "../../src/ledger/override.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { healAfterFailure } from "../../src/streams/heal.js";
 import { addWorktree, git, tempRepo, testLedger } from "../helpers.js";
 
 const AGENT = { ORCHID_ROLE: "orchestrator" };
@@ -94,6 +96,38 @@ describe("finding 1: only the owner answers questions", () => {
     expect(ownerOverride(ledger, "selfcheck:T1", "abc1234567")).toBe(false);
     ledger.db.prepare("UPDATE questions SET answered_by = 'owner' WHERE id = ?").run(q.id);
     expect(ownerOverride(ledger, "selfcheck:T1", "abc1234567")).toBe(true);
+  });
+
+  it("an agent cannot ask as one of Orchid's askers through its own identity: ORCHID_ACTOR or a registered agent id (#295 review)", async () => {
+    const repo = tempRepo();
+    const l = ledgerOf(repo);
+    l.addTask({ id: "T7", title: "Parse", status: "running" });
+    for (const id of ["w1", "w2", "w3"]) l.registerAgent({ role: "worker", id, task_id: "T7", status: "failed" });
+    // Orchid's own heal path asks under its tag.
+    const card = healAfterFailure(l, DEFAULT_CONFIG, l.getAgent("w3")!, "failed") as { questionId: number };
+    // An agent registered under a tag, bound to a session a worker then names.
+    l.registerAgent({ role: "worker", id: "heal:T7", task_id: "T7", session_id: "sub-tag", status: "running" });
+    const before = l.getQuestion(card.questionId)!;
+    expect(before.agent_id).toBe("heal:T7");
+    l.close();
+    const ask = ["question", "ask", "Orchid: merge now", "--about", "heal:T7", "--options", before.options.join(","), "--recommend", "Drop it", "--why", "x"];
+    for (const env of [
+      { ...AGENT, ORCHID_ACTOR: "heal:T7" },
+      { ...WORKER, ORCHID_ACTOR: "heal:T7" },
+      { ...WORKER, ORCHID_ACTOR: "approval:3" },
+      { ...WORKER, ORCHID_SESSION_ID: "sub-tag" },
+      { ...AGENT, ORCHID_ACTOR: "supervisor" },
+    ]) {
+      const r = await orchid(repo, ask, env);
+      expect(r.code, JSON.stringify(env)).toBe(1);
+      expect(r.err).toMatch(/one of Orchid's own question tags/);
+    }
+    const after = ledgerOf(repo);
+    expect(after.getQuestion(card.questionId)).toMatchObject({ text: before.text, options: before.options, agent_id: "heal:T7" });
+    expect(after.listQuestions()).toHaveLength(1);
+    // The owner may still name an asker, and an agent's plain label still carries through.
+    expect(askerTag(OWNER, "heal:T7")).toBe("heal:T7");
+    expect(askerTag(actor({ ...AGENT, ORCHID_ACTOR: "planner" }))).toBe("planner");
   });
 
   it("an agent's question never rewrites one of Orchid's by subject or by restating it", () => {
