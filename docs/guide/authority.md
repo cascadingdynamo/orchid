@@ -233,6 +233,13 @@ variables or loop in a separate command.
   can make a bare repository anywhere and write its config; `url.<base>.insteadOf` there would send
   a push where the check never looked, and `core.fsmonitor`, `remote.<n>.uploadpack` or a hook would
   run a program. Run git in your own checkout (`git -C <dir>`), or name its `.git` folder.
+  The same holds where git finds its repository itself: a `.git` file (`gitdir: ../fake`) or link
+  that leads to a folder that is not a `.git` folder is refused, wherever git would find it from
+  the folder it runs in (`git -C gf push`, `cd gf && git status`), and so is `--git-dir` naming
+  one. A linked worktree's `.git` file may lead only to the record the main repository keeps for
+  that worktree (src/authority/git-repo.ts). A program the check cannot read (python, node) can
+  still write such a file in the same line as the git that follows it; the sandbox is what keeps
+  that out.
 
 ### Git's programs and arguments
 

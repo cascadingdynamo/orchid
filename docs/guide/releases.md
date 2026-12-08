@@ -23,7 +23,7 @@ override any key.
   3. computes the version;
   4. refuses with broken docs (`release.requireFreshDocs`; correctness findings in tracked docs only, not advice or working notes) or a failing `release.checks` command.
      The checks run on the tree as the release commit will hold it, in a temporary worktree of
-     the commit being released (an `orchid-release-*` folder in the system temp folder) with the
+     the commit being released (an `orchid-release-*` folder in Orchid's own scratch folder, which agents cannot reach) with the
      new version and changelog written in. Your checkout is never changed by the checks, so a
      running Orchid never sees an unreleased version. A test that compares two version files
      therefore fails here, before any commit, tag or PR. The worktree gets your checkout's

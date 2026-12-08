@@ -1,8 +1,8 @@
 ---
 description: Git config an agent controls never reaches git Orchid runs - overrides come last as -c, scratch worktrees live in the state folder pinned to their repository, probes of agents' commands carry only location - and agents may not name a repository that is not a .git folder (#228, #239, #240).
-topic: git config agent control daemon overrides -c GIT_CONFIG scratch worktree pin insteadOf fsmonitor gpg filter git-dir bare separate-git-dir
+topic: git config agent control daemon overrides -c GIT_CONFIG scratch worktree pin insteadOf fsmonitor gpg filter git-dir bare separate-git-dir gitfile promisor lazy fetch
 status: active
-areas: src/git, src/streams, src/release, src/authority
+areas: src/git, src/streams, src/release, src/authority, src/measure
 ---
 # 2026-12-08: Git config an agent controls
 
@@ -27,7 +27,10 @@ pointed one of Orchid's worktrees at.
 2. **Keys with a name are kept out at their source.** `filter.<driver>.*`, `diff.<driver>.*`,
    `remote.<name>.uploadpack|receivepack`, `url.<base>.insteadOf`, `alias.*`,
    `credential.<url>.helper`, `include.path` and `includeIf.*` cannot be overridden by a value, and
-   `diff.external` has no value meaning "none". So:
+   `diff.external` has no value meaning "none". Nor can `gc.recentObjectsHook`, a list: an empty
+   value adds a program that fails (gc stops) and the repository's hook still runs; agents may not
+   set it (the shell check's program keys). A promisor remote is one of these too: git that meets a
+   missing object fetches it from the remote, running its `uploadpack`. So:
    - Git Orchid runs to read an agent's command (the landing check) takes only where it works:
      `-C`, `--git-dir`, `--work-tree`, `--bare`, and `GIT_DIR`/`GIT_WORK_TREE` as those options
      (src/git/agent-git.ts). Its `-c` values are read as data for the check, never passed on.
@@ -35,6 +38,13 @@ pointed one of Orchid's worktrees at.
      change which config or repository git reads make the probe answer nothing.
    - Diffs, logs, shows and blames run with `--no-ext-diff --no-textconv` (`NO_PROGRAMS`).
    - Git never reads a git folder an agent can write: the mirrors (#184), and now the scratch pins.
+     `measure`'s rework reads a measured arm's repository (which its agent wrote) through a copy:
+     a bare repository in the scratch folder, pinned, filled by the mirrors' hardened fetch
+     (`historyCopy`, PR #283 review).
+   - `GIT_NO_LAZY_FETCH=1` on every git Orchid aims at a repository an agent could have written:
+     the mirrors, the other side of every fetch from or push into a clone (`UPLOAD_PACK`,
+     `RECEIVE_PACK`), the probes of agents' commands, and the measure copies. Not on the owner's
+     main repository, which may really be a partial clone.
 3. **Scratch worktrees** (#239). A revert's branch and a release tree were made in the OS temp
    folder, where an agent on native Windows (no sandbox) could find `orchid-revert-*` and point
    `wt/.git` at its own git folder. They are now made in the state folder (`scratch/`, owner-only,
@@ -53,14 +63,27 @@ pointed one of Orchid's worktrees at.
    `url./.insteadOf=https://x/` sent a push into `.orchid/backup.git`, and its `core.fsmonitor` and
    `remote.o.uploadpack` ran programs. Plain advice: run git in your own checkout, or name its
    `.git` folder. `--work-tree` names no config and stays judged as a write target only.
+   The PR #283 review found the same through git's own discovery: a `.git` file (`gitdir: ../fake`)
+   or link, written by a program the check cannot read, sent `git -C gf push` and `git status` to a
+   planted folder. So the check finds the repository as git would (src/authority/git-repo.ts): it
+   walks up from where git runs to the first `.git`, follows a file or link, and refuses unless it
+   leads to a `.git` folder or inside one; a linked worktree's `.git/worktrees/<name>` counts only
+   for the checkout that record names. `--git-dir` naming a `.git` file is followed the same way.
+   File reads only, one walk per git command, no git process; what cannot be read is refused. A
+   program that writes the `.git` file in the same line as the git after it is not seen; it could
+   run git itself just as well, and the sandbox is what holds there.
 
 ## Not decided here
 
 A local push into a bare repository an agent made (`git push ./plant`) still runs that
 repository's receive hooks, as the agent. That is the agent's own code under its own rights;
-on native Windows nothing confines it until #106.
+on native Windows nothing confines it until #106. Tracked in #306.
 
 ## Cost
+
+The owner's global ssh and signing settings are read once per daemon and kept until it restarts.
+Textconv and external diffs never show in Orchid's diffs. The owner's global `core.askPass` is not
+used (`GIT_ASKPASS` is).
 
 An owner whose repository config (not global) turns on commit signing gets unsigned commits from
 Orchid's git. An agent cannot run git inside a bare mirror beside the project (`--git-dir` to it is

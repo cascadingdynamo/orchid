@@ -138,6 +138,22 @@ name a filter, a textconv or an fsmonitor program, and its `.git` can point anyw
   works (`-C`, `--git-dir`, `--work-tree`, `GIT_DIR`, `GIT_WORK_TREE`). Its `-c` settings are read
   as data, never passed to git, and its other options and variables are dropped (#240,
   src/git/agent-git.ts).
+- Git Orchid aims at a repository an agent could have written never fetches a missing object
+  "lazily" (`GIT_NO_LAZY_FETCH=1`): a promisor remote in its config would run its `uploadpack`. That
+  covers the mirrors, the other side of every fetch from or push into a clone, and the probes of
+  agents' commands. Your main repository is left out, since it may really be a partial clone.
+- Collecting a measured run (scripts/measure.ts collect) reads the arm's history (its rework) from a copy Orchid makes in its
+  scratch folder by the same hardened fetch, never from the arm's own git folder.
+
+What this changes for you, in git Orchid runs:
+
+- Signing that only a repository's own config turns on (`commit.gpgSign`, `tag.gpgSign`) is not
+  used: Orchid's commits and tags there are unsigned. Signing set in your global config is kept.
+- Textconv and external diff programs are off in Orchid's diffs, logs, shows and blames, so a diff
+  Orchid shows or reads is git's plain one.
+- Your global `core.askPass` is not used. `GIT_ASKPASS` in Orchid's environment still is.
+- Orchid reads your global ssh and signing settings once and keeps them until the daemon
+  restarts: restart it after you change them.
 
 ### Platforms
 

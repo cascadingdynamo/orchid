@@ -65,7 +65,8 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    lets a `pr_links` refusal through, logged as forced.
 4. **`orchid stream revert <stream>`** undoes a merged stream: it reverts what its PR brought
    into main (the merge commit, or the commits a fast-forward added) on a branch
-   `revert/<stream>`, made in a scratch worktree, and opens a PR for it. The revert is a
+   `revert/<stream>`, made in a scratch worktree in Orchid's state folder (Orchid's git there is
+   pinned to the main repository's records, [Git under the sandbox](sandbox.md#git-under-the-sandbox)), and opens a PR for it. The revert is a
    finished stream of its own, so it lands the same way once its checks are green. Nothing is
    pushed to main directly. If later work on main conflicts with the revert, nothing is opened
    and it says so. When the revert lands, the reverted stream's done tasks go back to
