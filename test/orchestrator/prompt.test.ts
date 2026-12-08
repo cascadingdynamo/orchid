@@ -1,9 +1,10 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
-import { buildOrchestratorPrompt } from "../../src/orchestrator/prompt.js";
+import { buildOrchestratorPrompt, MECHANISM_RULES } from "../../src/orchestrator/prompt.js";
+import { orchidRoot } from "../../src/update/update.js";
 import { FakeSessionProbe, git, tempRepo } from "../helpers.js";
 
 function prompt(repo: string): string {
@@ -49,5 +50,28 @@ describe("the orchestrator prompt keeps one record per decision", () => {
     const repo = tempRepo();
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ github: { repo: "me/app" } }));
     expect(prompt(repo)).toContain("later changes are `orchid adr amend <n> --text \"...\"` on that issue, not new ADRs.");
+  });
+});
+
+describe("mechanisms earn their place (#103, rules 1-3)", () => {
+  const flat = (text: string) => text.replace(/\s+/g, " ");
+  const rule = (needle: string) => MECHANISM_RULES.find((r) => r.includes(needle));
+
+  it("states the evidence, recent-fix and boundary rules", () => {
+    expect(rule("reproduced failure that cost something")).toBeDefined();
+    expect(rule("last 14 days")).toMatch(/simplify it, remove it, or keep it and add the fix\) with your recommended answer/);
+    expect(rule("names what it replaces or retires")).toBeDefined();
+  });
+
+  it("the orchestrator prompt carries each rule and points at the decision", () => {
+    const text = flat(prompt(tempRepo()));
+    expect(text).toContain("docs/decisions/2026-12-07-mechanisms-earn-their-place.md");
+    for (const r of MECHANISM_RULES) expect(text).toContain(r);
+  });
+
+  it("the implementer brief carries the same rules", () => {
+    const brief = flat(readFileSync(path.join(orchidRoot(), "plugin", "agents", "implementer.md"), "utf8"));
+    expect(brief).toContain("docs/decisions/2026-12-07-mechanisms-earn-their-place.md");
+    for (const r of MECHANISM_RULES) expect(brief).toContain(r);
   });
 });
