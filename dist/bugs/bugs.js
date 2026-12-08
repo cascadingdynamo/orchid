@@ -60,17 +60,22 @@ export function bugFingerprint(text) {
     return { fingerprint, title: headTitle ?? title };
 }
 /**
- * Fingerprint a report someone chose to file (#39): its error lines when it has any, else
- * the whole text normalised, titled with its first line. So a bug that is not a crash gets
- * in, and the same report again is a recurrence. Undefined only when the text is empty.
+ * Fingerprint a report someone chose to file (#39). One with a real error in it (a stack frame
+ * or a "TypeError: ..." line) is fingerprinted like a failure, by its error lines. Any other
+ * report, even one using a word like "expected", by its whole text normalised, titled with its
+ * first line: so a bug that is not a crash gets in, two different reports stay two bugs, and
+ * only the same wording again (numbers and paths aside) is a recurrence. Undefined only when
+ * the text is empty.
  */
 export function reportFingerprint(text) {
-    const fp = bugFingerprint(text);
-    if (fp)
-        return fp;
     const lines = text.split(/\r?\n/).map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter(Boolean);
     if (!lines.length)
         return undefined;
+    if (lines.some((l) => /^at\s/.test(l) || ERROR_HEAD.test(l))) {
+        const fp = bugFingerprint(text);
+        if (fp)
+            return fp;
+    }
     const fingerprint = createHash("sha256").update(lines.map(normalizeLine).join("\n")).digest("hex").slice(0, 16);
     return { fingerprint, title: lines[0].slice(0, 140) };
 }
