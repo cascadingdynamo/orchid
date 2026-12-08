@@ -2,7 +2,8 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { normalizeCommand } from "../authority/approval.js";
-import { ORCHID, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
+import { commandName, isOrchid } from "../shell/command-name.js";
+import { UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
 
@@ -42,7 +43,7 @@ const RUNNERS = /^(npm|pnpm|yarn|bun|npx|pnpx|bunx|corepack|make|gmake|just|carg
 export function runsProjectCode(words: string[]): boolean {
   const prog = words[0] ?? "";
   if (prog.includes("/")) return true;
-  const name = path.basename(prog).replace(/\.(exe|cmd|bat|ps1)$/i, "");
+  const name = commandName(prog).replace(/\.ps1$/, "");
   if (/^python[0-9.]*$/.test(name)) return true;
   return RUNNERS.test(name);
 }
@@ -51,7 +52,7 @@ export function runsProjectCode(words: string[]): boolean {
 export function allowEntryProblem(entry: string): string | undefined {
   const words = entry.trim().split(/\s+/);
   if (runsProjectCode(words)) return `"${entry}" runs project code (scripts, tests, builds or an interpreter), which an agent can change before each run; without the sandbox such commands are asked every time and cannot be listed`;
-  if (path.basename(words[0] ?? "") === "git" && !/^(status|log|diff|show|branch|rev-parse|ls-files)$/.test(words.find((w, i) => i > 0 && !w.startsWith("-")) ?? "")) return `"${entry}" runs git beyond reading; git can run hooks and programs the repository's config names, so it is asked each time`;
+  if (commandName(words[0] ?? "") === "git" && !/^(status|log|diff|show|branch|rev-parse|ls-files)$/.test(words.find((w, i) => i > 0 && !w.startsWith("-")) ?? "")) return `"${entry}" runs git beyond reading; git can run hooks and programs the repository's config names, so it is asked each time`;
   return undefined;
 }
 
@@ -120,7 +121,7 @@ const GIT_LISTS: Record<string, (args: string[]) => boolean> = {
 };
 
 function gitReads(words: string[]): boolean {
-  if (path.basename(words[0] ?? "") !== "git") return false;
+  if (commandName(words[0] ?? "") !== "git") return false;
   let i = 1;
   while (i < words.length && words[i]!.startsWith("-")) i += words[i] === "-C" || words[i] === "-c" ? 2 : 1;
   if (words.slice(1, i).some((w) => w === "-c" || w.startsWith("--exec-path") || w.startsWith("--git-dir") || w.startsWith("--work-tree"))) return false;
@@ -177,18 +178,19 @@ export function restrictedTier(command: string, scope: RestrictedScope): Restric
     command,
     scope.cwd,
     (words, at) => {
-      const name = path.basename(words[0] ?? "");
+      const name = commandName(words[0] ?? "");
       if (WRITERS.has(name)) {
         const ops = words.slice(1).filter((w) => !w.startsWith("-"));
         const t = words.findIndex((w) => w === "-t" || w.startsWith("--target-directory"));
         const targets = name === "touch" || name === "mkdir" || name === "tee" || name === "truncate" ? ops : name === "dd" ? words.filter((w) => w.startsWith("of=")).map((w) => w.slice(3)) : t > 0 ? [words[t]!.includes("=") ? words[t]!.split("=")[1]! : (words[t + 1] ?? "")] : ops.slice(-1);
         for (const target of targets) never ??= outside(at.dir, target);
       }
-      if (ORCHID.test(words[0] ?? "") || words[0] === scope.hookCommand || name === "orchid") return undefined;
-      if (name === "cd") return undefined;
+      if (isOrchid(words[0] ?? "") || words[0] === scope.hookCommand) return undefined;
+      // The builtin only (see commandName): a program named CD is asked like any other.
+      if (words[0] === "cd") return undefined;
       // Git reads too run what the repository's config names (fsmonitor, textconv, a pager).
       if (gitReads(words) && !gitRunsPrograms(scope.place).length) return undefined;
-      if (path.basename(words[0] ?? "") !== "git" && !runsProjectCode(words) && readOnlyProblem(words) === undefined) return undefined;
+      if (name !== "git" && !runsProjectCode(words) && readOnlyProblem(words) === undefined) return undefined;
       asks ??= risk(words, scope.place);
       return undefined;
     },

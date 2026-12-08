@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { commandName } from "../shell/command-name.js";
 import { expandPath, UNKNOWN, walkCommands, type Where } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
@@ -345,7 +346,7 @@ function commandProblem(words: string[], at: Where, scope: ShellScope): string |
   if (marker) return `\`${marker}=...\` changes who Orchid thinks is calling. Run the command as it is.`;
   const gitVar = env.find((k) => GIT_ENV.test(k));
   if (gitVar) return `\`${gitVar}=...\` can make git run a program or use another repository. Run git without it.`;
-  const name = path.basename(words[0] ?? "");
+  const name = commandName(words[0] ?? "");
   const args = words.slice(1);
   if (name === "env" && args.some((a) => /^-[a-zA-Z]*[ui]|^--unset|^--ignore-environment|^-$/.test(a))) {
     return "`env -u` and `env -i` drop the variables that tell Orchid who is calling. Run the command as it is.";

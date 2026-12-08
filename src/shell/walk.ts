@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import path from "node:path";
+import { commandName, isOrchid } from "./command-name.js";
 import { parseShell, type Command, type List, type Word } from "./shell.js";
 
 /**
@@ -69,8 +70,6 @@ export function windowsPath(p: string): string {
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "su"]);
 const KEYWORDS = new Set(["{", "!", "if", "then", "else", "elif", "do", "while", "until", "time"]);
 const WRAPPERS = new Set(["command", "exec", "nohup", "builtin", "noglob", "stdbuf", "ionice", "sudo", "doas", "nice", "timeout"]);
-/** Orchid itself: `orchid`, its source entry, or its built CLI run with node. */
-export const ORCHID = /(^|\/)orchid$|main\.[jt]s$|(^|\/)cli\.js$/;
 
 /** Arguments xargs adds from its input: unknown, so a git call under xargs is judged as one with unknown values. */
 const FROM_STDIN: Arg = { text: "<stdin>", dynamic: true };
@@ -174,6 +173,9 @@ function walkCommand<T>(cmd: Command, at: Where, w: Walk<T>, depth: number): T |
   let words = cmd.words.map(arg).filter((x, i) => x.text !== "}" && !(i === 0 && KEYWORDS.has(x.text)));
   while (words.length && KEYWORDS.has(words[0]!.text)) words = words.slice(1);
   const local: Where = { ...clone(at) };
+  // Whether the first word may still be a shell builtin: only as written first, or after
+  // `command`/`builtin`. After any other wrapper (`env cd`, `sudo cd`) it is a program.
+  let builtin = true;
   for (let guard = 0; words.length; guard++) {
     if (guard >= 20) return w.unsure("deep");
     while (words.length && /^[A-Za-z_]\w*=/.test(words[0]!.text)) {
@@ -188,8 +190,10 @@ function walkCommand<T>(cmd: Command, at: Where, w: Walk<T>, depth: number): T |
       words.map((x) => x.dynamic),
     );
     if (found) return found;
-    const name = path.basename(words[0]!.text);
-    if (moveDir(name, words.slice(1), at)) break;
+    const name = commandName(words[0]!.text);
+    // A builtin is its exact word: `/usr/bin/cd` and `CD` are programs that move nothing.
+    if (builtin && moveDir(words[0]!.text, words.slice(1), at)) break;
+    builtin &&= words[0]!.text === "command" || words[0]!.text === "builtin";
     if (name === "env") {
       let i = 1;
       for (; i < words.length; i++) {
@@ -241,7 +245,7 @@ function walkCommand<T>(cmd: Command, at: Where, w: Walk<T>, depth: number): T |
     }
     // orchid run <kind> ... -- <command>, also through npm run orchid, npx, tsx or node.
     const dashes = words.map((x) => x.text).lastIndexOf("--");
-    if (dashes > 0 && words.slice(0, dashes).some((x) => ORCHID.test(x.text))) {
+    if (dashes > 0 && words.slice(0, dashes).some((x) => isOrchid(x.text))) {
       words = words.slice(dashes + 1);
       continue;
     }
