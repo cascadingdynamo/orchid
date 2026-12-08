@@ -132,6 +132,6 @@ Agents should find what they need without loading whole explainers.
   found in code ([decisions as data](operations.md#decisions-as-data)). Topics compare in lower
   case, words only; `adr add` refuses a second open one on a topic, so changes go through
   `orchid adr amend` or `--supersedes`.
-- `orchid docs check` fails on a missing description, and prints advice for a section over
-  `docs.sectionLines` (80) lines with no subheading or several decisions in one file. There
+- `orchid docs check` fails on a missing description or several decisions in one file, and
+  prints advice for a section over `docs.sectionLines` (80) lines with no subheading. There
   are no size caps.
