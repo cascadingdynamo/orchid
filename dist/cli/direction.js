@@ -3,10 +3,12 @@ import { actor as callerOf, requireOwner } from "../authority/index.js";
 import { loadConfig } from "../config.js";
 import { dropGoal, listGoals, NEXT_RELEASE, setGoal } from "../direction/goals.js";
 import { notNow, notNowText } from "../direction/not-now.js";
+import { applyIntent } from "../direction/intent.js";
+import { applyPieces, askPieces, PIECE_BATCH, planView, proposeGoal, proposeTask } from "../direction/plan-pieces.js";
 import { getPurpose, setPurpose } from "../direction/purpose.js";
 import { roadmapView } from "../direction/view.js";
 import { precision, precisionBadge } from "../direction/record.js";
-/** `orchid purpose` and `orchid goal` (owner only), `orchid roadmap` (the view), and `orchid stream not-now`. */
+/** `orchid purpose` and `orchid goal` (owner only), `orchid plan` (pieces), `orchid roadmap` (the view), and `orchid stream not-now`. */
 export function registerDirectionCommands(program, stream, roadmap, ctx) {
     const { deps } = ctx;
     const who = () => ({ owner: callerOf(deps.env).kind === "owner", actor: callerOf(deps.env).id });
@@ -64,6 +66,63 @@ export function registerDirectionCommands(program, stream, roadmap, ctx) {
         const message = dropGoal(ctx.open().ledger, name, who());
         ctx.refresh();
         deps.out(message);
+    });
+    // The first plan, piece by piece (#97): anyone drafts a piece; only the owner's answer accepts it.
+    const plan = program.command("plan").description("The first plan, drafted from the owner's intent as pieces (goals, then the tasks under each), each accepted, changed or dropped by the owner on its own.");
+    const asked = (ledger, p, what) => {
+        const now = askPieces(ledger).find((x) => x.id === p.id);
+        if (now)
+            return `Drafted ${what}. Asked the owner to accept, change or drop it (question #${now.question}).`;
+        if (p.kind === "task")
+            return `Drafted ${what}. It is asked once the goal "${p.goal}" is accepted and fewer than ${PIECE_BATCH} plan questions are open.`;
+        return `Drafted ${what}. It is asked once fewer than ${PIECE_BATCH} plan questions are open.`;
+    };
+    plan
+        .command("show", { isDefault: true })
+        .description("Each drafted goal with its tasks under it, and where each stands: draft, asked, accepted or dropped.")
+        .action(() => deps.out(planView(ctx.open().ledger)));
+    plan
+        .command("propose-goal <name>")
+        .description("Draft a release goal for the owner to accept, change or drop. It becomes a goal only when they accept it.")
+        .option("--text <text>", "what the goal is for, in a line")
+        .option("--serves-purpose <line>", "how it serves the project's purpose (needed once a purpose is set)")
+        .option("--why <line>", "why you recommend accepting it, in a line")
+        .action((name, opts) => {
+        const ledger = ctx.open().ledger;
+        const p = proposeGoal(ledger, { name, text: opts.text, servesPurpose: opts.servesPurpose, why: opts.why }, who().actor);
+        const out = asked(ledger, p, `the goal "${p.name}"`);
+        ctx.refresh();
+        deps.out(out);
+    });
+    plan
+        .command("propose-task <id> <title>")
+        .description("Draft a task under a drafted or set goal. It is asked once its goal is accepted, and becomes a planned task only when the owner accepts it.")
+        .requiredOption("--goal <name>", "the goal it serves")
+        .option("--text <text>", "what it does, in a line")
+        .option("--why <line>", "why you recommend accepting it, in a line")
+        .action((id, title, opts) => {
+        const ledger = ctx.open().ledger;
+        const p = proposeTask(ledger, { task: id, title, goal: opts.goal, text: opts.text, why: opts.why }, who().actor);
+        const out = asked(ledger, p, `the task ${id} "${p.name}" for the goal "${p.goal}"`);
+        ctx.refresh();
+        deps.out(out);
+    });
+    plan
+        .command("apply")
+        .description("Apply the owner's answers about the intent and the plan pieces now, and ask the next pieces (the daemon does this every minute).")
+        .action(() => {
+        const p = ctx.open();
+        const cfg = loadConfig(p.paths.root);
+        const intent = applyIntent(p.ledger, roadmapFile(p), who().actor);
+        const pieces = applyPieces(p.ledger, { orchidDir: p.paths.dir, root: p.paths.root, roadmap: cfg.roadmap }, who().actor);
+        const asked = askPieces(p.ledger);
+        ctx.refresh();
+        const lines = [
+            ...intent.map((a) => `Applied your answer about ${a.kind === "release" ? "the next release" : a.kind === "purpose" ? "the purpose" : "what is out of scope"} (#${a.question}).`),
+            ...pieces.map((o) => `${o.piece.kind === "goal" ? `Goal "${o.piece.name}"` : `Task ${o.piece.task} "${o.piece.name}"`}: ${o.outcome === "change-asked" ? "asked for your wording" : o.outcome}${o.reason ? ` (${o.reason})` : ""}.`),
+            ...(asked.length ? [`Asked about ${asked.length} more piece(s): ${asked.map((x) => `#${x.question}`).join(", ")}.`] : []),
+        ];
+        deps.out(lines.length ? lines.join("\n") : "Nothing answered to apply.");
     });
     stream
         .command("not-now <name>")

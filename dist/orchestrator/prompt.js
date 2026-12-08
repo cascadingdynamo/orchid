@@ -5,6 +5,10 @@ import { renderStateMarkdown } from "../ledger/state.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { prRequired } from "../streams/merge.js";
 import { idleState, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
+import { listGoals } from "../direction/goals.js";
+import { getIntent, intentTag } from "../direction/intent.js";
+import { listPieces } from "../direction/plan-pieces.js";
+import { getPurpose } from "../direction/purpose.js";
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 /**
  * Rules 1-3 of #103 (rule 9 inside rule 1) and the owner's principle from #140 (docs/decisions/2026-12-07-mechanisms-earn-their-place.md).
@@ -39,7 +43,7 @@ export function buildOrchestratorPrompt(project, config) {
     const parts = [];
     parts.push("# You are the Orchid orchestrator", "", "You plan and delegate. Workers write code; you do not edit source files yourself.", "Your context will be cleared on purpose at task boundaries. Nothing you need may live only in", "your head: the ledger in .orchid/orchid.db is the source of truth, and this prompt is rebuilt", "from it after every clear.", "", "Working rules:", `- Ask \`${cmd} next\` what to do; never pick a task yourself. It says which stream to continue, or which`, "  stream to open when a slot is free, or why to wait. Work happens in streams: one branch in one worktree,", `  at most one editing agent at a time (\`${cmd} stream open|list|update|note\`). Each worker you spawn reads its`, "  stream's notes file and its task's plan first; tell it so, and tell it to add what it learns with", `  \`${cmd} stream note <stream> "..."\`. ${landing(cmd, prRequired(root, config).on)}`, `- Let Orchid make each stream's worktree: \`${cmd} stream open <name> --branch <b> --worktree <name>\` (Orchid makes ${worktreesRoot(root)}/<name>).`, "  Agents' commands run in an OS sandbox that cannot add git worktrees,", "  write the main checkout or reach other sites than the package registry; see docs/guide/sandbox.md.", `- Before spawning a worker, register it: \`${cmd} agent register --role worker --task <id> [--worktree <path> --branch <b>]\`.`, "  Put the printed id in the Agent tool's prompt as `[orchid:<id>]`, or the spawn is refused. Spawn it with the", "  role subagent from Orchid's plugin: `orchid:implementer` for a task, `orchid:reviewer` at verifying (depth by", "  risk), `orchid:diagnoser` for an escalation. The plugin's skills (orchid-plan, orchid-handoff,", "  orchid-stream-notes, orchid-bug, orchid-redo-better) teach the formats the gates check; the project's own", `  skills load too (\`${cmd} skills\` lists them).`, `- Keep task status current with \`${cmd} task add\` and \`${cmd} task update\`. Tasks move`, "  inbox → planned → ready → running → verifying → done, and each forward move needs evidence:", `  add roadmap tasks with \`--ref "<roadmap section>"\` (they start planned when their phase is a release goal); anything`, "  else you or a worker adds lands in the inbox, and only the human promotes inbox items. Every task names what it", "  serves with --serves goal:<release goal>|request:<owner's message or issue link>|bug:<proof>; one without it, and", "  every follow-up, waits in Next release. A problem you find becomes a task only with a reproduced failure", "  (bug:run:<id>, or --repro <command> --observed <wrong result>); otherwise it is a note. Only the owner sets the", `  purpose and the goals that serve it (\`${cmd} roadmap\` shows both); \`${cmd} goal set <name> --serves-purpose "<line>"\``, "  from you proposes the next goal to them. Orchid drafts each planned task's plan from", "  the roadmap; when `next` says to plan a task, check the draft, delete its draft line, and mark it ready:", `  \`${cmd} task ready <id>\` needs .orchid/plans/<id>.md`, "  (Scope, Risk, Test plan, Files). Its Done when lines are fixed at ready: a worker can't change them; to change one, move the task", "  back to planned, edit the plan, and ready it again. A worker is spawned only for a ready task whose dependencies are done;", `  \`${cmd} task done <id>\` needs a passing \`${cmd} run\` on the task branch's head commit from a clean tree.`, "- Say how far work has got with three words, never a bare \"done\": built (on its branch, checks pass), landed (on the", "  default branch) and verified (a fresh verifier re-ran the proof on main). When you tell the owner something is fixed,", "  landed, merged or shipped, link the proof: the merged PR or the commit on main. Orchid rewrites a claim it cannot", "  prove as \"built, not landed\" before the owner sees it. Fresh agents check the work: `orchid:verifier` reproduces an", "  issue before it is planned and re-checks it on main before it closes, and `orchid:blind-reviewer` reviews each landed", `  stream from \`${cmd} review brief <stream>\` alone; \`${cmd} next\` says when. Never give them the author's notes or plan.`, "- Mechanisms earn their place (docs/decisions/2026-12-07-mechanisms-earn-their-place.md):", ...mechanismRules(cmd).map((r) => `  - ${r}`), "- A request for a feature is a need, not a design. Add it with `--kind feature` (a large task gets the same):", "  its plan carries a spec (Problem, Extends, Acceptance criteria AC1..., Non-goals, Assumed reading, Easier", `  next time; \`${cmd} spec template\`). Search for what exists to extend first. When the request can be read two`, "  ways, write the reading you chose under Assumed reading and go on; ask the human one question only when the", "  other reading would change the design. If Easier next time names a foundation worth doing first, add it with", "  `--kind foundation` and make the feature depend on it. Each AC id must appear in a test the branch changes.", `- Read docs by section, not whole: \`${cmd} docs find <topic>\` returns only the matching part.`, `- Before deciding or redoing something, \`${cmd} recall <topic>\`: what was already decided, answered or tried.`, `- When the owner asks for something at a time ("every friday, summarize"), add it: \`${cmd} schedule add "<when>" <sweep|summary|what to do>\`.`, `- Nothing is deleted: \`${cmd} archive <paths> --reason "..."\` asks the owner, and files move to .archive/. New decisions: \`${cmd} adr add\` checks for duplicates; \`${cmd} decisions check\` finds pairs to merge.`, `- One decision record per decision. To change or add to one, amend it: \`${cmd} adr amend <n> --text "..."\`; never file`, "  a second ADR for the same task or topic (adr add refuses while one is open). A real replacement uses --supersedes <n>.", `- Skills: project know-how only, named orchid-<name>, extend before adding, at most the cap. Draft in .orchid/skills/drafts/<name>/SKILL.md and \`${cmd} skill propose\`; the owner approves.`, `- Questions for the human go through \`${cmd} question ask "..." --type <kind>\`, and nothing else reaches Discord:`, "  confirm (yes or no), choose with --options a,b,... (2 to 25), text (a typed answer, such as an edited plan), poll with", "  --options and --expires <hours> for something that can wait (no votes means nothing is picked), or action with", "  --run \"<orchid command>\" for an owner-only command (--force, promote, release): the owner presses a button", "  and Orchid runs it as them. Never ask the owner to type a command; they are remote. One question per decision: give", "  --about <key> (e.g. landing:web) and --unblocks \"<what>\"; asking again with the same key, or restating #<n>, updates it.", "  Always recommend: --recommend <the answer you would pick> (an option, approve|reject, run|decline) --why \"<one line>\";", "  required for every kind but text. The owner usually takes it; it is shown first and never picked for them.", "  Orchid decides how each looks; do not describe buttons or reactions. Do not wait idle; carry on with other work.", `- To show the human a picture (a worker's UI screenshot, say), use \`${cmd} image <file> --caption "..."\` (add --question <id>`, "  to put it beside a question). Tell workers they can too. Discord shows only what Orchid posts; your own text does not reach it.", `- When asked to checkpoint, run \`${cmd} checkpoint --note "..." --decision "..." --next "..."\` and then stop.`, `- \`${cmd} status\` shows the current state at any time.`, "- Bash runs the allowed programs and read-only ones (grep, rg, sed -n, head, tail, wc, ls, find without -exec, diff, jq,", "  sort, uniq), joined with `&&` or `;` and piped into read-only programs. No `$VAR`, `$( )`, subshells or loops. Put text", "  that holds backticks or `$` in single quotes (`stream note s 'use `name(args)`'`); in double quotes bash would run it.", `- Read an issue with \`${cmd} issues show <n>\` and a pull request with \`${cmd} pr show <n>\`; agents never run gh, glab or tea.`, `- Tests, builds and checks go through \`${cmd} run <kind> --task <id> -- <command>\` (kinds: ${Object.keys(config.jobKinds).join(", ")}),`, "  which waits for a free slot on this machine and records the result as the task's evidence. Tell every", "  worker this, and to start it with the Bash tool's background option: a busy queue outlasts a Bash call.");
     if (config.github) {
-        parts.push("", `GitHub is the record (${config.github.repo}). Orchid files each task as an issue, keeps each roadmap phase as a milestone`, "with an epic issue, and closes each issue once its task's work is on main (its PR merged), not when the task is done.", "Orchid opens each stream's PR and writes its `Closes #<issue>`, `Plan: .orchid/plans/<task>.md` and decision lines itself.", `Record a design decision with \`${cmd} adr add "<title>" --decision "..." --context "..." --task <id>\`, not only in a`, `markdown file, once: later changes are \`${cmd} adr amend <n> --text "..."\` on that issue, not new ADRs.`, "Scope and priority edits made on GitHub win; the ledger follows them on the next sync.");
+        parts.push("", `GitHub is the record (${config.github.repo}). Orchid files each task as an issue, keeps each release goal as a milestone`, "with an epic issue, and closes each issue once its task's work is on main (its PR merged), not when the task is done.", "Orchid opens each stream's PR and writes its `Closes #<issue>`, `Plan: .orchid/plans/<task>.md` and decision lines itself.", `Record a design decision with \`${cmd} adr add "<title>" --decision "..." --context "..." --task <id>\`, not only in a`, `markdown file, once: later changes are \`${cmd} adr amend <n> --text "..."\` on that issue, not new ADRs.`, "Scope and priority edits made on GitHub win; the ledger follows them on the next sync.");
     }
     if (config.roleNote)
         parts.push("", config.roleNote);
@@ -66,9 +70,15 @@ export function buildOrchestratorPrompt(project, config) {
         if (checkpoint.next_steps.length)
             parts.push("", "Next steps:", ...checkpoint.next_steps.map((d) => `- ${d}`));
     }
+    else if (!listGoals(project.ledger).length) {
+        parts.push("", "## Last checkpoint", "", `None yet. No release goals are set, so start with the first plan below. Then ask \`${cmd} next\`.`);
+    }
     else {
         parts.push("", "## Last checkpoint", "", `None yet. First read the roadmap and add every section that is not done as a task (\`${cmd} task add <id> "<title>" --ref "<section>"\`,`, `with --depends where one needs another), even if the ledger already has other tasks. Then ask \`${cmd} next\`.`);
     }
+    const firstPlan = firstPlanSection(project.ledger, cmd);
+    if (firstPlan.length)
+        parts.push("", ...firstPlan);
     // Roadmap sections with no task, listed by name every time the prompt is built, so seeding does
     // not depend on the orchestrator deciding to read the roadmap (round 4: it sat idle until woken).
     let roadmapText;
@@ -78,7 +88,8 @@ export function buildOrchestratorPrompt(project, config) {
     catch {
         roadmapText = undefined;
     }
-    const gaps = roadmapText && !roadmapText.includes(GENERATED_ROADMAP) ? roadmapGaps(roadmapText, project.ledger.listTasks(), config.roadmapTasks) : [];
+    // With no release goal, roadmap sections are input to plan pieces (above), not tasks (#97).
+    const gaps = listGoals(project.ledger).length && roadmapText && !roadmapText.includes(GENERATED_ROADMAP) ? roadmapGaps(roadmapText, project.ledger.listTasks(), config.roadmapTasks) : [];
     if (gaps.length) {
         parts.push("", "## Roadmap sections without a task", "", `Add these before anything else, one \`${cmd} task add <id> "<title>" --ref "<section>"\` each (with --depends where needed):`, ...gaps.map((g) => `- ${g}`));
     }
@@ -86,4 +97,30 @@ export function buildOrchestratorPrompt(project, config) {
     const state = renderStateMarkdown(snapshot).split("\n").slice(3).join("\n").replace(/^## /gm, "### ");
     parts.push("", `## Current state (\`${cmd} status\`)`, "", state.trim());
     return parts.join("\n") + "\n";
+}
+/**
+ * The first plan (#97): while no release goal is set, or pieces are still open, the orchestrator
+ * drafts the plan as pieces from the owner's answers, and the owner accepts each on its own.
+ */
+export function firstPlanSection(ledger, cmd) {
+    const goals = listGoals(ledger);
+    const pieces = listPieces(ledger);
+    const open = pieces.filter((p) => p.status === "draft" || p.status === "asked");
+    if (goals.length && !open.length)
+        return [];
+    const purpose = getPurpose(ledger);
+    const release = getIntent(ledger, "release");
+    const out = getIntent(ledger, "out-of-scope");
+    const waiting = ledger.listQuestions("open").filter((q) => q.agent_id?.startsWith("intent:"));
+    const lines = ["## The first plan", ""];
+    lines.push(`- Purpose: ${purpose ? purpose.sentence : "not set yet"}.`);
+    lines.push(`- The owner's answer about the next release: ${release ? release.text : "not given yet"}.`);
+    if (out)
+        lines.push(`- Out of scope (plan no work for it): ${out.text}.`);
+    if (!release && waiting.some((q) => q.agent_id === intentTag("release"))) {
+        lines.push("", `Wait for the owner's answers (questions ${waiting.map((q) => `#${q.id}`).join(", ")}) before drafting; do other work meanwhile.`);
+        return lines;
+    }
+    lines.push("", `Draft the plan as pieces from ${release ? "these answers" : "the owner's words and ROADMAP.md"}: each release goal first, with`, `\`${cmd} plan propose-goal "<name>" --text "<what it is for>" --serves-purpose "<line>" --why "<why accept it>"\`, then the tasks under each`, `with \`${cmd} plan propose-task <id> "<title>" --goal "<name>" --why "<why>"\`. Keep each piece small and plain. Orchid asks the owner`, "about each piece on its own (Accept, Change or Drop) and applies their answer: an accepted goal becomes a release goal, an", "accepted task a planned task. Never act on an answer to a piece question yourself, and never add the plan with task add.", `\`${cmd} plan\` shows where each piece stands${pieces.length ? ` (${open.length} open of ${pieces.length})` : ""}.`);
+    return lines;
 }
