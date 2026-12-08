@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG, gateMode } from "../../src/config.js";
 import { JobQueue } from "../../src/jobs/queue.js";
-import { configuredTestCommands } from "../../src/ledger/evidence-command.js";
+import { configuredTestCommands, evidenceCommandGate } from "../../src/ledger/evidence-command.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
 
@@ -64,23 +64,43 @@ describe("the done gate and the evidence command (#250)", () => {
     }
   });
 
-  it("does not count the test command followed by shell operators, since the shell's exit is the last command's", async () => {
-    for (const command of ["npm test || true", "npm test && true", "npm test; true", "npm test | cat", "npm test & wait", "npm test\ntrue", "npm test $(true)", "npm test `true`", "npm test \"$(true)\"", "(npm test)"]) {
-      const repo = project({ release: { enabled: false, checks: ["npm test"] } });
-      await orchid(repo, ["run", "test", "--task", "T1", "--", command]);
-      const held = await orchid(repo, ["task", "done", "T1"], agent);
-      expect(held.err, command).toMatch(/\[evidence_command\]/);
+  // One passing run of `command` on a commit, judged against `npm test`, with no CLI or npm spawned:
+  // a real run each made the loop slower than the test timeout under a full suite's load.
+  function judged(command: string): boolean {
+    const cwd = tempDir();
+    writeFileSync(path.join(cwd, "package.json"), JSON.stringify({ name: "x", scripts: { test: "node -e 0" } }));
+    const ledger = new Ledger(path.join(cwd, "orchid.db"));
+    try {
+      const task = ledger.addTask({ id: "T1", title: "X", status: "verifying" });
+      const run = ledger.startRun({ task_id: "T1", kind: "test", command, cwd, commit_sha: "abc", clean: true });
+      ledger.finishRun(run.id, 0, 1);
+      const config = { ...DEFAULT_CONFIG, release: { ...DEFAULT_CONFIG.release, checks: ["npm test"] } };
+      return evidenceCommandGate(ledger, config, task, "abc", cwd) === undefined;
+    } finally {
+      ledger.close();
     }
+  }
+
+  it("does not count the test command followed by shell operators, since the shell's exit is the last command's", async () => {
+    for (const command of ["npm test || true", "npm test && true", "npm test; true", "npm test | cat", "npm test & wait", "npm test &", "npm test\ntrue", "npm test $(true)", "npm test `true`", "npm test \"$(true)\"", "(npm test)", "node -e 0 || true"]) {
+      expect(judged(command), command).toBe(false);
+    }
+    // And end to end, through orchid run and task done.
+    const repo = project({ release: { enabled: false, checks: ["npm test"] } });
+    await orchid(repo, ["run", "test", "--task", "T1", "--", "npm test || true"]);
+    const held = await orchid(repo, ["task", "done", "T1"], agent);
+    expect(held.err).toMatch(/\[evidence_command\]/);
   });
 
-  it("counts operators inside quoted arguments as arguments", async () => {
-    for (const command of ["npm test -- 'a|b'", 'npm test -- "x && y; z"', "npm test -- 'a (b)'"]) {
-      const repo = project({ release: { enabled: false, checks: ["npm test"] } });
-      await orchid(repo, ["run", "test", "--task", "T1", "--", command]);
-      const done = await orchid(repo, ["task", "done", "T1"], agent);
-      expect(done.err, command).not.toMatch(/evidence_command/);
-      expect(done.out, command).toBe("T1: built");
+  it("counts operators inside quoted arguments, and redirections, as arguments", async () => {
+    for (const command of ["npm test -- 'a|b'", 'npm test -- "x && y; z"', "npm test -- 'a (b)'", "npm test 2>&1", "npm run test -- --grep 'a|b'"]) {
+      expect(judged(command), command).toBe(true);
     }
+    const repo = project({ release: { enabled: false, checks: ["npm test"] } });
+    await orchid(repo, ["run", "test", "--task", "T1", "--", "npm test -- 'a|b'"]);
+    const done = await orchid(repo, ["task", "done", "T1"], agent);
+    expect(done.err).not.toMatch(/evidence_command/);
+    expect(done.out).toBe("T1: built");
   });
 
   it("recognises pnpm run test and yarn run test as the test command", async () => {
