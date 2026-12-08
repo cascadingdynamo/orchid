@@ -32,7 +32,7 @@ const { credentialPath } = await import("../../src/authority/sandbox.js");
 const { destructiveCommand } = await import("../../src/authority/destructive.js");
 const { driveRelative, expandPath, UNKNOWN } = await import("../../src/shell/walk.js");
 const { isOwnOrchid } = await import("../../src/shell/command-name.js");
-const { decidePermission, pathInCommand } = await import("../../src/supervisor/permissions.js");
+const { decidePermission, pathInCommand, unplacedInCommand } = await import("../../src/supervisor/permissions.js");
 const { DEFAULT_CONFIG } = await import("../../src/config.js");
 
 const root = "C:\\proj";
@@ -327,7 +327,7 @@ describe("a drive-relative path in a file tool (#183 review)", () => {
   });
   it("counts a drive-relative word in a command as a credential read, with or without a separator", () => {
     for (const command of ["cat C:id_rsa", "cat 'C:.ssh'", "cat c:x", "cat C:"]) {
-      expect(pathInCommand(command, wt, (p) => credentialPath(p, [], home)), command).toBeDefined();
+      expect(unplacedInCommand(command, wt), command).toBeDefined();
       for (const restricted of [false, true]) {
         expect(decidePermission("Bash", { command }, { agentId: "sub-1", worktree: wt, root, cwd: wt, restricted }, DEFAULT_CONFIG), `worker ${command}`).toMatchObject({ allow: false });
         expect(decidePermission("Bash", { command }, { root, cwd: root, restricted }, DEFAULT_CONFIG), `orchestrator ${command}`).toMatchObject({ allow: false });
@@ -345,7 +345,12 @@ describe("a drive-relative path in a file tool (#183 review)", () => {
     for (const command of ["git remote add up https://example.com/x.git", "git remote add up git@github.com:org/x.git", "git fetch https://example.com/a/b.git"]) {
       expect(pathInCommand(command, wt, judge), command).toBeUndefined();
     }
-    for (const command of ["cat 'C:..\\..\\.ssh\\id_rsa'", "cat C:../../.ssh/id_rsa", `git fetch file:///${home.replaceAll("\\", "/")}/.ssh`, `git fetch file://${home.replaceAll("\\", "/")}/.ssh`]) {
+    for (const command of ["cat 'C:..\\..\\.ssh\\id_rsa'", "cat C:../../.ssh/id_rsa"]) {
+      expect(unplacedInCommand(command, wt), command).toBeDefined();
+      expect(decidePermission("Bash", { command }, { agentId: "sub-1", worktree: wt, root, cwd: wt }, DEFAULT_CONFIG), command).toMatchObject({ allow: false, reason: expect.stringMatching(/drive-relative/) });
+    }
+    expect(unplacedInCommand("cat < C:id_rsa", wt)).toBeDefined();
+    for (const command of [`git fetch file:///${home.replaceAll("\\", "/")}/.ssh`, `git fetch file://${home.replaceAll("\\", "/")}/.ssh`]) {
       expect(pathInCommand(command, wt, judge), command).toBeDefined();
     }
   });

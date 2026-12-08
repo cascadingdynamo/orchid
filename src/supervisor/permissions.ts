@@ -216,6 +216,35 @@ function windowsWord(v: string): string | undefined {
   return v;
 }
 
+/**
+ * On Windows, the first drive-relative word or redirect target in a command (`cat C:id_rsa`,
+ * `cat 'C:.ssh'`, `< C:x`), which is relative to that drive's own current folder, a place Orchid
+ * never sees (#183 review): refused outright, as the file tools refuse one. Elsewhere undefined.
+ */
+export function unplacedInCommand(command: string, cwd: string): string | undefined {
+  if (process.platform !== "win32") return undefined;
+  let hit: string | undefined;
+  const check = (word: string) => {
+    const named = windowsWord(expandDirs(word));
+    if (named !== undefined && driveRelativeWord(named)) hit ??= named;
+  };
+  walkCommands<true>(
+    command,
+    cwd,
+    (words) => {
+      for (const word of words.slice(1)) check(word.includes("=") && !/^[A-Za-z]:/.test(word) ? word.slice(word.indexOf("=") + 1) : word);
+      return undefined;
+    },
+    () => undefined as unknown as true,
+    0,
+    (r) => {
+      check(r.target.text);
+      return undefined;
+    },
+  );
+  return hit;
+}
+
 export function pathInCommand(command: string, cwd: string, judge: (p: string) => string | undefined): string | undefined {
   let hit: string | undefined;
   const win = process.platform === "win32";
@@ -231,11 +260,8 @@ export function pathInCommand(command: string, cwd: string, judge: (p: string) =
         if (!pathLike(v)) continue;
         const named = win ? windowsWord(v) : v;
         if (named === undefined) continue;
-        // Drive-relative: no place Orchid can name, so a hit outright, as the file tools refuse one.
-        if (win && driveRelativeWord(named)) {
-          hit ??= named;
-          continue;
-        }
+        // Drive-relative: no place to judge; unplacedInCommand refuses it, after the checks that can name a place.
+        if (win && driveRelativeWord(named)) continue;
         const p = expandPath(at.dir, named);
         if (p !== UNKNOWN) hit ??= judge(p) ? p : undefined;
       }
@@ -355,6 +381,8 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
   if (secret) return { allow: false, reason: `Orchid denied this command: it names ${secret}, which holds the owner's credentials. No agent reads them.` };
   const menu = pathInCommand(command, cwd, (p) => writeDeniedPath(p));
   if (menu) return { allow: false, reason: APP_MENU_REASON(menu) };
+  const unplaced = unplacedInCommand(command, cwd);
+  if (unplaced) return { allow: false, reason: `Orchid denied this command: ${unplaced} is a drive-relative path, resolved from that drive's own current folder, which Orchid cannot see. Git Bash reads an unquoted \\ as an escape (C:\\Users becomes C:Users): quote the path or write it with forward slashes.` };
   if (context.root && context.state) {
     const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state });
     if (d?.class === "never") return { allow: false, reason: `Orchid denied this command: ${d.problem}` };
