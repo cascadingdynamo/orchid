@@ -1,6 +1,4 @@
-import { mkdirSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { emptyDir } from "../setup/empty-dir.js";
 
 /**
  * Git the daemon runs executes nothing from a worktree. The daemon carries out agents' commands
@@ -16,16 +14,19 @@ import path from "node:path";
  * session (`withoutSafeGitEnv`).
  */
 
-/** An empty folder for hooks on Windows, where /dev/null is not a path git can use. */
-function noHooks(): string {
-  if (process.platform !== "win32") return "/dev/null";
-  const dir = path.join(tmpdir(), "orchid-no-hooks");
-  mkdirSync(dir, { recursive: true });
-  return dir;
+/**
+ * Where git looks for hooks: nowhere anyone can write (#184). /dev/null outside Windows: not a
+ * folder, so git finds no hook in it and nothing can be put there. Windows has no /dev/null, and
+ * `NUL` is a relative path to git (a folder named NUL in the worktree), so there it is Orchid's
+ * empty folder (src/setup/empty-dir.ts), which agents cannot write and which is checked empty on
+ * every use. The temp folder served before, and agents write there.
+ */
+export function noHooks(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? emptyDir(env) : "/dev/null";
 }
 
-export const SAFE_GIT_CONFIG: readonly [string, () => string][] = [
-  ["core.hooksPath", noHooks],
+export const SAFE_GIT_CONFIG: readonly [string, (env: NodeJS.ProcessEnv) => string][] = [
+  ["core.hooksPath", (env) => noHooks(env)],
   ["core.fsmonitor", () => "false"],
   ["protocol.ext.allow", () => "never"],
 ];
@@ -65,7 +66,7 @@ function dropConfig(env: NodeJS.ProcessEnv, marker: string, count: number): Node
 
 /** `env` with the overrides appended after any the owner set themselves. */
 export function safeGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return appendConfig(env, BASE_VAR, SAFE_GIT_CONFIG.map(([key, value]) => [key, value()]));
+  return appendConfig(env, BASE_VAR, SAFE_GIT_CONFIG.map(([key, value]) => [key, value(env)]));
 }
 
 /** `env` as it was before `safeGitEnv`: for agent sessions, whose own git keeps its hooks. */

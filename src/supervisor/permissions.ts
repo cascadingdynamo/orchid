@@ -11,6 +11,7 @@ import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { READ_ONLY_NAMES, readOnlyProblem } from "./readonly.js";
 import { parseShell, type Command, type Redirect } from "../shell/shell.js";
+import { orchidStateDirs } from "../setup/user-paths.js";
 
 /**
  * Orchid's own permission policy for supervised sessions. Claude Code ignores a
@@ -283,8 +284,9 @@ export function pathInCommand(command: string, cwd: string, judge: (p: string) =
   return hit;
 }
 
-/** Why a command or edit naming the app-menu folder is refused. */
-const APP_MENU_REASON = (p: string) => `Orchid denied this: ${p} is in the app menu's folder, whose entries run commands as the owner. No agent changes it.`;
+/** Why a write into writeDeniedPaths is refused: `hit` is the folder it falls in. */
+const WRITE_DENIED_REASON = (p: string, hit: string, env?: NodeJS.ProcessEnv) =>
+  orchidStateDirs(env).includes(hit) ? `Orchid denied this: ${p} is in Orchid's machine state (${hit}), which only Orchid writes.` : `Orchid denied this: ${p} is in the app menu's folder, whose entries run commands as the owner. No agent changes it.`;
 
 const READERS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead"]);
 
@@ -334,7 +336,8 @@ export function decidePermission(tool: string, input: Record<string, unknown>, c
   // installed; the PreToolUse hook keeps the orchestrator out of source files besides.
   if (EDIT.has(tool)) {
     const target = String(input.file_path ?? input.notebook_path ?? "");
-    if (target && writeDeniedPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target)) return { allow: false, reason: APP_MENU_REASON(target) };
+    const denied = target ? writeDeniedPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target, context.env) : undefined;
+    if (denied) return { allow: false, reason: WRITE_DENIED_REASON(target, denied, context.env) };
     const problem = context.root ? editProblem({ kind: worker ? "worker" : "orchestrator", tool, input, root: context.root, worktree: worker ? context.worktree : undefined }) : undefined;
     return problem ? { allow: false, reason: `Orchid denied this edit: ${problem}` } : { allow: true };
   }
@@ -379,8 +382,8 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
   const extra = config.agentSandbox?.extraDenyRead ?? [];
   const secret = pathInCommand(command, cwd, (p) => credentialPath(p, extra, undefined, allowedRead, context.env));
   if (secret) return { allow: false, reason: `Orchid denied this command: it names ${secret}, which holds the owner's credentials. No agent reads them.` };
-  const menu = pathInCommand(command, cwd, (p) => writeDeniedPath(p));
-  if (menu) return { allow: false, reason: APP_MENU_REASON(menu) };
+  const denied = pathInCommand(command, cwd, (p) => writeDeniedPath(p, context.env));
+  if (denied) return { allow: false, reason: WRITE_DENIED_REASON(denied, writeDeniedPath(denied, context.env) ?? "", context.env) };
   const unplaced = unplacedInCommand(command, cwd);
   if (unplaced) return { allow: false, reason: `Orchid denied this command: ${unplaced} is a drive-relative path, resolved from that drive's own current folder, which Orchid cannot see. Git Bash reads an unquoted \\ as an escape (C:\\Users becomes C:Users): quote the path or write it with forward slashes.` };
   if (context.root && context.state) {

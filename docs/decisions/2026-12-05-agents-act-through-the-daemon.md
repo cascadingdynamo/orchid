@@ -53,8 +53,9 @@ a push). Those had to move out of the agent's shell, into the one process that h
   and so is every path in the orchid.config.json an agent's command reads (`configPaths`).
   Otherwise a command would read or write past the sandbox for it.
 - **The daemon's git runs nothing from a worktree.** At start the daemon puts git's own
-  `GIT_CONFIG_*` overrides in its environment (`src/git/safe.ts`): `core.hooksPath` to nowhere,
-  `core.fsmonitor=false`, no `ext::` transport (diff.external was dropped: git aimed at an agent's place reads only a daemon-owned config, src/git/daemon-git.ts). They beat every config file
+  `GIT_CONFIG_*` overrides in its environment (`src/git/safe.ts`): `core.hooksPath` to nowhere
+  (/dev/null; on Windows an empty folder in Orchid's machine state, which agents cannot write,
+  checked empty before each use, #184), `core.fsmonitor=false`, no `ext::` transport (diff.external was dropped: git aimed at an agent's place reads only a daemon-owned config, src/git/daemon-git.ts). They beat every config file
   and reach every git the daemon starts, rather than a flag at each call site. Diff and filter
   drivers need a definition in git config, which the sandbox keeps agents from writing. Agent
   sessions get the environment without them, so their own commits still run the project's hooks.
