@@ -11,7 +11,8 @@
    minutes.
 
 `orchid update --check` shows what would change; `--status` shows the last update. A change
-to the ledger schema needs `--allow-migration`, and the ledger is backed up first. An update
+to the ledger schema needs `--allow-migration`, and the ledger is backed up first (the
+`bounded-context-indexes` migration, which only adds indexes, is one such change). An update
 that only touches the plugin reloads plugins in idle sessions without a restart
 (`updates.pluginReload`).
 

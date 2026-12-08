@@ -7,6 +7,7 @@ import { worktreesRoot } from "../authority/sandbox.js";
 import { samePlace, tryReal } from "../authority/real-path.js";
 import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
 import { streamSandbox } from "../sandbox/sandbox.js";
+import { codeSpan, quoteLine } from "./hint.js";
 import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
 import { registerActorCommands } from "./actors.js";
@@ -75,7 +76,8 @@ import { formatGatesReport, gatesReport, streamPromotions } from "../ledger/gate
 import { publishPromoted, QUEUED_LABEL, type IssueSource } from "../github/issues.js";
 import { checkAccess, formatRecordResult, previewGitHub, recordOptions, syncGitHub, type ProjectBoard } from "../github/record.js";
 import { ADR_LABEL, adrBody, renderRoadmap } from "../github/roadmap.js";
-import { findDuplicate } from "../ledger/inbox.js";
+import { findDuplicate, findFinishedDuplicate } from "../ledger/inbox.js";
+import { listTaskPage } from "../ledger/context.js";
 import { registerUpdateCommand } from "./update.js";
 import { registerMaintenanceCommands } from "./maintain.js";
 import { registerDirectionCommands } from "./direction.js";
@@ -173,6 +175,9 @@ const proofNote = (ledger: Ledger, t: Task): string => {
   const proof = t.status === "done" ? landingProof(ledger, t) : undefined;
   return proof ? ` (${proof.label}${proof.url ? ` ${proof.url}` : ""})` : "";
 };
+
+/** Rows per page of `orchid task list`: a page an agent can read without filling its context. */
+const TASK_PAGE = 100;
 const list = (value: string) => value.split(",").map((s) => s.trim()).filter(Boolean);
 
 function describeReconcile(r: ReconcileResult): string[] {
@@ -779,6 +784,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         serves = v.record;
       } else serves = { kind: "request", ref: "added by the owner" };
       const dup = status === "inbox" ? findDuplicate(open().ledger, title) : undefined;
+      // Finished work is no longer all in the prompt (#247), so every add checks it, as a note.
+      const done = dup ? undefined : findFinishedDuplicate(open().ledger, title);
       open().ledger.addTask({
         stream_id: stream,
         id,
@@ -799,6 +806,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (dup) {
         open().ledger.logEvent("inbox.duplicate", { task: id, like: dup.id, title: dup.title });
         deps.err(`Note: this looks like ${dup.id} ("${dup.title}"). The owner can merge it.`);
+      }
+      if (done) {
+        const state = statusLabel(open().ledger, done);
+        open().ledger.logEvent("task.duplicate_finished", { task: id, like: done.id, title: done.title, state });
+        deps.err(`Note: this looks like finished work: ${done.id} ("${done.title}", ${state}). \`${loadConfig(open().paths.root).hookCommand} task show ${done.id}\` shows it.`);
       }
       // A roadmap section drafted as "Foundation: ..." (orchid adopt does) is a foundation task.
       const kind = (opts.kind as TaskKind | undefined) ?? (/^\s*foundation:/i.test(opts.ref ?? "") ? "foundation" : undefined);
@@ -1011,6 +1023,33 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           .filter(Boolean)
           .join("\n"),
       );
+    });
+
+  task
+    .command("list")
+    .description("List tasks a page at a time, oldest first: the unfinished ones, or with --all every task ever. The prompt and STATE.md list only a bounded selection.")
+    .option("--status <statuses>", "only these statuses, comma-separated (done includes built, landed and verified)", list)
+    .option("--milestone <name>", "only tasks in this milestone")
+    .option("--all", "every task, finished ones too")
+    .option("--limit <n>", `tasks per page (default ${TASK_PAGE}; 0 for no limit)`, parseIntStrict)
+    .option("--offset <n>", "skip this many matching tasks first", parseIntStrict)
+    .option("--json", "print JSON")
+    .action((opts: { status?: string[]; milestone?: string; all?: boolean; limit?: number; offset?: number; json?: boolean }) => {
+      const p = open();
+      const cmd = loadConfig(p.paths.root).hookCommand;
+      const limit = opts.limit ?? TASK_PAGE;
+      if (limit < 0 || (opts.offset ?? 0) < 0) throw new Error("--limit and --offset take 0 or more.");
+      const offset = opts.offset ?? 0;
+      const { tasks, total } = listTaskPage(p.ledger, { status: opts.status, milestone: opts.milestone, all: opts.all, limit: limit || undefined, offset });
+      if (opts.json) return json({ tasks: tasks.map((t) => ({ ...t, state: statusLabel(p.ledger, t) })), total, offset, limit });
+      if (!total) return deps.out(opts.status || opts.milestone ? "No tasks match." : opts.all ? "No tasks." : `No unfinished tasks. \`${cmd} task list --all\` includes finished ones.`);
+      const lines = tasks.map((t) => `${t.id}  ${statusLabel(p.ledger, t)}  ${t.title}${t.milestone ? `  [${t.milestone}]` : ""}`);
+      const end = offset + tasks.length;
+      if (end < total || offset > 0) {
+        const again = [opts.all ? "--all" : "", opts.status ? `--status ${opts.status.join(",")}` : "", opts.milestone !== undefined ? `--milestone ${quoteLine(opts.milestone)}` : "", limit !== TASK_PAGE ? `--limit ${limit}` : ""].filter(Boolean).join(" ");
+        lines.push("", `${tasks.length ? `${offset + 1}-${end}` : "None"} of ${total.toLocaleString("en-US")}.${end < total ? ` Next: ${codeSpan(`${cmd} task list${again ? ` ${again}` : ""} --offset ${end}`)}` : ""}`);
+      }
+      deps.out(lines.join("\n"));
     });
 
   task

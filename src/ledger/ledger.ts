@@ -14,6 +14,7 @@ import {
   STREAM_STATUSES,
   type StreamStatus,
   TASK_STATUSES,
+  TERMINAL_AGENT_STATUSES,
   migrate,
   type Risk,
   type Severity,
@@ -262,6 +263,10 @@ export interface LedgerOptions {
   actor?: string;
 }
 
+/** The finished and the active agent statuses as SQL lists (fixed strings from the schema, never input). */
+const TERMINAL_IN = TERMINAL_AGENT_STATUSES.map((s) => `'${s}'`).join(", ");
+const ACTIVE_IN = AGENT_STATUSES.filter((s) => !TERMINAL_AGENT_STATUSES.includes(s)).map((s) => `'${s}'`).join(", ");
+
 const AGENT_PATCH_FIELDS = ["task_id", "worktree_path", "branch", "session_id", "pid", "status", "last_summary", "stream_id", "kind"] as const;
 
 function assertOneOf<T extends string>(value: string, allowed: readonly T[], what: string): asserts value is T {
@@ -408,8 +413,16 @@ export class Ledger {
     return this.db.prepare("SELECT * FROM agents WHERE id = ?").get(id) as Agent | undefined;
   }
 
-  listAgents(): Agent[] {
-    return this.db.prepare("SELECT * FROM agents ORDER BY started_at, id").all() as Agent[];
+  /** Every agent, or with `active` only those not done, failed or abandoned (bounded by the work in flight). */
+  listAgents(options: { active?: boolean } = {}): Agent[] {
+    const where = options.active ? `WHERE status IN (${ACTIVE_IN})` : "";
+    return this.db.prepare(`SELECT * FROM agents ${where} ORDER BY started_at, id`).all() as Agent[];
+  }
+
+  /** How many agents have finished (done, failed or abandoned), counted in SQL. */
+  finishedAgentCount(): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM agents WHERE status IN (${TERMINAL_IN})`).get() as { n: number };
+    return Number(row.n);
   }
 
   private nextAgentId(role: AgentRole): string {
@@ -488,17 +501,13 @@ export class Ledger {
   }
 
   getTask(id: string): Task | undefined {
-    const row = this.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as
-      | (Omit<Task, "depends_on"> & { depends_on: string })
-      | undefined;
-    return row ? { ...row, depends_on: JSON.parse(row.depends_on) } : undefined;
+    const row = this.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as TaskRow | undefined;
+    return row ? taskFromRow(row) : undefined;
   }
 
+  /** Every task ever. O(history): a view that must stay bounded selects in SQL (src/ledger/context.ts). */
   listTasks(): Task[] {
-    const rows = this.db.prepare("SELECT * FROM tasks ORDER BY created_at, id").all() as (Omit<Task, "depends_on"> & {
-      depends_on: string;
-    })[];
-    return rows.map((row) => ({ ...row, depends_on: JSON.parse(row.depends_on) }));
+    return (this.db.prepare("SELECT * FROM tasks ORDER BY created_at, id").all() as TaskRow[]).map(taskFromRow);
   }
 
   // ---- questions ----------------------------------------------------------
@@ -814,8 +823,10 @@ export class Ledger {
     return row ? parseStream(row) : undefined;
   }
 
-  listStreams(): Stream[] {
-    return (this.db.prepare("SELECT * FROM streams ORDER BY created_at, id").all() as RawStream[]).map(parseStream);
+  /** Every stream, or with `open` only those not merged or dropped (through the streams_status index). */
+  listStreams(options: { open?: boolean } = {}): Stream[] {
+    const where = options.open ? `WHERE status IN (${STREAM_STATUSES.filter((s) => s !== "merged" && s !== "dropped").map((s) => `'${s}'`).join(", ")})` : "";
+    return (this.db.prepare(`SELECT * FROM streams ${where} ORDER BY created_at, id`).all() as RawStream[]).map(parseStream);
   }
 
   // ---- runs ---------------------------------------------------------------
@@ -995,6 +1006,13 @@ export class Ledger {
   transaction<T>(fn: () => T): T {
     return this.db.transaction(fn)();
   }
+}
+
+/** A tasks row as SQLite returns it: depends_on is still JSON text. */
+export type TaskRow = Omit<Task, "depends_on"> & { depends_on: string };
+
+export function taskFromRow(row: TaskRow): Task {
+  return { ...row, depends_on: JSON.parse(row.depends_on) };
 }
 
 type RawStream = Omit<Stream, "owned_paths" | "depends_on"> & { owned_paths: string; depends_on: string };
