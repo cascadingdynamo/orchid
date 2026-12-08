@@ -61,6 +61,33 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     p.close();
   });
 
+  it("--lane takes only the built-in lanes and the configured ones, on task add, plan propose-task and stream open", async () => {
+    const repo = tempRepo();
+    const unknown = 'There is no lane "bogus". Use fix, feature or maintenance.';
+    for (const argv of [
+      ["task", "add", "X1", "Add dark mode", "--lane", "bogus"],
+      ["stream", "open", "s1", "--lane", "bogus"],
+    ]) {
+      const r = await orchid(repo, argv);
+      expect(r.code, argv.join(" ")).toBe(1);
+      expect(r.err, argv.join(" ")).toContain(unknown);
+    }
+    expect((await orchid(repo, ["plan", "propose-goal", "v0.2"], AGENT)).code).toBe(0);
+    const piece = await orchid(repo, ["plan", "propose-task", "X2", "Add dark mode", "--goal", "v0.2", "--lane", "bogus"], AGENT);
+    expect(piece).toMatchObject({ code: 1 });
+    expect(piece.err).toContain(unknown);
+    // A lane in orchid.config.json is taken, and named in the refusal.
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ lanes: { fix: { min: 1 }, feature: { min: 2 }, docs: { min: 0 } } }));
+    expect((await orchid(repo, ["task", "add", "X3", "Write the guide", "--lane", "docs"])).code).toBe(0);
+    expect((await orchid(repo, ["task", "add", "X4", "Tidy", "--lane", "maintenance"])).code).toBe(0);
+    expect((await orchid(repo, ["task", "add", "X5", "Add dark mode", "--lane", "bogus"])).err).toContain('There is no lane "bogus". Use fix, feature, maintenance or docs.');
+    const p = testProject(repo);
+    expect([p.ledger.getTask("X1"), p.ledger.getTask("X5"), getPiece(p.ledger, taskPieceId("X2"))]).toEqual([undefined, undefined, undefined]);
+    expect(p.ledger.getStream("s1")).toBeUndefined();
+    expect(["X3", "X4"].map((id) => p.ledger.getTask(id)!.lane)).toEqual(["docs", "maintenance"]);
+    p.close();
+  });
+
   it("issue intake: an issue labelled bug becomes a fix task; lane:<x> still decides", async () => {
     const ledger = testLedger(path.join(tempDir(), "orchid.db"));
     const gh = new FakeIssueSource();

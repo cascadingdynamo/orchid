@@ -47,19 +47,42 @@ neither could start, and after 40 minutes no worker had run. Plain Claude Code f
   drafted and none will get the fix lane (chosen or from its title), the prompt says so: a draft
   can be proposed again with `--lane fix`, while one already asked is the owner's to decide, so
   the drafter waits for their answer rather than drafting a second fix piece and asking twice.
-- **One table decides the guard** (review round 4 of #282). The guard had grown four edge cases
-  one at a time; the last let an accepted feature-lane task be drafted again as a fix, asking the
-  owner twice. It is now one decision from a table of piece state (draft, failed, asked, accepted
-  and not started, accepted and under way, dropped) by lane (src/orchestrator/fix-lane.ts): a
-  fix-lane piece silences it; a draft or failed piece is proposed again with `--lane fix`; an asked
-  one waits; an accepted one not started gets its lane set; one under way is left alone; and only
-  when none of them is the fix is a new fix drafted. `stream open --lane fix` was not a route for
-  the accepted task: fix work is decided by the task's own lane (the roadmap-done Idle refuses it,
-  and usage pacing passes only fix tasks). So proposing an accepted task piece again with its
-  accepted title and goal and `--lane` sets its task's lane, only while the task has not started
-  (inbox, planned or ready, in no stream), and asks the owner nothing: the lane was always the
-  drafter's choice, and the owner's accept was about the work, not the lane. No new command or
-  option. While such a task waits and nothing else is open, the guard stays in the prompt.
+- **One table decides the guard** (review rounds 4 and 5 of #282). The guard had grown four edge
+  cases one at a time; the last let an accepted feature-lane task be drafted again as a fix, asking
+  the owner twice. It is now one decision from a table of piece state (draft, failed, asked,
+  accepted, dropped) by lane (src/orchestrator/fix-lane.ts):
+
+  | State | Fix lane | Other lane |
+  |---|---|---|
+  | draft | silent | propose again with `--lane fix` |
+  | failed | propose again with `--lane fix`, reworded | propose again with `--lane fix` |
+  | asked | silent | wait for the owner |
+  | accepted (started or not) | silent | silent |
+  | dropped (by the owner, or with its task) | silent | not counted |
+
+  A silent fix-lane cell silences the whole guard: the fix is drafted, or the owner dropped it and
+  so chose. "Draft the fix with `--lane fix`" is said only while no piece of the first plan is in
+  the fix lane and none is asked or accepted, so the owner is never asked twice.
+- **Only the first plan counts.** The guard looks at the task pieces proposed before the owner
+  accepted the first task piece: the plan drafted for the bug report. Later features never bring it
+  back, and once no piece is open the first-plan section, guard included, leaves the prompt. The
+  boundary is the first accepted task, not the first accepted goal: a task piece is asked only
+  after its goal is accepted, so the fix is often drafted after the goal, and a goal boundary would
+  leave it out.
+- **No relabel route.** Round 4 let the orchestrator propose an accepted task piece again with
+  `--lane` to move its task while it had not started, without asking the owner. Round 5 found that
+  this let it move *any* accepted task that had not started into a lane that skips usage pacing
+  (fix, or `maintenance`), or into a lane with any name, with no owner in the loop. That widens the
+  agent's authority (#285), so the route, its `piece.lane_set` event and its prompt line were
+  removed. An accepted task's lane is fixed. The edge it covered (the owner accepted the fix while
+  it was in the feature lane, so fix-only pacing holds it) is left to an owner-visible fix:
+  [#310](https://github.com/cascadingdynamo/orchid/issues/310) proposes showing the lane on the
+  accept card, or a "Move to fix lane" button on the task notice.
+- **Lane names are checked.** `--lane` on `orchid task add`, `orchid plan propose-task` and
+  `orchid stream open` takes only the built-in lanes (fix, feature, maintenance) and the lanes in
+  orchid.config.json's `lanes`. Any other name is refused with the list, so a typo cannot make a
+  lane that no slot or pacing rule knows. A `lane:<x>` issue label is not checked: refusing it would
+  stop the sync.
 - **Adopt's checks are not a gate.** Since [Plan from the owner's intent](2026-12-08-plan-from-the-owners-intent.md)
   adopt drafts no "Adopt Orchid" phase, so nothing turns its checks (doctor, tests, docs check,
   health baseline) into a task the owner's request depends on. The checks stay the owner's steps

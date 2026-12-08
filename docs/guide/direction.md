@@ -63,10 +63,10 @@ An accepted task goes to the fix lane when the orchestrator drafted it with `--l
 its own wording reads as a bug report ("Bug: ...", "fix the crash on export"), so a bug you asked
 to fix starts even when usage pacing opens only the fix lane. Neither its goal nor your answer
 about the next release decides the lane, since either can ask for a fix and features:
-when it is a bug report, the orchestrator is told to pass `--lane fix` on the fix task only. If you
-accepted the fix while it was in the feature lane, the orchestrator moves it with `orchid plan
-propose-task` under its accepted id, title and goal and `--lane fix`, while the task has not
-started; you are not asked again. Orchid's own setup checks are never a task in front of your
+when it is a bug report, the orchestrator is told to pass `--lane fix` on the fix task only. Once
+you accept a task, its lane is fixed: the orchestrator cannot move it, and a fix you accepted in
+the feature lane waits behind usage pacing (#310 is about letting you move it). `--lane` takes fix,
+feature, maintenance, or a lane in orchid.config.json's `lanes`. Orchid's own setup checks are never a task in front of your
 request ([Bug reports go to the fix lane](../decisions/2026-12-08-bug-reports-go-to-the-fix-lane.md)).
 
 ## The roadmap view

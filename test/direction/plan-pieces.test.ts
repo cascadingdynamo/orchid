@@ -471,7 +471,7 @@ describe("the plan, piece by piece (#97)", () => {
   });
 });
 
-describe("an accepted task piece's lane (round 4)", () => {
+describe("an accepted task piece's lane", () => {
   function accepted(title = "Repair export") {
     const { ledger, paths } = project();
     proposeGoal(ledger, { name: "v0.2" }, "orchestrator");
@@ -485,24 +485,26 @@ describe("an accepted task piece's lane (round 4)", () => {
     return { ledger, paths };
   }
 
-  it("proposing it again with --lane sets the lane of its task while it has not started, asking nothing", () => {
+  it("an accepted task's lane is fixed: proposing it again is refused, with or without --lane, and nothing changes", () => {
     const { ledger } = accepted();
     const questions = ledger.listQuestions().length;
-    const p = proposeTask(ledger, { task: "R1", title: "Repair export", goal: "v0.2", lane: "fix" }, "orchestrator");
-    expect(p).toMatchObject({ status: "accepted", lane: "fix" });
-    expect(ledger.getTask("R1")!.lane).toBe("fix");
+    for (const lane of [undefined, "fix", "maintenance"]) {
+      expect(() => proposeTask(ledger, { task: "R1", title: "Repair export", goal: "v0.2", ...(lane ? { lane } : {}) }, "orchestrator")).toThrow("There is already a task R1.");
+    }
+    expect(ledger.getTask("R1")!.lane).toBe("feature");
+    expect(getPiece(ledger, taskPieceId("R1"))).toMatchObject({ status: "accepted" });
+    expect(getPiece(ledger, taskPieceId("R1"))!.lane).toBeUndefined();
     expect(ledger.listQuestions().length).toBe(questions);
-    expect(ledger.listEvents({ kind: "piece.lane_set" }).map((e) => e.payload)).toEqual([{ id: taskPieceId("R1"), task: "R1", from: "feature", to: "fix" }]);
+    expect(ledger.listEvents({ kind: "piece.lane_set" })).toEqual([]);
   });
 
-  it("refuses it without --lane, with other wording, or once the task has started", () => {
-    const { ledger } = accepted();
-    expect(() => proposeTask(ledger, { task: "R1", title: "Repair export", goal: "v0.2" }, "orchestrator")).toThrow(/The task R1 is already accepted; only its lane can change/);
-    expect(() => proposeTask(ledger, { task: "R1", title: "Repair the export", goal: "v0.2", lane: "fix" }, "orchestrator")).toThrow(/accepted as "Repair export" for the goal "v0.2"/);
-    expect(() => proposeTask(ledger, { task: "R1", title: "Repair export", goal: "Other", lane: "fix" }, "orchestrator")).toThrow(/accepted as "Repair export" for the goal "v0.2"/);
-    ledger.updateTask("R1", { status: "running" });
-    expect(() => proposeTask(ledger, { task: "R1", title: "Repair export", goal: "v0.2", lane: "fix" }, "orchestrator")).toThrow(/R1 has started \(running\); its lane stays feature/);
-    expect(ledger.getTask("R1")!.lane).toBe("feature");
+  it("refuses a lane that is neither built in nor configured, naming the lanes it takes", () => {
+    const { ledger } = project();
+    proposeGoal(ledger, { name: "v0.2" }, "orchestrator");
+    expect(() => proposeTask(ledger, { task: "R2", title: "Repair export", goal: "v0.2", lane: "bogus" }, "orchestrator")).toThrow('There is no lane "bogus". Use fix, feature or maintenance.');
+    expect(getPiece(ledger, taskPieceId("R2"))).toBeUndefined();
+    expect(proposeTask(ledger, { task: "R2", title: "Repair export", goal: "v0.2", lane: "docs", lanes: { docs: { min: 0 } } }, "orchestrator").lane).toBe("docs");
+    expect(proposeTask(ledger, { task: "R3", title: "Tidy", goal: "v0.2", lane: " maintenance " }, "orchestrator").lane).toBe("maintenance");
   });
 
   it("a plan file that can't be drafted after the accept leaves the piece accepted, not back to draft", () => {

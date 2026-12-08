@@ -3,12 +3,11 @@ import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { applyIntent, askIntent } from "../../src/direction/intent.js";
-import { applyPieces, askPieces, getPiece, goalPieceId, listPieces, proposeGoal, proposeTask, savePiece, taskPieceId } from "../../src/direction/plan-pieces.js";
+import { applyPieces, askPieces, getPiece, goalPieceId, proposeGoal, proposeTask, savePiece, taskPieceId } from "../../src/direction/plan-pieces.js";
 import type { Ledger } from "../../src/ledger/ledger.js";
 import { FIX_LANE_TABLE, type FixLaneState } from "../../src/orchestrator/fix-lane.js";
 import { firstPlanSection } from "../../src/orchestrator/prompt.js";
 import { tempRepo, testProject } from "../helpers.js";
-import { enterIdle, ROADMAP_DONE } from "../../src/actors/index.js";
 
 /** A project whose owner answered the next-release question with a bug report, and whose goal v0.2 is accepted. */
 function bugProject() {
@@ -30,26 +29,31 @@ function answerPiece(ledger: Ledger, id: string, text: string) {
   ledger.answerQuestion(p.change ?? p.question!, text, OWNER);
 }
 
-/** Bring piece R1 ("Repair export", in the fix lane when `fix`) to a state through the real flow. */
-function pieceIn(state: FixLaneState, fix: boolean) {
+/**
+ * Bring piece R1 ("Repair export", in the fix lane when `fix`) to a state through the real flow,
+ * then draft Q1 ("Add dark mode") so the first plan is still in the prompt. Q1 belongs to the first
+ * plan only while no task piece has been accepted yet.
+ */
+function pieceIn(state: FixLaneState | "under way", fix: boolean) {
   const t = bugProject();
   const { ledger, paths } = t;
   proposeTask(ledger, { task: "R1", title: "Repair export", goal: "v0.2", ...(fix ? { lane: "fix" } : {}) }, "orchestrator");
   if (state === "failed") savePiece(ledger, { ...getPiece(ledger, taskPieceId("R1"))!, status: "failed", reason: "the question was refused" });
   if (state !== "draft" && state !== "failed") askPieces(ledger);
-  if (state === "accepted" || state === "under way") {
-    answerPiece(ledger, taskPieceId("R1"), "Accept");
-    applyPieces(ledger, paths, "approvals");
-  }
+  if (state === "accepted" || state === "under way") accept(t, "R1");
   if (state === "under way") ledger.updateTask("R1", { status: "running" });
   if (state === "dropped") {
     answerPiece(ledger, taskPieceId("R1"), "Drop");
     applyPieces(ledger, paths, "approvals");
   }
-  // Another piece still open, so the first plan is still in the prompt.
   proposeTask(ledger, { task: "Q1", title: "Add dark mode", goal: "v0.2" }, "orchestrator");
   expect(getPiece(ledger, taskPieceId("R1"))!.status).toBe(state === "under way" ? "accepted" : state);
   return t;
+}
+
+function accept({ ledger, paths }: ReturnType<typeof bugProject>, task: string) {
+  answerPiece(ledger, taskPieceId(task), "Accept");
+  applyPieces(ledger, paths, "approvals");
 }
 
 async function orchid(cwd: string, argv: string[]) {
@@ -65,115 +69,131 @@ async function orchid(cwd: string, argv: string[]) {
 const section = (ledger: Ledger) => firstPlanSection(ledger, "orchid", 1).join("\n");
 const FALLBACK = /draft the fix with `--lane fix`/;
 const HEADER = /No task piece drafted so far goes to the fix lane/;
+const guardLines = (ledger: Ledger) => firstPlanSection(ledger, "orchid", 1).filter((l) => HEADER.test(l) || /is the fix, but its question/.test(l));
 
-describe("the fix-lane guard is one decision from piece state and lane (#241, round 4)", () => {
-  it("the table gives every state and lane exactly one action", () => {
-    const states: FixLaneState[] = ["draft", "failed", "asked", "accepted", "under way", "dropped"];
+describe("the fix-lane guard is one decision from piece state and lane (#241)", () => {
+  it("the table gives every state and lane exactly one action, and every accepted or dropped fix cell is silent", () => {
+    const states: FixLaneState[] = ["draft", "failed", "asked", "accepted", "dropped"];
     expect(Object.keys(FIX_LANE_TABLE).sort()).toEqual([...states].sort());
-    for (const s of states) {
-      expect(Object.keys(FIX_LANE_TABLE[s]).sort(), s).toEqual(["fix", "other"]);
-      // Never ask twice: an asked or accepted piece is never proposed again as a draft, and never redrafted.
-      if (s === "asked") expect(FIX_LANE_TABLE[s].other).toBe("wait");
-      if (s === "accepted") expect(FIX_LANE_TABLE[s].other).toBe("set lane");
-    }
+    expect(FIX_LANE_TABLE).toEqual({
+      draft: { fix: "silent", other: "propose again" },
+      failed: { fix: "propose again", other: "propose again" },
+      asked: { fix: "silent", other: "wait" },
+      accepted: { fix: "silent", other: "settled" },
+      dropped: { fix: "silent", other: "none" },
+    });
   });
 
-  // Each cell: what the prompt says about R1, and whether it falls back to drafting a new fix.
-  const cells: { state: FixLaneState; fix: boolean; says: RegExp | null; fallback: boolean }[] = [
+  // Each cell: what the prompt says, and whether it tells the drafter to draft a new fix.
+  const cells: { state: FixLaneState | "under way"; fix: boolean; says: RegExp | null; fallback: boolean }[] = [
     { state: "draft", fix: true, says: null, fallback: false },
     { state: "draft", fix: false, says: /R1, Q1 are not asked yet: if the fix is among them, propose it again under the same id with `--lane fix`\./, fallback: true },
     { state: "failed", fix: true, says: /R1 is the fix, but its question could not be asked \(the question was refused\): propose it again under the same id with `--lane fix`, reworded\./, fallback: false },
     { state: "failed", fix: false, says: /R1, Q1 are not asked yet: if the fix is among them, propose it again under the same id with `--lane fix`\./, fallback: true },
     { state: "asked", fix: true, says: null, fallback: false },
-    { state: "asked", fix: false, says: /R1 is already asked: if it is the fix, draft nothing for it and wait for the owner's answer\./, fallback: true },
+    { state: "asked", fix: false, says: /R1 is already asked: if it is the fix, draft nothing for it and wait for the owner's answer\./, fallback: false },
+    // Accepted, started or not: the owner decided, so silent. Q1 came after the accept, so it is a later piece.
     { state: "accepted", fix: true, says: null, fallback: false },
-    {
-      state: "accepted",
-      fix: false,
-      says: /R1 is accepted and not started: if it is the fix, give it the fix lane with `orchid plan propose-task R1 "Repair export" --goal "v0\.2" --lane fix`; the owner is not asked again\./,
-      fallback: true,
-    },
+    { state: "accepted", fix: false, says: null, fallback: false },
     { state: "under way", fix: true, says: null, fallback: false },
-    { state: "under way", fix: false, says: /R1 is already under way: if it is the fix, draft nothing for it\./, fallback: true },
-    { state: "dropped", fix: true, says: null, fallback: true },
-    { state: "dropped", fix: false, says: null, fallback: true },
+    { state: "under way", fix: false, says: null, fallback: false },
+    // The owner dropped the fix: they chose, so silent.
+    { state: "dropped", fix: true, says: null, fallback: false },
+    { state: "dropped", fix: false, says: /Q1 is not asked yet: if it is the fix, propose it again/, fallback: true },
   ];
 
   for (const c of cells) {
     it(`${c.state}, ${c.fix ? "fix lane" : "feature lane"}`, () => {
       const { ledger } = pieceIn(c.state, c.fix);
       const text = section(ledger);
+      // The first plan is still in the prompt (Q1 is open), so silence is the guard's own.
+      expect(text).toMatch(/Draft the plan as pieces/);
       if (c.says) expect(text).toMatch(c.says);
-      else expect(text).not.toMatch(/R1 (is|are)|R1, /);
-      expect(text, "falls back to drafting a new fix").toMatch(c.fallback ? FALLBACK : /^(?![\s\S]*draft the fix with)/);
-      // A wait, never a reword: Change is not a route to the lane.
-      expect(text).not.toMatch(/Change lets/);
-      // An asked or accepted piece is never proposed again as a draft would be.
-      if (c.state === "asked" || c.state === "accepted" || c.state === "under way") expect(text).not.toMatch(/R1[^.]*not asked yet/);
+      else expect(guardLines(ledger)).toEqual([]);
+      if (!c.says) expect(text).not.toMatch(/R1 (is|are)|R1, /);
+      expect(text, "tells the drafter to draft a new fix").toMatch(c.fallback ? FALLBACK : /^(?![\s\S]*draft the fix with)/);
+      // No route moves an accepted task, and Change is no route to the lane.
+      expect(text).not.toMatch(/give it the fix lane|Change lets/);
     });
   }
 
-  it("asked, then accepted in the feature lane with another piece still open: no second fix, and the route sets the lane without asking again", async () => {
-    const { ledger, root } = bugProject();
+  it("an accepted first-plan piece in the feature lane: the drafts still hear --lane fix, but no new fix is asked for", () => {
+    const t = bugProject();
+    const { ledger } = t;
     proposeTask(ledger, { task: "t1", title: "Repair export", goal: "v0.2" }, "orchestrator");
     askPieces(ledger);
-    expect(section(ledger)).toMatch(/t1 is already asked: if it is the fix, draft nothing for it and wait for the owner's answer\./);
-    answerPiece(ledger, taskPieceId("t1"), "Accept");
-    applyPieces(ledger, { orchidDir: path.join(root, ".orchid"), root, roadmap: "ROADMAP.md" }, "approvals");
-    proposeTask(ledger, { task: "t2", title: "Add dark mode", goal: "v0.2" }, "orchestrator");
-    expect(ledger.getTask("t1")!.lane).toBe("feature");
+    proposeTask(ledger, { task: "t2", title: "Speed up save", goal: "v0.2" }, "orchestrator");
+    accept(t, "t1");
     const text = section(ledger);
-    expect(text).toMatch(HEADER);
-    expect(text).toMatch(/t1 is accepted and not started: if it is the fix, give it the fix lane with `orchid plan propose-task t1 "Repair export" --goal "v0\.2" --lane fix`/);
-    expect(text).toMatch(/t2 is not asked yet: if it is the fix, propose it again/);
-    expect(text).toMatch(/If none of them is the fix, draft the fix with `--lane fix`/);
-
-    // Following the route: the task takes the fix lane, nothing new is asked, and the guard goes quiet.
-    // Under the roadmap-done Idle, a stream opened --lane fix on the feature task is refused: the task's lane decides.
-    enterIdle(ledger, ROADMAP_DONE);
-    expect((await orchid(root, ["stream", "open", "export", "--lane", "fix", "--task", "t1"])).err).toMatch(/^Refused: the roadmap is done/);
-    const questions = ledger.listQuestions().length;
-    const relane = await orchid(root, ["plan", "propose-task", "t1", "Repair export", "--goal", "v0.2", "--lane", "fix"]);
-    expect(relane).toMatchObject({ code: 0, err: "" });
-    expect(relane.out).toMatch(/t1 "Repair export" now goes to the fix lane; the owner accepted it already and is not asked again\./);
-    expect(ledger.getTask("t1")!.lane).toBe("fix");
-    expect(getPiece(ledger, taskPieceId("t1"))).toMatchObject({ status: "accepted", lane: "fix" });
-    expect(ledger.listQuestions().length).toBe(questions);
-    expect(listPieces(ledger).filter((p) => p.status === "asked")).toEqual([]);
-    expect(section(ledger)).not.toMatch(HEADER);
-    expect(section(ledger)).not.toMatch(FALLBACK);
-    // And now the fix opens under the roadmap-done Idle.
-    const opened = await orchid(root, ["stream", "open", "export", "--lane", "fix", "--task", "t1"]);
-    expect(opened).toMatchObject({ code: 0, out: "export: open" });
+    expect(text).toMatch(/No task piece drafted so far goes to the fix lane \(t2\)\. t2 is not asked yet: if it is the fix, propose it again under the same id with `--lane fix`\./);
+    expect(text).not.toMatch(/t1/);
+    expect(text).not.toMatch(FALLBACK);
   });
 
-  it("with several pieces in one state, says 'among them'; with one, 'if it is the fix'", () => {
+  it("an asked piece holds back the new fix; once all are asked, only the wait is said", () => {
     const { ledger } = bugProject();
     proposeTask(ledger, { task: "a", title: "Repair export", goal: "v0.2" }, "orchestrator");
     expect(section(ledger)).toMatch(/a is not asked yet: if it is the fix,/);
     expect(section(ledger)).toMatch(/If a is not the fix, draft the fix/);
     proposeTask(ledger, { task: "b", title: "Polish copy", goal: "v0.2" }, "orchestrator");
     askPieces(ledger);
-    expect(section(ledger)).toMatch(/a, b are already asked: if the fix is among them, draft nothing for it/);
+    expect(section(ledger)).toMatch(/a, b are already asked: if the fix is among them, draft nothing for it and wait for the owner's answer\./);
+    expect(section(ledger)).not.toMatch(FALLBACK);
+  });
+
+  it("an accepted task cannot be moved to the fix lane: plan propose-task refuses it", async () => {
+    const t = bugProject();
+    const { ledger, root } = t;
+    proposeTask(ledger, { task: "t1", title: "Repair export", goal: "v0.2" }, "orchestrator");
+    askPieces(ledger);
+    accept(t, "t1");
+    const r = await orchid(root, ["plan", "propose-task", "t1", "Repair export", "--goal", "v0.2", "--lane", "fix"]);
+    expect(r).toMatchObject({ code: 1 });
+    expect(r.err).toMatch(/There is already a task t1\./);
+    expect(ledger.getTask("t1")!.lane).toBe("feature");
   });
 });
 
-describe("the fix-lane guard once no piece is open", () => {
-  it("stays while an accepted feature task has not started, and goes once its lane is set or it starts", () => {
-    const { ledger, paths } = bugProject();
+describe("the fix-lane guard keeps to the first plan, and goes once it is settled", () => {
+  it("is not in the prompt once no piece is open, even with an accepted feature task not started", () => {
+    const t = bugProject();
+    const { ledger } = t;
     proposeTask(ledger, { task: "t1", title: "Repair export", goal: "v0.2" }, "orchestrator");
-    proposeTask(ledger, { task: "t2", title: "Add dark mode", goal: "v0.2" }, "orchestrator");
     askPieces(ledger);
-    answerPiece(ledger, taskPieceId("t1"), "Accept");
-    answerPiece(ledger, taskPieceId("t2"), "Accept");
-    applyPieces(ledger, paths, "approvals");
-    const text = section(ledger);
-    expect(text).toMatch(/t1, t2 are accepted and not started: if the fix is among them, give it the fix lane with `orchid plan propose-task <id> "<title>" --goal "<goal>" --lane fix` with its accepted title and goal/);
-    // Nothing else of the first plan: it is settled.
-    expect(text).not.toMatch(/Draft the plan as pieces/);
-    ledger.updateTask("t2", { status: "running" });
-    expect(section(ledger)).toMatch(/t1 is accepted and not started: if it is the fix/);
-    ledger.updateTask("t1", { status: "running" });
+    accept(t, "t1");
+    expect(ledger.getTask("t1")).toMatchObject({ lane: "feature", status: "planned" });
     expect(section(ledger)).toBe("");
+  });
+
+  it("the owner dropping the fix silences it, with a feature accepted and nothing else open", () => {
+    const t = bugProject();
+    const { ledger } = t;
+    proposeTask(ledger, { task: "t2", title: "Add dark mode", goal: "v0.2" }, "orchestrator");
+    proposeTask(ledger, { task: "t3", title: "Repair export", goal: "v0.2", lane: "fix" }, "orchestrator");
+    askPieces(ledger);
+    answerPiece(ledger, taskPieceId("t3"), "Drop");
+    accept(t, "t2");
+    proposeTask(ledger, { task: "t4", title: "Polish copy", goal: "v0.2" }, "orchestrator");
+    expect(guardLines(ledger)).toEqual([]);
+    expect(section(ledger)).not.toMatch(FALLBACK);
+  });
+
+  it("a later feature never brings it back (probe D)", () => {
+    const t = bugProject();
+    const { ledger } = t;
+    proposeTask(ledger, { task: "t1", title: "Repair export", goal: "v0.2" }, "orchestrator");
+    askPieces(ledger);
+    accept(t, "t1");
+    ledger.updateTask("t1", { status: "done" });
+    expect(section(ledger)).toBe("");
+    proposeGoal(ledger, { name: "v0.3", text: "y", servesPurpose: "it does" }, "orchestrator");
+    proposeTask(ledger, { task: "n1", title: "Add PDF export", goal: "v0.3" }, "orchestrator");
+    expect(guardLines(ledger)).toEqual([]);
+    expect(section(ledger)).not.toMatch(FALLBACK);
+    askPieces(ledger);
+    answerPiece(ledger, goalPieceId("v0.3"), "Accept");
+    applyPieces(ledger, t.paths, "approvals");
+    askPieces(ledger);
+    expect(guardLines(ledger)).toEqual([]);
   });
 });
