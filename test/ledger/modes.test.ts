@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { runCli } from "../../src/cli/app.js";
-import { gatesReport, streamPromotions } from "../../src/ledger/gates-report.js";
+import { formatGatesReport, gatesReport, reviewSlotLines, streamPromotions } from "../../src/ledger/gates-report.js";
 import { effectiveMode, setStreamMode, setTaskMode, streamMode } from "../../src/ledger/modes.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { buildBoard } from "../../src/streams/board.js";
@@ -77,6 +77,32 @@ describe("gate modes per project, stream and task", () => {
     t.ledger.logEvent("gate.would_block", { gate: "evidence", task: "T1", reason: "x" });
     expect(streamPromotions(t.ledger, t.config, 7)[0]!.advice).toContain("keep warning");
     expect(gatesReport(t.ledger, t.config, 7).map((r) => r.gate)).toContain("review");
+  });
+
+  it("lists quiet guards with what they guard against; a quiet security guard is never offered for turning off (#103 rule 5)", () => {
+    const t = setup({ enforcement: "block" });
+    t.ledger.logEvent("gate.blocked", { gate: "patterns", task: "T1", reason: "raw colour" });
+    // A month on, nothing has fired in the last week.
+    const later = Date.now() + 30 * 86_400_000;
+    const rows = gatesReport(t.ledger, t.config, 7, later);
+    const approval = rows.find((r) => r.gate === "approval")!;
+    expect(approval).toMatchObject({ security: true, protects: expect.stringContaining("owner") });
+    expect(approval.review).toContain("security or permission guard");
+    expect(approval.review).not.toMatch(/turn(ing)? it off/i);
+    const patterns = rows.find((r) => r.gate === "patterns")!;
+    expect(patterns.security).toBe(false);
+    expect(patterns.review).toMatch(/Is that threat still there\? Turning it off is your call/);
+    // When it last caught something counts all history, not only the window.
+    expect(patterns.last).toBeDefined();
+    expect(patterns.review).toContain("last caught something");
+    expect(approval.review).toContain("never caught anything");
+    const text = formatGatesReport(rows, 7);
+    expect(text).toContain("approval (block)");
+    expect(text).toMatch(/approval[^\n]*\n\s+Quiet: guards against/);
+    // The weekly review slot names them, security guards marked, beside the gates ready for block.
+    expect(reviewSlotLines(rows).join("\n")).toMatch(/Quiet guards to review with what they protect \(orchid gates report\): [^\n]*approval \(security\)[^\n]*patterns/);
+    // A gate that fired in the window is not quiet, so not up for review.
+    expect(gatesReport(t.ledger, t.config, 7).find((r) => r.gate === "patterns")!.review).toBeUndefined();
   });
 
   it("a strict task needs a clean adversarial review on its head commit to be done", async () => {
