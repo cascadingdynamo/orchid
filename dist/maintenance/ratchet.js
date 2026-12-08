@@ -166,7 +166,7 @@ export function requestException(ledger, input, who) {
     }
     const escalation = who.owner ? undefined : grantedByEscalation(ledger, input.task, finding);
     if (escalation !== undefined) {
-        entry.approved = `owner, question #${escalation} (${GRANT})`;
+        entry.grant = escalation;
         list.push(entry);
         ledger.setSetting(EXCEPTIONS, JSON.stringify(list));
         ledger.logEvent("ratchet.exception", { ...entry, granted: true }, who.actor);
@@ -195,7 +195,12 @@ function grantedNotes(ledger) {
     const keep = [];
     for (const e of pending(ledger)) {
         let approved;
-        if (e.question === undefined)
+        if (e.grant !== undefined) {
+            const q = consumeAnswer(ledger, e.grant);
+            if (q && ownerAnswered(q) && q.answer === GRANT)
+                approved = `owner, question #${e.grant} (${GRANT})`;
+        }
+        else if (e.question === undefined)
             approved = e.approved ?? "owner";
         else {
             const q = consumeAnswer(ledger, e.question);

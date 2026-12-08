@@ -40,6 +40,7 @@ import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
 import { AgentImagePosts, imagePostRef } from "./agent-images.js";
 import { IMAGE_SEEN, OWNER_NOTE_DELIVERED, pruneAgentImages, queueOwnerNote, takeOwnerNotes } from "../ledger/agent-images.js";
 import { everyTick } from "../db/ticks.js";
+import { SENT_EVENTS } from "../measure/ledger.js";
 /** The message under a stream's post that carries its Not now button (#86). */
 const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Next release and stops it. Its branch is kept.";
 /** How long an archived, locked or forbidden forum post is left before tagging it again. */
@@ -284,8 +285,8 @@ export class ControlBot {
         if (!options.ownerId)
             throw new Error("ownerId is required");
         // One event per post and per push, for the owner-load measure (#285 F7).
-        client = recordingClient(client, (via) => this.recordSent("discord.posted", { via }));
-        this.notifier = options.notifier && recordingNotifier(options.notifier, () => this.recordSent("push.sent", {}));
+        client = recordingClient(client, (via) => this.recordSent(SENT_EVENTS[0], { via }));
+        this.notifier = options.notifier && recordingNotifier(options.notifier, () => this.recordSent(SENT_EVENTS[1], {}));
         const web = options.links ?? projectLinks(options.project.paths.root);
         this.scope = options.projects ? new ProjectScope(options.projects, client, options.project.paths.root, this.projectName) : undefined;
         const events = this.scope ? scopedClient(client, this.scope) : client;
@@ -318,7 +319,6 @@ export class ControlBot {
             return true;
         }
     }
-    /** Whether finished streams land through PRs that Orchid opens and merges itself. */
     /**
      * Whether a task is blocked with its own open question (an escalation): the question's card in
      * #inbox is its one notice, so #alerts, the feed and the thread do not repeat it (#285 F6).
@@ -328,6 +328,7 @@ export class ControlBot {
             return false;
         return tasksWithOpenQuestion(this.ledger.listQuestions("open"), (a) => this.ledger.getAgent(a)?.task_id).has(taskId);
     }
+    /** Whether finished streams land through PRs that Orchid opens and merges itself. */
     landsItself() {
         try {
             const root = this.options.project.paths.root;
