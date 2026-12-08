@@ -690,3 +690,58 @@ describe("formats sniffed by their bytes, so no names go unchecked (#224 third r
     expect(artifactProblem("m.zip", zipWithExtra("a.txt", data, comment))).toMatch(/GitHub token/);
   });
 });
+
+
+describe("a tar anywhere in the file is found and read strictly (#224 fourth review)", () => {
+  const data = Buffer.from("[remote]\n url = x\n");
+  const unreadable = /is not a tar Orchid can read/;
+
+  it("refuses junk before the first header, aligned or not (T1, T3)", () => {
+    const readme = Buffer.alloc(512, 0x20);
+    readme.write("hello this is a readme\n");
+    expect(artifactProblem("T1.tar", Buffer.concat([readme, tar({ ".git/config": data })]))).toMatch(unreadable);
+    expect(artifactProblem("T1.txt", Buffer.concat([readme, tar({ "a.txt": "fine" })]))).toMatch(unreadable);
+    const stub = Buffer.alloc(100, 0x23);
+    stub.write("#!/bin/sh\n");
+    expect(artifactProblem("T3.tar", Buffer.concat([stub, tar({ ".git/config": data })]))).toMatch(unreadable);
+    expect(artifactProblem("T1.tgz", gzipSync(Buffer.concat([readme, tar({ ".git/config": data })])))).toMatch(unreadable);
+  });
+
+  it("refuses a first header with a bad checksum, junk between headers, and an empty name (T1b, T2)", () => {
+    const bad = tarHead("a.txt", "0", data);
+    bad.write("77", 148, "latin1");
+    expect(artifactProblem("T1b.tar", tarOf(bad, tarHead(".git/config", "0", data)))).toMatch(unreadable);
+    expect(artifactProblem("mid.tar", tarOf(tarHead("a.txt", "0", "fine"), Buffer.alloc(512, 0x41), tarHead("b.txt", "0", "fine")))).toMatch(unreadable);
+    const empty = tarHead("", "0", data);
+    empty.fill(0, 257, 265);
+    tarSum(empty);
+    const next = tarHead(".git/config", "0", data);
+    next.fill(0, 257, 265);
+    tarSum(next);
+    expect(artifactProblem("T2.tar", tarOf(empty, next))).toMatch(unreadable);
+    expect(artifactProblem("e.tar", tarOf(tarHead("", "0", "fine")))).toMatch(unreadable);
+  });
+
+  it("reads entries after the end blocks, as tar -i does", () => {
+    expect(artifactProblem("two.tar", Buffer.concat([tar({ "a.txt": "fine" }), tar({ ".git/config": data })]))).toMatch(/\.git\/config in two\.tar looks like it holds secrets/);
+    expect(artifactProblem("junk.tar", Buffer.concat([tar({ "a.txt": "fine" }), Buffer.from("trailing")]))).toBeUndefined();
+    expect(artifactProblem("junk2.tar", Buffer.concat([tar({ "a.txt": "fine" }), Buffer.alloc(512, 0x41)]))).toMatch(unreadable);
+  });
+
+  it("leaves ordinary files alone", () => {
+    let seed = 7;
+    const random = Buffer.alloc(200_000);
+    for (let i = 0; i < random.length; i++) random[i] = (seed = (seed * 1103515245 + 12345) >>> 0) >>> 24;
+    const files: [string, Buffer][] = [
+      ["README.md", Buffer.from("# Notes\n\nA tar header has ustar at offset 257 and a checksum at 148.\n".repeat(400))],
+      ["rows.csv", Buffer.from(Array.from({ length: 5000 }, (_, i) => `${i},${i * 7},0000644,00000000017\n`).join(""))],
+      ["data.json", Buffer.from(JSON.stringify(Array.from({ length: 2000 }, (_, i) => ({ id: i, mode: "0755", size: "00000001750" }))))],
+      ["noise.bin", random],
+      ["zeros.bin", Buffer.alloc(50_000)],
+      ["spaces.txt", Buffer.alloc(50_000, 0x20)],
+      ["octal.txt", Buffer.alloc(50_000, 0x30)],
+      ["logo.png", Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), random.subarray(0, 4000)])],
+    ];
+    for (const [name, bytes] of files) expect(artifactProblem(name, bytes), name).toBeUndefined();
+  });
+});
