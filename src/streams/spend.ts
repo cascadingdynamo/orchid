@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ApiBudget } from "../config.js";
@@ -39,17 +40,23 @@ export interface SpendInput {
 
 type Billing = "api" | "subscription";
 
-/** Spend the ledger could not take yet. */
+/** Spend the ledger, or the account database, could not take yet. */
 interface PendingSpend {
   sessionId: string;
   month: string;
   billing: Billing;
   usd: number;
+  /** The ledger has it already; only the account total still misses it. */
+  inLedger?: boolean;
 }
 
 /**
- * Where spend the ledger refused waits, beside the ledger (#142). It is a plain file so it does not
- * depend on the database that failed; it is folded into the ledger once the ledger takes writes.
+ * Where spend the ledger or the account database refused waits, beside the ledger (#142). It is a
+ * plain file so it does not depend on the database that failed. An entry leaves it only once both
+ * the ledger and the account have taken it.
+ *
+ * It assumes one writer: the project's one Supervisor, which the supervisor.json lock guards. Two
+ * writers could each read, fold and rewrite it, and count an entry twice.
  */
 export function pendingSpendFile(dir: string): string {
   return path.join(dir, "spend-pending.json");
@@ -80,45 +87,57 @@ function writePending(file: string, entries: PendingSpend[]): void {
     rmSync(file, { force: true });
     return;
   }
-  const tmp = `${file}.tmp`;
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   writeFileSync(tmp, JSON.stringify(entries));
   renameSync(tmp, file);
 }
 
-/** The pending spend for a month and billing; NaN when the file cannot be read (so a budget check fails closed). */
-export function pendingSpent(file: string, month: string, billing: Billing): number {
+/**
+ * The pending spend for a month and billing, that the ledger (or, for "account", the account total)
+ * does not have yet; NaN when the file cannot be read, so a budget check fails closed.
+ */
+export function pendingSpent(file: string, month: string, billing: Billing, missingFrom: "ledger" | "account" = "ledger"): number {
   try {
     return readPending(file)
-      .filter((e) => e.month === month && e.billing === billing)
+      .filter((e) => e.month === month && e.billing === billing && (missingFrom === "account" || !e.inLedger))
       .reduce((s, e) => s + e.usd, 0);
   } catch {
     return Number.NaN;
   }
 }
 
-/** Write entries to the ledger in one transaction, then to the account; the account's failure is returned, not thrown. */
-function commit(i: { ledger: Ledger; account?: Account; root: string }, entries: PendingSpend[]): Error | undefined {
-  i.ledger.transaction(() => {
-    for (const e of entries) {
-      i.ledger.setSessionCost(e.sessionId, (i.ledger.getSession(e.sessionId)?.cost_usd ?? 0) + e.usd);
-      i.ledger.addSpent(e.month, e.billing, e.usd);
-    }
-  });
-  // The account database is shared and may fail; the project's own record and budget check go on without it.
-  try {
-    for (const e of entries) i.account?.addSpend(i.root, e.month, e.usd, e.billing);
-  } catch (err) {
-    return err instanceof Error ? err : new Error(String(err));
+/**
+ * Write entries to the ledger in one transaction (throws if it refuses), then each to the account.
+ * Returns what the account did not take, marked as in the ledger, and the account's error.
+ */
+function commit(i: { ledger: Ledger; account?: Account; root: string }, entries: PendingSpend[]): { left: PendingSpend[]; accountError?: Error } {
+  const toLedger = entries.filter((e) => !e.inLedger);
+  if (toLedger.length) {
+    i.ledger.transaction(() => {
+      for (const e of toLedger) {
+        i.ledger.setSessionCost(e.sessionId, (i.ledger.getSession(e.sessionId)?.cost_usd ?? 0) + e.usd);
+        i.ledger.addSpent(e.month, e.billing, e.usd);
+      }
+    });
   }
-  return undefined;
+  // The account database is shared and may fail: what it does not take stays pending for it alone.
+  for (let k = 0; k < entries.length; k++) {
+    const e = entries[k]!;
+    try {
+      i.account?.addSpend(i.root, e.month, e.usd, e.billing);
+    } catch (err) {
+      return { left: entries.slice(k).map((x) => ({ ...x, inLedger: true })), accountError: err instanceof Error ? err : new Error(String(err)) };
+    }
+  }
+  return { left: [] };
 }
 
-/** Fold pending spend into the ledger. Throws while the ledger still refuses it (the file stays). */
+/** Fold pending spend into the ledger and the account. Throws while the ledger still refuses it (the file stays). */
 export function foldPendingSpend(i: { ledger: Ledger; account?: Account; root: string; pending: string }): SpendResult {
   const held = readPending(i.pending);
   if (!held.length) return { delta: 0 };
-  const accountError = commit(i, held);
-  writePending(i.pending, []);
+  const { left, accountError } = commit(i, held);
+  writePending(i.pending, left);
   const delta = held.reduce((s, e) => s + e.usd, 0);
   return accountError ? { delta, accountError } : { delta };
 }
@@ -145,9 +164,9 @@ export function recordSpend(i: SpendInput): SpendResult {
     i.last.set(i.sessionId, i.cost);
     return { delta: 0 };
   }
-  let accountError: Error | undefined;
+  let done: ReturnType<typeof commit>;
   try {
-    accountError = commit(i, [...held, ...turn]);
+    done = commit(i, [...held, ...turn]);
   } catch (err) {
     if (i.pending && turn.length) {
       writePending(i.pending, [...held, ...turn]);
@@ -158,8 +177,9 @@ export function recordSpend(i: SpendInput): SpendResult {
   }
   // Only once the ledger has it: a failed write leaves the turn to be counted later.
   i.last.set(i.sessionId, i.cost);
-  if (held.length) writePending(i.pending!, []);
-  return accountError ? { delta, accountError } : { delta };
+  // What the account did not take waits for it; without a pending file, the account total misses it.
+  if (i.pending && (held.length || done.left.length)) writePending(i.pending, done.left);
+  return done.accountError ? { delta, accountError: done.accountError } : { delta };
 }
 
 /** Dollars for a line: cents for spend, whole dollars for a whole budget. */

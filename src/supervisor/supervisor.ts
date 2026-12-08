@@ -379,14 +379,18 @@ export class Supervisor {
       if (this.accountProblem) return stop(this.accountProblem);
     }
     // A turn the ledger refused waits in the pending file: fold it in now if the ledger takes it, and count it either way.
+    let folded: { accountError?: Error } = {};
     try {
-      foldPendingSpend({ ledger: this.ledger, account: this.account, root: this.options.project.paths.root, pending: this.pendingSpend });
+      folded = foldPendingSpend({ ledger: this.ledger, account: this.account, root: this.options.project.paths.root, pending: this.pendingSpend });
     } catch {
       // Still pending: counted below.
     }
+    // As at a turn end: with an account budget, an account total that misses spend is no count.
+    if (folded.accountError && b.accountMonthlyUsd !== undefined) return stop(`the account total could not be updated (${folded.accountError.message})`);
     const pending = pendingSpent(this.pendingSpend, period, "api");
+    const pendingForAccount = pendingSpent(this.pendingSpend, period, "api", "account");
     // Fail closed: spend that cannot be counted is treated as over the budget.
-    if (Number.isNaN(pending)) return stop(`the pending spend file ${this.pendingSpend} cannot be read`);
+    if (Number.isNaN(pending) || Number.isNaN(pendingForAccount)) return stop(`the pending spend file ${this.pendingSpend} cannot be read`);
     const ledgerSpent = this.ledger.apiSpent(period);
     if (Number.isNaN(ledgerSpent)) return stop(`the ledger setting ${spentKey(period, "api")} is not a number`);
     const spent = ledgerSpent + pending;
@@ -394,7 +398,8 @@ export class Supervisor {
     if (b.accountMonthlyUsd !== undefined) {
       let total: number;
       try {
-        total = this.account?.spent(period) ?? spent;
+        // Pending spend has not reached the account total yet: count it there too.
+        total = this.account ? this.account.spent(period) + pendingForAccount : spent;
       } catch (err) {
         return stop(`the account's API total could not be read (${(err as Error).message})`);
       }

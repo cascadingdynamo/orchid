@@ -139,6 +139,27 @@ describe("API spend (#142)", () => {
     expect(pendingSpent(pending, "2026-12", "api")).toBeNaN();
   });
 
+  it("keeps a folded entry the account refused, for the account only, until the account takes it", () => {
+    const { ledger, paths } = testProject(tempRepo());
+    const account = openAccount();
+    const pending = path.join(tempDir(), "spend-pending.json");
+    writeFileSync(pending, JSON.stringify([{ sessionId: "s1", month: "2026-12", billing: "api", usd: 3 }]));
+    vi.spyOn(account, "addSpend").mockImplementationOnce(() => {
+      throw new Error("SQLITE_BUSY: database is locked");
+    });
+    const r = foldPendingSpend({ ledger, account, root: paths.root, pending });
+    expect(r.accountError?.message).toMatch(/SQLITE_BUSY/);
+    // The ledger has it; the account does not yet, so it stays pending for the account alone.
+    expect(ledger.apiSpent("2026-12")).toBe(3);
+    expect(account.spent("2026-12")).toBe(0);
+    expect(pendingSpent(pending, "2026-12", "api")).toBe(0);
+    expect(pendingSpent(pending, "2026-12", "api", "account")).toBe(3);
+    expect(foldPendingSpend({ ledger, account, root: paths.root, pending }).accountError).toBeUndefined();
+    expect(ledger.apiSpent("2026-12")).toBe(3);
+    expect(account.spent("2026-12")).toBe(3);
+    expect(existsSync(pending)).toBe(false);
+  });
+
   it("an account database from before the billing column keeps its rows as API spend", () => {
     const file = path.join(tempDir(), "account.db");
     const old = new Database(file);

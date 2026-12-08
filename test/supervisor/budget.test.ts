@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ownerResume } from "../../src/actors/index.js";
@@ -313,6 +313,46 @@ describe("API budget (#142)", () => {
     await stopped(t);
     expect(t.runner.sessions).toHaveLength(0);
     expect(t.alerts).toEqual([expect.stringContaining("the account's API total could not be read (database disk image is malformed)")]);
+  });
+
+  it("with an account budget, stops while pending spend cannot reach the account total, and resumes once it does", async () => {
+    const env = { ORCHID_ACCOUNT_DB: path.join(tempDir(), "account.db") };
+    onCleanup(() => accountFromEnv(env)?.close());
+    const account = accountFromEnv(env)!;
+    const project = testProject(tempRepo());
+    const pending = path.join(project.paths.dir, "spend-pending.json");
+    writeFileSync(pending, JSON.stringify([{ sessionId: "s0", month: "2026-12", billing: "api", usd: 3 }]));
+    const busy = vi.spyOn(account, "addSpend").mockImplementation(() => {
+      throw new Error("SQLITE_BUSY: database is locked");
+    });
+    const t = setup({ project, env, budget: { monthlyUsd: 100, accountMonthlyUsd: 50 } });
+    await t.supervisor.start();
+    await stopped(t);
+    expect(t.runner.sessions).toHaveLength(0);
+    expect(t.alerts).toEqual([expect.stringContaining("the account total could not be updated (SQLITE_BUSY")]);
+    expect(t.ledger.apiSpent("2026-12")).toBe(3);
+    expect(existsSync(pending)).toBe(true);
+    busy.mockRestore();
+    expect(await ownerResume(t.ledger, t.supervisor, "owner")).toBe("resumed");
+    expect(existsSync(pending)).toBe(false);
+    expect(account.spent("2026-12")).toBeGreaterThanOrEqual(3);
+    expect(t.ledger.apiSpent("2026-12")).toBeGreaterThanOrEqual(3);
+  });
+
+  it("counts pending spend toward the account total too", async () => {
+    const env = { ORCHID_ACCOUNT_DB: path.join(tempDir(), "account.db") };
+    onCleanup(() => accountFromEnv(env)?.close());
+    const project = testProject(tempRepo());
+    writeFileSync(path.join(project.paths.dir, "spend-pending.json"), JSON.stringify([{ sessionId: "s0", month: "2026-12", billing: "api", usd: 12 }]));
+    // The ledger refuses the fold, so the $12 stays pending.
+    vi.spyOn(project.ledger, "setSessionCost").mockImplementation(() => {
+      throw new Error("disk I/O error");
+    });
+    const t = setup({ project, env, budget: { monthlyUsd: 100, accountMonthlyUsd: 10 } });
+    await t.supervisor.start();
+    await stopped(t);
+    expect(t.runner.sessions).toHaveLength(0);
+    expect(t.alerts).toEqual([expect.stringContaining("The account's API budget is reached: $12.00 of $10")]);
   });
 
   it("states the current cause when a stop's reason changes", async () => {

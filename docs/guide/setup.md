@@ -109,9 +109,9 @@ it does not start the orchestrator and says so once.
   the budget with that room in mind, and keep a hard limit on the API account itself.
 - **When spend cannot be counted.** If this month's spend in the ledger is not a number, the
   shared account database does not open, or recording a turn's spend fails, Orchid stops API work
-  as if over the budget, and one alert names the cause. Fix it, then resume. A turn the ledger
-  refused waits in `.orchid/spend-pending.json` and still counts toward the budget; it moves into
-  the ledger once the ledger takes writes again. With
+  as if over the budget, and one alert names the cause. Fix it, then resume. Spend the ledger or
+  the account database refused waits in `.orchid/spend-pending.json` and still counts toward the
+  budgets; it leaves that file once both have taken it. With
   `apiBudget.accountMonthlyUsd` set, a failed write to the account total stops work too; without
   it, one alert says the account total missed that turn.
 - **When it starts again.** At the start of the next month (UTC), or when you raise the budget in
