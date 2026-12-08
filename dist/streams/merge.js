@@ -11,6 +11,7 @@ import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from
 import { savedPr } from "./work-state.js";
 import { requestBlindReview } from "./blind-review.js";
 import { isAgentEnv } from "../authority/actor.js";
+import { verifiedBase } from "../authority/real-base.js";
 /** Files that mean the repository runs CI on its forge. */
 const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", ".gitea/workflows", ".woodpecker.yml", ".woodpecker"];
 function git(cwd, args) {
@@ -190,7 +191,7 @@ export async function openStreamPr(env, stream) {
  * merged, or the branch has moved past what was merged (later commits, or an old PR from a
  * reused branch name). Undefined when the branch's head is on main.
  */
-export function landedProblem(root, config, branch, pr) {
+export function landedProblem(root, config, branch, pr, real) {
     const base = baseOf(config);
     if (pr.base !== base)
         return `PR #${pr.number} goes into ${pr.base}, not ${base}`;
@@ -201,6 +202,9 @@ export function landedProblem(root, config, branch, pr) {
         return `${branch} does not exist in this checkout`;
     if (head === pr.headSha)
         return undefined;
+    // With the base's real head from the forge (src/authority/real-base.ts), that decides.
+    if (real)
+        return git(root, ["merge-base", "--is-ancestor", head, real]) !== undefined ? undefined : `PR #${pr.number} merged ${pr.headSha?.slice(0, 7) ?? "an unknown commit"}, but ${branch} is at ${head.slice(0, 7)}, which is not on the forge's ${base} (${real.slice(0, 7)})`;
     const remote = remoteOf(config);
     const fetched = git(root, ["fetch", "-q", remote, base]) !== undefined;
     if (git(root, ["merge-base", "--is-ancestor", head, `refs/remotes/${remote}/${base}`]) !== undefined)
@@ -265,7 +269,7 @@ export async function ciNotGreen(o, base, sha) {
 export function releaseGates(root, config, forge) {
     if (!prRequired(root, config).on)
         return { landsThroughPr: false };
-    return { landsThroughPr: true, ci: (sha) => ciNotGreen({ ...forge(), config }, baseOf(config), sha), pulls: () => forge().pulls };
+    return { landsThroughPr: true, ci: (sha) => ciNotGreen({ ...forge(), config }, baseOf(config), sha), pulls: () => forge().pulls, forgeConfig: { github: config.github, forge: config.forge } };
 }
 /**
  * Merge the stream's PR through the forge, only when it is open, its head is the branch's
@@ -286,8 +290,16 @@ export async function mergeStreamPr(env, stream, beforeMerge) {
         out.problems.push(`${stream} has no PR. Open it with orchid stream pr ${stream}.`);
         return out;
     }
+    // Where main really is, from the forge, and the main repository not past it (#89): nothing is
+    // merged or recorded as landed while main here holds work that is not on the forge's main.
+    const real = await verifiedBase(root, config, pulls, ledger);
+    if ("problem" in real) {
+        out.problems.push(real.problem);
+        ledger.logEvent("gate.blocked", { gate: "merge_pr", stream, pr: pr.number, problems: out.problems });
+        return out;
+    }
     if (pr.merged) {
-        const problem = s.branch ? landedProblem(root, config, s.branch, pr) : "the stream has no branch";
+        const problem = s.branch ? landedProblem(root, config, s.branch, pr, real.sha) : "the stream has no branch";
         if (!problem)
             return { ...out, merged: true };
         out.problems.push(`${problem}. Open a new PR for it with orchid stream pr ${stream}.`);
@@ -328,10 +340,10 @@ export async function mergeStreamPr(env, stream, beforeMerge) {
         ledger.logEvent("gate.blocked", { gate: "merge_pr", stream, pr: pr.number, problems: out.problems });
         return out;
     }
-    // Where the base was just before: with a fast-forward merge there is no merge commit, and a
-    // revert (orchid stream revert) needs this to know which commits the stream brought.
-    git(root, ["fetch", "-q", remoteOf(config), pr.base]);
-    const before = git(root, ["rev-parse", "--verify", "-q", `refs/remotes/${remoteOf(config)}/${pr.base}`]) ?? null;
+    // Where the base was just before (the forge's head, verified above): with a fast-forward merge
+    // there is no merge commit, and a revert (orchid stream revert) needs this to know which commits
+    // the stream brought.
+    const before = real.sha;
     await pulls.merge(pr.number, pr.headSha);
     ledger.logEvent("stream.pr_merged", { stream, pr: pr.number, sha: pr.headSha, base: pr.base, before });
     return { ...out, merged: true };
@@ -357,18 +369,30 @@ export function mergeCallerProblem(ledger, root, env, cwd) {
         return `it runs from ${top}, not the main checkout ${root}`;
     return undefined;
 }
-/** After a merge on the forge: fetch main, and fast-forward the main checkout if it is on main and clean. */
-export function syncBase(root, config) {
+/**
+ * After a merge on the forge: bring the main checkout to the forge's head of main (#89), verified
+ * first (src/authority/real-base.ts), never to whatever refs/remotes/<remote>/<base> says. The
+ * tracking ref moves forward to that head; local main fast-forwards to it if the checkout is on main
+ * and clean. When main here is past the forge's, nothing moves and the reason comes back.
+ */
+export async function syncBase(root, config, pulls, ledger) {
     const remote = remoteOf(config);
     const base = baseOf(config);
-    if (git(root, ["fetch", "-q", remote, base]) === undefined)
-        return `Could not fetch ${remote}/${base}; pull it before merging main into other streams.`;
+    const real = await verifiedBase(root, config, pulls, ledger);
+    if ("problem" in real)
+        return `${base} was not synced: ${real.problem}`;
+    // A fetch's work, from the verified head: the tracking ref was checked to be on it, so this only
+    // moves it forward (and only if it is still where it was checked).
+    const tracking = `refs/remotes/${remote}/${base}`;
+    const was = git(root, ["rev-parse", "--verify", "-q", tracking]) ?? "";
+    if (was !== real.sha)
+        git(root, ["update-ref", "-m", "orchid: the forge's head", tracking, real.sha, was]);
     // The orchestrator's place is its session's cwd and agent-writable: Orchid neither remakes it
     // mid-session nor runs git in it. It is made afresh before each session; the orchestrator can
     // fetch the base into it itself.
     if (git(root, ["rev-parse", "--abbrev-ref", "HEAD"]) !== base || git(root, ["status", "--porcelain", "--untracked-files=no"]))
         return `Fetched ${remote}/${base}; this checkout is not a clean ${base}, so it was left as it is.`;
-    return git(root, ["merge", "-q", "--ff-only", `refs/remotes/${remote}/${base}`]) === undefined ? `Fetched ${remote}/${base} but could not fast-forward ${base}.` : `${base} is now at ${remote}/${base}.`;
+    return git(root, ["merge", "-q", "--ff-only", real.sha]) === undefined ? `Fetched ${remote}/${base} but could not fast-forward ${base}.` : `${base} is now at ${remote}/${base}.`;
 }
 /** A merged stream frees its waiters, and every open stream with work left gets a task to merge main in. */
 export function afterMerged(ledger, name, root) {

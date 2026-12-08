@@ -270,6 +270,18 @@ export class TeaPullRequests {
     comments(number, limit) {
         return this.t.comments(number, limit);
     }
+    async branchHead(branch) {
+        let r;
+        try {
+            r = (await this.t.api("GET", this.t.r(`/branches/${encodeURIComponent(branch)}`)));
+        }
+        catch (err) {
+            if (/404|Not Found/i.test(String(err.stderr ?? err.message)))
+                return undefined;
+            throw err;
+        }
+        return r?.name === branch ? r.commit?.id : undefined;
+    }
 }
 export class TeaReleasePublisher {
     t;

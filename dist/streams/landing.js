@@ -1,3 +1,4 @@
+import { baseSourceProblem, upstreamKey } from "../authority/base-source.js";
 import { execGit } from "../git/daemon-git.js";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -98,6 +99,9 @@ function gitLanding(words, where, base, remote, depth, walk, dynamic = []) {
     if (depth >= LIMIT)
         return tooDeep(`git ${words.join(" ")}`);
     const g = { dir: where.dir, options: [], env: Object.fromEntries(Object.entries(where.env).filter(([k]) => k.startsWith("GIT_"))), unknown: false };
+    // Config passed through the environment could change main's upstream or a remote for this call.
+    if (Object.keys(g.env).some((k) => k.startsWith("GIT_CONFIG")))
+        return true;
     if (Object.values(g.env).some((v) => expandPath(g.dir, v) === UNKNOWN))
         g.unknown = true;
     const aliases = new Map();
@@ -108,10 +112,17 @@ function gitLanding(words, where, base, remote, depth, walk, dynamic = []) {
         const [flag, inline] = eq > 0 ? [a.slice(0, eq), a.slice(eq + 1)] : [a, undefined];
         if (flag === "-C")
             g.dir = expandPath(g.dir, words[++i] ?? "");
-        else if (flag === "-c") {
-            if (dynamic[i + 1])
+        else if (flag === "-c" || flag === "--config-env") {
+            if (dynamic[i + 1] && inline === undefined)
                 g.unknown = true;
-            const kv = words[++i] ?? "";
+            const kv = inline ?? words[++i] ?? "";
+            // Main's upstream or a remote, changed for this one call (#89).
+            if (upstreamKey(kv.split("=")[0], base) || (dynamic[i] && /[$`{]/.test(kv.split("=")[0])))
+                return true;
+            if (flag === "--config-env") {
+                g.options.push(a.includes("=") ? a : `${flag}=${kv}`);
+                continue;
+            }
             const m = /^alias\.([^=]+)=(.*)$/s.exec(kv);
             if (m)
                 aliases.set(m[1], m[2]);
@@ -157,7 +168,8 @@ function gitLanding(words, where, base, remote, depth, walk, dynamic = []) {
         return unknownValue;
     if (sub === "update-ref" && args.includes("--stdin"))
         return unknownValue;
-    const verdict = decide(g, sub, args, base, remote, walk);
+    const current = () => (g.dir === UNKNOWN || g.unknown ? base : gitOut(g, ["symbolic-ref", "--short", "-q", "HEAD"]));
+    const verdict = decide(g, sub, args, base, remote, walk) || baseSourceProblem(sub, { args, dynamic: argsDynamic }, { base, remote }, current) !== undefined;
     return verdict && !resolved ? `git ${words.join(" ")} ${UNRESOLVED}` : verdict;
 }
 /** The rules for one git subcommand, once the directory, options and aliases are read. */
@@ -168,7 +180,19 @@ function decide(g, sub, args, base, remote, walk) {
     const current = () => (g.dir === UNKNOWN || g.unknown ? base : gitOut(g, ["symbolic-ref", "--short", "-q", "HEAD"]));
     // FETCH_HEAD counts as main's upstream only after a fetch of exactly that branch.
     const fetchHead = () => (walk.fetched ? walk.fetched === "upstream" : fetchHeadIsUpstream(g, base, remote));
-    const upstreamish = (a) => a === `${remote}/${base}` || a === `refs/remotes/${remote}/${base}` || a === "@{u}" || a === "@{upstream}" || (a === "FETCH_HEAD" && fetchHead());
+    // main's upstream as configured: what a bare pull or @{u} follows. Unset, they fail and land nothing.
+    const upstreamIsBase = () => {
+        const merge = gitOut(g, ["config", "--get", `branch.${base}.merge`]);
+        const from = gitOut(g, ["config", "--get", `branch.${base}.remote`]);
+        return merge === undefined || ((merge === `refs/heads/${base}` || merge === base) && (from ?? remote) === remote);
+    };
+    // `origin/main` is main's tracking ref only when no branch or tag of that name stands in front of it.
+    const tracking = () => {
+        const full = gitOut(g, ["rev-parse", "--symbolic-full-name", `${remote}/${base}`]);
+        // Empty output: ambiguous, so another ref of that name exists. A failure: it names nothing.
+        return full === undefined || full === `refs/remotes/${remote}/${base}`;
+    };
+    const upstreamish = (a) => (a === `${remote}/${base}` && tracking()) || a === `refs/remotes/${remote}/${base}` || ((a === "@{u}" || a === "@{upstream}") && upstreamIsBase()) || (a === "FETCH_HEAD" && fetchHead());
     switch (sub) {
         case "merge":
         case "cherry-pick":
@@ -180,7 +204,8 @@ function decide(g, sub, args, base, remote, walk) {
             return plain.length > 0 && !plain.every(upstreamish) && current() === base;
         case "pull": {
             // Pulling main's own upstream only brings main up to date; another source merges work in.
-            const own = plain.length === 0 || (plain[0] === remote && (plain.length === 1 || (plain.length === 2 && isBase(plain[1], base))));
+            // A bare pull follows main's upstream config, so it is main's own only while that points at the base (#89).
+            const own = ((plain.length === 0 || (plain.length === 1 && plain[0] === remote)) && upstreamIsBase()) || (plain.length === 2 && plain[0] === remote && isBase(plain[1], base));
             return !own && current() === base;
         }
         case "reset": {
@@ -192,28 +217,11 @@ function decide(g, sub, args, base, remote, walk) {
             // Moving main back to one of its own commits lands nothing.
             return gitOut(g, ["merge-base", "--is-ancestor", target, "HEAD"]) === undefined;
         }
-        case "branch": {
-            // `branch -f main origin/main` only syncs main.
-            if (has("-f", "--force"))
-                return isBase(plain[0], base) && !upstreamish(plain[1]);
-            if (has("-M", "-C"))
-                return isBase(plain.length >= 2 ? plain[1] : plain[0], base);
-            return false;
-        }
-        case "checkout":
-        case "switch": {
-            const k = args.findIndex((a) => ["-B", "-C", "--force-create"].includes(a));
-            return k >= 0 && isBase(args[k + 1], base) && !upstreamish(args[k + 2]);
-        }
-        case "update-ref":
-            return isBase(plain[0], base);
+        // Moving main or its tracking ref (branch -f, checkout -B, update-ref, fetch x:main) is the
+        // shared rule in src/authority/base-source.ts, asked after this.
         case "fetch":
             walk.fetched = plain.length === 2 && plain[0] === remote && isBase(plain[1], base) ? "upstream" : "other";
-            return plain.slice(1).some((s) => {
-                const spec = s.replace(/^\+/, "");
-                const colon = spec.indexOf(":");
-                return colon >= 0 && isBase(spec.slice(colon + 1), base) && !isBase(spec.slice(0, colon), base);
-            });
+            return false;
         case "push":
             return pushLands(g, plain, has, current, base, remote);
         default:

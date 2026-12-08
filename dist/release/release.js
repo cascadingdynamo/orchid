@@ -360,7 +360,7 @@ export async function runRelease(o) {
         return { plan, released: false, steps };
     const message = withViaOrchid(fill(config.commitMessage, { version: plan.version, tag: plan.tag }), { orchid: !!o.viaOrchid });
     if (viaPr) {
-        const pr = await openReleasePr({ root, shell, config, plan, pulls: o.pulls(), ledger: o.ledger, milestone: o.milestone, write: (dir) => writeRelease(dir, config, plan), commitMessage: message, viaOrchid: !!o.viaOrchid, now: o.now });
+        const pr = await openReleasePr({ root, shell, config, plan, pulls: o.pulls(), ledger: o.ledger, milestone: o.milestone, write: (dir) => writeRelease(dir, config, plan), commitMessage: message, viaOrchid: !!o.viaOrchid, now: o.now, github: o.forgeConfig?.github, forge: o.forgeConfig?.forge });
         step(`Opened PR #${pr.number} for ${plan.tag}; it is tagged and published once CI is green and it merges.`);
         return { plan, released: false, steps, pr: { number: pr.number, url: pr.url } };
     }

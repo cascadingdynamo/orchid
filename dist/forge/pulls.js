@@ -70,6 +70,19 @@ export class GhPullRequests {
             return undefined;
         }
     }
+    async branchHead(branch) {
+        let r;
+        try {
+            r = (await this.api(["-X", "GET", `repos/${this.repo}/git/ref/heads/${branch}`]));
+        }
+        catch (err) {
+            if (/HTTP 404|Not Found/i.test(String(err.stderr ?? err.message)))
+                return undefined;
+            throw err;
+        }
+        // A prefix match returns a list: only the exact ref counts.
+        return !Array.isArray(r) && r?.object?.type === "commit" ? r.object.sha : undefined;
+    }
     comments(number, limit) {
         return ghComments((args) => this.run(this.bin, ["api", ...args]), this.repo, number, limit);
     }
@@ -132,6 +145,11 @@ export class FakePullRequests {
     }
     async comments(number, limit) {
         return (this.conversation.get(number) ?? []).slice(-limit);
+    }
+    /** The forge's branch heads: `headOf`, which a test points at its bare remote. */
+    async branchHead(branch) {
+        this.calls.push(`head ${branch}`);
+        return this.headOf(branch);
     }
     /** An open PR follows its branch; a merged or closed one keeps the head it had. */
     fresh(pr) {
