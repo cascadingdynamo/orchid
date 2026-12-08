@@ -51,7 +51,9 @@ to review. It looks at:
 - docs, the test command, CI, release tags and the version your files hold (the same files
   `orchid release` reads). The test command comes only from the project's own evidence: a
   package's test script, run with the package manager its lockfile names; pytest for Python
-  files; `cargo test` or `go test ./...`. Otherwise PLAN.md says "none found" rather than guess;
+  files; `cargo test` or `go test ./...`. Otherwise PLAN.md says "none found" rather than guess.
+  What Orchid knows about each ecosystem (lockfiles, installs, registries, version files and
+  these fallback commands) is one table, `src/ecosystems.ts`;
 - open GitHub milestones, when the remote is on GitHub and `gh` is logged in.
 
 It writes `.orchid/adopt/`:
