@@ -58,7 +58,10 @@ function fromStamp(s: string): number {
   return m ? Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!, +m[6]!) : NaN;
 }
 
-/** git in backup.git, with only the environment it needs (no GIT_* an agent's shell set leaks in). */
+/**
+ * git in backup.git, with only the environment it needs (no GIT_* an agent's shell set leaks in).
+ * No system config, on Windows too: its core.autocrlf would change the bytes a snapshot stores.
+ */
 function bgit(root: string, args: string[], extra: Record<string, string> = {}, input?: string): string {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("GIT_")) env[k] = v;

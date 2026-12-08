@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseShell, type Item, type List } from "../../src/shell/shell.js";
-import { walkCommands } from "../../src/shell/walk.js";
+import { walkCommands, windowsPath } from "../../src/shell/walk.js";
 
 const words = (list: List): string[][] => list.pipelines.flatMap((p) => p.items.flatMap((i: Item) => (i.kind === "command" ? [i.words.map((w) => w.text)] : words(i.body))));
 const read = (cmd: string) => {
@@ -48,6 +48,8 @@ describe("parseShell", () => {
 });
 
 describe("walkCommands", () => {
+  // A folder a cd names, in the OS's form (on Windows, `/tmp` is `\tmp`).
+  const native = windowsPath;
   const dirs = (cmd: string) => {
     const seen: string[] = [];
     walkCommands(cmd, "/start", (w, at) => (w[0] === "here" ? void seen.push(at.dir) : undefined), () => undefined);
@@ -56,12 +58,12 @@ describe("walkCommands", () => {
 
   it("keeps a subshell's cd inside it, and follows cd -, pushd and popd", () => {
     expect(dirs("(cd /tmp); here")).toEqual(["/start"]);
-    expect(dirs("(cd /tmp; here); here")).toEqual(["/tmp", "/start"]);
+    expect(dirs("(cd /tmp; here); here")).toEqual([native("/tmp"), "/start"]);
     expect(dirs("cd /tmp | cat; here")).toEqual(["/start"]);
     expect(dirs("cd /tmp && cd - && here")).toEqual(["/start"]);
-    expect(dirs("cd /a && cd /b && cd - && here")).toEqual(["/a"]);
+    expect(dirs("cd /a && cd /b && cd - && here")).toEqual([native("/a")]);
     expect(dirs("pushd /tmp; popd; here")).toEqual(["/start"]);
-    expect(dirs("pushd /tmp; here; popd -n; here")).toEqual(["/tmp", "\0unknown"]);
+    expect(dirs("pushd /tmp; here; popd -n; here")).toEqual([native("/tmp"), "\0unknown"]);
     expect(dirs("popd; here")).toEqual(["\0unknown"]);
   });
 

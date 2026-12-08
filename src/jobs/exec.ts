@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
+import { posixShell, shellArgs } from "../shell/posix.js";
 
 /**
  * Where project code runs: tests, builds, worktree setup and health metric commands. Everything
@@ -38,18 +39,18 @@ function signalNumber(signal: NodeJS.Signals): number {
 
 export const exitCodeOf = (code: number | null, signal: NodeJS.Signals | null): number => code ?? (signal ? 128 + signalNumber(signal) : 1);
 
-/** Run it in this process's shell, in its own process group so Ctrl-C reaches all of it. */
+/** Run it in this process's POSIX shell (src/shell/posix.ts), in its own process group so Ctrl-C reaches all of it. */
 export const localExec: ProjectExec = {
   where: "here",
   run(command, o) {
     const refused = remoteOnly.getStore();
     if (refused) return Promise.reject(new Error(refused));
     return new Promise<number>((resolve) => {
-      const child = spawn(command, {
+      const env = { ...o.baseEnv, ...o.extraEnv };
+      const child = spawn(posixShell(env), shellArgs(command), {
         cwd: o.cwd,
-        shell: true,
         detached: process.platform !== "win32",
-        env: { ...o.baseEnv, ...o.extraEnv },
+        env,
         stdio: ["ignore", "pipe", "pipe"],
       });
       if (child.pid) o.onStart?.(child.pid);

@@ -311,7 +311,10 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   const parent = path.dirname(root);
   // Only a folder of projects inside the home directory (~/Projects): never home itself, /tmp or /.
   const underHome = path.relative(home, parent);
-  const siblings = underHome && !underHome.startsWith("..") && !path.isAbsolute(underHome) && !path.relative(parent, tmp).match(/^(?!\.\.)/) ? [parent] : [];
+  // (On Windows a temp folder on another drive is a path, not `..`: it is outside too.)
+  const toTmp = path.relative(parent, tmp);
+  const holdsTmp = toTmp === "" || (!toTmp.startsWith("..") && !path.isAbsolute(toTmp));
+  const siblings = underHome && !underHome.startsWith("..") && !path.isAbsolute(underHome) && !holdsTmp ? [parent] : [];
   const linux = (input.platform ?? process.platform) === "linux";
   const sockets = linux ? socketDenies(input.env ?? process.env).filter((p) => p !== tmp && !tmp.startsWith(p + path.sep)) : [];
   // Claude Code's own folder (transcripts of every session, settings), Orchid's machine state (the

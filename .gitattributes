@@ -1,3 +1,7 @@
+# LF everywhere, on every OS: Orchid reads its own docs, skills and templates as text (generated
+# sections, frontmatter), and a CRLF checkout (Git for Windows defaults to core.autocrlf=true)
+# would read differently from the committed files.
+* text=auto eol=lf
 # dist/ is tsc output, committed so `npm install -g github:cascadingdynamo/orchid` needs no build
 # (see docs/decisions). LF everywhere so a rebuild on any OS matches what is committed.
 dist/** linguist-generated=true text eol=lf

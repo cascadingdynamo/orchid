@@ -39,9 +39,31 @@ export function expandPath(from: string, p: string): string {
   const home = homedir();
   const q = p.replace(/^~(?=\/|$)/, home).replace(/\$\{HOME\}|\$HOME\b/g, home);
   if (q.includes("$") || /[*?]/.test(q) || /\{[^}]*(,|\.\.)[^}]*\}/.test(q)) return UNKNOWN;
+  if (driveRelative(q)) return UNKNOWN;
+  const w = windowsPath(q);
   // Not normalised: `link/..` is the link target's parent, which only real() can tell.
-  if (path.isAbsolute(q)) return q;
-  return from === UNKNOWN ? UNKNOWN : from + path.sep + q;
+  if (path.isAbsolute(w)) return w;
+  return from === UNKNOWN ? UNKNOWN : windowsPath(from + path.sep + w);
+}
+
+/**
+ * On Windows, `C:foo` is relative to drive C's own current folder, which only the process that
+ * runs it knows: such a path cannot be judged ahead. Elsewhere `C:foo` is an ordinary name.
+ */
+export function driveRelative(p: string): boolean {
+  return process.platform === "win32" && /^[A-Za-z]:(?![\\/])/.test(p);
+}
+
+/**
+ * On Windows, a path as Git for Windows' bash writes it, in Windows' own form: `/c/Users/x` is
+ * `C:\Users\x` there (it is what bash's `pwd` prints), and `/` separates like `\`. Nothing else
+ * changes, `..` included. Elsewhere the path is returned as it is.
+ */
+export function windowsPath(p: string): string {
+  if (process.platform !== "win32") return p;
+  const drive = /^\/([a-zA-Z])(?=[\\/]|$)/.exec(p);
+  const q = drive ? `${drive[1]!.toUpperCase()}:${p.slice(2) || "/"}` : p;
+  return q.replace(/\//g, "\\");
 }
 
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "su"]);

@@ -2,6 +2,7 @@ import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, baseStart, placeTaken, streamPlaceName } from "../git/admin.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { worktreesRoot } from "../authority/sandbox.js";
+import { samePlace, tryReal } from "../authority/real-path.js";
 import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
 import { streamSandbox } from "../sandbox/sandbox.js";
 import { registerForgeShowCommands } from "./forge-show.js";
@@ -14,13 +15,13 @@ import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind } from "../le
 import { decisionTopic, writeDecision } from "../docs/lean.js";
 import { forgeProblem, projectForge, requireForge } from "../forge/forge.js";
 import { checkRoadmapDone, roadmapDoneLine } from "../streams/roadmap-done.js";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { checkWorktree } from "../git/check-worktree.js";
 import { activeReview, bindReviewer, evidenceLines } from "../streams/blind-review.js";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
-import { gitState, normalizePath } from "../git/worktrees.js";
+import { gitState, normalizePath, repoRelative } from "../git/worktrees.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe } from "../ledger/reconcile.js";
 import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES } from "../ledger/schema.js";
@@ -125,14 +126,7 @@ function describeReconcile(r) {
  * checks). Started from inside some other folder, such as a worktree, it stays there.
  */
 export function runLocation(p, cwd, taskId, streamId) {
-    const same = (a, b) => {
-        try {
-            return realpathSync(a) === realpathSync(b);
-        }
-        catch {
-            return path.resolve(a) === path.resolve(b);
-        }
-    };
+    const same = samePlace;
     const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root };
     if (streamId) {
         const stream = p.ledger.getStream(streamId);
@@ -684,7 +678,8 @@ export async function runCli(argv, deps) {
         let status = opts.status ?? (agent ? (opts.ref ? "planned" : "inbox") : "ready");
         let stream = opts.stream;
         if (!stream && opts.area) {
-            const rel = path.relative(open().paths.root, path.resolve(deps.cwd, opts.area)).split(path.sep).join("/");
+            const area = path.resolve(deps.cwd, opts.area);
+            const rel = repoRelative(open().paths.root, tryReal(area) ?? area);
             stream = open().ledger.listStreams().find((x) => takesNewWork(open().ledger, x) && ownsPath(x.owned_paths, rel))?.id;
         }
         if (stream && !open().ledger.getStream(stream))

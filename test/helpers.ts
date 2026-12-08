@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach } from "vitest";
 import type { Agent, Ledger } from "../src/ledger/ledger.js";
 import { recordSelfCheck } from "../src/ledger/selfcheck.js";
+import { closeDatabasesUnder } from "./open-databases.js";
 import type { Liveness, SessionProbe } from "../src/ledger/reconcile.js";
 
 const cleanups: (() => void)[] = [];
@@ -12,10 +13,25 @@ afterEach(() => {
   while (cleanups.length) cleanups.pop()!();
 });
 
+/**
+ * A fresh folder, removed after the test. Its path is the one spelling the OS reports
+ * (`realpathSync.native`): on Windows TEMP is often an 8.3 short name (`RUNNER~1`) that git and
+ * Orchid report in long form, so a test comparing against `path.join(dir, ...)` needs the long one.
+ */
 export function tempDir(prefix = "orchid-test-"): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), prefix)));
+  cleanups.push(() => removeDir(dir));
   return dir;
+}
+
+/**
+ * Remove a test's folder. Windows will not delete a file that is open, so first close every
+ * SQLite database the test left open inside it (test/open-databases.ts tracks them); the retries cover
+ * a child process that has exited but whose handles Windows has not released yet.
+ */
+export function removeDir(dir: string): void {
+  closeDatabasesUnder(dir);
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
 export function git(cwd: string, ...args: string[]): string {
@@ -39,7 +55,7 @@ export function tempRepo(): string {
 export function addWorktree(repo: string, name: string): string {
   const wt = path.join(path.dirname(repo), name);
   git(repo, "worktree", "add", "-q", "-b", `feat/${name}`, wt);
-  return realpathSync(wt);
+  return realpathSync.native(wt);
 }
 
 export class FakeSessionProbe implements SessionProbe {
@@ -56,4 +72,21 @@ export class FakeSessionProbe implements SessionProbe {
 export function selfChecked(ledger: Ledger, task: string): void {
   const mode = (n: number) => ({ text: `failure ${n}`, proof: `test ${n}` });
   recordSelfCheck(ledger, task, { doneWhen: [], failureModes: [mode(1), mode(2), mode(3)], docPromises: [] }, "test");
+}
+
+/**
+ * `p` written as a word in a bash command line. Agents' commands are bash on every OS (Git for
+ * Windows' bash on Windows), and bash reads an unquoted `\` as an escape, so a Windows path is
+ * written with `/` (C:/Users/...), which Git Bash and Windows both take.
+ */
+export function bashPath(p: string): string {
+  return process.platform === "win32" ? p.replace(/\\/g, "/") : p;
+}
+
+/**
+ * Orchid's CLI from source, as a child process: node runs tsx's own entry, because
+ * node_modules/.bin/tsx is a .cmd file on Windows, which only a shell can start.
+ */
+export function orchidSourceArgs(...argv: string[]): [string, string[]] {
+  return [process.execPath, [path.resolve("node_modules/tsx/dist/cli.mjs"), path.resolve("src/cli/main.ts"), ...argv]];
 }

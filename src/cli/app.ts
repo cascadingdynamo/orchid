@@ -2,6 +2,7 @@ import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, baseStart, placeTaken, streamPlaceName } from "../git/admin.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { worktreesRoot } from "../authority/sandbox.js";
+import { samePlace, tryReal } from "../authority/real-path.js";
 import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
 import { streamSandbox } from "../sandbox/sandbox.js";
 import { registerForgeShowCommands } from "./forge-show.js";
@@ -21,7 +22,7 @@ import { checkWorktree } from "../git/check-worktree.js";
 import { activeReview, bindReviewer, evidenceLines } from "../streams/blind-review.js";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
-import { gitState, normalizePath, type WorktreeSource } from "../git/worktrees.js";
+import { gitState, normalizePath, repoRelative, type WorktreeSource } from "../git/worktrees.js";
 import type { AgentPatch, Ledger, Task } from "../ledger/ledger.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../ledger/reconcile.js";
@@ -184,13 +185,7 @@ function describeReconcile(r: ReconcileResult): string[] {
  * checks). Started from inside some other folder, such as a worktree, it stays there.
  */
 export function runLocation(p: Project, cwd: string, taskId: string | undefined, streamId: string | undefined): { cwd: string; stream?: string; note?: string } {
-  const same = (a: string, b: string) => {
-    try {
-      return realpathSync(a) === realpathSync(b);
-    } catch {
-      return path.resolve(a) === path.resolve(b);
-    }
-  };
+  const same = samePlace;
   const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root };
   if (streamId) {
     const stream = p.ledger.getStream(streamId);
@@ -712,7 +707,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       let status = (opts.status as TaskStatus | undefined) ?? (agent ? (opts.ref ? "planned" : "inbox") : "ready");
       let stream: string | undefined = opts.stream;
       if (!stream && opts.area) {
-        const rel = path.relative(open().paths.root, path.resolve(deps.cwd, opts.area)).split(path.sep).join("/");
+        const area = path.resolve(deps.cwd, opts.area);
+        const rel = repoRelative(open().paths.root, tryReal(area) ?? area);
         stream = open().ledger.listStreams().find((x) => takesNewWork(open().ledger, x) && ownsPath(x.owned_paths, rel))?.id;
       }
       if (stream && !open().ledger.getStream(stream)) throw new Error(`No stream ${stream}`);

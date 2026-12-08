@@ -28,7 +28,7 @@ export function orchestratorPlace(root: string): string {
 
 function realOr(p: string): string {
   try {
-    return realpathSync(p);
+    return realpathSync.native(p);
   } catch {
     return path.resolve(p);
   }

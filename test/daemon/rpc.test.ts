@@ -58,6 +58,12 @@ async function project() {
 describe("agents act through the daemon", () => {
   it("listens at <project>/.orchid/run/agent.sock in a folder only the owner can open", async () => {
     const t = await project();
+    if (process.platform === "win32") {
+      // Windows has no Unix socket files or folder modes: the daemon listens on a named pipe
+      // named after the project instead, and nothing of this test's subject exists there.
+      expect(t.server.path).toMatch(/^\\\\\.\\pipe\\orchid-agent-[0-9a-f]{16}$/);
+      return;
+    }
     expect(t.server.path).toBe(path.join(t.repo, ".orchid", "run", "agent.sock"));
     expect(statSync(path.dirname(t.server.path)).mode & 0o777).toBe(0o700);
     expect(statSync(t.server.path).isSocket()).toBe(true);

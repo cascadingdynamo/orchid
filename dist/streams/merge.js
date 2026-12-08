@@ -1,6 +1,7 @@
 import { execGit } from "../git/daemon-git.js";
 import { isMainPlace } from "../git/admin.js";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { samePlace, tryReal } from "../authority/real-path.js";
 import path from "node:path";
 import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/attribution.js";
 import { effectiveMode } from "../ledger/modes.js";
@@ -368,9 +369,9 @@ export function mergeCallerProblem(ledger, root, env, cwd) {
     const session = env.ORCHID_SESSION_ID;
     if (session && ledger.listAgents().some((a) => a.role === "worker" && (a.session_id === session || a.id === session)))
         return "workers do not merge streams";
-    const top = git(cwd, ["rev-parse", "--show-toplevel"]);
-    const same = (a, b) => path.resolve(a) === path.resolve(b) || (existsSync(a) && existsSync(b) && realpathSync(a) === realpathSync(b));
-    if (top && !same(top, root) && !isMainPlace(top, root))
+    const raw = git(cwd, ["rev-parse", "--show-toplevel"]);
+    const top = raw ? (tryReal(raw) ?? raw) : raw;
+    if (top && !samePlace(top, root) && !isMainPlace(top, root))
         return `it runs from ${top}, not the main checkout ${root}`;
     return undefined;
 }
