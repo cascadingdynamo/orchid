@@ -5,6 +5,7 @@ import { loadConfig } from "../config.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { formatFinding, healthRuns, initialBaseline, measure, projectAreas, readBaseline, writeBaseline } from "../maintenance/health.js";
 import { healthRecord, metricBlocks, requestException, runHealthCheck, setSpike } from "../maintenance/ratchet.js";
+import { kindMix } from "../streams/spike.js";
 import { commitMessageProblem, runStandards } from "../maintenance/standards.js";
 import { formatSweep, runSweep, sweepCandidates } from "../maintenance/sweep.js";
 import { runLocation } from "./app.js";
@@ -118,15 +119,19 @@ export function registerMaintenanceCommands(program, ctx) {
     const task = program.commands.find((c) => c.name() === "task");
     task
         ?.command("spike <id>")
-        .description("Mark a task as a spike: exploratory work that skips the ratchets, but cannot merge to main until they pass.")
+        .description("Mark a task as a spike: short exploration whose code never lands on main (no push, no PR, no merge); it skips the ratchets.")
         .option("--off", "make it a normal task again")
         .action((id, opts) => {
         const p = ctx.open();
-        if (!p.ledger.getTask(id))
+        const t = p.ledger.getTask(id);
+        if (!t)
             throw new Error(`No task with id ${id}`);
+        const mixed = t.stream_id ? kindMix(p.ledger, t.stream_id, [{ task: id, spike: !opts.off }]) : undefined;
+        if (mixed)
+            throw new Error(`Refused: ${mixed}`);
         setSpike(p.ledger, id, !opts.off);
         ctx.refresh();
-        deps.out(opts.off ? `${id} is a normal task again.` : `${id} is a spike: no ratchets until its stream merges, when they must pass.`);
+        deps.out(opts.off ? `${id} is a normal task again.` : `${id} is a spike: no ratchets, and its stream never lands on main.`);
     });
     program
         .command("sweep")

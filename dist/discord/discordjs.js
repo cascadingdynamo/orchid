@@ -552,6 +552,12 @@ export class DiscordJsChatClient {
     async postFileInThread(threadId, content, file) {
         await (await this.thread(threadId)).send({ content, files: [{ attachment: file.path, name: file.name }], allowedMentions: { parse: [] } });
     }
+    async uploadLimit(channelId) {
+        const channel = await this.client.channels.fetch(channelId);
+        const tier = channel && "guild" in channel ? channel.guild?.premiumTier : undefined;
+        // Discord's limits by server boost level: 10 MB, then 50 MB at level 2 and 100 MB at level 3.
+        return tier === undefined ? undefined : tier >= 3 ? 100 * 1048576 : tier === 2 ? 50 * 1048576 : 10 * 1048576;
+    }
     async postFilesInThread(threadId, content, files, options) {
         const sent = await (await this.thread(threadId)).send({
             content,
