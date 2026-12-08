@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -6,7 +7,7 @@ import { asAgentCall, noteOwnerWrite, takeOwnerWrite, watching } from "../../src
 import { runThroughDaemon, sendsToDaemon } from "../../src/cli/agent-client.js";
 import { startDaemon } from "../../src/daemon.js";
 import { agentCliHandler, agentEnv } from "../../src/daemon/agent-call.js";
-import { agentSocketPath, DAEMON_DOWN, EXIT_DAEMON_DOWN, serveAgents, type AgentServer } from "../../src/daemon/rpc.js";
+import { agentSocketPath, callIdentity, DAEMON_DOWN, EXIT_DAEMON_DOWN, serveAgents, type AgentServer, type CallIdentity, type ServeOptions } from "../../src/daemon/rpc.js";
 import { localExec, withProjectExec, type ProjectExec } from "../../src/jobs/exec.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
@@ -35,7 +36,7 @@ function spyExec(): ProjectExec & { ran: { command: string; cwd: string }[] } {
 async function project() {
   const repo = tempRepo();
   const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
-  const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs, jobPollMs: 10 }));
+  const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs, jobPollMs: 10 }), { sharedClaims: true });
   servers.push(server);
   const exec = spyExec();
   const agent = async (argv: string[], env: NodeJS.ProcessEnv = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-1" }, o: { stdin?: string; cwd?: string } = {}) => {
@@ -311,5 +312,77 @@ describe("agents act through the daemon", () => {
       await daemon.stop();
     }
     expect(existsSync(socket)).toBe(false);
+  });
+});
+
+describe("a socket's identity (#106)", () => {
+  /** A fresh socket path: a file in a new folder, or a named pipe on Windows. */
+  const freshSocket = () => (process.platform === "win32" ? `\\\\.\\pipe\\orchid-test-${randomUUID()}` : path.join(tempDir(), "run", "s.sock"));
+  /** A socket in its own folder whose handler records who each call ran as. */
+  async function recording(options: ServeOptions) {
+    const seen: CallIdentity[] = [];
+        const server = await serveAgents(
+      freshSocket(),
+      async (call) => {
+        seen.push(call.identity);
+        return 0;
+      },
+      options,
+    );
+    servers.push(server);
+    const call = (env: NodeJS.ProcessEnv) => runThroughDaemon(["status"], { cwd: tempDir(), env: { ORCHID_DAEMON_SOCKET: server.path, ...env }, out: () => {}, err: () => {} });
+    return { server, seen, call };
+  }
+  const A = { role: "worker", session: "s-A", agent: "A", task: "T1" };
+
+  it("runs every call on A's socket as A, whoever the call claims to be", async () => {
+    const t = await recording({ bound: A });
+    await t.call({ ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "s-B", ORCHID_AGENT_ID: "B", ORCHID_TASK_ID: "T2" });
+    await t.call({ ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch" });
+    await t.call({});
+    expect(t.seen).toEqual([A, A, A]);
+  });
+
+  it("keeps the client's held queue slot on a bound socket: that says where it runs, not who it is", async () => {
+    const t = await recording({ bound: A });
+    await t.call({ ORCHID_JOB_HELD: "1", ORCHID_ROLE: "orchestrator" });
+    expect(t.seen).toEqual([{ ...A, jobHeld: true }]);
+  });
+
+  it("looks the session up at each call and runs a call whose session is gone as a nameless worker", async () => {
+    let current: CallIdentity | undefined = A;
+    const t = await recording({ bound: () => current });
+    await t.call({ ORCHID_ROLE: "orchestrator" });
+    current = undefined;
+    await t.call({ ORCHID_ROLE: "orchestrator", ORCHID_AGENT_ID: "A" });
+    expect(t.seen).toEqual([A, { role: "worker" }]);
+  });
+
+  it("never gives a call on an unbound socket the orchestrator's rights or a name", async () => {
+    const t = await recording({});
+    await t.call({ ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch", ORCHID_AGENT_ID: "B" });
+    expect(t.seen).toEqual([{ role: "worker" }]);
+    expect(callIdentity({ role: "orchestrator", session: "s" }, {})).toEqual({ role: "worker" });
+  });
+
+  it("refuses the orchestrator's commands on an unbound socket, whatever the call claims", async () => {
+    const repo = tempRepo();
+    const server = await serveAgents(freshSocket(), agentCliHandler(repo, { jobs: new JobQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }));
+    servers.push(server);
+    const err: string[] = [];
+    const code = await runThroughDaemon(["stream", "merge", "nope"], { cwd: repo, env: { ORCHID_DAEMON_SOCKET: server.path, ORCHID_ROLE: "orchestrator" }, out: () => {}, err: (t) => err.push(t) });
+    expect(code).not.toBe(0);
+    expect(err.join("\n")).toMatch(/workers do not merge streams/);
+  });
+
+  it("is either bound or shared, never both", async () => {
+    await expect(serveAgents(freshSocket(), async () => 0, { bound: A, sharedClaims: true })).rejects.toThrow(/either bound/);
+  });
+
+  it.skipIf(process.platform === "win32")("makes a session's socket 0600 in a folder only the owner can open, and refuses a path too long for a Unix socket", async () => {
+    const t = await recording({ bound: A });
+    expect(statSync(path.dirname(t.server.path)).mode & 0o777).toBe(0o700);
+    expect(statSync(t.server.path).mode & 0o777).toBe(0o600);
+    await expect(serveAgents(path.join(tempDir(), "x".repeat(100), "s.sock"), async () => 0, { bound: A })).rejects.toThrow(/too long for a Unix socket/);
   });
 });
