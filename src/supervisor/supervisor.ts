@@ -24,7 +24,7 @@ import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
-import { actorRuns, idleRefusal, idleState, isIdle, isPaused, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, type PausedWork } from "../actors/index.js";
+import { actorRuns, idleHolds, idleRefusal, idleState, isFixWork, isIdle, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, type PausedWork } from "../actors/index.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, ToolPermission, UsageLimitInfo } from "./session.js";
 import { approve, backupTick, before, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
@@ -497,7 +497,7 @@ export class Supervisor {
       canUseTool: async (tool, input, ctx) => {
         const who = ctx.agentId ?? "orchestrator";
         // Idle is enforced here, not left to the orchestrator's restraint: no new workers.
-        if ((tool === "Agent" || tool === "Task") && isIdle(this.ledger)) {
+        if ((tool === "Agent" || tool === "Task") && idleHolds(this.ledger, true)) {
           const reason = idleRefusal("starting a worker", config.hookCommand);
           this.ledger.logEvent("idle.refused", { tool, agent: who }, "supervisor");
           return { allow: false, message: reason };
@@ -962,7 +962,9 @@ export class Supervisor {
     this.idleTold = !!idle;
     const cmd = this.options.config.hookCommand;
     this.sendFromHuman(
-      idle
+      idle?.by === ROADMAP_DONE
+        ? `Orchid: Idle is on (roadmap done). ${roadmapDoneBrief(cmd)}`
+        : idle
         ? `Orchid: Idle is on (turned on by ${idle.by}). Keep answering the owner, with the context you have. Start no development: Orchid refuses new streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs. Running work finishes. When the owner asks for work, file it with \`${cmd} task add\` (it goes to the inbox) and say it waits for resume.`
         : `Orchid: Idle is off; development continues. Check \`${cmd} status\` and the inbox items filed while idle, then carry on.`,
     );
@@ -1307,7 +1309,9 @@ export class Supervisor {
         const agent = ledger.getAgent(String(e.payload.id));
         if (!agent || agent.role !== "worker") continue;
         // A fresh agent is new development: in Idle the task waits, and resuming picks it up.
-        if (isIdle(ledger)) {
+        // When the roadmap is done, a fix task still gets one.
+        const failedTask = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
+        if (idleHolds(ledger, !!failedTask && isFixWork(failedTask))) {
           trace(ledger, "supervisorTimer", `${agent.id} ${to.status}${agent.task_id ? ` on ${agent.task_id}` : ""}; no fresh agent while Orchid is idle`);
           continue;
         }

@@ -301,9 +301,7 @@ export class Ledger {
   constructor(file: string, options: LedgerOptions = {}) {
     this.file = file === ":memory:" ? file : path.resolve(file);
     if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
-    this.db = new Database(file);
-    this.db.pragma("journal_mode = WAL");
-    this.db.pragma("busy_timeout = 5000");
+    this.db = new Database(file, { busyTimeoutMs: 5000 });
     this.db.pragma("foreign_keys = ON");
     migrate(this.db, undefined, file === ":memory:" ? undefined : (from) => backupLedger(this.db, file, from));
     this.now = options.now ?? (() => new Date());

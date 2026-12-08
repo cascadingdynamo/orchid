@@ -58,9 +58,23 @@ function save(ledger: Ledger, list: PendingRelease[]): void {
   ledger.setSetting(KEY, JSON.stringify(list));
 }
 
+function inFlight(p: PendingRelease): boolean {
+  return p.status === "open" || p.status === "merged";
+}
+
+/**
+ * The entry for this release in a fresh read of the list. A tag is not an identity: a release
+ * whose PR was closed and rerun leaves a cancelled entry with the same tag before the live one,
+ * so entries are told apart by their PR, never by tag alone.
+ */
+export function pendingByPr(list: PendingRelease[], pr: number): PendingRelease | undefined {
+  const mine = list.filter((x) => x.pr === pr);
+  return mine.find(inFlight) ?? mine.at(-1);
+}
+
 /** The release whose PR is open or merged but not yet tagged: only one at a time. */
 export function releaseInFlight(ledger: Ledger): PendingRelease | undefined {
-  return pendingReleases(ledger).find((p) => p.status === "open" || p.status === "merged");
+  return pendingReleases(ledger).find(inFlight);
 }
 
 /** Why a new release may not start yet: one is still waiting on its PR. */
@@ -177,9 +191,10 @@ export interface CompleteEnv {
  */
 export async function completeReleases(env: CompleteEnv): Promise<string[]> {
   const out: string[] = [];
-  for (const tag of pendingReleases(env.ledger).filter((p) => p.status === "open" || p.status === "merged").map((p) => p.tag)) {
+  for (const pr of pendingReleases(env.ledger).filter(inFlight).map((p) => p.pr)) {
     const list = pendingReleases(env.ledger);
-    const p = list.find((x) => x.tag === tag)!;
+    const p = pendingByPr(list, pr);
+    if (!p || !inFlight(p)) continue;
     let line: string;
     try {
       line = await advance(env, p, () => save(env.ledger, list));
@@ -238,6 +253,8 @@ async function releaseCommitOnMain(env: CompleteEnv, p: PendingRelease, mainRef:
 
 async function tagAndPublish(env: CompleteEnv, p: PendingRelease): Promise<string> {
   const { shell, root, config, ledger } = env;
+  // Only a merged release is tagged: a cancelled (or finished) one must never reach the tag.
+  if (p.status !== "merged") throw new Error(`Release ${p.tag} (PR #${p.pr}) is ${p.status}, so it is not tagged.`);
   const remote = remoteOf(config);
   const base = baseOf(config);
   // The tag goes only on a commit on main as the forge has it (#89), never on what refs here say.

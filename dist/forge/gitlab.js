@@ -1,3 +1,4 @@
+import { getIssue, isNotFound } from "../github/issues.js";
 import { execRunner, firstLine } from "./cli.js";
 import { OPEN_THREADS } from "./pulls.js";
 /**
@@ -80,13 +81,8 @@ export class GlabIssueSource {
     async create(title, body, labels, milestone) {
         return glIssue((await this.gl.api("POST", `${this.gl.project}/issues`, { title, description: body, labels: labels.join(","), milestone_id: milestone })));
     }
-    async get(number) {
-        try {
-            return glIssue((await this.gl.api("GET", `${this.gl.project}/issues/${number}`)));
-        }
-        catch {
-            return undefined;
-        }
+    async get(number, opts = {}) {
+        return getIssue(async () => glIssue((await this.gl.api("GET", `${this.gl.project}/issues/${number}`))), opts.strict);
     }
     async update(number, patch) {
         const fields = {
@@ -238,7 +234,7 @@ export class GlabPullRequests {
             r = (await this.gl.api("GET", `${this.gl.project}/repository/branches/${encodeURIComponent(branch)}`));
         }
         catch (err) {
-            if (/404|Not Found/i.test(String(err.stderr ?? err.message)))
+            if (isNotFound(err))
                 return undefined;
             throw err;
         }

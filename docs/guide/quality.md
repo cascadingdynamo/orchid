@@ -27,6 +27,31 @@ blocking `selfcheck` (the refusal names the warnings too).
 `orchid gates show` lists the modes, and the board shows them. `orchid gates report` says
 which gates still fire and which streams are ready for block mode.
 
+## Tests and memory
+
+Tests, builds and checks run through `orchid run`, which waits for a slot in its kind's pool
+(`pools` in [the configuration](configuration.md)). The slots are the most that run at once.
+Fewer run when memory is short:
+
+- Each run's peak memory is measured and kept per kind in the machine-wide queue: how far free
+  memory fell below where it was when the run started, read every second.
+- While another job of the same pool is running, the next job of a kind starts only when free
+  memory is at least the kind's peak (the highest of its last 5 measured runs) plus `headroomMb`
+  (default 1024) for your own use. With nothing of its pool running it starts as before, so a high
+  reading slows the queue but never stops it. A kind with no measured run waits only for its
+  `minFreeMb`, as before. If it waits past `maxWaitMinutes`, it gives up saying it lacked memory.
+- A job held for memory says so once in its own output, and as one line in `orchid run --queue`,
+  `orchid status` and the dashboard: "waiting for 1.8 GB free".
+
+The measurement reads the system's free memory (`os.freemem`: available memory on Linux and
+Windows). On macOS it counts only free pages, so the cache looks used and nearly every second job
+would be held: there the measured peak is recorded but not used, and a kind waits only for its
+`minFreeMb`. The reading works the same everywhere and needs no
+per-process lookup, but whatever else grows during a run counts too, other jobs included, so
+peaks err high; a run shorter than one reading records none. `orchid doctor` recommends
+`pools.test` from CPU threads and memory (half the CPU threads, 4 GB a run after 4 GB for you): a heuristic,
+not a measurement.
+
 ## Code health: budgets and ratchets
 
 Each metric in `health.metrics` has an on switch and a budget: `fileLines` and `complexity`

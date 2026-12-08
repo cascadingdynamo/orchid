@@ -22,8 +22,29 @@ const { DatabaseSync } = loadSqlite();
 export default class Database {
     raw;
     savepoints = 0;
-    constructor(file) {
+    /**
+     * With `shared` (a file several processes open at once), the busy timeout is set first, then WAL
+     * is turned on. Switching a file to WAL needs an exclusive lock, and SQLite answers "database is
+     * locked" at once, without its busy wait, when two openers each hold a read lock and want it; so
+     * the switch is retried until the timeout, as the busy wait would have.
+     */
+    constructor(file, shared) {
         this.raw = new DatabaseSync(file);
+        if (shared) {
+            this.pragma(`busy_timeout = ${shared.busyTimeoutMs}`);
+            const deadline = Date.now() + shared.busyTimeoutMs;
+            for (;;) {
+                try {
+                    this.pragma("journal_mode = WAL");
+                    break;
+                }
+                catch (err) {
+                    if (!/database is locked|busy/i.test(err.message) || Date.now() >= deadline)
+                        throw err;
+                    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 + Math.random() * 40);
+                }
+            }
+        }
     }
     prepare(sql) {
         return this.raw.prepare(sql);
