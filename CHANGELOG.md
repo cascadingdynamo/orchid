@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0 - 2026-12-08
+
+### Added
+
+- **idle:** Orchid stops by itself when the roadmap is done (#172) (630bea6)
+- **review:** Independent review before merge for critical areas (#110) (#181) (4483dc8)
+- **dashboard:** Redesigned dashboard with owner-only actions (#161, #23) (#189) (085e28b)
+- **harness:** Mechanisms earn their place, rules 4–9 (#103) (#192) (ef91e1c)
+- **daemon:** Bound socket identity and one-session sandbox plan (#106 steps 1–3) (#194) (439c46f)
+- **forge:** Orchid uses a narrow GitHub token from the secrets file (#80) (#200) (ca994ff)
+
+### Fixed
+
+- Windows tests green (#16) (#157) (b86ccaf)
+- **release:** Bump every version file and test the bumped tree (#190) (9285246)
+- **supervisor:** Timers stop before the ledger closes; tests fail on leaked handles (#178) (#197) (3a8a39a)
+
 ## 0.1.0 - 2026-12-08
 
 ### Added
