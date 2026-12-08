@@ -112,7 +112,8 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     writeFileSync(path.join(wt, "a.txt"), "two\n");
     const edited = backupNow(repo, wt, { now: new Date(Date.now() + 6000) })!;
     expect(edited.stored).toBe(true);
-    expect(snapshotChanges(repo, edited.commit)).toEqual([{ path: "a.txt", status: "M" }]);
+    // Only a.txt: under core.autocrlf on Windows every converted tracked file also counts as M (#320).
+    expect(snapshotChanges(repo, edited.commit).filter((c) => c.path === "a.txt")).toEqual([{ path: "a.txt", status: "M" }]);
     // Rewritten with the same bytes: the same tree, nothing stored.
     writeFileSync(path.join(wt, "a.txt"), "two\n");
     expect(backupNow(repo, wt, { now: new Date(Date.now() + 8000) })!.stored).toBe(false);
