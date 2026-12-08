@@ -57,7 +57,7 @@ export function buildOrchestratorPrompt(project, config) {
     parts.push("", "## Project files", "", `- Roadmap: ${rel(config.roadmap)}`);
     for (const rule of config.rules)
         parts.push(`- Rules: ${rel(rule)}`);
-    const streams = project.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
+    const streams = project.ledger.listStreams({ open: true });
     if (streams.length) {
         parts.push("", "## Streams", "");
         for (const x of streams) {

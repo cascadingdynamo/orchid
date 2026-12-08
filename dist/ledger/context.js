@@ -1,5 +1,5 @@
 import { taskFromRow } from "./ledger.js";
-import { TASK_STATUSES } from "./schema.js";
+import { STREAM_STATUSES, TASK_STATUSES } from "./schema.js";
 import { taskOrder } from "./rank.js";
 /**
  * Bounded initial context (#247, docs/decisions/2026-12-08-bounded-initial-context.md): what a fresh
@@ -18,27 +18,32 @@ export const CONTEXT_TASK_CAP = 60;
 export const RECENT_FINISHED = 10;
 const FINISHED = "('done', 'dropped')";
 const CLOSED_STREAM = "('merged', 'dropped')";
-const SELECTION = `
-  WITH active AS (SELECT id FROM tasks WHERE status NOT IN ${FINISHED}),
+/** Unfinished statuses as a list, not NOT IN, so SQLite reads them through the tasks_status index. */
+const UNFINISHED = `(${TASK_STATUSES.filter((s) => s !== "done" && s !== "dropped").map((s) => `'${s}'`).join(", ")})`;
+const OPEN_STREAM = `(${STREAM_STATUSES.filter((s) => s !== "merged" && s !== "dropped").map((s) => `'${s}'`).join(", ")})`;
+// Each part reads through an index (schema migration 9), so none scans all of history:
+// tasks_status for unfinished tasks, streams_status and tasks_stream for built work, and
+// tasks_updated for the recent ones (`+` keeps SQLite off the status index where that would scan history).
+// CROSS JOIN makes the few picked ids drive the lookup of their rows, not a walk over every task.
+/** Exported for the test that checks it reads through indexes. */
+export const SELECTION_SQL = `
+  WITH active AS (SELECT id, depends_on FROM tasks WHERE status IN ${UNFINISHED}),
   built AS (
-    SELECT t.id FROM tasks t JOIN streams s ON s.id = t.stream_id
-    WHERE t.status = 'done' AND s.status NOT IN ${CLOSED_STREAM}
+    SELECT t.id FROM streams s JOIN tasks t ON t.stream_id = s.id
+    WHERE s.status IN ${OPEN_STREAM} AND +t.status = 'done'
       AND NOT EXISTS (SELECT 1 FROM kv WHERE kv.key = 'work.landed:' || t.id AND kv.value != '')
   ),
-  deps AS (
-    SELECT DISTINCT d.value AS id FROM tasks a, json_each(a.depends_on) d
-    WHERE a.status NOT IN ${FINISHED} AND json_valid(a.depends_on)
-  ),
-  recent AS (SELECT id FROM tasks WHERE status IN ${FINISHED} ORDER BY updated_at DESC, seq DESC LIMIT ?),
+  deps AS (SELECT DISTINCT d.value AS id FROM active a, json_each(a.depends_on) d WHERE json_valid(a.depends_on)),
+  recent AS (SELECT id FROM tasks WHERE +status IN ${FINISHED} ORDER BY updated_at DESC, rowid DESC LIMIT ?),
   picked AS (
     SELECT id, 1 AS grp FROM active UNION ALL SELECT id, 2 FROM built
     UNION ALL SELECT id, 3 FROM deps UNION ALL SELECT id, 4 FROM recent
   )
-  SELECT t.*, MIN(p.grp) AS grp FROM picked p JOIN tasks t ON t.id = p.id GROUP BY t.id`;
+  SELECT t.*, MIN(p.grp) AS grp FROM picked p CROSS JOIN tasks t ON t.id = p.id GROUP BY p.id`;
 /** The tasks a fresh session sees, the count past the cap, and the history in counts. */
 export function contextTasks(ledger, options = {}) {
     const cap = options.cap ?? CONTEXT_TASK_CAP;
-    const rows = ledger.db.prepare(SELECTION).all(options.recent ?? RECENT_FINISHED);
+    const rows = ledger.db.prepare(SELECTION_SQL).all(options.recent ?? RECENT_FINISHED);
     const picked = rows.map((r) => {
         const { grp, ...row } = r;
         return { grp, task: taskFromRow(row) };
@@ -95,7 +100,7 @@ export function listTaskPage(ledger, q) {
         params.push(...q.status);
     }
     else if (!q.all)
-        where.push(`status NOT IN ${FINISHED}`);
+        where.push(`status IN ${UNFINISHED}`);
     if (q.milestone !== undefined) {
         where.push("milestone = ?");
         params.push(q.milestone);

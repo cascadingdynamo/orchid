@@ -5,8 +5,9 @@ import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/appli
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { AGENT_ROLES, AGENT_STATUSES, RISKS, SEVERITIES, STREAM_STATUSES, TASK_STATUSES, TERMINAL_AGENT_STATUSES, migrate, } from "./schema.js";
-/** The finished agent statuses as an SQL list (fixed strings from the schema, never input). */
+/** The finished and the active agent statuses as SQL lists (fixed strings from the schema, never input). */
 const TERMINAL_IN = TERMINAL_AGENT_STATUSES.map((s) => `'${s}'`).join(", ");
+const ACTIVE_IN = AGENT_STATUSES.filter((s) => !TERMINAL_AGENT_STATUSES.includes(s)).map((s) => `'${s}'`).join(", ");
 const AGENT_PATCH_FIELDS = ["task_id", "worktree_path", "branch", "session_id", "pid", "status", "last_summary", "stream_id", "kind"];
 function assertOneOf(value, allowed, what) {
     if (!allowed.includes(value)) {
@@ -126,7 +127,7 @@ export class Ledger {
     }
     /** Every agent, or with `active` only those not done, failed or abandoned (bounded by the work in flight). */
     listAgents(options = {}) {
-        const where = options.active ? `WHERE status NOT IN (${TERMINAL_IN})` : "";
+        const where = options.active ? `WHERE status IN (${ACTIVE_IN})` : "";
         return this.db.prepare(`SELECT * FROM agents ${where} ORDER BY started_at, id`).all();
     }
     /** How many agents have finished (done, failed or abandoned), counted in SQL. */
@@ -474,8 +475,10 @@ export class Ledger {
         const row = this.db.prepare("SELECT * FROM streams WHERE id = ?").get(id);
         return row ? parseStream(row) : undefined;
     }
-    listStreams() {
-        return this.db.prepare("SELECT * FROM streams ORDER BY created_at, id").all().map(parseStream);
+    /** Every stream, or with `open` only those not merged or dropped (through the streams_status index). */
+    listStreams(options = {}) {
+        const where = options.open ? `WHERE status IN (${STREAM_STATUSES.filter((s) => s !== "merged" && s !== "dropped").map((s) => `'${s}'`).join(", ")})` : "";
+        return this.db.prepare(`SELECT * FROM streams ${where} ORDER BY created_at, id`).all().map(parseStream);
     }
     // ---- runs ---------------------------------------------------------------
     startRun(input) {
