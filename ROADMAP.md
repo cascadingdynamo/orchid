@@ -155,6 +155,15 @@ Done when: #107's first-version Done when is met and the results are published i
 Subscription stays the default. With `allowApiBilling`, a spending budget per project (and per account across projects) pauses Orchid through the existing pause path when reached, tells the owner once, and resumes on the owner's word or at the next budget period.
 Done when: #142's Done when has tests and the issue is closed.
 
+### Windows and macOS CI blocking (#16, #118)
+
+The owner's deadline: by the end of this phase, the Windows and macOS jobs pass and are blocking.
+Done when: `continue-on-error` is gone from `.github/workflows/ci.yml` for both, and both are required checks in the main ruleset.
+
+## G. Look and dashboard
+
+The owner split this from phase F on 2026-12-07 because F ran long. The CI deadline stays at the end of F.
+
 ### Use the Orchid brand kit (#23)
 
 Apply the brand kit to the repo assets, README, dashboard, Discord and plugin, so Orchid looks the same everywhere.
@@ -174,8 +183,3 @@ Done when: #163's Done when has tests and the issue is closed.
 
 The owner can act from the page (answer a question, approve, pause and resume) when Discord is off and they don't want the CLI. Actions go through the same layer as Discord's buttons, need a session secret and an origin check, and dangerous ones confirm first. Comes with or after #163, since both need login.
 Done when: #167's Done when has tests and the issue is closed.
-
-### Windows and macOS CI blocking (#16, #118)
-
-The owner's deadline: by the end of this phase, the Windows and macOS jobs pass and are blocking.
-Done when: `continue-on-error` is gone from `.github/workflows/ci.yml` for both, and both are required checks in the main ruleset.
