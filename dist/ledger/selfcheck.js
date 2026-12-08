@@ -159,11 +159,21 @@ export function selfCheckProblems(check, doneWhen, changedDocs) {
         problems.push(`these changed docs have no promise pinned by a test (or "no promise changed: <why>"): ${unpinned.join(", ")}`);
     return problems;
 }
+/**
+ * The docs changed on the branch whose promises the self-check pins, and why they can't be known
+ * when git can't list them (#293). The done gate and `orchid task selfcheck` both read it.
+ */
+export function changedPromiseDocs(cwd, base) {
+    const changed = branchFiles(cwd, base);
+    return { docs: (changed.files ?? []).filter(isPromiseDoc), ...(changed.problem ? { problem: `Orchid can't tell which docs changed: ${changed.problem}` } : {}) };
+}
+/** What still keeps a self-check from complete, with the changed docs' problem first. */
+export function selfCheckProblemsAt(check, doneWhen, changed) {
+    return [...(changed.problem ? [changed.problem] : []), ...selfCheckProblems(check, doneWhen, changed.docs)];
+}
 /** The done gate's self-check rule. */
 export function selfCheckGate(ledger, task, cwd, base) {
-    const changed = branchFiles(cwd, base);
-    const docs = (changed.files ?? []).filter(isPromiseDoc);
-    const problems = [...selfCheckProblems(selfCheck(ledger, task.id), taskDoneWhen(ledger, task), docs), ...(changed.problem ? [`Orchid can't tell which docs changed: ${changed.problem}`] : [])];
+    const problems = selfCheckProblemsAt(selfCheck(ledger, task.id), taskDoneWhen(ledger, task), changedPromiseDocs(cwd, base));
     if (!problems.length)
         return undefined;
     return { ok: false, gate: "selfcheck", reason: `${task.id}'s self-check is not complete: ${problems.join("; ")}. Write it and record it: orchid task selfcheck ${task.id} --file <file> (orchid task selfcheck ${task.id} --template prints one to fill in).` };

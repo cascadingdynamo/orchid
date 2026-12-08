@@ -1,7 +1,7 @@
 import { apiStatusLines } from "../streams/spend.js";
 import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, baseStart, placeTaken, streamPlaceName } from "../git/admin.js";
-import { verifiedBase } from "../authority/real-base.js";
+import { baseNames, haveCommit, realBase, verifiedBase } from "../authority/real-base.js";
 import { worktreesRoot } from "../authority/sandbox.js";
 import { samePlace, tryReal } from "../authority/real-path.js";
 import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
@@ -1456,7 +1456,10 @@ export async function runCli(argv, deps) {
         // Protected files on the branch: the owner is asked now, not only when it would merge.
         const branch = env.ledger.getStream(name)?.branch;
         const head = pr.headSha ?? (branch ? `refs/heads/${branch}` : undefined);
-        const guarded = head ? protectedHold(env.ledger, env.root, env.config, name, { number: pr.number, headSha: head }) : {};
+        // Against the forge's base when it can be read and is here: the local refs are agent-writable.
+        const real = head ? await realBase(env.root, env.config, env.pulls) : undefined;
+        const baseSha = real && "sha" in real && !haveCommit(env.root, baseNames(env.config), real.sha) ? real.sha : undefined;
+        const guarded = head ? protectedHold(env.ledger, env.root, env.config, name, { number: pr.number, headSha: head, baseSha }) : {};
         if (guarded.hold)
             deps.err(`PR #${pr.number}: ${guarded.hold}`);
         deps.out(`${created ? "Opened" : "Updated"} PR #${pr.number} for ${name}: ${pr.url}`);

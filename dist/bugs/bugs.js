@@ -220,10 +220,6 @@ export function branchFiles(cwd, base = "main") {
         return { problem: `git could not list the files this branch changes since ${mergeBase.slice(0, 7)}` };
     }
 }
-/** Files changed on the task's branch since it left the main line, or undefined when not known. */
-export function changedSinceBase(cwd, base = "main") {
-    return branchFiles(cwd, base).files;
-}
 /** The extra done-gate rule for a bug's root-cause task: a test file changed on its branch. */
 export function regressionTestCheck(ledger, config, task, cwd) {
     const bug = bugForTask(ledger, task.id);

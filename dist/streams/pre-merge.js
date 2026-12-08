@@ -30,17 +30,21 @@ export function changedAgainstBase(root, config, headSha, baseSha) {
     const diff = from ? gitOut(root, ["diff", "--name-only", "--no-renames", from, headSha]) : "";
     return { base, from, names: (diff ?? "").split("\n").filter(Boolean), ...(diff === undefined ? { diffFailed: true } : {}) };
 }
+/** What to do about a hold whose git objects can't be read (#308). */
+export const REFETCH = "Run `git fsck` to see what is missing, or fetch the branch again; Orchid tries again on its own.";
 /**
- * Why the files a branch changes are not known, or undefined when they are: no base, no branch
- * point, or a diff git could not list (#293). A hold that reads the changed files fails closed on it.
+ * Why the files a branch changes are not known, and what to do about it, or undefined when they
+ * are: no base, no branch point, or a diff git could not list (#293). A hold that reads the
+ * changed files fails closed on it.
  */
 export function unknownChanges(config, headSha, c) {
+    const base = baseOf(config);
     if (!c.base)
-        return `there is no ${baseOf(config)} to compare it with`;
+        return { why: `there is no ${base} to compare it with`, fix: `Fetch ${base} from ${remoteOf(config)}; Orchid tries again on its own.` };
     if (!c.from)
-        return `where ${headSha.slice(0, 7)} left ${baseOf(config)} can't be found`;
+        return { why: `where ${headSha.slice(0, 7)} left ${base} can't be found`, fix: `Fetch ${base} and the branch again, or merge ${base} into the branch; Orchid tries again on its own.` };
     if (c.diffFailed)
-        return `git could not list the files ${headSha.slice(0, 7)} changes since ${c.from.slice(0, 7)}`;
+        return { why: `git could not list the files ${headSha.slice(0, 7)} changes since ${c.from.slice(0, 7)}`, fix: REFETCH };
     return undefined;
 }
 const MAP = "docs/doc-map.json";
@@ -61,11 +65,11 @@ function mapAt(root, rev) {
     try {
         const areas = JSON.parse(text).areas ?? [];
         if (!Array.isArray(areas))
-            return { areas: [], problem: `${MAP} at ${at} has no list of areas` };
+            return { areas: [], problem: `${MAP} at ${at} has no list of areas`, broken: true };
         return { areas: areas };
     }
     catch (err) {
-        return { areas: [], problem: `${MAP} at ${at} does not parse (${err.message})` };
+        return { areas: [], problem: `${MAP} at ${at} does not parse (${err.message})`, broken: true };
     }
 }
 /** The review fields (and the code of before-merge areas) of a map: a change to them is critical. */
@@ -77,19 +81,19 @@ const reviewShape = (areas) => JSON.stringify(areas.filter((a) => a.review !== u
  * is read (#110). A branch that changes a
  * `review` field (or a before-merge area's code globs) touches a critical area itself. It fails
  * closed: when the base, the branch point, the changed files or the base's map can't be read,
- * `problem` says why.
+ * `problem` says why and `fix` what to do.
  */
 export function criticalAreasTouched(root, config, headSha, baseSha) {
     if (!baseSha)
-        return { areas: [], problem: `the forge's head of ${baseOf(config)} is not known` };
+        return { areas: [], problem: `the forge's head of ${baseOf(config)} is not known`, fix: "Check that Orchid can reach the forge; it tries again on its own." };
     const changed = changedAgainstBase(root, config, headSha, baseSha);
     const { base, from, names } = changed;
     const unknown = unknownChanges(config, headSha, changed);
     if (unknown || !base || !from)
-        return { from, areas: [], problem: unknown };
+        return { from, areas: [], problem: unknown?.why, fix: unknown?.fix };
     const map = mapAt(root, base);
     if (map.problem)
-        return { from, areas: [], problem: map.problem };
+        return { from, areas: [], problem: map.problem, fix: map.broken ? `Fix ${MAP} on ${baseOf(config)}; Orchid tries again on its own.` : REFETCH };
     const areas = map.areas.filter((a) => a.review === "before-merge" && names.some((f) => ownsPath(a.code ?? [], f))).map((a) => a.name);
     if (names.includes(MAP)) {
         const before = mapAt(root, from);
@@ -107,8 +111,12 @@ export const ROUNDS_TO_TELL = 3;
  */
 export function preMergeHold(ledger, root, config, stream, pr) {
     const touched = criticalAreasTouched(root, config, pr.headSha, pr.baseSha);
-    if (touched.problem)
-        return `PR #${pr.number} waits: Orchid can't tell whether it changes a critical area, because ${touched.problem}.`;
+    if (touched.problem) {
+        // A project whose map at the base names no before-merge area has no critical areas to speak of.
+        const map = mapAt(root, pr.baseSha);
+        const what = !map.problem && !map.areas.some((a) => a.review === "before-merge") ? "what it changes" : "whether it changes a critical area";
+        return `PR #${pr.number} waits: Orchid can't tell ${what}, because ${touched.problem}. ${touched.fix ?? REFETCH}`;
+    }
     if (!touched.areas.length)
         return undefined;
     const list = touched.areas.join(", ");
