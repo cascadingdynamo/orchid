@@ -15,6 +15,18 @@ describe("auth checks", () => {
     expect(authProblem({ loggedIn: false }, true)).toMatch(/not logged in/);
   });
 
+  it("with API billing allowed, an API key variable stands in for a missing login (presence only, #223)", () => {
+    // Fake values: only the variable's presence is looked at.
+    expect(authProblem({ loggedIn: false }, true, { ANTHROPIC_API_KEY: "fake-key" })).toBeUndefined();
+    expect(authProblem({ loggedIn: false }, true, { ANTHROPIC_AUTH_TOKEN: "fake-token" })).toBeUndefined();
+    // Not allowed, or no key: still refused.
+    expect(authProblem({ loggedIn: false }, false, { ANTHROPIC_API_KEY: "fake-key" })).toMatch(/not logged in/);
+    expect(authProblem({ loggedIn: false }, true, {})).toMatch(/not logged in/);
+    // With API billing allowed, the refusal names the other way in.
+    expect(authProblem({ loggedIn: false }, true, {})).toContain("ANTHROPIC_API_KEY");
+    expect(authProblem({ loggedIn: false }, false, {})).not.toContain("ANTHROPIC_API_KEY");
+  });
+
   it("tells an API login from a subscription login", () => {
     expect(loginKind({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" })).toBe("subscription");
     expect(loginKind({ loggedIn: true, authMethod: "api_key", apiProvider: "firstParty" })).toBe("api");

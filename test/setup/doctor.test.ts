@@ -75,6 +75,17 @@ describe("orchid doctor and the project config", () => {
     expect(machineChecks({ root: repoWithConfig({ allowApiBilling: true }), env: env(), shell }).find((c) => c.name === "Claude login")?.level).toBe("ok");
     expect(machineChecks({ root: repoWithConfig({}), env: env(), shell }).find((c) => c.name === "Claude login")?.level).toBe("fail");
   });
+
+  it("with allowApiBilling and an API key in the environment, no subscription login is needed (#223)", () => {
+    const shell = fakeShell({ "claude auth status": { code: 0, stdout: JSON.stringify({ loggedIn: false }) } });
+    // A fake key: only its presence counts.
+    const withKey = { ...env(), ANTHROPIC_API_KEY: "fake-key" };
+    const ok = machineChecks({ root: repoWithConfig({ allowApiBilling: true, apiBudget: { monthlyUsd: 10 } }), env: withKey, shell }).find((c) => c.name === "Claude login");
+    expect(ok).toMatchObject({ level: "ok", detail: expect.stringContaining("API billing") });
+    expect(ok!.detail).not.toContain("fake-key");
+    expect(machineChecks({ root: repoWithConfig({ allowApiBilling: true }), env: env(), shell }).find((c) => c.name === "Claude login")?.level).toBe("fail");
+    expect(machineChecks({ root: repoWithConfig({}), env: withKey, shell }).find((c) => c.name === "Claude login")?.level).toBe("fail");
+  });
 });
 
 describe("orchid doctor's login check", () => {

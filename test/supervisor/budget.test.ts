@@ -335,8 +335,54 @@ describe("API budget (#142)", () => {
     busy.mockRestore();
     expect(await ownerResume(t.ledger, t.supervisor, "owner")).toBe("resumed");
     expect(existsSync(pending)).toBe(false);
-    expect(account.spent("2026-12")).toBeGreaterThanOrEqual(3);
-    expect(t.ledger.apiSpent("2026-12")).toBeGreaterThanOrEqual(3);
+    // Exactly once each: the $3 and the new session's first $6 turn; a double count would show here.
+    await waitFor(() => t.runner.sessions[0]!.received.length === 1 && !t.supervisor.status().turnActive, "the first turn");
+    expect(account.spent("2026-12")).toBe(9);
+    expect(t.ledger.apiSpent("2026-12")).toBe(9);
+  });
+
+  it("with an account budget, a turn the account refuses stops API work; the resume adds it to the account once (#223)", async () => {
+    const env = { ORCHID_ACCOUNT_DB: path.join(tempDir(), "account.db") };
+    onCleanup(() => accountFromEnv(env)?.close());
+    const account = accountFromEnv(env)!;
+    vi.spyOn(account, "addSpend").mockImplementationOnce(() => {
+      throw new Error("SQLITE_BUSY: database is locked");
+    });
+    const t = setup({ env, budget: { monthlyUsd: 100, accountMonthlyUsd: 50 } });
+    await t.supervisor.start();
+    await stopped(t);
+    expect(t.alerts).toEqual([expect.stringContaining("SQLITE_BUSY")]);
+    expect(t.ledger.apiSpent("2026-12")).toBe(6);
+    expect(account.spent("2026-12")).toBe(0);
+    expect(await ownerResume(t.ledger, t.supervisor, "owner")).toBe("resumed");
+    // The refused $6 and the new session's first $6, each once.
+    await waitFor(() => t.runner.sessions.length === 2 && t.runner.sessions[1]!.received.length === 1 && !t.supervisor.status().turnActive, "the new session's first turn");
+    expect(account.spent("2026-12")).toBe(12);
+    expect(t.ledger.apiSpent("2026-12")).toBe(12);
+  });
+
+  it("with an account budget, held subscription spend the account refuses does not stop API work (#223)", async () => {
+    const env = { ORCHID_ACCOUNT_DB: path.join(tempDir(), "account.db") };
+    onCleanup(() => accountFromEnv(env)?.close());
+    const account = accountFromEnv(env)!;
+    const project = testProject(tempRepo());
+    const pending = path.join(project.paths.dir, "spend-pending.json");
+    writeFileSync(pending, JSON.stringify([{ sessionId: "s0", month: "2026-12", billing: "subscription", usd: 4 }]));
+    const real = account.addSpend.bind(account);
+    vi.spyOn(account, "addSpend").mockImplementation((root, month, usd, billing) => {
+      if (billing === "subscription") throw new Error("SQLITE_BUSY: database is locked");
+      real(root, month, usd, billing);
+    });
+    const t = setup({ project, env, budget: { monthlyUsd: 100, accountMonthlyUsd: 50 } });
+    await t.supervisor.start();
+    await waitFor(() => t.runner.sessions.length === 1 && t.runner.sessions[0]!.received.length === 1 && !t.supervisor.status().turnActive, "the first turn");
+    expect(t.supervisor.state).toBe("running");
+    expect(account.spent("2026-12")).toBe(6);
+    expect(t.ledger.apiSpent("2026-12")).toBe(6);
+    // The subscription spend still waits for the account; it never counts toward an API budget.
+    expect(t.ledger.spent("2026-12", "subscription")).toBe(4);
+    expect(existsSync(pending)).toBe(true);
+    expect(t.alerts).toEqual([]);
   });
 
   it("counts pending spend toward the account total too", async () => {
