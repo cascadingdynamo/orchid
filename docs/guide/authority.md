@@ -115,6 +115,8 @@ These are refused before they run, for the orchestrator and workers alike:
   rm, `sed -i`, `perl -i`, or `git checkout|restore <rev> -- <file>` (or `.`), in the main
   checkout or a worktree.
 - Making a link under `.orchid/` with ln (a link there could point a later write anywhere).
+- A hard link (`ln` without `-s`, `cp -l` or `cp --link`) of a protected file or anything under
+  `.orchid/`: it would be the same file under a name no path check knows.
 - A worker leaving its worktree with cd, pushd, `git -C`, `--git-dir`, `--work-tree` or `env -C`.
 - Git options and subcommands that run a program: any option whose name has exec, pager, cmd,
   command, program, tool, editor, filter, template, upload-pack or receive-pack in it

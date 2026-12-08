@@ -3,6 +3,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { placeProblem, real, shellAuthorityProblem, shellWriteProblem, UnresolvablePath } from "../../src/authority/index.js";
 import { agentPlaceOf, placeEnv } from "../../src/git/daemon-git.js";
+import { normalizePath } from "../../src/git/worktrees.js";
+import { runCli } from "../../src/cli/app.js";
+import { Ledger } from "../../src/ledger/ledger.js";
 import { restrictedTier } from "../../src/supervisor/restricted.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { isEditable } from "../../src/hooks/handlers.js";
@@ -196,5 +199,70 @@ describe("no caller normalises a path before its links are read", () => {
     const place = agentPlaceOf(path.join(area, "s1"));
     expect(place).toBeDefined();
     expect(placeEnv(place!).GIT_DIR).toBe(path.join(repo, ".git", "worktrees", "s1"));
+  });
+});
+
+describe("a path an agent names is stored as it was checked (#117 re-review)", () => {
+  async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t) });
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  }
+  const AGENT = { ORCHID_ROLE: "orchestrator" };
+
+  function linkedRepo() {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, "a", "b", "c"), { recursive: true });
+    mkdirSync(path.join(path.dirname(repo), "outside"), { recursive: true });
+    symlinkSync("a/b/c", path.join(repo, "l"));
+    return repo;
+  }
+
+  it("normalizePath walks `link/..` as the OS does, and refuses a loop", () => {
+    const repo = linkedRepo();
+    expect(normalizePath("l/../../../outside", repo)).toBe(path.join(real(repo), "outside"));
+    symlinkSync("loop", path.join(repo, "loop"));
+    expect(() => normalizePath("loop/x", repo)).toThrow(/symlink loop/);
+  });
+
+  it("stream update --worktree stores the place placeProblem judged", async () => {
+    const repo = linkedRepo();
+    expect((await orchid(repo, ["stream", "open", "s"])).code).toBe(0);
+    const r = await orchid(repo, ["stream", "update", "s", "--worktree", "l/../../../outside"], AGENT);
+    expect(r.code, r.err).toBe(0);
+    const stored = new Ledger(path.join(repo, ".orchid", "orchid.db")).getStream("s")?.worktree;
+    expect(stored).toBe(path.join(real(repo), "outside"));
+    expect(stored).not.toBe(path.join(real(path.dirname(repo)), "outside"));
+  });
+
+  it("agent register --worktree stores the place placeProblem judged", async () => {
+    const repo = linkedRepo();
+    const r = await orchid(repo, ["agent", "register", "--role", "worker", "--worktree", "l/../../../outside", "--json"], AGENT);
+    expect(r.code, r.err).toBe(0);
+    const agent = new Ledger(path.join(repo, ".orchid", "orchid.db")).listAgents().at(-1);
+    expect(agent?.worktree_path).toBe(path.join(real(repo), "outside"));
+  });
+});
+
+describe("no hard link to a protected file (#117 re-review)", () => {
+  it("refuses ln without -s, and cp -l/--link, from a protected path or .orchid/", () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".orchid"), { recursive: true });
+    writeFileSync(path.join(repo, ".orchid", "orchid.db"), "");
+    const sh = (cmd: string, kind: "orchestrator" | "worker" = "orchestrator") => shellAuthorityProblem(cmd, { kind, root: repo, cwd: repo });
+    expect(sh("ln .orchid/orchid.db docs/db")).toMatch(/hard-links/);
+    expect(sh("ln -f .orchid/plans/T1.md docs/p")).toMatch(/hard-links/);
+    expect(sh("ln .claude/settings.json docs/s")).toMatch(/hard-links/);
+    expect(sh("ln -t docs .orchid/orchid.db")).toMatch(/hard-links/);
+    expect(sh("cp -l .orchid/orchid.db docs/db")).toMatch(/hard-links/);
+    expect(sh("cp -al .orchid docs/o")).toMatch(/hard-links/);
+    expect(sh("cp --link orchid.config.json docs/c")).toMatch(/hard-links/);
+    expect(sh("ln .orchid/orchid.db docs/db", "worker")).toBeDefined();
+    // Plain copies and symlinks out of .orchid/ (followed by every path check) are fine; so are hard links of ordinary files.
+    expect(sh("cp .orchid/plans/T1.md docs/p.md")).toBeUndefined();
+    expect(sh("ln -s ../.orchid/orchid.db docs/db")).toBeUndefined();
+    expect(sh("ln docs/a docs/b")).toBeUndefined();
+    expect(sh("cp -l docs/a docs/b")).toBeUndefined();
   });
 });
