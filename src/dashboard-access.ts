@@ -132,11 +132,16 @@ export function keyMatches(typed: string, stored: StoredKey): boolean {
 
 // ---- Wrong keys -------------------------------------------------------------------------------
 
-/** How long the first wrong key from an address waits for its answer; each more doubles it, up to WRONG_KEY_MAX_MS. */
+/** How long the first wrong key from an address waits for its answer; each more doubles it, up to 16 times that (8 s). */
 export const WRONG_KEY_DELAY_MS = 500;
-export const WRONG_KEY_MAX_MS = 8_000;
+/** The hold stops growing at the fifth wrong key, so only that many times are kept per address. */
+export const WRONG_KEY_STEPS = 5;
 /** Wrong keys older than this no longer count. */
 export const WRONG_KEY_WINDOW_MS = 15 * 60_000;
+/** The most addresses remembered; one more forgets the one quiet longest (many addresses, e.g. IPv6, can't grow it). */
+export const WRONG_KEY_ADDRESSES = 1000;
+/** The most wrong-key answers held at once; past that, a wrong key is answered unheld. */
+export const WRONG_KEY_HELD = 32;
 
 /**
  * Slows wrong keys down without ever refusing a right one. A wrong key is answered only after a
@@ -144,23 +149,63 @@ export const WRONG_KEY_WINDOW_MS = 15 * 60_000;
  * whatever anyone else tried. A lockout would let anyone on the network (or, behind a proxy,
  * anyone at all, since every request then comes from the proxy's address) keep the owner out.
  * X-Forwarded-For is never trusted here.
+ *
+ * Everything here is bounded, since it runs on the daemon's event loop: WRONG_KEY_STEPS times per
+ * address, WRONG_KEY_ADDRESSES addresses, WRONG_KEY_HELD answers held at once. Each call costs
+ * the same however many wrong keys came before.
  */
 export class WrongKeys {
+  /** Address to its recent wrong-key times, oldest first; the map's order is by last wrong key. */
   private fails = new Map<string, number[]>();
+  private held = 0;
   constructor(
     private readonly now: () => number = Date.now,
     private readonly baseMs = WRONG_KEY_DELAY_MS,
   ) {}
 
-  /** Record a wrong key from this address; returns how long to hold its answer. */
+  /**
+   * Record a wrong key from this address; returns how long to hold its answer, 0 when it is
+   * answered at once (no delay, or WRONG_KEY_HELD already held). A non-zero hold takes a slot:
+   * give it back with release() when the answer is sent.
+   */
   fail(from: string): number {
     const t = this.now();
+    this.prune(t);
     const recent = (this.fails.get(from) ?? []).filter((at) => t - at < WRONG_KEY_WINDOW_MS);
     recent.push(t);
+    if (recent.length > WRONG_KEY_STEPS) recent.splice(0, recent.length - WRONG_KEY_STEPS);
+    // Re-inserted, it becomes the newest; past the limit the quietest address goes.
+    this.fails.delete(from);
     this.fails.set(from, recent);
-    // Forget quiet addresses, so the map stays small.
-    if (this.fails.size > 1000) for (const [k, v] of this.fails) if (t - v[v.length - 1]! >= WRONG_KEY_WINDOW_MS) this.fails.delete(k);
-    return Math.min(this.baseMs * 2 ** (recent.length - 1), WRONG_KEY_MAX_MS);
+    if (this.fails.size > WRONG_KEY_ADDRESSES) this.fails.delete(this.fails.keys().next().value!);
+    const ms = this.baseMs * 2 ** (recent.length - 1);
+    if (ms <= 0 || this.held >= WRONG_KEY_HELD) return 0;
+    this.held++;
+    return ms;
+  }
+
+  /** A held answer was sent. */
+  release(): void {
+    if (this.held > 0) this.held--;
+  }
+
+  /** Drop addresses whose last wrong key is past the window: they sit at the front of the map. */
+  private prune(t: number): void {
+    for (const [k, v] of this.fails) {
+      if (t - v[v.length - 1]! < WRONG_KEY_WINDOW_MS) break;
+      this.fails.delete(k);
+    }
+  }
+
+  /** For tests: addresses remembered, times kept for one, and answers held now. */
+  get addresses(): number {
+    return this.fails.size;
+  }
+  timesFor(from: string): number {
+    return this.fails.get(from)?.length ?? 0;
+  }
+  get holding(): number {
+    return this.held;
   }
 }
 

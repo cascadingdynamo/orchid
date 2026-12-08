@@ -250,7 +250,13 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
     if (!typed || !keyMatches(typed, accessKey!)) {
       // A wrong key waits, longer each time from the same address; a right one never does (src/dashboard-access.ts).
       const hold = wrongKeys.fail(req.socket.remoteAddress ?? "");
-      if (hold > 0) await new Promise((r) => setTimeout(r, hold));
+      if (hold > 0) {
+        try {
+          await new Promise((r) => setTimeout(r, hold));
+        } finally {
+          wrongKeys.release();
+        }
+      }
       return redirect(res, "/login?n=wrong");
     }
     // Only a session a one-time link opens may act; a key session reads (#167 adds its actions).

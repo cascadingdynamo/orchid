@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCli } from "../src/cli/app.js";
 import { startDashboard, type DashboardOptions } from "../src/dashboard.js";
-import { keyMatches, MAX_SESSIONS, newAccessKey, Sessions, WRONG_KEY_MAX_MS, WRONG_KEY_WINDOW_MS, WrongKeys, type StoredKey } from "../src/dashboard-access.js";
+import { keyMatches, MAX_SESSIONS, newAccessKey, Sessions, WRONG_KEY_ADDRESSES, WRONG_KEY_HELD, WRONG_KEY_STEPS, WRONG_KEY_WINDOW_MS, WrongKeys, type StoredKey } from "../src/dashboard-access.js";
 import { followDashboardSetting, hostPlan } from "../src/dashboard-host.js";
 import { LOGIN_TEXT } from "../src/dashboard-login.js";
 import { DEFAULT_SETTINGS, HOSTS_NEED_KEY, listenAddress, NO_KEY_REFUSAL, readDashboardSettings, servedHosts, whoCanSee, writeDashboardSettings } from "../src/dashboard-settings.js";
@@ -173,6 +173,23 @@ describe("hosted dashboard: through a proxy", () => {
     expect(r.headers["set-cookie"]![0]).toMatch(/HttpOnly/);
   });
 
+  it("during a flood of parallel wrong keys, holds at most 32 answers and lets the right key in at once", async () => {
+    const base = 400;
+    const { port } = await serve("127.0.0.1", { accessKey: STORED, allowHosts: ["orchid.tail1234.ts.net"], wrongKeyDelayMs: base });
+    const t0 = Date.now();
+    const flood = Array.from({ length: WRONG_KEY_HELD + 18 }, () => signIn("127.0.0.1", port, "nope", proxied(port)).then((r) => ({ r, ms: Date.now() - t0 })));
+    // Let the flood reach the server, then sign in while its answers are held.
+    await new Promise((r) => setTimeout(r, 100));
+    const t1 = Date.now();
+    const right = await signIn("127.0.0.1", port, KEY, proxied(port));
+    expect(right.headers.location).toBe("/");
+    expect(Date.now() - t1).toBeLessThan(base);
+    const done = await Promise.all(flood);
+    expect(done.every((d) => d.r.headers.location === "/login?n=wrong")).toBe(true);
+    // The ones past the cap came back unheld, before any held one could.
+    expect(done.filter((d) => d.ms < base).length).toBeGreaterThanOrEqual(18);
+  }, 30_000);
+
   it("holds a wrong key's answer, longer each time; a right key's is not held", async () => {
     const { port } = await serve("127.0.0.1", { accessKey: STORED, allowHosts: ["orchid.tail1234.ts.net"], wrongKeyDelayMs: 200 });
     const timed = async (key: string) => {
@@ -264,10 +281,49 @@ describe("access key", () => {
   it("holds wrong keys longer each time from one address, up to a cap, and forgets them after 15 minutes", () => {
     let t = 0;
     const w = new WrongKeys(() => t, 500);
-    expect([1, 2, 3, 4, 5, 6, 7].map(() => w.fail("a"))).toEqual([500, 1000, 2000, 4000, WRONG_KEY_MAX_MS, WRONG_KEY_MAX_MS, WRONG_KEY_MAX_MS]);
-    expect(w.fail("b")).toBe(500);
+    const hold = (from: string) => {
+      const ms = w.fail(from);
+      if (ms) w.release();
+      return ms;
+    };
+    expect([1, 2, 3, 4, 5, 6, 7].map(() => hold("a"))).toEqual([500, 1000, 2000, 4000, 8000, 8000, 8000]);
+    expect(hold("b")).toBe(500);
     t = WRONG_KEY_WINDOW_MS + 1;
-    expect(w.fail("a")).toBe(500);
+    expect(hold("a")).toBe(500);
+    // Past the window, "b" was dropped as well, without being asked about.
+    expect(w.addresses).toBe(1);
+  });
+
+  it("stays bounded under a flood: times per address, addresses, and answers held at once", () => {
+    let t = 0;
+    const w = new WrongKeys(() => t++, 500);
+    const batch = (n: number, from: (i: number) => string) => {
+      const start = performance.now();
+      for (let i = 0; i < n; i++) if (w.fail(from(i))) w.release();
+      return performance.now() - start;
+    };
+    // 10k from one address: five times kept, and the last thousand cost what the first did.
+    const first = batch(1000, () => "one");
+    batch(8000, () => "one");
+    const last = batch(1000, () => "one");
+    expect(w.timesFor("one")).toBe(WRONG_KEY_STEPS);
+    expect(last).toBeLessThan(first * 5 + 20);
+    // 10k from as many addresses: at most WRONG_KEY_ADDRESSES remembered, the quietest forgotten.
+    const many = (i: number) => `2001:db8::${i.toString(16)}`;
+    const firstMany = batch(1000, many);
+    batch(8000, (i) => many(i + 1000));
+    const lastMany = batch(1000, (i) => many(i + 9000));
+    expect(w.addresses).toBe(WRONG_KEY_ADDRESSES);
+    expect(w.timesFor("one")).toBe(0);
+    expect(w.timesFor(many(9999))).toBe(1);
+    expect(lastMany).toBeLessThan(firstMany * 5 + 20);
+    // Held answers: at most WRONG_KEY_HELD at once; past that a wrong key is answered unheld.
+    const held = Array.from({ length: WRONG_KEY_HELD + 10 }, () => w.fail("flood"));
+    expect(held.filter((ms) => ms > 0)).toHaveLength(WRONG_KEY_HELD);
+    expect(held.slice(WRONG_KEY_HELD).every((ms) => ms === 0)).toBe(true);
+    expect(w.holding).toBe(WRONG_KEY_HELD);
+    w.release();
+    expect(w.fail("flood")).toBeGreaterThan(0);
   });
 
   it("caps sessions per kind: many key sign-ins never end the owner's link session", () => {
