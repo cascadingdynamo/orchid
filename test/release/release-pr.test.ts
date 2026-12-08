@@ -213,10 +213,66 @@ describe("a release through a PR where main is protected", () => {
     expect(tampered).not.toBe(tip);
     const res = await w.orchid("release");
     expect(res.code).not.toBe(0);
-    expect(res.err).toContain("release/v0.1.0 holds a commit Orchid didn't make; close the PR and delete the branch, then rerun.");
+    expect(res.err).toContain(`PR #100 from release/v0.1.0 holds ${tampered.slice(0, 7)}, which changes other files than the release commit Orchid would make now on main (`);
+    expect(res.err).toContain("so Orchid won't take it over. Close the PR and delete the branch, then rerun.");
     expect(pendingReleases(w.ledger())).toEqual([]);
     expect(w.pulls.prs).toHaveLength(1);
     expect(git(w.remote, "rev-parse", "refs/heads/release/v0.1.0")).toBe(tampered);
+  });
+
+  it("refuses a takeover when main moved on since the PR was opened, naming the older main (#195)", async () => {
+    const w = world();
+    const old = git(w.repo, "rev-parse", "HEAD");
+    await w.orchid("release");
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    w.ledger().setSetting("release.pending", "[]");
+    // main advances by a commit that changes no file and no changelog line: the release commit
+    // Orchid would make now has the same tree as the PR's, on a different parent.
+    git(w.repo, "commit", "-q", "--allow-empty", "-m", "chore: nothing");
+    git(w.repo, "push", "-q", "origin", "main");
+    const head = git(w.repo, "rev-parse", "HEAD");
+    w.ci.set(head, "success");
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain(`PR #100 from release/v0.1.0 holds ${tip.slice(0, 7)}, built on an older main (${old.slice(0, 7)}); main has moved on to ${head.slice(0, 7)} since, so Orchid won't take it over. Close the PR and delete the branch, then rerun.`);
+    expect(res.err).not.toContain("didn't make");
+    expect(pendingReleases(w.ledger())).toEqual([]);
+    expect(git(w.remote, "rev-parse", "refs/heads/release/v0.1.0")).toBe(tip);
+  });
+
+  it("refuses a takeover of a release commit with two parents, even with the right tree (#195)", async () => {
+    const w = world();
+    const head = git(w.repo, "rev-parse", "HEAD");
+    await w.orchid("release");
+    w.ledger().setSetting("release.pending", "[]");
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    git(w.repo, "fetch", "-q", "origin", "release/v0.1.0");
+    const side = git(w.repo, "commit-tree", `${head}^{tree}`, "-p", head, "-m", "side");
+    const merged = git(w.repo, "commit-tree", `${tip}^{tree}`, "-p", head, "-p", side, "-m", "release: v0.1.0");
+    git(w.repo, "push", "-q", "-f", "origin", `${merged}:refs/heads/release/v0.1.0`);
+    w.pulls.prs[0]!.headSha = merged;
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain(`PR #100 from release/v0.1.0 holds ${merged.slice(0, 7)}, a commit with 2 parents; the release commit Orchid makes has one, main at ${head.slice(0, 7)}, so Orchid won't take it over.`);
+    expect(pendingReleases(w.ledger())).toEqual([]);
+  });
+
+  it("refuses to reuse a PR-less release branch built on an older main, and says to delete it (#195)", async () => {
+    const w = world();
+    const old = git(w.repo, "rev-parse", "HEAD");
+    await w.orchid("release");
+    w.ledger().setSetting("release.pending", "[]");
+    // The run pushed the branch and stopped before opening the PR.
+    w.pulls.prs.length = 0;
+    git(w.repo, "commit", "-q", "--allow-empty", "-m", "chore: nothing");
+    git(w.repo, "push", "-q", "origin", "main");
+    w.ci.set(git(w.repo, "rev-parse", "HEAD"), "success");
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain(`origin already has a branch release/v0.1.0 with no PR whose commit holds `);
+    expect(res.err).toContain(`built on an older main (${old.slice(0, 7)})`);
+    expect(res.err).toContain("so Orchid won't reuse it. Delete the branch on the forge, then rerun.");
+    expect(w.pulls.prs).toHaveLength(0);
   });
 
   it("after a green merge, tags the release commit on main and pushes only the tag, reported once", async () => {
