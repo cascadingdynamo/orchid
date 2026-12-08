@@ -46,11 +46,12 @@ principle below as a fourth).
    caught something (all history) and lists each quiet block-mode gate with what it guards
    against; the weekly review slot names them. Quiet alone is no reason to remove one. A
    security or permission guard (owner promotion and approval, one editor per worktree, strict
-   review, the merge checks) is never offered for turning off; the only question is whether its
-   threat is gone. Turning any gate off is the owner's call, one at a time.
-6. **No counted targets.** The rework ratio is owner context on the status page, beside findings
-   after landing and a revert: review fixes don't count, there is no "high" flag, and agents
-   don't see it. File size is a graduated hint (building-well.md), the self-check's failure
+   review, the merge checks, file deletion, identity) or a required verification (self-check,
+   close verification, evidence, repro) is never offered for turning off; the only question is
+   whether its threat is gone. Turning any gate off is the owner's call, one at a time.
+6. **No counted targets.** The rework ratio is owner context on the status page once a stream
+   has landed, beside findings after landing and a revert: review fixes don't count, there is no
+   "high" flag, and agents don't see it. File size is a graduated hint (building-well.md), the self-check's failure
    modes are in proportion, and the third-copy and cross-area warnings say a reason is enough.
 7. **Workers don't edit their own success criteria.** The plan's Done when lines are fixed when
    the task moves to ready; the self-check maps those as well as the plan's current lines. Only

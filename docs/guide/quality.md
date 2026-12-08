@@ -30,8 +30,9 @@ in block mode with what it guards against and when it last caught something, all
 (#103 rule 5); the owner's weekly review slot names them. Quiet alone is no reason to retire a
 gate: for an ordinary one the question is whether its threat is still there, and turning it off is
 the owner's call, one gate at a time. A security or permission guard (owner promotion and
-approval, one editor per worktree, strict review, the merge checks) is never offered for turning
-off; the only question is whether its threat is gone.
+approval, one editor per worktree, strict review, the merge checks, file deletion, identity) or a
+required verification (the self-check, issue close verification, test evidence, bug
+reproduction) is never offered for turning off; the only question is whether its threat is gone.
 
 ## Tests and memory
 
