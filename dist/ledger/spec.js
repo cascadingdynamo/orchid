@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
+import { templateComments } from "./plans.js";
 import { effectiveMode } from "./modes.js";
 export const TASK_KINDS = ["normal", "feature", "foundation", "spike"];
 const KIND_KEY = (task) => `task.kind:${task}`;
@@ -55,38 +56,56 @@ export function planApproval(ledger, taskId) {
  * look like one (a folder, an extension or a glob), so a lone word such as "Everything" counts.
  */
 const isBarePath = (line) => /^[\w./@*{}[\]+~-]+$/.test(line) && /\/|\.\w+$|\*/.test(line);
-/** A command's first word, after any `VAR=value` settings: lower case, a path or a tool name, never a capitalised word of prose. */
-const COMMAND_START = /^(?:[A-Z_][A-Z0-9_]*=\S*\s+)*[a-z0-9_./@-]+(?:\s|$)/;
+/** Shell operators, and a backtick inside the command: any of them makes a line more than one configured command. */
+const SHELL_OPERATOR = /&&|\|\||[;|<>`]|\$\(/;
 /**
- * A line under ## Test plan that is only a command, with no prose: one backticked command
- * (`` `npm run e2e` ``) or an `orchid run ... -- <command>` line. "Also rotate keys" is prose,
- * backticked or not, and so is a command with a sentence after it.
+ * Whether a line under ## Test plan only adds one of the project's configured test commands, so
+ * adding it is no departure from an approved plan (#286 D3). The line, list marker and one pair of
+ * surrounding backticks aside, must be:
+ *
+ * - a `release.checks` entry, or a pattern of the test job kind (the defaults count, such as
+ *   `npm test`, `npm run test` or `pytest`, and any the project configured), with or without
+ *   arguments after it; or `orchid run test|check [--task <id>] -- <such a command>`;
+ * - with no shell operator (`&&`, `||`, `;`, `|`, `>`, `<`, `$(`, a backtick) and no `VAR=` prefix.
+ *
+ * Anything else, a command the project did not configure included, is plan text.
  */
-export function isBareCommand(line) {
+export function isConfiguredTestLine(line, checks) {
     const l = line.replace(/^(?:[-*+]|\d+[.)])\s+/, "").trim();
     const ticked = /^`([^`]+)`$/.exec(l);
-    if (ticked)
-        return COMMAND_START.test(ticked[1].trim());
-    return /^orchid run \S+(?: --task \S+)? -- \S[^`]*$/.test(l) && !/[,;:]\s|\.\s|\.$/.test(l.slice(l.indexOf(" -- ") + 4));
+    const whole = (ticked ? ticked[1] : l).replace(/\s+/g, " ").trim();
+    if (!whole || SHELL_OPERATOR.test(whole))
+        return false;
+    const wrapped = /^orchid run (?:test|check)(?: --task \S+)? -- (.+)$/.exec(whole);
+    const command = (wrapped ? wrapped[1] : whole).trim();
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(command))
+        return false;
+    const norm = (c) => c.replace(/\s+/g, " ").trim();
+    if (checks.release.checks.some((c) => norm(c) === command))
+        return true;
+    return (checks.jobKinds.test?.patterns ?? []).some((p) => command === norm(p) || command.startsWith(`${norm(p)} `));
 }
 /**
  * What the owner approves in a high-risk plan (#286 D3), read so that only a material change
  * departs from it:
  *
- * - HTML comments are left out: they are the template's guidance (the high-risk definition), not
- *   the plan, so rewording them asks nothing;
+ * - the template's own comments (plans.ts templateComments: the draft line and the high-risk
+ *   definition, exactly as Orchid writes them) are left out, so removing them asks nothing; any
+ *   other comment is plan text, so nothing can hide in one;
  * - each section counts as its heading and its text with whitespace collapsed across the section,
  *   so re-wrapping a paragraph is the same plan; sections are compared as a set, so moving one is
  *   too, while renaming, adding or removing one is not;
  * - under ## Files, a line that only names a path is left out, so touching a different set of
  *   files is not a departure on its own; any other line there counts;
- * - under ## Test plan, a bare command (isBareCommand) may be added without a departure, but
- *   removing or editing an approved one departs (`tests`); prose there counts like anywhere else.
+ * - under ## Test plan, a line that only adds one of the project's configured test commands
+ *   (isConfiguredTestLine) may be added without a departure, but removing or editing an approved
+ *   one departs (`tests`); anything else there counts like anywhere else.
  */
-export function planDigest(text) {
+export function planDigest(text, checks) {
     const sections = [{ heading: "", lines: [] }];
     const tests = [];
-    for (const raw of text.replace(/<!--[\s\S]*?(?:-->|$)/g, "").split(/\r?\n/)) {
+    const own = templateComments().reduce((t, c) => t.split(c).join(""), text.replace(/\r\n/g, "\n"));
+    for (const raw of own.split("\n")) {
         const line = raw.replace(/\s+/g, " ").trim();
         if (!line)
             continue;
@@ -98,7 +117,7 @@ export function planDigest(text) {
         const at = sections.at(-1);
         if (at.heading === "files" && isBarePath(line.replace(/^[-*+] /, "").replace(/`/g, "")))
             continue;
-        if (at.heading === "test plan" && isBareCommand(line)) {
+        if (at.heading === "test plan" && isConfiguredTestLine(line, checks)) {
             tests.push(line.replace(/^(?:[-*+]|\d+[.)])\s+/, ""));
             continue;
         }
@@ -112,18 +131,18 @@ export function planDigest(text) {
     return { digest: createHash("sha256").update(parts.join("\n\n")).digest("hex").slice(0, 16), tests: [...new Set(tests)].sort() };
 }
 /** The plan's digest alone (planDigest). */
-export function planFingerprint(text) {
-    return planDigest(text).digest;
+export function planFingerprint(text, checks) {
+    return planDigest(text, checks).digest;
 }
 /** Whether `text` departs from the plan the owner approved: its content changed, or an approved test command went. */
-export function departsFrom(approved, text) {
-    const now = planDigest(text);
+export function departsFrom(approved, text, checks) {
+    const now = planDigest(text, checks);
     return now.digest !== approved.digest || approved.tests.some((t) => !now.tests.includes(t));
 }
 const askedKey = (taskId) => `plan.asked:${taskId}`;
 /** Keep what the plan said when the owner was asked to approve it, so a later departure is seen. */
-export function recordPlanAsked(ledger, taskId, question, planText) {
-    ledger.setSetting(askedKey(taskId), JSON.stringify({ question, ...planDigest(planText) }));
+export function recordPlanAsked(ledger, checks, taskId, question, planText) {
+    ledger.setSetting(askedKey(taskId), JSON.stringify({ question, ...planDigest(planText, checks) }));
 }
 function askedRecord(ledger, taskId) {
     try {
@@ -135,17 +154,17 @@ function askedRecord(ledger, taskId) {
     }
 }
 /** The owner approved this plan as it reads now: what they were asked is what the file says. */
-export function approvedAsWritten(ledger, taskId, planText) {
+export function approvedAsWritten(ledger, checks, taskId, planText) {
     const q = planApproval(ledger, taskId);
     const asked = askedRecord(ledger, taskId);
-    return !!q && asked?.question === q.id && !departsFrom(asked, planText);
+    return !!q && asked?.question === q.id && !departsFrom(asked, planText, checks);
 }
 /**
  * Whether the owner's approval of a task's high-risk plan still covers its work (#286 D3):
  * undefined when it does, else why not. It stops covering when the plan's scope, risk or spec
  * changed since they were asked, or a gate on the task was forced past after their yes.
  */
-export function planDeparture(ledger, task) {
+export function planDeparture(ledger, checks, task) {
     const q = planApproval(ledger, task.id);
     if (!q)
         return `${task.id}'s plan has no approval from you`;
@@ -153,7 +172,7 @@ export function planDeparture(ledger, task) {
     const text = task.plan_path && existsSync(task.plan_path) ? readFileSync(task.plan_path, "utf8") : undefined;
     if (!asked || asked.question !== q.id || text === undefined)
         return `${task.id}'s plan as approved (#${q.id}) is not on record`;
-    if (departsFrom(asked, text))
+    if (departsFrom(asked, text, checks))
         return `${task.id}'s plan changed since you approved it (#${q.id})`;
     const forced = ledger.listEvents({ kind: "gate.forced", limit: 100_000 }).find((e) => e.payload.task === task.id && e.ts >= (q.answered_at ?? ""));
     if (forced)
@@ -221,7 +240,7 @@ export function specGate(ledger, config, task, planFile, planText, risk) {
         return { ok: false, gate: "spec", reason: `${task.id} ${why}, so its plan needs a spec: ${spec.missing.join(", ")}. Add the sections to ${planFile} (template: \`orchid spec template\`).` };
     }
     // A high-risk plan's approval approves its spec too, when the owner saw it: the same file, unchanged since they were asked (#286 D3).
-    if ((risk ?? task.risk) === "high" && approvedAsWritten(ledger, task.id, planText))
+    if ((risk ?? task.risk) === "high" && approvedAsWritten(ledger, config, task.id, planText))
         return undefined;
     if (effectiveMode(ledger, config, "spec", { ...task, risk: (risk ?? task.risk) }) === "strict") {
         const q = latestOwnerDecision(ledger, specTag(task.id));

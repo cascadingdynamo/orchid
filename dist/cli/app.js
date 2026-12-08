@@ -66,6 +66,7 @@ import { landStream, protectedHold } from "../streams/land.js";
 import { revertStream } from "../streams/revert.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
 import { ciVerdict } from "../github/ci.js";
+import { isForgeRun, markForgeRun } from "../direction/evidence.js";
 import { formatGatesReport, gatesReport, streamPromotions } from "../ledger/gates-report.js";
 import { publishPromoted, QUEUED_LABEL } from "../github/issues.js";
 import { checkAccess, formatRecordResult, previewGitHub, recordOptions, syncGitHub } from "../github/record.js";
@@ -123,6 +124,22 @@ function describeReconcile(r) {
     return lines;
 }
 /** Build and run the `orchid` command. Returns the process exit code. */
+/** `asked` as a full commit id, resolved by git in the first of `places` that knows it; a full id git does not know stands as given. */
+function fullCommit(places, asked) {
+    if (asked.startsWith("-"))
+        return undefined;
+    for (const at of places) {
+        const r = spawnGit(["-C", at, "rev-parse", "--verify", "-q", `${asked}^{commit}`], { encoding: "utf8" });
+        if (r.status === 0 && /^[0-9a-f]{40,64}$/.test(r.stdout.trim()))
+            return r.stdout.trim();
+    }
+    return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(asked) ? asked.toLowerCase() : undefined;
+}
+/**
+ * The names `--base` may give for the default branch itself: in full only, since a short name
+ * resolves through tags and branches first, which an agent can make.
+ */
+const baseNames = (config) => [`refs/heads/${baseOf(config)}`, `refs/remotes/${remoteOf(config)}/${baseOf(config)}`];
 /**
  * Where `orchid run` runs, so that its result is evidence for the right commit. With
  * --stream it runs in that stream's worktree. Otherwise, with a task and started from the
@@ -486,7 +503,7 @@ export async function runCli(argv, deps) {
                 recommend: "Approve",
                 why: "It passed the plan and spec checks; reject it if the approach is wrong for a high-risk change.",
             });
-            recordPlanAsked(p.ledger, id, q.id, readFileSync(result.patch.plan_path, "utf8"));
+            recordPlanAsked(p.ledger, config, id, q.id, readFileSync(result.patch.plan_path, "utf8"));
             result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
         }
         // Planned regressions in a plan are approved by the owner at planning time, like a high-risk plan.
@@ -593,6 +610,25 @@ export async function runCli(argv, deps) {
         const own = deps.env.ORCHID_TASK_ID;
         if (named && own && named !== own && me().kind !== "owner")
             throw new Error(`Refused: you work on ${own}, so orchid ${command} posts for ${own} only, not ${named}.`);
+    };
+    /**
+     * The task a check or CI sync counts for (#317): the named task, else ORCHID_TASK_ID, when it is in
+     * the stream checked. With --stream naming another stream, that stream's task at hand, never the
+     * caller's; naming a task outside the stream is refused.
+     */
+    const checkedTask = (p, named, stream) => {
+        const task = named ?? (deps.env.ORCHID_TASK_ID || undefined);
+        if (!stream)
+            return task;
+        if (task && p.ledger.getTask(task)?.stream_id === stream)
+            return task;
+        if (named)
+            throw new Error(`Refused: ${named} is not in stream ${stream}, so a run there does not count for it.`);
+        const order = ["running", "verifying", "paused", "ready"];
+        return p.ledger
+            .listTasks()
+            .filter((t) => t.stream_id === stream && order.includes(t.status))
+            .sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status))[0]?.id;
     };
     /** A spike stream with every task done or dropped is finished: dropped, branch archived here, slot free (#136). */
     const spikeFinished = (stream) => {
@@ -721,7 +757,7 @@ export async function runCli(argv, deps) {
         if (agent) {
             const phase = milestone ?? (opts.ref ? roadmapPhaseOf(opts.ref) : undefined);
             const claim = opts.serves ?? (phase ? `goal:${phase}` : undefined);
-            const admitted = admitAgentTask(open().ledger, loadConfig(open().paths.root), { serves: claim, repro: opts.repro, observed: opts.observed, wanted: status, milestone: phase, followUp: !!parent, parent, kind: opts.kind });
+            const admitted = admitAgentTask(open().ledger, { root: open().paths.root, config: loadConfig(open().paths.root) }, { serves: claim, repro: opts.repro, observed: opts.observed, wanted: status, milestone: phase, followUp: !!parent, parent, kind: opts.kind });
             if (admitted.note) {
                 const actor = deps.env.ORCHID_TASK_ID || whoHere().id;
                 deps.err(noteAgentFinding(open().ledger, title, actor, admitted.note));
@@ -1934,17 +1970,17 @@ export async function runCli(argv, deps) {
         }
         const p = open();
         const config = loadConfig(p.paths.root);
-        // With only --stream, the check counts for the stream's task at hand (round 4: it was recorded with no task).
-        const streamTask = opts.stream
-            ? p.ledger
-                .listTasks()
-                .filter((t) => t.stream_id === opts.stream && ["running", "verifying", "ready", "paused"].includes(t.status))
-                .sort((a, b) => ["running", "verifying", "paused", "ready"].indexOf(a.status) - ["running", "verifying", "paused", "ready"].indexOf(b.status))[0]?.id
-            : undefined;
-        const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || streamTask);
-        const where = runLocation(p, deps.cwd, taskId, opts.stream);
+        ownTaskOnly(opts.task, "check");
+        // A check against another base checks something else, so it counts for no task (#317: `--base HEAD`
+        // checked nothing and passed for the task).
+        const otherBase = !!opts.base && !baseNames(config).includes(opts.base);
+        const checked = checkedTask(p, opts.task, opts.stream);
+        const taskId = otherBase ? undefined : checked;
+        const where = runLocation(p, deps.cwd, checked, opts.stream);
         if (where.note)
             deps.err(where.note);
+        if (otherBase)
+            deps.err(`Checked against ${opts.base}, not ${baseOf(config)}, so this run counts for no task.`);
         const streams = p.ledger
             .listStreams()
             .filter((s) => s.status !== "merged" && s.status !== "dropped")
@@ -2120,15 +2156,24 @@ export async function runCli(argv, deps) {
         const config = loadConfig(p.paths.root);
         if (!config.github && !deps.ci)
             throw new Error("CI sync needs github.repo in orchid.config.json.");
-        const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
+        ownTaskOnly(opts.task, "ci sync");
+        const taskId = checkedTask(p, opts.task, opts.stream);
         const where = runLocation(p, deps.cwd, taskId, opts.stream);
         const state = gitState(where.cwd);
-        const sha = opts.sha ?? state.commit;
-        if (!sha)
+        const asked = opts.sha ?? state.commit;
+        if (!asked)
             throw new Error(`Could not read the head commit in ${where.cwd}.`);
+        // The forge is asked about a full commit id Orchid resolved, never a name it would resolve itself.
+        const sha = fullCommit([p.paths.root, where.cwd], asked);
+        if (!sha)
+            throw new Error(`"${asked}" is not a commit Orchid can find here; give the full commit id.`);
         const source = deps.ci ?? requireForge(p.paths.root, config).ci();
-        const verdict = ciVerdict(await source.checkRuns(sha));
+        const checks = await source.checkRuns(sha);
         const short = sha.slice(0, 10);
+        const elsewhere = checks.find((c) => c.sha && c.sha.toLowerCase() !== sha);
+        if (elsewhere)
+            throw new Error(`The forge reported checks on ${elsewhere.sha.slice(0, 10)}, not ${short}; nothing recorded.`);
+        const verdict = ciVerdict(checks);
         if (verdict.state === "none") {
             deps.out(`No checks on ${short} yet. Push the branch, then run this again.`);
             return;
@@ -2138,9 +2183,12 @@ export async function runCli(argv, deps) {
             return;
         }
         const ok = verdict.state === "passed";
-        const last = p.ledger.listRuns({ task_id: taskId, limit: 200 }).filter((r) => r.kind === "ci" && r.commit_sha === sha).at(-1);
+        const last = p.ledger.listRuns({ task_id: taskId, limit: 200 }).filter((r) => r.commit_sha === sha && isForgeRun(p.ledger, r)).at(-1);
         if (!last || (last.exit_code === 0) !== ok) {
-            const run = p.ledger.startRun({ task_id: taskId, stream_id: where.stream, kind: "ci", command: `github checks on ${short}`, cwd: where.cwd, branch: state.branch ?? undefined, commit_sha: sha, clean: true });
+            // clean: the forge tested the commit itself, never a working tree. What makes this run evidence is
+            // the forge mark below (evidence.ts), set only here, where Orchid read the conclusion from the forge.
+            const run = p.ledger.startRun({ task_id: taskId, stream_id: where.stream, kind: "ci", command: `github checks on ${short}`, cwd: where.cwd, branch: opts.sha ? undefined : (state.branch ?? undefined), commit_sha: sha, clean: true });
+            markForgeRun(p.ledger, run, sha);
             noteRunBase(p.ledger, run.id, sha, p.paths.root, config);
             p.ledger.finishRun(run.id, ok ? 0 : 1, 0);
             refresh();

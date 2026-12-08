@@ -1,0 +1,114 @@
+import { bugHits, isFlaky } from "../bugs/bugs.js";
+import { spawnGit } from "../git/daemon-git.js";
+import { baseHead, remoteOf } from "../streams/landed.js";
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const forgeKey = (runId) => `run.forge:${runId}`;
+/**
+ * Mark a `ci` run as one Orchid read from the forge itself. Only `orchid ci sync` calls this, after
+ * it asked the forge about the full commit `sha` and every check the forge returned named that commit.
+ */
+export function markForgeRun(ledger, run, sha) {
+    if (!FULL_SHA.test(sha))
+        throw new Error(`A forge run is marked only for a full commit id, not "${sha}".`);
+    ledger.setSetting(forgeKey(run.id), JSON.stringify({ sha, stream: run.stream_id }));
+}
+function forgeMark(ledger, runId) {
+    try {
+        const m = JSON.parse(ledger.getSetting(forgeKey(runId)) ?? "null");
+        return m && typeof m.sha === "string" ? m : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+/** Whether `orchid ci sync` recorded run `r` from the forge's own answer (a run merely shaped like one is not). */
+export function isForgeRun(ledger, r) {
+    return r.kind === "ci" && !!r.commit_sha && forgeMark(ledger, r.id)?.sha === r.commit_sha;
+}
+function isAncestor(cwd, sha, ref) {
+    const r = spawnGit(["-C", cwd, "merge-base", "--is-ancestor", sha, ref], { stdio: "ignore" });
+    return r.status === 0 ? true : r.status === 1 ? false : undefined;
+}
+/**
+ * Whether `sha` is in the stream's branch: the copy brought back to the main checkout, the forge's
+ * copy last fetched, or the stream's own place (read through Orchid's mirror of it).
+ */
+function onStreamBranch(ctx, ledger, streamId, sha) {
+    const stream = ledger.getStream(streamId);
+    if (!stream?.branch)
+        return false;
+    if (isAncestor(ctx.root, sha, `refs/heads/${stream.branch}`))
+        return true;
+    if (isAncestor(ctx.root, sha, `refs/remotes/${remoteOf(ctx.config)}/${stream.branch}`))
+        return true;
+    return !!stream.worktree && isAncestor(stream.worktree, sha, `refs/heads/${stream.branch}`) === true;
+}
+/** Whether `sha` is on the default branch already; yes when this checkout cannot tell, so an unknown base proves nothing. */
+function onBase(ctx, sha) {
+    const base = baseHead(ctx.root, ctx.config);
+    return !base || isAncestor(ctx.root, sha, base) !== false;
+}
+/**
+ * Why run `r` does not prove a failure in stream `stream`'s work, or undefined when it does. This
+ * is the one rule: see the comment at the top of this file.
+ */
+export function whyNotEvidence(ledger, ctx, r, stream) {
+    if (r.exit_code === null || r.exit_code === 0)
+        return `run ${r.id} did not fail (exit ${r.exit_code ?? "unfinished"})`;
+    const mark = r.kind === "ci" ? forgeMark(ledger, r.id) : undefined;
+    if (!mark)
+        return `run ${r.id} ran in an agent's shell, so the agent could have made it fail; only CI Orchid read from the forge (orchid ci sync) proves a failure`;
+    if (!r.commit_sha || mark.sha !== r.commit_sha || !FULL_SHA.test(r.commit_sha))
+        return `run ${r.id} names no commit the forge reported`;
+    if (!stream || r.stream_id !== stream || mark.stream !== stream)
+        return `run ${r.id} is not from ${stream ? `stream ${stream}` : "a stream"}`;
+    if (!onStreamBranch(ctx, ledger, stream, r.commit_sha))
+        return `run ${r.id}'s commit ${r.commit_sha.slice(0, 10)} is not in stream ${stream}'s branch`;
+    if (onBase(ctx, r.commit_sha))
+        return `run ${r.id}'s commit ${r.commit_sha.slice(0, 10)} is on the default branch already, so it is not stream ${stream}'s own work`;
+    if (isFlaky(ledger, r))
+        return `run ${r.id} is flaky: the same checks on that commit also passed`;
+    return undefined;
+}
+/** A failed run for people: "CI failed on 1a2b3c4 (run #42)", or "`npm test` failed on ..." for any other run. */
+export function describeFailure(r) {
+    const what = r.kind === "ci" ? "CI" : `\`${r.command.trim()}\``;
+    return `${what} failed on ${r.commit_sha ? r.commit_sha.slice(0, 7) : "an unknown commit"} (run #${r.id})`;
+}
+/**
+ * Whether proof reference `ref` (`run:<id>` or `bug#<n>`) proves a failure in stream `stream`'s
+ * work. `stream` undefined means the run's own stream. A bug class counts through its hits' runs,
+ * each judged by the same rule (whyNotEvidence).
+ */
+export function failureEvidence(ledger, ctx, ref, stream) {
+    const judge = (r) => (ctx ? whyNotEvidence(ledger, ctx, r, stream === undefined ? r.stream_id : stream) : "Orchid cannot check the commit here");
+    const run = /^run:(\d+)$/.exec(ref);
+    if (run) {
+        const r = ledger.getRun(Number(run[1]));
+        if (!r)
+            return { proven: false, failed: false, why: `run ${run[1]} does not exist` };
+        if (r.exit_code === null || r.exit_code === 0)
+            return { proven: false, failed: false, why: `run ${run[1]} did not fail (exit ${r.exit_code ?? "unfinished"})` };
+        const why = judge(r);
+        if (!why)
+            return { proven: true, runs: [r], evidence: describeFailure(r) };
+        return { proven: false, failed: true, why, repro: r.command, observed: `exit ${r.exit_code}${r.log_path ? `, log ${r.log_path}` : ""}` };
+    }
+    const bug = /^bug#(\d+)$/.exec(ref);
+    if (bug) {
+        const hits = bugHits(ledger, Number(bug[1])).filter((h) => !h.flaky);
+        const runs = hits.flatMap((h) => {
+            const r = h.run_id === null ? undefined : ledger.getRun(h.run_id);
+            return r ? [r] : [];
+        });
+        const proving = runs.filter((r) => !judge(r));
+        if (proving.length)
+            return { proven: true, runs: proving, evidence: `bug #${bug[1]}, ${proving.length} hit${proving.length === 1 ? "" : "s"}: ${describeFailure(proving.at(-1))}` };
+        // An agent's own report (`orchid bug`) is its word, not a recorded failure: a note, as before.
+        const real = hits.filter((h) => h.run_id !== null || h.source !== "agent");
+        if (!real.length)
+            return { proven: false, failed: false, why: `bug #${bug[1]} has no real hits` };
+        return { proven: false, failed: true, why: `bug #${bug[1]} has ${real.length} hit${real.length === 1 ? "" : "s"}, none from CI Orchid read from the forge on the stream's own commits` };
+    }
+    return { proven: false, failed: false, why: "" };
+}

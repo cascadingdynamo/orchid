@@ -21,8 +21,8 @@ const approvalKey = (stream) => `land.approval:${stream}`;
  * asked once per head commit (a new push needs a new yes), naming what departed. Undefined when
  * approved, else the reason the merge waits, with the question it waits on.
  */
-export function ownerHold(ledger, stream, pr, risky) {
-    const departed = risky.flatMap((t) => planDeparture(ledger, t) ?? []);
+export function ownerHold(ledger, checks, stream, pr, risky) {
+    const departed = risky.flatMap((t) => planDeparture(ledger, checks, t) ?? []);
     if (!departed.length) {
         if (ledger.getSetting(approvalKey(stream)) !== JSON.stringify({ covered: pr.headSha })) {
             ledger.setSetting(approvalKey(stream), JSON.stringify({ covered: pr.headSha }));
@@ -167,7 +167,7 @@ export async function landStream(env, stream, o = {}) {
         }
         if (!risky.length)
             return undefined;
-        const held = ownerHold(env.ledger, stream, pr, risky);
+        const held = ownerHold(env.ledger, env.config, stream, pr, risky);
         asked = held.question;
         return held.hold;
     });
