@@ -48,6 +48,30 @@ export function gitIndex(root) {
     }
 }
 /**
+ * Whether `rel` (project-relative) is on disk under exactly this spelling (#217). On macOS and
+ * Windows `existsSync("docs/old.md")` is true when only `docs/Old.md` is there, so a caller that
+ * asks it "is this name taken?" would step around a case-only twin (numbering past it) where Linux
+ * refuses it. Asked this way, every system gives the same answer and the case check sees the twin.
+ * Spellings that differ only in Unicode form (NFC, NFD) count as the same, as on macOS.
+ */
+export function existsExactly(root, rel) {
+    let dir = root;
+    for (const part of parts(rel)) {
+        let names;
+        try {
+            names = readdirSync(dir);
+        }
+        catch {
+            return false;
+        }
+        const want = part.normalize("NFC");
+        if (!names.some((name) => name.normalize("NFC") === want))
+            return false;
+        dir = path.join(dir, part);
+    }
+    return true;
+}
+/**
  * The first case-only collision for putting something at `target` (project-relative), or
  * undefined. `source` is what is being moved there, if anything: it is never a collision with
  * itself. `index` is git's index when the caller has read it already (see gitIndex).

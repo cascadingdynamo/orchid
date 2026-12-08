@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -50,9 +51,40 @@ export const osProcessProbe = {
         }
     },
     freeMb() {
+        if (process.platform === "darwin") {
+            const mb = darwinAvailableMb();
+            if (mb !== undefined)
+                return mb;
+        }
         return Math.round(os.freemem() / 1024 / 1024);
     },
 };
+/**
+ * Memory available to a new job on macOS, in MB, from `vm_stat` (#217). `os.freemem` there counts
+ * only free pages, so the file cache, which macOS hands back on demand, looks used: a Mac with
+ * plenty to spare reads a few hundred MB, and a kind's `minFreeMb` would hold it until it gave up.
+ * This counts what Linux's MemAvailable and Windows' available memory count: free pages plus the
+ * reclaimable ones (inactive and speculative). Undefined when `vm_stat` can't be read.
+ */
+function darwinAvailableMb() {
+    try {
+        return parseVmStat(execFileSync("/usr/bin/vm_stat", { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }));
+    }
+    catch {
+        return undefined;
+    }
+}
+/** Available MB from `vm_stat` output (free + inactive + speculative pages), or undefined if it isn't that. */
+export function parseVmStat(text) {
+    const pageSize = Number(/page size of (\d+) bytes/.exec(text)?.[1]);
+    if (!pageSize)
+        return undefined;
+    const pages = (label) => Number(new RegExp(`^Pages ${label}:\\s+(\\d+)`, "m").exec(text)?.[1]);
+    const counts = ["free", "inactive", "speculative"].map(pages);
+    if (counts.some((n) => !Number.isFinite(n)))
+        return undefined;
+    return Math.round((counts.reduce((a, b) => a + b, 0) * pageSize) / 1024 / 1024);
+}
 /** Room kept for the owner on top of a kind's recorded peak, when the kind sets none. */
 export const DEFAULT_HEADROOM_MB = 1024;
 /** How many recent runs of a kind the recorded peak is the highest of. */
@@ -104,7 +136,6 @@ export class JobQueue {
     db;
     probe;
     now;
-    platform;
     constructor(file = defaultJobsDbPath(), options = {}) {
         if (file !== ":memory:")
             mkdirSync(path.dirname(file), { recursive: true });
@@ -121,7 +152,6 @@ export class JobQueue {
         }).immediate();
         this.probe = options.probe ?? osProcessProbe;
         this.now = options.now ?? (() => new Date());
-        this.platform = options.platform ?? process.platform;
     }
     close() {
         this.db.close();
@@ -143,8 +173,7 @@ export class JobQueue {
      * Runs as one BEGIN IMMEDIATE transaction, so two processes never take the same slot.
      *
      * Memory: the job waits while free memory is below its kind's `minFreeMb`, or, while another job
-     * of its pool is running, below the kind's recorded peak plus headroom (not on macOS; see
-     * `memoryNeed`). With nothing of its pool running it starts as before, so a peak measured too high can slow the queue but never stop it.
+     * of its pool is running, below the kind's recorded peak plus headroom. With nothing of its pool running it starts as before, so a peak measured too high can slow the queue but never stop it.
      * A kind with no recorded peak waits only for `minFreeMb`. The pool's slots stay the ceiling.
      */
     tryAcquire(id, options = {}) {
@@ -182,10 +211,7 @@ export class JobQueue {
     /** The free memory, in MB, this kind needs now; 0 when it need not wait for any. */
     memoryNeed(kind, options, poolBusy) {
         const floor = options.minFreeMb ?? 0;
-        // macOS's free memory counts only free pages (cache counts as used), so measured peaks would
-        // hold nearly every second job: there a kind waits only for its minFreeMb, as with no history.
-        const measured = poolBusy && this.platform !== "darwin";
-        const peak = measured ? this.peakMb(kind) : undefined;
+        const peak = poolBusy ? this.peakMb(kind) : undefined;
         return Math.max(floor, peak === undefined ? 0 : peak + (options.headroomMb ?? DEFAULT_HEADROOM_MB));
     }
     /** The kind's recorded peak memory: the highest over its last few measured runs, or undefined. */

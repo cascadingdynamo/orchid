@@ -3,7 +3,7 @@ import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { appendFileSync, cpSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
-import { CaseCollisionError, gitIndex, refuseCaseCollisions } from "./case-collision.js";
+import { CaseCollisionError, existsExactly, gitIndex, refuseCaseCollisions } from "./case-collision.js";
 import { findReferrers, referrersText } from "./referrers.js";
 /**
  * Orchid never deletes a project file. Whatever would be removed (a retired skill, its residue, a
@@ -77,14 +77,18 @@ export function requestArchive(ledger, root, input) {
 /** Whether git tracks `rel` (a file, or a folder with tracked files), by git's index as read once. */
 const tracked = (index, rel) => index.some((f) => f === rel || f.startsWith(`${rel}/`));
 const archiveBase = (now) => path.join(ARCHIVE_DIR, now.toISOString().slice(0, 10));
-/** Where each existing path would move: `.archive/<date>/<its path>`, numbered past a file already there. */
+/**
+ * Where each existing path would move: `.archive/<date>/<its path>`, numbered past a file already
+ * there under that exact name. A name taken only by a case-only twin is not numbered past: the
+ * case check refuses it, the same on every file system (#99, #217).
+ */
 function archiveTargets(root, paths, now) {
     const base = archiveBase(now);
     return paths.flatMap((rel) => {
         if (!existsSync(path.join(root, rel)))
             return [];
         let to = path.join(base, rel);
-        for (let n = 2; existsSync(path.join(root, to)); n++)
+        for (let n = 2; existsExactly(root, to); n++)
             to = path.join(base, `${rel}.${n}`);
         return [{ from: rel, to }];
     });

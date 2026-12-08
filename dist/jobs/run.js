@@ -100,7 +100,7 @@ export async function runJob(options) {
         if (options.sandbox)
             file.write(`[orchid] in the ${options.sandbox.name} sandbox\n`);
         // Peak memory: how far free memory falls below where it was at the start, read every second.
-        // Cross-platform (os.freemem), but it counts whatever else grew meanwhile, other jobs included,
+        // Cross-platform (the queue's available-memory reading), but it counts whatever else grew meanwhile, other jobs included,
         // so it errs high; a run shorter than one reading records nothing.
         const freeAtStart = jobId !== undefined ? options.queue.freeMb() : 0;
         let lowestFree;
