@@ -26,8 +26,9 @@ blocking `selfcheck` (the refusal names the warnings too).
 
 Evidence is a passing run on the final commit. When `release.checks` names a test command (one
 the `test` job kind's patterns match), the `evidence_command` gate notes evidence that ran something
-else, such as `orchid run test -- true`. The test command with more arguments counts, and so does
-the package script that `npm test` (or pnpm, yarn, bun) runs. It warns by default.
+else, such as `orchid run test -- true`. The test command with more arguments counts, `npm run test` counts for `npm test`
+(and the reverse; likewise pnpm and yarn), and so does the package script that `npm test` (or pnpm,
+yarn, bun) runs. It warns by default.
 
 `orchid gates show` lists the modes, and the board shows them. `orchid gates report` says
 which gates still fire and which streams are ready for block mode. It also lists each quiet gate

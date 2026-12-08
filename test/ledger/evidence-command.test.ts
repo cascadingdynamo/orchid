@@ -54,6 +54,15 @@ describe("the done gate and the evidence command (#250)", () => {
     }
   });
 
+  it("accepts either way of running the package's test script (npm test, npm run test)", async () => {
+    for (const [checks, command] of [[["npm test"], ["npm", "run", "test"]], [["npm run test"], ["npm", "test"]], [["pnpm test"], ["pnpm", "run", "test"]]] as const) {
+      const repo = project({ release: { enabled: false, checks } });
+      await orchid(repo, ["run", "test", "--task", "T1", "--", ...command]);
+      const done = await orchid(repo, ["task", "done", "T1"], agent);
+      expect(done.err, command.join(" ")).not.toMatch(/evidence_command/);
+    }
+  });
+
   it("says nothing when no test command is configured", async () => {
     const repo = project({});
     await orchid(repo, ["run", "test", "--task", "T1", "--", "true"]);
