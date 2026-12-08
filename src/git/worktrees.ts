@@ -123,10 +123,14 @@ export function mainRepoRoot(cwd: string): string {
   // An agent's place (its own clone beside the project) belongs to the project by its path.
   const place = agentPlaceOf(cwd);
   if (place) return normalizePath(place.root);
-  const commonDir = execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], {
-    cwd,
-    encoding: "utf8",
-  }).trim();
+  let commonDir: string;
+  try {
+    commonDir = execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" }).trim();
+  } catch (err) {
+    // git ran and refused (it is not a repository); any other failure keeps its own message.
+    if (typeof (err as { status?: unknown }).status !== "number") throw err;
+    throw new Error(`Not in a git repository: ${cwd}. Run \`orchid setup\` here; it offers to make one.`);
+  }
   return normalizePath(path.dirname(commonDir));
 }
 
