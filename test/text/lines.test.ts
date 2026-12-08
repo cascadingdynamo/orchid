@@ -138,10 +138,38 @@ function fromGit(src: string, name: string, at: number, seen = new Set<string>()
   return [last[1]!].some((rhs) => {
     const value = rhs.replace(/^\s*(?:await\s+)?\(?\s*/, "");
     if (GIT_CALL.test(" " + value.split(/\?\?|\|\|/)[0]!) && !/^\s*(?:readText|readFileSync)\(/.test(value)) return true;
+    if (caughtGitOutput(src, rhs, last.index!) || runsGitByParameter(src, value, last.index!)) return true;
     if (GIT_PATH.test(rhs)) return true;
     const read = /^(?:readText|readFileSync)\(([^)]*)/.exec(value);
     return !!read && baseNames(read[1]!).some((n) => n !== name && fromGit(src, n, last.index!, seen));
   });
+}
+
+/**
+ * A caught error's output (`err.stderr`, `(err as { stdout?: string }).stdout`) read in a `catch`
+ * whose `try` ran git: git's text, as much as its return value is.
+ */
+function caughtGitOutput(src: string, rhs: string, at: number): boolean {
+  const caught = /\b(?:err|e|error)\b[^;]*?\.std(?:err|out)\b/.test(rhs);
+  if (!caught) return false;
+  const catchAt = src.lastIndexOf("catch", at);
+  const tryAt = catchAt >= 0 ? src.lastIndexOf("try {", catchAt) : -1;
+  return tryAt >= 0 && GIT_CALL.test(" " + src.slice(tryAt, catchAt));
+}
+
+/**
+ * A program run by a parameter (`shell.run(cmd, ...)` inside `function must(shell, cmd, ...)`) whose
+ * callers in the file pass "git" for it: its output is git's at those calls.
+ */
+function runsGitByParameter(src: string, value: string, at: number): boolean {
+  const run = /^(?:[\w$.]+\.)?(?:run|runCmd|spawnSync|execFileSync)\(\s*([A-Za-z_$][\w$]*)\s*,/.exec(value);
+  if (!run) return false;
+  const fn = [...src.slice(0, at).matchAll(/function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)/g)].at(-1);
+  if (!fn) return false;
+  const params = fn[2]!.split(",").map((p) => p.trim().replace(/[?:=].*$/s, "").trim());
+  const index = params.indexOf(run[1]!);
+  if (index < 0) return false;
+  return [...src.matchAll(new RegExp(`\\b${fn[1]}\\(([^)]*)\\)`, "g"))].some((call) => call[1]!.split(",")[index]?.trim().match(/^["']git["']$/));
 }
 
 /** Lines where text git wrote (its output, or a file at a path it named) is split with LINE_BREAK, which also breaks at a lone CR git keeps inside a line. */
@@ -174,9 +202,19 @@ describe("git's text splits with GIT_LINE", () => {
       `const file = gitOut(g, ["rev-parse", "--git-path", "FETCH_HEAD"]);\nlet text: string;\ntext = readText(path.resolve(g.dir, file));\nconst l = text.split(LINE_BREAK);`,
       `const out = (git(root, ["ls-files"]) ?? "").trim().split(LINE_BREAK);`,
       `const r = spawnSync("git", ["log"], {});\nconst lines = (r.stdout || r.stderr).split(LINE_BREAK);`,
+      // A caught error of a git call (#288 review, round 3: merge.ts).
+      `try {\n  execGit(["push", remote, ref], {});\n} catch (err) {\n  const text = String((err as { stderr?: string }).stderr || (err as Error).message);\n  const why = text.trim().split(LINE_BREAK).slice(-3);\n}`,
+      // A runner given git by its callers (update.ts must()).
+      `function must(shell: Shell, cmd: string, args: string[]): string {\n  const r = shell.run(cmd, args);\n  if (r.code) throw new Error((r.stderr || r.stdout).trim().split(LINE_BREAK).join(" "));\n  return r.stdout;\n}\nmust(shell, "git", ["status"]);`,
     ];
     for (const s of bad) expect(gitTextSplits(s), s).not.toEqual([]);
-    const ok = [`const text = readText(file);\ntext.split(LINE_BREAK);`, `const diff = git("diff");\ndiff.split(GIT_LINE);`, `const body = planSections(text).get("files") ?? "";\nbody.split(LINE_BREAK);`];
+    const ok = [
+      `const text = readText(file);\ntext.split(LINE_BREAK);`,
+      `const diff = git("diff");\ndiff.split(GIT_LINE);`,
+      `const body = planSections(text).get("files") ?? "";\nbody.split(LINE_BREAK);`,
+      `try {\n  runNpm(["ci"]);\n} catch (err) {\n  const text = String((err as { stderr?: string }).stderr);\n  text.split(LINE_BREAK);\n}`,
+      `function must(shell: Shell, cmd: string): string {\n  const r = shell.run(cmd, []);\n  return (r.stderr || r.stdout).split(LINE_BREAK)[0];\n}\nmust(shell, "npm");`,
+    ];
     for (const s of ok) expect(gitTextSplits(s), s).toEqual([]);
   });
 
