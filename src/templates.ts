@@ -3,7 +3,7 @@ import type { OrchidConfig } from "./config.js";
 import { healthConfig } from "./maintenance/health-config.js";
 import { AGENT_STATE } from "./authority/paths.js";
 
-/** New projects start with file length judged against its budget; turn on more in orchid.config.json. */
+/** New projects start with file length measured as an indicator (#139); turn on more in orchid.config.json. */
 const HEALTH_START = healthConfig({ metrics: { fileLines: { on: true, budget: 400 } } as never });
 
 export interface Template {

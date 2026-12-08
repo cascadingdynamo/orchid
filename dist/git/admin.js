@@ -49,12 +49,13 @@ export const SESSION_FILES = [".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local
 /**
  * Make the orchestrator's place afresh, before its session starts (never while one runs: it is the
  * session's cwd). The owner's untracked Claude Code settings are copied in; the sandbox keeps the
- * place's Claude Code files read-only.
+ * place's Claude Code files read-only. `verified` is main's head as Orchid last verified it with the
+ * forge (#89, src/authority/real-base.ts): the place starts there when given, not from refs here.
  */
-export function ensureOrchestratorPlace(root, base, remote) {
+export function ensureOrchestratorPlace(root, base, remote, verified) {
     const dir = orchestratorPlace(root);
     try {
-        makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: baseStart(root, base, remote), own: true, snapshot: snapshotBeforeRemaking(root) });
+        makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: verified ?? baseStart(root, base, remote), own: true, snapshot: snapshotBeforeRemaking(root) });
     }
     catch {
         makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: "HEAD", own: true, snapshot: snapshotBeforeRemaking(root) });

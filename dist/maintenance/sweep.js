@@ -8,6 +8,7 @@ import { ownsPath } from "../streams/next.js";
 import { areaOf, measure, projectAreas } from "./health.js";
 import { docAreas, staleDocs } from "../docs/docs.js";
 import { healthConfig } from "./health-config.js";
+import { sizeTier } from "./file-size.js";
 /**
  * The weekly health sweep (design doc, "Maintenance"): the largest files, hotspots where churn
  * meets size, duplicated code, areas with weak tests, stale docs, and bug classes that keep
@@ -37,9 +38,9 @@ export function sweepCandidates(ledger, config, root, now = Date.now()) {
     const budget = config.health.metrics.fileLines.budget;
     const out = [];
     const lines = new Map(measured.filter((m) => m.metric === "fileLines").map((m) => [m.scope, m.value]));
-    // Largest files over budget.
+    // Largest files, described by size tier: an indicator, not a limit (#139).
     for (const [file, n] of [...lines].filter(([, n]) => n > budget).sort((a, b) => b[1] - a[1]).slice(0, 5)) {
-        out.push({ key: `large:${file}`, title: `Split ${file} (${n} lines)`, why: `${n} lines, over the ${budget}-line budget`, cost: n > budget * 3 ? "a task or two" : "a task", benefit: "smaller units to read, test and change", area: areaOf(file, areas) });
+        out.push({ key: `large:${file}`, title: `Look at the size of ${file}`, why: `${sizeTier(n)}; size alone is not a defect`, cost: n > budget * 3 ? "a task or two" : "a task", benefit: "clearer responsibilities to read, test and change, if cohesion is the problem", area: areaOf(file, areas) });
     }
     // Hotspots: changed often in the last 90 days, and large.
     const since = new Date(now - 90 * DAY).toISOString().slice(0, 10);

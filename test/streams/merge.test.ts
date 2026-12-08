@@ -708,9 +708,9 @@ describe("landing rules at their edges", () => {
     git(w.repo, "push", "-q", "origin", "orchid/parser:main");
     writeFileSync(path.join(w.repo, "README.md"), "edited\n");
     const before = git(w.repo, "rev-parse", "main");
-    expect(syncBase(w.repo, {})).toBe("Fetched origin/main; this checkout is not a clean main, so it was left as it is.");
+    expect(await syncBase(w.repo, { github: { repo: "me/app" } }, w.pulls)).toBe("Fetched origin/main; this checkout is not a clean main, so it was left as it is.");
     expect(git(w.repo, "rev-parse", "main")).toBe(before);
     git(w.repo, "checkout", "-q", "--", "README.md");
-    expect(syncBase(w.repo, {})).toBe("main is now at origin/main.");
+    expect(await syncBase(w.repo, { github: { repo: "me/app" } }, w.pulls)).toBe("main is now at origin/main.");
   });
 });

@@ -6,8 +6,10 @@ import type { Shell } from "../update/update.js";
 import type { ChangelogConfig, ReleaseConfig, VersionFile } from "./config.js";
 import type { ReleasePublisher } from "./publisher.js";
 import { protectedRejection, type PullRequests } from "../forge/pulls.js";
+import type { ForgeSetting } from "../forge/forge.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { inFlightProblem, openReleasePr } from "./through-pr.js";
+import { verifiedBase } from "../authority/real-base.js";
 import {
   bumpFor,
   compareVersions,
@@ -353,6 +355,8 @@ export interface RunReleaseOptions {
   viaOrchid?: boolean;
   /** The forge's PRs, for a release that lands its version commit through a PR (issue #55). */
   pulls?: () => PullRequests;
+  /** The forge orchid.config.json names, where main's real head is read (src/authority/real-base.ts). */
+  forgeConfig?: { github?: { repo: string }; forge?: ForgeSetting };
   /** Where a release waiting on its PR is recorded, so the land loop can finish it. */
   ledger?: Ledger;
   /** The milestone whose approved proposal this release is, settled when its PR finishes. */
@@ -442,10 +446,18 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
   }
   if (viaPr && o.dryRun && o.pulls && o.ledger) step(`A real run would commit the version on release/${plan.tag} and open a PR into ${config.branch}; ${plan.tag} is tagged once CI is green and it merges.`);
   if (o.dryRun) return { plan, released: false, steps };
+  // A push straight to the branch (no release PR) goes out only from main as the forge has it, when
+  // the config names a forge (#89): HEAD here must not hold commits the forge's main doesn't.
+  if (!viaPr && config.push && o.forgeConfig && o.pulls) {
+    const real = await verifiedBase(root, { ...o.forgeConfig, merge: { base: config.branch }, release: { remote: config.remote, branch: config.branch } }, o.pulls(), o.ledger);
+    if ("problem" in real) throw new Error(real.problem);
+    const head = git(shell, root, ["rev-parse", "HEAD"]).trim();
+    if (head !== real.sha && gitTry(shell, root, ["merge-base", "--is-ancestor", head, real.sha]) === undefined) throw new Error(`HEAD is at ${head.slice(0, 7)}, which is not on the forge's ${config.branch} (${real.sha.slice(0, 7)}). Release from ${config.branch} as it is on the forge.`);
+  }
 
   const message = withViaOrchid(fill(config.commitMessage, { version: plan.version, tag: plan.tag }), { orchid: !!o.viaOrchid });
   if (viaPr) {
-    const pr = await openReleasePr({ root, shell, config, plan, pulls: o.pulls!(), ledger: o.ledger!, milestone: o.milestone, write: (dir) => writeRelease(dir, config, plan), commitMessage: message, viaOrchid: !!o.viaOrchid, now: o.now });
+    const pr = await openReleasePr({ root, shell, config, plan, pulls: o.pulls!(), ledger: o.ledger!, milestone: o.milestone, write: (dir) => writeRelease(dir, config, plan), commitMessage: message, viaOrchid: !!o.viaOrchid, now: o.now, github: o.forgeConfig?.github, forge: o.forgeConfig?.forge });
     step(`Opened PR #${pr.number} for ${plan.tag}; it is tagged and published once CI is green and it merges.`);
     return { plan, released: false, steps, pr: { number: pr.number, url: pr.url } };
   }

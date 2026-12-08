@@ -1,5 +1,6 @@
 import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, baseStart, placeTaken, streamPlaceName } from "../git/admin.js";
+import { verifiedBase } from "../authority/real-base.js";
 import { worktreesRoot } from "../authority/sandbox.js";
 import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
 import { streamSandbox } from "../sandbox/sandbox.js";
@@ -11,7 +12,7 @@ import { actorRuns, idleRefusal, isIdle } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
-import { projectForge, requireForge } from "../forge/forge.js";
+import { forgeProblem, projectForge, requireForge } from "../forge/forge.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { checkWorktree } from "../git/check-worktree.js";
@@ -1099,7 +1100,7 @@ export async function runCli(argv, deps) {
     const stream = program.command("stream").description("Streams: one branch in one worktree, one editing agent at a time.");
     stream
         .command("open <name>")
-        .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place.")
+        .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place. With --worktree, its place starts from main's head on the forge, and opening is refused while main here is past it.")
         .option("--lane <lane>", "fix or feature", "feature")
         .option("--display <name>", "name shown in Discord and the board")
         .option("--branch <branch>")
@@ -1152,8 +1153,28 @@ export async function runCli(argv, deps) {
                 taskExit = 1;
                 return;
             }
-            if (make && at.name)
-                addStreamWorktree(p.paths.root, at.name, opts.branch, baseStart(p.paths.root, baseOf(config), remoteOf(config)));
+            if (make && at.name) {
+                // A stream starts from main as the forge has it (#89), never from refs here an agent could
+                // have moved. Without a forge there is no remote truth: it starts from main here, as before.
+                const pulls = deps.pulls ?? projectForge(p.paths.root, config)?.pulls();
+                if (!pulls && (config.github?.repo || config.forge)) {
+                    // The config names a forge Orchid can't reach: no truth, so no guess from refs here.
+                    deps.err(`Refused: Orchid can't read where ${baseOf(config)} really is: ${forgeProblem(p.paths.root, config) ?? "the forge in orchid.config.json could not be set up"}.`);
+                    taskExit = 1;
+                    return;
+                }
+                let from = baseStart(p.paths.root, baseOf(config), remoteOf(config));
+                if (pulls) {
+                    const real = await verifiedBase(p.paths.root, config, pulls, p.ledger);
+                    if ("problem" in real) {
+                        deps.err(`Refused: ${real.problem}`);
+                        taskExit = 1;
+                        return;
+                    }
+                    from = real.sha;
+                }
+                addStreamWorktree(p.paths.root, at.name, opts.branch, from);
+            }
         }
         const created = p.ledger.addStream({
             id: name,

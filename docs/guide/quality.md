@@ -20,7 +20,9 @@ Three gates keep claims honest ([built, landed, verified](honesty.md)): `selfche
 self-check at done, checked last), `repro` (a bug from an issue is reproduced by a fresh verifier before its
 task is ready; features skip it) and `close_verify` (an issue stays open until the verifier checked every point on
 the default branch; off closes it on landing). `selfcheck` and `close_verify` block by
-default; past them only the owner's yes to a question counts, never an agent's reason.
+default; past them only the owner's yes to a question counts, never an agent's reason. At done every
+gate runs before any mode applies, so a reason given for a warning never carries the move past a
+blocking `selfcheck` (the refusal names the warnings too).
 
 `orchid gates show` lists the modes, and the board shows them. `orchid gates report` says
 which gates still fire and which streams are ready for block mode.
@@ -30,6 +32,9 @@ which gates still fire and which streams are ready for block mode.
 Each metric in `health.metrics` has an on switch and a budget: `fileLines` and `complexity`
 per file; `duplication`, `coverage`, `lintErrors`, `lintWarnings` and `typeErrors` per area.
 All are off by default; the node and python presets turn on `fileLines` with a budget of 400.
+`fileLines` is an indicator, not a limit: it warns like the other vanity metrics, and its message names the file's size
+[tier](building-well.md#file-size) as a hint ("950 lines (801-1,500: examine responsibility
+boundaries when modifying), a hint, not a limit"). Size alone is not a defect.
 
 - New code is judged against the budget.
 - Code that is already over budget gets a bar in the committed `orchid.health.json`. It
@@ -71,7 +76,7 @@ reviewer flags gaming (`orchid task review <id> --verdict gaming`), which counts
 
 ## Maintenance
 
-`orchid sweep` (and the daemon, weekly) looks at the largest files, hotspots, duplicated code,
+`orchid sweep` (and the daemon, weekly) looks at the largest files (by size tier), hotspots, duplicated code,
 areas without tests, stale docs and bugs that keep coming back. Metric findings are notes in a
 short weekly report in #activity, with the notes agents recorded instead of tasks: never inbox
 tasks, never a poll. Only a bug that keeps coming back becomes a task, in the inbox under Next

@@ -20,6 +20,12 @@ export const OWNER_CONFIG_KEYS = [
   "gates", "enforcement", "actors", "attribution", "questions", "idle", "discord",
   "allowedTools", "workerBash", "orchestratorBash", "skillBash", "orchestratorEditable", "permissionMode", "requireLedgerEntryForAgents",
   "agentSandbox", "backups",
+  // Where main is and what Orchid lands into (#89): the forge main's head is read from, the base
+  // branch and its remote. A stream PR changing them waits for the owner.
+  "github", "forge", "merge.base", "release.remote", "release.branch",
+  // Whether streams land through a PR and which checks it needs: requirePr off makes a stream land
+  // locally, and an empty list makes any CI pass.
+  "merge.requirePr", "merge.requiredChecks",
 ] as const;
 /**
  * The only places under `.orchid/` an agent edits with the Edit tools: task plans, stream notes,
@@ -28,6 +34,31 @@ export const OWNER_CONFIG_KEYS = [
  * The default orchestratorEditable names these, not all of `.orchid/`.
  */
 export const AGENT_STATE = [".orchid/plans/", ".orchid/streams/", ".orchid/skills/drafts/", ".orchid/decisions/drafts/"] as const;
+
+/** A config value by key; a dotted key reads into a section (`merge.base`). */
+export function configValue(raw: Record<string, unknown> | undefined, key: string): unknown {
+  let at: unknown = raw;
+  for (const part of key.split(".")) at = at && typeof at === "object" && !Array.isArray(at) ? (at as Record<string, unknown>)[part] : undefined;
+  return at ?? null;
+}
+
+/** Set `key` in `raw` to `value`, or delete it when `value` is undefined; a dotted key writes into its section. */
+export function setConfigValue(raw: Record<string, unknown>, key: string, value: unknown): void {
+  const parts = key.split(".");
+  const last = parts.pop()!;
+  let at = raw;
+  for (const part of parts) {
+    const next = at[part];
+    if (!next || typeof next !== "object" || Array.isArray(next)) {
+      if (value === undefined) return;
+      at[part] = {};
+    }
+    at[part] = { ...(at[part] as Record<string, unknown>) };
+    at = at[part] as Record<string, unknown>;
+  }
+  if (value === undefined) delete at[last];
+  else at[last] = value;
+}
 export const PURPOSE_START = "<!-- orchid:purpose";
 export const PURPOSE_END = "<!-- /orchid:purpose -->";
 
@@ -69,7 +100,7 @@ function purposeOf(text: string): string {
 function ownerKeys(text: string): string | undefined {
   try {
     const raw = JSON.parse(text) as Record<string, unknown>;
-    return JSON.stringify(OWNER_CONFIG_KEYS.map((k) => raw[k] ?? null));
+    return JSON.stringify(OWNER_CONFIG_KEYS.map((k) => configValue(raw, k)));
   } catch {
     return undefined;
   }

@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { expandPath, UNKNOWN, walkCommands, type Where } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
+import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { shellWriteProblem } from "./paths.js";
 import { real, tryReal, UnresolvablePath } from "./real-path.js";
 
@@ -156,7 +157,7 @@ const TREE_WRITERS = new Set(["checkout", "switch", "restore", "reset", "merge",
 
 /**
  * Bringing the main checkout up to date with landed work: `git merge --ff-only <remote>/<base>`,
- * and `git pull --ff-only` (optionally `<remote> <base>`). Only fast-forwards to the base on the
+ * and `git pull --ff-only <remote> <base>`. Only fast-forwards to the base on the
  * remote, which holds only work that landed through a PR (protected changes held for the owner);
  * the daemon's watch takes the new tree's protected files as the baseline (watch.ts).
  */
@@ -166,8 +167,9 @@ function fastForwardToBase(sub: string, args: string[], scope: ShellScope): bool
   const opts = args.filter((a) => a.startsWith("-"));
   const rest = args.filter((a) => !a.startsWith("-"));
   if (!opts.includes("--ff-only") || opts.some((o) => !["--ff-only", "-q", "--quiet"].includes(o))) return false;
-  if (sub === "merge") return rest.length === 1 && rest[0] === `${remote}/${base}`;
-  if (sub === "pull") return rest.length === 0 || (rest.length === 2 && rest[0] === remote && rest[1] === base);
+  if (sub === "merge") return rest.length === 1 && (rest[0] === `${remote}/${base}` || rest[0] === `refs/remotes/${remote}/${base}`);
+  // Named in full: a bare pull follows main's upstream config, which an agent could point elsewhere (#89).
+  if (sub === "pull") return rest.length === 2 && rest[0] === remote && rest[1] === base;
   return false;
 }
 
@@ -252,9 +254,10 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
   }
   if (sub === "config") {
     const reads = args.some((a) => CONFIG_READS.has(a));
-    const key = positional(args).find((a) => !["set", "unset", "get", "list", "edit", "rename-section", "remove-section"].includes(a));
+    // Keys read past the values of flags such as --type (`git config --type bool alias.z ...`).
+    const key = configWrites(args).find(execKey);
     if (args.includes("-e") || args.includes("--edit") || args[0] === "edit") return "`git config --edit` opens an editor. Read the config with `git config --get <key>`.";
-    if (!reads && key && execKey(key)) return `\`git config ${key}\` sets a program git runs. Only the owner changes it.`;
+    if (!reads && key) return `\`git config ${key}\` sets a program git runs. Only the owner changes it.`;
     if (args.some((a) => a.startsWith("--file") || a === "-f" || a.startsWith("--blob")) && !reads) return "`git config --file` writes another config file. Only the owner changes git's config.";
   }
   if (sub === "checkout" || sub === "restore" || sub === "rm" || sub === "mv" || sub === "checkout-index") {
@@ -274,6 +277,10 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
       const problem = writeProblem(p, dir, scope, true);
       if (problem) return `\`git ${sub} ${p}\` rewrites a protected file: ${problem}`;
     }
+  }
+  if ([dir, ...trees].some((d) => d === UNKNOWN || inMainCheckout(scope.root, d))) {
+    const upstream = upstreamWriteProblem(sub, args, scope.base ?? "main");
+    if (upstream) return upstream;
   }
   if (scope.kind === "orchestrator" && TREE_WRITERS.has(sub) && !readsOnly(sub, args) && !fastForwardToBase(sub, args, scope) && [dir, ...trees].some((d) => inMainCheckout(scope.root, d))) {
     return `\`git ${sub}\` rewrites files in the main checkout, which is the owner's. Do the work in a stream's worktree; it lands through a PR (orchid stream pr). To bring the checkout up to date: \`git fetch ${scope.remote ?? "origin"} ${scope.base ?? "main"}\` then \`git merge --ff-only ${scope.remote ?? "origin"}/${scope.base ?? "main"}\`.`;

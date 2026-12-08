@@ -51,6 +51,9 @@ daemon's land pass (every 5 minutes) moves the release PR on:
 - Green: it merges the PR, pinned to the release commit. Your yes for the release covers it.
 - Merged: it tags the release commit on main (after a squash merge, the commit the forge says
   the merge made), pushes only the tag, publishes the release, posts once, and cleans up the `release/<tag>` branch.
+- Main here past the forge's main: it waits, and says which commits are ahead. The release is cut
+  only from a commit on the forge's main and tagged only on one
+  ([Where main really is](authority.md#where-main-really-is)).
 - Closed without merging: the release is cancelled, said once. Run `orchid release` again to
   start over.
 

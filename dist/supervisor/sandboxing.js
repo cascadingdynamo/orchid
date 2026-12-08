@@ -4,6 +4,7 @@ import { awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint,
 import { backupNow, clonePlaces, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
 import { ensureOrchestratorPlace } from "../git/admin.js";
+import { lastVerified } from "../authority/real-base.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { orchidRoot } from "../update/update.js";
 /**
@@ -12,13 +13,16 @@ import { orchidRoot } from "../update/update.js";
  */
 export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 /** Set the project up for a sandboxed session and say how agents will run. */
-export function prepareSandbox(root, config, support) {
+export function prepareSandbox(root, config, support, ledger) {
     const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot() });
     if (plan.mode !== "sandboxed")
         return plan;
     for (const d of plan.mkdirs)
         mkdirSync(d, { recursive: true });
-    ensureOrchestratorPlace(root, baseOf(config), remoteOf(config));
+    // With a forge, the place starts from main as last verified with it (#89); the daemon verifies
+    // before starting the supervisor and on every land pass.
+    const verified = ledger && (config.github?.repo || config.forge) ? lastVerified(ledger) : undefined;
+    ensureOrchestratorPlace(root, baseOf(config), remoteOf(config), verified);
     // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
     return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot() });
 }

@@ -1,6 +1,6 @@
 # Building well
 
-<!-- orchid:description Specs for features, mechanisms earn their place, the warn-mode standard, modularity and comment checks, and lean doc retrieval. -->
+<!-- orchid:description Specs for features, file size tiers, mechanisms earn their place, the warn-mode standard, modularity and comment checks, and lean doc retrieval. -->
 
 How Orchid turns feature requests into proper implementations, keeps the code easy to change,
 and keeps agents' context lean. Every rule here is checked in code, except "Mechanisms earn their
@@ -28,10 +28,31 @@ spec, asked once as a confirm question.
 `orchid task kind <id> foundation` (or `--kind foundation`) marks structure that later work
 leans on: an interface, a registry, a split. Its spec adds **Unblocks**. New-code budgets only
 warn for it, but existing code must not get worse. The roadmap shows each task's kind.
-`orchid adopt` drafts foundation tasks for the worst spots of an existing codebase (giant
-files, copied logic, code that changes often), with characterization tests first where the
-code has none. A file counts as tested when a test imports it, directly or through a module
+`orchid adopt` drafts foundation tasks for an existing codebase only where the signals together
+justify one: a file over 3,000 lines, a large file (over 800) that also changes often and has no
+tests, or logic copied between files. Size is described by its [tier](#file-size), and the Done
+when of a split names responsibilities judged by review, never a line count. Characterization
+tests come first where the code has none. A file counts as tested when a test imports it, directly or through a module
 that re-exports it; a test named after the file is the fallback where imports can't be read. A roadmap section titled `Foundation: ...` becomes a foundation task.
+
+## File size
+
+The owner's tiers (#139), illustrative heuristics, not limits, gates, targets or automatic task
+generators:
+
+- Up to 400 lines: routine.
+- 401–800: consider cohesion.
+- 801–1,500: examine responsibility boundaries when modifying.
+- 1,501–3,000: consider opportunities for incremental decomposition.
+- Over 3,000: assess whether a dedicated foundation task is justified.
+
+File size alone does not establish a defect, technical debt or priority. Weigh cohesion,
+coupling, change frequency, regression history, testability, agent context consumption and the
+project's current goals. A large, cohesive, stable file may stay large; a small, frequently
+problematic file may need attention now. Improve incrementally during relevant work, never widen
+a task's scope only to cut lines, and refactor when the expected benefit justifies the cost and
+priority. The `fileLines` health metric and `orchid adopt` name the tier as a hint
+([quality](quality.md#code-health-budgets-and-ratchets)).
 
 ## How we build here
 
@@ -65,6 +86,7 @@ Warn mode is there to make an agent think twice. Every warning:
 - names the file, the line, the rule and the usual fix, and has an id such as `W1a2b3c`;
 - needs a one-line reason to go past: `orchid warn ack <id> "<reason>"`, or `--reason` on
   the move. An agent's move stops at an unexplained warning; the owner's goes ahead with a note.
+  A reason covers warnings only: at done every check runs first, and one that blocks still refuses.
 
 A warning shows once per task, rule and spot, and comes back when that code changes. A fresh
 agent on the same task sees the earlier reason instead. `orchid warn report` shows which

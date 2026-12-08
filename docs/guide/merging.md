@@ -39,11 +39,16 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
      the merge status, and threads the project requires resolved);
    - the PR body has its links (the `pr_links` gate, read from the PR on the forge; it blocks in
      block or strict mode, including the strict mode of a high-risk task);
-   - the required checks passed on that exact commit.
+   - the required checks passed on that exact commit;
+   - main in the main checkout, and its tracking ref, are on main as the forge has it. If either
+     holds commits the forge's main doesn't, nothing merges until you reset it, and the refusal
+     names those commits. Orchid never moves it back itself
+     ([Where main really is](authority.md#where-main-really-is)).
 
    The forge merges only that commit, so a push after the checks makes the merge fail. Then the
    stream is marked merged, waiting streams open, open streams get a "merge main in" task, a
-   clean main checkout is fast-forwarded to `origin/main`, and the stream's branch and worktree
+   clean main checkout is fast-forwarded to main's head on the forge (never to whatever
+   `origin/main` says here), and the stream's branch and worktree
    are cleaned up ([Branch upkeep](branches.md)). The orchestrator may run
    `stream merge` from the main checkout; it is refused for any agent whose `ORCHID_ROLE` is not
    exactly `orchestrator` or whose session is a worker's in the ledger, inside `orchid run`, from any other checkout, and, through

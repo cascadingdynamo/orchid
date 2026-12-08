@@ -312,6 +312,17 @@ export class TeaPullRequests implements PullRequests {
   comments(number: number, limit: number): Promise<IssueComment[]> {
     return this.t.comments(number, limit);
   }
+
+  async branchHead(branch: string): Promise<string | undefined> {
+    let r: { name?: string; commit?: { id?: string } } | undefined;
+    try {
+      r = (await this.t.api("GET", this.t.r(`/branches/${encodeURIComponent(branch)}`))) as typeof r;
+    } catch (err) {
+      if (/404|Not Found/i.test(String((err as { stderr?: string }).stderr ?? (err as Error).message))) return undefined;
+      throw err;
+    }
+    return r?.name === branch ? r.commit?.id : undefined;
+  }
 }
 
 export class TeaReleasePublisher implements ReleasePublisher {
