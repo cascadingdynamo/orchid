@@ -122,6 +122,8 @@ describe("orchid setup", () => {
     expect(await runCli(["setup", "--yes", "--no-plugin-install"], { cwd: repo, env, out: (s) => out.push(s), err: (s) => out.push(s), shell: fakeShell(), echoRuns: false })).toBe(0);
     expect(out.join("\n")).toContain("orchid supervise --no-discord");
     expect(existsSync(path.join(repo, "orchid.config.json"))).toBe(true);
+    // The first plan starts from the owner (#97): setup asks, and sets nothing.
+    expect(out.join("\n")).toMatch(/Asked you 3 questions \(#1, #2, #3\): the purpose, what the next release should do, and what is out of scope\. .*Nothing is set until you answer\./);
     if (process.platform === "linux") {
       // The owner opens the dashboard from the app menu: setup adds the entry.
       const data = path.join(tempDir(), "data");
@@ -129,6 +131,7 @@ describe("orchid setup", () => {
       expect(await runCli(["setup", "--yes", "--no-plugin-install"], { cwd: repo, env: { ...env, XDG_DATA_HOME: data }, out: (s) => out3.push(s), err: (s) => out3.push(s), shell: fakeShell(), echoRuns: false })).toBe(0);
       const entry = path.join(data, "applications", "orchid-dashboard.desktop");
       expect(out3.join("\n")).toContain(`Added Orchid dashboard to your app menu (${entry}).`);
+      expect(out3.join("\n")).not.toContain("Asked you");
       expect(readFileSync(entry, "utf8")).toContain("Name=Orchid dashboard\n");
     }
 

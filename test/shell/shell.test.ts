@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseShell, type Item, type List } from "../../src/shell/shell.js";
 import { walkCommands, windowsPath } from "../../src/shell/walk.js";
 
-const words = (list: List): string[][] => list.pipelines.flatMap((p) => p.items.flatMap((i: Item) => (i.kind === "command" ? [i.words.map((w) => w.text)] : words(i.body))));
+const words = (list: List): string[][] => list.pipelines.flatMap((p) => p.items.flatMap((i: Item) => (i.kind === "command" ? [i.words.map((w) => w.text)] : i.kind === "case" ? i.arms.flatMap(words) : words(i.body))));
 const read = (cmd: string) => {
   const p = parseShell(cmd);
   if (!p.ok) throw new Error(p.error);
@@ -41,7 +41,7 @@ describe("parseShell", () => {
   });
 
   it("is an error where it cannot read the shell", () => {
-    for (const cmd of ["echo 'open", 'echo "open', "git status &&", "| head", "cat <<EOF\nno end", "ls >", "(ls", "case x in a) ls;; esac", "a ;; b", "f() { ls; }"]) {
+    for (const cmd of ["echo 'open", 'echo "open', "git status &&", "| head", "cat <<EOF\nno end", "ls >", "(ls", "case x in a) ls", "case x a) ls;; esac", "a ;; b", "f() { ls; }"]) {
       expect(parseShell(cmd).ok, cmd).toBe(false);
     }
   });
@@ -73,6 +73,14 @@ describe("walkCommands", () => {
     walkCommands("echo x | xargs git push; flock /tmp/l git merge a; flock /tmp/l -c 'git merge b'; watch -n 5 git fetch; fish -c 'git log'", "/", visit, () => undefined);
     expect(seen).toEqual(["git push <stdin> ?", "git merge a", "git merge b", "git fetch", "git log"]);
     expect(walkCommands('sh -c "$CMD"', "/", () => undefined, (why) => why)).toBe("unknown");
-    expect(walkCommands("case x in a) ls;; esac", "/", () => undefined, (why) => why)).toBe("unreadable");
+    expect(walkCommands("f() { ls; }", "/", () => undefined, (why) => why)).toBe("unreadable");
+  });
+
+  it("reads case ... esac: each arm's commands, and a cd in one makes the place after it unknown", () => {
+    const seen: string[] = [];
+    const visit = (w: string[], at: { dir: string }) => void seen.push(`${w.join(" ")} @${at.dir === "/" ? "/" : at.dir.startsWith("/a") ? "/a" : "?"}`);
+    walkCommands('case "$1" in\n  a|b) cd /a; ls ;;\n  (*) echo $(pwd) ;&\n  c) ;;& \n esac; git status', "/", visit, () => undefined);
+    expect(seen).toEqual(["cd /a @/", "ls @/a", "pwd @/", "echo $(pwd) @/", "git status @?"]);
+    expect(words(read("if true; then case x in y) git log;; esac; fi").list)).toEqual([["if", "true"], ["git", "log"], ["fi"]]);
   });
 });

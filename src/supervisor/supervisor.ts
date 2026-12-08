@@ -4,7 +4,7 @@ import { readdirSync } from "node:fs";
 import { sandboxPlan } from "../authority/sandbox.js";
 import { baseOf as baseOfCfg, remoteOf as remoteOfCfg } from "../streams/landed.js";
 import { consumeAnswer } from "../ledger/answers.js";
-import { withoutSafeGitEnv } from "../git/safe.js";
+import { agentGitEnv } from "../git/safe.js";
 import { learnRatio } from "../streams/ratio.js";
 import { SECRET_VARS } from "../setup/env.js";
 import { randomUUID } from "node:crypto";
@@ -476,8 +476,9 @@ export class Supervisor {
           : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
       sandbox: plan.settings,
       env: {
-        // The daemon's git runs no worktree hooks (src/git/safe.ts); agents' own git keeps them.
-        ...withoutSafeGitEnv(process.env),
+        // The daemon's git runs no worktree hooks (src/git/safe.ts); agents' own git keeps them,
+        // and finds no bare repository an agent planted (#164).
+        ...agentGitEnv(process.env),
         // Agents' own package caches (src/authority/sandbox.ts).
         ...plan.env,
         // Only the daemon that serves this session's commands names its socket (options.env).

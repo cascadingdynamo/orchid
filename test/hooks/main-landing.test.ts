@@ -112,6 +112,12 @@ describe("refusing local landings on main", () => {
       [wt, "git checkout -B main feat/x"],
       [wt, "git fetch . feat/x:main"],
       [wt, "git rebase feat/x main"],
+      // #164 review: git's own options that take a value do not hide the subcommand.
+      [repo, "git --attr-source HEAD reset --hard feat/x"],
+      [repo, "git --namespace n cherry-pick abc123"],
+      [wt, "git --shallow-file x update-ref refs/heads/main feat/x"],
+      // A relative --git-dir is read from the last -C.
+      [path.dirname(repo), `git --git-dir=../repo/.git -C ${path.basename(wt)} update-ref refs/heads/main feat/x`],
     ] as const) {
       expect(landsOnBase(command, cwd, "main", "origin"), command).toBeDefined();
     }
@@ -393,9 +399,10 @@ describe("refusing local landings on main", () => {
     for (const command of ["echo $((1<<2))\ngit push origin main", "echo x | xargs git push", "flock /tmp/l git push origin main", "flock /tmp/l -c 'git push origin main'", "fish -c 'git push origin main'", "echo x | git update-ref --stdin", "watch git push origin main"]) {
       expect(landsOnBase(command, wt, "main", "origin"), command).toBeDefined();
     }
-    const unreadable = await bash(repo, repo, "case x in *) git merge feat/x;; esac");
-    expect(unreadable.decision).toBe("deny");
-    expect(unreadable.reason).toContain("cannot read");
+    // case ... esac is read: the merge in its arm is seen.
+    const inCase = await bash(repo, repo, "case x in *) git merge feat/x;; esac");
+    expect(inCase.decision).toBe("deny");
+    expect(inCase.reason).toContain("would land work on main");
     // Everyday commands with expansions still pass.
     for (const command of ["B=feat; echo $B", `git log "$X"`, "cd /tmp && cd - && git status", `git commit -m "$(date)"`, "echo $((1<<2))", "case x in *) ls;; esac"]) {
       expect(landsOnBase(command, wt, "main", "origin"), command).toBeUndefined();

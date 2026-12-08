@@ -2,6 +2,7 @@ import { repoRelative } from "../git/worktrees.js";
 import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
 import { writeProtected } from "../authority/protected-write.js";
+import { refuseCaseCollisions } from "../archive/case-collision.js";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, laneMinimum, loadConfig } from "../config.js";
@@ -200,36 +201,40 @@ export function docAreasFor(s: ProjectSurvey): { name: string; code: string[]; d
   return out;
 }
 
+/**
+ * The roadmap adopt drafts: a header and no phases (#97). The plan comes from the owner's answers
+ * (the purpose, the next release, what is out of scope), and each goal and task is accepted on its
+ * own; what adopt found in the repo is input to those questions, listed in PLAN.md.
+ */
 export function draftRoadmap(s: ProjectSurvey): string {
-  const lines = [
+  return [
     "# Roadmap",
     "",
-    `Drafted by \`orchid adopt\` from ${s.name}'s ${[s.milestones.length && "milestones", s.areas.length && "layout", "README"].filter(Boolean).join(", ")}. Edit it before applying: the orchestrator works through this file.`,
+    `The plan for ${s.name}. It starts with no phases: Orchid asks you what the project is for, what the next release should do and what is out of scope, drafts goals and tasks from your answers, and asks you to accept, change or drop each one. Accepted goals and tasks are kept in Orchid's ledger; add phases here yourself if you want them in the repo.`,
     "",
-    "## 1. Adopt Orchid",
+  ].join("\n");
+}
+
+/** What adopt found that could become work: offered as input to the owner's questions, never a goal on its own. */
+export function foundInput(s: ProjectSurvey): string {
+  const lines: string[] = [];
+  for (const m of s.milestones) lines.push(`- Open milestone "${m.title}"${m.open !== undefined ? ` (${m.open} open issue(s))` : ""}.`);
+  if (s.openIssues !== undefined) lines.push(`- ${s.openIssues} open issue(s).`);
+  if (s.description) lines.push(`- What the README says ${s.name} is: ${s.description}`);
+  const parts = [lines.length ? lines.join("\n") : "- No open milestones or issues were found."];
+  parts.push(
     "",
-    "Orchid runs in warn mode: gates warn and log, nothing is refused yet.",
+    "### Foundations",
     "",
-    `Done when: \`orchid doctor\` passes, ${s.testCommand ? `\`${s.testCommand}\` passes through \`orchid run test\`, ` : ""}\`orchid docs check --strict\` passes (its advice may stay), and the first health baseline is committed.`,
-    "",
-  ];
-  let n = 2;
-  if (s.hotspots.length) {
-    lines.push(
-      `## ${n++}. Foundations`,
-      "",
-      "Spots where size, change frequency, copied code and missing tests together justify the work, worst first. Each is a foundation task (orchid task add --kind foundation); where the code has no tests, characterization tests come first.",
-      "",
-      ...foundationSections(s.hotspots),
-    );
-  }
-  for (const m of s.milestones) {
-    lines.push(`## ${n++}. ${m.title}`, "", `From the open milestone "${m.title}"${m.open !== undefined ? ` (${m.open} open issue(s))` : ""}.`, "", `Done when: every issue in "${m.title}" is closed.`, "");
-  }
-  if (!s.milestones.length) {
-    lines.push(`## ${n++}. Next milestone`, "", s.description ? `What ${s.name} is: ${s.description}` : "Describe the next piece of work.", "", "Done when: a check anyone can run.", "");
-  }
-  return lines.join("\n");
+    ...(s.hotspots.length
+      ? [
+          "Spots where size, change frequency, copied code and missing tests together justify foundation work, worst first. Where the code has no tests, characterization tests come first.",
+          "",
+          ...foundationSections(s.hotspots).map((l) => (l.startsWith("### ") ? `#${l}` : l)),
+        ]
+      : ["Nothing stands out: no file is both large and often changed without tests, none is in the over-3,000-line tier, and little code is copied. Size alone is not a reason for a task."]),
+  );
+  return parts.join("\n");
 }
 
 /**
@@ -276,13 +281,15 @@ then run \`orchid adopt --apply\`. Nothing is copied over a file you already hav
 - **orchid.config.json**: warn mode (gates log and warn, nothing is refused), ${ADOPT_STREAMS} streams${s.remote && kindOfHost(s.remote.host) ? `, the issue sync with ${s.remote.host} on dry run (preview it with \`orchid issues sync\`, then set github.dryRun to false)` : s.remote ? `. Orchid can't tell what ${s.remote.host} runs: add "forge": {"kind": "gitlab"} (or github, gitea) to turn on issues and releases there` : ""}.
 - **Stream setup**: ${s.worktreeSetup?.length ? `each new stream worktree runs \`${s.worktreeSetup.join("`, then `")}\` once, from your lockfile, before its first build or test` : "no lockfile found, so new stream worktrees run no install; add `worktreeSetup` (such as [\"npm ci\"]) if they need one"}.
 - **Versioning: off.** Orchid won't cut releases or propose them at milestones; your project keeps releasing its own way. To hand releases to Orchid, set \`release.enabled\` to true. The preset is ready: \`${release.preset}\`${release.tagPrefix !== undefined ? ` with tag prefix "${release.tagPrefix}"` : ""}, because ${release.reason}. Preview with \`orchid release next\` first.
-- **ROADMAP.md**: a first phase that adopts Orchid${s.milestones.length ? `, then one phase per open milestone (${s.milestones.map((m) => m.title).join(", ")})` : ", then a placeholder"}.
+- **ROADMAP.md**: a header and no phases. The plan comes from your answers to three questions (the purpose, what the next release should do, and what is out of scope); Orchid drafts goals and tasks from them and asks you to accept, change or drop each one.
 - **docs/principles.md**: "how we build here" (small modules, clear interfaces, comments that say why), tagged for every area. Edit it to fit; the modularity and comment checks follow it.
 - **docs/doc-map.json**: ${docAreas.length ? `${docAreas.length} area(s) matched to docs by name (${docAreas.map((a) => a.name).join(", ")})` : "no doc matched an area by name; add areas as you go"}.
 
-## Foundations
+## Found in the repo, offered as input
 
-${s.hotspots.length ? `Spots where the signals together justify a foundation task (size by tier, copied code, how often they change, missing tests), ranked by how much they would slow later work and drafted in ROADMAP.md:\n\n${s.hotspots.map((h) => `- \`${h.file}\`: ${h.why.join(", ")}${h.tested ? "" : " (characterization tests first)"}`).join("\n")}` : "Nothing stands out: no file is both large and often changed without tests, none is in the over-3,000-line tier, and little code is copied. Size alone is not a reason for a task."}
+None of this is a goal or a task. Mention what you want in your answer about the next release.
+
+${foundInput(s)}
 
 ## Stream areas
 
@@ -294,7 +301,8 @@ ${s.areas.length ? s.areas.slice(0, 12).map((a) => `- \`${a.path}\` (${a.files} 
 
 1. \`orchid setup\` installs the hooks and the plugin (it keeps the applied config).
 2. \`orchid health baseline\` records today's code health, so nothing is flagged retroactively.
-3. \`orchid supervise\`.
+3. \`orchid doctor\`${s.testCommand ? `, \`orchid run test -- ${s.testCommand}\`` : ""} and \`orchid docs check --strict\` pass (its advice may stay): Orchid runs in warn mode, so gates warn and log and nothing is refused yet.
+4. \`orchid supervise\`. Answer the questions adopt asked (the purpose, the next release, what is out of scope); the plan follows from your answers.
 `;
 }
 
@@ -307,19 +315,20 @@ export const ADOPT_DIR = (root: string) => path.join(root, ".orchid", "adopt");
 
 export function writeAdoptDrafts(root: string, s: ProjectSurvey): AdoptResult {
   const dir = ADOPT_DIR(root);
-  mkdirSync(path.join(dir, "docs"), { recursive: true });
-  const written: string[] = [];
-  const put = (rel: string, text: string) => {
-    writeFileSync(path.join(dir, rel), text);
-    written.push(repoRelative(root, path.join(dir, rel)));
-  };
-  put("PLAN.md", adoptPlan(s));
-  put(CONFIG_FILE, JSON.stringify(draftConfig(s), null, 2) + "\n");
-  put("ROADMAP.md", draftRoadmap(s));
-  put(PRINCIPLES_FILE, PRINCIPLES);
   const areas = docAreasFor(s);
-  if (areas.length) put("docs/doc-map.json", JSON.stringify({ areas }, null, 2) + "\n");
-  return { dir, written };
+  const drafts: [string, string][] = [
+    ["PLAN.md", adoptPlan(s)],
+    [CONFIG_FILE, JSON.stringify(draftConfig(s), null, 2) + "\n"],
+    ["ROADMAP.md", draftRoadmap(s)],
+    [PRINCIPLES_FILE, PRINCIPLES],
+    ...(areas.length ? [["docs/doc-map.json", JSON.stringify({ areas }, null, 2) + "\n"] as [string, string]] : []),
+  ];
+  const at = (rel: string) => repoRelative(root, path.join(dir, rel));
+  // Nothing is written when one draft would land beside a name that differs only in case (#99).
+  refuseCaseCollisions(root, drafts.map(([rel]) => ({ to: at(rel) })));
+  mkdirSync(path.join(dir, "docs"), { recursive: true });
+  for (const [rel, text] of drafts) writeFileSync(path.join(dir, rel), text);
+  return { dir, written: drafts.map(([rel]) => at(rel)) };
 }
 
 /**
@@ -331,9 +340,12 @@ export function applyAdopt(root: string): { copied: string[]; kept: string[]; se
   if (!existsSync(path.join(dir, CONFIG_FILE))) throw new Error("No drafts yet. Run `orchid adopt` first, review .orchid/adopt/PLAN.md, then apply.");
   const copied: string[] = [];
   const kept: string[] = [];
-  for (const rel of [CONFIG_FILE, "ROADMAP.md", "docs/doc-map.json", PRINCIPLES_FILE]) {
+  const drafts = [CONFIG_FILE, "ROADMAP.md", "docs/doc-map.json", PRINCIPLES_FILE].filter((rel) => existsSync(path.join(dir, rel)));
+  // Before anything is copied: a draft beside a name that differs only in case (ROADMAP.md next to
+  // roadmap.md) would overwrite it on macOS and Windows, so the whole apply is refused (#99).
+  refuseCaseCollisions(root, drafts.map((rel) => ({ to: rel })));
+  for (const rel of drafts) {
     const from = path.join(dir, rel);
-    if (!existsSync(from)) continue;
     const to = path.join(root, rel);
     if (existsSync(to)) {
       kept.push(rel);

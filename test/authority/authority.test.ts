@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { actor, askerTag, editProblem, isReservedTag, OWNER, OWNER_ONLY, requireOwner } from "../../src/authority/index.js";
+import { actor, askerTag, editProblem, isReservedTag, OWNER, OWNER_ONLY, RESERVED_TAG_PREFIXES, requireOwner } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { servesOf } from "../../src/direction/record.js";
 import { admitAgentTask } from "../../src/direction/serves.js";
@@ -51,12 +51,14 @@ describe("who is calling", () => {
   });
 
   it("keeps Orchid's question tags for Orchid", () => {
-    for (const tag of ["selfcheck:t1", "close_verify:T1", "plan:T1", "landing:web", "spec:T1", "regression:T1", "maintenance-poll:3", "goal:M3", "purpose:x", "followups:T1", "supervisor", "owner"]) {
+    for (const tag of ["selfcheck:t1", "close_verify:T1", "plan:T1", "landing:web", "spec:T1", "regression:T1", "maintenance-poll:3", "goal:M3", "purpose:x", "followups:T1", "intent:purpose", "intent:release", "piece:goal/m3", "piece:task/T1:change", "supervisor", "owner"]) {
       expect(isReservedTag(tag)).toBe(true);
       expect(() => askerTag(actor(AGENT), tag)).toThrow(/Orchid's own question tags/);
     }
     expect(askerTag(actor(AGENT), undefined)).toBe("orchestrator");
     expect(askerTag(OWNER, "selfcheck:t1")).toBe("selfcheck:t1");
+    // #97: the owner's intent and the plan pieces are Orchid's questions too.
+    expect(RESERVED_TAG_PREFIXES).toEqual(expect.arrayContaining(["intent:", "piece:"]));
   });
 });
 

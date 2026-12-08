@@ -114,23 +114,23 @@ describe("a purpose an existing repo states", () => {
     expect(withPurposeSection("Body only.\n", { sentence: "X.", test: null, set_by: "owner", set_at: "" }).startsWith("<!-- orchid:purpose")).toBe(true);
   });
 
-  it("orchid adopt proposes it for the owner to confirm, and never sets it", async () => {
+  it("orchid adopt offers it as the recommended answer to the purpose question, and never sets it (#97)", async () => {
     const repo = tempRepo();
     writeFileSync(path.join(repo, "README.md"), "# my-app\n\nA tool.\n\n## Purpose\n\nMake a video editor app anyone can script.\n");
     git(repo, "add", ".");
     git(repo, "commit", "-q", "-m", "readme");
     const r = await orchid(repo, ["adopt"]);
-    expect(r.out).toMatch(/README\.md states a purpose: "Make a video editor app anyone can script\." Asked you to confirm it \(question #\d+\); nothing is set until you do\./);
+    expect(r.out).toMatch(/Asked you 3 questions \(#1, #2, #3\): the purpose, what the next release should do, and what is out of scope\./);
     const l = ledgerOf(repo);
     expect(getPurpose(l)).toBeUndefined();
     const q = l.listQuestions("open")[0]!;
-    expect(q.action).toEqual(["purpose", "set", "Make a video editor app anyone can script."]);
-    expect(q.recommend_why).toMatch(/Found in README\.md; take it if it still holds\./);
+    expect(q).toMatchObject({ kind: "text", agent_id: "intent:purpose", recommended: "Make a video editor app anyone can script." });
+    expect(q.recommend_why).toBe("README.md already says so; take it if it still holds.");
     l.close();
-    // Run again: the same decision, still one question.
+    // Run again: the same decisions, still three questions.
     await orchid(repo, ["adopt"]);
     const l2 = ledgerOf(repo);
-    expect(l2.listQuestions("open")).toHaveLength(1);
+    expect(l2.listQuestions("open")).toHaveLength(3);
     l2.close();
   });
 });

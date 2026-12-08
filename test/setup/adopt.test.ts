@@ -70,16 +70,18 @@ describe("orchid adopt", () => {
     expect(releaseFor({ ...base, tags: ["alpha"] }).reason).toMatch(/not semver or calver/);
   });
 
-  it("drafts a warn-mode config with the issue sync on dry run, and a roadmap from milestones", () => {
+  it("drafts a warn-mode config with the issue sync on dry run, and a roadmap with no phases: milestones are input, not goals (#97)", () => {
     const s = { ...surveyProject(existing()), milestones: [{ title: "M1", open: 3 }] };
     expect(draftConfig(s)).toMatchObject({ enforcement: "warn", maxStreams: laneMinimum(DEFAULT_CONFIG.lanes), github: { repo: "acme/widgets", dryRun: true }, release: { enabled: false, preset: "semver", checks: ["npm test"] } });
     expect((draftConfig(s).standards as string[])).not.toContain("versioning");
     expect(draftConfig({ ...s, remote: { host: "gitlab.com", repo: "a/b", url: "" } })).toMatchObject({ github: { repo: "a/b", dryRun: true } });
     expect(draftConfig({ ...s, remote: { host: "git.example.com", repo: "a/b", url: "" } })).not.toHaveProperty("github");
     const roadmap = draftRoadmap(s);
-    expect(roadmap).toContain("## 1. Adopt Orchid");
-    expect(roadmap).toContain('## 2. M1\n\nFrom the open milestone "M1" (3 open issue(s)).');
-    expect(draftRoadmap({ ...s, milestones: [] })).toContain("What Widgets is: Widgets turns gadgets into widgets.");
+    expect(roadmap).not.toMatch(/^##/m);
+    expect(roadmap).not.toContain("M1");
+    const plan = adoptPlan(s);
+    expect(plan).toContain("## Found in the repo, offered as input");
+    expect(plan).toContain('- Open milestone "M1" (3 open issue(s)).');
   });
 
   it("AC4: drafts the worktree setup from the lockfile, and loadConfig accepts every draft", () => {
@@ -140,7 +142,10 @@ describe("orchid adopt", () => {
     const deps = { cwd: repo, env: {}, out: (s: string) => out.push(s), err: (s: string) => out.push(s), issues, echoRuns: false };
     expect(await runCli(["adopt"], deps)).toBe(0);
     expect(out.join("\n")).toMatch(/Read Widgets: 2 area\(s\), 2 doc\(s\), 2 release tag\(s\), 1 open milestone\(s\)/);
-    expect(readFileSync(path.join(repo, ".orchid/adopt/ROADMAP.md"), "utf8")).toContain('## 2. Beta\n\nFrom the open milestone "Beta".');
+    expect(readFileSync(path.join(repo, ".orchid/adopt/ROADMAP.md"), "utf8")).not.toContain("Beta");
+    expect(readFileSync(path.join(repo, ".orchid/adopt/PLAN.md"), "utf8")).toContain('- Open milestone "Beta".');
+    // Adopt asks the owner first (#97): the purpose, the next release and what is out of scope.
+    expect(out.join("\n")).toMatch(/Asked you 3 questions \(#1, #2, #3\): the purpose, what the next release should do, and what is out of scope\./);
     expect(existsSync(path.join(repo, "orchid.config.json"))).toBe(false);
 
     expect(await runCli(["adopt", "--apply"], { ...deps, env: { ORCHID_ROLE: "stream" } })).not.toBe(0);
@@ -164,8 +169,9 @@ describe("orchid adopt", () => {
     const s = surveyProject(repo);
     expect(s.hotspots).toEqual([expect.objectContaining({ file: "src/parser/huge.ts", lines: 1200, tested: false })]);
     expect(s.hotspots[0]!.why[0]).toBe("1200 lines (801-1,500: examine responsibility boundaries when modifying)");
-    const roadmap = draftRoadmap(s);
-    expect(roadmap).toContain("## 2. Foundations");
+    expect(draftRoadmap(s)).not.toContain("Foundation");
+    const roadmap = adoptPlan(s);
+    expect(roadmap).toContain("### Foundations");
     expect(roadmap.indexOf("### Characterization tests: src/parser/huge.ts")).toBeLessThan(roadmap.indexOf("### Foundation: Split src/parser/huge.ts"));
     expect(roadmap).toContain("Depends on the characterization tests for src/parser/huge.ts.");
     const split = roadmap.slice(roadmap.indexOf("### Foundation: Split src/parser/huge.ts"));
@@ -182,7 +188,7 @@ describe("orchid adopt", () => {
     git(repo, "commit", "-q", "-m", "feat: table");
     const s = surveyProject(repo);
     expect(s.hotspots).toEqual([]);
-    expect(draftRoadmap(s)).not.toContain("Foundations");
+    expect(adoptPlan(s)).not.toContain("#### Foundation:");
     expect(adoptPlan(s)).toContain("Size alone is not a reason for a task.");
   });
 

@@ -45,9 +45,9 @@ describe("shell authority: the same refusals for both roles", () => {
     ["git config alias.z '!orchid question answer 1 approve'", /sets a program/],
     ["git config --global core.pager less", /sets a program/],
     ["git config set core.hooksPath /tmp", /sets a program/],
-    ["GIT_EXTERNAL_DIFF=x git diff", /GIT_EXTERNAL_DIFF/],
-    ["GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0=!x git z", /GIT_CONFIG_COUNT/],
-    ["env GIT_PAGER=x git log", /GIT_PAGER/],
+    ["GIT_EXTERNAL_DIFF=x git diff", /can't set variables/],
+    ["GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0=!x git z", /can't set variables/],
+    ["env GIT_PAGER=x git log", /`env` runs git here/],
     ["env -u ORCHID_ROLE orchid question answer 1 approve", /env -u/],
     ["env -i orchid question answer 1 approve", /env -u/],
     ["env --unset=ORCHID_SESSION_ID orchid status", /env -u/],
@@ -95,6 +95,8 @@ describe("shell authority: the same refusals for both roles", () => {
     ["git instaweb", /runs a program/],
     ["git clone --template=/tmp/t origin /tmp/c", /runs a program/],
     ["git -c alias.x='!x' x", /run a program/],
+    // An alias to a git command is still an alias: what it stands for is not read.
+    ["git -c alias.x=apply x", /run a program/],
   ];
 
   it.each(refused)("refuses `%s` for the orchestrator and for a worker", (command, why) => {
@@ -117,6 +119,10 @@ describe("shell authority: the same refusals for both roles", () => {
     "sed -n 1,5p orchid.config.json",
     "cat orchid.config.json",
     "env FOO=1 npm test",
+    // No git on the line: the shell's own variables are the program's business.
+    "PATH=$PATH:./node_modules/.bin npm test",
+    "PATH=x; npm test",
+    "GIT_FOO=1; npm test",
   ];
 
   it.each(allowed)("allows `%s`", (command) => {
@@ -138,6 +144,7 @@ describe("shell authority: the same refusals for both roles", () => {
       "git read-tree -um HEAD evil",
       "git stash",
       "git stash pop",
+      "git stash apply",
       "git am x.patch",
       "git apply x.patch",
       "git pull",
@@ -158,7 +165,7 @@ describe("shell authority: the same refusals for both roles", () => {
     expect(shellAuthorityProblem("git merge --ff-only upstream/trunk", { kind: "orchestrator", root: repo, cwd: repo, remote: "upstream", base: "trunk" })).toBeUndefined();
     // In a worktree it may, and a worker in its own may too.
     expect(orch(`git -C ${bashPath(wt)} checkout -b feature`)).toBeUndefined();
-    for (const c of ["git checkout -b feature", "git restore src/a.ts", "git checkout HEAD~1 -- src/a.ts", "git merge main", "git stash"]) expect(work(c), c).toBeUndefined();
+    for (const c of ["git checkout -b feature", "git restore src/a.ts", "git checkout HEAD~1 -- src/a.ts", "git merge main", "git stash", "git stash apply", "git stash apply stash@{0}"]) expect(work(c), c).toBeUndefined();
     // Reading is fine.
     for (const c of ["git stash list", "git apply --check x.patch", "git status", "git diff", "git log"]) expect(orch(c), c).toBeUndefined();
   });

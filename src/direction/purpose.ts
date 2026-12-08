@@ -7,8 +7,9 @@ import type { Who } from "./goals.js";
  * The project's purpose: the long-term goal release goals serve (owner, 2026-12-05: a long-term
  * goal served by short-term goals keeps a project on course). One
  * sentence and an optional short test for whether work belongs. Only the owner sets it; an
- * agent's attempt, and a purpose found in an existing repo, become a question with one button
- * that sets it. Kept in the ledger with who set it, and in a marked section at the top of
+ * agent's attempt becomes a question with one button that sets it, and a purpose found in an
+ * existing repo is the recommended answer to the owner's intent question (intent.ts). Kept in
+ * the ledger with who set it, and in a marked section at the top of
  * ROADMAP.md so it lives in the repo too.
  */
 
@@ -46,10 +47,22 @@ export function purposeSection(p: Purpose): string {
 
 /** `roadmap` with its purpose section replaced, or added after the title (or at the top). */
 export function withPurposeSection(roadmap: string, p: Purpose): string {
-  const section = purposeSection(p);
-  const at = roadmap.indexOf(START);
-  const end = roadmap.indexOf(END);
-  if (at >= 0 && end > at) return roadmap.slice(0, at) + section + roadmap.slice(end + END.length);
+  return withMarkedSection(roadmap, START, END, purposeSection(p));
+}
+
+/** The end marker of the purpose section, for sections that go right after it. */
+export const PURPOSE_END = END;
+
+/**
+ * `roadmap` with the section between `start` and `end` replaced by `section`, or added: after the
+ * marker `after` when the roadmap has it, else after the title (or at the top).
+ */
+export function withMarkedSection(roadmap: string, start: string, end: string, section: string, after?: string): string {
+  const at = roadmap.indexOf(start);
+  const stop = roadmap.indexOf(end);
+  if (at >= 0 && stop > at) return roadmap.slice(0, at) + section + roadmap.slice(stop + end.length);
+  const anchor = after ? roadmap.indexOf(after) : -1;
+  if (anchor >= 0) return `${roadmap.slice(0, anchor + after!.length)}\n\n${section}${roadmap.slice(anchor + after!.length)}`;
   const lines = roadmap.split("\n");
   const title = lines.findIndex((l) => /^#\s/.test(l));
   // A generated roadmap's first line is its marker comment; the title follows it.
@@ -145,16 +158,4 @@ export function findPurpose(root: string): { sentence: string; file: string } | 
     if (sentence) return { sentence, file };
   }
   return undefined;
-}
-
-/**
- * Adopt and setup on an existing repo: when it states a purpose and none is set, ask the owner to
- * confirm it (a question with a button). Never set silently. Returns the question, if one was asked.
- */
-export function proposeFoundPurpose(ledger: Ledger, root: string, roadmapFile: string): { question: number; sentence: string; file: string } | undefined {
-  if (getPurpose(ledger)) return undefined;
-  const found = findPurpose(root);
-  if (!found) return undefined;
-  const r = setPurpose(ledger, roadmapFile, found.sentence, undefined, { owner: false, actor: "adopt" }, `Found in ${found.file}; take it if it still holds.`);
-  return r.set ? undefined : { question: r.question, ...found };
 }

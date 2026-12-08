@@ -119,6 +119,32 @@ interface Protected {
 
 const segments = (rel: string) => rel.split("/");
 
+/**
+ * A path component as the file system compares it, for matching the protected list (#164). On
+ * Windows and macOS `.GIT` is `.git` to git and to the file system; on Windows `.git.`, `.git ` and
+ * `.git::$INDEX_ALLOCATION` are too. real() gives existing components their on-disk case, but a
+ * component that does not exist yet (or was created as `.GIT`) keeps the case written, so the
+ * protected list compares folded names: this is the one place that folds. Linux names are exact.
+ */
+export function foldName(name: string): string {
+  if (process.platform === "win32") {
+    if (name === "." || name === ".." || /^[A-Za-z]:$/.test(name)) return name;
+    return name.replace(/:.*$/, "").replace(/[. ]+$/, "").toLowerCase();
+  }
+  return process.platform === "darwin" ? name.toLowerCase() : name;
+}
+
+const foldPath = (rel: string) => rel.split("/").map(foldName).join("/");
+
+/** The protected rule `rel` falls under, names compared as the file system compares them. */
+function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean): Protected | undefined {
+  const folded = foldPath(rel);
+  return PROTECTED.find((p) => p.match(folded, kind, mainCheckout));
+}
+
+/** Whether `rel` is the checkout's own `name` (orchid.config.json, ROADMAP.md) as the file system compares names. */
+const isTop = (rel: string, name: string) => foldPath(rel) === foldName(name);
+
 export const PROTECTED: readonly Protected[] = [
   { match: (rel) => segments(rel).includes(".git"), why: () => "Agents do not edit .git." },
   // Git's own config can name programs git runs (aliases with !, pagers, hooks).
@@ -137,7 +163,7 @@ export const PROTECTED: readonly Protected[] = [
     why: () => `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")} and the permission lists in orchid.config.json are the owner's: change other keys only, with the Edit tool.`,
     partial: "config",
   },
-  { match: (rel) => path.posix.basename(rel) === "ROADMAP.md", why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },
+  { match: (rel) => path.posix.basename(rel) === foldName("ROADMAP.md"), why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },
 ];
 
 /** A path relative to the main checkout or the worktree, or as written when it is in neither. */
@@ -171,7 +197,7 @@ function refuseUnresolvable(judge: () => string | undefined): string | undefined
 
 function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: string; worktree?: string }): string | undefined {
   const { rel, mainCheckout } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false };
-  const hit = PROTECTED.find((p) => p.match(rel, scope.kind, mainCheckout));
+  const hit = protectedHit(rel, scope.kind, mainCheckout);
   return hit ? hit.why(rel) : undefined;
 }
 
@@ -182,16 +208,16 @@ function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: strin
  * `before`/`after` are the file's text on the base and the branch (undefined: absent).
  */
 export function protectedChange(rel: string, before: string | undefined, after: string | undefined): string | undefined {
-  const hit = PROTECTED.find((p) => p.match(rel, "orchestrator", true));
+  const hit = protectedHit(rel, "orchestrator", true);
   if (!hit) return undefined;
   if (hit.partial === "config") {
-    if (rel !== "orchid.config.json") return undefined;
+    if (!isTop(rel, "orchid.config.json")) return undefined;
     const a = ownerKeys(before ?? "{}");
     const b = ownerKeys(after ?? "{}");
     return a !== undefined && a === b ? undefined : hit.why(rel);
   }
   if (hit.partial === "purpose") {
-    if (rel !== "ROADMAP.md") return undefined;
+    if (!isTop(rel, "ROADMAP.md")) return undefined;
     return purposeOf(before ?? "") === purposeOf(after ?? "") ? undefined : "The purpose section of ROADMAP.md is the owner's.";
   }
   return hit.why(rel);
@@ -211,16 +237,16 @@ function editProblemIn(req: EditRequest): string | undefined {
   const rel = inTree ?? inside(req.root, abs);
   if (rel === undefined) return req.kind === "worker" ? undefined : `${file} is outside the project.`;
   const mainCheckout = inTree === undefined;
-  const hit = PROTECTED.find((p) => p.match(rel, req.kind, mainCheckout));
+  const hit = protectedHit(rel, req.kind, mainCheckout);
   if (!hit) return undefined;
-  if (hit.partial === "config" && rel === "orchid.config.json") {
+  if (hit.partial === "config" && isTop(rel, "orchid.config.json")) {
     if (mainCheckout) return "orchid.config.json in the main checkout is the owner's. Ask with `orchid question ask`.";
     const current = existsSync(abs) ? readFileSync(abs, "utf8") : "{}";
     const after = contentAfter(req.tool, req.input, current);
     if (after === undefined || ownerKeys(after) === undefined || ownerKeys(after) !== ownerKeys(current)) return hit.why(rel);
     return undefined;
   }
-  if (hit.partial === "purpose" && rel === "ROADMAP.md") {
+  if (hit.partial === "purpose" && isTop(rel, "ROADMAP.md")) {
     const current = existsSync(abs) ? readFileSync(abs, "utf8") : "";
     const after = contentAfter(req.tool, req.input, current);
     if (after === undefined || purposeOf(after) !== purposeOf(current)) return "The purpose section of ROADMAP.md is the owner's (orchid purpose set); leave it as it is.";

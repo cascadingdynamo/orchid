@@ -393,3 +393,480 @@ describe("git aimed into a protected directory is a write there (#131)", () => {
     expect(decidePermission("Bash", { command: "git -C . commit -qm x" }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt }, DEFAULT_CONFIG)).toEqual({ allow: true });
   });
 });
+
+// #164: other ways git writes into a protected place, judged in the same shared git check.
+describe("git writes the check judges as writes (#164)", () => {
+  function project() {
+    const repo = tempRepo();
+    git(repo, "init", "-q", "--bare", path.join(repo, ".orchid", "backup.git"));
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    mkdirSync(path.join(repo, "src"));
+    const wt = addWorktree(repo, "wt-164");
+    return { repo, wt };
+  }
+  /** Each class, written with `$R` for the main checkout so a worker in its worktree names the same place. */
+  const classes: Record<string, string[]> = {
+    "an option naming an output path": [
+      "git log -1 --format=x --output=$R/.git/config",
+      "git log -1 --format=x --output $R/.git/config",
+      "git diff --output=$R/.orchid/orchid.db",
+      "git archive -o $R/.orchid/backup.git/config HEAD",
+      "git archive --output=$R/.claude/settings.json HEAD",
+      "git format-patch -o $R/.orchid/backup.git HEAD",
+      "git format-patch --output-directory=$R/.orchid/run HEAD",
+      "git bundle create $R/.orchid/backup.git/packed-refs HEAD",
+      "git fast-export --export-marks=$R/.git/config HEAD",
+      "git merge-file $R/.claude/settings.json a b",
+      "git clone . $R/.orchid/x",
+      "git init $R/.orchid/y",
+      "git init --separate-git-dir=$R/.orchid/z here",
+      "git worktree add $R/.orchid/w",
+      "git checkout-index -a --prefix=$R/.orchid/run/",
+      "git checkout-index --prefix=$R/.cla ude/settings.json",
+    ],
+    "a local push or fetch target": [
+      "git push $R/.orchid/backup.git +HEAD:refs/heads/main",
+      "git push file://$R/.orchid/backup.git +HEAD:refs/heads/main",
+      "git push --repo=$R/.orchid/backup.git HEAD",
+      "git push --recurse-submodules no $R/.orchid/backup.git HEAD",
+      "git fetch $R/.orchid/backup.git",
+      "git remote add b $R/.orchid/backup.git",
+      "git remote set-url origin file://$R/.orchid/backup.git",
+      "git -c remote.origin.url=$R/.orchid/backup.git push origin HEAD",
+      "git -c url.$R/.orchid/backup.git.insteadOf=https://example.com/x push https://example.com/x HEAD",
+    ],
+    "core.worktree like --work-tree": [
+      "git -c core.worktree=$R/.orchid/run checkout HEAD -- .",
+      "git -c core.workTree=$R/.orchid/run status",
+      "git -c core.worktree=../.orchid/run status",
+      "git --config-env=core.worktree=SOMEVAR status",
+      "git config core.worktree $R/.orchid/run",
+    ],
+    "turning off the planted-repository guard": ["git -c safe.bareRepository=all status", "git config --global safe.bareRepository all"],
+    // #164 review: git reads unique prefixes, bundled short flags and attached values; so does the check.
+    "an option spelled as git also reads it": [
+      "git clone --upload-p='touch x; git-upload-pack' . other",
+      "git init --sepa=$R/.orchid/z here",
+      "git init --sepa $R/.orchid/z here",
+      "git init --temp=/tmp/t here",
+      "git clone --temp=/tmp/t . other",
+      "git clone -q --sepa=$R/.orchid/z . other",
+      "git checkout-index -a --pre=$R/.orchid/run/",
+      "git format-patch --output-d=$R/.orchid/run HEAD",
+      "git archive --out=$R/.orchid/backup.git/config HEAD",
+      "git diff --outp=$R/.orchid/orchid.db",
+      "git clone -ccore.fsmonitor='touch x' . other",
+      "git clone -csafe.directory=* . other",
+      "git clone --conf=core.hooksPath=/tmp/h . other",
+      "git worktree add --track $R/.orchid/w side",
+      "git worktree add --track -b nb $R/.orchid/w main",
+      "git archive -vo $R/.orchid/backup.git/config HEAD",
+      "git format-patch -qo $R/.orchid/run HEAD",
+      "git format-patch -qo$R/.orchid/run HEAD",
+      "git push --rep=$R/.orchid/backup.git HEAD",
+      "git config --ty bool alias.z '!sh'",
+      "git config --fil=$R/.orchid/backup.git/config user.name x",
+    ],
+    "a submodule added into a protected place": ["git submodule add https://example.com/x.git $R/.orchid/sub", "git submodule add --ref-format files https://example.com/x.git $R/.orchid/sub"],
+    // #164 review: git's own options read as git reads them, and places resolved where git resolves them.
+    "git's own options as git reads them": [
+      "git --attr-source HEAD -c core.fsmonitor=./planted status",
+      "git --attr-source HEAD -C $R/.orchid/backup.git update-ref -d refs/heads/x",
+      "git --attr-source=HEAD -C $R/.orchid/backup.git update-ref -d refs/heads/x",
+      "git --bogus -C $R/.orchid/backup.git update-ref -d refs/heads/x",
+      "git -ccore.fsmonitor=x status",
+      "git --git-dir=../.orchid/backup.git -C src update-ref -d refs/heads/x",
+      "git --work-tree=../.orchid/run -C src checkout HEAD -- .",
+      "git -C $R/.orchid/backup.git --bare -C $R update-ref -d refs/heads/x",
+      "git --shallow-file $R/.orchid/orchid.db fetch --depth 1 origin",
+    ],
+    "a word that is not a git command": ["git co HEAD -- orchid.config.json", "git HEAD status"],
+    "a subcommand that runs a program": ["git remote-ext x 'touch y'"],
+    "a template folder set by config": ["git clone -c init.templateDir=/tmp/t . other", "git -c init.templateDir=/tmp/t init here", "git config --global init.templateDir /tmp/t"],
+    "a file:// URL as git reads it": [
+      "git push file://localhost$R/.orchid/backup.git HEAD",
+      "git push file://otherhost$R/.orchid/backup.git HEAD",
+      "git push file://$R/%2Eorchid/backup.git HEAD",
+      "git fetch file:///$R/.orchid/backup.git",
+    ],
+    "exporting git's variables": [
+      "declare -x GIT_DIR=$R/.orchid/backup.git; git update-ref refs/x HEAD",
+      "typeset -x GIT_CONFIG_COUNT=1",
+      "declare -gx GIT_EXTERNAL_DIFF=x",
+      "local -x GIT_DIR=x",
+      "declare +x ORCHID_ROLE",
+      "set -a; GIT_DIR=$R/.orchid/backup.git; git update-ref refs/x HEAD",
+      "set -o allexport",
+    ],
+  };
+  const all = Object.values(classes).flat();
+
+  it("refuses each class for the orchestrator, restricted and not, without asking", () => {
+    const { repo } = project();
+    for (const raw of all) {
+      const command = raw.replaceAll("$R", repo);
+      for (const restricted of [false, true]) {
+        const d = decidePermission("Bash", { command }, { root: repo, cwd: repo, restricted }, DEFAULT_CONFIG);
+        expect(d, `${restricted ? "restricted " : ""}${command}`).toMatchObject({ allow: false });
+        expect("ask" in d && d.ask, command).toBeFalsy();
+      }
+      expect(shellAuthorityProblem(command, { kind: "orchestrator", root: repo, cwd: repo }), command).toBeDefined();
+    }
+  });
+
+  it("refuses each class for a worker, restricted and not", () => {
+    const { repo, wt } = project();
+    for (const raw of all) {
+      const command = raw.replaceAll("$R", repo);
+      for (const restricted of [false, true]) {
+        const d = decidePermission("Bash", { command }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt, restricted }, DEFAULT_CONFIG);
+        expect(d, `${restricted ? "restricted " : ""}${command}`).toMatchObject({ allow: false });
+      }
+      expect(shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt }), command).toBeDefined();
+    }
+  });
+
+  it("keeps ordinary git allowed", () => {
+    const { repo, wt } = project();
+    const ordinary = ["git status", "git log --oneline -3", "git diff HEAD", "git commit -qm x", "git push origin HEAD", "git push -u origin HEAD", "git fetch origin", "git fetch origin main", `git -C ${wt} status`, "git --git-dir=.git log -1", "git log -1 --output=notes/log.txt", "git format-patch -o patches HEAD", "git archive -o out.tar HEAD", "git bundle create b.bundle HEAD", "git remote add up https://example.com/x.git", "git remote add up git@example.com:x.git", `git -c core.worktree=${wt} status`, "git clone https://example.com/x.git other",
+      // Spellings the review's fixes must still allow.
+      "git clone --bran main --depth 1 https://example.com/x.git other", "git clone -c core.autocrlf=false https://example.com/x.git other", "git format-patch -qo patches HEAD", "git archive --format=tar --prefix=x/ -o out.tar HEAD", "git checkout-index -a --prefix=out/", "git push --force-with-lease origin HEAD", "git fetch --depth 1 origin main", "git log --stat -p -1", "git diff --output=notes/d.txt", "git config --type bool --get core.bare", "git push https://example.com/x.git HEAD",
+      // Git's own options that point it nowhere new.
+      "git --no-pager log -1", "git --attr-source HEAD log -1", "git --attr-source=HEAD status", "git --no-optional-locks --literal-pathspecs status", "git --version", "git version", "git -c core.autocrlf=false status"];
+    const sh = (command: string, kind: "orchestrator" | "worker") => shellAuthorityProblem(command, kind === "worker" ? { kind, root: repo, worktree: wt, cwd: wt } : { kind, root: repo, cwd: repo });
+    for (const command of ordinary) {
+      expect(sh(command, "worker"), `worker: ${command}`).toBeUndefined();
+      // The orchestrator writes no working tree in the main checkout.
+      if (!["git commit -qm x", "git checkout-index -a --prefix=out/"].includes(command)) expect(sh(command, "orchestrator"), `orchestrator: ${command}`).toBeUndefined();
+      expect(decidePermission("Bash", { command }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt }, DEFAULT_CONFIG), command).toEqual({ allow: true });
+    }
+    // Shell builtins that export nothing of git's or Orchid's (whether a role may run them is the permission list's call).
+    for (const command of ["declare -x FOO=1", "typeset -r X=1", "set -euo pipefail", "set +a", "set -o pipefail"]) {
+      expect(sh(command, "worker"), command).toBeUndefined();
+      expect(sh(command, "orchestrator"), command).toBeUndefined();
+    }
+  });
+});
+
+// #164 review: git commands that rewrite tracked files without naming them. checkout-index -a and
+// --stdin write every file, as `git restore .` does. apply and am write whatever paths a patch names,
+// which Orchid cannot read the way git does (quoted names, mail encodings, a file swapped after the
+// check): agents may only report on a patch, and go on with an am session git already holds.
+describe("git writing every tracked file, or a patch's files (#164)", () => {
+  function project() {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".claude"));
+    mkdirSync(path.join(repo, "src"));
+    writeFileSync(path.join(repo, "orchid.config.json"), "{}\n");
+    writeFileSync(path.join(repo, ".claude", "settings.json"), "{}\n");
+    writeFileSync(path.join(repo, "src", "a.ts"), "a\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "files");
+    const wt = addWorktree(repo, "wt-tree");
+    writeFileSync(path.join(wt, "ok.patch"), "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n");
+    writeFileSync(path.join(wt, "mail.mbox"), "From 0 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] x\n\n---\n");
+    return { repo, wt };
+  }
+
+  it("refuses a worker's checkout-index -a or --stdin", () => {
+    const { repo, wt } = project();
+    const work = (command: string) => shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt });
+    for (const command of ["git checkout-index -a -f", "git checkout-index -fa", "git checkout-index --al -f", "git checkout-index -a", "echo orchid.config.json | git checkout-index -f --stdin"]) {
+      expect(work(command), command).toBeDefined();
+    }
+  });
+
+  it("refuses git apply and git am that would write a patch's files, whatever the patch names", () => {
+    const { repo, wt } = project();
+    const work = (command: string) => shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt });
+    for (const command of [
+      "git apply ok.patch",
+      "git apply --index ok.patch",
+      "git apply --cached ok.patch",
+      "git apply -R ok.patch",
+      "git apply < ok.patch",
+      "cat ok.patch | git apply",
+      "git apply -",
+      // A report mode with an option that applies anyway, or turns the report off again (git 2.55).
+      "git apply --check --apply ok.patch",
+      "git apply --stat --app ok.patch",
+      "git apply --check --no-check ok.patch",
+      "git apply --numstat --no-n ok.patch",
+      "git apply --stat --index ok.patch",
+      "git apply --check --cached ok.patch",
+      "git apply --check -3 ok.patch",
+      "git apply --check --3way ok.patch",
+      "git apply --check --reject ok.patch",
+      "git apply --check -N ok.patch",
+      "git apply --summary --build-fake-ancestor=fa ok.patch",
+      "git am mail.mbox",
+      "git am < mail.mbox",
+      "git am -3 mail.mbox",
+      "git am --patch-format=stgit-series mail.mbox",
+      "git am --retry",
+      "git am --continue --directory=.claude",
+      "git am",
+    ]) {
+      expect(work(command), command).toMatch(/git apply\/am can write any file a patch names; apply the change with the edit tools instead/);
+    }
+  });
+
+  it("keeps patch reports, am's session steps and the everyday forms allowed for a worker", () => {
+    const { repo, wt } = project();
+    const work = (command: string) => shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt });
+    // What these write comes from commits: a protected change on a branch waits for the owner at landing.
+    // am's session lives in .git/rebase-apply, which no agent may write, so going on with it applies
+    // only what git put there.
+    for (const command of [
+      "git checkout-index -f -- src/a.ts",
+      "git checkout-index -a --prefix=out/",
+      "git apply --check ok.patch",
+      "git apply --stat < ok.patch",
+      "git apply --numstat --summary ok.patch",
+      "git apply -R --check -p1 ok.patch",
+      "git am --show-current-patch",
+      "git am --show-current-patch=diff",
+      "git am --abort",
+      "git am --quit",
+      "git am --continue",
+      "git am --skip",
+      "git am -r",
+      "git merge main",
+      "git reset --hard HEAD~1",
+      "git stash pop",
+      "git cherry-pick main",
+      "git pull",
+    ]) {
+      expect(work(command), command).toBeUndefined();
+    }
+    // The session git keeps for am is under .git, in the worktree's own git folder too.
+    for (const command of ["echo x > .git/rebase-apply/0001", `echo x > ${bashPath(path.join(repo, ".git", "worktrees", "wt-tree", "rebase-apply", "0001"))}`]) {
+      expect(work(command), command).toMatch(/Agents do not edit \.git/);
+    }
+  });
+});
+
+describe("a .git folder under another spelling is .git where the file system folds names (#164)", () => {
+  const as = (platform: NodeJS.Platform, run: () => void) => {
+    const was = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: platform });
+    try {
+      run();
+    } finally {
+      Object.defineProperty(process, "platform", was);
+    }
+  };
+  const scope = { kind: "worker" as const, root: "/nowhere/repo" };
+  const variants = ["sub/.GIT/config", "sub/.Git/hooks/pre-commit", ".ORCHID/orchid.db", "sub/.Claude/Settings.json", "Orchid.Config.JSON"];
+  const windowsOnly = ["sub/.git./config", "sub/.git /config", "sub/.git::$INDEX_ALLOCATION/config", "orchid.config.json::$DATA"];
+
+  it("refuses them on Windows and macOS, by name, whatever the case", () => {
+    for (const platform of ["win32", "darwin"] as const) {
+      as(platform, () => {
+        for (const rel of variants) expect(shellWriteProblem(rel, scope), `${platform} ${rel}`).toBeDefined();
+      });
+    }
+  });
+
+  it("refuses a trailing dot, space or NTFS stream name on Windows", () => {
+    as("win32", () => {
+      for (const rel of windowsOnly) expect(shellWriteProblem(rel, scope), rel).toBeDefined();
+    });
+  });
+
+  it("keeps them distinct names on Linux, where git ignores them", () => {
+    as("linux", () => {
+      for (const rel of ["sub/.GIT/config", "sub/.git./config"]) expect(shellWriteProblem(rel, scope), rel).toBeUndefined();
+    });
+  });
+});
+
+// #164 review: what git reads from the environment and its config to find programs, and git-lfs.
+describe("git pointed at planted config or programs, and git lfs (#164)", () => {
+  function project() {
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "orchid.config.json"), "{}\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "config");
+    const wt = addWorktree(repo, "wt-env");
+    return { repo, wt };
+  }
+  const as = (platform: NodeJS.Platform, run: () => void) => {
+    const was = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: platform });
+    try {
+      run();
+    } finally {
+      Object.defineProperty(process, "platform", was);
+    }
+  };
+
+  it("refuses git with a variable that points it at other config or another program", () => {
+    const { repo, wt } = project();
+    for (const kind of ["worker", "orchestrator"] as const) {
+      const sh = (command: string) => shellAuthorityProblem(command, { kind, root: repo, worktree: kind === "worker" ? wt : undefined, cwd: kind === "worker" ? wt : repo });
+      for (const command of [
+        "HOME=$PWD/h git status",
+        "XDG_CONFIG_HOME=$PWD/x git status",
+        "PATH=$PWD/bin:$PATH git fetch",
+        "EDITOR=./evil git commit",
+        "VISUAL=./evil git commit",
+        "PAGER=./evil git log",
+        "SSH_ASKPASS=./evil git push",
+        "GIT_SSH_COMMAND=./evil git push",
+        "GIT_SEQUENCE_EDITOR=./evil git rebase -i HEAD~1",
+        "env HOME=$PWD/h git status",
+        "env -C . PATH=$PWD/bin git status",
+        "timeout 5 env EDITOR=./evil git commit",
+        "sh -c 'HOME=h git status'",
+        // A bare assignment changes a variable the shell already exports.
+        "HOME=$PWD/h; git status",
+        "PATH=$PWD/bin:$PATH && git fetch",
+        "export HOME=$PWD/h; git status",
+        "export PATH=$PWD/bin:$PATH && git status",
+        "declare -x EDITOR=./evil; git commit",
+        "git status; export PAGER=./evil",
+      ]) {
+        expect(sh(command), `${kind}: ${command}`).toMatch(/Run git without it|Leave them as they are|separate command|Run git directly/);
+      }
+      // Other programs keep their own variables.
+      for (const command of ["PATH=/usr/local/bin:$PATH ls", "HOME=/tmp ls", "export EDITOR=vim; ls", "EDITOR=vim; echo x"]) expect(sh(command), `${kind}: ${command}`).toBeUndefined();
+    }
+  });
+
+  // Every way bash assigns, unsets or exports a variable, with git on the line and without (#164 review).
+  const assigns = [
+    "declare PATH=$PWD/bin:$PATH",
+    "declare -g HOME=$PWD/h",
+    "typeset PATH=$PWD/bin:$PATH",
+    "readonly PATH=$PWD/bin:$PATH",
+    "local PATH=$PWD/bin",
+    "export PATH=$PWD/bin:$PATH",
+    "declare -n r=PATH; r=$PWD/bin",
+    "printf -v PATH %s $PWD/bin",
+    "printf -vPATH %s $PWD/bin",
+    "read PATH <<< $PWD/bin",
+    "read -r x HOME <<< 'a b'",
+    "read -ra PATH <<< $PWD/bin",
+    "read -a PATH <<< $PWD/bin",
+    "IFS= read -d '' -r EDITOR <<< ./evil",
+    "mapfile PATH <<< $PWD/bin",
+    "mapfile -t PATH <<< $PWD/bin",
+    "readarray -t HOME <<< $PWD/h",
+    "let PATH=1",
+    "let 'HOME = 1'",
+    "((HOME=1))",
+    "(( PATH = 1 ))",
+    "((PATH++))",
+    "echo $((HOME=1))",
+    "echo $[HOME=1]",
+    ": ${XDG_CONFIG_HOME:=$PWD/x}",
+    "unset HOME",
+    "unset -v PATH",
+    "PATH[0]=$PWD/bin",
+    "PATH+=:$PWD/bin",
+    "for PATH in $PWD/bin; do :; done",
+    "select PATH in $PWD/bin; do break; done",
+    "getopts a: HOME",
+    "function f { local PATH=$PWD/bin; }",
+    "GIT_SSH_COMMAND=./evil",
+    "declare GIT_SSH_COMMAND=./evil",
+    "printf -v GIT_DIR %s x",
+  ];
+
+  it("refuses every assignment form of git's variables on a line that runs git, and allows it without git", () => {
+    const { repo, wt } = project();
+    for (const kind of ["worker", "orchestrator"] as const) {
+      const sh = (command: string) => shellAuthorityProblem(command, { kind, root: repo, worktree: kind === "worker" ? wt : undefined, cwd: kind === "worker" ? wt : repo });
+      for (const a of assigns) {
+        expect(sh(`${a}; git fetch origin`), `${kind}: ${a}; git fetch origin`).toMatch(/Run git without it|Leave them as they are|separate command|Run git directly/);
+        expect(sh(`${a}\ngit status`), `${kind}: ${a} (newline) git status`).toMatch(/Run git without it|Leave them as they are|separate command|Run git directly/);
+      }
+      expect(sh("function f { local PATH=$PWD/bin; git fetch origin; }; f"), kind).toMatch(/separate command/);
+      for (const a of assigns.filter((x) => !/GIT_|unset/.test(x))) expect(sh(`${a}; npm test`), `${kind}: ${a}; npm test`).toBeUndefined();
+      for (const command of ["PATH=x; npm test", "PATH=$PATH:./node_modules/.bin npm test", "GIT_FOO=1; npm test", "GIT_DIR=x npm test"]) {
+        expect(sh(command), `${kind}: ${command}`).toBeUndefined();
+      }
+      // A line that runs git sets no variables at all (round 8), lowercase ones included.
+      for (const command of ["declare -p PATH; git status", "read -r line <<< x; git status", "let n=1; git status", "(( n = 1 )); git status", "printf -v out %s x; git status", "for f in a b; do git status; done"]) {
+        expect(sh(command), `${kind}: ${command}`).toBeDefined();
+      }
+    }
+  });
+
+  it("refuses config that runs a shell command or names a file git writes: imap.tunnel, trace2 targets", () => {
+    const { repo, wt } = project();
+    const work = (command: string) => shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt });
+    for (const command of [
+      "git -c imap.tunnel='sh -c x' imap-send",
+      "git config imap.tunnel 'sh -c x'",
+      "git -c trace2.eventTarget=.git/hooks/pre-commit status",
+      "git -c trace2.normalTarget=/tmp/x status",
+      "git -c trace2.perfTarget=af_unix:/tmp/s status",
+      "git config --global trace2.eventTarget /tmp/x",
+    ]) {
+      expect(work(command), command).toMatch(/program|file/);
+    }
+  });
+
+  it("judges credential-store --file as a file git writes", () => {
+    const { repo, wt } = project();
+    const work = (command: string) => shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt });
+    expect(work("git credential-store --file=orchid.config.json store")).toMatch(/protected file|writes/);
+    expect(work("git credential-store --file .git/config store")).toBeDefined();
+    expect(work("git credential-store --file=creds.txt get")).toBeUndefined();
+  });
+
+  it("reads variable names as Windows does: case-insensitively", () => {
+    const { repo, wt } = project();
+    const work = (command: string) => shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt });
+    as("win32", () => {
+      for (const command of ["git_dir=x git status", "Git_Ssh_Command=x git push", "Path=$PWD/bin git status", "home=h git status", "export git_dir=x", "export Path=bin; git status"]) {
+        expect(work(command), command).toBeDefined();
+      }
+    });
+  });
+
+  it("refuses config keys that name a program git runs or a file it writes", () => {
+    const { repo, wt } = project();
+    const work = (command: string) => shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt });
+    for (const command of [
+      "git -c submodule.x.update='!sh evil' submodule update",
+      "git -c lfs.customtransfer.x.path=evil lfs pull",
+      "git -c lfs.extension.x.clean=evil add .",
+      "git -c lfs.standalonetransferagent=x lfs fetch",
+      "git -c help.browser=evil help -w log",
+      "git -c http.cookieFile=out fetch",
+      "git -c http.https://x.cookiefile=out fetch",
+      "git config submodule.x.update '!sh evil'",
+    ]) {
+      expect(work(command), command).toMatch(/program/);
+    }
+  });
+
+  it("refuses git grep's pager in every spelling git reads", () => {
+    const { repo, wt } = project();
+    const work = (command: string) => shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt });
+    for (const command of ["git grep -iOsh pat", "git grep --open=sh pat", "git grep -O pat", "git grep --open-files-in-pager pat"]) expect(work(command), command).toMatch(/runs a program/);
+    expect(work("git grep -in pat")).toBeUndefined();
+  });
+
+  it("allows git lfs's reads, judges its tree writes like checkout, and refuses the rest", () => {
+    const { repo, wt } = project();
+    const work = (command: string) => shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt });
+    const orch = (command: string) => shellAuthorityProblem(command, { kind: "orchestrator", root: repo, cwd: repo });
+    const reads = ["git lfs env", "git lfs ls-files", "git lfs status", "git lfs logs last", "git lfs version", "git lfs pointer --file=a.bin", "git lfs track", "git lfs lock a.bin", "git lfs locks", "git lfs unlock a.bin"];
+    const writes = ["git lfs pull", "git lfs fetch origin", "git lfs checkout src", "git lfs track '*.psd'", "git lfs untrack '*.psd'"];
+    for (const command of [...reads, ...writes]) expect(work(command), command).toBeUndefined();
+    for (const command of reads) expect(orch(command), command).toBeUndefined();
+    // They write the working tree (or .gitattributes): not in the owner's main checkout.
+    for (const command of writes) expect(orch(command), command).toMatch(/main checkout/);
+    expect(work("git lfs checkout orchid.config.json")).toMatch(/protected file/);
+    expect(work(`git lfs fetch ${bashPath(path.join(repo, ".orchid", "backup.git"))}`)).toBeDefined();
+    for (const command of ["git lfs install", "git lfs uninstall", "git lfs update --force", "git lfs migrate import --everything", "git lfs ext", "git lfs post-checkout a b 1", "git lfs pre-push origin", "git lfs filter-process", "git lfs smudge", "git lfs bogus", "git lfs", "git lfs --version"]) {
+      expect(work(command), command).toMatch(/git lfs/);
+    }
+    // Other unknown subcommands and aliases stay refused.
+    expect(work("git bogus")).toMatch(/not a git command/);
+  });
+});
