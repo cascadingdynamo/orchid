@@ -777,3 +777,48 @@ describe("tar headers are looked for in 512-byte blocks only (#224 fifth review)
     expect(artifactProblem("tool.bin", binary)).toBeUndefined();
   });
 });
+
+
+describe("tar headers are detected at least as loosely as GNU tar reads checksums (#224 sixth review)", () => {
+  const data = Buffer.from("[remote]\n url = x\n");
+  const unreadable = /is not a tar Orchid can read/;
+  /** A junk block, then a header for .git/config whose checksum field is written by `write`. */
+  const odd = (write: (sum: number) => Buffer) => {
+    const h = tarHead(".git/config", "0", data);
+    h.fill(0x20, 148, 156);
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += h[i]!;
+    write(sum).copy(h, 148);
+    const junk = Buffer.alloc(512, 0x20);
+    junk.write("hello this is a readme\n");
+    return tarOf(junk, h);
+  };
+  const cases: [string, (sum: number) => Buffer][] = [
+    ["V1 eight digits", (n) => Buffer.from(n.toString(8).padStart(8, "0"), "latin1")],
+    ["V2 tab", (n) => Buffer.from(n.toString(8).padStart(6, "0") + "\t ", "latin1")],
+    ["V4 leading NUL", (n) => Buffer.from("\0" + n.toString(8).padStart(6, "0") + "\0", "latin1")],
+    ["V5 leading tab", (n) => Buffer.from("\t" + n.toString(8).padStart(6, "0") + "\0", "latin1")],
+    ["newline", (n) => Buffer.from(" " + n.toString(8).padStart(6, "0") + "\n", "latin1")],
+    ["digits then junk", (n) => Buffer.from(n.toString(8).padStart(6, "0") + "\0x", "latin1")],
+    [
+      "base-256",
+      (n) => {
+        const b = Buffer.alloc(8);
+        b[0] = 0x80;
+        b.writeUInt32BE(n, 4);
+        return b;
+      },
+    ],
+  ];
+
+  it("refuses the files GNU tar extracts, plain and gzipped (V1, V2, V4, V5)", () => {
+    for (const [what, write] of cases) {
+      expect(artifactProblem("v.tar", odd(write)), what).toMatch(unreadable);
+      expect(artifactProblem("v.tgz", gzipSync(odd(write))), what).toMatch(unreadable);
+    }
+  });
+
+  it("leaves a block GNU tar itself rejects as plain (V3: digits then a letter)", () => {
+    expect(artifactProblem("v3.tar", odd((n) => Buffer.from(n.toString(8).padStart(6, "0") + "x ", "latin1")))).toBeUndefined();
+  });
+});

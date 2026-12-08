@@ -161,11 +161,55 @@ const OPAQUE_MAGIC: [number, Buffer][] = (
   ] as [number, string | number[]][]
 ).map(([at, m]) => [at, typeof m === "string" ? Buffer.from(m, "latin1") : Buffer.from(m)]);
 
-/** A tar header's checksum field matches its bytes, summed unsigned or signed as POSIX allows. */
-function tarChecksumOk(head: Buffer): boolean {
-  const digits = head.subarray(148, 156).toString("latin1").replace(/[\0 ]+$/, "").replace(/^ +/, "");
-  if (!/^[0-7]{1,7}$/.test(digits)) return false;
-  const want = parseInt(digits, 8);
+const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const isSpaceOrNul = (b: number | undefined) => b === 0 || b === 0x20 || (b !== undefined && b >= 0x09 && b <= 0x0d);
+
+/**
+ * A checksum field read the way GNU tar's from_header reads it, or a little looser: leading NULs
+ * and whitespace skipped, then octal digits up to any whitespace, NUL or the end of the field;
+ * or GNU base-64 (`+`/`-` then base-64 digits); or base-256 (high bit set). Undefined when none fits.
+ */
+function looseChecksum(field: Buffer): number | undefined {
+  let i = 0;
+  while (i < field.length && isSpaceOrNul(field[i])) i++;
+  if (i === field.length) return undefined;
+  const c = field[i]!;
+  if (c >= 0x30 && c <= 0x37) {
+    let v = 0;
+    for (; i < field.length && field[i]! >= 0x30 && field[i]! <= 0x37; i++) v = v * 8 + (field[i]! - 0x30);
+    return i === field.length || isSpaceOrNul(field[i]) ? v : undefined;
+  }
+  if (c === 0x2b || c === 0x2d) {
+    let v = 0;
+    let n = 0;
+    for (i++; i < field.length && BASE64.includes(String.fromCharCode(field[i]!)); i++, n++) v = v * 64 + BASE64.indexOf(String.fromCharCode(field[i]!));
+    return n > 0 && (i === field.length || isSpaceOrNul(field[i])) ? (c === 0x2d ? -v : v) : undefined;
+  }
+  if (c & 0x80) {
+    // Base-256, two's complement: 0x40 in the first byte marks a negative number.
+    let v = BigInt(c & 0x3f);
+    const bits = 6n + 8n * BigInt(field.length - 1 - i);
+    for (i++; i < field.length; i++) v = v * 256n + BigInt(field[i]!);
+    if (c & 0x40) v -= 1n << bits;
+    return v >= BigInt(Number.MIN_SAFE_INTEGER) && v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * A tar header's checksum field matches its bytes, summed unsigned or signed as POSIX allows.
+ * Strict (`loose` false, for reading): plain octal digits, as tar writes them. Loose (for
+ * detecting): as GNU tar's from_header reads the field, or looser. Detection must be at least as
+ * loose as GNU tar, or a header GNU tar extracts from would leave the file classed as plain.
+ */
+function tarChecksumOk(head: Buffer, loose = false): boolean {
+  let want: number | undefined;
+  if (loose) want = looseChecksum(head.subarray(148, 156));
+  else {
+    const digits = head.subarray(148, 156).toString("latin1").replace(/[\0 ]+$/, "").replace(/^ +/, "");
+    if (/^[0-7]{1,7}$/.test(digits)) want = parseInt(digits, 8);
+  }
+  if (want === undefined) return false;
   let unsigned = 0;
   let signed = 0;
   for (let i = 0; i < 512; i++) {
@@ -186,7 +230,7 @@ function tarChecksumOk(head: Buffer): boolean {
  * One pass over the data.
  */
 function looksLikeTar(data: Buffer): boolean {
-  for (let at = 0; at + 512 <= data.length; at += 512) if (tarChecksumOk(data.subarray(at, at + 512))) return true;
+  for (let at = 0; at + 512 <= data.length; at += 512) if (tarChecksumOk(data.subarray(at, at + 512), true)) return true;
   return false;
 }
 
