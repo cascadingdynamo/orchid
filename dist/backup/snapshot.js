@@ -126,6 +126,15 @@ export function saveTips(root, now = new Date()) {
     writeFileSync(tipsFile(root), JSON.stringify({ ...saved, ...current }));
     return changed.length;
 }
+/** A tip as the last save before an agent's command (or the timer) saw it: what Orchid can put back. */
+export function savedTip(root, ref) {
+    try {
+        return JSON.parse(readFileSync(tipsFile(root), "utf8"))[ref];
+    }
+    catch {
+        return undefined;
+    }
+}
 /** The latest snapshot ref of a worktree, with its tree. */
 export function latestSnapshot(root, key, before = Infinity) {
     if (!existsSync(backupDir(root)))

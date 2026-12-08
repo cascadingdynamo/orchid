@@ -120,7 +120,7 @@ export function finishMerge(env, stream) {
     const s = ledger.getStream(stream);
     ledger.updateStream(stream, { status: "merged" });
     afterMerged(ledger, stream, root);
-    const after = [syncBase(root, config)];
+    const after = [syncBase(root, config, ledger)];
     if (config.branches.cleanup && actorRuns(ledger, config, "branchCleanup") && s.branch) {
         const r = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
         if (r.done.length)
