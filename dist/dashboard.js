@@ -1,84 +1,169 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
+import { ownerIdle, ownerResume } from "./actors/index.js";
+import { withOwnerInteraction } from "./authority/applied.js";
 import { loadConfig } from "./config.js";
-import { renderStateMarkdown } from "./ledger/state.js";
-import { recommendationBadges } from "./ledger/questions.js";
-import { BOARD_STAGES, STAGE_LABELS, buildBoard } from "./streams/board.js";
-import { reworkLine } from "./streams/rework.js";
-import { ORCHID_FAVICON_SVG, ORCHID_HEADER_SVG } from "./dashboard-icon.js";
-const escape = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+import { buildBoard } from "./streams/board.js";
+import { ORCHID_FAVICON_SVG } from "./dashboard-icon.js";
+import { renderPage, renderRegions } from "./dashboard-page.js";
+import { buildView } from "./dashboard-view.js";
+/** The actor label for what the owner does on the page. */
+export const DASHBOARD_OWNER_LABEL = "owner (dashboard)";
+const ACTIONS = ["idle", "active", "stop"];
+const TEXT = "text/plain; charset=utf-8";
 /**
- * A read-only status page. It binds to 127.0.0.1 by default; to reach it from your
- * phone, put it behind Tailscale (for example `tailscale serve 7420`) rather than
- * binding to a public interface. It has no login and no controls.
+ * The status page (docs/decisions/2026-12-07-dashboard-redesign.md). It binds to 127.0.0.1 by
+ * default; to reach it from your phone, put it behind Tailscale (for example `tailscale serve
+ * 7420`) rather than binding to a public interface.
+ *
+ * Its one control is the state button (Idle, Active, Stop). Any website open in the browser can
+ * send requests to 127.0.0.1, so an action needs the secret this start embedded in the page, a
+ * JSON body (a cross-site form cannot send one), and no foreign Origin. The secret is only put in
+ * a page asked for by a loopback name: a page reached by another name (a DNS-rebinding site, or
+ * Tailscale) is read-only. Answering questions from the page is #167.
  */
-export function startDashboard(projects, port, host = "127.0.0.1", jobs) {
-    const server = createServer((req, res) => {
-        const snapshots = projects.map((p) => ({
-            name: p.entry.name,
-            supervisor: p.supervisor?.status() ?? null,
-            snapshot: p.project.snapshot().snapshot,
-            board: buildBoard(p.project.ledger, loadConfig(p.project.paths.root)),
-        }));
-        const queue = jobs?.list() ?? null;
-        if (req.url === "/api/status") {
-            res.writeHead(200, { "content-type": "application/json" });
-            res.end(JSON.stringify(jobs ? { projects: snapshots, queue } : snapshots, null, 2));
-            return;
+export function startDashboard(projects, port, host = "127.0.0.1", jobs, options = {}) {
+    const token = randomBytes(24).toString("base64url");
+    const cacheMs = options.cacheMs ?? 10_000;
+    let cached;
+    let interactions = 0;
+    const view = () => {
+        if (!cached || Date.now() - cached.builtAt >= cacheMs)
+            cached = buildView(projects, jobs);
+        return cached;
+    };
+    const fresh = () => {
+        cached = undefined;
+        return view();
+    };
+    async function route(req, res) {
+        const url = (req.url ?? "/").split("?")[0];
+        if (url === "/api/action")
+            return act(req, res);
+        if (req.method !== "GET" && req.method !== "HEAD")
+            return send(res, 405, TEXT, "Method not allowed");
+        if (url === "/api/status") {
+            // The raw status, for tools: unchanged in shape, and built fresh.
+            const snapshots = projects.map((p) => ({
+                name: p.entry.name,
+                supervisor: p.supervisor?.status() ?? null,
+                snapshot: p.project.snapshot().snapshot,
+                board: buildBoard(p.project.ledger, loadConfig(p.project.paths.root)),
+            }));
+            return send(res, 200, "application/json", JSON.stringify(jobs ? { projects: snapshots, queue: jobs.list() } : snapshots, null, 2));
         }
-        if (req.url === "/favicon.svg" || req.url === "/favicon.ico") {
+        if (url === "/api/view")
+            return send(res, 200, "application/json", JSON.stringify(renderRegions(view())));
+        if (url === "/favicon.svg" || url === "/favicon.ico") {
             res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "max-age=86400" });
             res.end(ORCHID_FAVICON_SVG);
             return;
         }
-        if (req.url !== "/" && req.url !== "/index.html") {
-            res.writeHead(404).end("Not found");
+        if (url !== "/" && url !== "/index.html")
+            return send(res, 404, TEXT, "Not found");
+        const page = renderPage(view(), { token: loopbackHost(req.headers.host) ? token : "", canStop: !!options.onStop });
+        res.writeHead(200, {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-store",
+            // No other site may frame the page and trick a click on the state button.
+            "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            "x-frame-options": "DENY",
+            "referrer-policy": "no-referrer",
+        });
+        res.end(page);
+    }
+    async function act(req, res) {
+        if (req.method !== "POST")
+            return send(res, 405, TEXT, "Method not allowed");
+        const refused = actionRefusal(req, token);
+        if (refused)
+            return send(res, 403, TEXT, refused);
+        let body;
+        try {
+            body = JSON.parse(await readBody(req, 4096));
+        }
+        catch {
+            return send(res, 400, TEXT, "The body is not JSON.");
+        }
+        const action = body.action;
+        if (!ACTIONS.includes(action))
+            return send(res, 400, TEXT, `Unknown action. Use ${ACTIONS.join(", ")}.`);
+        const r = projects.find((p) => p.entry.name === body.project);
+        if (!r)
+            return send(res, 404, TEXT, "No such project here.");
+        if (action === "stop") {
+            if (!options.onStop)
+                return send(res, 409, TEXT, "This Orchid was not started with a way to stop it from the page.");
+            send(res, 202, "application/json", JSON.stringify({ stopping: true }));
+            // Answer first: stopping closes this server.
+            setImmediate(options.onStop);
             return;
         }
-        const sections = snapshots
-            .map((s) => {
-            const sup = !s.supervisor
-                ? "not supervised"
-                : s.supervisor.limit
-                    ? `waiting for the usage limit, resumes ${s.supervisor.limit.resumeAt.slice(0, 16).replace("T", " ")} UTC`
-                    : `${s.supervisor.state}, context ${s.supervisor.context ? Math.round(s.supervisor.context.fraction * 100) + "%" : "unknown"}`;
-            return `<section><h2>${escape(s.name)}</h2><p>Orchestrator: ${escape(sup)}</p>${renderBoard(s.board)}<details><summary>Full state</summary><pre>${escape(renderStateMarkdown(s.snapshot))}</pre></details></section>`;
-        })
-            .join("\n");
-        const queueHtml = queue
-            ? `<section><h2>Test and build queue (this machine)</h2>${queue.length
-                ? `<table><tr><th></th><th>Pool/kind</th><th>Task</th><th>Command</th><th>Project</th></tr>${queue
-                    .map((j) => `<tr><td>${j.state === "running" ? "running" : escape(j.wait_reason ?? "waiting")}</td><td>${escape(`${j.pool}/${j.kind}`)}</td><td>${escape(j.task_id ?? "")}</td><td><code>${escape(j.command)}</code></td><td>${escape(j.project)}</td></tr>`)
-                    .join("")}</table>`
-                : "<p>Nothing running or waiting.</p>"}</section>`
-            : "";
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-        res.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="15"><title>Orchid</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<style>:root{color-scheme:light dark;--bg:#faf9fc;--ink:#292039;--muted:#756A83;--surface:#f5eafc;--line:#d7c5ee;--crit:#fee2e2;--focus:#8060b7}
-@media (prefers-color-scheme:dark){:root{--bg:#292039;--ink:#F5F1FA;--muted:#C0B5D0;--surface:#3b2853;--line:#563579;--crit:#450a0a;--focus:#a78bd4}}
-body{font:14px/1.5 system-ui,sans-serif;margin:16px;max-width:1100px;background:var(--bg);color:var(--ink)}pre{white-space:pre-wrap;background:var(--surface);padding:12px;border-radius:8px;overflow-x:auto}
-h1{display:flex;align-items:center;gap:10px}.logo{flex:none;width:32px;height:32px}.logo .knockout{stroke:var(--bg)}
-table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid var(--line);padding:6px;vertical-align:top;text-align:left}th small{color:var(--muted)}
-.card{display:block;margin:2px 0;padding:2px 6px;border-radius:6px;background:var(--surface)}.badge{display:inline-block;margin:0 4px 4px 0;padding:1px 8px;border-radius:999px;background:var(--surface);color:var(--ink);font-size:12px;font-variant-numeric:tabular-nums}.crit{background:var(--crit)}.wrap{overflow-x:auto}
-summary{min-height:24px;line-height:24px;cursor:pointer}summary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}</style></head>
-<body><h1>${ORCHID_HEADER_SVG}Orchid</h1>${sections}${queueHtml}</body></html>`);
+        const sup = r.supervisor;
+        if (!sup)
+            return send(res, 409, TEXT, "No orchestrator runs for this project.");
+        const ledger = r.project.ledger;
+        // Tied to this request as a Discord press is to its interaction, so the daemon's watch knows the owner did it (src/authority/applied.ts).
+        await withOwnerInteraction({ id: `dashboard:${++interactions}`, via: "dashboard" }, async () => {
+            if (action === "idle")
+                ownerIdle(ledger, sup, DASHBOARD_OWNER_LABEL);
+            else
+                await ownerResume(ledger, sup, DASHBOARD_OWNER_LABEL);
+        });
+        send(res, 200, "application/json", JSON.stringify(renderRegions(fresh())));
+    }
+    const server = createServer((req, res) => {
+        route(req, res).catch((err) => {
+            if (!res.headersSent)
+                send(res, 500, TEXT, `Dashboard error: ${err.message}`);
+            else
+                res.end();
+        });
     });
     return new Promise((resolve, reject) => {
         server.once("error", reject);
         server.listen(port, host, () => resolve(server));
     });
 }
-function renderBoard(board) {
-    const cards = (list) => list.map((c) => `<span class="card${c.severity === "critical" ? " crit" : ""}" title="${escape(c.status)}, gates ${escape(c.mode)}">${escape(c.id)} ${escape(c.title)}${c.mode === "strict" || c.mode === "block" ? ` <small>[${escape(c.mode)}]</small>` : ""}</span>`).join("");
-    const cap = board.budget.cap !== board.maxStreams ? ` (your cap ${board.maxStreams}; ${escape(board.budget.reason ?? "")})` : "";
-    const rows = board.rows
-        .map((r) => `<tr><th>${escape(r.display)}<br><small>${escape(r.lane)}, ${escape(r.status)}<br>gates: ${escape(r.gates)}${r.rework?.total ? `<br><span class="badge${r.rework.high ? " crit" : ""}">${escape(reworkLine(r.rework))}</span>` : ""}${r.editor ? `<br>${escape(r.editor.id)} on ${escape(r.editor.task ?? "?")}` : ""}</small></th>${BOARD_STAGES.map((st) => `<td>${cards(r.stages[st])}</td>`).join("")}</tr>`)
-        .join("");
-    const waiting = `<p>Waiting for a stream: ready ${board.waiting.ready.length}, planned ${board.waiting.planned.length}, inbox ${board.waiting.inbox.length}.</p>`;
-    return `<p>Stream slots: ${board.slots} of ${board.budget.cap}${cap}</p>${board.rows.length ? `<div class="wrap"><table><tr><th>Stream</th>${BOARD_STAGES.map((s) => `<th>${STAGE_LABELS[s]}</th>`).join("")}</tr>${rows}</table></div>` : ""}${waiting}${board.warnings ? `<p>${escape(board.warnings)}</p>` : ""}${board.precision ? `<p><span class="badge" title="Of the tasks Orchid found itself, how many were fixed rather than dropped">${escape(board.precision)}</span></p>` : ""}${renderRecommendations(board)}`;
+function send(res, status, type, body) {
+    res.writeHead(status, { "content-type": type, "cache-control": "no-store" });
+    res.end(body);
 }
-/** "Recommendations taken" with one badge per question kind; nothing before the first answer. */
-function renderRecommendations(board) {
-    const badges = recommendationBadges(board.recommendations);
-    return badges.length ? `<p>⭐ Recommendations taken: ${badges.map((b) => `<span class="badge">${escape(b)}</span>`).join("")}</p>` : "";
+/** Whether a Host header names this machine's loopback: 127.0.0.1, localhost or [::1], with any port. */
+export function loopbackHost(host) {
+    return !!host && /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(host);
+}
+/** Why an action request is refused, or undefined when it may go ahead. */
+export function actionRefusal(req, token) {
+    const h = req.headers;
+    if (!loopbackHost(h.host))
+        return "Actions are taken only from this machine, at 127.0.0.1.";
+    if (h.origin !== undefined && h.origin !== `http://${h.host}`)
+        return "Refused: the request came from another site.";
+    if (h["sec-fetch-site"] !== undefined && h["sec-fetch-site"] !== "same-origin")
+        return "Refused: the request came from another site.";
+    if (!String(h["content-type"] ?? "").startsWith("application/json"))
+        return "Refused: actions are sent as JSON.";
+    const given = Buffer.from(String(h["x-orchid-token"] ?? ""));
+    const want = Buffer.from(token);
+    if (given.length !== want.length || !timingSafeEqual(given, want))
+        return "Refused: the page's secret is missing or stale. Reload the page.";
+    return undefined;
+}
+function readBody(req, max) {
+    return new Promise((resolve, reject) => {
+        let size = 0;
+        const chunks = [];
+        req.on("data", (c) => {
+            size += c.length;
+            if (size > max) {
+                reject(new Error("too large"));
+                req.destroy();
+            }
+            else
+                chunks.push(c);
+        });
+        req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        req.on("error", reject);
+    });
 }

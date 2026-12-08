@@ -2193,7 +2193,7 @@ export async function runCli(argv, deps) {
         .description("Run the supervisor and the Discord bot until stopped (Ctrl+C).")
         .option("--projects <file>", "JSON list of projects to run together (default: this repository)")
         .option("--no-discord", "run without Discord (alerts go to the terminal)")
-        .option("--dashboard <port>", "serve a read-only status page on 127.0.0.1:<port>", parseIntStrict)
+        .option("--dashboard <port>", "serve the status page on 127.0.0.1:<port> (its state button can idle or stop Orchid)", parseIntStrict)
         .option("--watch-only", "mirror the ledger to Discord without running an orchestrator")
         .option("--no-keeper", "run the daemon in this process, without the keeper that applies updates and rolls them back")
         .addOption(new Option("--child", "run as the keeper's daemon process").hideHelp())
@@ -2277,14 +2277,22 @@ export async function runCli(argv, deps) {
             checkUpdates: true,
         });
         let server;
+        // The dashboard's Stop ends the run as Ctrl+C does: the one stop sequence below.
+        let stop;
         if (opts.dashboard) {
             const { startDashboard } = await import("../dashboard.js");
-            server = await startDashboard(daemon.projects, opts.dashboard, "127.0.0.1", new JobQueue(defaultJobsDbPath(deps.env)));
+            server = await startDashboard(daemon.projects, opts.dashboard, "127.0.0.1", new JobQueue(defaultJobsDbPath(deps.env)), {
+                onStop: () => {
+                    deps.out("Stop asked from the dashboard.");
+                    stop?.();
+                },
+            });
             deps.out(`Dashboard on http://127.0.0.1:${opts.dashboard}`);
         }
         const restarting = await new Promise((resolve) => {
             process.once("SIGINT", () => resolve(false));
             process.once("SIGTERM", () => resolve(false));
+            stop = () => resolve(false);
             restart = () => resolve(true);
         });
         deps.out(restarting ? "Stopping for the update..." : "Stopping...");
