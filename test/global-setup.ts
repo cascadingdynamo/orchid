@@ -23,6 +23,13 @@ export const PROTECTED_VAR = "VITEST_ORCHID_PROTECTED";
 /** The suite's own state folder, standing in for ~/.local/state and ~/.config. */
 export const SANDBOX_VAR = "VITEST_ORCHID_SANDBOX";
 
+/**
+ * The temp folder the outermost run started with, before TMPDIR pointed into its sandbox. Every
+ * run makes its sandbox here, so a nested run (isolation.test.ts starts one) sits beside its
+ * parent's sandbox rather than inside the parent's `<sandbox>/tmp`.
+ */
+export const REAL_TMP_VAR = "VITEST_ORCHID_REAL_TMP";
+
 /** The home folder the suite started with, before HOME pointed at the sandbox. */
 export const REAL_HOME_VAR = "VITEST_ORCHID_REAL_HOME";
 
@@ -107,6 +114,8 @@ export function isolateEnv(env: NodeJS.ProcessEnv, sandbox: string): NodeJS.Proc
   env.APPDATA = path.join(sandbox, "appdata");
   env.HOME = path.join(sandbox, "home");
   env.USERPROFILE = env.HOME;
+  // A GIT_CONFIG_GLOBAL from the parent would hide the sandbox home's .gitconfig from git.
+  delete env.GIT_CONFIG_GLOBAL;
   mkdirSync(env.HOME, { recursive: true });
   // The suite's own temp folder (#196): every temp repo, and the tsx cache of each orchid child
   // process (os.tmpdir()/tsx-<uid>, never cleaned by tsx), lives here and goes at teardown.
@@ -141,9 +150,21 @@ export function prepare(env: NodeJS.ProcessEnv, fresh = false): string {
     env[REAL_HOME_VAR] = homeOf(env);
     env[PROTECTED_VAR] = JSON.stringify(guardedPaths(env, process.cwd()));
   }
-  const sandbox = (!fresh && env[SANDBOX_VAR]) || realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "orchid-test-state-")));
+  if (fresh && !env[REAL_TMP_VAR]) env[REAL_TMP_VAR] = os.tmpdir();
+  // Fixture paths get long (git packs under .orchid/staging/<stream>-<pid>-<time>/.git/objects/pack/),
+  // and Windows refuses paths past MAX_PATH (259 characters). Measured 2026-12-08, sampling a full
+  // run twice a second: the longest path was 188 characters under the 5-character /tmp, so about
+  // 223 under a GitHub Windows runner's 40-character C:\Users\runneradmin\AppData\Local\Temp. A
+  // sandbox nested inside the parent's <sandbox>/tmp added 29 more (217 on Linux, about 252 on
+  // Windows CI), so a nested run makes its sandbox beside the parent's instead.
+  const sandbox = (!fresh && env[SANDBOX_VAR]) || realpathSync.native(mkdtempSync(path.join(realTemp(env), "orchid-test-state-")));
   isolateEnv(env, sandbox);
   return sandbox;
+}
+
+/** Where sandboxes go: the outermost run's temp folder, else this process's. */
+export function realTemp(env: NodeJS.ProcessEnv): string {
+  return env[REAL_TMP_VAR] || os.tmpdir();
 }
 
 /** Sandboxes of earlier runs that were killed before their teardown, a day old or more. */
@@ -182,8 +203,10 @@ export function tempSpaceProblem(tmp: string, needMb = SUITE_TEMP_MB, stats: { b
  * old or more (#178), never a sandbox a run going on now may still use.
  */
 export default function setup(): () => void {
-  sweepStaleSandboxes(os.tmpdir());
-  const short = tempSpaceProblem(os.tmpdir());
+  // A nested run killed before its teardown left its sandbox in the real temp folder too.
+  const tmp = realTemp(process.env);
+  sweepStaleSandboxes(tmp);
+  const short = tempSpaceProblem(tmp);
   if (short) throw new Error(short);
   const sandbox = prepare(process.env, true);
   return () => rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

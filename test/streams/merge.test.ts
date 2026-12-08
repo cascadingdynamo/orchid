@@ -1020,7 +1020,13 @@ describe("review before merge for critical areas (#110)", () => {
     git(w.repo, "commit", "-q", "-m", "docs: unreadable map");
     git(w.repo, "push", "-q", "origin", "main");
     git(w.repo, "fetch", "-q", "origin");
-    if (packed) for (const repo of [w.repo, w.remote]) git(repo, "gc", "-q", "--prune=now");
+    if (packed) {
+      for (const repo of [w.repo, w.remote]) {
+        git(repo, "gc", "-q", "--prune=now");
+        // gc really packed everything: no loose objects are left for the test to lean on.
+        expect(git(repo, "count-objects", "-v")).toMatch(/^count: 0$/m);
+      }
+    }
     const env = landEnv(w);
     await landReady(env);
     w.ci.set(w.head(), "success");

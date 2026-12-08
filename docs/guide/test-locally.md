@@ -6,6 +6,12 @@ Every part of Orchid is tested offline against fakes. The checks below need the 
 numbers are the phases of the first roadmap (PRs 1 to 8); [ROADMAP.md](../../ROADMAP.md) phase 11
 turns items 1 to 5 into tasks, and phase 13 holds item 6's GitLab and Codeberg runs.
 
+`npm test` needs 256 MB free in the temp folder (`/tmp`, or `%TEMP%` on Windows) and stops
+before any test runs when there is less. A full run uses about 12 MB at its peak; the rest is
+headroom. If `/tmp` is a small tmpfs, point the suite at a folder with room:
+`mkdir -p ~/tmp-orchid && TMPDIR=~/tmp-orchid npm test` (set `TEMP` and `TMP` on Windows). Each
+run keeps its files in one `orchid-test-state-*` folder there and removes it at the end.
+
 1. **Discord (phases 1 and 5).** Run `orchid setup --discord` (see [Discord](discord.md)),
    then `orchid supervise`, and try every slash command, a question button, and a task post.
 2. **Hooks (phase 3).** Run `orchid init` in a real repo, start Claude Code there, and

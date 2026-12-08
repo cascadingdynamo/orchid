@@ -1,11 +1,11 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { orchidEnvFile } from "../../src/setup/env.js";
 import { userReleaseFile } from "../../src/release/omit.js";
-import { canonical, GIT_CONFIG, isolateEnv, isProtected, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, SANDBOX_VAR, tempSpaceProblem } from "../global-setup.js";
+import { canonical, GIT_CONFIG, isolateEnv, isProtected, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, REAL_TMP_VAR, SANDBOX_VAR, tempSpaceProblem } from "../global-setup.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
 const temps: string[] = [];
@@ -42,8 +42,9 @@ describe("isolateEnv and protectedPaths", () => {
 
   it("turns off git's background maintenance in the suite's repositories (#218, #259)", () => {
     const sandbox = temp();
-    const env: NodeJS.ProcessEnv = { HOME: "/home/u" };
+    const env: NodeJS.ProcessEnv = { HOME: "/home/u", GIT_CONFIG_GLOBAL: "/home/u/elsewhere.gitconfig" };
     isolateEnv(env, sandbox);
+    expect(env.GIT_CONFIG_GLOBAL).toBeUndefined();
     // Git sees the suite's global config through the sandbox home.
     const read = (key: string) => execFileSync("git", ["config", "--global", "--get", key], { env: { ...env, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" }).trim();
     expect(read("maintenance.auto")).toBe("false");
@@ -106,6 +107,29 @@ describe("isolateEnv and protectedPaths", () => {
   });
 });
 
+describe("where a run makes its sandbox", () => {
+  it("makes every fresh sandbox in the outermost run's temp folder, never inside a parent's", () => {
+    const real = temp();
+    const env: NodeJS.ProcessEnv = { HOME: "/real-home", [REAL_TMP_VAR]: real };
+    const sandbox = prepare(env, true);
+    temps.push(sandbox);
+    expect(path.dirname(sandbox)).toBe(realpathSync.native(real));
+    // Its TMPDIR points inside the sandbox, but the next fresh run still goes beside it.
+    expect(env.TMPDIR).toBe(path.join(sandbox, "tmp"));
+    expect(env[REAL_TMP_VAR]).toBe(real);
+    const next = prepare(env, true);
+    temps.push(next);
+    expect(path.dirname(next)).toBe(realpathSync.native(real));
+  });
+
+  it("records the temp folder the outermost run started with", () => {
+    const env: NodeJS.ProcessEnv = { HOME: "/real-home" };
+    const sandbox = prepare(env, true);
+    temps.push(sandbox);
+    expect(env[REAL_TMP_VAR]).toBe(os.tmpdir());
+  });
+});
+
 describe("a run started from a supervised session", () => {
   it("never touches the account database the parent's ORCHID_ACCOUNT_DB names, nor its home", () => {
     const dir = temp();
@@ -116,7 +140,8 @@ describe("a run started from a supervised session", () => {
     const marker = path.join(dir, "probe-ran");
     // The parent: a supervised session, as `orchid supervise` starts it. No VITEST_* from this run.
     const env: NodeJS.ProcessEnv = {};
-    for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("VITEST")) env[k] = v;
+    // The real temp folder is not Orchid state; it keeps the nested run's sandbox out of this one's.
+    for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("VITEST") || k === REAL_TMP_VAR) env[k] = v;
     Object.assign(env, {
       ORCHID_ACCOUNT_DB: poison,
       ORCHID_ROOT: path.join(dir, "real-project"),
@@ -140,6 +165,11 @@ describe("a run started from a supervised session", () => {
     });
     expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
     expect(existsSync(marker)).toBe(true);
+    // The nested run's sandbox sits beside this run's, not inside its temp folder: Windows paths stay short.
+    const nested = canonical(readFileSync(marker, "utf8"));
+    const parent = canonical(process.env[SANDBOX_VAR]!);
+    expect(nested.startsWith(parent + path.sep), nested).toBe(false);
+    expect(path.dirname(nested)).toBe(canonical(process.env[REAL_TMP_VAR]!));
     expect(existsSync(poison)).toBe(false);
     expect(existsSync(path.dirname(poison))).toBe(false);
     expect(existsSync(path.join(realState, "orchid"))).toBe(false);
