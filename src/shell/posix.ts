@@ -25,7 +25,8 @@ export function shellArgs(command: string): string[] {
   return ["-c", command];
 }
 
-let found: string | null | undefined;
+/** The last bash found: kept while it still exists. A failed lookup is not kept (#180). */
+let found: string | undefined;
 
 /**
  * Git for Windows' bash.exe: where Claude Code is told to look (CLAUDE_CODE_GIT_BASH_PATH), else in
@@ -34,13 +35,14 @@ let found: string | null | undefined;
  * where anyone could put one. Only the install's own layouts count (<Git>\cmd\git.exe,
  * <Git>\bin\git.exe, <Git>\mingw64\bin\git.exe, bash in <Git>\bin), so a git.exe elsewhere (a
  * scoop shim in ~\scoop\shims) never leads to a bash.exe outside the install. Relative PATH
- * entries are skipped.
+ * entries are skipped. A lookup that finds nothing is tried again on the next call, so Git
+ * installed while the daemon runs is used without a restart; one found is kept while it exists.
  */
 function gitBash(env: NodeJS.ProcessEnv): string | undefined {
   const named = env.CLAUDE_CODE_GIT_BASH_PATH ?? process.env.CLAUDE_CODE_GIT_BASH_PATH;
   if (named && path.isAbsolute(named) && existsSync(named)) return named;
-  if (found !== undefined) return found ?? undefined;
-  found = null;
+  if (found !== undefined && existsSync(found)) return found;
+  found = undefined;
   // The command's own PATH first, then Orchid's: a command run with a small environment still
   // runs in the same machine's bash.
   const dirs = [env.PATH ?? env.Path, process.env.PATH ?? process.env.Path]
