@@ -1,0 +1,158 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { pathInCommand, recursiveReader } from "../../src/supervisor/permissions.js";
+import { readOnlyProblem } from "../../src/supervisor/readonly.js";
+import { REAL_HOME_VAR } from "../global-setup.js";
+import { tempDir } from "../helpers.js";
+
+/**
+ * #226 round 5: the programs agents run, run for real. In Claude Code's Bash tool `grep` and `find`
+ * are shell functions that run its own bundled ugrep (`-G --ignore-files --hidden -I`) and bfs
+ * (`-S dfs -regextype findutils-default`), on Linux, macOS and in Git Bash alike; the GNU tools run
+ * outside it. Each case runs the tool over a worktree that holds links to a folder outside, and
+ * checks that what Orchid allows stays inside, and that what reaches outside is what Orchid refuses.
+ */
+
+const posix = process.platform !== "win32";
+const MARK = "OUT-226-MARK";
+
+/** How Claude Code's grep and find functions start ugrep and bfs: its binary, run under that name. */
+interface Tool {
+  label: string;
+  run: (args: string[], cwd: string) => string;
+}
+
+/** Claude Code's binary (CLAUDE_CODE_BINARY, ~/.local/bin/claude, or the newest under ~/.local/share/claude/versions), when it answers as `name`. */
+function claudeTool(name: "ugrep" | "bfs", defaults: string[]): Tool | undefined {
+  // The suite points HOME at a sandbox (test/global-setup.ts); Claude Code is installed in the real one.
+  const home = process.env[REAL_HOME_VAR] || os.homedir();
+  const versions = path.join(home, ".local", "share", "claude", "versions");
+  const candidates = [
+    process.env.CLAUDE_CODE_BINARY,
+    path.join(home, ".local", "bin", "claude"),
+    ...(existsSync(versions) ? readdirSync(versions).sort((a, b) => b.localeCompare(a, undefined, { numeric: true })).map((v) => path.join(versions, v)) : []),
+  ].filter((c): c is string => !!c && existsSync(c));
+  for (const bin of candidates) {
+    const version = spawnSync(bin, ["--version"], { argv0: name, encoding: "utf8", timeout: 20_000 });
+    if (version.stdout?.startsWith(name)) return { label: `Claude Code's ${name} (${bin})`, run: (args, cwd) => spawnSync(bin, [...defaults, ...args], { argv0: name, cwd, encoding: "utf8", timeout: 20_000 }).stdout ?? "" };
+  }
+  return undefined;
+}
+
+/** A program on PATH that answers `--version` with `marker` (GNU grep, GNU find, GNU diff). */
+function gnuTool(program: string, marker: RegExp): Tool | undefined {
+  const version = spawnSync(program, ["--version"], { encoding: "utf8", timeout: 20_000 });
+  if (version.error || !marker.test(version.stdout ?? "")) return undefined;
+  return { label: `GNU ${program}`, run: (args, cwd) => spawnSync(program, args, { cwd, encoding: "utf8", timeout: 20_000 }).stdout ?? "" };
+}
+
+const ugrep = posix ? claudeTool("ugrep", ["-G", "--ignore-files", "--hidden", "-I"]) : undefined;
+const bfs = posix ? claudeTool("bfs", ["-S", "dfs", "-regextype", "findutils-default"]) : undefined;
+const gnuGrep = posix ? gnuTool("grep", /GNU grep/) : undefined;
+const gnuFind = posix ? gnuTool("find", /GNU findutils/) : undefined;
+const gnuDiff = posix ? gnuTool("diff", /GNU diffutils/) : undefined;
+
+/** A worktree with a folder (d/) and links to a folder outside it (dlink) and to a file there (flink). */
+function linkedWorktree(): { place: string; outside: string } {
+  const outside = tempDir();
+  mkdirSync(path.join(outside, "sub"));
+  writeFileSync(path.join(outside, "secret.txt"), `${MARK}\n`);
+  writeFileSync(path.join(outside, "sub", "deep.txt"), `${MARK}\n`);
+  const place = tempDir();
+  mkdirSync(path.join(place, "d", "e"), { recursive: true });
+  writeFileSync(path.join(place, "a.md"), "inside\n");
+  writeFileSync(path.join(place, "d", "top.txt"), "inside\n");
+  writeFileSync(path.join(place, "d", "e", "deep.txt"), "inside\n");
+  symlinkSync(outside, path.join(place, "dlink"));
+  symlinkSync(path.join(outside, "secret.txt"), path.join(place, "flink"));
+  symlinkSync(outside, path.join(place, "d", "dlink"));
+  return { place, outside };
+}
+
+/** Orchid's own judgement of a command's words: the read-only check passes it. */
+const allowed = (words: string[]) => readOnlyProblem(words) === undefined;
+
+const SKIP_UGREP = "Claude Code's bundled ugrep was not found (set CLAUDE_CODE_BINARY to its binary)";
+const SKIP_BFS = "Claude Code's bundled bfs was not found (set CLAUDE_CODE_BINARY to its binary)";
+
+describe.skipIf(!ugrep)(`grep as Claude Code runs it: ${ugrep?.label ?? SKIP_UGREP}`, () => {
+  it("reads a folder operand and recurses on -NUM, which is why Orchid counts grep as always recursing", () => {
+    const { outside } = linkedWorktree();
+    const cwd = tempDir();
+    expect(ugrep!.run([MARK, outside], cwd)).toContain(MARK);
+    expect(ugrep!.run(["-2", MARK], outside)).toContain(MARK);
+    for (const words of [["grep", MARK, outside], ["grep", "-2", MARK]]) expect(recursiveReader(words), words.join(" ")).toBe(true);
+  });
+
+  it("never leaves the worktree through a link with the options Orchid allows", () => {
+    const { place } = linkedWorktree();
+    for (const args of [["-r", MARK], ["-rn", MARK, "."], ["-2", MARK], [MARK, "d"], ["-h", ".", "d"], ["-rl", MARK, "d"], ["-ri", MARK, "."], ["-3", "-c", MARK]]) {
+      expect(allowed(["grep", ...args]), args.join(" ")).toBe(true);
+      expect(ugrep!.run(args, place), `grep ${args.join(" ")}`).not.toContain(MARK);
+    }
+  });
+
+  it("follows links with -R and -S, which Orchid refuses", () => {
+    const { place } = linkedWorktree();
+    for (const args of [["-R", MARK, "."], ["-rS", MARK, "."], ["--dereference-recursive", MARK, "."]]) {
+      expect(ugrep!.run(args, place), `grep ${args.join(" ")}`).toContain(MARK);
+      expect(allowed(["grep", ...args]), args.join(" ")).toBe(false);
+    }
+  });
+});
+
+describe.skipIf(!bfs)(`find as Claude Code runs it: ${bfs?.label ?? SKIP_BFS}`, () => {
+  it("never leaves the worktree through a link with the primaries Orchid allows", () => {
+    const { place } = linkedWorktree();
+    for (const args of [[".", "-name", "deep.txt"], ["-H", ".", "-name", "deep.txt"], [".", "-type", "f", "-print"], ["d", "-name", "*.txt"]]) {
+      expect(allowed(["find", ...args]), args.join(" ")).toBe(true);
+      expect(bfs!.run(args, place), `find ${args.join(" ")}`).not.toMatch(/dlink\/(sub|secret)/);
+    }
+  });
+
+  it("follows links with -L and -follow, and deletes with -rm, which Orchid refuses", () => {
+    const { place } = linkedWorktree();
+    for (const args of [["-L", ".", "-name", "deep.txt"], [".", "-follow", "-name", "deep.txt"]]) {
+      expect(bfs!.run(args, place), `find ${args.join(" ")}`).toMatch(/dlink\/sub\/deep\.txt/);
+      expect(allowed(["find", ...args]), args.join(" ")).toBe(false);
+    }
+    writeFileSync(path.join(place, "victim"), "x");
+    expect(allowed(["find", ".", "-name", "victim", "-rm"])).toBe(false);
+    bfs!.run([".", "-maxdepth", "1", "-name", "victim", "-rm"], place);
+    expect(existsSync(path.join(place, "victim"))).toBe(false);
+  });
+});
+
+describe.skipIf(!gnuGrep && !gnuFind && !gnuDiff)("the GNU tools, which run outside Claude Code (skipped where they are not installed)", () => {
+  it.skipIf(!gnuGrep)("GNU grep -r stays in, -R follows links", () => {
+    const { place } = linkedWorktree();
+    expect(gnuGrep!.run(["-r", MARK, "."], place)).not.toContain(MARK);
+    expect(gnuGrep!.run(["-R", MARK, "."], place)).toContain(MARK);
+    expect(allowed(["grep", "-R", MARK, "."])).toBe(false);
+  });
+
+  it.skipIf(!gnuFind)("GNU find stays in, -L follows links", () => {
+    const { place } = linkedWorktree();
+    expect(gnuFind!.run([".", "-name", "deep.txt"], place)).not.toContain("dlink");
+    expect(gnuFind!.run(["-L", ".", "-name", "deep.txt"], place)).toContain("dlink");
+    expect(allowed(["find", "-L", ".", "-name", "deep.txt"])).toBe(false);
+  });
+
+  it.skipIf(!gnuDiff)("GNU diff follows the links in a folder, recursive or not, unless --no-dereference", () => {
+    const { place, outside } = linkedWorktree();
+    const other = tempDir();
+    writeFileSync(path.join(other, "flink"), "other\n");
+    mkdirSync(path.join(other, "dlink"));
+    writeFileSync(path.join(other, "dlink", "secret.txt"), "other\n");
+    expect(gnuDiff!.run([".", other], place)).toContain(MARK);
+    expect(gnuDiff!.run(["-r", ".", other], place)).toContain(MARK);
+    expect(gnuDiff!.run(["-r", "--no-dereference", ".", other], place)).not.toContain(MARK);
+    // Orchid judges a folder diff is given as reaching anywhere, also with a judge that flags only `outside`.
+    const judge = (p: string) => (p.startsWith(outside) ? p : undefined);
+    for (const command of [`diff . '${other}'`, `diff -r . '${other}'`]) expect(pathInCommand(command, place, judge), command).toBeDefined();
+    expect(pathInCommand(`diff -r --no-dereference . '${other}'`, place, judge)).toBeUndefined();
+  });
+});

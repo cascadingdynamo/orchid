@@ -167,12 +167,26 @@ and `env cd` are programs that move nothing (#180).
     `cat {,~/.ssh/}id_rsa` is refused. So is a word with more than 64 alternatives, and a Glob
     pattern is judged the same way. `~name` is that user's home folder; when Orchid cannot look
     it up, the word is refused.
-  - A program that reads whole folders (grep -r, rg, find, diff -r, du, ls -R, and for a
+  - Every word of a command is a path from the folder it runs in, `cd` followed: `cd ~ && cat
+    .netrc` and `cd ~/.docker && jq . config.json` are refused like `cat ~/.netrc`. So is an
+    option's value, after `=` or attached (`grep -f../../.netrc`). After a `cd` Orchid cannot
+    follow (in a `case` arm, to a wildcard), a relative path may be anywhere, and is refused.
+  - A program that reads whole folders (grep, rg, find, diff -r, du, ls -R, and for a
     configured list tar, tree, cp -r, rsync -r, zip -r, `git --no-index`) has each folder it is
-    given, and the folder it runs in, judged like a Grep search folder: `grep -r token ~`,
-    `diff -r ~/.config x` and `rg token ~/.config` are refused, `grep -rn foo src` is not. Every
-    read-only program declares whether it recurses (src/supervisor/readonly.ts). Options are
-    matched as GNU reads them, abbreviations included: `grep --dir=rec x ~` is `-r`.
+    given, and the folder it runs in, judged like a Grep search folder: `grep token ~`,
+    `diff -r ~/.config x` and `rg token ~/.config` are refused, `grep -rn foo src` is not. grep
+    always counts: in Claude Code's Bash tool it is ugrep, which reads a folder it is given
+    without `-r` and recurses on `-NUM` and with no file. A folder given to a program that prints
+    the files in it (grep, diff, cat ...) is judged the same way, recursive or not: `diff ~ x`.
+    Every read-only program declares whether it recurses and what it reads of a folder
+    (src/supervisor/readonly.ts). Options are matched as GNU reads them, abbreviations included.
+  - No reader follows a link out of the folder it was given. The options that follow every link
+    (`grep -R`/`-S`, `rg -L`, `find -L`/`-follow`, `ls -L`, `du -L`) are refused, and when a
+    configured list runs one with them, its folders count as reaching anywhere. ugrep, bfs, rg,
+    GNU grep -r, find, du and ls follow no link they find by default (Orchid's tests run Claude
+    Code's own ugrep and bfs to check); a link named in the command is judged where it leads.
+    GNU diff follows the links in a folder it compares unless `--no-dereference`, so a folder
+    given to diff without it is refused. The Grep tool runs rg with `--no-follow`.
   - A long or device path in a command (`\\?\C:\Users\me\.ssh\id_rsa`) is judged as its drive path;
     its `?` is not a wildcard.
 - Writing the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`),

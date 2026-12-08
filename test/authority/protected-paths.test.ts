@@ -236,7 +236,7 @@ describe("braces, ~name and recursive readers (#226 review)", () => {
     const place = worktreeInHome();
     for (const command of [
       "grep -r token ~",
-      "grep -R token ~/.config",
+      "grep token ~/.config",
       "grep --recursive token ~/.local",
       "grep -rn token ~/.config",
       "rg token ~/.config",
@@ -253,8 +253,8 @@ describe("braces, ~name and recursive readers (#226 review)", () => {
     expect(pathInCommand(`cd '${home}' && rg token`, place, judge)).toBeDefined();
     expect((decidePermission("Bash", { command: `cd '${home}' && grep -r token` }, { root: place, cwd: place }, DEFAULT_CONFIG) as { reason?: string }).reason).toContain("credentials");
     // tar, cp, rsync and zip read folders whole too (not allowed by default, but a configured list may allow them).
-    for (const words of [["tar", "czf", "x.tgz", "~"], ["cp", "-r", "~/.config", "x"], ["cp", "-a", "a", "b"], ["rsync", "-av", "a", "b"], ["zip", "-r", "x.zip", "a"], ["grep", "-d", "recurse", "x"]]) expect(recursiveReader(words), words.join(" ")).toBe(true);
-    for (const words of [["grep", "-n", "x", "a"], ["ls", "-la"], ["cp", "a", "b"], ["cat", "-r"]]) expect(recursiveReader(words), words.join(" ")).toBe(false);
+    for (const words of [["tar", "czf", "x.tgz", "~"], ["cp", "-r", "~/.config", "x"], ["cp", "-a", "a", "b"], ["rsync", "-av", "a", "b"], ["zip", "-r", "x.zip", "a"], ["grep", "-n", "x", "a"]]) expect(recursiveReader(words), words.join(" ")).toBe(true);
+    for (const words of [["ls", "-la"], ["cp", "a", "b"], ["cat", "-r"]]) expect(recursiveReader(words), words.join(" ")).toBe(false);
     expect(pathInCommand("cp -r ~/.config x", place, judge)).toBeDefined();
   });
 
@@ -319,8 +319,8 @@ describe("every read-only program declares whether it recurses (#226 re-review)"
         checked++;
       }
     }
-    // grep, egrep, fgrep, ls, rg, find, diff and du at least.
-    expect(checked).toBeGreaterThanOrEqual(30);
+    // grep, egrep, fgrep, rg, find and du (always), ls -R and diff -r with each spelling.
+    expect(checked).toBeGreaterThanOrEqual(14);
   });
 
   it("refuses diff -r over a folder that holds credentials, bundled or long", () => {
@@ -329,9 +329,9 @@ describe("every read-only program declares whether it recurses (#226 re-review)"
       expect(pathInCommand(command, place, judge), command).toBeDefined();
     }
     for (const command of ["diff -r ~/.config cfg", "diff -rq ~/.config cfg", "diff --recursive ~/.config cfg"]) expectRefused("Bash", { command }, place);
-    // Comparing two files, or folders in the worktree, still runs.
-    for (const command of ["diff a.md b.md", "diff -r src docs", "diff -u a b"]) expect(pathInCommand(command, place, judge), command).toBeUndefined();
-    expectAllowed("Bash", { command: "diff -r src docs" }, place);
+    // Comparing two files, or folders in the worktree without following their links, still runs.
+    for (const command of ["diff a.md b.md", "diff -r --no-dereference src docs", "diff -u a b"]) expect(pathInCommand(command, place, judge), command).toBeUndefined();
+    expectAllowed("Bash", { command: "diff -r --no-dereference src docs" }, place);
   });
 
   it("covers the programs a configured list may allow, and refuses file lists Orchid cannot see", () => {
@@ -350,13 +350,15 @@ describe("every read-only program declares whether it recurses (#226 re-review)"
 describe("GNU abbreviations and jq's program text (#226 round 3)", () => {
   const judge = (p: string) => credentialPath(p, [], home);
 
-  it("reads grep's --directories as GNU does: abbreviated name, abbreviated value, short and bundled", () => {
+  it("refuses grep's --directories in every spelling GNU reads, and judges grep over the home folder in any case", () => {
     const place = tempDir();
     for (const command of ["grep --dir=recurse x ~", "grep --direc=rec x ~", "grep --directories=rec x ~", "grep --dir rec x ~", "grep -d rec x ~", "grep -drec x ~", "grep -nd rec x ~", "grep --recur x ~"]) {
       expect(pathInCommand(command, place, judge), command).toBeDefined();
-      expectRefused("Bash", { command }, place);
+      expect(readOnlyProblem(command.split(" ")), command).toBeTruthy();
+      for (const [who, ctx] of contexts(place)) expect(decidePermission("Bash", { command }, ctx, DEFAULT_CONFIG).allow, `${who} ${command}`).toBe(false);
     }
-    for (const words of [["grep", "--directories=skip", "x"], ["grep", "-d", "read", "x"], ["grep", "-dskip", "x"]]) expect(recursiveReader(words), words.join(" ")).toBe(false);
+    // grep counts as recursing whatever its options (#226 round 5: ugrep reads a folder it is given).
+    for (const words of [["grep", "--directories=skip", "x"], ["grep", "-d", "read", "x"], ["grep", "-dskip", "x"]]) expect(recursiveReader(words), words.join(" ")).toBe(true);
     expect(gnuLong("--dir", "--directories")).toBe(true);
     expect(gnuLong("--", "--directories")).toBe(false);
     expect(gnuValue("rec", ["recurse"])).toBe(true);

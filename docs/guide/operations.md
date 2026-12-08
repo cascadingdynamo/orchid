@@ -145,11 +145,16 @@ The supervisor answers each Bash call itself. Allowed, for the orchestrator and 
 
 - Orchid itself, and the programs in `orchestratorBash` or `workerBash` (and `skillBash` while
   a skill runs), with any arguments.
-- Read-only programs, with the arguments that keep them read-only: grep, rg (not `--pre`),
-  head, tail, wc, cat, ls, find (not `-exec`, `-ok`, `-delete`, `-fprint`), diff, cmp, comm, jq,
+- Read-only programs, with the arguments that keep them read-only: grep (its common options
+  only), rg (not `--pre`, `-L`/`--follow`), head, tail, wc, cat, ls and du (not `-L`), find (its
+  tests, `-maxdepth`, `-prune` and `-print`/`-print0`/`-printf`/`-ls` only), diff, cmp, comm, jq,
   sort (ordering options only), uniq (one input), `sed` that only prints (`sed -n '1,80p' f`),
-  cut, tr, nl, column, stat, du, df, realpath, readlink, basename, dirname, pwd, which, echo,
-  printf. wc, du and sort don't take `--files0-from`, whose list of files Orchid can't see. jq
+  cut, tr, nl, column, stat, df, realpath, readlink, basename, dirname, pwd, which, echo,
+  printf. In Claude Code's Bash tool `grep` and `find` run its own ugrep and bfs (on Windows too),
+  so grep and find take only options that read the same there and in GNU's: no option that
+  follows links (`grep -R`/`-S`, `find -L`/`-follow`), runs or deletes (`find -exec`, `-delete`,
+  bfs's `-rm`), or writes (`find -fprint`, `-fls`). wc, du, sort and find don't take
+  `--files0-from`, whose list of files Orchid can't see. jq
   takes only its common options (not `-L`/`--library-path`, `-f`/`--from-file` or `--run-tests`),
   and its program can't use `import`, `include`, `modulemeta`, `env` or `$ENV`: a module path
   reads any file, and the environment holds Orchid's. sort, uniq, sed and jq take only the options
@@ -169,8 +174,10 @@ tools (use WebFetch), and gh, glab or tea (use `orchid issues show <n>`, `orchid
 and `orchid stream pr`). The shared shell reader (src/shell) reads every command; anything it
 cannot read is refused. A command that names your logins or Orchid's state is refused in every
 mode, a wildcard or brace word too when what comes before the wildcard may lead there
-(`cat ~/.ssh/id_*`, `cat {,~/.ssh/}id_rsa`), and a recursive reader over a folder that holds them
-(`grep -r token ~`; [Who may do what](authority.md)).
+(`cat ~/.ssh/id_*`, `cat {,~/.ssh/}id_rsa`), a bare name after `cd` (`cd ~ && cat .netrc`), and
+grep or any recursive reader over a folder that holds them (`grep token ~`, `diff ~ x`; [Who may
+do what](authority.md)). diff compares the files a link in a folder leads to, so give it
+`--no-dereference` to compare folders.
 
 An agent's `orchid` command is carried out by the daemon, over the socket named in
 `ORCHID_DAEMON_SOCKET`, and only the project code it runs (`orchid run`, worktree setup, health
