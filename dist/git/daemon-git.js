@@ -353,7 +353,7 @@ export function gitInvocation(args, cwd, env) {
 }
 export function execGit(args, options = {}) {
     const inv = gitInvocation(args, options.cwd?.toString(), options.env);
-    return execFileSync("git", inv.args, { ...options, env: inv.env });
+    return execFileSync("git", inv.args, { stdio: "pipe", ...options, env: inv.env });
 }
 /** spawnSync("git", ...), safely. Refusals come back as a failed run. */
 export function spawnGit(args, options = {}) {
