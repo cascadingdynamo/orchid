@@ -1,9 +1,10 @@
-import { readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
-import { formatChecks, machineChecks, recommendTestSlots, runDoctor, userDirCheck } from "../../src/setup/doctor.js";
+import { formatChecks, machineChecks, envFileCheck, recommendTestSlots, runDoctor, userDirCheck } from "../../src/setup/doctor.js";
 import { recordRunningUserDir } from "../../src/setup/env.js";
+import { runningUserDirRecord } from "../../src/setup/user-paths.js";
 import type { Shell } from "../../src/update/update.js";
 import { tempDir, tempRepo } from "../helpers.js";
 
@@ -266,5 +267,44 @@ describe("Orchid's folder in this shell and in the running Orchid", () => {
     expect(c.detail).toContain(path.join(service.XDG_CONFIG_HOME, "orchid"));
     expect(c.detail).toContain(path.join(shell.XDG_CONFIG_HOME, "orchid"));
     expect(c.fix).toContain("XDG_CONFIG_HOME");
+  });
+
+  // #303: a record Orchid does not trust, or one its Orchid left behind, is ignored; the doctor says so.
+  it.runIf(process.platform !== "win32")("warns when the record is not to be trusted", () => {
+    const home = tempDir();
+    recordRunningUserDir({}, "linux", home);
+    chmodSync(runningUserDirRecord(home), 0o666);
+    const c = userDirCheck({}, "linux", home)!;
+    expect(c).toMatchObject({ name: "Orchid's folder", level: "warn" });
+    expect(c.detail).toContain("ignores");
+    expect(c.detail).toContain("open to other users");
+    expect(c.fix).toContain(runningUserDirRecord(home));
+  });
+
+  it("says when the record names an Orchid that is no longer running", () => {
+    const home = tempDir();
+    recordRunningUserDir({}, "linux", home);
+    const file = runningUserDirRecord(home);
+    const rec = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ ...rec, pid: 2 ** 22 + 12345 }), { mode: 0o600 });
+    const c = userDirCheck({}, "linux", home)!;
+    expect(c).toMatchObject({ name: "Orchid's folder", level: "warn" });
+    expect(c.detail).toContain("stale");
+    expect(c.detail).toContain(String(2 ** 22 + 12345));
+  });
+});
+
+// #303: Orchid writes a temp copy beside the secrets file; in a shared folder only the file and that copy are denied.
+describe("where ORCHID_ENV_FILE is", () => {
+  it("warns when its folder is not its own, and says nothing for a folder of its own or the default", () => {
+    const home = tempDir();
+    expect(envFileCheck({}, home)).toBeUndefined();
+    expect(envFileCheck({ ORCHID_ENV_FILE: path.join(tempDir(), "secrets", "orchid.env") }, home)).toBeUndefined();
+    for (const file of [path.join(home, "orchid.env"), "/etc/orchid.env"]) {
+      const c = envFileCheck({ ORCHID_ENV_FILE: file }, home)!;
+      expect(c, file).toMatchObject({ name: "Secrets file", level: "warn" });
+      expect(c.detail).toContain(file);
+      expect(c.fix).toBe("Put ORCHID_ENV_FILE in a folder of its own: Orchid writes a temp copy beside it while saving.");
+    }
   });
 });

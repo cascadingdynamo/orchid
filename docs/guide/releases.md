@@ -30,7 +30,9 @@ override any key.
      `node_modules` as a link; a project without one runs its `worktreeSetup` commands there
      first. A release through a PR runs the checks in the worktree it makes the release commit
      in. If a run is killed, the next release of the same project removes the worktree it left
-     behind (another project's is left for that project's next release);
+     behind (another project's is left for that project's next release). A killed run's folder
+     with no worktree in it yet goes once it is an hour old, and a link in the temp folder named
+     like one is never followed;
   5. where streams land through PRs, refuses unless the required CI checks all passed on the
      forge for this exact commit, naming the failed, running or unreported ones (see
      [Landing streams on main](merging.md));

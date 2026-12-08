@@ -12,6 +12,7 @@ import { browserCommand, installLauncher, launcherEntry, openInBrowser } from ".
 import { readdirSync, statSync } from "node:fs";
 import { OWNER_TERMINAL_COMMANDS } from "../src/daemon/agent-call.js";
 import { recordRunningUserDir } from "../src/setup/env.js";
+import { windowsProgram } from "../src/shell/system-program.js";
 
 const RUNNING: Supervision = { running: true, pid: 1, token: null, discord: true, at: "" };
 let cleanup: (() => Promise<void>)[] = [];
@@ -219,7 +220,9 @@ describe("opening the browser without the link on a command line", () => {
     expect(browserCommand("/c/o.html", "linux")).toEqual(["xdg-open", ["/c/o.html"]]);
     expect(browserCommand("/c/o.html", "darwin")).toEqual(["open", ["/c/o.html"]]);
     // #188: never through cmd.exe, which reads a `&` in the path (a profile folder named A&B) as a second command.
-    expect(browserCommand("C:\\Users\\A&B\\o.html", "win32")).toEqual(["explorer.exe", ["C:\\Users\\A&B\\o.html"]]);
+    expect(browserCommand("C:\\Users\\A&B\\o.html", "win32")).toEqual([windowsProgram("explorer.exe", "win32"), ["C:\\Users\\A&B\\o.html"]]);
+    // By its absolute path in the Windows folder, never a bare name looked up in the working folder (#237).
+    expect(path.win32.isAbsolute(browserCommand("C:\\o.html", "win32")[0])).toBe(true);
   });
 });
 

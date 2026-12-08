@@ -1,7 +1,9 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { writePrivateFile, type CommandResult } from "../../src/setup/env.js";
+import { envFolderIsOrchids, writeEnvFile, writePrivateFile, type CommandResult } from "../../src/setup/env.js";
+import { sharedTempFile } from "../../src/setup/user-paths.js";
+import { windowsProgram } from "../../src/shell/system-program.js";
 import { tempDir } from "../helpers.js";
 
 const posix = process.platform !== "win32";
@@ -10,15 +12,26 @@ const SID = "S-1-5-21-1004336348-1177238915-682003330-1001";
 /** A fake runner for whoami and icacls: records each call, answers as Windows would. */
 function windows(answer: (cmd: string, args: string[]) => Partial<CommandResult> = () => ({})) {
   const calls: [string, string[]][] = [];
-  const run = (cmd: string, args: string[]): CommandResult => {
-    calls.push([cmd, args]);
+  const run = (program: string, args: string[]): CommandResult => {
+    calls.push([program, args]);
+    // Called by absolute path (#237); the fakes answer by the program's name.
+    const cmd = path.win32.basename(program, ".exe").toLowerCase();
     const base = cmd === "whoami" ? { status: 0, stdout: `"desktop-1\\\\me","${SID}"\r\n`, stderr: "" } : { status: 0, stdout: "processed 1 files", stderr: "" };
     return { ...base, ...answer(cmd, args) };
   };
-  return { calls, run, icacls: () => calls.filter(([c]) => c === "icacls").map(([, a]) => a) };
+  return { calls, run, icacls: () => calls.filter(([c]) => path.win32.basename(c, ".exe").toLowerCase() === "icacls").map(([, a]) => a) };
 }
 
 describe("writePrivateFile on Windows: an ACL for you alone", () => {
+  // A bare name is looked for in the working folder and PATH first (#237).
+  it("runs whoami and icacls from the Windows folder, never by bare name", () => {
+    const w = windows();
+    writePrivateFile(path.join(tempDir(), "orchid", "f"), "x", { platform: "win32", run: w.run, env: {} });
+    const programs = [...new Set(w.calls.map(([c]) => c))];
+    expect(programs).toEqual([windowsProgram("System32\\whoami.exe", "win32"), windowsProgram("System32\\icacls.exe", "win32")]);
+    for (const p of programs) expect(path.win32.isAbsolute(p), p).toBe(true);
+  });
+
   it("restricts the file, and the folder it made, to your SID: granted first, then inheritance removed, by icacls without a shell", () => {
     const dir = path.join(tempDir(), "orchid");
     const file = path.join(dir, "dashboard-link");
@@ -136,5 +149,43 @@ describe.runIf(posix)("writePrivateFile on Linux and macOS", () => {
     writePrivateFile(file, "secret");
     expect(lstatSync(file).isSymbolicLink()).toBe(false);
     expect(readFileSync(elsewhere, "utf8")).toBe("untouched");
+  });
+});
+
+// #303 review: ORCHID_ENV_FILE in a folder of the owner's own (home, a projects folder) must not
+// make that folder 0700; its temp copy has the one name the deny side lists.
+describe.runIf(posix)("the secrets file in a folder it shares", () => {
+  it("leaves the folder's mode alone and writes through the listed temp name", () => {
+    const home = tempDir();
+    chmodSync(home, 0o755);
+    writeFileSync(path.join(home, "notes.txt"), "mine\n");
+    const file = path.join(home, "orchid.env");
+    expect(envFolderIsOrchids(file, {}, home)).toBe(false);
+    writeEnvFile(file, { DISCORD_TOKEN: "x" }, { HOME: home });
+    expect(statSync(home).mode & 0o777).toBe(0o755);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readFileSync(file, "utf8")).toContain("DISCORD_TOKEN=x");
+    expect(existsSync(sharedTempFile(file))).toBe(false);
+  });
+
+  it("replaces a temp copy a crashed write left, never writing through a link there", () => {
+    const dir = tempDir();
+    chmodSync(dir, 0o755);
+    const file = path.join(dir, "orchid.env");
+    const target = path.join(tempDir(), "target");
+    writeFileSync(target, "untouched\n");
+    symlinkSync(target, sharedTempFile(file));
+    writePrivateFile(file, "S=1\n", { folder: "as-is" });
+    expect(readFileSync(target, "utf8")).toBe("untouched\n");
+    expect(readFileSync(file, "utf8")).toBe("S=1\n");
+    expect(statSync(dir).mode & 0o777).toBe(0o755);
+  });
+
+  it("still makes a folder of the file's own private", () => {
+    const home = tempDir();
+    const file = path.join(tempDir(), "secrets", "orchid.env");
+    expect(envFolderIsOrchids(file, {}, home)).toBe(true);
+    writeEnvFile(file, { DISCORD_TOKEN: "x" }, {});
+    expect(statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
   });
 });

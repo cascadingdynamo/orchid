@@ -44,6 +44,10 @@ The settings are built in `src/authority/sandbox.ts`:
     added either;
   - the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`), where the
     dashboard's entry lives, even when `agentSandbox.extraWrite` names it;
+  - Orchid's own folder (`~/.config/orchid`, `$XDG_CONFIG_HOME/orchid`, `%APPDATA%\orchid`, and
+    the folder the running Orchid recorded) and the secrets file, even when
+    `agentSandbox.extraWrite` names a folder above them (`~/.config`). An agent that wrote there
+    could point your `orchid dashboard` commands at a folder it reads;
   - Orchid's machine state (below). It holds the empty folder git takes hooks from on Windows and
     that Orchid runs its own checks in (doctor, the release-tag lookup), so nothing an agent
     leaves there runs as you. Orchid checks that folder before each use and empties it if needed.
@@ -51,7 +55,11 @@ The settings are built in `src/authority/sandbox.ts`:
   - your logins: ssh, gpg, cloud CLIs, gh/glab/tea, git credentials, `.netrc`, `.npmrc`, `.pypirc`,
     keyrings, `pass`, Claude Code's credentials and Orchid's own folder with its secrets and the
     dashboard's link file (`~/.config/orchid`, and `$XDG_CONFIG_HOME/orchid` or
-    `%APPDATA%\orchid` when set to an absolute path, and the folder of `ORCHID_ENV_FILE`);
+    `%APPDATA%\orchid` when set to an absolute path). Where `ORCHID_ENV_FILE` puts the secrets
+    file elsewhere, its folder is refused when the folder is the file's own; in a folder it shares
+    (your home, `/etc`, a folder holding the project or the temp folder) only the file and the temp
+    copy Orchid saves through (`.<name>.orchid-tmp`) are refused, so the rest stays readable, and
+    `orchid doctor` warns you to give the file a folder of its own;
   - `~/.claude` (every session's transcripts and your settings), apart from the shell snapshots
     Claude Code itself needs;
   - Orchid's machine state (`~/.local/state/orchid`, and `$XDG_STATE_HOME/orchid` or

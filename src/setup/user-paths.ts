@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { osProcessProbe, type ProcessProbe } from "../jobs/process-probe.js";
 
 /**
  * Orchid's places in the owner's home, defined once for both sides: the side that writes there
@@ -48,14 +49,89 @@ export function runningUserDirRecord(home: string = os.homedir()): string {
   return path.join(home, ".config", "orchid", "running-dir");
 }
 
-/** The private folder the running Orchid recorded, when the record holds one absolute path. */
-export function runningUserDir(home: string = os.homedir()): string | undefined {
+/** What `orchid supervise` records: its private folder, and its pid and start token, so a record left by a dead Orchid is told apart. */
+export interface RunningRecord {
+  dir: string;
+  pid: number;
+  /** The process's start time (src/jobs/process-probe.ts), so a reused pid is not taken for it; null where unknown. */
+  token: string | null;
+}
+
+/**
+ * The record as read: none; ok (to be used); stale (its Orchid is gone); or untrusted, with why.
+ * Only an ok record is used.
+ */
+export type RunningRecordState = { state: "none" } | ({ state: "ok" | "stale" } & RunningRecord) | { state: "untrusted"; reason: string };
+
+export interface RunningRecordOptions {
+  /** Tells a live Orchid from a dead one. Default the OS's. */
+  probe?: Pick<ProcessProbe, "alive">;
+  /** The owner the record and its folder must have. Default this process's uid; tests pass another. */
+  uid?: number;
+}
+
+/**
+ * Why `p` is not yours alone, or undefined when it is: not a symlink, of the kind asked, owned by
+ * you and open to no one else (mode & 0o077 === 0). Owner and mode are not checked on Windows,
+ * where they mean nothing; its ACLs are set by writePrivateFile.
+ */
+function notYoursAlone(p: string, kind: "file" | "folder", uid: number | undefined): string | undefined {
+  let st;
   try {
-    const lines = readFileSync(runningUserDirRecord(home), "utf8").split(/\r?\n/).filter(Boolean);
-    return lines.length === 1 && path.isAbsolute(lines[0]!) ? lines[0] : undefined;
+    st = lstatSync(p);
   } catch {
-    return undefined;
+    return `${p} is not there`;
   }
+  if (st.isSymbolicLink()) return `${p} is a symlink`;
+  if (kind === "file" ? !st.isFile() : !st.isDirectory()) return `${p} is not a ${kind}`;
+  if (process.platform === "win32") return undefined;
+  if (uid !== undefined && st.uid !== uid) return `${p} belongs to another user`;
+  if ((st.mode & 0o077) !== 0) return `${p} is open to other users (mode ${(st.mode & 0o777).toString(8)})`;
+  return undefined;
+}
+
+/**
+ * The running Orchid's record, judged (#303). An agent that could write it would point the owner's
+ * dashboard commands at a folder it reads, so it is used only when the record and the folder it
+ * names are yours alone (notYoursAlone), the folder is absolute and named orchid, and the Orchid
+ * that wrote it still runs. Every agent is also kept from writing there (writeDeniedPaths in
+ * src/authority/sandbox.ts).
+ */
+export function readRunningRecord(home: string = os.homedir(), o: RunningRecordOptions = {}): RunningRecordState {
+  const file = runningUserDirRecord(home);
+  const uid = o.uid ?? process.getuid?.();
+  let text: string;
+  try {
+    lstatSync(file);
+  } catch {
+    return { state: "none" };
+  }
+  const bad = notYoursAlone(file, "file", uid);
+  if (bad) return { state: "untrusted", reason: bad };
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return { state: "untrusted", reason: `${file} cannot be read` };
+  }
+  let rec: Partial<RunningRecord>;
+  try {
+    rec = JSON.parse(text) as Partial<RunningRecord>;
+  } catch {
+    return { state: "untrusted", reason: `${file} is not a record Orchid wrote` };
+  }
+  if (!rec || typeof rec.dir !== "string" || typeof rec.pid !== "number" || !(typeof rec.token === "string" || rec.token === null)) return { state: "untrusted", reason: `${file} is not a record Orchid wrote` };
+  const dir = rec.dir;
+  if (!path.isAbsolute(dir) || path.basename(dir) !== "orchid") return { state: "untrusted", reason: `${dir} is not an absolute path to a folder named orchid` };
+  const badDir = notYoursAlone(dir, "folder", uid);
+  if (badDir) return { state: "untrusted", reason: badDir };
+  const record: RunningRecord = { dir, pid: rec.pid, token: rec.token ?? null };
+  return { state: (o.probe ?? osProcessProbe).alive(rec.pid, rec.token) ? "ok" : "stale", ...record };
+}
+
+/** The private folder the running Orchid recorded, when the record is to be trusted (readRunningRecord). */
+export function runningUserDir(home: string = os.homedir(), o: RunningRecordOptions = {}): string | undefined {
+  const r = readRunningRecord(home, o);
+  return r.state === "ok" ? r.dir : undefined;
 }
 
 /**
@@ -65,6 +141,74 @@ export function runningUserDir(home: string = os.homedir()): string | undefined 
  */
 export function ownerUserDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir()): string {
   return runningUserDir(home) ?? orchidUserDir(env, platform, home);
+}
+
+/** The secrets file: ORCHID_ENV_FILE when it is an absolute path (a relative one is ignored, as XDG folders are), normalised as the deny side resolves it; else .env in Orchid's folder. */
+export function orchidEnvFile(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir()): string {
+  const named = envDir(env.ORCHID_ENV_FILE);
+  return named ? path.resolve(named) : path.join(orchidUserDir(env, platform, home), ".env");
+}
+
+/**
+ * The temp copy writePrivateFile (src/setup/env.ts) writes beside `file` in a folder it does not
+ * own, then renames over it: one fixed name, so the deny side can list it. The sandbox cannot
+ * deny a pattern there: on Linux it expands a glob once, at the session's start, and skips one in
+ * denyWrite, so a random name made later would be open (#303).
+ */
+export function sharedTempFile(file: string): string {
+  return path.join(path.dirname(file), `.${path.basename(file)}.orchid-tmp`);
+}
+
+/** Its spelling for comparing: links resolved where it exists. */
+function realOrResolved(p: string): string {
+  const abs = path.resolve(p);
+  try {
+    return realpathSync.native(abs);
+  } catch {
+    return abs;
+  }
+}
+
+/** True when `dir` is `p` or holds it, as written or where links lead. */
+function holds(dir: string, p: string): boolean {
+  return [path.resolve(p), realOrResolved(p)].some((at) => [path.resolve(dir), realOrResolved(dir)].some((d) => {
+    const rel = path.relative(d, at);
+    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  }));
+}
+
+/**
+ * Whether `dir` is a folder of the secrets file's own (#303): not the file system's root, not your
+ * home or a folder holding it, holding none of `places` (the project, its worktrees, what agents
+ * may write) or the temp folder, and, when it is there, a real folder of yours (not /etc). Only such a folder is denied whole and made 0700; in any
+ * other the secrets file and its temp copy are denied by name and the folder is left as it is.
+ */
+export function dedicatedFolder(dir: string, home: string = os.homedir(), places: string[] = [], tmp: string = os.tmpdir()): boolean {
+  const abs = path.resolve(dir);
+  if (path.parse(abs).root === abs) return false;
+  if ([home, tmp, ...places].some((p) => holds(abs, p))) return false;
+  // A system folder (/etc) is not the file's own either: one that is there must be a real folder of yours.
+  try {
+    const st = lstatSync(abs);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    const uid = process.getuid?.();
+    if (process.platform !== "win32" && uid !== undefined && st.uid !== uid) return false;
+  } catch {
+    // Not there yet: Orchid makes it, as yours.
+  }
+  return true;
+}
+
+/**
+ * What the sandbox and Orchid's checks deny for the secrets file: the file and its folder when the
+ * folder is its own (dedicatedFolder), else the file and its temp copy only, so the project and
+ * the rest of a shared folder stay readable. Orchid's own folder holds every private file and is
+ * denied whole anyway (orchidPrivateDirs).
+ */
+export function envFileDenies(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir(), places: string[] = [], tmp: string = os.tmpdir()): string[] {
+  const file = orchidEnvFile(env, process.platform, home);
+  const dir = path.dirname(file);
+  return dedicatedFolder(dir, home, places, tmp) ? [file, dir] : [file, sharedTempFile(file)];
 }
 
 /**

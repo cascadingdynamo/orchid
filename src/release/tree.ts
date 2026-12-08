@@ -46,13 +46,25 @@ export function removeReleaseTree(parent: string): void {
   }
 }
 
-/** One spelling of a path for comparing: symlinks resolved where it exists, case folded where the file system ignores case. */
+/**
+ * One spelling of a path for comparing: symlinks resolved, case folded where the file system
+ * ignores case. A path that is gone (a pruned worktree record) is resolved through its nearest
+ * folder that is there, so a record written through a link still compares equal (#303 review).
+ */
 function canonical(p: string): string {
-  let out = path.resolve(p);
-  try {
-    out = realpathSync.native(out);
-  } catch {
-    // Gone (a pruned worktree record): compared as written.
+  let at = path.resolve(p);
+  const rest: string[] = [];
+  let out = at;
+  for (;;) {
+    try {
+      out = path.join(realpathSync.native(at), ...rest);
+      break;
+    } catch {
+      const up = path.dirname(at);
+      if (up === at) break; // Nothing of it is there: compared as written.
+      rest.unshift(path.basename(at));
+      at = up;
+    }
   }
   return process.platform === "win32" || process.platform === "darwin" ? out.toLowerCase() : out;
 }
@@ -80,13 +92,46 @@ function treeOf(parent: string, commonDir: string): boolean {
   return inside(canonical(path.resolve(parent, "wt", gitdir)), path.join(commonDir, "worktrees"));
 }
 
+/** True when `p` is a folder itself, not a link to one: the sweep never follows a link out of the temp folder. */
+function realFolder(p: string): boolean {
+  try {
+    const st = lstatSync(p);
+    return st.isDirectory() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** How old a dead run's folder with no tree in it must be before the sweep takes it: no `git worktree add` runs that long. */
+const EMPTY_AFTER_MS = 60 * 60_000;
+
+/**
+ * True when a dead run's folder holds no `wt` at all and was last changed over an hour ago: the run
+ * was killed before its `git worktree add` made anything, so the folder belongs to no repository
+ * and would otherwise stay forever.
+ */
+function leftEmpty(parent: string): boolean {
+  try {
+    lstatSync(path.join(parent, "wt"));
+    return false;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") return false;
+  }
+  try {
+    return Date.now() - lstatSync(parent).mtimeMs > EMPTY_AFTER_MS;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Remove this repository's release trees whose run is gone, then drop their worktree records. Only
  * folders of the release tree's exact shape are looked at; only a dead pid in the name and a tree
  * that is a worktree of `root`'s repository removes one. Every release on the machine shares the
  * temp folder: a live run's tree, another repository's (#292: removing one under a `git worktree
- * add` in progress broke it), a folder whose tree is not there yet, and anything else in the temp
- * folder are never touched.
+ * add` in progress broke it), a folder whose tree is not there yet, a link of the tree's shape,
+ * and anything else in the temp folder are never touched. A dead run's folder with no `wt` in it at
+ * all goes once it is over an hour old (leftEmpty), whichever repository's it was.
  */
 export function sweepReleaseTrees(shell: Shell, root: string): void {
   const common = shell.run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], root);
@@ -95,7 +140,8 @@ export function sweepReleaseTrees(shell: Shell, root: string): void {
     for (const name of readdirSync(tmpdir())) {
       const pid = Number(SHAPE.exec(name)?.[1] ?? 0);
       const parent = path.join(tmpdir(), name);
-      if (pid > 0 && !alive(pid) && treeOf(parent, commonDir)) removeReleaseTree(parent);
+      if (!(pid > 0) || alive(pid) || !realFolder(parent)) continue;
+      if (treeOf(parent, commonDir) || leftEmpty(parent)) removeReleaseTree(parent);
     }
   }
   shell.run("git", ["worktree", "prune"], root);

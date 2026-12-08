@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { tryReal } from "../authority/real-path.js";
+import { expandHome } from "../authority/sandbox.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialPath, writeDeniedPath, destructiveCommand, editProblem, shellAuthorityProblem, type ApprovalAsk, type WorkState } from "../authority/index.js";
@@ -11,7 +12,7 @@ import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { READ_ONLY_NAMES, readOnlyProblem } from "./readonly.js";
 import { parseShell, type Command, type Redirect } from "../shell/shell.js";
-import { orchidStateDirs } from "../setup/user-paths.js";
+import { appMenuDirs, orchidStateDirs } from "../setup/user-paths.js";
 
 /**
  * Orchid's own permission policy for supervised sessions. Claude Code ignores a
@@ -286,7 +287,17 @@ export function pathInCommand(command: string, cwd: string, judge: (p: string) =
 
 /** Why a write into writeDeniedPaths is refused: `hit` is the folder it falls in. */
 const WRITE_DENIED_REASON = (p: string, hit: string, env?: NodeJS.ProcessEnv) =>
-  orchidStateDirs(env).includes(hit) ? `Orchid denied this: ${p} is in Orchid's machine state (${hit}), which only Orchid writes.` : `Orchid denied this: ${p} is in the app menu's folder, whose entries run commands as the owner. No agent changes it.`;
+  orchidStateDirs(env).includes(hit)
+    ? `Orchid denied this: ${p} is in Orchid's machine state (${hit}), which only Orchid writes.`
+    : appMenuDirs(env).includes(hit)
+      ? `Orchid denied this: ${p} is in the app menu's folder, whose entries run commands as the owner. No agent changes it.`
+      : `Orchid denied this: ${p} is among Orchid's private files (${hit}), which only Orchid writes.`;
+
+/** The folders an agent's work must keep reaching, so a secrets file beside them is denied by name, not its whole folder (#303). */
+function reachable(context: PermissionContext, config: OrchidConfig): string[] {
+  const extraWrite = (config.agentSandbox?.extraWrite ?? []).map((p) => expandHome(p));
+  return [context.root, context.worktree, context.cwd, ...extraWrite].filter((p): p is string => !!p);
+}
 
 const READERS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead"]);
 
@@ -304,7 +315,7 @@ export function decidePermission(tool: string, input: Record<string, unknown>, c
   // Secrets: the Read tools are not sandboxed (only Bash is), so the same list is refused here.
   if (READERS.has(tool)) {
     const target = String(input.file_path ?? input.path ?? input.notebook_path ?? "");
-    const hit = target ? credentialPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target, extraDeny, undefined, [], context.env) : undefined;
+    const hit = target ? credentialPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target, extraDeny, undefined, [], context.env, reachable(context, config)) : undefined;
     if (hit) return { allow: false, reason: `Orchid denied this: ${target} holds the owner's credentials (${hit}), which no agent reads.` };
   }
   if (ALWAYS.has(tool) || SKILL_TOOLS.has(tool)) return { allow: true };
@@ -336,7 +347,7 @@ export function decidePermission(tool: string, input: Record<string, unknown>, c
   // installed; the PreToolUse hook keeps the orchestrator out of source files besides.
   if (EDIT.has(tool)) {
     const target = String(input.file_path ?? input.notebook_path ?? "");
-    const denied = target ? writeDeniedPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target, context.env) : undefined;
+    const denied = target ? writeDeniedPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target, context.env, undefined, reachable(context, config)) : undefined;
     if (denied) return { allow: false, reason: WRITE_DENIED_REASON(target, denied, context.env) };
     const problem = context.root ? editProblem({ kind: worker ? "worker" : "orchestrator", tool, input, root: context.root, worktree: worker ? context.worktree : undefined }) : undefined;
     return problem ? { allow: false, reason: `Orchid denied this edit: ${problem}` } : { allow: true };
@@ -380,10 +391,11 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
   const cwd = context.cwd ?? place ?? ".";
   const allowedRead = [path.join(homedir(), ".local", "share", "orchid", "app")];
   const extra = config.agentSandbox?.extraDenyRead ?? [];
-  const secret = pathInCommand(command, cwd, (p) => credentialPath(p, extra, undefined, allowedRead, context.env));
+  const reach = reachable(context, config);
+  const secret = pathInCommand(command, cwd, (p) => credentialPath(p, extra, undefined, allowedRead, context.env, reach));
   if (secret) return { allow: false, reason: `Orchid denied this command: it names ${secret}, which holds the owner's credentials. No agent reads them.` };
-  const denied = pathInCommand(command, cwd, (p) => writeDeniedPath(p, context.env));
-  if (denied) return { allow: false, reason: WRITE_DENIED_REASON(denied, writeDeniedPath(denied, context.env) ?? "", context.env) };
+  const denied = pathInCommand(command, cwd, (p) => writeDeniedPath(p, context.env, undefined, reach));
+  if (denied) return { allow: false, reason: WRITE_DENIED_REASON(denied, writeDeniedPath(denied, context.env, undefined, reach) ?? "", context.env) };
   const unplaced = unplacedInCommand(command, cwd);
   if (unplaced) return { allow: false, reason: `Orchid denied this command: ${unplaced} is a drive-relative path, resolved from that drive's own current folder, which Orchid cannot see. Git Bash reads an unquoted \\ as an escape (C:\\Users becomes C:Users): quote the path or write it with forward slashes.` };
   if (context.root && context.state) {
