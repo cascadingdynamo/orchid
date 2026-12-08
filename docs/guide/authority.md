@@ -136,14 +136,15 @@ These are refused before they run, for the orchestrator and workers alike.
 
 A command line that runs git anywhere may use only plain commands beside it: `cd`, `pwd`, `echo`,
 `printf`, `test`/`[`/`[[`, `true`, `false`, `read`, `let`, `for`, `export`, `unset`, `local`,
-`declare`, `readonly`, `set -e`/`-u`/`-x`/`-o pipefail`, `command -v`, `env`, `timeout`, `xargs`,
+`declare`, `readonly`, `set -e`/`-u`/`-x`/`-o pipefail`, `command -v`, `env` (with `-C` or `-S`), `timeout`, `xargs`,
 `find` (without `-exec`), the text tools (`ls`, `cat`, `head`, `tail`, `wc`, `grep`, `sed`, `awk`,
 `sort`, `uniq`, `cut`, `tr`, `diff`), `date`, `sleep`, `mkdir`, `cp`, `mv`, `rm`, `touch`, `tee`,
 `npm`, `node`, `npx`, `tsc`, `gh` and `orchid`. Anything else there (`hash`, `alias`, `shopt`,
 `source`, `eval`, `exec`, `enable`, `builtin`, `trap`, a shell, a function definition,
 `export -f`, a command named by a variable) is refused, to run as a separate command: each can
 change which git runs. So can shell Orchid cannot read (`git() { ... }`), which is refused when git
-is in it. This is a first layer that closes the easy paths; the OS sandbox is the boundary.
+is in it. Such a line may set only lowercase variable names (see Variables below). This is a
+first layer that closes the easy paths; the OS sandbox is the boundary.
 
 - Commands that make git run a program: `git -c` or `git config` with `alias.*`, `core.pager`,
   `core.sshCommand`, `core.hooksPath`, `core.fsmonitor`, `core.editor`, `diff.external`,
@@ -154,18 +155,16 @@ is in it. This is a first layer that closes the easy paths; the OS sandbox is th
   similar keys (also through `clone -c`), and `GIT_*` variables set in a command that runs git, or
   exported anywhere (`export`, `declare -x`, `typeset -x`, `local -x`). `set -a` is refused: it
   exports every variable set after it. `git credential-store --file` is judged as a file git writes.
-- Pointing git at config or programs through the environment: `HOME`, `XDG_CONFIG_HOME`, `PATH`,
-  `EDITOR`, `VISUAL`, `PAGER` and `SSH_ASKPASS` (with git's own `GIT_PAGER`, `GIT_ASKPASS`,
-  `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR` ...), and the ones that change
-  how the shell runs it: `BASH_ENV`, `ENV`, `LD_*`, `DYLD_*`, `SHELLOPTS`, `BASHOPTS`, `PS4`, `IFS`
-  and `GLOBIGNORE`. `HOME=$PWD/h git status` reads a planted `h/.gitconfig` that runs a program;
-  `PATH=$PWD/bin:$PATH git fetch` runs a planted `ssh`. They are refused anywhere in a command that
-  runs git: set before any command on it (also through `env`), or changed some other way: set alone (`PATH=...; git ...`,
-  `PATH+=...`, `PATH[0]=...`), through `declare`, `typeset`, `local`, `readonly` or `export` (any
-  flags, a `declare -n` reference included), `printf -v`, `read`, `mapfile`/`readarray`, `let`,
-  `(( ))`, `$(( ))`, `${VAR:=...}`, `for`/`select`, `getopts` or `unset`. Commands without git
-  keep them (`PATH=$PATH:./node_modules/.bin npm test`). On Windows the names are matched in any
-  case (`git_dir`, `Path`), as Windows reads them.
+- Variables: a line that runs git may set only lowercase variable names (`f`, `msg`). Every
+  variable bash, git, the dynamic loader and libc read is uppercase or mixed case (`PATH`, `HOME`,
+  `IFS`, `BASH_CMDS`, `LD_PRELOAD`, `GIT_*`), so `PATH=$PWD/bin git fetch` and
+  `BASH_CMDS[git]=./evil; git status` are refused, however the name is set: before a command
+  (also through `env`), alone, through `declare`/`export`/`readonly`/`local`, `read`, `printf -v`,
+  `mapfile`, `unset`, `for`, `getopts`, or arithmetic (`(( ))`, `let`, `$(( ))`, `[[ a -eq b ]]`,
+  subscripts, `${s:offset}`). Arithmetic that reads a variable, `declare -i` and `declare -n` are
+  refused too, as bash evaluates a variable's value there. A prefix on `read` is its own
+  (`while IFS= read -r f; do git add "$f"; done`). Commands without git keep their variables
+  (`PATH=$PATH:./node_modules/.bin npm test`).
 
 ### Protected files
 
