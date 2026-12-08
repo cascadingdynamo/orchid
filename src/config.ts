@@ -360,6 +360,10 @@ export function loadConfig(root: string): OrchidConfig {
   }
   config.health = healthConfig((raw as { health?: Partial<HealthConfig> }).health);
   config.docs = docsConfig((raw as { docs?: Partial<DocsConfig> }).docs);
+  for (const key of ["notes", "history", "hubs"] as const) {
+    const v: unknown = config.docs[key];
+    if (!Array.isArray(v) || v.some((g) => typeof g !== "string")) throw new Error(`${CONFIG_FILE}: docs.${key} must be a list of paths or globs, such as ["docs/archive/**"]`);
+  }
   config.identity = identityConfig((raw as { identity?: Partial<IdentityConfig> }).identity);
   config.release = releaseConfig((raw as { release?: Partial<ReleaseConfig> }).release);
   config.agentSandbox = agentSandboxConfig((raw as { agentSandbox?: unknown }).agentSandbox, CONFIG_FILE);

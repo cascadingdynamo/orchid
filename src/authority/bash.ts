@@ -203,10 +203,30 @@ function leaves(scope: ShellScope, dir: string, to: string | undefined): string 
   return `\`${to}\` is outside your worktree (${scope.worktree}). Workers stay in their own worktree: Orchid tells agents apart by it.`;
 }
 
+/**
+ * Why git working on `target` is refused (#131): its directory (`-C`, `cd X && git`), the
+ * repository `--git-dir` names, or `--work-tree`, under a protected path is a write there, as a
+ * redirect into it would be. Native Windows has no OS sandbox to refuse `git -C .orchid/backup.git
+ * update-ref ...` (#106), so this is decided before git runs; the walker already reads these
+ * options, so it adds no parser. A checkout's own `.git` named as `--git-dir` is git's default.
+ */
+function gitTargetProblem(target: string, scope: ShellScope, repository: boolean): string | undefined {
+  if (target === UNKNOWN) return undefined;
+  if (repository) {
+    const own = [scope.root, scope.worktree].flatMap((c) => (c ? [tryReal(path.join(c, ".git"))] : []));
+    if (own.includes(tryReal(target)) && tryReal(target) !== undefined) return undefined;
+  }
+  // Judged as a file directly in it: `.orchid/plans` is the orchestrator's, `.orchid/backup.git` is not.
+  const problem = writeProblem(path.join(target, "_"), path.parse(target).root, scope);
+  return problem ? `git would work in ${target} and write there: ${problem.replace("/_ ", " ")}` : undefined;
+}
+
 function gitProblem(words: string[], at: Where, scope: ShellScope): string | undefined {
   let dir = at.dir;
   /** Where git would write the working tree: `-C`, `--work-tree`, or the repository `--git-dir` names. */
   const trees: string[] = [];
+  /** The repository and work tree git is pointed at, judged by gitTargetProblem. */
+  const targets: { at: string; repository: boolean }[] = [];
   let i = 1;
   for (; i < words.length && words[i]!.startsWith("-"); i++) {
     const a = words[i]!;
@@ -231,9 +251,14 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
       if (out) return out;
       const p = expandPath(dir, to);
       trees.push(flag === "--git-dir" && p !== UNKNOWN ? path.dirname(p) : p);
+      targets.push({ at: p, repository: flag === "--git-dir" });
     } else if (flag === "--namespace" || flag === "--super-prefix" || flag === "--list-cmds") {
       if (inline === undefined) i++;
     }
+  }
+  for (const t of [{ at: dir, repository: false }, ...targets]) {
+    const problem = gitTargetProblem(t.at, scope, t.repository);
+    if (problem) return problem;
   }
   const sub = words[i];
   const args = words.slice(i + 1);

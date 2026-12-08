@@ -345,3 +345,51 @@ describe("no hard-linked copy of a folder holding protected files (#117 review)"
     expect(sh("cp -al src snap")).toBeUndefined();
   });
 });
+
+// #131: native Windows has no OS sandbox (#106), so the orchestrator's git aimed at the daemon's
+// state is refused before it runs: a git target directory under a protected path is a write there.
+describe("git aimed into a protected directory is a write there (#131)", () => {
+  function project() {
+    const repo = tempRepo();
+    git(repo, "init", "-q", "--bare", path.join(repo, ".orchid", "backup.git"));
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    return repo;
+  }
+  const into = [
+    "git -C .orchid/backup.git update-ref refs/tips/x HEAD",
+    "git --git-dir=.orchid/backup.git update-ref refs/tips/x HEAD",
+    "git --git-dir .orchid/backup.git update-ref refs/tips/x HEAD",
+    "cd .orchid/backup.git && git update-ref refs/tips/x HEAD",
+    "git --work-tree=.orchid/run checkout HEAD -- .",
+    "git -C .git update-ref HEAD HEAD~1",
+  ];
+
+  it("refuses the orchestrator's git into the backup repo in restricted mode, without asking", () => {
+    const repo = project();
+    for (const command of into) {
+      const d = decidePermission("Bash", { command }, { root: repo, cwd: repo, restricted: true }, DEFAULT_CONFIG);
+      expect(d, command).toMatchObject({ allow: false, reason: expect.stringMatching(/protected|daemon's own state|\.git/) });
+      expect("ask" in d && d.ask, command).toBeFalsy();
+    }
+  });
+
+  it("refuses them with the sandbox too, and for a worker", () => {
+    const repo = project();
+    const wt = addWorktree(repo, "wt-git");
+    for (const command of into) {
+      expect(shellAuthorityProblem(command, { kind: "orchestrator", root: repo, cwd: repo }), command).toBeDefined();
+      expect(shellAuthorityProblem(command.replace(/\.orchid|\.git(?= )/, `${repo}/$&`), { kind: "worker", root: repo, worktree: wt, cwd: wt }), command).toBeDefined();
+    }
+  });
+
+  it("keeps ordinary git allowed: the checkout, a worktree, the checkout's own .git", () => {
+    const repo = project();
+    const wt = addWorktree(repo, "wt-ok");
+    const asOrchestrator = (command: string, restricted = false) => decidePermission("Bash", { command }, { root: repo, cwd: repo, restricted }, DEFAULT_CONFIG);
+    for (const command of ["git status", `git -C ${wt} status`, `git -C ${wt} log --oneline`, `cd ${wt} && git diff`, `git --git-dir=${repo}/.git --work-tree=${repo} status`, "git --git-dir=.git log -1", "git -C .orchid/plans status"]) {
+      expect(asOrchestrator(command), command).toEqual({ allow: true });
+    }
+    expect(asOrchestrator(`git -C ${wt} log --oneline`, true)).toEqual({ allow: true });
+    expect(decidePermission("Bash", { command: "git -C . commit -qm x" }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt }, DEFAULT_CONFIG)).toEqual({ allow: true });
+  });
+});
