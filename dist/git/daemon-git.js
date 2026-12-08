@@ -99,8 +99,15 @@ export const HARDENED_FETCH = [
  * switch for the two.
  */
 export const REAL_HISTORY_ENV = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: process.platform === "win32" ? "NUL" : "/dev/null" };
+/**
+ * Orchid's git skips the system config, except on Windows. Git for Windows keeps its install's
+ * settings there, among them core.autocrlf=true: a checkout made by the owner's git has CRLF files,
+ * and a git without that setting reads every one of them as modified (#16). The file is the git
+ * install's own, writable only by an administrator; the hardening above still wins over it.
+ */
+const SYSTEM_CONFIG = process.platform === "win32" ? {} : { GIT_CONFIG_NOSYSTEM: "1" };
 function baseEnv(extra = {}) {
-    return { ...safeGitEnv({ ...process.env, ...extra }), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", ...REAL_HISTORY_ENV };
+    return { ...safeGitEnv({ ...process.env, ...extra }), ...SYSTEM_CONFIG, GIT_TERMINAL_PROMPT: "0", ...REAL_HISTORY_ENV };
 }
 const LOCATION_VARS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"];
 /** The env of git Orchid aims at its own repositories by explicit flags: no location inherited. */
@@ -418,7 +425,7 @@ export function makePlace(root, area, name, opts) {
         if (!existsSync(areaPath))
             mkdirSync(areaPath);
         const expected = path.join(real(path.dirname(root)), path.basename(areaPath));
-        if (!lstatSync(areaPath).isDirectory() || realpathSync(areaPath) !== expected)
+        if (!lstatSync(areaPath).isDirectory() || realpathSync.native(areaPath) !== expected)
             throw new Error(`${areaPath} is not the agents' area folder Orchid made.`);
         // An earlier place of this name may hold an agent's uncommitted work: it is snapshotted right
         // before it goes, and stays if that fails. (A link or a file there is not work; rmSync removes
@@ -441,7 +448,7 @@ export function makePlace(root, area, name, opts) {
             }
         }
         rmSync(dest, { recursive: true, force: true });
-        if (realpathSync(areaPath) !== expected)
+        if (realpathSync.native(areaPath) !== expected)
             throw new Error(`${areaPath} changed while Orchid made ${name}.`);
         // Beside the project, as a rule on the same disk; a move across disks fails rather than copy.
         renameSync(staging, dest);

@@ -2,6 +2,7 @@ import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, baseStart, placeTaken, streamPlaceName } from "../git/admin.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { worktreesRoot } from "../authority/sandbox.js";
+import { samePlace } from "../authority/real-path.js";
 import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
 import { streamSandbox } from "../sandbox/sandbox.js";
 import { registerForgeShowCommands } from "./forge-show.js";
@@ -13,7 +14,7 @@ import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWa
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
 import { forgeProblem, projectForge, requireForge } from "../forge/forge.js";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { checkWorktree } from "../git/check-worktree.js";
 import { blindReview } from "../streams/blind-review.js";
@@ -124,14 +125,7 @@ function describeReconcile(r) {
  * checks). Started from inside some other folder, such as a worktree, it stays there.
  */
 export function runLocation(p, cwd, taskId, streamId) {
-    const same = (a, b) => {
-        try {
-            return realpathSync(a) === realpathSync(b);
-        }
-        catch {
-            return path.resolve(a) === path.resolve(b);
-        }
-    };
+    const same = samePlace;
     const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root };
     if (streamId) {
         const stream = p.ledger.getStream(streamId);

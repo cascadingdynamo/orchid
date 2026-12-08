@@ -1,4 +1,4 @@
-import { lstatSync, readlinkSync } from "node:fs";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
 /** A path Orchid cannot resolve (a symlink loop, or too many links): every caller refuses it. */
 export class UnresolvablePath extends Error {
@@ -18,8 +18,40 @@ const parts = (p) => p.split(SEP).filter((s) => s !== "" && s !== ".");
  * the components after it are read, so `link/..` is the link target's parent, not the link's
  * folder. Nothing is normalised as text first. Components past the last existing one are kept as
  * written. Throws UnresolvablePath past 40 links, so a loop is refused, never judged as written.
+ * On Windows the result is also the one spelling the OS reports (see longForm), whatever form of
+ * the folder it was given.
  */
 export function real(p) {
+    return longForm(walk(p));
+}
+/**
+ * Windows spells one folder several ways: an 8.3 short name (`C:\Users\RUNNER~1`, often how TEMP
+ * reads), the long name git reports (`C:\Users\runneradmin`), any letter case, `/` or `\`. Two
+ * spellings of one place must compare equal and what is stored must be what was checked, so the
+ * part that exists is replaced by the OS's own spelling of it (realpathSync.native). Links were
+ * already followed by walk(), so this changes only the spelling. Elsewhere a path has one spelling.
+ */
+function longForm(p) {
+    if (process.platform !== "win32")
+        return p;
+    let head = p;
+    const rest = [];
+    for (;;) {
+        try {
+            head = realpathSync.native(head);
+            break;
+        }
+        catch {
+            const up = path.dirname(head);
+            if (up === head)
+                return p;
+            rest.unshift(path.basename(head));
+            head = up;
+        }
+    }
+    return rest.length ? path.join(head, ...rest) : head;
+}
+function walk(p) {
     const abs = path.isAbsolute(p) ? p : process.cwd() + path.sep + p;
     let done = path.parse(abs).root;
     const todo = parts(abs.slice(done.length));
@@ -66,4 +98,12 @@ export function tryReal(p) {
             return undefined;
         throw e;
     }
+}
+/**
+ * Two paths that lead to the same place, links followed and, on Windows, whatever their spelling
+ * (short or long names, case, `/` or `\`). One that cannot be resolved matches nothing.
+ */
+export function samePlace(a, b) {
+    const x = tryReal(a);
+    return x !== undefined && x === tryReal(b);
 }
