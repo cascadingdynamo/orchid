@@ -41,13 +41,18 @@ Accept:
 - **Accept** on a goal makes it a release goal; its tasks are asked next, each on its own.
   Accept on a task adds it as planned work that serves its goal.
 - **Change** asks how it should read, with the draft as the recommended answer; your wording is
-  accepted as it stands. Write a goal as "name: what it is for". Answering a piece question
-  with your own words instead of a button does the same.
+  accepted as it stands. Write a goal as "name: what it is for".
 - **Drop** discards it. A dropped goal takes its drafted tasks with it and never becomes a
   milestone.
 
+Typing yes, y or ok counts as Accept. Any other answer that is not a button is asked again,
+quoting what you wrote.
+
 There is no accept-all. At most five piece questions are open at once, goals first; a task is
-asked only once you accepted its goal. Unanswered pieces stay drafts, and nothing starts work on
+asked only once you accepted its goal. Only the orchestrator drafts pieces (workers are
+refused), at most 30 waiting at once. A piece whose wording would ask you to run a command is
+refused when it is proposed; one whose question still can't be asked shows as failed in
+`orchid plan`, with the reason, and the others are asked. Unanswered pieces stay drafts, and nothing starts work on
 them. `orchid plan` shows each piece and where it stands; the daemon applies your answers every
 minute (`orchid plan apply` does it now).
 

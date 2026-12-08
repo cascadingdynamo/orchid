@@ -23,7 +23,9 @@ goes through the same forge layer, so agents never run gh, glab or tea themselve
 - **Roadmap.** Each release goal you set (a `##` phase of ROADMAP.md, or a goal you accepted
   in [the first plan](direction.md#the-first-plan)) is a milestone with an
   `Epic: <goal>` tracking issue whose sub-issues are its tasks. A phase or milestone that is
-  not a goal, and Next release, never becomes one. The epic closes when they
+  not a goal, and Next release, never becomes one. On a project that has no release goals
+  yet, the next sync after updating stops making milestones for its roadmap phases and for
+  Next release; milestones and epics already on the forge are left as they are. The epic closes when they
   are all done and reopens if one comes back. `roadmap: false` turns this off.
 - **Done.** A finished task's issue is closed only once its work is on main: its stream is
   merged, its stream's PR is merged, or one of its commits is on `origin/main`. Until then

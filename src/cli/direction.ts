@@ -90,6 +90,11 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
     if (p.kind === "task") return `Drafted ${what}. It is asked once the goal "${p.goal}" is accepted and fewer than ${PIECE_BATCH} plan questions are open.`;
     return `Drafted ${what}. It is asked once fewer than ${PIECE_BATCH} plan questions are open.`;
   };
+  /** The orchestrator drafts the plan (and the owner may); workers file tasks, never plan pieces. */
+  const drafter = () => {
+    const kind = callerOf(deps.env).kind;
+    if (kind !== "owner" && kind !== "orchestrator") throw new Error("Only the orchestrator drafts plan pieces. File what you found with orchid task add; it waits for the owner.");
+  };
   plan
     .command("show", { isDefault: true })
     .description("Each drafted goal with its tasks under it, and where each stands: draft, asked, accepted or dropped.")
@@ -102,6 +107,7 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
     .option("--why <line>", "why you recommend accepting it, in a line")
     .action((name: string, opts: { text?: string; servesPurpose?: string; why?: string }) => {
       const ledger = ctx.open().ledger;
+      drafter();
       const p = proposeGoal(ledger, { name, text: opts.text, servesPurpose: opts.servesPurpose, why: opts.why }, who().actor);
       const out = asked(ledger, p, `the goal "${p.name}"`);
       ctx.refresh();
@@ -115,6 +121,7 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
     .option("--why <line>", "why you recommend accepting it, in a line")
     .action((id: string, title: string, opts: { goal: string; text?: string; why?: string }) => {
       const ledger = ctx.open().ledger;
+      drafter();
       const p = proposeTask(ledger, { task: id, title, goal: opts.goal, text: opts.text, why: opts.why }, who().actor);
       const out = asked(ledger, p, `the task ${id} "${p.name}" for the goal "${p.goal}"`);
       ctx.refresh();
@@ -127,13 +134,14 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
     .action(() => {
       const p = ctx.open();
       const cfg = loadConfig(p.paths.root);
-      const intent = applyIntent(p.ledger, roadmapFile(p), who().actor);
-      const pieces = applyPieces(p.ledger, { orchidDir: p.paths.dir, root: p.paths.root, roadmap: cfg.roadmap }, who().actor);
+      // Carried out as the approvals actor, as the daemon does: the owner's part is each answer.
+      const intent = applyIntent(p.ledger, roadmapFile(p), "approvals");
+      const pieces = applyPieces(p.ledger, { orchidDir: p.paths.dir, root: p.paths.root, roadmap: cfg.roadmap }, "approvals");
       const asked = askPieces(p.ledger);
       ctx.refresh();
       const lines = [
         ...intent.map((a) => `Applied your answer about ${a.kind === "release" ? "the next release" : a.kind === "purpose" ? "the purpose" : "what is out of scope"} (#${a.question}).`),
-        ...pieces.map((o) => `${o.piece.kind === "goal" ? `Goal "${o.piece.name}"` : `Task ${o.piece.task} "${o.piece.name}"`}: ${o.outcome === "change-asked" ? "asked for your wording" : o.outcome}${o.reason ? ` (${o.reason})` : ""}.`),
+        ...pieces.map((o) => `${o.piece.kind === "goal" ? `Goal "${o.piece.name}"` : `Task ${o.piece.task} "${o.piece.name}"`}: ${o.outcome === "change-asked" ? "asked for your wording" : o.outcome === "unclear" ? "asked again: the answer was not Accept, Change or Drop" : o.outcome}${o.reason ? ` (${o.reason})` : ""}.`),
         ...(asked.length ? [`Asked about ${asked.length} more piece(s): ${asked.map((x) => `#${x.question}`).join(", ")}.`] : []),
       ];
       deps.out(lines.length ? lines.join("\n") : "Nothing answered to apply.");

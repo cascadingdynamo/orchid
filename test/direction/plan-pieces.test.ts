@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { getGoal, listGoals } from "../../src/direction/goals.js";
-import { applyPieces, askPieces, getPiece, goalPieceId, listPieces, PIECE_BATCH, pieceTag, planView, proposeGoal, proposeTask, taskPieceId } from "../../src/direction/plan-pieces.js";
+import { applyPieces, askPieces, getPiece, goalPieceId, listPieces, MAX_OPEN_PIECES, PIECE_BATCH, pieceTag, planView, proposeGoal, proposeTask, savePiece, taskPieceId } from "../../src/direction/plan-pieces.js";
 import { servesOf } from "../../src/direction/record.js";
 import type { Ledger } from "../../src/ledger/ledger.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
@@ -53,6 +53,8 @@ describe("the plan, piece by piece (#97)", () => {
     answer(ledger, goalPieceId("Faster builds"), "Accept");
     expect(applyPieces(ledger, paths, "approvals").map((o) => o.outcome)).toEqual(["accepted"]);
     expect(getGoal(ledger, "Faster builds")).toMatchObject({ name: "Faster builds", set_by: "approvals" });
+    // The accepted goal and its piece state are written together.
+    expect(getPiece(ledger, goalPieceId("Faster builds"))!.status).toBe("accepted");
     expect(ledger.getTask("T1")).toBeUndefined();
     const [t] = askPieces(ledger);
     expect(question(ledger, t!.id).text).toMatch(/^Accept the task T1 "Cache dependencies" for the goal "Faster builds"\?/);
@@ -95,7 +97,10 @@ describe("the plan, piece by piece (#97)", () => {
     // The renamed goal keeps its task draft.
     expect(getPiece(ledger, taskPieceId("T1"))!.goal).toBe("Quick CI");
     expect(askPieces(ledger).map((p) => p.id)).toEqual([taskPieceId("T1")]);
-    // Their own words instead of a button are the change, accepted as it stands.
+    // A task's change is its title, accepted as it stands.
+    answer(ledger, taskPieceId("T1"), "Change");
+    applyPieces(ledger, paths, "approvals");
+    expect(question(ledger, taskPieceId("T1"))).toMatchObject({ kind: "text", recommended: "Cache dependencies" });
     answer(ledger, taskPieceId("T1"), "Cache npm and pip downloads");
     applyPieces(ledger, paths, "approvals");
     expect(ledger.getTask("T1")).toMatchObject({ title: "Cache npm and pip downloads", status: "planned", milestone: "Quick CI" });
@@ -210,5 +215,68 @@ describe("the plan, piece by piece (#97)", () => {
     prompt = (await orchid(repo, ["prompt"])).out;
     expect(prompt).not.toContain("## The first plan");
     expect(prompt).toContain("## Roadmap sections without a task");
+  });
+
+  it("refuses a piece whose wording would ask the owner to run a command, before saving any draft", () => {
+    const { ledger } = project();
+    proposeGoal(ledger, { name: "CI" }, "orchestrator");
+    expect(() => proposeTask(ledger, { task: "T1", title: "Run git hooks in CI", goal: "CI" }, "orchestrator")).toThrow(/asks the owner to run a command \(git hooks in CI/);
+    expect(() => proposeGoal(ledger, { name: "Speed", text: "push with --force when stuck" }, "orchestrator")).toThrow(/--force/);
+    expect(getPiece(ledger, taskPieceId("T1"))).toBeUndefined();
+    expect(getPiece(ledger, goalPieceId("Speed"))).toBeUndefined();
+    expect(listPieces(ledger).map((p) => p.id)).toEqual(["goal/ci"]);
+  });
+
+  it("a piece that cannot be asked is marked failed with its reason, logged once, and the rest are still asked", () => {
+    const { ledger } = project();
+    proposeGoal(ledger, { name: "A" }, "orchestrator");
+    proposeGoal(ledger, { name: "B" }, "orchestrator");
+    // A draft saved before the check existed, or edited in the ledger, with wording the question refuses.
+    const bad = getPiece(ledger, "goal/a")!;
+    savePiece(ledger, { ...bad, text: "run `orchid stream merge web` first" });
+    expect(askPieces(ledger).map((p) => p.id)).toEqual(["goal/b"]);
+    expect(getPiece(ledger, "goal/a")).toMatchObject({ status: "failed" });
+    expect(getPiece(ledger, "goal/a")!.reason).toMatch(/asks the owner to run a command/);
+    expect(askPieces(ledger)).toEqual([]);
+    expect(ledger.listEvents({ kind: "piece.failed" })).toHaveLength(1);
+    expect(planView(ledger)).toMatch(/Goal "A": run .* \[failed: Refused: the question asks the owner to run a command/);
+    // Proposing it again with new wording replaces the failed draft.
+    proposeGoal(ledger, { name: "A", text: "merge the web stream" }, "orchestrator");
+    expect(askPieces(ledger).map((p) => p.id)).toEqual(["goal/a"]);
+  });
+
+  it("reads yes, y and ok as Accept, and re-asks any other answer that is not a button", () => {
+    const { ledger, paths } = project();
+    proposeGoal(ledger, { name: "A" }, "orchestrator");
+    proposeGoal(ledger, { name: "B" }, "orchestrator");
+    askPieces(ledger);
+    answer(ledger, "goal/a", "yes");
+    const first = question(ledger, "goal/b").id;
+    answer(ledger, "goal/b", "maybe later");
+    expect(applyPieces(ledger, paths, "approvals").map((o) => [o.piece.id, o.outcome])).toEqual([["goal/a", "accepted"], ["goal/b", "unclear"]]);
+    expect(listGoals(ledger).map((g) => g.name)).toEqual(["A"]);
+    expect(getPiece(ledger, "goal/b")!.status).toBe("draft");
+    const again = askPieces(ledger);
+    expect(again.map((p) => p.id)).toEqual(["goal/b"]);
+    expect(again[0]!.question).not.toBe(first);
+    expect(question(ledger, "goal/b").text).toMatch(/^Your answer "maybe later" is not Accept, Change or Drop\. Accept the goal "B"\?/);
+  });
+
+  it(`caps the open pieces at ${MAX_OPEN_PIECES}`, () => {
+    const { ledger } = project();
+    for (let i = 0; i < MAX_OPEN_PIECES; i++) proposeGoal(ledger, { name: `G${i}` }, "orchestrator");
+    expect(() => proposeGoal(ledger, { name: "One more" }, "orchestrator")).toThrow(`${MAX_OPEN_PIECES} plan pieces already wait for the owner. Wait for their answers before drafting more.`);
+  });
+
+  it("only the orchestrator or the owner drafts pieces; plan apply acts as the approvals actor", async () => {
+    const repo = tempRepo();
+    const w = await orchid(repo, ["plan", "propose-goal", "G"], { ORCHID_ROLE: "worker" });
+    expect(w.code).toBe(1);
+    expect(w.err).toMatch(/Only the orchestrator drafts plan pieces/);
+    expect((await orchid(repo, ["plan", "propose-goal", "G"], AGENT)).code).toBe(0);
+    await orchid(repo, ["question", "answer", "1", "Accept"]);
+    await orchid(repo, ["plan", "apply"], AGENT);
+    const p = testProject(repo);
+    expect(getGoal(p.ledger, "G")).toMatchObject({ set_by: "approvals" });
   });
 });
