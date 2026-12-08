@@ -51,8 +51,10 @@ export function closeNow(server: Server): Promise<void> {
 
 export function followDashboardSetting(o: FollowOptions): Follower {
   let server: Server | undefined;
-  let applied = "";
+  /** The plan the running page was started with ("null": none runs). Set only once a start worked. */
+  let applied = "null";
   let seen = "";
+  let lastError = "";
   let chain = Promise.resolve();
   let stopped = false;
 
@@ -69,19 +71,30 @@ export function followDashboardSetting(o: FollowOptions): Follower {
     const plan = hostPlan(readDashboardSettings(o.settingsFile));
     const want = JSON.stringify(plan ?? null);
     if (want === applied) return;
-    applied = want;
     if (server) {
       await closeNow(server);
       server = undefined;
+      applied = "null";
       if (!plan) o.log("Dashboard off.");
     }
-    if (!plan || stopped) return;
-    if (plan.refused) o.log(plan.refused);
+    if (!plan) {
+      applied = "null";
+      lastError = "";
+      return;
+    }
+    if (stopped) return;
     try {
       server = await o.start(plan);
+      applied = want;
+      lastError = "";
+      if (plan.refused) o.log(plan.refused);
       o.log(plan.host === "127.0.0.1" ? `Dashboard on http://127.0.0.1:${plan.port}` : `Dashboard shared on your network at ${plan.host}:${plan.port}; other devices sign in with the access key.`);
     } catch (err) {
-      o.log(`The dashboard could not start on port ${plan.port}: ${(err as Error).message}`);
+      // Tried again at the next look (the port may come free); said once per reason, not every time.
+      seen = "";
+      const line = `The dashboard could not start on port ${plan.port}: ${(err as Error).message}`;
+      if (line !== lastError) o.log(line);
+      lastError = line;
     }
   };
   const run = (force: boolean) => (chain = chain.then(() => apply(force)).catch((err: Error) => o.log(`Dashboard setting: ${err.message}`)));

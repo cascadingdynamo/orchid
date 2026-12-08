@@ -14,7 +14,8 @@ off nothing is built or served. `orchid dashboard` on its own says who can see i
 - `orchid dashboard on --network` shares it with other devices on your network
   ([Sharing it on your network](#sharing-it-on-your-network)). `--this-computer-only` stops that.
 - `orchid dashboard on --host <names>` names the page for a proxy, such as your Tailscale name
-  ([HTTPS with Tailscale](#https-with-tailscale)).
+  ([HTTPS with Tailscale](#https-with-tailscale)). It needs an access key, since whoever reaches
+  that name comes through the proxy: without one Orchid refuses and says why.
 
 The setting is one file in Orchid's private folder, `~/.config/orchid/dashboard.json`
 (`$XDG_CONFIG_HOME/orchid`, or `%APPDATA%\orchid` on Windows), readable only by you, beside the
@@ -160,8 +161,13 @@ What the other device gets, and what it doesn't:
 - **The session** is a cookie (HttpOnly, SameSite=Strict, and Secure when the page is reached over
   HTTPS through a proxy). It lasts 12 hours at most and ends after 2 hours without use, or when
   Orchid restarts or the setting changes.
-- **Wrong keys are limited:** after 5 wrong keys from one address, or 30 from everywhere together,
-  sign-in waits 15 minutes. The key is compared in constant time.
+- **Wrong keys are slowed down, never locked out.** A wrong key's answer waits half a second, and
+  twice as long for each more wrong key from the same address within 15 minutes, up to 8 seconds.
+  A right key is let in at once, whatever anyone else tried, so no one can lock you out by typing
+  wrong keys. Guessing gets nowhere anyway: the key has about 147 random bits. That is also why
+  Orchid hashes it with SHA-256 and not a slow hash like scrypt: a slow hash only protects short
+  passwords, and checking a key costs microseconds, so a flood of sign-ins can't load the
+  computer. The key is compared in constant time.
 - **Only known names answer.** The page answers at `127.0.0.1` and at the names given with
   `--host`; shared on your network, also at an IP address and at this computer's own name (and
   `<name>.local`). Any other name gets a refusal, so a website that points its own name at your
@@ -183,8 +189,15 @@ stays bound to this computer.
 2. `orchid dashboard key`, then `orchid dashboard on --host orchid-box.tail1234.ts.net`.
 3. Open `https://orchid-box.tail1234.ts.net` on your phone and sign in with the key.
 
-Leave `--network` off: Tailscale reaches the page at `127.0.0.1`. Without a key, a name given with
-`--host` gets the page read-only with no sign-in, as before; with a key, it signs in first.
+Leave `--network` off: Tailscale reaches the page at `127.0.0.1`. Every visit through the name
+signs in first.
+
+Use `tailscale serve`, not `tailscale funnel`. Serve keeps the address inside your tailnet; Funnel
+puts it on the public internet, where anyone can reach the sign-in page. The key still guards the
+page, but there is no reason to show it to the whole internet.
+
+`orchid supervise --dashboard 7420 --dashboard-host <name>`, for one run, still serves that name
+read-only with no sign-in, as before; the setting never does.
 
 ### HTTPS with a reverse proxy
 

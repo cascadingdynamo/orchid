@@ -19,7 +19,6 @@ import {
   cookieValue,
   keyMatches,
   localRequest,
-  LoginLimiter,
   loopbackHost,
   overHttps,
   readableHost,
@@ -27,10 +26,11 @@ import {
   sameSecret,
   sessionCookie,
   Sessions,
+  WrongKeys,
   type Session,
   type StoredKey,
 } from "./dashboard-access.js";
-import { renderLoginPage, type LoginNotice } from "./dashboard-login.js";
+import { LOGIN_NOTICES, renderLoginPage, type LoginNotice } from "./dashboard-login.js";
 import { loopbackBind, NO_KEY_REFUSAL } from "./dashboard-settings.js";
 
 export { LINK_MS };
@@ -63,6 +63,8 @@ export interface DashboardOptions {
    * 127.0.0.1.
    */
   accessKey?: StoredKey;
+  /** How long the first wrong key waits for its answer (default WRONG_KEY_DELAY_MS; tests pass 0). */
+  wrongKeyDelayMs?: number;
   /** The clock, for tests. */
   now?: () => number;
 }
@@ -128,7 +130,7 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
   /** The unused one-time code, if any, and when it stops working: one at a time, as the file holds one. */
   let pending: { code: Buffer; until: number; timer: NodeJS.Timeout } | undefined;
   const sessions = new Sessions(now);
-  const limiter = new LoginLimiter(now);
+  const wrongKeys = new WrongKeys(now, options.wrongKeyDelayMs);
   let requestTimer: NodeJS.Timeout | undefined;
   let cookieName = "orchid_dashboard";
   let address = "";
@@ -181,7 +183,7 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
     const [url, query = ""] = (req.url ?? "/").split("?");
     if (!readableHost(req.headers.host, allowed, network)) return send(res, 403, TEXT, "This page answers only at 127.0.0.1 on this machine, or at a name it was set up with.");
     if (url === "/favicon.svg" || url === "/favicon.ico") {
-      res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "max-age=86400", "x-content-type-options": "nosniff" });
+      res.writeHead(200, { ...BASE_HEADERS, "content-type": "image/svg+xml", "cache-control": "max-age=86400", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'" });
       res.end(ORCHID_FAVICON_SVG);
       return;
     }
@@ -206,7 +208,7 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
     const code = new URLSearchParams(query).get("t");
     if (code !== null) {
       // A one-time link: trade the code for a session cookie, then drop the code from the address.
-      const headers: Record<string, string> = { location: "/", "cache-control": "no-store", "referrer-policy": "no-referrer" };
+      const headers: Record<string, string> = { ...BASE_HEADERS, location: "/", "cache-control": "no-store" };
       if (local && pending && pending.until > now() && sameSecret(code, pending.code)) {
         // Used, the code and its file go.
         dropLink();
@@ -219,11 +221,11 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
     const access = !local ? "read-only" : signedIn(req) ? "act" : "needs-link";
     const page = renderPage(view(), { access, canStop: !!options.onStop, signOut: keySession });
     res.writeHead(200, {
+      ...PAGE_HEADERS,
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
       // No other site may frame the page and trick a click on the state button.
       "content-security-policy": PAGE_CSP,
-      ...PAGE_HEADERS,
     });
     res.end(page);
   }
@@ -231,14 +233,12 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
   /** The sign-in page (GET) and the key it posts (POST): a session cookie, or the page again saying why not. */
   async function loginRoute(req: IncomingMessage, res: ServerResponse, query: string): Promise<void> {
     if (req.method === "GET" || req.method === "HEAD") {
-      const n = new URLSearchParams(query).get("n");
-      return loginPage(res, 200, n === "ended" || n === "signed-out" ? n : undefined);
+      const n = new URLSearchParams(query).get("n") as LoginNotice | null;
+      return loginPage(res, n && LOGIN_NOTICES.includes(n) ? n : undefined);
     }
     if (req.method !== "POST") return send(res, 405, TEXT, "Method not allowed");
-    if (!sameOrigin(req)) return loginPage(res, 403, "bad-request");
-    const from = req.socket.remoteAddress ?? "";
-    const wait = limiter.wait(from);
-    if (wait > 0) return loginPage(res, 429, "wait", Math.ceil(wait / 60_000), { "retry-after": String(Math.ceil(wait / 1000)) });
+    // Every answer to a post is a redirect (post/redirect/get): reloading the page never posts the key again.
+    if (!sameOrigin(req)) return redirect(res, "/login?n=bad-request");
     let text: string;
     try {
       text = await readBody(req, MAX_LOGIN_BODY);
@@ -248,13 +248,14 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
     }
     const typed = new URLSearchParams(text).get("key") ?? "";
     if (!typed || !keyMatches(typed, accessKey!)) {
-      limiter.fail(from);
-      return loginPage(res, 401, "wrong");
+      // A wrong key waits, longer each time from the same address; a right one never does (src/dashboard-access.ts).
+      const hold = wrongKeys.fail(req.socket.remoteAddress ?? "");
+      if (hold > 0) await new Promise((r) => setTimeout(r, hold));
+      return redirect(res, "/login?n=wrong");
     }
     // Only a session a one-time link opens may act; a key session reads (#167 adds its actions).
     const opened = sessions.open("key");
-    res.writeHead(303, { location: "/", "cache-control": "no-store", "referrer-policy": "no-referrer", "set-cookie": sessionCookie(cookieName, opened.value, overHttps(req)) });
-    res.end();
+    redirect(res, "/", { "set-cookie": sessionCookie(cookieName, opened.value, overHttps(req)) });
   }
 
   /** Sign out: end the session, clear the cookie, back to the sign-in page. */
@@ -263,13 +264,12 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
     if (!sameOrigin(req)) return send(res, 403, TEXT, "Refused: the request came from another site.");
     const given = cookieValue(req.headers.cookie, cookieName);
     if (given !== undefined) sessions.end(given);
-    res.writeHead(303, { location: "/login?n=signed-out", "cache-control": "no-store", "set-cookie": clearedCookie(cookieName) });
-    res.end();
+    redirect(res, "/login?n=signed-out", { "set-cookie": clearedCookie(cookieName) });
   }
 
-  function loginPage(res: ServerResponse, code: number, notice?: LoginNotice, waitMinutes?: number, extra: Record<string, string> = {}): void {
-    res.writeHead(code, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": LOGIN_CSP, ...PAGE_HEADERS, ...extra });
-    res.end(renderLoginPage({ notice, waitMinutes }));
+  function loginPage(res: ServerResponse, notice?: LoginNotice): void {
+    res.writeHead(200, { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": LOGIN_CSP });
+    res.end(renderLoginPage({ notice }));
   }
 
   async function act(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -314,7 +314,9 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
 
   const server = createServer((req, res) => {
     route(req, res).catch((err: Error) => {
-      if (!res.headersSent) send(res, 500, TEXT, `Dashboard error: ${err.message}`);
+      // The reason goes to Orchid's own output, never to whoever asked.
+      log(`Dashboard error on ${req.method ?? "?"} ${(req.url ?? "/").split("?")[0]}: ${err.message}`);
+      if (!res.headersSent) send(res, 500, TEXT, "The dashboard hit an error. Orchid's output says what went wrong.");
       else res.end();
     });
   });
@@ -350,7 +352,7 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
 }
 
 function send(res: ServerResponse, status: number, type: string, body: string, extra: Record<string, string> = {}): void {
-  res.writeHead(status, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff", ...extra });
+  res.writeHead(status, { ...BASE_HEADERS, "content-type": type, "cache-control": "no-store", ...extra });
   res.end(body);
 }
 
@@ -381,8 +383,8 @@ function cachedEvery<T>(ms: number, build: () => T): (() => T) & { fresh: () => 
   });
 }
 
-function redirect(res: ServerResponse, location: string): void {
-  res.writeHead(303, { location, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+function redirect(res: ServerResponse, location: string, extra: Record<string, string> = {}): void {
+  res.writeHead(303, { ...BASE_HEADERS, location, "cache-control": "no-store", ...extra });
   res.end();
 }
 
@@ -393,7 +395,15 @@ function redirect(res: ServerResponse, location: string): void {
 const PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 /** The sign-in page runs no script at all. */
 const LOGIN_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
-const PAGE_HEADERS = { "x-frame-options": "DENY", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "cross-origin-opener-policy": "same-origin", "cross-origin-resource-policy": "same-origin" } as const;
+/** On every answer, errors and redirects included: nothing is sniffed, framed, or allowed to load anything. */
+const BASE_HEADERS = {
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+} as const;
+/** The pages add their own policy (PAGE_CSP, LOGIN_CSP) and same-origin isolation. */
+const PAGE_HEADERS = { ...BASE_HEADERS, "cross-origin-opener-policy": "same-origin", "cross-origin-resource-policy": "same-origin" } as const;
 
 class TooLarge extends Error {}
 

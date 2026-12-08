@@ -5,10 +5,10 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCli } from "../src/cli/app.js";
 import { startDashboard, type DashboardOptions } from "../src/dashboard.js";
-import { keyMatches, LOGIN_TRIES_PER_ADDRESS, LoginLimiter, newAccessKey, LOGIN_WINDOW_MS, LOGIN_TRIES_ALL, type StoredKey } from "../src/dashboard-access.js";
+import { keyMatches, MAX_SESSIONS, newAccessKey, Sessions, WRONG_KEY_MAX_MS, WRONG_KEY_WINDOW_MS, WrongKeys, type StoredKey } from "../src/dashboard-access.js";
 import { followDashboardSetting, hostPlan } from "../src/dashboard-host.js";
 import { LOGIN_TEXT } from "../src/dashboard-login.js";
-import { DEFAULT_SETTINGS, listenAddress, NO_KEY_REFUSAL, readDashboardSettings, whoCanSee, writeDashboardSettings } from "../src/dashboard-settings.js";
+import { DEFAULT_SETTINGS, HOSTS_NEED_KEY, listenAddress, NO_KEY_REFUSAL, readDashboardSettings, servedHosts, whoCanSee, writeDashboardSettings } from "../src/dashboard-settings.js";
 import { startDaemon, type Daemon } from "../src/daemon.js";
 import { dashboardCheck } from "../src/setup/doctor.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
@@ -37,7 +37,7 @@ async function daemon(): Promise<Daemon> {
 
 async function serve(host: string, opts: DashboardOptions = {}): Promise<{ port: number; server: Server; daemon: Daemon }> {
   const d = await daemon();
-  const server = await startDashboard(d.projects, 0, host, undefined, { linkFile: path.join(tempDir(), "orchid", "dashboard-link"), ...opts });
+  const server = await startDashboard(d.projects, 0, host, undefined, { linkFile: path.join(tempDir(), "orchid", "dashboard-link"), wrongKeyDelayMs: 0, ...opts });
   cleanup.push(async () => void server.close());
   return { port: (server.address() as { port: number }).port, server, daemon: d };
 }
@@ -96,9 +96,11 @@ describe("hosted dashboard: binding", () => {
     expect(login.body).not.toContain("<script");
     // A wrong key: the page again, saying so.
     const wrong = await signIn(at, port, "abcde-abcde-abcde-abcde-abcde-abcde");
-    expect(wrong.status).toBe(401);
-    expect(wrong.body).toContain(LOGIN_TEXT.wrong);
+    // Post/redirect/get: reloading the page after a wrong key never posts it again.
+    expect(wrong.status).toBe(303);
+    expect(wrong.headers.location).toBe("/login?n=wrong");
     expect(wrong.headers["set-cookie"]).toBeUndefined();
+    expect((await call(at, port, { path: "/login?n=wrong", headers: host })).body).toContain(LOGIN_TEXT.wrong);
     // The right key, typed in capitals with spaces, opens a session.
     const ok = await signIn(at, port, ` ${KEY.toUpperCase().replace(/-/g, " ")} `);
     expect(ok.status).toBe(303);
@@ -155,19 +157,34 @@ describe("hosted dashboard: through a proxy", () => {
   it("refuses a sign-in posted from another site", async () => {
     const { port } = await serve("127.0.0.1", { accessKey: STORED, allowHosts: ["orchid.tail1234.ts.net"] });
     const r = await signIn("127.0.0.1", port, KEY, { ...proxied(port), origin: "https://evil.example" });
-    expect(r.status).toBe(403);
+    expect(r.status).toBe(303);
+    expect(r.headers.location).toBe("/login?n=bad-request");
     expect(r.headers["set-cookie"]).toBeUndefined();
-    expect(r.body).toContain(LOGIN_TEXT["bad-request"]);
+    expect((await call("127.0.0.1", port, { path: "/login?n=bad-request", headers: proxied(port) })).body).toContain(LOGIN_TEXT["bad-request"]);
   });
 
-  it("limits wrong keys: after five, even the right one waits", async () => {
+  it("never locks the owner out: after a flood of wrong keys from the same address, the right key still signs in", async () => {
     const { port } = await serve("127.0.0.1", { accessKey: STORED, allowHosts: ["orchid.tail1234.ts.net"] });
-    for (let i = 0; i < LOGIN_TRIES_PER_ADDRESS; i++) expect((await signIn("127.0.0.1", port, "nope", proxied(port))).status).toBe(401);
+    // Behind a proxy every request comes from 127.0.0.1: these are "someone else", and the owner shares their address.
+    for (let i = 0; i < 40; i++) expect((await signIn("127.0.0.1", port, "nope", proxied(port))).headers.location).toBe("/login?n=wrong");
     const r = await signIn("127.0.0.1", port, KEY, proxied(port));
-    expect(r.status).toBe(429);
-    expect(r.headers["retry-after"]).toBeDefined();
-    expect(r.body).toContain("Too many wrong keys. Try again in 15 min.");
-    expect(r.headers["set-cookie"]).toBeUndefined();
+    expect(r.status).toBe(303);
+    expect(r.headers.location).toBe("/");
+    expect(r.headers["set-cookie"]![0]).toMatch(/HttpOnly/);
+  });
+
+  it("holds a wrong key's answer, longer each time; a right key's is not held", async () => {
+    const { port } = await serve("127.0.0.1", { accessKey: STORED, allowHosts: ["orchid.tail1234.ts.net"], wrongKeyDelayMs: 200 });
+    const timed = async (key: string) => {
+      const t = Date.now();
+      const r = await signIn("127.0.0.1", port, key, proxied(port));
+      return { r, ms: Date.now() - t };
+    };
+    expect((await timed("nope")).ms).toBeGreaterThanOrEqual(190);
+    expect((await timed("nope")).ms).toBeGreaterThanOrEqual(390);
+    const right = await timed(KEY);
+    expect(right.r.headers.location).toBe("/");
+    expect(right.ms).toBeLessThan(390);
   });
 
   it("signing out ends the session", async () => {
@@ -180,6 +197,39 @@ describe("hosted dashboard: through a proxy", () => {
     const after = await call("127.0.0.1", port, { headers: { ...proxied(port), cookie } });
     expect(after.headers.location).toBe("/login?n=ended");
     expect((await call("127.0.0.1", port, { path: "/login?n=ended", headers: proxied(port) })).body).toContain(LOGIN_TEXT.ended);
+  });
+
+  it("sends the base headers on every answer: errors and redirects too", async () => {
+    const { port } = await serve("127.0.0.1", { accessKey: STORED, allowHosts: ["orchid.tail1234.ts.net"] });
+    const answers = [
+      await call("127.0.0.1", port, { headers: proxied(port) }), // 303 to sign in
+      await call("127.0.0.1", port, { path: "/api/view", headers: proxied(port) }), // 401
+      await call("127.0.0.1", port, { headers: { host: "evil.example" } }), // 403
+      await call("127.0.0.1", port, { path: "/nope", headers: { host: `127.0.0.1:${port}` } }), // 404
+      await call("127.0.0.1", port, { path: "/api/view", method: "DELETE", headers: { host: `127.0.0.1:${port}` } }), // 405
+      await signIn("127.0.0.1", port, "nope", proxied(port)), // 303 after a wrong key
+    ];
+    expect(answers.map((a) => a.status)).toEqual([303, 401, 403, 404, 405, 303]);
+    for (const a of answers) {
+      expect(a.headers["x-content-type-options"]).toBe("nosniff");
+      expect(a.headers["x-frame-options"]).toBe("DENY");
+      expect(a.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+    }
+  });
+
+  it("an error answers 500 without its reason, which goes to Orchid's output", async () => {
+    const log: string[] = [];
+    const { port } = await serve("127.0.0.1", {
+      log: (l) => log.push(l),
+      login: () => {
+        throw new Error("details for the owner only");
+      },
+    });
+    const r = await call("127.0.0.1", port, { path: "/api/view", headers: { host: `127.0.0.1:${port}` } });
+    expect(r.status).toBe(500);
+    expect(r.body).not.toContain("details for the owner only");
+    expect(r.headers["x-content-type-options"]).toBe("nosniff");
+    expect(log.join("\n")).toContain("details for the owner only");
   });
 
   it("sends a strict policy: nothing from outside, never framed", async () => {
@@ -211,17 +261,22 @@ describe("access key", () => {
     expect(keyMatches(newAccessKey().key, STORED)).toBe(false);
   });
 
-  it("limits wrong keys per address and from everywhere together, for 15 minutes", () => {
+  it("holds wrong keys longer each time from one address, up to a cap, and forgets them after 15 minutes", () => {
     let t = 0;
-    const l = new LoginLimiter(() => t);
-    for (let i = 0; i < LOGIN_TRIES_PER_ADDRESS; i++) l.fail("a");
-    expect(l.wait("a")).toBe(LOGIN_WINDOW_MS);
-    expect(l.wait("b")).toBe(0);
-    for (let i = 0; i < LOGIN_TRIES_ALL; i++) l.fail(`x${i}`);
-    expect(l.wait("b")).toBeGreaterThan(0);
-    t = LOGIN_WINDOW_MS;
-    expect(l.wait("a")).toBe(0);
-    expect(l.wait("b")).toBe(0);
+    const w = new WrongKeys(() => t, 500);
+    expect([1, 2, 3, 4, 5, 6, 7].map(() => w.fail("a"))).toEqual([500, 1000, 2000, 4000, WRONG_KEY_MAX_MS, WRONG_KEY_MAX_MS, WRONG_KEY_MAX_MS]);
+    expect(w.fail("b")).toBe(500);
+    t = WRONG_KEY_WINDOW_MS + 1;
+    expect(w.fail("a")).toBe(500);
+  });
+
+  it("caps sessions per kind: many key sign-ins never end the owner's link session", () => {
+    const s = new Sessions();
+    const link = s.open("link").value;
+    const keys = Array.from({ length: MAX_SESSIONS + 3 }, () => s.open("key").value);
+    expect(s.find(link)).toMatchObject({ kind: "link" });
+    expect(s.find(keys[0]!)).toBe("ended");
+    expect(s.find(keys.at(-1)!)).toMatchObject({ kind: "key" });
   });
 });
 
@@ -260,6 +315,36 @@ describe("dashboard setting", () => {
     expect(log).toContain("Dashboard off.");
   });
 
+  it("answers at proxy names only with a key, and warns about Tailscale Funnel", () => {
+    const f = file();
+    const noKey = { ...DEFAULT_SETTINGS, on: true, hosts: ["orchid.example.ts.net"] };
+    expect(servedHosts(noKey)).toEqual([]);
+    expect(whoCanSee(noKey)).toContain("not answered until there is an access key");
+    writeDashboardSettings(f, noKey);
+    expect(dashboardCheck({ XDG_CONFIG_HOME: path.dirname(path.dirname(f)) }).level).toBe("warn");
+    const keyed = { ...noKey, key: STORED };
+    expect(servedHosts(keyed)).toEqual(["orchid.example.ts.net"]);
+    expect(whoCanSee(keyed)).toContain("Tailscale Funnel");
+  });
+
+  it("retries a start that failed (the port was taken), saying so once", async () => {
+    const d = await daemon();
+    const f = file();
+    const port = await freePort();
+    const blocker = createServer().listen(port, "127.0.0.1");
+    await new Promise((r) => blocker.once("listening", r));
+    const log: string[] = [];
+    const follower = followDashboardSetting({ settingsFile: f, log: (l) => log.push(l), pollMs: 20, start: (p) => startDashboard(d.projects, p.port, p.host, undefined, {}) });
+    cleanup.push(() => follower.stop());
+    writeDashboardSettings(f, { on: true, port });
+    await waitFor(async () => log.some((l) => l.startsWith("The dashboard could not start")));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(log.filter((l) => l.startsWith("The dashboard could not start"))).toHaveLength(1);
+    await new Promise<void>((r) => blocker.close(() => r()));
+    await waitFor(async () => (await call("127.0.0.1", port, { headers: { host: `127.0.0.1:${port}` } }).catch(() => undefined))?.status === 200);
+    expect(log).toContain(`Dashboard on http://127.0.0.1:${port}`);
+  });
+
   it("plans network sharing only with a key", () => {
     expect(hostPlan({ ...DEFAULT_SETTINGS })).toBeUndefined();
     expect(hostPlan({ ...DEFAULT_SETTINGS, on: true, network: true })).toMatchObject({ host: "127.0.0.1", refused: NO_KEY_REFUSAL });
@@ -282,6 +367,9 @@ describe("orchid dashboard on, off, key", () => {
     const refused = await cli(["on", "--network"], env);
     expect(refused.code).toBe(1);
     expect(refused.err).toContain("without an access key");
+    const named = await cli(["on", "--host", "orchid.example.ts.net"], env);
+    expect(named.code).toBe(1);
+    expect(named.err).toContain(HOSTS_NEED_KEY);
     expect(readDashboardSettings(f).on).toBe(false);
 
     const key = await cli(["key"], env);
@@ -298,6 +386,11 @@ describe("orchid dashboard on, off, key", () => {
     const status = await cli([], env);
     expect(status.out).toContain("shared on your network");
 
+    const removed = await cli(["key", "--remove"], env);
+    expect(removed.code).toBe(0);
+    expect(readDashboardSettings(f)).toMatchObject({ network: false, hosts: [] });
+    expect(readDashboardSettings(f).key).toBeUndefined();
+
     const off = await cli(["off"], env);
     expect(off.out).toMatch(/^Off:/);
     expect(readDashboardSettings(f).on).toBe(false);
@@ -305,11 +398,12 @@ describe("orchid dashboard on, off, key", () => {
 
   it("is for the owner's own terminal", async () => {
     const xdg = tempDir();
-    for (const args of [["key"], ["on"], ["off"]]) {
-      const r = await cli(args, { XDG_CONFIG_HOME: xdg, ORCHID_ROLE: "stream" });
-      expect(r.code).toBe(1);
-      expect(r.out).not.toContain("Access key");
-    }
+    for (const role of ["stream", "worker", "orchestrator"])
+      for (const args of [["key"], ["on"], ["off"]]) {
+        const r = await cli(args, { XDG_CONFIG_HOME: xdg, ORCHID_ROLE: role });
+        expect(r.code).toBe(1);
+        expect(r.out).not.toContain("Access key");
+      }
     expect(existsSync(path.join(xdg, "orchid", "dashboard.json"))).toBe(false);
   });
 });

@@ -9,7 +9,9 @@ import { PALETTE_CSS } from "./dashboard-page.js";
  */
 
 /** What the line under the field says after a try. */
-export type LoginNotice = "wrong" | "wait" | "ended" | "signed-out" | "bad-request";
+export type LoginNotice = "wrong" | "ended" | "signed-out" | "bad-request";
+
+export const LOGIN_NOTICES: readonly LoginNotice[] = ["wrong", "ended", "signed-out", "bad-request"];
 
 export const LOGIN_TEXT = {
   title: "Sign in to Orchid",
@@ -17,21 +19,14 @@ export const LOGIN_TEXT = {
   help: "Make one on the computer Orchid runs on with <code>orchid dashboard key</code>.",
   button: "Sign in",
   wrong: "That key doesn't match. Check it and try again.",
-  wait: (minutes: number) => `Too many wrong keys. Try again in ${minutes} min.`,
   ended: "Your session ended. Sign in again.",
   "signed-out": "Signed out.",
   "bad-request": "The sign-in didn't come from this page. Reload it and try again.",
 } as const;
 
-function noticeText(notice: LoginNotice | undefined, waitMinutes: number): string {
-  if (!notice) return "";
-  if (notice === "wait") return LOGIN_TEXT.wait(waitMinutes);
-  return LOGIN_TEXT[notice];
-}
-
-export function renderLoginPage(o: { notice?: LoginNotice; waitMinutes?: number } = {}): string {
-  const text = noticeText(o.notice, o.waitMinutes ?? 0);
-  const error = o.notice === "wrong" || o.notice === "wait" || o.notice === "bad-request";
+export function renderLoginPage(o: { notice?: LoginNotice } = {}): string {
+  const text = o.notice ? LOGIN_TEXT[o.notice] : "";
+  const error = o.notice === "wrong" || o.notice === "bad-request";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>Orchid</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>${PALETTE_CSS}

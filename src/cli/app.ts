@@ -2349,20 +2349,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--port <port>", "the port (default 7420, or the one set before)", parseIntStrict)
     .option("--network", "let other devices on your network open it; they sign in with the access key (`orchid dashboard key`)")
     .option("--this-computer-only", "stop sharing it on the network")
-    .option("--host <names>", "other names the page answers to, comma-separated, such as your Tailscale or reverse-proxy name; empty to clear")
+    .option("--host <names>", "other names the page answers to, comma-separated, such as your Tailscale or reverse-proxy name; needs the access key; empty to clear")
     .action(async (o: { port?: number; network?: boolean; thisComputerOnly?: boolean; host?: string }) => {
-      const { dashboardSettingsFile, readDashboardSettings, writeDashboardSettings, whoCanSee, NO_KEY_REFUSAL } = await settingFor("on");
+      const { dashboardSettingsFile, readDashboardSettings, writeDashboardSettings, whoCanSee, NO_KEY_REFUSAL, HOSTS_NEED_KEY } = await settingFor("on");
       const file = dashboardSettingsFile(deps.env);
       const was = readDashboardSettings(file);
       if (o.network && o.thisComputerOnly) throw new Error("Choose one: --network or --this-computer-only.");
       if (o.port !== undefined && (o.port < 1 || o.port > 65535)) throw new Error("The port must be between 1 and 65535.");
       const network = o.network ? true : o.thisComputerOnly ? false : was.network;
       if (network && !was.key) throw new Error(NO_KEY_REFUSAL);
+      const hosts = o.host?.split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+      if (hosts?.length && !was.key) throw new Error(HOSTS_NEED_KEY);
       const next = writeDashboardSettings(file, {
         on: true,
         network,
         ...(o.port !== undefined ? { port: o.port } : {}),
-        ...(o.host !== undefined ? { hosts: o.host.split(",").map((h) => h.trim().toLowerCase()).filter(Boolean) } : {}),
+        ...(hosts !== undefined ? { hosts } : {}),
       });
       deps.out(whoCanSee(next));
       deps.out(FOLLOWS);
@@ -2378,12 +2380,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   dashboard
     .command("key")
     .description("Make a new access key for signing in from other devices, shown once; the old one stops working and everyone signed in with it is signed out.")
-    .option("--remove", "remove the key: the dashboard is then served on this computer only")
+    .option("--remove", "remove the key: the dashboard is then served on this computer only, at 127.0.0.1, and the names for a proxy are cleared")
     .action(async (o: { remove?: boolean }) => {
       const { dashboardSettingsFile, writeDashboardSettings, whoCanSee } = await settingFor("key");
       const file = dashboardSettingsFile(deps.env);
       if (o.remove) {
-        deps.out(whoCanSee(writeDashboardSettings(file, { key: undefined, network: false })));
+        deps.out(whoCanSee(writeDashboardSettings(file, { key: undefined, network: false, hosts: [] })));
         deps.out(FOLLOWS);
         return;
       }
