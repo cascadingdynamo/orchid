@@ -18,11 +18,13 @@ import { baseOf, remoteOf } from "../streams/landed.js";
  *   not have is unknown, which is reported, never guessed.
  * - `verifiedBase` puts the two together before each of Orchid's own uses of main (starting a
  *   stream, merging a stream's PR, syncing the main checkout, a release). On a problem Orchid
- *   refuses that step and says what is ahead; it never resets, restores or rewrites a ref, a file
- *   or config. Whoever moved main (the owner, or the orchestrator for its own state) resets it.
+ *   refuses that step and says what is ahead; it never moves local main or the owner's work back,
+ *   and changes no file or config. Whoever moved main (the owner, or the orchestrator for its own
+ *   state) resets it. History checks see only real commits: daemon git runs with replace refs and
+ *   grafts off (REAL_HISTORY_ENV in src/git/daemon-git.ts).
  *
  * The last head verified this way is kept in the ledger (`base.verified`), which agents cannot
- * write under the sandbox, for the cheap check after agents' commands (`aheadOfVerified`).
+ * write under the sandbox: the orchestrator's place starts from it.
  */
 
 type Config = { github?: { repo: string }; forge?: ForgeSetting; merge?: { base?: string }; release?: { remote?: string; branch?: string } };
@@ -35,6 +37,7 @@ export interface BaseNames {
 export const baseNames = (config: Config): BaseNames => ({ base: baseOf(config), remote: remoteOf(config) });
 
 const VERIFIED = "base.verified";
+const PROBLEM = "base.problem";
 
 function git(root: string, args: string[], timeout?: number): string | undefined {
   try {
@@ -97,7 +100,7 @@ export function baseProblem(root: string, names: BaseNames, real: string): strin
     out.push(`${ref} is at ${at.slice(0, 7)}, which is not on the forge's ${names.base} (${real.slice(0, 7)})${ahead.length ? `; it has ${ahead.join("; ")}` : ""}`);
   }
   if (!out.length) return undefined;
-  return `${out.join(". ")}. Orchid won't land, merge, sync, release or start streams until this is resolved: reset it to the forge's ${names.base} (git fetch ${names.remote} ${names.base}, then move the ref to ${real.slice(0, 7)}), or land that work through a PR. Orchid doesn't move it back itself`;
+  return `${out.join(". ")}. Orchid won't land, merge, sync, release or start streams until this is resolved: reset it to the forge's ${names.base} (git fetch ${names.remote} ${names.base}, then move the ref to ${real.slice(0, 7)}), or land that work through a PR. Orchid never moves local main or your work back itself`;
 }
 
 /**
@@ -107,15 +110,24 @@ export function baseProblem(root: string, names: BaseNames, real: string): strin
 export async function verifiedBase(root: string, config: Config, pulls: PullRequests, ledger?: Ledger): Promise<{ sha: string } | { problem: string }> {
   const names = baseNames(config);
   const real = await realBase(root, config, pulls);
-  if ("problem" in real) return real;
-  const missing = haveCommit(root, names, real.sha);
-  const problem = missing ? `Orchid can't check ${names.base}: ${missing}` : baseProblem(root, names, real.sha);
-  if (problem) {
-    ledger?.logEvent("authority.base_ahead", { base: names.base, real: real.sha, problem }, "supervisor");
-    return { problem: problem.endsWith(".") ? problem : `${problem}.` };
+  let problem: string | undefined;
+  if ("problem" in real) problem = real.problem;
+  else {
+    const missing = haveCommit(root, names, real.sha);
+    problem = missing ? `Orchid can't check ${names.base}: ${missing}` : baseProblem(root, names, real.sha);
   }
-  ledger?.setSetting(VERIFIED, real.sha);
-  return real;
+  if (problem) {
+    problem = problem.endsWith(".") ? problem : `${problem}.`;
+    // One event per problem, not one per check (the land pass checks every few minutes).
+    if (ledger && ledger.getSetting(PROBLEM) !== problem) {
+      ledger.setSetting(PROBLEM, problem);
+      ledger.logEvent("authority.base_ahead", { base: names.base, real: "sha" in real ? real.sha : null, problem }, "supervisor");
+    }
+    return { problem };
+  }
+  if (ledger?.getSetting(PROBLEM)) ledger.setSetting(PROBLEM, "");
+  ledger?.setSetting(VERIFIED, (real as { sha: string }).sha);
+  return real as { sha: string };
 }
 
 /** The base head Orchid last verified with the forge, if any. */
@@ -124,20 +136,3 @@ export function lastVerified(ledger: Ledger): string | undefined {
   return sha && /^[0-9a-f]{40,64}$/.test(sha) ? sha : undefined;
 }
 
-/**
- * The cheap check after an agent's command: local only, no forge and no network. Whether a base
- * ref is past the head Orchid last verified (or off it), with what is ahead; undefined when each is
- * that head or behind it, or when nothing is known yet. A ref past it may be the forge moving on
- * (someone merged since), so this only reports; the forge decides before Orchid uses main.
- */
-export function aheadOfVerified(root: string, names: BaseNames, verified: string): string | undefined {
-  if (!hasCommit(root, verified)) return undefined;
-  const out: string[] = [];
-  for (const ref of [`refs/heads/${names.base}`, `refs/remotes/${names.remote}/${names.base}`]) {
-    const at = refCommit(root, ref);
-    if (!at || at === verified || git(root, ["merge-base", "--is-ancestor", at, verified]) !== undefined) continue;
-    const ahead = commitsBetween(root, verified, at);
-    out.push(`${ref} moved to ${at.slice(0, 7)}, past ${verified.slice(0, 7)}${ahead.length ? ` (${ahead.join("; ")})` : ""}`);
-  }
-  return out.length ? out.join(". ") : undefined;
-}

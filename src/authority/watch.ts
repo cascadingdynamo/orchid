@@ -5,7 +5,7 @@ import path from "node:path";
 import type { Ledger, OwnerQuestionRow, OwnerState } from "../ledger/ledger.js";
 import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applied.js";
 import { OWNER_ACTION_EVENT, type OwnerOnlyAction } from "./owner-only.js";
-import { OWNER_CONFIG_KEYS } from "./paths.js";
+import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
 import { takeProtectedWrite } from "./protected-write.js";
 
 /**
@@ -65,7 +65,7 @@ const sameAnswer = (a: OwnerQuestionRow | undefined, b: OwnerQuestionRow | undef
   a?.status === b?.status && a?.answer === b?.answer && a?.answered_by === b?.answered_by && a?.answered_at === b?.answered_at;
 
 function ownerKeysOf(raw: Record<string, unknown> | undefined): Record<string, unknown> {
-  return Object.fromEntries(OWNER_CONFIG_KEYS.map((k) => [k, raw?.[k] ?? null]));
+  return Object.fromEntries(OWNER_CONFIG_KEYS.map((k) => [k, configValue(raw, k)]));
 }
 
 export class OwnerWatch {
@@ -299,7 +299,7 @@ export class OwnerWatch {
     const config = next.config;
     const configText = existsSync(this.configFile) ? readFileSync(this.configFile, "utf8") : undefined;
     if (JSON.stringify(ownerKeysOf(config)) !== JSON.stringify(ownerKeysOf(base.config)) && !this.ownWrite(this.configFile, configText)) {
-      const changed = OWNER_CONFIG_KEYS.filter((k) => JSON.stringify(config?.[k] ?? null) !== JSON.stringify(base.config?.[k] ?? null));
+      const changed = OWNER_CONFIG_KEYS.filter((k) => JSON.stringify(configValue(config, k)) !== JSON.stringify(configValue(base.config, k)));
       let when = at;
       try {
         when = statSync(this.configFile).mtime.toISOString();
@@ -309,8 +309,8 @@ export class OwnerWatch {
       found.push({ what: `orchid.config.json ${changed.length ? changed.join(", ") : "(unreadable)"}`, at: when });
       const restored = { ...(config ?? base.config ?? {}) };
       for (const k of OWNER_CONFIG_KEYS) {
-        if (base.config && k in base.config) restored[k] = base.config[k];
-        else delete restored[k];
+        const was = configValue(base.config, k);
+        setConfigValue(restored, k, was === null ? undefined : was);
       }
       writeFileSync(this.configFile, JSON.stringify(restored, null, 2) + "\n");
       next.config = restored;

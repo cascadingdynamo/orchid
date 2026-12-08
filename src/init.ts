@@ -53,10 +53,9 @@ export const ORCHID_REPO = "cascadingdynamo/orchid";
 const MATCHERS: Partial<Record<HookName, string>> = {
   // Every tool: each call is a stream agent's heartbeat, and Bash needs the `orchid run` rule.
   "pre-tool-use": "*",
-  // Read: it is how agents open pictures (look checks save files that agents then Read). The
-  // owner's replies ride on pre-tool-use, which already runs for every tool. Bash: the early look
-  // at main after agents' commands (#89, src/authority/real-base.ts).
-  "post-tool-use": "Read|Bash",
+  // Read only: it is how agents open pictures (look checks save files that agents then Read). The
+  // owner's replies ride on pre-tool-use, which already runs for every tool.
+  "post-tool-use": "Read",
 };
 
 /** Picture file endings the post-tool-use hook looks at (src/ledger/agent-images.ts). */
@@ -70,7 +69,7 @@ const PICTURES = ["png", "jpg", "jpeg", "gif", "webp"];
  * and Claude Code matches Windows paths in the same POSIX form. Exported for the plugin's copy.
  */
 export const HOOK_CONDITIONS: Partial<Record<HookName, string[]>> = {
-  "post-tool-use": [...PICTURES.map((e) => `Read(//**/*.${e})`), "Bash"],
+  "post-tool-use": PICTURES.map((e) => `Read(//**/*.${e})`),
 };
 
 interface HookHandler {

@@ -33,7 +33,7 @@ describe("Orchid's Claude Code plugin", () => {
       expect(hooks[event][0].hooks[0].command).toBe(`orchid hook ${name} --via plugin --plugin-root "\${CLAUDE_PLUGIN_ROOT}"`);
     }
     expect(hooks.PreToolUse[0].matcher).toBe("*");
-    expect(hooks.PostToolUse[0].matcher).toBe("Read|Bash");
+    expect(hooks.PostToolUse[0].matcher).toBe("Read");
   });
 
   it("has the plan, handoff, notes, bug and redo-better skills and the role subagents", () => {

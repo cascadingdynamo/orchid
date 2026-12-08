@@ -75,6 +75,8 @@ in **its own clone**:
   `<project>-checks/<name>`.
 - The orchestrator's clone, `<project>-worktrees/.orchestrator`, is its session's working folder.
   Claude Code keeps a session's working folder writable, so it must not be the main checkout.
+  With a forge, it starts from main's head as last verified with the forge
+  ([Where main really is](authority.md#where-main-really-is)).
 
 Orchid makes every clone:
 
@@ -91,7 +93,9 @@ Agents commit in their clone. They can fetch from the main repository, which the
 name a filter, a textconv or an fsmonitor program, and its `.git` can point anywhere. So:
 
 - Every git Orchid runs goes through one function (`src/git/daemon-git.ts`; a test refuses any other
-  way to start git).
+  way to start git). It runs with replace refs and grafts off (`GIT_NO_REPLACE_OBJECTS=1`,
+  `GIT_GRAFT_FILE=/dev/null`), so a `git replace --graft` or `.git/info/grafts` cannot make other
+  commits look like main's history.
 - Git aimed at an agent's place runs with `GIT_DIR` pinned to a mirror only the daemon writes
   (`.orchid/mirrors/<place>.git`).
 - The mirror is refreshed from the clone by a local fetch. The other side runs with no hooks, no

@@ -11,7 +11,10 @@ accepts. It never sets your git name or email; if git has none, it tells you the
 `orchid doctor` links the git installer for your platform when git is missing, and checks
 the Claude login with `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` removed, so it reports the
 subscription login Orchid's sessions use, not an API key. GitHub is
-optional: without it the issue sync and PR links are off and everything else works.
+optional: without it the issue sync and PR links are off and everything else works. On GitLab,
+Gitea or Forgejo, doctor warns until orchid.config.json names the forge (`forge.kind` and
+`forge.host`): until then Orchid won't land, merge, sync, release or start streams, because it reads
+where main really is only from a forge the config names ([Who may do what](authority.md#where-main-really-is)).
 
 Setup asks two questions about credit lines, with yes recommended: keep Claude Code's lines
 (Co-Authored-By, "Generated with Claude Code") in commits and PRs, and add a "via Orchid" line
@@ -22,9 +25,7 @@ match (see [Credit lines](attribution.md)).
 Setup (and `orchid init`) adds Orchid's Claude Code hooks to `.claude/settings.json`: session
 start and end, compaction, subagent start and stop, every tool call before it runs, and Read of
 a picture file after it runs, which shows the owner the pictures agents open
-([Pictures agents look at](discord.md#pictures-agents-look-at)), and every Bash command after it
-runs, which tells an Orchid agent when main moved past what the forge last said
-([Where main really is](authority.md#where-main-really-is)). Your own hooks are kept, and
+([Pictures agents look at](discord.md#pictures-agents-look-at)). Your own hooks are kept, and
 running it again replaces only Orchid's.
 
 ## A project that already exists

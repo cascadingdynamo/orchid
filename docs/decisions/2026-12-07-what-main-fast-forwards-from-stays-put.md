@@ -1,8 +1,8 @@
 ---
-description: Main's real head comes from the forge's API, never from git; before starting a stream, merging, syncing or releasing, Orchid checks local main and its tracking ref are on it, and refuses and reports when not; it never resets, restores or rewrites refs, files or config; the command parser is only an early warning.
+description: Main's real head comes from the forge's API, never from git; before starting a stream, merging, syncing or releasing, Orchid checks local main and its tracking ref are on it, and refuses and reports when not; it never moves local main or the owner's work back; history checks ignore replace refs and grafts; a small parser refuses the two reported routes early; no post-command hook.
 topic: main fast-forward upstream tracking ref
 status: active
-areas: src/authority, src/streams, src/release, src/forge, src/hooks, src/cli
+areas: src/authority, src/streams, src/release, src/forge, src/cli, src/daemon.ts, src/git
 ---
 # 2026-12-07: What main fast-forwards from stays put
 
@@ -39,22 +39,35 @@ The owner decided: **detect and block, never restore.**
    `refs/remotes/<remote>/<base>` must each be the real head or behind it. A commit Orchid does not
    have is unknown: reported, never guessed. When the check fails, Orchid says which ref is ahead and
    by which commits. It then refuses to start streams, merge, sync or release until someone resets
-   the ref: the owner, or the orchestrator for its own state. Orchid never resets, restores or
-   rewrites a ref, a file or config itself. There is no record file and no snapshot read.
-4. **Where it runs.** Before every step in 2, which is the guarantee. After agents' Bash commands
-   too, as early detection: the PostToolUse hook, only in Orchid's agent sessions (an owner session
-   with the hooks installed is skipped). It runs locally, with no forge call and no network. It
-   compares the base refs with the head last verified with the forge, which the ledger keeps under
-   `base.verified` (agents cannot write the ledger under the sandbox). It reports once per state,
-   as `{decision: "block", reason}` (Claude Code shows the reason to the agent; the command has
-   already run). A ref past that head may only mean the forge moved on, so the hook never decides
-   anything.
-5. **The command parser stays as an early warning** (src/authority/base-source.ts, asked by the
-   authority check and the main-landing hook). It refuses the known commands that change what main
-   fast-forwards from: main's upstream, the remotes' settings, writes to main, its tracking ref or
-   names that shadow them. The orchestrator's pull in the main checkout must name the base. It is
-   not extended per bypass: per [Mechanisms earn their place](2026-12-07-mechanisms-earn-their-place.md)
-   (#103 rule 3), the boundary is the forge check, and the parser only saves a round trip.
+   the ref: the owner, or the orchestrator for its own state. Orchid never moves local main or the
+   owner's work back, and changes no file or config. (Its ordinary fetches of the base can still
+   put a poisoned `refs/remotes` tracking ref back to the remote's, which loses nothing.) There is no
+   record file and no snapshot read. Every git Orchid runs sees only real history:
+   `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null`, both needed, are set for all of it
+   (src/git/daemon-git.ts). A review showed `git replace --graft` or `.git/info/grafts` otherwise
+   make `merge-base --is-ancestor` say unmerged work is on main. Syncing refuses a symbolic main or
+   tracking ref, and writes the tracking ref with `--no-deref`.
+4. **Where it runs.** Before every step in 2: the forge check is the boundary. The daemon verifies
+   once before starting the orchestrator, whose place starts from the head last verified (kept in
+   the ledger as `base.verified`, which agents cannot write under the sandbox), and once per land
+   pass. While main is ahead, that pass posts one line per problem, not one per waiting stream or
+   release, and the ledger records the problem once.
+5. **The parser is a small early refusal** for the two routes the issue reported
+   (src/authority/base-source.ts, asked by the authority check). In the main checkout it refuses
+   changing what `git pull` follows there: `branch -u`/`--set-upstream-to`/`--unset-upstream`, and
+   config writes to `branch.*.merge`/`.remote`, `remote.*.url`/`.fetch` and `url.*.insteadOf`. The
+   orchestrator's pull there must name the remote and the base. It has no coverage of abbreviated
+   options, the environment or shadowing refs, and it is not extended per bypass: per
+   [Mechanisms earn their place](2026-12-07-mechanisms-earn-their-place.md) (#103 rule 3), the
+   boundary is the forge check. There is no check after agents' commands: the owner decided
+   (#103 rule 2) to simplify rather than keep a post-command hook that couldn't tell an outside
+   move (a merge on the web, the owner's pull) from an agent's.
+6. **The forge and the base are the owner's.** `github`, `forge`, `merge.base`, `release.remote`
+   and `release.branch` are owner keys of orchid.config.json, so a stream PR that changes where
+   main is read from waits for the owner. A config that names a forge Orchid can't set up refuses
+   new streams rather than falling back on refs here. `orchid doctor` warns when a non-GitHub
+   project leaves `forge.kind` and `forge.host` unset: those projects are now refused until they
+   set them.
 
 Normal work is unchanged: fetching and merging origin/main in a stream or the main checkout,
 pushing streams, and a PR landing and the main checkout syncing to the forge's head. The owner's own
@@ -66,9 +79,11 @@ accepted cost.
 - **Restoring refs after each command** (the first fix): attackable at every git-side source of
   truth, and it destroyed the owner's work. Rejected by the owner.
 - **Extending the parser for each new route**: four bypasses in a row; rule 3 of #103.
-- **Calling the forge after every agent command**: the hook is synchronous and runs on every Bash
-  call. The local comparison with the last verified head is enough for early warning, because the
-  guarantee is before the steps that matter.
+- **A check after every agent command** (a PostToolUse hook comparing main with the last verified
+  head): built, then removed by the owner (#103 rule 2). It could only report, couldn't tell an
+  outside move from an agent's, and the check before each step already decides.
+- **The full command parser** from the first commit (shadowing refs, abbreviations, `-c` and
+  environment config, refspec writes): cut back to the two reported routes for the same reason.
 
 Limits: a project with no forge has no remote truth; there, a stream starts from main as before.
 The check covers the main repository; agents' own clones never feed the base back (the daemon's

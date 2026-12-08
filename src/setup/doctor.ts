@@ -10,6 +10,7 @@ import type { Shell } from "../update/update.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile } from "./env.js";
 import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
+import { forgeNamingProblem } from "../forge/forge.js";
 
 /** Where to get git, by platform. */
 export const GIT_INSTALL =
@@ -185,6 +186,13 @@ export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
       ? { name: "Attribution", level: "warn", detail: credit, fix: "orchid init (it writes Claude Code's attribution setting to match)" }
       : { name: "Attribution", level: "ok", detail: `Claude Code's credit lines ${config.attribution.claude ? "on" : "off"}, "via Orchid" ${config.attribution.orchid ? "on" : "off"}` },
   );
+
+  // Main's real head is read only from a forge the config names (#89): off GitHub, landing, syncing,
+  // releases and new streams are refused until forge.kind and forge.host are set.
+  if (config.github?.repo || config.forge) {
+    const naming = forgeNamingProblem(root, config);
+    out.push(naming ? { name: "Forge", level: "warn", detail: `${naming}. Until then Orchid won't land, merge, sync, release or start streams`, fix: `Set "forge": {"kind": ..., "host": ...} in ${CONFIG_FILE}.` } : { name: "Forge", level: "ok", detail: "named in the config" });
+  }
 
   const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings.includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
   out.push(

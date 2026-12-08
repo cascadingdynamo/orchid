@@ -9,10 +9,7 @@ The pre-tool-use hook refuses, for every session, what would move main locally: 
 `rebase` and `cherry-pick` of other work while main is checked out, `git pull` from a source
 other than main's upstream, and `reset` of main to a commit that isn't one of its own;
 `branch -f main`, `update-ref refs/heads/main`, `checkout -B main` and `fetch x:main` from
-anywhere; what would change what main fast-forwards from, with the authority check's one rule
-(src/authority/base-source.ts: main's upstream config, the remotes' settings, main's tracking ref
-and the names that shadow it; see [Who may do what](authority.md#what-is-enforced)), and a bare
-`git pull` or a merge of `@{u}` while main's upstream points anywhere but `origin/main`; and a `git push` that updates main (`main`, `HEAD:main`, `@`, `x:refs/heads/main`,
+anywhere; and a `git push` that updates main (`main`, `HEAD:main`, `@`, `x:refs/heads/main`,
 `--all`, a bare `git push` on main, or a push that the remote's `push` config,
 `-c remote.<r>.push=...` or `push.default=upstream` sends to main). It points at
 `orchid stream pr` and `orchid stream merge`. It checks only the project's own repository and
@@ -21,10 +18,10 @@ its worktrees; git in any other repository (a scratch repo under /tmp, say) is n
 This hook does not refuse the commands below, but the shell policy for agents
 ([Who may do what](authority.md#what-is-enforced)) is stricter for the orchestrator in the main
 checkout: there it may bring main up to date only with `git merge --ff-only origin/main` or
-`git pull --ff-only origin main`, and runs no other command that writes the working tree; `--exec` options
+`git pull --ff-only origin main` (the base named: a bare pull follows main's upstream config, #89), and runs no other command that writes the working tree; `--exec` options
 are refused for every agent.
 
-Everyday commands pass this hook: bringing main up to date (`git pull` and `git pull --ff-only` while main tracks `origin/main`,
+Everyday commands pass this hook: bringing main up to date (`git pull`, `git pull --ff-only`,
 `git merge --ff-only origin/main`, `git merge -X theirs origin/main`,
 `git reset --hard origin/main`, `git branch -f main origin/main`, and `git merge FETCH_HEAD`
 after `git fetch origin main`, though not after fetching anything else), moving main back

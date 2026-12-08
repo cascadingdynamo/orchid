@@ -91,8 +91,8 @@ One list in `src/authority/paths.ts`, for the Edit tools and the shell alike: th
 orchid.config.json, `.claude/settings*.json` anywhere, `.git`, git's own config (`~/.gitconfig`),
 Orchid's ledger and lock, and the purpose section of ROADMAP.md. A worker also edits only inside
 its own worktree and never under `.orchid/`. In a worktree's orchid.config.json it may change any
-key but gates, enforcement, actors, attribution, questions, idle, discord and the permission lists, which
-are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
+key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,
+the agent sandbox, backups, github, forge, merge.base and release.remote/branch, which are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
 files are refused whole: use the Edit tool for the rest of a config or roadmap.
 
 ## What is enforced
@@ -121,18 +121,10 @@ These are refused before they run, for the orchestrator and workers alike:
   are fine). Its work lands through PRs, from a stream's worktree. The one exception brings the
   checkout up to date with landed work: `git merge --ff-only origin/<base>` and
   `git pull --ff-only origin <base>`, the base named (a bare pull follows main's upstream config).
-- Anything that moves main or changes what its fast-forward reads, for every agent in any
-  checkout (refs and config are shared by all worktrees): writing main's upstream
-  (`git branch -u`, `--set-upstream-to`, `push -u` from main, `git config branch.<base>.*`),
-  a remote's settings (`git config remote.*` or `url.*`, `git remote set-url`, `set-branches`,
-  `rename`, `remove`, `add --mirror`, or any of those through `git -c`); writing main, its
-  tracking ref or a name that shadows them (`main` and `origin/main` as a branch, tag or
-  `refs/<name>`) with fetch or pull refspecs (only main from the remote may go there), `--refmap`,
-  push, `update-ref`, `symbolic-ref`, `branch`, `tag`, `checkout -b` or `worktree add -b`;
-  `git replace`, `fast-import` and `replay`; and checking main out a second time. `origin/<base>`
-  that a branch or tag of that name stands in front of is refused for the fast-forward (#89).
-  This list is an early warning, not the guarantee: commands can be phrased in ways it misses.
-  The guarantee is [Where main really is](#where-main-really-is).
+- In the main checkout, changing what `git pull` follows there: `git branch -u`,
+  `--set-upstream-to` or `--unset-upstream`, and `git config` writes to `branch.*.merge`,
+  `branch.*.remote`, `remote.*.url`, `remote.*.fetch` and `url.*.insteadOf` (#89). This is a small
+  early refusal, not the guarantee: [Where main really is](#where-main-really-is).
 - A PR that changes a protected file landing without you: auto-land, `orchid stream merge` and
   `orchid stream pr` look at the branch's diff, and a change to `.claude/settings*.json`, the owner
   keys of orchid.config.json, the purpose, git's config or the ledger asks you once per PR (again
@@ -158,18 +150,24 @@ forge's main doesn't:
 - Orchid refuses that step and names the ref and the commits ahead.
 - It won't land, merge, sync, release or start streams until the ref is reset to the forge's main,
   by you or by the orchestrator for its own state.
-- It never moves refs back, and it changes no files or config. Your own local commit on main
-  blocks landing the same way and is never touched.
+- It never moves local main or your work back, and it changes no files or config. Your own local
+  commit on main blocks landing the same way and is never touched. (Its ordinary fetches of the
+  base can put a poisoned `origin/main` back to the remote's, which loses nothing.)
+- The daemon's land pass checks once and says it once, not once per waiting stream or release.
+
+Every git Orchid runs ignores replace refs and grafts (`git replace --graft`, `.git/info/grafts`),
+which could otherwise make unmerged work look like main's history. Syncing refuses a symbolic main
+or `origin/main`. `github`, `forge`, `merge.base`, `release.remote` and `release.branch` are owner
+keys of orchid.config.json, so a stream PR that changes them waits for you. If the config names a
+forge Orchid can't set up, new streams are refused rather than started from refs here.
 
 The steps that pass use only the forge's commit: a new stream's place starts from it, the main
-checkout fast-forwards to it, and a release is tagged only on a commit on it.
+checkout fast-forwards to it, and a release is tagged only on a commit on it. The orchestrator's
+own place starts from the head last verified, which the daemon checks before starting it.
 
-After an Orchid agent's Bash command (not in your own sessions), the PostToolUse hook compares main
-and `origin/main` with the head Orchid last verified with the forge, kept in the ledger. The
-comparison is local, with no network. When a ref moved past that head, the agent is told once,
-and the ledger records `authority.base_moved`. The forge may simply have moved on, so this only
-reports. The check before each step decides. Without a forge there is nothing to ask, and a stream
-starts from main here as before ([the decision](../decisions/2026-12-07-what-main-fast-forwards-from-stays-put.md)).
+Nothing checks main after each agent command: the check before each step is the boundary. Without
+a forge there is nothing to ask, and a stream starts from main here as before
+([the decision](../decisions/2026-12-07-what-main-fast-forwards-from-stays-put.md)).
 
 ## What is detected and put back
 

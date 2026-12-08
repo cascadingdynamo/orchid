@@ -49,7 +49,9 @@ folder does not need to be trusted first, and every refusal shows up in #alerts.
 there ends with one line of warning counts per gate. In Discord, every command is under `/orchid`, so
 it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resume`, `idle`, `clear`,
 `answer`, `next`, `streams`, `priority`. `/orchid idle` stops development while the orchestrator
-stays on to chat, and `/orchid resume` ends it ([Idle](actors.md#idle)). Talk to the orchestrator
+stays on to chat, and `/orchid resume` ends it ([Idle](actors.md#idle)). If a halt's cause still
+holds (no sandbox, say), `/orchid resume` answers with the reason and the fix. #alerts gets each
+halt once; a restart with the same reason prints it only in the terminal. Talk to the orchestrator
 in #orchestrator. Inbox items get Promote, Merge and Drop buttons in #inbox. Each stream gets
 one thread in the `tasks` forum, and its agents post in #activity under the stream's name.
 The thread also says when Orchid merges the stream's PR, or what the PR still waits for. It
@@ -83,8 +85,6 @@ When a stream's agent opens a picture with the Read tool to check its work (a sc
 look-test image), Orchid posts it in the stream's thread without a notification, so you can see
 what it is working on. Each post has one line: the agent, the picture's file name and the task,
 such as "a7 looked at `settings-1280.png` while working on **Settings panel** (T3)."
-The same after-the-tool hook also runs after agents' Bash commands, for one check that has nothing
-to do with Discord ([Where main really is](authority.md#where-main-really-is)).
 
 - Pictures one agent opens within a minute share one post, up to 10 files.
 - The same picture (by content) is posted once per stream.

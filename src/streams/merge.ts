@@ -393,8 +393,12 @@ export async function syncBase(root: string, config: LandingConfig, pulls: PullR
   // A fetch's work, from the verified head: the tracking ref was checked to be on it, so this only
   // moves it forward (and only if it is still where it was checked).
   const tracking = `refs/remotes/${remote}/${base}`;
+  // A symbolic ref would carry the write to whatever it points at (main under a checkout, say):
+  // Orchid writes neither through one, and says so.
+  const symbolic = [tracking, `refs/heads/${base}`].filter((r) => git(root, ["symbolic-ref", "-q", r]) !== undefined);
+  if (symbolic.length) return `${base} was not synced: ${symbolic.join(" and ")} ${symbolic.length > 1 ? "are symbolic refs" : "is a symbolic ref"} (to ${symbolic.map((r) => git(root, ["symbolic-ref", "-q", r])).join(", ")}). Make ${symbolic.length > 1 ? "them plain refs" : "it a plain ref"} again; Orchid doesn't change ${symbolic.length > 1 ? "them" : "it"} itself.`;
   const was = git(root, ["rev-parse", "--verify", "-q", tracking]) ?? "";
-  if (was !== real.sha) git(root, ["update-ref", "-m", "orchid: the forge's head", tracking, real.sha, was]);
+  if (was !== real.sha) git(root, ["update-ref", "--no-deref", "-m", "orchid: the forge's head", tracking, real.sha, was]);
   // The orchestrator's place is its session's cwd and agent-writable: Orchid neither remakes it
   // mid-session nor runs git in it. It is made afresh before each session; the orchestrator can
   // fetch the base into it itself.

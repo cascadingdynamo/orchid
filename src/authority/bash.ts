@@ -2,7 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { expandPath, UNKNOWN, walkCommands, type Where } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
-import { baseSourceProblem, checkedOut, configWrites, shortUpstreamResolves, upstreamKey } from "./base-source.js";
+import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { shellWriteProblem } from "./paths.js";
 
 /**
@@ -140,7 +140,7 @@ function fastForwardToBase(sub: string, args: string[], scope: ShellScope): bool
   const rest = args.filter((a) => !a.startsWith("-"));
   if (!opts.includes("--ff-only") || opts.some((o) => !["--ff-only", "-q", "--quiet"].includes(o))) return false;
   if (sub === "merge") return rest.length === 1 && (rest[0] === `${remote}/${base}` || rest[0] === `refs/remotes/${remote}/${base}`);
-  // Named in full: a bare pull follows main's upstream config, which is not proof of where it points (#89).
+  // Named in full: a bare pull follows main's upstream config, which an agent could point elsewhere (#89).
   if (sub === "pull") return rest.length === 2 && rest[0] === remote && rest[1] === base;
   return false;
 }
@@ -172,8 +172,7 @@ function leaves(scope: ShellScope, dir: string, to: string | undefined): string 
   return `\`${to}\` is outside your worktree (${scope.worktree}). Workers stay in their own worktree: Orchid tells agents apart by it.`;
 }
 
-function gitProblem(words: string[], at: Where, scope: ShellScope, dynamic: boolean[] = []): string | undefined {
-  const names = { base: scope.base ?? "main", remote: scope.remote ?? "origin" };
+function gitProblem(words: string[], at: Where, scope: ShellScope): string | undefined {
   let dir = at.dir;
   /** Where git would write the working tree: `-C`, `--work-tree`, or the repository `--git-dir` names. */
   const trees: string[] = [];
@@ -190,10 +189,6 @@ function gitProblem(words: string[], at: Where, scope: ShellScope, dynamic: bool
       const v = value();
       const key = v.split("=")[0]!;
       if (execKey(key)) return `\`git ${flag} ${key}=...\` makes git run a program Orchid never saw. Run git without it.`;
-      // A key only known when it runs could be one of them.
-      if (upstreamKey(key, names.base) || (dynamic[i] && /[$`{]/.test(key))) {
-        return `\`git ${flag} ${key}=...\` changes ${names.base}'s upstream or a remote for this call: it could fast-forward ${names.base} onto other work. Run git without it.`;
-      }
     } else if (flag === "-C") {
       const to = value();
       const out = leaves(scope, dir, to);
@@ -228,8 +223,9 @@ function gitProblem(words: string[], at: Where, scope: ShellScope, dynamic: bool
   }
   if (sub === "config") {
     const reads = args.some((a) => CONFIG_READS.has(a));
+    // Keys read past the values of flags such as --type (`git config --type bool alias.z ...`).
+    const key = configWrites(args).find(execKey);
     if (args.includes("-e") || args.includes("--edit") || args[0] === "edit") return "`git config --edit` opens an editor. Read the config with `git config --get <key>`.";
-    const key = configWrites({ args }).find((k) => execKey(k.text))?.text;
     if (!reads && key) return `\`git config ${key}\` sets a program git runs. Only the owner changes it.`;
     if (args.some((a) => a.startsWith("--file") || a === "-f" || a.startsWith("--blob")) && !reads) return "`git config --file` writes another config file. Only the owner changes git's config.";
   }
@@ -251,12 +247,9 @@ function gitProblem(words: string[], at: Where, scope: ShellScope, dynamic: bool
       if (problem) return `\`git ${sub} ${p}\` rewrites a protected file: ${problem}`;
     }
   }
-  // Refs and config are shared by every worktree, so this holds wherever git runs.
-  const unknownPlace = dir === UNKNOWN || trees.length > 0;
-  const moves = baseSourceProblem(sub, { args, dynamic: dynamic.slice(i + 1) }, names, () => (unknownPlace ? names.base : checkedOut(dir, names.base)));
-  if (moves) return moves;
-  if (scope.kind === "orchestrator" && sub === "merge" && fastForwardToBase(sub, args, scope) && !unknownPlace && !shortUpstreamResolves(dir, names)) {
-    return `\`${names.remote}/${names.base}\` here names another ref than refs/remotes/${names.remote}/${names.base} (a branch or tag of that name stands in front of it). Run \`git merge --ff-only refs/remotes/${names.remote}/${names.base}\`.`;
+  if ([dir, ...trees].some((d) => d === UNKNOWN || inMainCheckout(scope.root, d))) {
+    const upstream = upstreamWriteProblem(sub, args, scope.base ?? "main");
+    if (upstream) return upstream;
   }
   if (scope.kind === "orchestrator" && TREE_WRITERS.has(sub) && !readsOnly(sub, args) && !fastForwardToBase(sub, args, scope) && [dir, ...trees].some((d) => inMainCheckout(scope.root, d))) {
     return `\`git ${sub}\` rewrites files in the main checkout, which is the owner's. Do the work in a stream's worktree; it lands through a PR (orchid stream pr). To bring the checkout up to date: \`git fetch ${scope.remote ?? "origin"} ${scope.base ?? "main"}\` then \`git merge --ff-only ${scope.remote ?? "origin"}/${scope.base ?? "main"}\`.`;
@@ -290,7 +283,7 @@ function targetOf(args: string[]): string[] {
   return p.length ? [p.at(-1)!] : [];
 }
 
-function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic: boolean[] = []): string | undefined {
+function commandProblem(words: string[], at: Where, scope: ShellScope): string | undefined {
   const env = Object.keys(at.env);
   const marker = env.find((k) => (AGENT_MARKERS as readonly string[]).includes(k) || k === "ORCHID_ACTOR");
   if (marker) return `\`${marker}=...\` changes who Orchid thinks is calling. Run the command as it is.`;
@@ -316,7 +309,7 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic: 
     const out = leaves(scope, at.dir, to ?? (scope.kind === "worker" ? "~" : undefined));
     if (out) return out;
   }
-  if (name === "git") return gitProblem(words, at, scope, dynamic);
+  if (name === "git") return gitProblem(words, at, scope);
   const writes = Object.hasOwn(WRITERS, name) ? WRITERS[name]!(args) : [];
   for (const file of writes) {
     const problem = writeProblem(file, at.dir, scope, name === "rsync" || name === "cp");
@@ -333,7 +326,7 @@ export function shellAuthorityProblem(command: string, scope: ShellScope): strin
   return walkCommands<string | undefined>(
     command,
     start,
-    (words, at, _depth, dynamic) => commandProblem(words, at, scope, dynamic),
+    (words, at) => commandProblem(words, at, scope),
     () => undefined,
     0,
     (r, at) => {
