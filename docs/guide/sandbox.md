@@ -140,7 +140,7 @@ there is. So more of it needs you:
     apart from spaces. There are no patterns.
   - The list may not name a command that runs project code: package scripts and runners
     (`npm test`, `make`, `pytest`, `cargo`, `vitest`, `eslint`...), interpreters (`node`, `python`,
-    `bash`...), or any program given by a path (./build.sh, node_modules/.bin/...). Orchid
+    `bash`...), or any program given by a path (./build.sh, node_modules/.bin/..., `sub\cat.exe`, `C:\Git\cmd\git.exe`). Orchid
     refuses such an entry when it loads the config. An agent can change the code those commands run
     (a test file, a script, `node_modules`) just before each run, so without the sandbox each run
     is asked. This is the cost of restricted mode: tests and builds need your yes every time.

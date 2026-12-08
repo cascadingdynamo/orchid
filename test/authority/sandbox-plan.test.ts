@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { agentSandboxConfig, ALLOW, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, sandboxPlan, sandboxSupport, worktreesRoot } from "../../src/authority/index.js";
 import { addStreamWorktree, ensureOrchestratorPlace, isMainPlace } from "../../src/git/admin.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
-import { restrictedTier } from "../../src/supervisor/restricted.js";
+import { restrictedTier, runsProjectCode } from "../../src/supervisor/restricted.js";
 import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 
 const supported = { supported: true, missing: [] };
@@ -119,6 +119,16 @@ describe("restricted mode tiers", () => {
       expect(() => agentSandboxConfig({ restricted: { allow: [c] } }, "orchid.config.json")).toThrow(/runs project code/);
     }
     expect(agentSandboxConfig({ restricted: { allow: ["ls -la"] } }, "orchid.config.json").restricted.allow).toEqual(["ls -la"]);
+  });
+  it("reads a program named by a Windows path (`\\` or a drive) as project code, never as the read it is named like (#180)", () => {
+    const place = tempDir();
+    for (const words of [["sub\\cat.exe", "a.txt"], ["C:\\x\\git.exe", "status"], ["C:git.exe", "status"], ["c:/x/ls"]]) expect(runsProjectCode(words), words[0]).toBe(true);
+    for (const words of [["cat", "a.txt"], ["cat.exe", "a.txt"], ["git", "status"]]) expect(runsProjectCode(words), words[0]).toBe(false);
+    for (const c of ["'sub\\cat.exe' a.txt", "'C:\\x\\git.exe' status", "'C:\\x\\ls.exe'"]) {
+      expect(restrictedTier(c, scope(place)), c).toMatchObject({ tier: "ask" });
+      expect(() => agentSandboxConfig({ restricted: { allow: [c.replace(/'/g, "")] } }, "orchid.config.json"), c).toThrow(/runs project code/);
+    }
+    expect(restrictedTier("cat a.txt", scope(place))).toEqual({ tier: "auto" });
   });
 
   it("asks with Deny for git in a repository that names hooks or programs (husky, a textconv), and Allow without", () => {
