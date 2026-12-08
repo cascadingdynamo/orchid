@@ -45,7 +45,19 @@ jobs:
       - name: Clean install (no compiler needed)
         run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - run: npm test -- --reporter=default --reporter=json --outputFile.json=vitest-report.json
+      # Windows has a larger per-test budget (vitest.config.ts): list the slowest tests, so growth
+      # stays visible instead of hiding under the budget.
+      - name: Slowest tests
+        if: always() && matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          node -e '
+            const r = require("./vitest-report.json");
+            const all = r.testResults.flatMap((f) => f.assertionResults.map((t) => ({ ms: t.duration ?? 0, name: f.name.replace(/^.*[\\/]test[\\/]/, "test/") + " > " + t.fullName })));
+            all.sort((a, b) => b.ms - a.ms);
+            for (const t of all.slice(0, 15)) console.log(String(Math.round(t.ms / 1000)).padStart(4) + " s  " + t.name);
+          '
       - name: dist/ matches src/ (it is committed so git installs need no build)
         if: matrix.os == 'ubuntu-latest'
         shell: bash
