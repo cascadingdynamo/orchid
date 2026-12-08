@@ -4,10 +4,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
+import { checkHits, mappedAreas } from "./hits.js";
 import { checkStructure } from "./lean.js";
 import type { DocArea, DocsConfig } from "./docs-config.js";
 
-export { DEFAULT_DOCS, docsConfig, type DocArea, type DocsConfig } from "./docs-config.js";
+export { DEFAULT_DOCS, docsConfig, type DocArea, type DocHit, type DocsConfig } from "./docs-config.js";
 
 /**
  * Doc staleness and size, after a common `docs:check` and `docs:size` pair (Marc, 2026-12-04):
@@ -22,6 +23,7 @@ export { DEFAULT_DOCS, docsConfig, type DocArea, type DocsConfig } from "./docs-
  *   `orchid` commands, config keys, and `name()` symbols where the reuse catalog knows the code.
  * - Generated sections (`<!-- orchid:generated <name> -->` … `<!-- /orchid:generated -->`) are
  *   regenerated and compared; `orchid docs gen` rewrites them.
+ * - An area's `hits` and `doesNotHit` name real areas and paths (src/docs/hits.ts, #100).
  * - Size: structure over limits. Hubs (README, CLAUDE.md, docs/README.md)
  *   link to topic files and do not grow; docs no hub reaches are orphans; a doc that grew by a
  *   quarter on a branch is flagged with what to do (split, summarise into an index, archive
@@ -94,15 +96,7 @@ export function docFiles(root: string, globs: string[]): string[] {
 
 /** Areas from the config, a project's docs/doc-map.json, and `orchid:covers` lines in docs. */
 export function docAreas(root: string, config: DocsConfig): DocArea[] {
-  const areas = [...config.map];
-  const mapFile = path.join(root, "docs/doc-map.json");
-  if (existsSync(mapFile)) {
-    try {
-      areas.push(...((JSON.parse(readFileSync(mapFile, "utf8")) as { areas?: DocArea[] }).areas ?? []));
-    } catch {
-      // A broken map is reported by the reference check of the JSON's own consumers.
-    }
-  }
+  const areas = mappedAreas(root, config).map((m) => m.area);
   for (const doc of docFiles(root, config.scan)) {
     const m = COVERS.exec(readFileSync(path.join(root, doc), "utf8"));
     if (m) areas.push({ name: doc, code: m[1]!.split(/[,\s]+/).filter(Boolean), docs: [doc] });
@@ -491,6 +485,7 @@ export function checkDocs(root: string, config: DocsConfig, ctx: ReferenceContex
     ...checkReferences(root, config, ctx),
     ...(ctx.generators ? checkGenerated(root, config, ctx.generators) : []),
     ...checkOrphans(root, config, areas),
+    ...checkHits(root, config, new Set(areas.map((a) => a.name))),
     ...checkSizes(root, config, ctx.base),
     ...checkStructure(root, config),
   ]);

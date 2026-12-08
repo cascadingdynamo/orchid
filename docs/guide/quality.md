@@ -152,6 +152,12 @@ it on Orchid's own docs, or `orchid release` (#154). A tracked file always count
   touches its code merges only after a blind review passes it
   ([Review before merge](honesty.md#review-before-merge-for-critical-areas)). It is the only
   setting for that review, and it is read from the map as main has it.
+- **What a change hits.** An area may list `hits` (other areas or paths a change there also
+  affects, each `{ "area" or "path", "why" }`) and `doesNotHit` (nearby areas it leaves alone).
+  `orchid next` shows both for the areas a task's plan files and stream paths touch, and the
+  blind review brief lists them as "check these too" and "don't wander into these". The check
+  fails on a name that is not an area or a path that does not exist; areas with neither list
+  get one line of advice.
 - **Staleness.** After `docs.staleAfterCommits` (10) commits to its code, a doc is stale until
   it changes or `orchid docs verify <doc>` marks it checked. Stale docs show in the weekly
   report, as advice.
