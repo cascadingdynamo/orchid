@@ -6,7 +6,8 @@ import { describe, expect, it, vi } from "vitest";
  * #131: on a case-insensitive file system (macOS, Windows) `.ORCHID/backup.git/x` is the real
  * backup repo. CI's Linux file system is case-sensitive, so this file simulates one: every lookup
  * goes to the entry whose name matches ignoring case, and realpathSync.native returns the on-disk
- * case, as it does on macOS and Windows.
+ * case, as it does on macOS and Windows. The native call stays native: on Windows only it expands
+ * an 8.3 short name (`RUNNER~1`) and gives the on-disk case where fold() cannot read a folder.
  */
 vi.mock("node:fs", async (load) => {
   const actual = await load<typeof import("node:fs")>();
@@ -29,7 +30,7 @@ vi.mock("node:fs", async (load) => {
     }
     return at;
   };
-  const realpathSync = Object.assign((p: string, o?: never) => actual.realpathSync(fold(p), o), { native: (p: string, o?: never) => actual.realpathSync(fold(p), o) });
+  const realpathSync = Object.assign((p: string, o?: never) => actual.realpathSync(fold(p), o), { native: (p: string, o?: never) => actual.realpathSync.native(fold(p), o) });
   const mocked = {
     ...actual,
     lstatSync: ((p: string, o?: never) => actual.lstatSync(fold(p), o)) as typeof actual.lstatSync,

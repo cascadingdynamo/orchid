@@ -42,7 +42,7 @@ describe("the sandbox options", () => {
     const s = sandboxPlan({ root, config, base: "main", remote: "origin", support: supported }).settings!;
     expect(s.network.allowedDomains).toEqual(["pypi.org"]);
     expect(s.filesystem.allowWrite).toContain("/opt/data");
-    expect(s.filesystem.denyRead.some((p) => p.endsWith("/secrets"))).toBe(true);
+    expect(s.filesystem.denyRead.some((p) => p.endsWith(`${path.sep}secrets`))).toBe(true);
   });
 
   it("validates the owner's keys", () => {

@@ -13,7 +13,9 @@ function shell(opts: { failInstall?: (cwd: string) => boolean; version?: (cwd: s
   const s: Shell = {
     run(cmd, args, cwd) {
       if (cmd === "git") return realShell.run(cmd, args, cwd);
-      calls.push([path.basename(cmd), ...args.map((a) => (a.includes("/") ? path.basename(a) : a))].join(" "));
+      // Paths shortened to their file name, `node.exe` read as `node`, so the calls read the same on every OS.
+      const short = (a: string) => (a.includes("/") || a.includes(path.sep) ? path.basename(a).replace(/\.exe$/i, "") : a);
+      calls.push([short(cmd), ...args.map(short)].join(" "));
       if (cmd === "npm" && args[0] === "install" && opts.failInstall?.(cwd)) return { code: 1, stdout: "", stderr: "npm error code ETARGET" };
       if (cmd === process.execPath) return { code: 0, stdout: opts.version?.(cwd) ?? `0.1.0 (${git(cwd, "rev-parse", "--short", "HEAD")})`, stderr: "" };
       return { code: 0, stdout: "", stderr: "" };

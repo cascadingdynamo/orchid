@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { bashAllowed, decidePermission } from "../../src/supervisor/permissions.js";
 import { writeOrchidShim } from "../../src/supervisor/supervisor.js";
-import { tempDir } from "../helpers.js";
+import { bashPath, tempDir } from "../helpers.js";
+import { posixShell } from "../../src/shell/posix.js";
 
 const config = { ...DEFAULT_CONFIG, hookCommand: "node /opt/orchid/main.js" };
 const orch = (tool: string, input: Record<string, unknown> = {}) => decidePermission(tool, input, {}, config);
@@ -82,11 +83,11 @@ describe("bashAllowed", () => {
 
   it("lets a worker redirect output into its worktree only", () => {
     const wt = tempDir();
-    expect(bashAllowed(`git log > ${wt}/log.txt`, ["git"], { worktree: wt })).toBe(true);
-    expect(bashAllowed(`cd ${wt} && git log > log.txt`, ["git"], { worktree: wt })).toBe(true);
+    expect(bashAllowed(`git log > ${bashPath(wt)}/log.txt`, ["git"], { worktree: wt })).toBe(true);
+    expect(bashAllowed(`cd ${bashPath(wt)} && git log > log.txt`, ["git"], { worktree: wt })).toBe(true);
     expect(bashAllowed("git log > log.txt", ["git"], { worktree: wt })).toBe(false);
-    expect(bashAllowed(`git log > ${wt}/../x`, ["git"], { worktree: wt })).toBe(false);
-    expect(bashAllowed(`git log > ${wt}/.git/hooks/pre-commit`, ["git"], { worktree: wt })).toBe(false);
+    expect(bashAllowed(`git log > ${bashPath(wt)}/../x`, ["git"], { worktree: wt })).toBe(false);
+    expect(bashAllowed(`git log > ${bashPath(wt)}/.git/hooks/pre-commit`, ["git"], { worktree: wt })).toBe(false);
     expect(bashAllowed("git log > /tmp/x", ["git"], { worktree: wt })).toBe(false);
     expect(bashAllowed("git log > /dev/null", ["git"])).toBe(true);
   });
@@ -142,8 +143,9 @@ describe("quoting advice", () => {
 describe("writeOrchidShim", () => {
   it("makes a bare `orchid` run the configured command", () => {
     const dir = tempDir();
-    const bin = writeOrchidShim(dir, `${process.execPath} -e "console.log(process.argv.slice(1).join(' '))"`)!;
-    const out = execFileSync(path.join(bin, "orchid"), ["status", "--json"], { encoding: "utf8" }).trim();
+    const bin = writeOrchidShim(dir, `${bashPath(process.execPath)} -e "console.log(process.argv.slice(1).join(' '))"`)!;
+    // Run as an agent's shell runs it: by its #! line (Git for Windows' bash on Windows).
+    const out = execFileSync(posixShell(), [path.join(bin, "orchid"), "status", "--json"], { encoding: "utf8" }).trim();
     expect(out).toBe("status --json");
     expect(writeOrchidShim(dir, "orchid")).toBeUndefined();
   });

@@ -1,3 +1,4 @@
+import { repoRelative } from "./git/worktrees.js";
 import { writeProtected } from "./authority/protected-write.js";
 import { PLAN_TEMPLATE } from "./ledger/gates.js";
 import { PR_TEMPLATE } from "./github/roadmap.js";
@@ -90,7 +91,7 @@ function readSettings(file) {
     }
 }
 function writeSettings(root, file, before, after, report) {
-    const rel = path.relative(root, file);
+    const rel = repoRelative(root, file);
     if (JSON.stringify(after) === JSON.stringify(before)) {
         report.unchanged.push(rel);
         return;
@@ -99,7 +100,7 @@ function writeSettings(root, file, before, after, report) {
     (JSON.stringify(before) === "{}" ? report.created : report.updated).push(rel);
 }
 function writeIfMissing(file, content, report, root, write = writeFileSync) {
-    const rel = path.relative(root, file);
+    const rel = repoRelative(root, file);
     if (existsSync(file)) {
         report.unchanged.push(rel);
         return;

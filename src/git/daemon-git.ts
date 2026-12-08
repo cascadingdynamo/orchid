@@ -128,8 +128,21 @@ export const HARDENED_FETCH = [
  */
 export const REAL_HISTORY_ENV = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: process.platform === "win32" ? "NUL" : "/dev/null" } as const;
 
+/**
+ * Orchid's git skips the system config, except on Windows. Git for Windows keeps its install's
+ * settings there, among them core.autocrlf=true: a checkout made by the owner's git has CRLF files,
+ * and a git without that setting reads every one of them as modified (#16). The file belongs to the
+ * git install: under Program Files only an administrator can write it, but a per-user install
+ * (the user-only installer, scoop) keeps it in the owner's own folders, where the owner's
+ * processes can change it. Either way it is the git the owner already runs with it, and the
+ * hardening overrides above (hooks, fsmonitor, protocols) still win over anything it says.
+ * Snapshots (src/backup/snapshot.ts) keep skipping it: they must store a file's bytes exactly,
+ * which line-ending conversion would change.
+ */
+const SYSTEM_CONFIG: NodeJS.ProcessEnv = process.platform === "win32" ? {} : { GIT_CONFIG_NOSYSTEM: "1" };
+
 function baseEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  return { ...safeGitEnv({ ...process.env, ...extra }), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", ...REAL_HISTORY_ENV };
+  return { ...safeGitEnv({ ...process.env, ...extra }), ...SYSTEM_CONFIG, GIT_TERMINAL_PROMPT: "0", ...REAL_HISTORY_ENV };
 }
 
 const LOCATION_VARS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"];
@@ -416,7 +429,7 @@ export function makePlace(root: string, area: AgentPlace["area"], name: string, 
     else plain([...wt, "checkout", "-q", "--detach", want], root);
     if (!existsSync(areaPath)) mkdirSync(areaPath);
     const expected = path.join(real(path.dirname(root)), path.basename(areaPath));
-    if (!lstatSync(areaPath).isDirectory() || realpathSync(areaPath) !== expected) throw new Error(`${areaPath} is not the agents' area folder Orchid made.`);
+    if (!lstatSync(areaPath).isDirectory() || realpathSync.native(areaPath) !== expected) throw new Error(`${areaPath} is not the agents' area folder Orchid made.`);
     // An earlier place of this name may hold an agent's uncommitted work: it is snapshotted right
     // before it goes, and stays if that fails. (A link or a file there is not work; rmSync removes
     // a link itself, never what it points to.)
@@ -435,7 +448,7 @@ export function makePlace(root: string, area: AgentPlace["area"], name: string, 
       }
     }
     rmSync(dest, { recursive: true, force: true });
-    if (realpathSync(areaPath) !== expected) throw new Error(`${areaPath} changed while Orchid made ${name}.`);
+    if (realpathSync.native(areaPath) !== expected) throw new Error(`${areaPath} changed while Orchid made ${name}.`);
     // Beside the project, as a rule on the same disk; a move across disks fails rather than copy.
     renameSync(staging, dest);
   } finally {

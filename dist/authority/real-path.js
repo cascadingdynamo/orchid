@@ -21,9 +21,45 @@ const parts = (p) => p.split(SEP).filter((s) => s !== "" && s !== ".");
  *
  * Each existing component takes its on-disk letter case (#131): on a case-insensitive file system
  * (macOS, Windows) `.ORCHID/backup.git` is `.orchid/backup.git`, and every protected-path rule
- * compares names exactly, so the case is settled here, once, never per rule.
+ * compares names exactly, so the case is settled here, once, never per rule. On Windows the result
+ * is also the one spelling the OS reports for the folder (see longForm), whatever form it was given.
  */
 export function real(p) {
+    return longForm(walk(p));
+}
+/**
+ * The rest of Windows' spellings (#16), past what onDiskCase settles. walk() gives each existing
+ * component its on-disk name, which is also the long form of an 8.3 short name (`RUNNER~1` is
+ * `runneradmin`), so two things are left here: the drive root, which walk() starts from as given
+ * (`c:\` and `C:\`), and a short name onDiskCase could not read (it keeps the name as written
+ * when the OS refuses, so a `~` is left): then the existing part is spelled by the OS as a whole.
+ * Elsewhere a path has one spelling.
+ */
+function longForm(p) {
+    if (process.platform !== "win32")
+        return p;
+    const root = path.parse(p).root;
+    const q = /^[a-z]:/.test(root) ? root[0].toUpperCase() + p.slice(1) : p;
+    if (!q.includes("~"))
+        return q;
+    let head = q;
+    const rest = [];
+    for (;;) {
+        try {
+            head = realpathSync.native(head);
+            break;
+        }
+        catch {
+            const up = path.dirname(head);
+            if (up === head)
+                return q;
+            rest.unshift(path.basename(head));
+            head = up;
+        }
+    }
+    return rest.length ? path.join(head, ...rest) : head;
+}
+function walk(p) {
     const abs = path.isAbsolute(p) ? p : process.cwd() + path.sep + p;
     let done = path.parse(abs).root;
     const todo = parts(abs.slice(done.length));
@@ -86,4 +122,12 @@ export function tryReal(p) {
             return undefined;
         throw e;
     }
+}
+/**
+ * Two paths that lead to the same place, links followed and, on Windows, whatever their spelling
+ * (short or long names, case, `/` or `\`). One that cannot be resolved matches nothing.
+ */
+export function samePlace(a, b) {
+    const x = tryReal(a);
+    return x !== undefined && x === tryReal(b);
 }
