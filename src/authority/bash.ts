@@ -7,6 +7,7 @@ import { AGENT_MARKERS } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs, type GitArgs } from "./git-args.js";
 import { gitLineProblem, isGit, mayRunGit } from "./git-line.js";
+import { discoveredRepoProblem, namedRepoProblem, PLANTED_ADVICE } from "./git-repo.js";
 import { shellWriteProblem } from "./paths.js";
 import { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
 
@@ -57,6 +58,8 @@ const EXEC_KEYS = [
   /^remote\.[^.]+\.(uploadpack|receivepack|proxy)$/,
   /^protocol\./,
   /^uploadpack\.packobjectshook$/,
+  // Run by gc, repack and prune to name objects to keep; a list, so no value can override it.
+  /^gc\.recentobjectshook$/,
   /\.(program|command|cmd|tool|path)$/,
   /^(difftool|mergetool|sendemail|web|browser|man)\./,
   // A template folder's hooks are copied into every repository init or clone makes.
@@ -252,16 +255,18 @@ function gitTargetProblem(target: string, scope: ShellScope, repository: boolean
 
 /**
  * Why git may not open `target` as its repository (#228): `--git-dir` or `--bare` naming a folder
- * that is not a `.git` folder (or inside one). Agents cannot write in a `.git` folder (the protected
- * paths), but they can make a bare repository anywhere else and write its config by any means:
- * `url.<base>.insteadOf` sends a push to a place the check never saw, and `core.fsmonitor`,
- * `remote.<name>.uploadpack` and hooks run programs it never saw. Git discovers no bare repository
- * for agents (safe.bareRepository=explicit, #164); naming one is refused here.
+ * that is not a `.git` folder (or inside one), followed through a `.git` file or link as git does
+ * (git-repo.ts). Agents cannot write in a `.git` folder (the protected paths), but they can make a
+ * bare repository anywhere else and write its config by any means: `url.<base>.insteadOf` sends a
+ * push to a place the check never saw, and `core.fsmonitor`, `remote.<name>.uploadpack` and hooks
+ * run programs it never saw. Git discovers no bare repository for agents
+ * (safe.bareRepository=explicit, #164); naming one is refused here, and a `.git` file or link that
+ * leads to one is refused where git would find it (discoveredRepoProblem).
  */
 function plantedRepoProblem(word: string, at: string): string | undefined {
-  const p = at === UNKNOWN ? word : (tryReal(at) ?? at);
-  if (p.split(/[\\/]/).some((c) => pathKey(c) === ".git")) return undefined;
-  return `\`${word}\` is not a .git folder, so its config may be one an agent wrote, and git would follow it (a URL rewrite, a program to run). Run git in your own checkout (git -C <dir>), or name its .git folder.`;
+  if (at !== UNKNOWN) return namedRepoProblem(at, word);
+  if (word.split(/[\\/]/).some((c) => pathKey(c) === ".git")) return undefined;
+  return `\`${word}\` is not a .git folder, so its config may be one an agent wrote, and git would follow it (a URL rewrite, a program to run). ${PLANTED_ADVICE}`;
 }
 
 /** gitTargetProblem for a word as written: a place Orchid cannot locate (`cd -` before it) is judged by its name. */
@@ -491,6 +496,11 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
   }
   let sub = gitSubcommand(words[1 + head.end]);
   if (sub === undefined) return undefined;
+  // Without --git-dir or --bare, git finds its repository from where it runs: a `.git` file or link there may lead anywhere.
+  if (sub !== "version" && sub !== "help" && dir !== UNKNOWN && !head.options.some((o) => o.name === "--git-dir" || o.name === "--bare")) {
+    const found = discoveredRepoProblem(dir);
+    if (found) return `\`git ${sub}\` in ${dir}: ${found}`;
+  }
   let words2 = words.slice(2 + head.end);
   if (sub === "lfs") {
     // git-lfs's own subcommands, judged as `lfs <name>` (git-args.ts).

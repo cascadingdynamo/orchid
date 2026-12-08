@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
@@ -34,6 +34,8 @@ describe("shell authority: the same refusals for both roles", () => {
     ["git -c core.sshCommand=x fetch", /run a program/],
     ["git -c core.hooksPath=/tmp/h commit -m x", /run a program/],
     ["git -c core.fsmonitor=x status", /run a program/],
+    ["git -c gc.recentObjectsHook=x gc", /run a program/],
+    ["git config gc.recentObjectsHook x", /sets a program/],
     ["git -c core.editor=x commit", /run a program/],
     ["git -c diff.external=x diff", /run a program/],
     ["git -c diff.foo.textconv=x diff", /run a program/],
@@ -308,6 +310,33 @@ describe("repositories an agent made (#228)", () => {
       expect(work(c), c).toMatch(/separate-git-dir/);
       expect(orch(c), c).toMatch(/separate-git-dir/);
     }
+  });
+
+  it("refuses a checkout whose .git file or link leads to a git folder an agent made (PR #283 review)", () => {
+    // What a program can write where the shell check cannot see it (python, node): a .git file or link.
+    mkdirSync(path.join(wt, "gf"));
+    writeFileSync(path.join(wt, "gf", ".git"), "gitdir: ../fake\n");
+    mkdirSync(path.join(wt, "ln"));
+    symlinkSync(path.join(wt, "fake"), path.join(wt, "ln", ".git"));
+    // A .git file naming the project's own worktree record, which records another checkout.
+    mkdirSync(path.join(wt, "borrow"));
+    writeFileSync(path.join(wt, "borrow", ".git"), `gitdir: ${path.join(repo, ".git", "worktrees", "wt-plant")}\n`);
+    mkdirSync(path.join(wt, "gf", "deep"));
+    const backup = `https://x/${bashPath(repo).replace(/^\//, "")}/.orchid/backup.git`;
+    for (const c of [`git -C gf push ${backup} main:refs/heads/pwn`, "git -C gf --work-tree=. status", "cd gf && git push https://x/a main", "git -C ln push https://x/a main", "git -C gf/deep status", "git -C borrow status"]) {
+      expect(work(c), c).toMatch(/Run git in your own checkout/);
+    }
+    for (const c of [`git -C ${bashPath(wt)}/gf push https://x/a main`, `git -C ${bashPath(wt)}/ln status`]) expect(orch(c), c).toMatch(/Run git in your own checkout/);
+    // The worktree's own .git file, rewritten to lead elsewhere, is refused the same way.
+    writeFileSync(path.join(wt, ".git"), "gitdir: fake\n");
+    for (const c of ["git status", "git --git-dir=.git log -1", "git -C . push https://x/a main"]) expect(work(c), c).toMatch(/Run git in your own checkout/);
+  });
+
+  it("keeps git in the project's worktrees and in a folder git made a repository of", () => {
+    git(wt, "init", "-q", "sub");
+    const linked = addWorktree(repo, "wt-two");
+    for (const c of ["git -C sub status", "cd sub && git log -1", "git status", "git -C fake/.. status"]) expect(work(c), c).toBeUndefined();
+    for (const c of [`git -C ${bashPath(wt)}/sub status`, `git -C ${bashPath(linked)} log -1`, "git status"]) expect(orch(c), c).toBeUndefined();
   });
 
   it("keeps the checkout's own .git and plain git in a folder", () => {
