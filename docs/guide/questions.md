@@ -86,7 +86,12 @@ is out of scope, then one choose question per goal or task with Accept, Change a
 
 **One question per decision.** A question that restates an open one ("Question #7: ...") or has
 the same `--about` key updates that card instead of adding another. Restating an answered
-question is refused: the asker acts on your answer. Questions never ask you to run a command;
+question is refused: the asker acts on your answer. So is asking an answered decision again in
+other words: a question with the same `--about` key, kind and options and much the same text as
+one you answered is refused with your earlier answer. An answer counts again only where the scope
+and circumstances are the same: a question that says what changed ("Changed since #12: ...") is
+asked, and Orchid's own approvals for one command, one terminal run, one landing commit or one
+ratchet exception, and every action question, are never reused. Questions never ask you to run a command;
 owner-only commands (`--force` over the stream cap or a gate, promote, setting a release goal, release) come
 as an action question, and pressing its button runs the command as you (only `DISCORD_OWNER_ID`
 can), then shows the result on the card. If it fails, the card says why and stays open. It runs

@@ -78,3 +78,69 @@ describe("one question per decision", () => {
     expect(referencedQuestions("#14: how?")).toEqual([14]);
   });
 });
+
+describe("dedup against answered decisions (#285 F2)", () => {
+  const ask = (t: ReturnType<typeof setup>, text: string, more: Record<string, unknown> = {}) =>
+    t.ledger.askQuestion({ text, subject: "api-shape", options: ["REST", "RPC"], recommend: "REST", why: "Test reason.", ...more });
+
+  it("refuses a reworded repeat of an answered question with the same subject, quoting the answer", () => {
+    const t = setup();
+    ask(t, "Should the API use REST or RPC for the task list?");
+    t.ledger.answerQuestion(1, "REST", OWNER);
+    expect(() => ask(t, "For the task list, should the API use REST or RPC?")).toThrow(/#1 already settled this \(api-shape\): "REST"\. Act on that answer and cite it/);
+    expect(t.ledger.listQuestions()).toHaveLength(1);
+    // The refused repeat is recorded, for the owner-load measure (F7).
+    expect(t.ledger.listEvents({ kind: "question.repeat_refused" })[0]!.payload).toMatchObject({ id: 1, subject: "api-shape" });
+  });
+
+  it("matches across askers: a fresh worker re-asking what the orchestrator had answered is refused too", () => {
+    const t = setup();
+    ask(t, "Should the API use REST or RPC for the task list?", { agent_id: "orchestrator" });
+    t.ledger.answerQuestion(1, "REST", OWNER);
+    expect(() => ask(t, "Should the API use REST or RPC for the task list?", { agent_id: "worker-7" })).toThrow(/already settled/);
+  });
+
+  it("asks again when the circumstances differ: other words, other options or another kind", () => {
+    const t = setup();
+    ask(t, "Should the API use REST or RPC for the task list?");
+    t.ledger.answerQuestion(1, "REST", OWNER);
+    expect(ask(t, "The task list now streams live updates to the dashboard; does that change REST versus RPC?").id).toBe(2);
+    t.ledger.answerQuestion(2, "REST", OWNER);
+    expect(ask(t, "Should the API use REST or RPC for the task list?", { options: ["REST", "RPC", "GraphQL"] }).id).toBe(3);
+  });
+
+  it("a question that says what changed since the answer is asked again", () => {
+    const t = setup();
+    ask(t, "Should the API use REST or RPC for the task list?");
+    t.ledger.answerQuestion(1, "REST", OWNER);
+    const q = ask(t, "Changed since #1: the client is now a CLI only. Should the API use REST or RPC for the task list?");
+    expect(q.id).toBe(2);
+    expect(q.status).toBe("open");
+  });
+
+  it("never reuses a per-command, per-invocation or per-SHA approval: Orchid's own tagged questions ask every time", () => {
+    const t = setup();
+    for (const tag of ["approval:7", "terminal:stream-open-web", "landing:web", "ratchet:T1:typeErrors:src"]) {
+      const first = t.ledger.askQuestion({ text: "Allow the same thing as before?", agent_id: tag, subject: tag, kind: "confirm", recommend: "approve", why: "Test reason." });
+      t.ledger.answerQuestion(first.id, "Approved", OWNER);
+      const again = t.ledger.askQuestion({ text: "Allow the same thing as before?", agent_id: tag, subject: tag, kind: "confirm", recommend: "approve", why: "Test reason." });
+      expect(again.id).not.toBe(first.id);
+      expect(again.status).toBe("open");
+    }
+  });
+
+  it("never reuses an action question: each press runs a command once", () => {
+    const t = setup();
+    const first = t.ledger.askQuestion({ text: "Open web over the cap?", subject: "cap:web", run: "stream open web --force", recommend: "run", why: "Test reason." });
+    t.ledger.answerQuestion(first.id, "Done: opened", OWNER);
+    const again = t.ledger.askQuestion({ text: "Open web over the cap?", subject: "cap:web", run: "stream open web --force", recommend: "run", why: "Test reason." });
+    expect(again.id).not.toBe(first.id);
+  });
+
+  it("an answer that is not the owner's settles nothing", () => {
+    const t = setup();
+    ask(t, "Should the API use REST or RPC for the task list?");
+    t.ledger.db.prepare("UPDATE questions SET status = 'answered', answer = 'REST', answered_by = 'agent' WHERE id = 1").run();
+    expect(ask(t, "Should the API use REST or RPC for the task list?").id).toBe(2);
+  });
+});

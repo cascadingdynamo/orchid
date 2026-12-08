@@ -294,6 +294,9 @@ export interface AskedQuestion {
   status: "open" | "answered" | "cancelled";
   answer: string | null;
   subject: string | null;
+  kind?: QuestionKind;
+  options?: string[];
+  answered_by?: string | null;
 }
 
 export type AskPlan =
@@ -304,13 +307,70 @@ export type AskPlan =
   | { do: "same"; id: number };
 
 /**
+ * A question refused because the owner already answered it: it restates the answered question by
+ * number, or it asks the same decision (same subject, kind, options and much the same words) again.
+ */
+export class RepeatRefused extends Error {
+  constructor(
+    readonly id: number,
+    readonly answer: string,
+    readonly how: "restates" | "subject",
+    readonly subject: string | null,
+  ) {
+    super(
+      how === "restates"
+        ? `Refused: question #${id} is already answered ("${answer.slice(0, 120)}"). Act on that answer. If something changed since, ask a new question that says what changed, without restating #${id}.`
+        : `Refused: #${id} already settled this (${subject}): "${answer.slice(0, 120)}". Act on that answer and cite it. If something changed since, ask again starting with "Changed since #${id}: <what changed>."`,
+    );
+    this.name = "RepeatRefused";
+  }
+}
+
+/** "Changed since #7: ...": the asker says what changed since the answered question #7. */
+function changedSince(text: string): number[] {
+  return [...text.matchAll(/\bchanged since #(\d+)\b/gi)].map((m) => Number(m[1]));
+}
+
+const sameOptions = (a: string[] = [], b: string[] = []) => a.length === b.length && a.every((o) => b.some((x) => x.toLowerCase() === o.toLowerCase()));
+
+/**
+ * An answered question a new one repeats (#285 F2): only the asker's own kind of question, never
+ * Orchid's tagged ones (an approval for one command, one terminal invocation, one landing SHA,
+ * one ratchet exception) or an action question (one press runs a command once), and only when
+ * the scope and circumstances are equivalent: the same subject, kind and options, much the same
+ * words, and the owner's own answer. Across askers: a fresh worker repeating the orchestrator's
+ * answered question is the same decision.
+ */
+function answeredRepeat(q: Pick<NormalizedQuestion, "text" | "subject" | "kind" | "options">, tagged: boolean, existing: AskedQuestion[]): AskedQuestion | undefined {
+  if (!q.subject || tagged || q.kind === "action") return undefined;
+  const changed = changedSince(q.text);
+  return [...existing].reverse().find(
+    (x) =>
+      x.status === "answered" &&
+      x.answered_by === "owner" &&
+      x.subject === q.subject &&
+      !isTagged(x.agent_id) &&
+      x.kind === q.kind &&
+      sameOptions(x.options, q.options) &&
+      !changed.includes(x.id) &&
+      similarText(x.text, q.text),
+  );
+}
+
+/** Orchid's own questions ("approval:T7", "supervisor") are keyed by their tag already. */
+function isTagged(agentId: string | null | undefined): boolean {
+  return !!agentId && (agentId.includes(":") || agentId === "supervisor");
+}
+
+/**
  * The rule for one question per decision, applied by the ledger to every new question:
  * 1. Restating an open question by number ("Question #7: ...") updates #7.
  * 2. Restating an answered one is refused: act on the answer instead of asking again.
  * 3. An open question with the same subject is the same decision: it is updated.
- * 4. An open question from the same asker in much the same words is kept, and no new one is made.
+ * 4. An answered question it repeats (answeredRepeat) is refused with the earlier answer.
+ * 5. An open question from the same asker in much the same words is kept, and no new one is made.
  */
-export function planAsk(q: Pick<NormalizedQuestion, "text" | "agent_id" | "subject">, existing: AskedQuestion[], rawText = q.text): AskPlan {
+export function planAsk(q: Pick<NormalizedQuestion, "text" | "agent_id" | "subject"> & Partial<Pick<NormalizedQuestion, "kind" | "options">>, existing: AskedQuestion[], rawText = q.text): AskPlan {
   // Only the asker's own questions are updated: an agent restating or reusing the subject of one
   // of Orchid's questions ("selfcheck:T1") must not rewrite what the owner is asked to approve.
   const mine = (x: AskedQuestion) => asker(x.agent_id) === asker(q.agent_id);
@@ -318,11 +378,7 @@ export function planAsk(q: Pick<NormalizedQuestion, "text" | "agent_id" | "subje
     const ref = existing.find((x) => x.id === id && mine(x));
     if (!ref) continue;
     if (ref.status === "open") return { do: "update", id, why: `it restates #${id}` };
-    if (ref.status === "answered") {
-      throw new Error(
-        `Refused: question #${id} is already answered ("${(ref.answer ?? "").slice(0, 120)}"). Act on that answer. If something changed since, ask a new question that says what changed, without restating #${id}.`,
-      );
-    }
+    if (ref.status === "answered") throw new RepeatRefused(id, ref.answer ?? "", "restates", ref.subject);
   }
   const open = existing.filter((x) => x.status === "open");
   if (q.subject) {
@@ -331,7 +387,9 @@ export function planAsk(q: Pick<NormalizedQuestion, "text" | "agent_id" | "subje
   }
   // Orchid's own questions ("approval:T7", "supervisor") are keyed by their tag already, and
   // differ only in a task id or a number; word likeness would merge different decisions.
-  const tagged = !!q.agent_id && (q.agent_id.includes(":") || q.agent_id === "supervisor");
+  const tagged = isTagged(q.agent_id);
+  const settled = answeredRepeat({ text: q.text, subject: q.subject, kind: q.kind ?? "confirm", options: q.options ?? [] }, tagged, existing);
+  if (settled) throw new RepeatRefused(settled.id, settled.answer ?? "", "subject", settled.subject);
   const similar = tagged ? undefined : open.find((x) => asker(x.agent_id) === asker(q.agent_id) && similarText(x.text, q.text));
   if (similar) return { do: "same", id: similar.id };
   return { do: "new" };

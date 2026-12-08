@@ -1,5 +1,5 @@
 import Database from "../db/sqlite.js";
-import { changeable, normalizeQuestion, noteable, planAsk, tookRecommendation, type QuestionInput, type QuestionKind } from "./questions.js";
+import { changeable, normalizeQuestion, noteable, planAsk, RepeatRefused, tookRecommendation, type AskPlan, type QuestionInput, type QuestionKind } from "./questions.js";
 import { requireOwner, type Actor } from "../authority/index.js";
 import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
@@ -514,8 +514,19 @@ export class Ledger {
    */
   ask(input: QuestionInput): { question: Question; outcome: AskOutcome; why?: string } {
     const q = normalizeQuestion(input, Date.parse(this.ts()));
-    return this.db.transaction(() => {
-      const plan = planAsk(q, this.listQuestions(), input.text);
+    let refused: RepeatRefused | undefined;
+    const planned = (): AskPlan | undefined => {
+      try {
+        return planAsk(q, this.listQuestions(), input.text);
+      } catch (err) {
+        if (!(err instanceof RepeatRefused)) throw err;
+        refused = err;
+        return undefined;
+      }
+    };
+    const result = this.db.transaction(() => {
+      const plan = planned();
+      if (!plan) return undefined;
       if (plan.do === "same") return { question: this.getQuestion(plan.id)!, outcome: "same" as const };
       const action = q.action ? JSON.stringify(q.action) : null;
       if (plan.do === "update") {
@@ -538,6 +549,11 @@ export class Ledger {
       this.event("question.asked", { question });
       return { question, outcome: "new" as const };
     })();
+    if (result) return result;
+    // A refused repeat is counted for the owner-load measure (#285 F7), then refused.
+    const r = refused!;
+    this.event("question.repeat_refused", { id: r.id, how: r.how, subject: r.subject, asker: q.agent_id ?? null });
+    throw r;
   }
 
   /** The owner answers (src/authority): anyone else is refused here, whatever path they came by. */
