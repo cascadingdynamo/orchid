@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { checkGenerated, checkSizes, docAreas, docsConfig, markVerified, mergeBase, regenerate, sizeReport, staleDocs, touchedWithoutDocs } from "../../src/docs/docs.js";
+import { blockingDocFindings, checkGenerated, checkSizes, docAreas, docsConfig, markVerified, mergeBase, regenerate, sizeReport, staleDocs, touchedWithoutDocs } from "../../src/docs/docs.js";
 import { preToolUse } from "../../src/hooks/handlers.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
@@ -146,7 +146,39 @@ describe("docs in the workflow", () => {
   it("Orchid's own docs pass the check", async () => {
     const out: string[] = [];
     const code = await runCli(["docs", "check", "--strict"], { cwd: process.cwd(), env: {}, out: (s) => out.push(s), err: (s) => out.push(s), echoRuns: false });
-    expect(out.join("\n")).toBe("Docs: nothing stale, broken or overgrown.");
+    expect(out[0]).toBe("Docs: nothing broken.");
     expect(code).toBe(0);
+  });
+
+  it("only correctness fails --strict: advice prints and exits 0, a broken link exits 1 (#140)", async () => {
+    const repo = repoWithDocs();
+    git(repo, "checkout", "-q", "-b", "feat/x");
+    write(repo, "src/parser/index.ts", "export const a = 9;\n");
+    write(repo, "docs/parser.md", "<!-- orchid:covers src/parser/** -->\n<!-- orchid:description How it parses. -->\n# Parser\n\nHow it parses.\n" + "detail\n".repeat(30));
+    write(repo, "docs/orphan.md", "<!-- orchid:description Nobody links here. -->\n# Orphan\n");
+    commit(repo);
+    const run = async () => {
+      const out: string[] = [];
+      const code = await runCli(["docs", "check", "--strict"], { cwd: repo, env: {}, out: (s) => out.push(s), err: (s) => out.push(s), echoRuns: false });
+      return { code, text: out.join("\n") };
+    };
+    const advised = await run();
+    expect(advised.text).toContain("Docs: nothing broken.");
+    expect(advised.text).toMatch(/Advice \(never fails the check\):[\s\S]*docs\/parser\.md: grew/);
+    expect(advised.text).toMatch(/Advice \(never fails the check\):[\s\S]*docs\/orphan\.md: no hub links/);
+    expect(advised.code).toBe(0);
+    write(repo, "README.md", "# App\n\nSee [the parser](docs/parser.md) and [gone](docs/gone.md).\n");
+    commit(repo);
+    const broken = await run();
+    expect(broken.text.split("\n")[0]).toContain("docs/gone.md");
+    expect(broken.code).toBe(1);
+  });
+
+  it("a project's own docs.maxLines cap still fails, as it chose (#140)", () => {
+    const repo = repoWithDocs();
+    write(repo, "docs/parser.md", "# Parser\n" + "detail\n".repeat(30));
+    commit(repo);
+    const found = checkSizes(repo, docsConfig({ maxLines: { "docs/**": 10 } }));
+    expect(blockingDocFindings(found)).toMatchObject([{ file: "docs/parser.md", message: expect.stringContaining("cap of 10") }]);
   });
 });

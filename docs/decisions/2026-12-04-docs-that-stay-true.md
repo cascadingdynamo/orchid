@@ -43,8 +43,16 @@ Orchid's `orchid docs` carries this over, for any project:
 - **Where it applies.** The done gate's `docs` gate warns by default (WARN_BY_DEFAULT) when the
   branch changed covered code without its doc. Workers get one nudge per area before editing
   covered code. `orchid docs check` warns and exits 0 unless `--strict`. The `docs-check`
-  standard now runs these reference and orphan checks.
+  standard now runs these reference and orphan checks (since #140, references only).
 - **Orchid's own docs.** The README is now a hub with a quickstart; the rest moved into
   `docs/guide/` topic files, mapped in `docs/doc-map.json`. A test runs `orchid docs check
   --strict` on this repository. The check found one real stale line on its first run
   (ROADMAP.md named an `orchid plan sync` that was never built).
+
+## Amended 2026-12-07: only correctness fails (#140)
+
+`--strict`, the test, CI and `release.requireFreshDocs` used to fail on every finding, so size
+did block despite the rule above. Now only correctness fails: broken references, out-of-date
+generated sections, decision topics and frontmatter, missing descriptions, and caps a project
+set in `docs.maxLines`. Code touched without its doc, staleness, orphans, long sections and
+growth print as advice. Size never blocks is now true.

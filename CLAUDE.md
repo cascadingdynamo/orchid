@@ -32,7 +32,7 @@ behaviour: `orchid docs find <topic>` returns only the matching sections.
 - Record every design decision or deviation from the plan as its own file in docs/decisions/
   (`orchid adr add`, or by hand with a `description:` line), with the date and the reason.
 - README.md and CLAUDE.md are hubs: new detail goes in a `docs/guide/` topic file linked from
-  the README and mapped in `docs/doc-map.json`. `orchid docs check` must pass (a test runs it);
+  the README and mapped in `docs/doc-map.json`. `orchid docs check` must pass on correctness (a test runs it; its advice never fails);
   `orchid docs gen` refreshes the generated sections.
 - Update ROADMAP.md when a phase's status changes. Commit after each working step.
 - Claude Code hook names and payloads, and the Agent SDK API, change between releases.

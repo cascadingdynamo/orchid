@@ -33,7 +33,16 @@ export interface DocFinding {
   file: string;
   line?: number;
   message: string;
+  /** Advice prints but never fails a check, the test, CI or a release (#140). Unset: the docs are wrong. */
+  advice?: boolean;
 }
+
+/**
+ * Only correctness fails: broken references, out-of-date generated sections, decision frontmatter
+ * and topics, missing descriptions, and a project's own `docs.maxLines` caps. Size growth, long
+ * sections, staleness, orphans and code touched without its docs are advice (#140).
+ */
+export const blockingDocFindings = (found: DocFinding[]) => found.filter((f) => !f.advice);
 
 export const formatDocFinding = (f: DocFinding) => `${f.file}${f.line ? `:${f.line}` : ""}: ${f.message}`;
 
@@ -132,6 +141,7 @@ export function touchedWithoutDocs(root: string, areas: DocArea[], base?: string
     if (!code.length || changed.some((f) => ownsPath(area.docs, f))) continue;
     out.push({
       check: "touched",
+      advice: true,
       file: area.docs[0] ?? area.name,
       message: `"${area.name}" code changed (${code.slice(0, 3).join(", ")}${code.length > 3 ? ", ..." : ""}) but none of its docs (${area.docs.join(", ")}). Update one, or add a commit trailer "Docs: unaffected — <reason>".`,
     });
@@ -161,7 +171,7 @@ export function staleDocs(root: string, areas: DocArea[], config: DocsConfig): (
         .filter(Boolean)
         .filter((t) => Number(t) > verifiedAt).length;
       if (commits >= config.staleAfterCommits) {
-        out.push({ check: "stale", file: doc, area: area.name, commits, message: `${commits} commits to "${area.name}" code since this doc last changed or was verified. Update it, then \`orchid docs verify ${doc}\`.` });
+        out.push({ check: "stale", advice: true, file: doc, area: area.name, commits, message: `${commits} commits to "${area.name}" code since this doc last changed or was verified. Update it, then \`orchid docs verify ${doc}\`.` });
       }
     }
   }
@@ -353,6 +363,7 @@ export function checkSizes(root: string, config: DocsConfig, base?: string): Doc
       const pct = Math.round(((g.now - g.before!) / g.before!) * 100);
       out.push({
         check: "size",
+        advice: true,
         file: doc,
         message: ownsPath(config.hubs, doc)
           ? `grew ${pct}% on this branch (${g.before} → ${g.now} lines). It is a hub: hubs link, they do not grow. Move the new part into a topic file (docs/guide/<topic>.md), link it from here and map it.`
@@ -392,8 +403,8 @@ export function checkOrphans(root: string, config: DocsConfig, areas: DocArea[])
   const out: DocFinding[] = [];
   for (const doc of git(root, "ls-files", "docs/*.md", "docs/**/*.md").split("\n").filter(Boolean)) {
     if (ownsPath(config.hubs, doc) || ownsPath(config.history, doc) || doc.startsWith("docs/generated/")) continue;
-    if (!reached.has(doc)) out.push({ check: "orphan", file: doc, message: "no hub links to it. Link it from a hub, merge it into another doc, or delete it." });
-    else if (areas.length && !ownsPath(mapped, doc)) out.push({ check: "orphan", file: doc, message: "no area maps it (docs.map or docs/doc-map.json). Map it, merge it, or delete it." });
+    if (!reached.has(doc)) out.push({ check: "orphan", advice: true, file: doc, message: "no hub links to it. Link it from a hub, merge it into another doc, or delete it." });
+    else if (areas.length && !ownsPath(mapped, doc)) out.push({ check: "orphan", advice: true, file: doc, message: "no area maps it (docs.map or docs/doc-map.json). Map it, merge it, or delete it." });
   }
   return out;
 }
@@ -464,7 +475,7 @@ export function checkDocs(root: string, config: DocsConfig, ctx: ReferenceContex
   const areas = docAreas(root, config);
   return [
     ...touchedWithoutDocs(root, areas, ctx.base),
-    ...staleDocs(root, areas, config).map(({ check, file, message }) => ({ check, file, message })),
+    ...staleDocs(root, areas, config).map(({ check, file, message, advice }) => ({ check, file, message, advice })),
     ...checkReferences(root, config, ctx),
     ...(ctx.generators ? checkGenerated(root, config, ctx.generators) : []),
     ...checkOrphans(root, config, areas),

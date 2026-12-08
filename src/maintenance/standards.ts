@@ -7,7 +7,7 @@ import type { OrchidConfig } from "../config.js";
 import { ownsPath } from "../streams/next.js";
 import { checkVersioning } from "../release/release.js";
 import { realShell } from "../update/update.js";
-import { checkOrphans, checkReferences, docAreas } from "../docs/docs.js";
+import { blockingDocFindings, checkReferences } from "../docs/docs.js";
 
 /**
  * Common standard checks, as presets any project can turn on (`standards` in the config):
@@ -54,10 +54,9 @@ function mergeBase(cwd: string, base?: string): string | undefined {
   return undefined;
 }
 
-/** References in the docs that point at nothing, and orphan docs (the full set is `orchid docs check`). */
+/** References in the docs that point at nothing (the full set is `orchid docs check`). Orphans are advice there, so not a failing standard (#140). */
 export function docsCheck(root: string, config: Pick<OrchidConfig, "docs">): StandardFinding[] {
-  const areas = docAreas(root, config.docs);
-  return [...checkReferences(root, config.docs), ...checkOrphans(root, config.docs, areas)].map((f) => ({ standard: "docs-check", file: f.file, message: `${f.line ? `line ${f.line}: ` : ""}${f.message}` }));
+  return blockingDocFindings(checkReferences(root, config.docs)).map((f) => ({ standard: "docs-check", file: f.file, message: `${f.line ? `line ${f.line}: ` : ""}${f.message}` }));
 }
 
 /** Every registry entry needs its kit's tests: `tests` with {name} replaced by the file's base name. */

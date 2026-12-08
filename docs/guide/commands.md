@@ -117,7 +117,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid goal list`: The release goals, who set each, and Orchid's precision (how much of what it found itself was worth fixing).
 - `orchid goal drop <name>`: Owner only: drop a release goal. New work for it waits in Next release.
 - `orchid docs`: Doc staleness and size: covered code, references, generated sections, last-verified markers.
-- `orchid docs check`: Flag docs whose code moved on, references to nothing, out-of-date generated sections, orphans and hubs that grew.
+- `orchid docs check`: Flag references to nothing, out-of-date generated sections, decision frontmatter and missing descriptions; print advice on docs whose code moved on, orphans and growth.
 - `orchid docs find <topic>`: Only the doc sections about a topic, with their file and lines; never whole files. For agents: read this instead of a long explainer.
 - `orchid docs gen`: Rewrite the generated sections (<!-- orchid:generated commands|config|skills -->).
 - `orchid docs verify <files>`: Mark docs as checked against their code today (<!-- orchid:verified YYYY-MM-DD -->). Commit them.

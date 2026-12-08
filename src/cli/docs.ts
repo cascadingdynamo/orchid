@@ -7,7 +7,7 @@ import { DEFAULT_CONFIG, loadConfig } from "../config.js";
 import { agentPath } from "../authority/index.js";
 import { projectPaths } from "../ledger/project.js";
 import { decisionIndex, docIndex, findSections } from "../docs/lean.js";
-import { checkDocs, docAreas, formatDocFinding, markVerified, regenerate, sizeReport, type Generators } from "../docs/docs.js";
+import { blockingDocFindings, checkDocs, docAreas, formatDocFinding, markVerified, regenerate, sizeReport, type Generators } from "../docs/docs.js";
 import { loadCatalog } from "../reuse/catalog.js";
 import { orchidRoot } from "../update/update.js";
 import type { CliDeps } from "./app.js";
@@ -97,10 +97,10 @@ export function registerDocsCommands(program: Command, deps: CliDeps, setExit: (
   const docs = program.command("docs").description("Doc staleness and size: covered code, references, generated sections, last-verified markers.");
   docs
     .command("check", { isDefault: true })
-    .description("Flag docs whose code moved on, references to nothing, out-of-date generated sections, orphans and hubs that grew.")
+    .description("Flag references to nothing, out-of-date generated sections, decision frontmatter and missing descriptions; print advice on docs whose code moved on, orphans and growth.")
     .option("--base <ref>", "compare with this ref (default: main or master)")
     .option("--json", "print JSON")
-    .option("--strict", "exit 1 on any finding (for CI); by default it only warns")
+    .option("--strict", "exit 1 on a correctness finding (for CI); advice never fails")
     .action((opts: { base?: string; json?: boolean; strict?: boolean }) => {
       const root = gitRoot(deps.cwd);
       const config = loadConfig(root);
@@ -112,9 +112,14 @@ export function registerDocsCommands(program: Command, deps: CliDeps, setExit: (
         symbols: catalog?.source === "typescript" ? new Set(catalog.entries.map((e) => e.name)) : undefined,
         generators: generators(program, () => gitRoot(deps.cwd)),
       });
+      const broken = blockingDocFindings(found);
+      const advice = found.filter((f) => f.advice);
       if (opts.json) deps.out(JSON.stringify(found, null, 2));
-      else deps.out(found.length ? found.map(formatDocFinding).join("\n") : "Docs: nothing stale, broken or overgrown.");
-      if (found.length && opts.strict) setExit(1);
+      else {
+        deps.out(broken.length ? broken.map(formatDocFinding).join("\n") : "Docs: nothing broken.");
+        if (advice.length) deps.out(`Advice (never fails the check):\n${advice.map((f) => `- ${formatDocFinding(f)}`).join("\n")}`);
+      }
+      if (broken.length && opts.strict) setExit(1);
     });
   docs
     .command("find <topic...>")

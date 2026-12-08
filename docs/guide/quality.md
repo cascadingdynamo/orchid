@@ -87,7 +87,12 @@ handoffs list "Redo-better candidates".
 
 ## Docs that stay true
 
-`orchid docs check` finds docs that drifted from the code:
+`orchid docs check` finds docs that drifted from the code. Only correctness fails it (in the
+test, CI and releases): broken references, out-of-date generated sections, decision topics and
+frontmatter, missing descriptions, and a project's own `docs.maxLines` caps. Code touched
+without its doc, staleness, orphans, long sections and growth print as advice and never fail
+(#140).
+
 
 - **Covered code.** A doc says what it covers with `<!-- orchid:covers src/parser/** -->`, or
   in `docs.map`, or in `docs/doc-map.json`. A branch that changes covered code without
@@ -111,7 +116,7 @@ handoffs list "Redo-better candidates".
   files instead of growing. A doc no hub links to is an orphan. A doc that grew by more than a
   quarter on a branch gets advice: split it, summarise it into an index, or archive what
   shipped. `orchid docs size` prints the report. A project can still set caps in
-  `docs.maxLines`.
+  `docs.maxLines`, and those caps do fail the check, since the project chose them.
 
 ## Visual identity
 

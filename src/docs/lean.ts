@@ -170,13 +170,13 @@ export function checkStructure(root: string, config: DocsConfig): DocFinding[] {
       for (const s of sections(text)) {
         const own = s.ownLines - generated.reduce((n, [a, b]) => n + Math.max(0, Math.min(b, s.start + s.ownLines) - Math.max(a, s.start) + 1), 0);
         if (own > config.sectionLines) {
-          out.push({ check: "structure", file, line: s.start, message: `the section "${s.heading}" runs ${own} lines with no subheading. Split it under subheadings so a reader can fetch only the part it needs.` });
+          out.push({ check: "structure", advice: true, file, line: s.start, message: `the section "${s.heading}" runs ${own} lines with no subheading. Split it under subheadings so a reader can fetch only the part it needs.` });
         }
       }
     }
     const dated = text.split("\n").filter((l) => /^#{1,3}\s+\d{4}-\d{2}-\d{2}\b/.test(l));
     if (dated.length > 1 && (file.startsWith(`${config.decisions}/`) || /(^|\/)decisions\.md$/.test(file))) {
-      out.push({ check: "structure", file, message: `${dated.length} decisions in one file. Keep one decision per file in ${config.decisions}/, so each is read alone (\`orchid adr add\` writes them that way).` });
+      out.push({ check: "structure", advice: true, file, message: `${dated.length} decisions in one file. Keep one decision per file in ${config.decisions}/, so each is read alone (\`orchid adr add\` writes them that way).` });
     }
   }
   out.push(...checkDecisions(root, config));

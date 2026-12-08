@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import type { Command } from "commander";
 import { loadConfig, type OrchidConfig } from "../config.js";
-import { checkDocs } from "../docs/docs.js";
+import { blockingDocFindings, checkDocs } from "../docs/docs.js";
 import type { Project } from "../ledger/project.js";
 import { checkVersioning, planRelease, runRelease, type IssueRef, type ReleaseOverride } from "../release/release.js";
 import { completeReleases, pendingReleases, releaseInFlight } from "../release/through-pr.js";
@@ -54,17 +54,15 @@ function releaseLedger(ctx: Ctx) {
   }
 }
 
-/** The release gate's doc check: staleness, broken references and generated sections, not size or orphans. */
+/** The release gate's doc check: correctness findings only, never advice (#140). */
 export function releaseDocProblems(program: Command, root: string, config: OrchidConfig) {
   const catalog = loadCatalog(path.join(root, ".orchid"));
-  return checkDocs(root, config.docs, {
+  return blockingDocFindings(checkDocs(root, config.docs, {
     commands: new Set(commandPaths(program).map((c) => c.path)),
     configKeys: configKeys(),
     symbols: catalog?.source === "typescript" ? new Set(catalog.entries.map((e) => e.name)) : undefined,
     generators: generators(program, () => root),
-  })
-    .filter((f) => f.check === "stale" || f.check === "reference" || f.check === "generated")
-    .map((f) => ({ file: f.file, message: f.message }));
+  })).map((f) => ({ file: f.file, message: f.message }));
 }
 
 function override(opts: { version?: string; bump?: string; pre?: string }): ReleaseOverride {

@@ -131,9 +131,7 @@ describe("standard checks", () => {
       "CLAUDE.md: line 1: path does not exist: `src/ghost.ts`",
       "docs/a.md: line 1: broken link: missing.md",
       "docs/a.md: line 1: broken link, no heading for #top: #top",
-      "docs/a.md: no hub links to it. Link it from a hub, merge it into another doc, or delete it.",
-      "docs/b.md: no hub links to it. Link it from a hub, merge it into another doc, or delete it.",
-    ]);
+    ]); // Orphans are advice in `orchid docs check`, so not a failing standard (#140).
     expect(contractKits(repo, [{ registry: "src/providers/**", tests: "test/contracts/{name}.test.ts" }]).map((f) => f.file)).toEqual(["src/providers/beta.ts"]);
 
     git(repo, "checkout", "-q", "-b", "feat/x");
