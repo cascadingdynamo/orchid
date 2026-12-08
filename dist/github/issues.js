@@ -1,5 +1,4 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { execRunner } from "../forge/cli.js";
 import { foundBy } from "../direction/record.js";
 /** Whether a forge CLI's failure (gh, glab, tea) means the thing does not exist (HTTP 404), not that the forge can't be reached. */
 export function isNotFound(err) {
@@ -45,18 +44,18 @@ export const EPIC_LABEL = "orchid:epic";
  */
 export const NOT_TASK_LABELS = new Set([ADR_LABEL, EPIC_LABEL, "epic"]);
 const STATUS_LABELS = { running: "orchid:running", blocked: "orchid:blocked" };
-/** The `gh` CLI's REST access. `gh` handles the login, so Orchid stores no GitHub token. */
+/** The `gh` CLI's REST access, through the forge helper (src/forge/cli.ts), which supplies the login. */
 export class GhIssueSource {
     repo;
     gh;
-    run = promisify(execFile);
-    constructor(repo, gh = "gh") {
+    run;
+    constructor(repo, gh = "gh", run = execRunner) {
         this.repo = repo;
         this.gh = gh;
+        this.run = run;
     }
-    async api(args) {
-        const { stdout } = await this.run(this.gh, ["api", ...args], { maxBuffer: 20 * 1024 * 1024 });
-        return stdout;
+    api(args) {
+        return this.run(this.gh, ["api", ...args]);
     }
     async list(label) {
         const out = [];
@@ -155,7 +154,7 @@ export class GhIssueSource {
         let login = null;
         let scopes = [];
         try {
-            const { stdout } = await this.run(this.gh, ["api", "-i", "user"], { maxBuffer: 5 * 1024 * 1024 });
+            const stdout = await this.run(this.gh, ["api", "-i", "user"]);
             const header = /^x-oauth-scopes:\s*(.*)$/im.exec(stdout)?.[1] ?? "";
             scopes = header.split(",").map((x) => x.trim()).filter(Boolean);
             login = /"login":\s*"([^"]+)"/.exec(stdout)?.[1] ?? null;

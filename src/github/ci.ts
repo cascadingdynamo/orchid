@@ -1,5 +1,4 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { execRunner, type CliRunner } from "../forge/cli.js";
 
 /**
  * CI as done-evidence (research round 2). The checks GitHub ran on a commit become an
@@ -31,15 +30,16 @@ export interface CiSource {
 }
 
 export class GhCiSource implements CiSource {
-  private readonly run = promisify(execFile);
-  constructor(private readonly repo: string, private readonly gh = "gh") {}
+  constructor(
+    private readonly repo: string,
+    private readonly gh = "gh",
+    private readonly run: CliRunner = execRunner,
+  ) {}
 
   async checkRuns(sha: string): Promise<CheckRun[]> {
     const out: CheckRun[] = [];
     for (let page = 1; page <= 5; page++) {
-      const { stdout } = await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/commits/${sha}/check-runs`, "-f", "per_page=100", "-f", `page=${page}`], {
-        maxBuffer: 20 * 1024 * 1024,
-      });
+      const stdout = await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/commits/${sha}/check-runs`, "-f", "per_page=100", "-f", `page=${page}`]);
       const body = JSON.parse(stdout) as { check_runs: { id?: number; name: string; status: string; conclusion: string | null; html_url?: string }[] };
       out.push(...body.check_runs.map((c) => ({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url })));
       if (body.check_runs.length < 100) break;
@@ -50,7 +50,7 @@ export class GhCiSource implements CiSource {
   async failures(sha: string): Promise<CiFailure[]> {
     const out: CiFailure[] = [];
     for (const run of (await this.checkRuns(sha)).filter((r) => r.status === "completed" && !PASSING.has(r.conclusion ?? "") && r.id)) {
-      const { stdout } = await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/check-runs/${run.id}/annotations`, "-f", "per_page=100"], { maxBuffer: 20 * 1024 * 1024 });
+      const stdout = await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/check-runs/${run.id}/annotations`, "-f", "per_page=100"]);
       const rows = JSON.parse(stdout) as { path?: string; title?: string | null; message?: string | null; annotation_level?: string }[];
       for (const a of rows.filter((x) => x.annotation_level === "failure")) out.push({ path: a.path, title: a.title ?? undefined, message: a.message ?? undefined, url: run.url });
     }
