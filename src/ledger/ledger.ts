@@ -191,6 +191,8 @@ export interface SessionRow {
   tokens_at_end: number | null;
   compactions: number;
   source: string | null;
+  /** The session's estimated API spend so far (#142), whatever the billing; null before its first turn. */
+  cost_usd: number | null;
 }
 
 export interface RegisterAgentInput {
@@ -704,6 +706,21 @@ export class Ledger {
       this.event("session.compacted", { id, pre_tokens: preTokens ?? null });
       return this.getSession(id)!;
     })();
+  }
+
+  /** The session's estimated spend so far, in USD (src/streams/spend.ts). */
+  setSessionCost(id: string, usd: number): void {
+    if (!this.getSession(id)) this.db.prepare("INSERT INTO sessions (id, started_at) VALUES (?, ?)").run(id, this.ts());
+    this.db.prepare("UPDATE sessions SET cost_usd = ? WHERE id = ?").run(usd, id);
+  }
+
+  /** The project's estimated API spend in `month` (YYYY-MM, UTC), in USD. */
+  apiSpent(month: string): number {
+    return Number(this.getSetting(`api.spent.${month}`) ?? 0) || 0;
+  }
+
+  addApiSpent(month: string, usd: number): void {
+    this.setSetting(`api.spent.${month}`, String(this.apiSpent(month) + usd));
   }
 
   getSession(id: string): SessionRow | undefined {

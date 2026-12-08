@@ -1,0 +1,68 @@
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { Account } from "../../src/streams/account.js";
+import { monthOf, nextMonthStart, recordSpend } from "../../src/streams/spend.js";
+import { onCleanup, tempDir, tempRepo, testProject } from "../helpers.js";
+
+function openAccount(): Account {
+  const a = new Account(path.join(tempDir(), "account.db"));
+  onCleanup(() => a.close());
+  return a;
+}
+
+describe("API spend (#142)", () => {
+  it("names the calendar month in UTC and finds the start of the next one", () => {
+    expect(monthOf(Date.parse("2026-12-31T23:59:59Z"))).toBe("2026-12");
+    expect(monthOf(Date.parse("2027-01-01T00:00:00Z"))).toBe("2027-01");
+    expect(new Date(nextMonthStart(Date.parse("2026-12-08T10:00:00Z"))).toISOString()).toBe("2027-01-01T00:00:00.000Z");
+    expect(new Date(nextMonthStart(Date.parse("2027-02-28T23:00:00Z"))).toISOString()).toBe("2027-03-01T00:00:00.000Z");
+  });
+
+  it("the ledger keeps a session's cost and the project's spend per month", () => {
+    const { ledger } = testProject(tempRepo());
+    ledger.startSession("s1", "startup");
+    ledger.setSessionCost("s1", 1.25);
+    expect(ledger.getSession("s1")!.cost_usd).toBe(1.25);
+    expect(ledger.apiSpent("2026-12")).toBe(0);
+    ledger.addApiSpent("2026-12", 0.5);
+    ledger.addApiSpent("2026-12", 0.25);
+    ledger.addApiSpent("2027-01", 2);
+    expect(ledger.apiSpent("2026-12")).toBe(0.75);
+    expect(ledger.apiSpent("2027-01")).toBe(2);
+  });
+
+  it("the account adds each project's month and sums them", () => {
+    const a = openAccount();
+    a.addSpend("/p/a", "2026-12", 1);
+    a.addSpend("/p/a", "2026-12", 0.5);
+    a.addSpend("/p/b", "2026-12", 2);
+    a.addSpend("/p/b", "2026-11", 9);
+    expect(a.spent("2026-12")).toBe(3.5);
+    expect(a.spent("2026-12", "/p/a")).toBe(1.5);
+    expect(a.spent("2026-10")).toBe(0);
+  });
+
+  it("records the change in a process's running total, and a lower total as a new count", () => {
+    const { ledger, paths } = testProject(tempRepo());
+    const account = openAccount();
+    const now = Date.parse("2026-12-08T10:00:00Z");
+    ledger.startSession("s1", "startup");
+    const last = new Map<string, number>();
+    const rec = (cost: number) => recordSpend({ ledger, account, root: paths.root, sessionId: "s1", cost, last, now });
+    expect(rec(0.5)).toBe(0.5);
+    expect(rec(0.75)).toBe(0.25);
+    // The CLI started counting again (a /clear, a crash result with zeroes): never a negative spend.
+    expect(rec(0.2)).toBe(0.2);
+    expect(rec(0)).toBe(0);
+    expect(ledger.getSession("s1")!.cost_usd).toBeCloseTo(0.95);
+    expect(ledger.apiSpent("2026-12")).toBeCloseTo(0.95);
+    expect(account.spent("2026-12")).toBeCloseTo(0.95);
+  });
+
+  it("works without an account database", () => {
+    const { ledger, paths } = testProject(tempRepo());
+    ledger.startSession("s1", "startup");
+    recordSpend({ ledger, root: paths.root, sessionId: "s1", cost: 1, last: new Map(), now: Date.parse("2026-12-08T10:00:00Z") });
+    expect(ledger.apiSpent("2026-12")).toBe(1);
+  });
+});

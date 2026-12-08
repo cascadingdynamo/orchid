@@ -1,0 +1,49 @@
+import type { Ledger } from "../ledger/ledger.js";
+import type { Account } from "./account.js";
+
+/**
+ * Estimated API spend (#142). Claude Code reports each process's running total (the SDK's
+ * total_cost_usd, an estimate, not the invoice); Orchid adds the change at every turn end to the
+ * session, the project's month and the account's month. Months are calendar months in UTC.
+ */
+
+/** The month `now` falls in, as YYYY-MM in UTC. */
+export function monthOf(now: number): string {
+  return new Date(now).toISOString().slice(0, 7);
+}
+
+/** The first moment of the month after `now`'s, UTC, in ms. */
+export function nextMonthStart(now: number): number {
+  const d = new Date(now);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+}
+
+export interface SpendInput {
+  ledger: Ledger;
+  account?: Account;
+  root: string;
+  sessionId: string;
+  /** The process's running total, as turn_end reported it. */
+  cost: number;
+  /** The last running total seen per session, kept by the caller for the life of the process. */
+  last: Map<string, number>;
+  now: number;
+}
+
+/**
+ * Record a turn's spend and return it. The running total restarts at a new process, a /clear or
+ * a crash result with zeroes; a total below the last one is a new count, so all of it is new spend.
+ */
+export function recordSpend(i: SpendInput): number {
+  const before = i.last.get(i.sessionId) ?? 0;
+  const delta = Math.max(0, i.cost >= before ? i.cost - before : i.cost);
+  i.last.set(i.sessionId, i.cost);
+  if (delta <= 0) return 0;
+  const month = monthOf(i.now);
+  i.ledger.transaction(() => {
+    i.ledger.setSessionCost(i.sessionId, (i.ledger.getSession(i.sessionId)?.cost_usd ?? 0) + delta);
+    i.ledger.addApiSpent(month, delta);
+  });
+  i.account?.addSpend(i.root, month, delta);
+  return delta;
+}

@@ -47,6 +47,7 @@ export class Account {
       CREATE TABLE IF NOT EXISTS readings (window TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS claims (root TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS spend (root TEXT NOT NULL, month TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month));
     `);
   }
 
@@ -68,6 +69,19 @@ export class Account {
   limitedUntil(now = Date.now()): string | undefined {
     const row = this.db.prepare("SELECT value FROM state WHERE key = 'limit'").get() as { value: string } | undefined;
     return row && Date.parse(row.value) > now ? row.value : undefined;
+  }
+
+  /** Add a project's estimated API spend in `month` (YYYY-MM, UTC) (#142). */
+  addSpend(root: string, month: string, usd: number): void {
+    this.db.prepare("INSERT INTO spend (root, month, usd) VALUES (?, ?, ?) ON CONFLICT(root, month) DO UPDATE SET usd = usd + excluded.usd").run(root, month, usd);
+  }
+
+  /** The account's spend in `month`, every project's added up; or one project's with `root`. */
+  spent(month: string, root?: string): number {
+    const row = (root
+      ? this.db.prepare("SELECT SUM(usd) AS usd FROM spend WHERE month = ? AND root = ?").get(month, root)
+      : this.db.prepare("SELECT SUM(usd) AS usd FROM spend WHERE month = ?").get(month)) as { usd: number | null } | undefined;
+    return row?.usd ?? 0;
   }
 
   claim(c: Omit<ProjectClaim, "updated">, now = Date.now()): void {
