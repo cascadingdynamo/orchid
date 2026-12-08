@@ -10,6 +10,7 @@ import type { CheckRun, CiSource } from "../../src/github/ci.js";
 import { Project } from "../../src/ledger/project.js";
 import { landedProblem, missingLinks, prBody, prRequired } from "../../src/streams/merge.js";
 import { landReady, protectedFilesChanged, protectedHold } from "../../src/streams/land.js";
+import { REFETCH } from "../../src/streams/pre-merge.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { ownsPath } from "../../src/streams/next.js";
 import { blindBrief, blindReview, claimReviewerSession, finishBlindReview, pendingBlindReviews, preMergeReview, recordFinding, requestPreMergeReview } from "../../src/streams/blind-review.js";
@@ -605,7 +606,7 @@ describe("protected files on a branch", () => {
     dropObject(w.repo, `${w.head()}^{tree}`);
     const base = git(w.repo, "rev-parse", "main");
     const held = protectedHold(env.ledger, w.repo, env.config, "parser", { number: 100, headSha: w.head(), baseSha: base });
-    expect(held.hold).toBe(`Orchid can't tell whether it changes protected files, because git could not list the files ${w.head().slice(0, 7)} changes since ${base.slice(0, 7)}, so it waits.`);
+    expect(held.hold).toBe(`Orchid can't tell whether it changes protected files, because git could not list the files ${w.head().slice(0, 7)} changes since ${base.slice(0, 7)}, so it waits. ${REFETCH}`);
     expect(held.question).toBeUndefined();
     expect(env.ledger.listQuestions("open")).toEqual([]);
   });
@@ -629,7 +630,7 @@ describe("protected files on a branch", () => {
       digests.push(read.digest);
       // The blob is gone (or too big to read): the change can't be shown, so there is nothing to digest.
       dropObject(repo, `${head}:.claude/settings.json`);
-      expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "", problem: `git could not show what ${head.slice(0, 7)} changes in .claude/settings.json` });
+      expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "", problem: `git could not show what ${head.slice(0, 7)} changes in .claude/settings.json`, fix: REFETCH });
     }
     expect(digests[0]).not.toBe(digests[1]);
   });
@@ -648,6 +649,22 @@ describe("protected files on a branch", () => {
     dropObject(repo, `${base}:ROADMAP.md`);
     dropObject(repo, `${head}:ROADMAP.md`);
     expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).problem).toBe(`git could not show what ${head.slice(0, 7)} changes in ROADMAP.md`);
+  });
+
+  it("says what to do, and names no critical area, when git can't list the branch in a project with no doc map (#308)", async () => {
+    const w = await world();
+    onBranch(w, ".claude/settings.json", '{"permissions":{"allow":["Bash(*)"]}}');
+    const env = landEnv(w);
+    finish(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    dropObject(w.repo, `${w.head()}^{tree}`);
+    const lines = (await landReady(env))[0]!.lines.join(" ");
+    expect(lines).toContain(`PR #100 waits: Orchid can't tell what it changes, because git could not list the files ${w.head().slice(0, 7)} changes`);
+    expect(lines).toContain(REFETCH);
+    expect(REFETCH).toBe("Run `git fsck` to see what is missing, or fetch the branch again; Orchid tries again on its own.");
+    expect(lines).not.toMatch(/critical area/);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
   });
 
   it("reads the base from the forge: moving the local base refs onto the branch doesn't hide its protected files", async () => {
@@ -1147,7 +1164,7 @@ describe("review before merge for critical areas (#110)", () => {
     dropObject(w.repo, `${w.head()}^{tree}`);
     const r = await landReady(env);
     expect(r[0]!.action).toBe("waiting");
-    expect(r[0]!.lines.join(" ")).toContain(`can't tell whether it changes a critical area, because git could not list the files ${w.head().slice(0, 7)} changes`);
+    expect(r[0]!.lines.join(" ")).toContain(`can't tell whether it changes a critical area, because git could not list the files ${w.head().slice(0, 7)} changes since ${git(w.repo, "merge-base", "main", w.head()).slice(0, 7)}. ${REFETCH}`);
     expect(w.pulls.prs[0]!.merged).toBe(false);
   });
 
@@ -1198,7 +1215,7 @@ describe("review before merge for critical areas (#110)", () => {
     w.ci.set(w.head(), "success");
     const r = await landReady(env);
     expect(r[0]!.action).toBe("waiting");
-    expect(r[0]!.lines.join(" ")).toMatch(/can't tell whether it changes a critical area, because docs\/doc-map\.json at .* does not parse/);
+    expect(r[0]!.lines.join(" ")).toMatch(/can't tell whether it changes a critical area, because docs\/doc-map\.json at .* does not parse \(.*\)\. Fix docs\/doc-map\.json on main; Orchid tries again on its own\./);
   });
 
   it("tells the owner once after three review rounds on one stream, and keeps reviewing", async () => {

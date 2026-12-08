@@ -11,7 +11,7 @@ import { consumeAnswer, isYes } from "../ledger/answers.js";
 import type { OrchidConfig } from "../config.js";
 import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStreamPr, prLinks, prRequired, remoteOf, streamTasks, syncBase, type MergeEnv, type MergeOutcome } from "./merge.js";
 import { awaitingMerge } from "./next.js";
-import { changedAgainstBase, preMergeHold, unknownChanges } from "./pre-merge.js";
+import { changedAgainstBase, preMergeHold, REFETCH, unknownChanges } from "./pre-merge.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
 
 /**
@@ -81,18 +81,18 @@ function gitOut(root: string, args: string[]): string | undefined {
 /**
  * The protected files (src/authority/paths.ts) a branch changes against its base, with why each
  * is protected, and a digest of those changes. Empty when it changes none; `problem` says why
- * the changed files can't be known (#293). With `baseSha` (the forge's head of the base) that is
+ * the changed files can't be known (#293) and `fix` what to do. With `baseSha` (the forge's head of the base) that is
  * the base, as in changedAgainstBase: the local refs are agent-writable.
  */
-export function protectedFilesChanged(root: string, config: OrchidConfig, headSha: string, baseSha?: string): { files: { path: string; why: string }[]; stat: string; digest: string; problem?: string } {
+export function protectedFilesChanged(root: string, config: OrchidConfig, headSha: string, baseSha?: string): { files: { path: string; why: string }[]; stat: string; digest: string; problem?: string; fix?: string } {
   const changed = changedAgainstBase(root, config, headSha, baseSha);
-  const problem = unknownChanges(config, headSha, changed);
-  if (problem) return { files: [], stat: "", digest: "", problem };
+  const unknown = unknownChanges(config, headSha, changed);
+  if (unknown) return { files: [], stat: "", digest: "", problem: unknown.why, fix: unknown.fix };
   const { from, names } = changed;
   if (!from) return { files: [], stat: "", digest: "" };
   // A change git can't show is never read as empty: that would digest nothing, and one yes would
   // then cover a different later change (#308). Missing blobs and files over maxBuffer land here.
-  const cantShow = (paths: string[]) => ({ files: [], stat: "", digest: "", problem: `git could not show what ${headSha.slice(0, 7)} changes in ${paths.join(", ")}` });
+  const cantShow = (paths: string[]) => ({ files: [], stat: "", digest: "", problem: `git could not show what ${headSha.slice(0, 7)} changes in ${paths.join(", ")}`, fix: REFETCH });
   const files: { path: string; why: string }[] = [];
   for (const p of names) {
     const before = fileAt(root, from, p);
@@ -128,7 +128,7 @@ const protectedKey = (stream: string) => `land.protected:${stream}`;
  */
 export function protectedHold(ledger: Ledger, root: string, config: OrchidConfig, stream: string, pr: { number: number; headSha: string; baseSha?: string }): { hold?: string; question?: number } {
   const found = protectedFilesChanged(root, config, pr.headSha, pr.baseSha);
-  if (found.problem) return { hold: `Orchid can't tell whether it changes protected files, because ${found.problem}, so it waits.` };
+  if (found.problem) return { hold: `Orchid can't tell whether it changes protected files, because ${found.problem}, so it waits. ${found.fix ?? REFETCH}` };
   if (!found.files.length) return {};
   let saved: { question: number; pr: number; digest: string } | undefined;
   try {

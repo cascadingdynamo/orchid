@@ -36,14 +36,19 @@ export function changedAgainstBase(root: string, config: OrchidConfig, headSha: 
   return { base, from, names: (diff ?? "").split("\n").filter(Boolean), ...(diff === undefined ? { diffFailed: true as const } : {}) };
 }
 
+/** What to do about a hold whose git objects can't be read (#308). */
+export const REFETCH = "Run `git fsck` to see what is missing, or fetch the branch again; Orchid tries again on its own.";
+
 /**
- * Why the files a branch changes are not known, or undefined when they are: no base, no branch
- * point, or a diff git could not list (#293). A hold that reads the changed files fails closed on it.
+ * Why the files a branch changes are not known, and what to do about it, or undefined when they
+ * are: no base, no branch point, or a diff git could not list (#293). A hold that reads the
+ * changed files fails closed on it.
  */
-export function unknownChanges(config: OrchidConfig, headSha: string, c: ReturnType<typeof changedAgainstBase>): string | undefined {
-  if (!c.base) return `there is no ${baseOf(config)} to compare it with`;
-  if (!c.from) return `where ${headSha.slice(0, 7)} left ${baseOf(config)} can't be found`;
-  if (c.diffFailed) return `git could not list the files ${headSha.slice(0, 7)} changes since ${c.from.slice(0, 7)}`;
+export function unknownChanges(config: OrchidConfig, headSha: string, c: ReturnType<typeof changedAgainstBase>): { why: string; fix: string } | undefined {
+  const base = baseOf(config);
+  if (!c.base) return { why: `there is no ${base} to compare it with`, fix: `Fetch ${base} from ${remoteOf(config)}; Orchid tries again on its own.` };
+  if (!c.from) return { why: `where ${headSha.slice(0, 7)} left ${base} can't be found`, fix: `Fetch ${base} and the branch again, or merge ${base} into the branch; Orchid tries again on its own.` };
+  if (c.diffFailed) return { why: `git could not list the files ${headSha.slice(0, 7)} changes since ${c.from.slice(0, 7)}`, fix: REFETCH };
   return undefined;
 }
 
@@ -53,7 +58,7 @@ const MAP = "docs/doc-map.json";
  * The doc map's areas at `rev`: none only when git confirms `rev` has no map; a problem when the
  * map can't be read (any other git failure) or won't parse. It fails closed.
  */
-function mapAt(root: string, rev: string): { areas: DocArea[]; problem?: string } {
+function mapAt(root: string, rev: string): { areas: DocArea[]; problem?: string; broken?: true } {
   const at = rev.slice(0, 10);
   const listed = gitOut(root, ["ls-tree", "--name-only", `${rev}^{commit}`, "--", MAP]);
   if (listed === undefined) return { areas: [], problem: `${MAP} at ${at} can't be read (git could not list ${at})` };
@@ -62,10 +67,10 @@ function mapAt(root: string, rev: string): { areas: DocArea[]; problem?: string 
   if (text === undefined) return { areas: [], problem: `${MAP} at ${at} can't be read (git could not show it)` };
   try {
     const areas = (JSON.parse(text) as { areas?: unknown }).areas ?? [];
-    if (!Array.isArray(areas)) return { areas: [], problem: `${MAP} at ${at} has no list of areas` };
+    if (!Array.isArray(areas)) return { areas: [], problem: `${MAP} at ${at} has no list of areas`, broken: true };
     return { areas: areas as DocArea[] };
   } catch (err) {
-    return { areas: [], problem: `${MAP} at ${at} does not parse (${(err as Error).message})` };
+    return { areas: [], problem: `${MAP} at ${at} does not parse (${(err as Error).message})`, broken: true };
   }
 }
 
@@ -79,16 +84,16 @@ const reviewShape = (areas: DocArea[]) => JSON.stringify(areas.filter((a) => a.r
  * is read (#110). A branch that changes a
  * `review` field (or a before-merge area's code globs) touches a critical area itself. It fails
  * closed: when the base, the branch point, the changed files or the base's map can't be read,
- * `problem` says why.
+ * `problem` says why and `fix` what to do.
  */
-export function criticalAreasTouched(root: string, config: OrchidConfig, headSha: string, baseSha: string): { from?: string; areas: string[]; problem?: string } {
-  if (!baseSha) return { areas: [], problem: `the forge's head of ${baseOf(config)} is not known` };
+export function criticalAreasTouched(root: string, config: OrchidConfig, headSha: string, baseSha: string): { from?: string; areas: string[]; problem?: string; fix?: string } {
+  if (!baseSha) return { areas: [], problem: `the forge's head of ${baseOf(config)} is not known`, fix: "Check that Orchid can reach the forge; it tries again on its own." };
   const changed = changedAgainstBase(root, config, headSha, baseSha);
   const { base, from, names } = changed;
   const unknown = unknownChanges(config, headSha, changed);
-  if (unknown || !base || !from) return { from, areas: [], problem: unknown };
+  if (unknown || !base || !from) return { from, areas: [], problem: unknown?.why, fix: unknown?.fix };
   const map = mapAt(root, base);
-  if (map.problem) return { from, areas: [], problem: map.problem };
+  if (map.problem) return { from, areas: [], problem: map.problem, fix: map.broken ? `Fix ${MAP} on ${baseOf(config)}; Orchid tries again on its own.` : REFETCH };
   const areas = map.areas.filter((a) => a.review === "before-merge" && names.some((f) => ownsPath(a.code ?? [], f))).map((a) => a.name);
   if (names.includes(MAP)) {
     const before = mapAt(root, from);
@@ -107,7 +112,12 @@ export const ROUNDS_TO_TELL = 3;
  */
 export function preMergeHold(ledger: Ledger, root: string, config: OrchidConfig, stream: string, pr: { number: number; headSha: string; baseSha: string }): string | undefined {
   const touched = criticalAreasTouched(root, config, pr.headSha, pr.baseSha);
-  if (touched.problem) return `PR #${pr.number} waits: Orchid can't tell whether it changes a critical area, because ${touched.problem}.`;
+  if (touched.problem) {
+    // A project whose map at the base names no before-merge area has no critical areas to speak of.
+    const map = mapAt(root, pr.baseSha);
+    const what = !map.problem && !map.areas.some((a) => a.review === "before-merge") ? "what it changes" : "whether it changes a critical area";
+    return `PR #${pr.number} waits: Orchid can't tell ${what}, because ${touched.problem}. ${touched.fix ?? REFETCH}`;
+  }
   if (!touched.areas.length) return undefined;
   const list = touched.areas.join(", ");
   const known = preMergeReview(ledger, stream);
