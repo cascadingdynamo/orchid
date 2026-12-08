@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -139,5 +139,21 @@ describe("orchid CLI", () => {
     await orchid(repo, "status", "--no-reconcile");
     const json = JSON.parse((await orchid(repo, "agent", "show", "w1")).out);
     expect(json.status).toBe("running");
+  });
+  it("refuses a place name with a leading dash, or one that is another stream's or the orchestrator's place", async () => {
+    const repo = tempRepo();
+    const places = `${repo}-worktrees`;
+    const dash = await orchid(repo, "stream", "open", "s0", "--branch", "feat0", "--worktree=-x");
+    expect(dash.code).toBe(1);
+    expect(existsSync(path.join(places, "-x"))).toBe(false);
+    expect((await orchid(repo, "stream", "open", "s1", "--branch", "feat1", "--worktree", "s1")).code).toBe(0);
+    const taken = await orchid(repo, "stream", "open", "s3", "--branch", "feat3", "--worktree", "s1");
+    expect(taken.code).toBe(1);
+    expect(taken.err).toMatch(/stream s1's/);
+    expect(JSON.parse((await orchid(repo, "stream", "list", "--json")).out).map((s: { id: string }) => s.id)).toEqual(["s1"]);
+    mkdirSync(path.join(places, ".orchestrator"), { recursive: true });
+    const orch = await orchid(repo, "stream", "open", "s4", "--worktree", path.join(places, ".orchestrator"));
+    expect(orch.code).toBe(1);
+    expect(orch.err).toMatch(/orchestrator's/);
   });
 });

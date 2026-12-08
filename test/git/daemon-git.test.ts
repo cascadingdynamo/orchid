@@ -75,7 +75,7 @@ describe("git Orchid aims at an agent's place", () => {
 
   it("takes only a name for a place, never a path", () => {
     const repo = tempRepo();
-    for (const bad of ["../x", "a/b", ".", "..", ".hidden", "", "x".repeat(200)]) expect(() => makePlace(repo, "worktrees", bad, { from: "HEAD" })).toThrow(/not a place name/);
+    for (const bad of ["../x", "a/b", "-x", ".", "..", ".hidden", "", "x".repeat(200)]) expect(() => makePlace(repo, "worktrees", bad, { from: "HEAD" })).toThrow(/not a place name/);
   });
 
   it("refuses to move a place into an area that is a link", () => {
