@@ -275,7 +275,10 @@ variables or loop in a separate command.
   keys of orchid.config.json, the purpose, git's config, the ledger or any file under `.orchid/`
   outside `.orchid/plans/`, `.orchid/streams/`, `.orchid/skills/drafts/` and
   `.orchid/decisions/drafts/` asks you once per PR (again only if those changes differ), with the
-  diff summary and Reject recommended. It lands only on your yes.
+  diff summary and Reject recommended. It lands only on your yes. Landing reads the diff against
+  the forge's head of the base, not the local refs an agent can move. When Orchid can't tell what
+  the branch changes (no base, no branch point, or git fails to list the files), the PR waits and
+  says why, with no question.
 
 ## Where main really is
 

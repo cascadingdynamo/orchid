@@ -175,8 +175,9 @@ head. The hold applies to `orchid stream merge` run by you too.
   the event). A finding needs a review that waits: once the review is done, it is refused.
 - A branch that changes a `review` field of `docs/doc-map.json` (or a before-merge area's code
   globs) touches a critical area itself.
-- It fails closed: when Orchid can't find the base branch, where the branch left it, or can't
-  read or parse the base's doc map, the PR waits and the reason is said once. Only a base with no
+- It fails closed: when Orchid can't find the base branch, where the branch left it, or the
+  files the branch changes (git fails to list them), or can't read or parse the base's doc map,
+  the PR waits and the reason is said once. Only a base with no
   doc map at all means no critical areas.
 - After three review rounds on one stream, the owner is told once in the stream's landing line;
   the reviews go on.

@@ -8,7 +8,7 @@ import { checksState, FakePullRequests, OPEN_THREADS } from "../../src/forge/pul
 import type { CheckRun, CiSource } from "../../src/github/ci.js";
 import { Project } from "../../src/ledger/project.js";
 import { landedProblem, missingLinks, prBody, prRequired } from "../../src/streams/merge.js";
-import { landReady } from "../../src/streams/land.js";
+import { landReady, protectedHold } from "../../src/streams/land.js";
 import { ownsPath } from "../../src/streams/next.js";
 import { blindBrief, blindReview, claimReviewerSession, finishBlindReview, pendingBlindReviews, preMergeReview, recordFinding, requestPreMergeReview } from "../../src/streams/blind-review.js";
 import { FakeIssueSource } from "../../src/github/issues.js";
@@ -108,6 +108,12 @@ async function world(config: Record<string, unknown> = {}): Promise<World> {
 }
 
 const finish = (w: World) => w.ledger().updateTask("T1", { status: "done" });
+
+/** Remove one object from the repo's store, so git commands that need it fail (#293). */
+const dropObject = (repo: string, rev: string) => {
+  const sha = git(repo, "rev-parse", rev);
+  rmSync(path.join(repo, ".git", "objects", sha.slice(0, 2), sha.slice(2)));
+};
 
 describe("orchid stream pr", () => {
   it("ends Orchid's part with \"via Orchid\" while attribution.orchid is on, and flags credit lines a switch turned off", async () => {
@@ -594,6 +600,37 @@ describe("protected files on a branch", () => {
     expect((await landReady(env))[0]!.action).toBe("merged");
   });
 
+  it("holds the PR, with no question, when git can't list what the branch changes (#293)", async () => {
+    const w = await world();
+    onBranch(w, ".claude/settings.json", '{"permissions":{"allow":["Bash(*)"]}}');
+    const env = landEnv(w);
+    finish(w);
+    await landReady(env);
+    dropObject(w.repo, `${w.head()}^{tree}`);
+    const base = git(w.repo, "rev-parse", "main");
+    const held = protectedHold(env.ledger, w.repo, env.config, "parser", { number: 100, headSha: w.head(), baseSha: base });
+    expect(held.hold).toBe(`Orchid can't tell whether it changes protected files, because git could not list the files ${w.head().slice(0, 7)} changes since ${base.slice(0, 7)}, so it waits.`);
+    expect(held.question).toBeUndefined();
+    expect(env.ledger.listQuestions("open")).toEqual([]);
+  });
+
+  it("reads the base from the forge: moving the local base refs onto the branch doesn't hide its protected files", async () => {
+    const w = await world();
+    onBranch(w, ".claude/settings.json", '{"permissions":{"allow":["Bash(*)"]}}');
+    const env = landEnv(w);
+    finish(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    // While the checks are read, an agent points both base refs at the branch's head: an empty diff.
+    w.ci.onCheck = () => {
+      git(w.repo, "update-ref", "refs/remotes/origin/main", w.head());
+      git(w.repo, "update-ref", "refs/heads/main", w.head());
+    };
+    const r = await landReady(env);
+    expect(r[0]!.lines.join(" ")).toMatch(/protected files \(\.claude\/settings\.json\)/);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+  });
+
   it("lets other keys of the config and the rest of ROADMAP.md through", async () => {
     const w = await world();
     const cfg = JSON.parse(execFileSync("git", ["-C", w.repo, "show", "main:orchid.config.json"], { encoding: "utf8" }));
@@ -1021,6 +1058,19 @@ describe("review before merge for critical areas (#110)", () => {
     const r = await landReady(env);
     expect(r[0]!.action).toBe("waiting");
     expect(r[0]!.lines.join(" ")).toMatch(/can't tell whether it changes a critical area, because docs\/doc-map\.json at .* can't be read/);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+  });
+
+  it("holds the PR when git can't list what the branch changes (#293)", async () => {
+    const w = await critical("src/authority/grant.ts");
+    const env = landEnv(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    // The head's tree is gone from the object store: the branch point is found, but the diff fails.
+    dropObject(w.repo, `${w.head()}^{tree}`);
+    const r = await landReady(env);
+    expect(r[0]!.action).toBe("waiting");
+    expect(r[0]!.lines.join(" ")).toContain(`can't tell whether it changes a critical area, because git could not list the files ${w.head().slice(0, 7)} changes`);
     expect(w.pulls.prs[0]!.merged).toBe(false);
   });
 

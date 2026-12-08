@@ -27,12 +27,24 @@ function gitOut(root: string, args: string[]): string | undefined {
  * changes since. With `baseSha` (the forge's head of the base, verifiedBase in
  * src/authority/real-base.ts) that commit is the base: the local refs are agent-writable
  * (`git update-ref`), so a check that must hold, like the pre-merge review, passes it.
+ * `diffFailed` says git found where the branch left the base but could not list its changes.
  */
-export function changedAgainstBase(root: string, config: OrchidConfig, headSha: string, baseSha?: string): { base?: string; from?: string; names: string[] } {
+export function changedAgainstBase(root: string, config: OrchidConfig, headSha: string, baseSha?: string): { base?: string; from?: string; names: string[]; diffFailed?: true } {
   const base = baseSha ?? [`refs/remotes/${remoteOf(config)}/${baseOf(config)}`, `refs/heads/${baseOf(config)}`].find((r) => gitOut(root, ["rev-parse", "--verify", "-q", r]) !== undefined);
   const from = base ? gitOut(root, ["merge-base", base, headSha])?.trim() || undefined : undefined;
-  const names = from ? (gitOut(root, ["diff", "--name-only", "--no-renames", from, headSha]) ?? "").split("\n").filter(Boolean) : [];
-  return { base, from, names };
+  const diff = from ? gitOut(root, ["diff", "--name-only", "--no-renames", from, headSha]) : "";
+  return { base, from, names: (diff ?? "").split("\n").filter(Boolean), ...(diff === undefined ? { diffFailed: true as const } : {}) };
+}
+
+/**
+ * Why the files a branch changes are not known, or undefined when they are: no base, no branch
+ * point, or a diff git could not list (#293). A hold that reads the changed files fails closed on it.
+ */
+export function unknownChanges(config: OrchidConfig, headSha: string, c: ReturnType<typeof changedAgainstBase>): string | undefined {
+  if (!c.base) return `there is no ${baseOf(config)} to compare it with`;
+  if (!c.from) return `where ${headSha.slice(0, 7)} left ${baseOf(config)} can't be found`;
+  if (c.diffFailed) return `git could not list the files ${headSha.slice(0, 7)} changes since ${c.from.slice(0, 7)}`;
+  return undefined;
 }
 
 const MAP = "docs/doc-map.json";
@@ -66,13 +78,15 @@ const reviewShape = (areas: DocArea[]) => JSON.stringify(areas.filter((a) => a.r
  * nor a moved local ref can drop the field for its own PR; the doc map is the only place the field
  * is read (#110). A branch that changes a
  * `review` field (or a before-merge area's code globs) touches a critical area itself. It fails
- * closed: when the base, the branch point or the base's map can't be read, `problem` says why.
+ * closed: when the base, the branch point, the changed files or the base's map can't be read,
+ * `problem` says why.
  */
 export function criticalAreasTouched(root: string, config: OrchidConfig, headSha: string, baseSha: string): { from?: string; areas: string[]; problem?: string } {
   if (!baseSha) return { areas: [], problem: `the forge's head of ${baseOf(config)} is not known` };
-  const { base, from, names } = changedAgainstBase(root, config, headSha, baseSha);
-  if (!base) return { areas: [], problem: `there is no ${baseOf(config)} to compare it with` };
-  if (!from) return { areas: [], problem: `where ${headSha.slice(0, 7)} left ${baseOf(config)} can't be found` };
+  const changed = changedAgainstBase(root, config, headSha, baseSha);
+  const { base, from, names } = changed;
+  const unknown = unknownChanges(config, headSha, changed);
+  if (unknown || !base || !from) return { from, areas: [], problem: unknown };
   const map = mapAt(root, base);
   if (map.problem) return { from, areas: [], problem: map.problem };
   const areas = map.areas.filter((a) => a.review === "before-merge" && names.some((f) => ownsPath(a.code ?? [], f))).map((a) => a.name);

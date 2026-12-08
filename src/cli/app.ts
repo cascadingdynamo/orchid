@@ -1450,7 +1450,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const branch = env.ledger.getStream(name)?.branch;
       const head = pr.headSha ?? (branch ? `refs/heads/${branch}` : undefined);
       const guarded = head ? protectedHold(env.ledger, env.root, env.config, name, { number: pr.number, headSha: head }) : {};
-      if (guarded.hold) deps.err(`PR #${pr.number} changes protected files: ${guarded.hold}`);
+      if (guarded.hold) deps.err(`PR #${pr.number}: ${guarded.hold}`);
       deps.out(`${created ? "Opened" : "Updated"} PR #${pr.number} for ${name}: ${pr.url}`);
     });
 
