@@ -8,6 +8,7 @@ import { Project, projectPaths } from "../../src/ledger/project.js";
 import { restrictedTier, runsProjectCode } from "../../src/supervisor/restricted.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { agentSocketPath } from "../../src/daemon/rpc.js";
 import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 
 const supported = { supported: true, missing: [] };
@@ -318,7 +319,8 @@ describe("one session's sandbox (#106)", () => {
     const plan = sandboxPlan(input);
     expect(plan.settings!.filesystem.allowWrite).toEqual(expect.arrayContaining([path.join(t.wt, "A"), path.join(t.wt, "B"), path.join(t.wt, ".agent-cache"), "/tmp"]));
     expect(plan.settings!.filesystem.denyRead).not.toContain(t.run);
-    expect(plan.settings!.network.allowUnixSockets).toEqual([path.join(t.root, ".orchid", "run", "agent.sock")]);
+    // The daemon's shared socket: .orchid/run/agent.sock, or on Windows a named pipe.
+    expect(plan.settings!.network.allowUnixSockets).toEqual([agentSocketPath(t.root)]);
     expect(plan.env.TMPDIR).toBeUndefined();
   });
 });
