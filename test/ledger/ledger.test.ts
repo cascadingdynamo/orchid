@@ -133,3 +133,14 @@ describe("transactions", () => {
     expect(ledger.listEvents()).toHaveLength(0);
   });
 });
+
+describe("listEvents filters", () => {
+  it("an empty kind means no filter, as before #248", () => {
+    const ledger = testLedger(path.join(tempDir(), "orchid.db"));
+    ledger.logEvent("note.a", { task: "T1" });
+    ledger.logEvent("note.b", { task: "T2" });
+    expect(ledger.listEvents({ kind: "" }).map((e) => e.kind)).toEqual(["note.a", "note.b"]);
+    expect(ledger.listEvents({ kind: "note.b" }).map((e) => e.kind)).toEqual(["note.b"]);
+    expect(ledger.listEvents({ kind: "", task: "T1" }).map((e) => e.kind)).toEqual(["note.a"]);
+  });
+});

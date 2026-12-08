@@ -1037,8 +1037,10 @@ export class Ledger {
    */
   listEvents(options: { kind?: string; limit?: number; task?: string } = {}): LedgerEvent[] {
     const limit = options.limit ?? 100;
-    const where = [options.kind !== undefined ? "kind = ?" : "", options.task !== undefined ? "(CASE WHEN json_valid(payload) THEN json_extract(payload, '$.task') END) = ?" : ""].filter(Boolean);
-    const params = [options.kind, options.task].filter((x): x is string => x !== undefined);
+    // An empty kind means no filter, as it always has.
+    const kind = options.kind || undefined;
+    const where = [kind !== undefined ? "kind = ?" : "", options.task !== undefined ? "(CASE WHEN json_valid(payload) THEN json_extract(payload, '$.task') END) = ?" : ""].filter(Boolean);
+    const params = [kind, options.task].filter((x): x is string => x !== undefined);
     const rows = this.db.prepare(`SELECT * FROM events ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`).all(...params, limit) as (Omit<LedgerEvent, "payload"> & { payload: string })[];
     return rows.map((row) => ({ ...row, payload: JSON.parse(row.payload) })).reverse();
   }
