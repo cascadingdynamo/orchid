@@ -149,7 +149,7 @@ and `env cd` are programs that move nothing (#180).
   build the address at run time and still connect. The real barrier is the dashboard itself: the
   page carries no secret, and its state button acts only for a browser holding the cookie from a
   one-time link kept in a file only you can read ([the dashboard](dashboard.md#opening-it)).
-- Reading your logins and Orchid's own folder (the secrets file and the dashboard's link file):
+- Reading your logins and Orchid's own folder (the secrets file, the dashboard's link file and its setting with the access key's hash):
   a Read, Glob or Grep call, or a Bash command that names such a path, in every mode. Orchid's
   folder counts wherever it is: `~/.config/orchid`, `$XDG_CONFIG_HOME/orchid` and
   `%APPDATA%\orchid`. The sandbox denies the same list ([The agent sandbox](sandbox.md)).
@@ -389,7 +389,7 @@ no agents unless you choose restricted mode, and says so on every start.
 Native Windows has no agent sandbox, so agents run in restricted mode: Orchid refuses tool calls
 before they run, but nothing at the operating system level stops a program. The refusals above
 still apply to agents' own tool calls, the reads of your logins and Orchid's folder included.
-Orchid's private files (the secrets file, the dashboard's link file) get an ACL for your account
+Orchid's private files (the secrets file, the dashboard's link file and setting) get an ACL for your account
 alone, which keeps other accounts out. Agents run as you, so it does not stop them, nor any other
 program running as you: such a program can read the link file. Native Windows is not the
 recommended setup; run Orchid under WSL2, which has the sandbox.

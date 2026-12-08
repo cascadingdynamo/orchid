@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { ownerIdle, ownerResume } from "./actors/index.js";
@@ -14,8 +14,28 @@ import type { LoginKind } from "./supervisor/auth.js";
 import { DASHBOARD_PORT_SETTING } from "./hooks/dashboard-guard.js";
 import { existsSync } from "node:fs";
 import { LINK_MS, linkRequestFile, readLiveLink, removeFile, writeLinkFile } from "./dashboard-link.js";
+import {
+  clearedCookie,
+  cookieValue,
+  keyMatches,
+  localRequest,
+  LoginLimiter,
+  loopbackHost,
+  overHttps,
+  readableHost,
+  sameOrigin,
+  sameSecret,
+  sessionCookie,
+  Sessions,
+  type Session,
+  type StoredKey,
+} from "./dashboard-access.js";
+import { renderLoginPage, type LoginNotice } from "./dashboard-login.js";
+import { loopbackBind, NO_KEY_REFUSAL } from "./dashboard-settings.js";
 
 export { LINK_MS };
+export { localRequest, loopbackHost, readableHost } from "./dashboard-access.js";
+export { MAX_SESSIONS, SESSION_IDLE_MS, SESSION_MS } from "./dashboard-access.js";
 
 export interface DashboardOptions {
   /** Stop Orchid: the same sequence as Ctrl+C (stop agents, save, exit). Without it the page offers no Stop. */
@@ -35,8 +55,14 @@ export interface DashboardOptions {
   requestPollMs?: number;
   /** How Claude Code is logged in, for the health badges (src/dashboard-view.ts); a function is asked on each build. */
   login?: LoginKind | (() => LoginKind | undefined);
-  /** Other names the page may be read by, such as a Tailscale name (`--dashboard-host`). Read-only. */
+  /** Other names the page may be read by, such as a Tailscale name (`--dashboard-host`, or the setting's hosts). */
   allowHosts?: string[];
+  /**
+   * The access key's hash (src/dashboard-settings.ts). With it, every request not from this
+   * machine's own browser signs in at /login first; without it, Orchid refuses to listen beyond
+   * 127.0.0.1.
+   */
+  accessKey?: StoredKey;
   /** The clock, for tests. */
   now?: () => number;
 }
@@ -47,11 +73,7 @@ const ACTIONS = ["idle", "active", "stop"] as const;
 type Action = (typeof ACTIONS)[number];
 const TEXT = "text/plain; charset=utf-8";
 const MAX_BODY = 4096;
-/** A session ends 12 hours after the link was opened, or after 2 hours without an action or a page load. */
-export const SESSION_MS = 12 * 60 * 60_000;
-export const SESSION_IDLE_MS = 2 * 60 * 60_000;
-/** The most sessions kept; opening one more drops the oldest. */
-export const MAX_SESSIONS = 8;
+const MAX_LOGIN_BODY = 1024;
 /** What the owner line says when Orchid supervise starts a dashboard: the link itself is never printed. */
 export const LINK_READY = "Dashboard link ready: run `orchid dashboard --open`, or use Orchid dashboard in your app menu.";
 const SESSION_ENDED = "Your session ended. Open the dashboard again from the app menu.";
@@ -73,8 +95,10 @@ export function printDashboardLink(): boolean {
 
 /**
  * The status page (docs/decisions/2026-12-07-dashboard-redesign.md). It binds to 127.0.0.1 by
- * default; to reach it from your phone, put it behind Tailscale (for example `tailscale serve
- * 7420`) and name it with `--dashboard-host`, rather than binding to a public interface.
+ * default. Another device reaches it in one of two ways (docs/guide/dashboard.md#sharing-it-on-your-network):
+ * through a proxy on this machine (Tailscale serve, Caddy) at a name given in `allowHosts`, or
+ * bound to the network (`host` beyond loopback), which Orchid refuses unless an access key is
+ * set. With a key, everything not from this machine's own browser signs in at /login first.
  *
  * Its one control is the state button (Idle, Active, Stop). Agents run as the owner's user and can
  * reach 127.0.0.1, so no plain request may act: an action needs the session cookie a one-time link
@@ -85,10 +109,15 @@ export function printDashboardLink(): boolean {
  * SESSION_MS at most, SESSION_IDLE_MS unused. Any website open in the browser can send requests to
  * 127.0.0.1 too, so an action also needs a JSON body (a cross-site form cannot send one), no
  * foreign Origin, and this machine's loopback name with no proxy in between. Other names are
- * refused, except the allowed ones, which get the page read-only. Answering questions from the
- * page is #167.
+ * refused, except the allowed ones (and, on the network, bare IP addresses), so DNS rebinding
+ * cannot read it. A key session reads the page; acting from another device is #167, over the
+ * same sessions (src/dashboard-access.ts).
  */
 export function startDashboard(projects: RunningProject[], port: number, host = "127.0.0.1", jobs?: JobQueue, options: DashboardOptions = {}): Promise<Server> {
+  const network = !loopbackBind(host);
+  const accessKey = options.accessKey;
+  // Beyond this machine only with a login: without one, anyone on the network could read it.
+  if (network && !accessKey) return Promise.reject(new Error(NO_KEY_REFUSAL));
   const now = options.now ?? Date.now;
   const log = options.log ?? (() => {});
   const linkMs = options.linkMs ?? LINK_MS;
@@ -98,21 +127,23 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
   const cacheMs = options.cacheMs ?? 10_000;
   /** The unused one-time code, if any, and when it stops working: one at a time, as the file holds one. */
   let pending: { code: Buffer; until: number; timer: NodeJS.Timeout } | undefined;
-  /** Sessions handed out by this start: the cookie value, when it began and when it was last used. */
-  const sessions: { value: Buffer; started: number; used: number }[] = [];
+  const sessions = new Sessions(now);
+  const limiter = new LoginLimiter(now);
   let requestTimer: NodeJS.Timeout | undefined;
   let cookieName = "orchid_dashboard";
   let address = "";
-  let cached: DashboardView | undefined;
   let interactions = 0;
-  const view = (): DashboardView => {
-    if (!cached || Date.now() - cached.builtAt >= cacheMs) cached = buildView(projects, jobs, undefined, login());
-    return cached;
-  };
-  const fresh = () => {
-    cached = undefined;
-    return view();
-  };
+  // Built at most once per cacheMs and shared by every viewer; nothing is built while no one asks.
+  const view = cachedEvery(cacheMs, () => buildView(projects, jobs, undefined, login()));
+  const status = cachedEvery(cacheMs, () => {
+    const snapshots = projects.map((p) => ({
+      name: p.entry.name,
+      supervisor: p.supervisor?.status() ?? null,
+      snapshot: p.project.snapshot().snapshot,
+      board: buildBoard(p.project.ledger, loadConfig(p.project.paths.root)),
+    }));
+    return JSON.stringify(jobs ? { projects: snapshots, queue: jobs.list() } : snapshots, null, 2);
+  });
   /** Forget the unused code and delete the link file. */
   const dropLink = () => {
     if (pending) clearTimeout(pending.timer);
@@ -135,77 +166,116 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
     removeFile(linkRequestFile(linkFile));
     if (!readLiveLink(linkFile) || !pending) link();
   };
-  /** The session the request's cookie names, judged: "ok", "ended" (it had one), or "none". */
-  const session = (req: IncomingMessage): "ok" | "ended" | "none" => {
+  /** The request's session: a live one, "ended" (its cookie names none now), or "none" (no cookie). */
+  const session = (req: IncomingMessage): Session | "ended" | "none" => {
     const given = cookieValue(req.headers.cookie, cookieName);
-    if (given === undefined) return "none";
-    const t = now();
-    for (let i = sessions.length - 1; i >= 0; i--) {
-      const s = sessions[i]!;
-      if (t - s.started >= SESSION_MS || t - s.used >= SESSION_IDLE_MS) sessions.splice(i, 1);
-    }
-    const s = sessions.find((x) => sameSecret(given, x.value));
-    if (!s) return "ended";
-    s.used = t;
-    return "ok";
+    return given === undefined ? "none" : sessions.find(given);
   };
-  const signedIn = (req: IncomingMessage) => session(req) === "ok";
+  /** Whether this machine's browser holds a session a one-time link opened: only that may act. */
+  const signedIn = (req: IncomingMessage) => {
+    const s = session(req);
+    return typeof s === "object" && s.kind === "link";
+  };
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const [url, query = ""] = (req.url ?? "/").split("?");
-    if (!readableHost(req.headers.host, allowed)) return send(res, 403, TEXT, "This page answers only at 127.0.0.1 on this machine, or at a name it was started with (--dashboard-host).");
-    if (url === "/api/action") return act(req, res);
-    if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, TEXT, "Method not allowed");
-    if (url === "/api/status") {
-      // The raw status, for tools: unchanged in shape, and built fresh.
-      const snapshots = projects.map((p) => ({
-        name: p.entry.name,
-        supervisor: p.supervisor?.status() ?? null,
-        snapshot: p.project.snapshot().snapshot,
-        board: buildBoard(p.project.ledger, loadConfig(p.project.paths.root)),
-      }));
-      return send(res, 200, "application/json", JSON.stringify(jobs ? { projects: snapshots, queue: jobs.list() } : snapshots, null, 2));
-    }
-    if (url === "/api/view") return send(res, 200, "application/json", JSON.stringify(renderRegions(view())));
+    if (!readableHost(req.headers.host, allowed, network)) return send(res, 403, TEXT, "This page answers only at 127.0.0.1 on this machine, or at a name it was set up with.");
     if (url === "/favicon.svg" || url === "/favicon.ico") {
-      res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "max-age=86400" });
+      res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "max-age=86400", "x-content-type-options": "nosniff" });
       res.end(ORCHID_FAVICON_SVG);
       return;
     }
+    if (accessKey && (url === "/login" || url === "/logout")) return url === "/login" ? loginRoute(req, res, query) : logout(req, res);
+    const local = localRequest(req);
+    // With a key, a request from anywhere but this machine's own browser needs a session first.
+    let keySession = false;
+    if (accessKey && !local) {
+      const s = session(req);
+      if (typeof s !== "object") {
+        if (url === "/" || url === "/index.html") return redirect(res, s === "ended" ? "/login?n=ended" : "/login");
+        return send(res, 401, TEXT, "Sign in first, at /login.");
+      }
+      keySession = true;
+    }
+    if (url === "/api/action") return act(req, res);
+    if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, TEXT, "Method not allowed");
+    // The raw status, for tools: unchanged in shape, built at most once per interval like the view.
+    if (url === "/api/status") return send(res, 200, "application/json", status());
+    if (url === "/api/view") return send(res, 200, "application/json", JSON.stringify(renderRegions(view())));
     if (url !== "/" && url !== "/index.html") return send(res, 404, TEXT, "Not found");
     const code = new URLSearchParams(query).get("t");
     if (code !== null) {
       // A one-time link: trade the code for a session cookie, then drop the code from the address.
       const headers: Record<string, string> = { location: "/", "cache-control": "no-store", "referrer-policy": "no-referrer" };
-      if (localRequest(req) && pending && pending.until > now() && sameSecret(code, pending.code)) {
+      if (local && pending && pending.until > now() && sameSecret(code, pending.code)) {
         // Used, the code and its file go.
         dropLink();
-        const value = randomBytes(32).toString("base64url");
-        const t = now();
-        sessions.push({ value: Buffer.from(value), started: t, used: t });
-        if (sessions.length > MAX_SESSIONS) sessions.splice(0, sessions.length - MAX_SESSIONS);
-        headers["set-cookie"] = `${cookieName}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}`;
+        headers["set-cookie"] = sessionCookie(cookieName, sessions.open("link").value, false);
       }
       res.writeHead(303, headers);
       res.end();
       return;
     }
-    const access = !localRequest(req) ? "read-only" : signedIn(req) ? "act" : "needs-link";
-    const page = renderPage(view(), { access, canStop: !!options.onStop });
+    const access = !local ? "read-only" : signedIn(req) ? "act" : "needs-link";
+    const page = renderPage(view(), { access, canStop: !!options.onStop, signOut: keySession });
     res.writeHead(200, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
       // No other site may frame the page and trick a click on the state button.
-      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-      "x-frame-options": "DENY",
-      "referrer-policy": "no-referrer",
+      "content-security-policy": PAGE_CSP,
+      ...PAGE_HEADERS,
     });
     res.end(page);
   }
 
+  /** The sign-in page (GET) and the key it posts (POST): a session cookie, or the page again saying why not. */
+  async function loginRoute(req: IncomingMessage, res: ServerResponse, query: string): Promise<void> {
+    if (req.method === "GET" || req.method === "HEAD") {
+      const n = new URLSearchParams(query).get("n");
+      return loginPage(res, 200, n === "ended" || n === "signed-out" ? n : undefined);
+    }
+    if (req.method !== "POST") return send(res, 405, TEXT, "Method not allowed");
+    if (!sameOrigin(req)) return loginPage(res, 403, "bad-request");
+    const from = req.socket.remoteAddress ?? "";
+    const wait = limiter.wait(from);
+    if (wait > 0) return loginPage(res, 429, "wait", Math.ceil(wait / 60_000), { "retry-after": String(Math.ceil(wait / 1000)) });
+    let text: string;
+    try {
+      text = await readBody(req, MAX_LOGIN_BODY);
+    } catch (err) {
+      if (err instanceof TooLarge) return send(res, 413, TEXT, "The body is too large.", { connection: "close" });
+      throw err;
+    }
+    const typed = new URLSearchParams(text).get("key") ?? "";
+    if (!typed || !keyMatches(typed, accessKey!)) {
+      limiter.fail(from);
+      return loginPage(res, 401, "wrong");
+    }
+    // Only a session a one-time link opens may act; a key session reads (#167 adds its actions).
+    const opened = sessions.open("key");
+    res.writeHead(303, { location: "/", "cache-control": "no-store", "referrer-policy": "no-referrer", "set-cookie": sessionCookie(cookieName, opened.value, overHttps(req)) });
+    res.end();
+  }
+
+  /** Sign out: end the session, clear the cookie, back to the sign-in page. */
+  async function logout(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== "POST") return send(res, 405, TEXT, "Method not allowed");
+    if (!sameOrigin(req)) return send(res, 403, TEXT, "Refused: the request came from another site.");
+    const given = cookieValue(req.headers.cookie, cookieName);
+    if (given !== undefined) sessions.end(given);
+    res.writeHead(303, { location: "/login?n=signed-out", "cache-control": "no-store", "set-cookie": clearedCookie(cookieName) });
+    res.end();
+  }
+
+  function loginPage(res: ServerResponse, code: number, notice?: LoginNotice, waitMinutes?: number, extra: Record<string, string> = {}): void {
+    res.writeHead(code, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": LOGIN_CSP, ...PAGE_HEADERS, ...extra });
+    res.end(renderLoginPage({ notice, waitMinutes }));
+  }
+
   async function act(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.method !== "POST") return send(res, 405, TEXT, "Method not allowed");
-    const refused = actionRefusal(req) ?? { ok: undefined, ended: SESSION_ENDED, none: NOT_SIGNED_IN }[session(req)];
+    const s = session(req);
+    const refused = actionRefusal(req) ?? (s === "none" ? NOT_SIGNED_IN : s === "ended" || s.kind !== "link" ? SESSION_ENDED : undefined);
     if (refused) return send(res, 403, TEXT, refused);
     let text: string;
     try {
@@ -239,7 +309,7 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
       if (action === "idle") ownerIdle(ledger, sup, DASHBOARD_OWNER_LABEL);
       else await ownerResume(ledger, sup, DASHBOARD_OWNER_LABEL);
     });
-    send(res, 200, "application/json", JSON.stringify(renderRegions(fresh())));
+    send(res, 200, "application/json", JSON.stringify(renderRegions(view.fresh())));
   }
 
   const server = createServer((req, res) => {
@@ -280,57 +350,50 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
 }
 
 function send(res: ServerResponse, status: number, type: string, body: string, extra: Record<string, string> = {}): void {
-  res.writeHead(status, { "content-type": type, "cache-control": "no-store", ...extra });
+  res.writeHead(status, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff", ...extra });
   res.end(body);
-}
-
-/** Whether a Host header names this machine's loopback: 127.0.0.1, localhost or [::1], with any port. */
-export function loopbackHost(host: string | undefined): boolean {
-  return !!host && /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(host);
-}
-
-/** Whether the page may be read by this Host: a loopback name, or one of the allowed names (any port). */
-export function readableHost(host: string | undefined, allowed: ReadonlySet<string>): boolean {
-  if (loopbackHost(host)) return true;
-  if (!host) return false;
-  const name = host.replace(/:\d+$/, "").toLowerCase();
-  return allowed.has(name);
-}
-
-/**
- * Whether the request comes straight from this machine's browser: a loopback Host and no proxy
- * headers. A proxy (Tailscale serve, or one that rewrites Host to 127.0.0.1) adds them, and what
- * comes through it is never treated as local.
- */
-export function localRequest(req: IncomingMessage): boolean {
-  const h = req.headers;
-  return loopbackHost(h.host) && h["x-forwarded-for"] === undefined && h["x-forwarded-host"] === undefined && h.forwarded === undefined;
 }
 
 /** Why an action request is refused before its cookie is checked, or undefined when it may go on. */
 export function actionRefusal(req: IncomingMessage): string | undefined {
-  const h = req.headers;
   if (!localRequest(req)) return "Actions are taken only from this machine, at 127.0.0.1.";
-  if (h.origin !== undefined && h.origin !== `http://${h.host}`) return "Refused: the request came from another site.";
-  if (h["sec-fetch-site"] !== undefined && h["sec-fetch-site"] !== "same-origin") return "Refused: the request came from another site.";
-  if (!String(h["content-type"] ?? "").startsWith("application/json")) return "Refused: actions are sent as JSON.";
+  if (!sameOrigin(req)) return "Refused: the request came from another site.";
+  if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) return "Refused: actions are sent as JSON.";
   return undefined;
 }
 
-/** A cookie's value from a Cookie header, or undefined. */
-function cookieValue(header: string | undefined, name: string): string | undefined {
-  for (const part of (header ?? "").split(";")) {
-    const i = part.indexOf("=");
-    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
-  }
-  return undefined;
+/** A value built by `build` at most once per `ms`, shared by every caller in between; `.fresh()` rebuilds now. */
+function cachedEvery<T>(ms: number, build: () => T): (() => T) & { fresh: () => T } {
+  let value: T | undefined;
+  let at = 0;
+  const get = () => {
+    if (value === undefined || Date.now() - at >= ms) {
+      value = build();
+      at = Date.now();
+    }
+    return value;
+  };
+  return Object.assign(get, {
+    fresh: () => {
+      value = undefined;
+      return get();
+    },
+  });
 }
 
-/** Compare a given secret with a stored one in constant time. */
-function sameSecret(given: string, want: Buffer): boolean {
-  const g = Buffer.from(given);
-  return g.length === want.length && timingSafeEqual(g, want);
+function redirect(res: ServerResponse, location: string): void {
+  res.writeHead(303, { location, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+  res.end();
 }
+
+/**
+ * The page's policy: nothing from outside, its own inline style and script, requests only back
+ * to itself, never framed. Forms post only here (the Sign out button).
+ */
+const PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+/** The sign-in page runs no script at all. */
+const LOGIN_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const PAGE_HEADERS = { "x-frame-options": "DENY", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "cross-origin-opener-policy": "same-origin", "cross-origin-resource-policy": "same-origin" } as const;
 
 class TooLarge extends Error {}
 

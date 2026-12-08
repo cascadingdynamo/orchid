@@ -1,0 +1,225 @@
+import { randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
+import type { IncomingMessage } from "node:http";
+import { isIP } from "node:net";
+
+/**
+ * Who may use the dashboard (docs/guide/dashboard.md#sharing-it-on-your-network): the access key
+ * for other devices, the sessions both ways of signing in hand out, the limit on wrong keys, and
+ * the request checks (loopback, origin, Host). src/dashboard.ts routes; this decides.
+ *
+ * Two ways in, one session store:
+ * - "link": a one-time link from the owner's own machine (src/dashboard-link.ts). May act.
+ * - "key": the access key typed on another device's login page. Read-only until #167, which
+ *   adds actions over this same session: each session already carries its own `csrf` secret for
+ *   #167's forms, and `sameOrigin` is the origin check those actions need.
+ */
+
+/** A session ends 12 hours after it began, or after 2 hours without an action or a page load. */
+export const SESSION_MS = 12 * 60 * 60_000;
+export const SESSION_IDLE_MS = 2 * 60 * 60_000;
+/** The most sessions kept; one more drops the oldest. */
+export const MAX_SESSIONS = 8;
+
+export type SessionKind = "link" | "key";
+
+export interface Session {
+  kind: SessionKind;
+  /** The cookie value. */
+  value: Buffer;
+  /** A second secret for this session only, for #167's actions to send back: never in the cookie. */
+  csrf: string;
+  started: number;
+  used: number;
+}
+
+/** The sessions one dashboard start hands out, in memory only: a restart signs everyone out. */
+export class Sessions {
+  private list: Session[] = [];
+  constructor(private readonly now: () => number = Date.now) {}
+
+  /** A new session; its cookie value is returned once, to be set and never logged. */
+  open(kind: SessionKind): { value: string; session: Session } {
+    const value = randomBytes(32).toString("base64url");
+    const t = this.now();
+    const session = { kind, value: Buffer.from(value), csrf: randomBytes(24).toString("base64url"), started: t, used: t };
+    this.list.push(session);
+    if (this.list.length > MAX_SESSIONS) this.list.splice(0, this.list.length - MAX_SESSIONS);
+    return { value, session };
+  }
+
+  /** The session a cookie value names, marked used; "ended" when it names none (it had one once, or never). */
+  find(given: string): Session | "ended" {
+    const t = this.now();
+    this.list = this.list.filter((s) => t - s.started < SESSION_MS && t - s.used < SESSION_IDLE_MS);
+    const s = this.list.find((x) => sameSecret(given, x.value));
+    if (!s) return "ended";
+    s.used = t;
+    return s;
+  }
+
+  /** End the session with this cookie value (sign out). */
+  end(given: string): void {
+    this.list = this.list.filter((x) => !sameSecret(given, x.value));
+  }
+
+  get size(): number {
+    return this.list.length;
+  }
+}
+
+/** Compare a given secret with a stored one in constant time. */
+export function sameSecret(given: string, want: Buffer): boolean {
+  const g = Buffer.from(given);
+  return g.length === want.length && timingSafeEqual(g, want);
+}
+
+// ---- The access key ---------------------------------------------------------------------------
+
+/** Letters that can't be mistaken for each other when typed from a phone: no 0/o, 1/l/i. */
+const KEY_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
+const KEY_GROUPS = 6;
+const KEY_GROUP_LEN = 5;
+
+/** What the settings file keeps of the key: a salted scrypt hash, never the key. */
+export interface StoredKey {
+  salt: string;
+  hash: string;
+  /** When it was made (ISO), for `orchid doctor`. */
+  made: string;
+}
+
+/** A new access key, about 147 bits: six groups of five, e.g. `k7mzq-...`. Shown once, kept only as a hash. */
+export function newAccessKey(now = new Date()): { key: string; stored: StoredKey } {
+  const groups: string[] = [];
+  for (let g = 0; g < KEY_GROUPS; g++) {
+    let s = "";
+    for (let i = 0; i < KEY_GROUP_LEN; i++) s += KEY_ALPHABET[randomInt(KEY_ALPHABET.length)];
+    groups.push(s);
+  }
+  const key = groups.join("-");
+  const salt = randomBytes(16).toString("base64url");
+  return { key, stored: { salt, hash: hashKey(key, salt), made: now.toISOString() } };
+}
+
+/** The key as typed, made comparable: case, spaces and dashes don't matter. */
+function normalizeKey(typed: string): string {
+  return typed.toLowerCase().replace(/[\s-]/g, "");
+}
+
+function hashKey(key: string, salt: string): string {
+  return scryptSync(normalizeKey(key), salt, 32, { N: 1 << 14, r: 8, p: 1 }).toString("base64url");
+}
+
+/** Whether a typed key is the stored one, compared in constant time. */
+export function keyMatches(typed: string, stored: StoredKey): boolean {
+  if (typed.length > 200) return false;
+  const want = Buffer.from(stored.hash, "base64url");
+  const got = Buffer.from(hashKey(typed, stored.salt), "base64url");
+  return got.length === want.length && timingSafeEqual(got, want);
+}
+
+// ---- Wrong keys -------------------------------------------------------------------------------
+
+/** Wrong keys allowed per address, and from everywhere together, within LOGIN_WINDOW_MS. */
+export const LOGIN_TRIES_PER_ADDRESS = 5;
+export const LOGIN_TRIES_ALL = 30;
+export const LOGIN_WINDOW_MS = 15 * 60_000;
+
+/**
+ * Counts wrong keys. Behind a proxy every request comes from the proxy's address, so the limit
+ * for all addresses together is what holds there; X-Forwarded-For is never trusted for it.
+ */
+export class LoginLimiter {
+  private fails: { at: number; from: string }[] = [];
+  constructor(private readonly now: () => number = Date.now) {}
+
+  /** Milliseconds until this address may try again, or 0 when it may now. */
+  wait(from: string): number {
+    const t = this.now();
+    this.fails = this.fails.filter((f) => t - f.at < LOGIN_WINDOW_MS);
+    const mine = this.fails.filter((f) => f.from === from);
+    const over = mine.length >= LOGIN_TRIES_PER_ADDRESS ? mine : this.fails.length >= LOGIN_TRIES_ALL ? this.fails : undefined;
+    return over ? LOGIN_WINDOW_MS - (t - over[0]!.at) : 0;
+  }
+
+  fail(from: string): void {
+    this.fails.push({ at: this.now(), from });
+  }
+}
+
+// ---- Requests ---------------------------------------------------------------------------------
+
+/** Whether an address is this machine's loopback (127.0.0.0/8, ::1, or 127.x mapped into IPv6). */
+export function loopbackAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  const a = address.replace(/^::ffff:/i, "");
+  return a === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(a) || a.toLowerCase() === "localhost";
+}
+
+/** Whether a Host header names this machine's loopback: 127.0.0.1, localhost or [::1], with any port. */
+export function loopbackHost(host: string | undefined): boolean {
+  return !!host && /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(host);
+}
+
+/** A Host header's name, without the port and brackets, lower case. */
+export function hostName(host: string): string {
+  const h = host.toLowerCase();
+  if (h.startsWith("[")) return h.slice(1, h.indexOf("]") > 0 ? h.indexOf("]") : undefined);
+  return h.replace(/:\d+$/, "");
+}
+
+/**
+ * Whether the page may be read by this Host: a loopback name, an allowed name (any port), or, when
+ * served on the network, an IP address. A DNS rebinding attack needs a name the attacker owns, so
+ * a bare address is safe to answer; any other name is refused.
+ */
+export function readableHost(host: string | undefined, allowed: ReadonlySet<string>, network = false): boolean {
+  if (loopbackHost(host)) return true;
+  if (!host) return false;
+  const name = hostName(host);
+  return allowed.has(name) || (network && isIP(name) !== 0);
+}
+
+/**
+ * Whether the request comes straight from this machine's browser: from a loopback address, at a
+ * loopback Host, and with no proxy headers. A proxy (Tailscale serve, Caddy) adds them, and what
+ * comes through it is never treated as local; a device on the network that names 127.0.0.1 as
+ * its Host still comes from its own address.
+ */
+export function localRequest(req: IncomingMessage): boolean {
+  const h = req.headers;
+  return loopbackAddress(req.socket.remoteAddress) && loopbackHost(h.host) && h["x-forwarded-for"] === undefined && h["x-forwarded-host"] === undefined && h.forwarded === undefined;
+}
+
+/** Whether a request is from the page's own origin: no foreign Origin and no cross-site fetch. #167's actions check this too. */
+export function sameOrigin(req: IncomingMessage): boolean {
+  const h = req.headers;
+  if (h["sec-fetch-site"] !== undefined && h["sec-fetch-site"] !== "same-origin") return false;
+  if (h.origin === undefined) return true;
+  return h.origin === `http://${h.host}` || h.origin === `https://${h.host}`;
+}
+
+/** Whether the browser reached the page over HTTPS, as a proxy in front says: then the cookie is Secure. */
+export function overHttps(req: IncomingMessage): boolean {
+  const proto = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0]!.trim().toLowerCase();
+  return proto === "https" || /proto=https/i.test(String(req.headers.forwarded ?? ""));
+}
+
+/** A cookie's value from a Cookie header, or undefined. */
+export function cookieValue(header: string | undefined, name: string): string | undefined {
+  for (const part of (header ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return undefined;
+}
+
+/** The Set-Cookie value for a session: HttpOnly, SameSite=Strict, and Secure when reached over HTTPS. */
+export function sessionCookie(name: string, value: string, secure: boolean): string {
+  return `${name}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}${secure ? "; Secure" : ""}`;
+}
+
+/** The Set-Cookie value that clears a session cookie. */
+export function clearedCookie(name: string): string {
+  return `${name}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
+}
