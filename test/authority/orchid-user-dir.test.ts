@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { credentialPath, DEFAULT_AGENT_SANDBOX, sandboxPlan, writeDeniedPath } from "../../src/authority/index.js";
+import { credentialPaths } from "../../src/authority/sandbox.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { appMenuDirs, orchidPrivateDirs, orchidUserDir } from "../../src/setup/user-paths.js";
@@ -123,5 +124,20 @@ describe("the app-menu folder, where the dashboard launcher lives, is closed to 
       const d = decidePermission("Bash", { command: `cat ${file}` }, { root: place, cwd: place, restricted: true }, DEFAULT_CONFIG);
       expect((d as { reason?: string }).reason).toContain("app menu");
     }
+  });
+});
+
+describe("a secrets file at a custom path (#80)", () => {
+  it("is denied to agents like Orchid's folder", () => {
+    const file = path.join(tempDir(), "elsewhere", "orchid.env");
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, "ORCHID_GITHUB_TOKEN=github_pat_FAKE_for_tests_only\n");
+    const env = { ...process.env, ORCHID_ENV_FILE: file };
+    expect(credentialPaths(env)).toContain(file);
+    expect(credentialPath(file, [], os.homedir(), [], env)).toBe(file);
+    const root = path.join(tempDir(), "proj");
+    mkdirSync(root, { recursive: true });
+    const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: os.homedir(), tmp: "/tmp", platform: "linux", support: supported, env });
+    expect(plan.settings!.filesystem.denyRead).toContain(file);
   });
 });

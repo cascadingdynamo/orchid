@@ -7,10 +7,11 @@ import { ORCHID_PLUGIN } from "../plugin/plugin.js";
 import { listSkills } from "../skills/skills.js";
 import { authProblem, parseAuthStatus } from "../supervisor/auth.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
-import { orchidEnvFile, readEnvFile } from "./env.js";
+import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
 import { lockfileIn } from "./lockfile.js";
 import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
-import { forgeNamingProblem } from "../forge/forge.js";
+import { detectForge, forgeNamingProblem } from "../forge/forge.js";
+import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
 /** Where to get git, by platform. */
 export const GIT_INSTALL = process.platform === "win32"
     ? "Install it from https://git-scm.com/download/win (or: winget install Git.Git)."
@@ -44,7 +45,7 @@ export function testSlotsCheck(o, config) {
  */
 export function sandboxCheck(o, config) {
     const platform = o.platform ?? process.platform;
-    const support = sandboxSupport(platform, (n) => Boolean(which(o.shell, n)));
+    const support = sandboxSupport(platform, (n) => Boolean(which(o.shell, n, o.env)));
     const required = config?.agentSandbox.required ?? true;
     const out = [];
     if (support.supported)
@@ -65,8 +66,18 @@ export function sandboxCheck(o, config) {
     }
     return out;
 }
-const which = (shell, cmd) => {
-    const r = shell.run(process.platform === "win32" ? "where" : "which", [cmd], os.tmpdir());
+/**
+ * The environment of a program doctor runs that is not a forge CLI: without Orchid's secrets (the
+ * bot token, the push URL, every GitHub login), which only Orchid and the forge helper use (#80).
+ */
+export function plainEnv(env) {
+    const out = { ...env };
+    for (const k of SECRET_VARS)
+        delete out[k];
+    return out;
+}
+const which = (shell, cmd, env) => {
+    const r = shell.run(process.platform === "win32" ? "where" : "which", [cmd], os.tmpdir(), env && plainEnv(env));
     return r.code === 0 ? r.stdout.split(/\r?\n/)[0]?.trim() : undefined;
 };
 function readConfig(root) {
@@ -90,21 +101,21 @@ export function machineChecks(o) {
     // node:sqlite (the ledger and job queue) is unflagged from 22.13.
     const nodeOk = major > 22 || (major === 22 && minor >= 13);
     out.push(nodeOk ? { name: "Node.js", level: "ok", detail: node } : { name: "Node.js", level: "fail", blocking: true, detail: `${node}; Orchid needs 22.13 or newer`, fix: "Install Node.js 22.13 or newer, ideally the current LTS (https://nodejs.org)." });
-    const git = o.shell.run("git", ["--version"], os.tmpdir());
+    const git = o.shell.run("git", ["--version"], os.tmpdir(), plainEnv(o.env));
     out.push(git.code === 0 ? { name: "git", level: "ok", detail: git.stdout.trim() } : { name: "git", level: "fail", blocking: true, detail: "not found; Orchid keeps every change on a git branch", fix: GIT_INSTALL });
-    const orchid = which(o.shell, "orchid");
+    const orchid = which(o.shell, "orchid", o.env);
     out.push(orchid
         ? { name: "orchid on PATH", level: "ok", detail: orchid }
         : { name: "orchid on PATH", level: "fail", detail: "Claude Code's hooks call `orchid`, which is not on PATH", fix: "npm install -g github:cascadingdynamo/orchid (or `npm link` in your Orchid checkout)." });
-    const claude = which(o.shell, "claude");
+    const claude = which(o.shell, "claude", o.env);
     if (!claude) {
         out.push({ name: "Claude Code", level: "fail", blocking: true, detail: "the `claude` CLI is not on PATH", fix: "Install Claude Code (https://code.claude.com) and run `claude` once to log in." });
     }
     else {
-        const version = parseClaudeVersion(o.shell.run(claude, ["--version"], os.tmpdir()).stdout);
+        const version = parseClaudeVersion(o.shell.run(claude, ["--version"], os.tmpdir(), plainEnv(o.env)).stdout);
         const problem = config ? claudeVersionProblem(version, config.claudeCode) : undefined;
         out.push(problem ? { name: "Claude Code", level: "fail", blocking: true, detail: problem } : { name: "Claude Code", level: "ok", detail: `${version ?? "unknown version"} at ${claude}` });
-        const env = { ...o.env };
+        const env = plainEnv(o.env);
         delete env.ANTHROPIC_API_KEY;
         delete env.ANTHROPIC_AUTH_TOKEN;
         // Without the API variables, so the status shows the subscription login sessions will use (#20).
@@ -125,11 +136,11 @@ export function machineChecks(o) {
     }
     out.push(...sandboxCheck(o, config));
     out.push(testSlotsCheck(o, config));
-    const gh = which(o.shell, "gh");
+    const gh = which(o.shell, "gh", o.env);
     if (!gh)
         out.push({ name: "GitHub CLI", level: "warn", detail: "not found; only needed for the GitHub sync and `orchid ci sync`", fix: "Install gh (https://cli.github.com) and run `gh auth login`." });
     else {
-        const status = o.shell.run(gh, ["auth", "status"], os.tmpdir());
+        const status = runForgeSync(o.shell, gh, ["auth", "status"], os.tmpdir(), o.env);
         out.push(status.code === 0 ? { name: "GitHub CLI", level: "ok", detail: "logged in" } : { name: "GitHub CLI", level: "warn", detail: "not logged in; only needed for the GitHub sync", fix: "gh auth login" });
     }
     const file = orchidEnvFile(o.env);
@@ -178,12 +189,49 @@ export function projectChecks(o) {
         const naming = forgeNamingProblem(root, config);
         out.push(naming ? { name: "Forge", level: "warn", blocking: false, detail: `${naming}. Until then Orchid won't land, merge, sync, release or start streams`, fix: `Set "forge": {"kind": ..., "host": ...} in ${CONFIG_FILE}.` } : { name: "Forge", level: "ok", detail: "named in the config" });
     }
+    out.push(...githubLoginCheck(o, config));
     out.push(...worktreeSetupCheck(root, config));
     const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings.includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
     out.push(report.missing.length
         ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.join(", ")}`, fix: report.missing.map((p) => `claude plugin install ${p} --scope project`).join("; ") }
         : { name: "Plugins", level: "ok", detail: `${report.plugins.length} plugin(s), ${report.skills.length} skill(s)` });
     return out;
+}
+/**
+ * What the GitHub login Orchid uses may do (#80): GitHub's own answer for the repository, asked
+ * through the forge helper, so it is the narrow token's answer when one is set. A login that is
+ * an admin can change settings and delete the repository; without a token, a narrow one is
+ * recommended. Nothing off GitHub, or without gh (the machine checks say so).
+ */
+export function githubLoginCheck(o, config) {
+    const repo = config.github?.repo;
+    if (!repo)
+        return [];
+    const named = detectForge(undefined, config.forge ?? {}, repo);
+    if ("error" in named || named.kind !== "github")
+        return [];
+    const gh = which(o.shell, "gh", o.env);
+    if (!gh)
+        return [];
+    const file = orchidEnvFile(o.env);
+    const token = githubToken(o.env);
+    const r = runForgeSync(o.shell, gh, ["api", `repos/${repo}`, "--jq", ".permissions"], os.tmpdir(), o.env);
+    let admin;
+    try {
+        admin = r.code === 0 ? JSON.parse(r.stdout)?.admin === true : undefined;
+    }
+    catch {
+        admin = undefined;
+    }
+    if (admin) {
+        return [{ name: "GitHub login", level: "warn", detail: `Orchid's GitHub login can change repo settings and delete the repo; create a fine-grained token for this repo only (contents, pull requests, issues: read and write) and put it in ${file} as ${GITHUB_TOKEN_VAR}.` }];
+    }
+    if (!token)
+        return [{ name: "GitHub login", level: "warn", detail: `Orchid uses your gh login for ${repo}; a fine-grained token for this repo only is recommended, in ${file} as ${GITHUB_TOKEN_VAR} (docs/guide/github.md#a-narrow-github-token).` }];
+    if (admin === false)
+        return [{ name: "GitHub login", level: "ok", detail: `the token in ${file}, with no admin rights on ${repo}` }];
+    const why = (r.stderr || r.stdout).trim().split("\n")[0] || `exit ${r.code}`;
+    return [{ name: "GitHub login", level: "warn", detail: `could not read what the token in ${file} may do in ${repo} (${why})`, fix: `Check that the token is for ${repo}, has not expired, and has read access to metadata.` }];
 }
 /**
  * Projects set up before `worktreeSetup` existed have a lockfile but no key, so their stream

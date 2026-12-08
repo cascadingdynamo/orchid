@@ -1,5 +1,4 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { execRunner, type CliRunner } from "../forge/cli.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { foundBy } from "../direction/record.js";
 import type { Severity } from "../ledger/schema.js";
@@ -141,14 +140,16 @@ export const EPIC_LABEL = "orchid:epic";
 export const NOT_TASK_LABELS: ReadonlySet<string> = new Set([ADR_LABEL, EPIC_LABEL, "epic"]);
 const STATUS_LABELS: Partial<Record<Task["status"], string>> = { running: "orchid:running", blocked: "orchid:blocked" };
 
-/** The `gh` CLI's REST access. `gh` handles the login, so Orchid stores no GitHub token. */
+/** The `gh` CLI's REST access, through the forge helper (src/forge/cli.ts), which supplies the login. */
 export class GhIssueSource implements IssueSource {
-  private readonly run = promisify(execFile);
-  constructor(private readonly repo: string, private readonly gh = "gh") {}
+  constructor(
+    private readonly repo: string,
+    private readonly gh = "gh",
+    private readonly run: CliRunner = execRunner,
+  ) {}
 
-  private async api(args: string[]): Promise<string> {
-    const { stdout } = await this.run(this.gh, ["api", ...args], { maxBuffer: 20 * 1024 * 1024 });
-    return stdout;
+  private api(args: string[]): Promise<string> {
+    return this.run(this.gh, ["api", ...args]);
   }
 
   async list(label: string): Promise<Issue[]> {
@@ -255,7 +256,7 @@ export class GhIssueSource implements IssueSource {
     let login: string | null = null;
     let scopes: string[] = [];
     try {
-      const { stdout } = await this.run(this.gh, ["api", "-i", "user"], { maxBuffer: 5 * 1024 * 1024 });
+      const stdout = await this.run(this.gh, ["api", "-i", "user"]);
       const header = /^x-oauth-scopes:\s*(.*)$/im.exec(stdout)?.[1] ?? "";
       scopes = header.split(",").map((x) => x.trim()).filter(Boolean);
       login = /"login":\s*"([^"]+)"/.exec(stdout)?.[1] ?? null;
