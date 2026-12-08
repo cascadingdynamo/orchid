@@ -24,7 +24,8 @@ export function listArchiveRequests(ledger) {
         return raw ? [JSON.parse(raw)] : [];
     });
 }
-function save(ledger, r) {
+/** Store a request (also for callers that ask their own question, such as turning a plugin off). */
+export function saveRequest(ledger, r) {
     ledger.setSetting(key(r.id), JSON.stringify(r));
     if (!ids(ledger).includes(r.id))
         ledger.setSetting(INDEX, JSON.stringify([...ids(ledger), r.id]));
@@ -62,7 +63,7 @@ export function requestArchive(ledger, root, input) {
         why: "Nothing is deleted, and the files can be moved back.",
     });
     const r = { id, paths, reason: input.reason.trim(), by: input.by, kind: input.kind ?? "file", after: input.after, question: q.id, status: "asked" };
-    save(ledger, r);
+    saveRequest(ledger, r);
     ledger.logEvent("archive.requested", { id, paths, reason: r.reason, kind: r.kind, question: q.id }, input.by);
     return r;
 }
@@ -125,13 +126,13 @@ export function applyApproved(ledger, root, hooks = {}, now = new Date()) {
         if (!q || q.status === "open")
             continue;
         if (!isYes(q)) {
-            save(ledger, { ...r, status: "refused" });
+            saveRequest(ledger, { ...r, status: "refused" });
             ledger.logEvent("archive.refused", { id: r.id, paths: r.paths, question: q.id }, hooks.by);
             continue;
         }
         const to = moveToArchive(root, r.paths, { reason: r.reason, by: r.by }, now);
         const next = { ...r, status: "archived", archived_to: to };
-        save(ledger, next);
+        saveRequest(ledger, next);
         hooks.after?.(next);
         ledger.logEvent("archive.done", { id: r.id, paths: r.paths, to, kind: r.kind, approved: { question: q.id, at: q.answered_at } }, hooks.by);
         done.push(next);

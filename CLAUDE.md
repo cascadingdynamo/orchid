@@ -57,4 +57,12 @@ behaviour: `orchid docs find <topic>` returns only the matching sections.
   `src/docs/` doc staleness and size; `src/setup/` `orchid setup`, `orchid doctor`, the
   secrets file; `src/release/` versions from commits, `orchid release` and milestone releases;
   `src/identity/` the asset catalog and the identity gate (search notes, look tests, screenshots).
+- `src/schedule/` scheduled jobs (plain-English times, usage forecast); `src/sandbox/` opt-in
+  Docker and SSH hosts for stream commands; `src/archive/` archive-not-delete; `src/recall/`
+  `orchid recall`; `src/skills/manage.ts` skill proposals, usage and retiring;
+  `src/docs/decisions.ts` decisions as data. Orchid never deletes a tracked file of the main
+  checkout: it archives, with the owner's approval (docs/guide/operations.md).
+- `src/authority/` who may do what, the OS sandbox settings, destructive-command checks and
+  undo; `src/backup/` snapshots before agent commands; `src/daemon/` the socket agents act
+  through (docs/guide/sandbox.md, docs/guide/authority.md).
 - `test/` vitest suites, mirroring `src/`.
