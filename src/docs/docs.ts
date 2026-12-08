@@ -47,9 +47,14 @@ export const blockingDocFindings = (found: DocFinding[]) => found.filter((f) => 
 /**
  * Working notes (`docs.notes`: plans and stream notes under .orchid/) describe history and propose
  * commands that don't exist yet, and are untracked agent state CI and a fresh clone lack. What is
- * found there informs and never fails (#154).
+ * found there informs and never fails (#154). Only untracked files qualify: a tracked doc ships
+ * with the repo, so its findings fail whatever the glob says.
  */
-export const notesAsAdvice = (config: DocsConfig, found: DocFinding[]) => found.map((f) => (!f.advice && ownsPath(config.notes, f.file) ? { ...f, advice: true } : f));
+export function notesAsAdvice(root: string, config: DocsConfig, found: DocFinding[]): DocFinding[] {
+  if (!found.some((f) => !f.advice && ownsPath(config.notes, f.file))) return found;
+  const tracked = new Set(git(root, "ls-files").split("\n").filter(Boolean));
+  return found.map((f) => (!f.advice && !tracked.has(f.file) && ownsPath(config.notes, f.file) ? { ...f, advice: true } : f));
+}
 
 export const formatDocFinding = (f: DocFinding) => `${f.file}${f.line ? `:${f.line}` : ""}: ${f.message}`;
 
@@ -340,7 +345,7 @@ export function checkReferences(root: string, config: DocsConfig, ctx: Reference
       }
     }
   }
-  return notesAsAdvice(config, out);
+  return notesAsAdvice(root, config, out);
 }
 
 const looksLikeArgument = (w: string) => /^(a|an|the|to|for|with|and|or|on|in|is|it|then|run|again|first|once|its|their|that|this|now|when|after|before)$/.test(w);
@@ -480,7 +485,7 @@ export interface DocsCheck {
 /** Every docs check that needs no generators: touched (against a base), stale, references, size. */
 export function checkDocs(root: string, config: DocsConfig, ctx: ReferenceContext & { base?: string; generators?: Generators } = {}): DocFinding[] {
   const areas = docAreas(root, config);
-  return notesAsAdvice(config, [
+  return notesAsAdvice(root, config, [
     ...touchedWithoutDocs(root, areas, ctx.base),
     ...staleDocs(root, areas, config).map(({ check, file, message, advice }) => ({ check, file, message, advice })),
     ...checkReferences(root, config, ctx),

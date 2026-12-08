@@ -233,4 +233,16 @@ describe("docs in the workflow", () => {
     commit(repo);
     expect(releaseDocProblems(program, repo, DEFAULT_CONFIG)).toMatchObject([{ file: "README.md", message: "broken link: docs/gone.md" }]);
   });
+
+  it("a tracked file never becomes advice, even under a docs.notes glob (#154)", async () => {
+    const repo = repoWithDocs();
+    write(repo, "orchid.config.json", JSON.stringify({ docs: { notes: ["docs/**"] } }));
+    write(repo, "docs/x.md", "<!-- orchid:description X. -->\n# X\n\nRun `orchid some-new-command`.\n");
+    write(repo, "docs/parser.md", "<!-- orchid:description How it parses. -->\n# Parser\n\nSee [x](x.md).\n");
+    commit(repo);
+    const out: string[] = [];
+    const code = await runCli(["docs", "check", "--strict"], { cwd: repo, env: {}, out: (s) => out.push(s), err: (s) => out.push(s), echoRuns: false });
+    expect(out[0]).toBe("docs/x.md:4: unknown command `orchid some-new-command`");
+    expect(code).toBe(1);
+  });
 });
