@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import path from "node:path";
 import { pathKey, tryReal } from "../authority/real-path.js";
 import { untrusted } from "../setup/empty-dir.js";
@@ -104,6 +104,23 @@ export function pinScratchWorktree(root, worktree) {
         return false;
     pins.set(pathKey(wt), { GIT_DIR: admin, GIT_COMMON_DIR: common, GIT_WORK_TREE: wt });
     return true;
+}
+/**
+ * A bare repository in a new scratch folder, for reading history out of a repository an agent could
+ * have written (rework, PR #283 review): Orchid's own config, filled by a hardened fetch
+ * (daemon-git.ts historyCopy). Git aimed at the folder is pinned to it, and never lazy-fetches a
+ * missing object. Remove it with dropScratchRepo.
+ */
+export function scratchRepo(prefix) {
+    const dir = realpathSync.native(scratchDir(prefix));
+    const gitdir = path.join(dir, "repo.git");
+    pins.set(pathKey(dir), { GIT_DIR: gitdir, GIT_NO_LAZY_FETCH: "1" });
+    return { dir, gitdir };
+}
+/** Let go of a scratch repository and remove it. */
+export function dropScratchRepo(dir) {
+    pins.delete(pathKey(dir));
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 /** Let go of a pinned worktree (it is being removed). */
 export function unpinScratchWorktree(worktree) {

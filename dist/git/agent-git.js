@@ -1,5 +1,5 @@
 import path from "node:path";
-import { execGit } from "./daemon-git.js";
+import { execGit, NO_LAZY_FETCH } from "./daemon-git.js";
 /** Variables that change which config or repository git reads beyond GIT_DIR and GIT_WORK_TREE: Orchid cannot follow them. */
 const UNFOLLOWED = /^GIT_(COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_PARAMETERS|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM)$/;
 /**
@@ -97,7 +97,8 @@ export function agentGitOut(w, args) {
     if (w.unknown || w.dir === undefined)
         return undefined;
     try {
-        return execGit([...w.args, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        // The repository may be one the agent made: a promisor remote its config names is never fetched from.
+        return execGit([...w.args, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...NO_LAZY_FETCH } }).trim();
     }
     catch {
         return undefined;

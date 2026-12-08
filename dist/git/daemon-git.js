@@ -2,10 +2,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { NO_PROGRAMS, safeGitConfig, safeGitEnv } from "./safe.js";
-import { adminOf, scratchPin } from "./scratch.js";
+import { adminOf, dropScratchRepo, scratchPin, scratchRepo } from "./scratch.js";
 import { outsideProjects } from "../setup/empty-dir.js";
 import { gitCredentialEnv } from "../forge/cli.js";
 import { real, tryReal } from "../authority/real-path.js";
+import { parseGitArgs } from "../authority/git-args.js";
 const AREAS = [
     ["-worktrees", "worktrees"],
     ["-checks", "checks"],
@@ -81,9 +82,16 @@ export function mirrorDir(p) {
  */
 // (uploadpack.packObjectsHook is honoured only from protected config, never the clone's.)
 const OTHER_SIDE = ["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.alternateRefsCommand=", "core.alternateRefsPrefixes=", "uploadpack.allowAnySHA1InWant=true", "receive.denyCurrentBranch=ignore", "receive.fsckObjects=true"];
-const otherSide = (cmd) => `git ${OTHER_SIDE.map((c) => `-c '${c}'`).join(" ")} ${cmd}`;
+// GIT_NO_LAZY_FETCH: a missing object in the clone is not fetched from a promisor remote its config names (that runs the remote's uploadpack).
+const otherSide = (cmd) => `GIT_NO_LAZY_FETCH=1 git ${OTHER_SIDE.map((c) => `-c '${c}'`).join(" ")} ${cmd}`;
 export const UPLOAD_PACK = `--upload-pack=${otherSide("upload-pack")}`;
 export const RECEIVE_PACK = `--receive-pack=${otherSide("receive-pack")}`;
+/**
+ * For git aimed at a repository an agent could have written (PR #283 review): a missing object is
+ * not fetched "lazily" from a promisor remote, whose uploadpack and URL its config names. Never set
+ * for the owner's main repository, which may really be a partial clone.
+ */
+export const NO_LAZY_FETCH = { GIT_NO_LAZY_FETCH: "1" };
 export const HARDENED_FETCH = [
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
@@ -381,7 +389,7 @@ function linkedAdmin(p) {
 /** The env that pins git aimed at an agent's place to folders Orchid owns. */
 export function placeEnv(p) {
     if (isRealDir(path.join(p.place, ".git")))
-        return { GIT_DIR: syncMirror(p), GIT_WORK_TREE: p.place };
+        return { GIT_DIR: syncMirror(p), GIT_WORK_TREE: p.place, ...NO_LAZY_FETCH };
     const admin = linkedAdmin(p);
     if (!admin)
         throw new Error(`Orchid runs no git in ${p.place}: it is neither a clone Orchid made nor a worktree the main repository records.`);
@@ -419,16 +427,8 @@ function repoDirs(args, cwd, env) {
 }
 /** The git subcommand in `args` (after the global options), or `--version`. */
 function subcommand(args) {
-    for (let i = 0; i < args.length; i++) {
-        const a = args[i];
-        if (a === "-C" || a === "-c" || a === "--git-dir" || a === "--work-tree")
-            i++;
-        else if (a === "--version")
-            return a;
-        else if (!a.startsWith("-"))
-            return a;
-    }
-    return undefined;
+    const at = subcommandAt(args);
+    return at < 0 ? undefined : args[at];
 }
 /** `args` without the global --git-dir/--work-tree options (the pin replaces them). */
 function withoutLocation(args) {
@@ -462,16 +462,10 @@ export function gitInvocation(args, cwd, env, options = {}) {
     const creds = gitCredentialEnv(inv.args.slice(at), inv.env, (remote, push) => remoteUrl(global, remote, push, cwd, inv.env));
     return { args: inv.args, env: { ...inv.env, ...creds } };
 }
-/** Where `subcommand` is in `args`, or -1. */
+/** Where `subcommand` is in `args` (`--version` and `--help` included), or -1: git's own options read as the shell check reads them (git-args.ts). */
 function subcommandAt(args) {
-    for (let i = 0; i < args.length; i++) {
-        const a = args[i];
-        if (a === "-C" || a === "-c" || a === "--git-dir" || a === "--work-tree")
-            i++;
-        else if (!a.startsWith("-"))
-            return i;
-    }
-    return -1;
+    const { end } = parseGitArgs(args);
+    return end < args.length ? end : -1;
 }
 /**
  * The URL git would use for `remote` (a remote's name or a URL), asked of git itself so url.insteadOf
@@ -549,6 +543,25 @@ export function spawnGit(args, options = {}) {
         return { pid: 0, output: [], stdout: "", stderr: err.message, status: 1, signal: null, error: err };
     }
     return spawnSync("git", inv.args, { ...options, env: inv.env });
+}
+/**
+ * A copy of `source`'s history Orchid owns, for reading a repository an agent could have written
+ * that is not one of its places (the measured arm's repository, PR #283 review): a bare repository
+ * in the scratch folder (scratchRepo), Orchid's config, filled by the same hardened local fetch as
+ * the mirrors. Each of `refs` (`[what source names, the ref it becomes]`) is fetched with its
+ * history. Git aimed at `dir` then reads only the copy. Call `drop` when done.
+ */
+export function historyCopy(source, refs) {
+    const { dir, gitdir } = scratchRepo("orchid-history-");
+    try {
+        execGit(["init", "-q", "--bare", gitdir], { stdio: "ignore", env: { ...process.env, ...NO_LAZY_FETCH } });
+        execGit([...HARDENED_FETCH, "fetch", "-q", UPLOAD_PACK, "--no-tags", "--no-write-fetch-head", path.resolve(source), ...refs.map(([from, to]) => `+${from}:${to}`)], { cwd: dir, stdio: "ignore" });
+    }
+    catch (err) {
+        dropScratchRepo(dir);
+        throw err;
+    }
+    return { dir, drop: () => dropScratchRepo(dir) };
 }
 /**
  * Bring an agent's branch into the main repository (to push it, or check it): fetched from the
