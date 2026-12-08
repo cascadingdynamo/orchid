@@ -2,6 +2,7 @@ import { execFileSync, spawnSync, type ExecFileSyncOptions, type SpawnSyncOption
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { safeGitEnv } from "./safe.js";
+import { real } from "../authority/real-path.js";
 
 /**
  * Every git Orchid runs goes through here (a test refuses any other way to start git).
@@ -30,15 +31,6 @@ const AREAS = [
   ["-checks", "checks"],
 ] as const;
 
-function real(p: string): string {
-  try {
-    return realpathSync(p);
-  } catch {
-    // Not made yet: resolve the nearest folder that exists.
-    const parent = path.dirname(p);
-    return parent === p ? p : path.join(real(parent), path.basename(p));
-  }
-}
 
 function isRealDir(p: string): boolean {
   try {

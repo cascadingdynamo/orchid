@@ -1,7 +1,8 @@
 import { execGit } from "../git/daemon-git.js";
 import { isMainPlace } from "../git/admin.js";
 import { execFileSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { tryReal } from "./real-path.js";
 import path from "node:path";
 
 /**
@@ -63,15 +64,11 @@ export function isAgentEnv(env: NodeJS.ProcessEnv): boolean {
   return AGENT_MARKERS.some((k) => !!env[k]);
 }
 
-function real(p: string): string {
-  try {
-    return realpathSync(p);
-  } catch {
-    return path.resolve(p);
-  }
-}
-
-const same = (a: string, b: string) => real(a) === real(b);
+/** Two paths that lead to the same place, links followed; one that cannot be resolved matches nothing. */
+const same = (a: string, b: string) => {
+  const x = tryReal(a);
+  return x !== undefined && x === tryReal(b);
+};
 
 function toplevel(cwd: string): string | undefined {
   if (!existsSync(cwd)) return undefined;

@@ -93,8 +93,9 @@ Orchid's ledger and lock, the rest of the daemon's state under `.orchid/` (`.orc
 `.orchid/run/`, `.orchid/staging/`, the mirrors, STATE.md), and the purpose section of ROADMAP.md.
 Under `.orchid/` the orchestrator edits only plans, stream notes and drafts (`.orchid/plans/`,
 `.orchid/streams/`, `.orchid/skills/drafts/`, `.orchid/decisions/drafts/`; `AGENT_STATE` in the
-same file, also the default `orchestratorEditable`). Paths are compared after `..` and symlinks
-are resolved. A worker also edits only inside
+same file, also the default `orchestratorEditable`). Paths are judged where they really lead,
+walked as the OS walks them (every symlink followed, a dangling one too, before a `..` after it);
+a symlink loop is refused. A worker also edits only inside
 its own worktree and never under `.orchid/`. In a worktree's orchid.config.json it may change any
 key but gates, enforcement, actors, attribution, questions, idle, discord and the permission lists, which
 are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those

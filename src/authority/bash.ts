@@ -1,8 +1,9 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { expandPath, UNKNOWN, walkCommands, type Where } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
 import { shellWriteProblem } from "./paths.js";
+import { real, tryReal, UnresolvablePath } from "./real-path.js";
 
 /**
  * What no agent's shell command may do, whatever programs its role may run: the shell side of
@@ -63,21 +64,13 @@ const GIT_ENV = /^GIT_/;
 /** `git config` modes that only read. */
 const CONFIG_READS = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list", "--show-origin", "--show-scope", "--name-only", "get", "list"]);
 
-const real = (p: string) => {
-  try {
-    return realpathSync(p);
-  } catch {
-    try {
-      return path.join(realpathSync(path.dirname(p)), path.basename(p));
-    } catch {
-      return path.resolve(p);
-    }
-  }
-};
-
+/** Whether `p` is in `dir`, links followed; a path that cannot be resolved is in nothing. */
 function insideDir(dir: string, p: string): boolean {
   if (p === UNKNOWN) return false;
-  const rel = path.relative(real(dir), real(p));
+  const top = tryReal(dir);
+  const at = tryReal(p);
+  if (top === undefined || at === undefined) return false;
+  const rel = path.relative(top, at);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
@@ -89,7 +82,13 @@ function resolve(dir: string, word: string): string {
 
 /** Why writing `word` from `dir` is refused: the file itself, or a directory holding a protected file. */
 function writeProblem(word: string, dir: string, scope: ShellScope, asTree = false): string | undefined {
-  const file = resolve(dir, word);
+  let file: string;
+  try {
+    file = resolve(dir, word);
+  } catch (e) {
+    if (e instanceof UnresolvablePath) return e.message;
+    throw e;
+  }
   const direct = shellWriteProblem(file, scope);
   if (direct || !asTree || !path.isAbsolute(file) || !existsSync(file)) return direct;
   // A directory (`git checkout -- .`) restores everything under it, the protected files too.
@@ -154,9 +153,12 @@ function readsOnly(sub: string, args: string[]): boolean {
 /** Whether `dir` is in the main checkout, and not in a worktree nested inside it. Unknown counts as the main checkout. */
 function inMainCheckout(root: string, dir: string): boolean {
   if (dir === UNKNOWN) return true;
+  const top = tryReal(root);
+  const at = tryReal(dir);
+  // A place that cannot be resolved counts as the main checkout, like an unknown one.
+  if (top === undefined || at === undefined) return true;
   if (!insideDir(root, dir)) return false;
-  const top = real(root);
-  for (let d = real(dir); d !== top && d.startsWith(top); d = path.dirname(d)) {
+  for (let d = at; d !== top && d.startsWith(top); d = path.dirname(d)) {
     if (existsSync(path.join(d, ".git"))) return false;
   }
   return true;

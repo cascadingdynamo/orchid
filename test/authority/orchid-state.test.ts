@@ -1,7 +1,7 @@
 import { mkdirSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { shellWriteProblem } from "../../src/authority/index.js";
+import { real, shellWriteProblem, UnresolvablePath } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { isEditable } from "../../src/hooks/handlers.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
@@ -71,12 +71,42 @@ describe("symlinks are followed before a path is judged (#117 review)", () => {
     expect(asOrchestrator(".orchid/plans/gone/x")).toMatchObject({ allow: false });
   });
 
-  it("a symlink loop does not hang and stays where it was written", () => {
+  it("a symlink loop is refused, not judged as written", () => {
     const repo = tempRepo();
     mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
     symlinkSync("b", path.join(repo, ".orchid", "plans", "a"));
     symlinkSync("a", path.join(repo, ".orchid", "plans", "b"));
-    expect(decidePermission("Write", { file_path: path.join(repo, ".orchid/plans/a/x"), content: "x" }, { root: repo }, DEFAULT_CONFIG)).toBeDefined();
+    expect(decidePermission("Write", { file_path: path.join(repo, ".orchid/plans/a/x"), content: "x" }, { root: repo }, DEFAULT_CONFIG)).toMatchObject({ allow: false, reason: expect.stringMatching(/symlinks/) });
+    expect(shellWriteProblem(path.join(repo, ".orchid/plans/a/x"), { kind: "orchestrator", root: repo })).toMatch(/symlinks/);
+    expect(isEditable(".orchid/plans/a/x", repo, DEFAULT_CONFIG.orchestratorEditable)).toBe(false);
+    expect(() => real(path.join(repo, ".orchid/plans/a"))).toThrow(UnresolvablePath);
+  });
+
+  // Raw strings on purpose: path.join would fold `l/..` as text, which is the bug being tested.
+  it("`..` after a link climbs from the link's target, as the OS does", () => {
+    const repo = tempRepo();
+    const elsewhere = tempRepo();
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    mkdirSync(path.join(repo, "src", "sub"), { recursive: true });
+    mkdirSync(path.join(elsewhere, "dir"), { recursive: true });
+    symlinkSync("../../src/sub", path.join(repo, ".orchid", "plans", "l"));
+    symlinkSync(path.join(elsewhere, "dir"), path.join(repo, ".orchid", "plans", "abs"));
+    symlinkSync("l/..", path.join(repo, ".orchid", "plans", "viaL"));
+    const asOrchestrator = (raw: string) => decidePermission("Write", { file_path: raw, content: "x" }, { root: repo }, DEFAULT_CONFIG);
+    const R = repo;
+    expect(real(R + "/.orchid/plans/l/../a.ts")).toBe(path.join(real(R), "src", "a.ts"));
+    expect(real(R + "/.orchid/plans/abs/../x")).toBe(path.join(real(elsewhere), "x"));
+    expect(real(R + "/.orchid/plans/viaL/a.ts")).toBe(path.join(real(R), "src", "a.ts"));
+    // The Edit tools: src/a.ts is not the orchestrator's (hook), and outside the project is refused.
+    const editable = DEFAULT_CONFIG.orchestratorEditable;
+    expect(isEditable(R + "/.orchid/plans/l/../a.ts", R, editable)).toBe(false);
+    expect(isEditable(R + "/.orchid/plans/viaL/a.ts", R, editable)).toBe(false);
+    expect(asOrchestrator(R + "/.orchid/plans/abs/../x")).toMatchObject({ allow: false });
+    // Into the daemon's state the same way: refused by the protected list itself.
+    symlinkSync("../backup.git/refs", path.join(repo, ".orchid", "plans", "refs"));
+    mkdirSync(path.join(repo, ".orchid", "backup.git", "refs"), { recursive: true });
+    expect(asOrchestrator(R + "/.orchid/plans/refs/../x")).toMatchObject({ allow: false });
+    expect(asOrchestrator(R + "/.orchid/plans/T1.md")).toEqual({ allow: true });
   });
 
   it("isEditable judges the resolved path: a plans/ symlink into src/ is not editable", () => {

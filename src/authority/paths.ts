@@ -1,5 +1,7 @@
-import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { real, UnresolvablePath } from "./real-path.js";
+export { real, tryReal, UnresolvablePath } from "./real-path.js";
 /** The agents the protected paths hold for. */
 type AgentKind = "orchestrator" | "worker";
 
@@ -28,40 +30,6 @@ export const OWNER_CONFIG_KEYS = [
 export const AGENT_STATE = [".orchid/plans/", ".orchid/streams/", ".orchid/skills/drafts/", ".orchid/decisions/drafts/"] as const;
 export const PURPOSE_START = "<!-- orchid:purpose";
 export const PURPOSE_END = "<!-- /orchid:purpose -->";
-
-/**
- * `p` with `..` and every symlink resolved, also where the path does not exist yet: each component
- * that is a symlink is followed (a dangling one too, to where it points), and the components past
- * the last existing one are kept as written. Gives up after 40 links (a loop) and returns `p`
- * resolved as far as it got.
- */
-export function real(p: string): string {
-  const todo = path.resolve(p).split(path.sep).filter(Boolean);
-  let done = path.parse(path.resolve(p)).root;
-  let hops = 0;
-  while (todo.length) {
-    const part = todo.shift() as string;
-    if (part === "..") {
-      done = path.dirname(done);
-      continue;
-    }
-    const next = path.join(done, part);
-    let link: string | undefined;
-    try {
-      if (lstatSync(next).isSymbolicLink()) link = readlinkSync(next);
-    } catch {
-      link = undefined;
-    }
-    if (link === undefined || ++hops > 40) {
-      done = next;
-      continue;
-    }
-    const target = path.resolve(done, link);
-    todo.unshift(...target.split(path.sep).filter(Boolean));
-    done = path.parse(target).root;
-  }
-  return done;
-}
 
 function inside(dir: string, file: string): string | undefined {
   const rel = path.relative(real(dir), real(file));
@@ -157,6 +125,20 @@ function relativeTo(file: string, root: string, worktree?: string): { rel: strin
  * is then judged by its name.
  */
 export function shellWriteProblem(file: string, scope: { kind: AgentKind; root: string; worktree?: string }): string | undefined {
+  return refuseUnresolvable(() => shellWriteProblemIn(file, scope));
+}
+
+/** `judge()`, with a path that cannot be resolved (a symlink loop) refused rather than judged as written. */
+function refuseUnresolvable(judge: () => string | undefined): string | undefined {
+  try {
+    return judge();
+  } catch (e) {
+    if (e instanceof UnresolvablePath) return e.message;
+    throw e;
+  }
+}
+
+function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: string; worktree?: string }): string | undefined {
   const { rel, mainCheckout } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false };
   const hit = PROTECTED.find((p) => p.match(rel, scope.kind, mainCheckout));
   return hit ? hit.why(rel) : undefined;
@@ -186,6 +168,10 @@ export function protectedChange(rel: string, before: string | undefined, after: 
 
 /** Why an agent may not make this edit, or undefined when it may. */
 export function editProblem(req: EditRequest): string | undefined {
+  return refuseUnresolvable(() => editProblemIn(req));
+}
+
+function editProblemIn(req: EditRequest): string | undefined {
   const file = String(req.input.file_path ?? req.input.notebook_path ?? "");
   if (!file) return undefined;
   const abs = path.isAbsolute(file) ? file : path.resolve(req.worktree ?? req.root, file);
