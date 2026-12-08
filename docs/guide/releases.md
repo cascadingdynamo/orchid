@@ -98,6 +98,24 @@ The release notes hold the changelog section and the closed issues, and with `gi
 they end with a compare link. Closed issues come from issue numbers named in the commits
 (`#12`, `Closes #12`) and from the issues of tasks finished since the last release.
 
+### Names the notes leave out
+
+Commit titles are permanent, so a title that names something you would rather not publish, such
+as another project of yours, would otherwise reach every changelog and release. List those names
+in `release.json` in Orchid's user folder: `~/.config/orchid/release.json` (`$XDG_CONFIG_HOME/orchid`,
+or `%APPDATA%\orchid` on Windows), next to the `.env` secrets file.
+
+```json
+{ "changelog": { "omit": ["acme", "acme[- ]?cloud"] } }
+```
+
+Each entry is a word or a regular expression, matched case-insensitively on whole words. Where one
+matches in a commit title, a scope or a closed issue's title, the changelog entry, the GitHub release
+notes and the release PR body say "another project" instead; the entry itself stays. The list
+applies to every project released from this machine. It lives outside every repository on purpose:
+a list in `orchid.config.json` would publish the very names it hides. A bad regular expression stops
+`orchid release` and `orchid release next` with a message naming the file and the entry.
+
 ## Milestones
 
 When the last task of a milestone has landed on main (or was dropped), the supervisor computes
