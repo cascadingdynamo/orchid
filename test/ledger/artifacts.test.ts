@@ -1,6 +1,6 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { deflateRawSync, gzipSync } from "node:zlib";
+import { crc32, deflateRawSync, gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { artifactProblem, externalIn, readArtifact, secretFile, secretIn } from "../../src/ledger/artifacts.js";
 import { tempDir } from "../helpers.js";
@@ -31,6 +31,7 @@ function zip(files: Record<string, string | Buffer>, o: { stored?: boolean; encr
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(o.encrypted ? 1 : 0, 6);
     local.writeUInt16LE(o.stored ? 0 : 8, 8);
+    local.writeUInt32LE(crc32(data), 14);
     local.writeUInt32LE(packed.length, 18);
     local.writeUInt32LE(o.declare ?? data.length, 22);
     local.writeUInt16LE(n.length, 26);
@@ -38,6 +39,7 @@ function zip(files: Record<string, string | Buffer>, o: { stored?: boolean; encr
     central.writeUInt32LE(0x02014b50, 0);
     central.writeUInt16LE(o.encrypted ? 1 : 0, 8);
     central.writeUInt16LE(o.stored ? 0 : 8, 10);
+    central.writeUInt32LE(crc32(data), 16);
     central.writeUInt32LE(packed.length, 20);
     central.writeUInt32LE(o.declare ?? data.length, 24);
     central.writeUInt16LE(n.length, 28);
@@ -268,17 +270,17 @@ describe("nothing in an archive goes unscanned (#222)", () => {
     const good = zip({ "a.txt": "fine" });
     const brokenDir = Buffer.from(good);
     brokenDir.writeUInt32LE(0, good.length - 22 - 46 - 5);
-    expect(artifactProblem("data.bin", Buffer.concat([stub, brokenDir, trailing]))).toMatch(/data\.bin is not a zip Orchid can read/);
-    expect(artifactProblem("notes.txt", Buffer.from("PK\x05\x06 is how a zip ends"))).toMatch(/notes\.txt is not a zip Orchid can read/);
+    expect(artifactProblem("data.bin", Buffer.concat([stub, brokenDir, trailing]))).toMatch(/data\.bin looks like a zip but Orchid can't read it, so it isn't shared/);
+    expect(artifactProblem("notes.txt", Buffer.from("PK\x05\x06 is how a zip ends"))).toMatch(/notes\.txt looks like a zip but Orchid can't read it/);
     // A local header at the start and no end record.
-    expect(artifactProblem("a.zip", good.subarray(0, 40))).toMatch(/not a zip Orchid can read/);
+    expect(artifactProblem("a.zip", good.subarray(0, 40))).toMatch(/looks like a zip but Orchid can't read it/);
     // An end record pointing nowhere, after a real zip: both are checked, so it is refused.
     const bogus = Buffer.alloc(22);
     bogus.writeUInt32LE(0x06054b50, 0);
     bogus.writeUInt16LE(1, 10);
     bogus.writeUInt32LE(46, 12);
     bogus.writeUInt32LE(9_999_999, 16);
-    expect(artifactProblem("a.zip", Buffer.concat([good, bogus]))).toMatch(/not a zip Orchid can read/);
+    expect(artifactProblem("a.zip", Buffer.concat([good, bogus]))).toMatch(/looks like a zip but Orchid can't read it/);
   });
 
   it("scans tar entries of types it does not know as files, as POSIX tar extracts them", () => {
@@ -311,5 +313,196 @@ describe("nothing in an archive goes unscanned (#222)", () => {
     expect(artifactProblem("rows.tar", tarOf(tarHead("PaxHeaders/a", "x", pax({ size: "4" })), tarHead("a.txt", "0", "fine")))).toBeUndefined();
     // Broken pax records are refused.
     for (const bad of ["zz path=a\n", "0 path=a\n", "99 path=a\n", "8 path=a", "6 nokey\n"]) expect(artifactProblem("rows.tar", tarOf(tarHead("PaxHeaders/a", "x", bad), tarHead("a.txt", "0", "fine"))), JSON.stringify(bad)).toMatch(/not a tar Orchid can read/);
+  });
+});
+
+
+/** The secret the #224 review hid in archives that unzip, bsdtar and 7z unpack. */
+const SEC = Buffer.from("token=" + FAKE.ghp + "\n");
+const GOOD = Buffer.from("hello world\n");
+
+/** Zip parts written field by field, so a test can make the local header and the directory disagree. */
+function zLocal(name: string, data: Buffer, method: number, crc: number, size: number, flags = 0): Buffer {
+  const n = Buffer.from(name);
+  const h = Buffer.alloc(30);
+  h.writeUInt32LE(0x04034b50, 0);
+  h.writeUInt16LE(20, 4);
+  h.writeUInt16LE(flags, 6);
+  h.writeUInt16LE(method, 8);
+  h.writeUInt32LE(crc, 14);
+  h.writeUInt32LE(data.length, 18);
+  h.writeUInt32LE(size, 22);
+  h.writeUInt16LE(n.length, 26);
+  return Buffer.concat([h, n, data]);
+}
+function zCentral(name: string, method: number, crc: number, packed: number, size: number, offset: number, flags = 0): Buffer {
+  const n = Buffer.from(name);
+  const h = Buffer.alloc(46);
+  h.writeUInt32LE(0x02014b50, 0);
+  h.writeUInt16LE(20, 4);
+  h.writeUInt16LE(20, 6);
+  h.writeUInt16LE(flags, 8);
+  h.writeUInt16LE(method, 10);
+  h.writeUInt32LE(crc, 16);
+  h.writeUInt32LE(packed, 20);
+  h.writeUInt32LE(size, 24);
+  h.writeUInt16LE(n.length, 28);
+  h.writeUInt32LE(offset, 42);
+  return Buffer.concat([h, n]);
+}
+function zEnd(count: number, dirSize: number, dirAt: number): Buffer {
+  const e = Buffer.alloc(22);
+  e.writeUInt32LE(0x06054b50, 0);
+  e.writeUInt16LE(count, 8);
+  e.writeUInt16LE(count, 10);
+  e.writeUInt32LE(dirSize, 12);
+  e.writeUInt32LE(dirAt, 16);
+  return e;
+}
+/** A deflated entry: its local header and data, and its directory record at `offset`. */
+function zEntry(name: string, plain: Buffer, offset: number, o: { method?: number; dirMethod?: number } = {}): { local: Buffer; central: Buffer } {
+  const method = o.method ?? 8;
+  const data = method === 8 ? deflateRawSync(plain) : plain;
+  return { local: zLocal(name, data, method, crc32(plain), plain.length), central: zCentral(name, o.dirMethod ?? method, crc32(plain), data.length, plain.length, offset) };
+}
+
+describe("the #224 review's archives: everything that leaves is scanned, and zips are read strictly", () => {
+  const notShared = /GitHub token/;
+  const unreadable = /looks like a zip but Orchid can't read it, so it isn't shared/;
+
+  it("scans the raw bytes: a stub, trailing bytes, gzip header fields and trailing garbage", () => {
+    const a = zEntry("a.txt", GOOD, 0);
+    const z = Buffer.concat([a.local, a.central, zEnd(1, a.central.length, a.local.length)]);
+    expect(artifactProblem("A_stub.zip", Buffer.concat([SEC, z]))).toMatch(notShared);
+    expect(artifactProblem("A2_trail.zip", Buffer.concat([z, SEC]))).toMatch(notShared);
+    expect(artifactProblem("a.zip", z)).toBeUndefined();
+    // A zip comment and an entry name.
+    const commented = Buffer.concat([a.local, a.central, zEnd(1, a.central.length, a.local.length)]);
+    commented.writeUInt16LE(SEC.length, commented.length - 2);
+    expect(artifactProblem("c.zip", Buffer.concat([commented, SEC]))).toMatch(notShared);
+    const named = zEntry(`${FAKE.ghp}.txt`, GOOD, 0);
+    expect(artifactProblem("n.zip", Buffer.concat([named.local, named.central, zEnd(1, named.central.length, named.local.length)]))).toMatch(/A file name in n\.zip contains what looks like a GitHub token/);
+    // gzip FCOMMENT, trailing garbage, a second member.
+    const body = deflateRawSync(GOOD);
+    const trailer = Buffer.alloc(8);
+    trailer.writeUInt32LE(crc32(GOOD), 0);
+    trailer.writeUInt32LE(GOOD.length, 4);
+    const comment = Buffer.concat([Buffer.from([0x1f, 0x8b, 8, 0x10, 0, 0, 0, 0, 0, 0xff]), SEC.subarray(0, -1), Buffer.from([0]), body, trailer]);
+    expect(artifactProblem("G_comment.gz", comment)).toMatch(notShared);
+    expect(artifactProblem("H2_trail.gz", Buffer.concat([gzipSync(GOOD), Buffer.from([0, 0]), SEC]))).toMatch(notShared);
+    expect(artifactProblem("H_multi.gz", Buffer.concat([gzipSync(GOOD), gzipSync(SEC)]))).toMatch(notShared);
+  });
+
+  it("scans the whole tar: header fields, entries after the end blocks, padding", () => {
+    const link = tarHead("l", "2");
+    link.write(FAKE.ghp, 157, "latin1");
+    expect(artifactProblem("F_link.tar", tarOf(link))).toMatch(notShared);
+    expect(artifactProblem("F_link.tgz", gzipSync(tarOf(link)))).toMatch(notShared);
+    const owner = tarHead("a.txt", "0", "fine");
+    owner.write(FAKE.xox, 265, "latin1");
+    expect(artifactProblem("u.tar", tarOf(owner))).toMatch(/Slack token/);
+    expect(artifactProblem("I_afterzero.tgz", gzipSync(Buffer.concat([tar({ "a.txt": GOOD }), tar({ "s.txt": SEC })])))).toMatch(notShared);
+    const head = tarHead("a.txt", "0", GOOD).subarray(0, 512);
+    const padded = Buffer.concat([GOOD, SEC, Buffer.alloc(512 - GOOD.length - SEC.length)]);
+    expect(artifactProblem("J_pad.tgz", gzipSync(Buffer.concat([head, padded, Buffer.alloc(1024)])))).toMatch(notShared);
+    expect(artifactProblem("rows.tar", tarOf(tarHead(`${FAKE.ghp}.txt`, "0", "fine")))).toMatch(/A file name in rows\.tar contains what looks like a GitHub token/);
+  });
+
+  it("refuses a GNU sparse entry with extension blocks", () => {
+    const sparse = tarHead("a.txt", "S", "fine");
+    sparse[482] = 1;
+    expect(artifactProblem("rows.tar", tarOf(sparse))).toMatch(/rows\.tar is not a tar Orchid can read/);
+  });
+
+  it("refuses a directory whose count disagrees with its records (B_count)", () => {
+    const a = zEntry("a.txt", GOOD, 0);
+    const s = zEntry("s.txt", SEC, a.local.length);
+    const dir = Buffer.concat([a.central, s.central]);
+    const at = a.local.length + s.local.length;
+    expect(artifactProblem("B_count.zip", Buffer.concat([a.local, s.local, dir, zEnd(1, dir.length, at)]))).toMatch(unreadable);
+    expect(artifactProblem("ok.zip", Buffer.concat([a.local, s.local, dir, zEnd(2, dir.length, at)]))).toMatch(notShared);
+  });
+
+  it("refuses zip64 and anything between the directory and the end record (C_zip64, C2_zip64)", () => {
+    // C2: the 32-bit end record covers both directories and the zip64 records; the zip64 one lists the secret.
+    const a = zEntry("a.txt", Buffer.from("hello\n"), 0);
+    const s = zEntry("s.txt", SEC, a.local.length);
+    let body = Buffer.concat([a.local, s.local]);
+    const cd1At = body.length;
+    body = Buffer.concat([body, a.central]);
+    const cd2At = body.length;
+    body = Buffer.concat([body, s.central]);
+    const z64At = body.length;
+    const z64 = Buffer.alloc(56);
+    z64.writeUInt32LE(0x06064b50, 0);
+    z64.writeBigUInt64LE(44n, 4);
+    z64.writeBigUInt64LE(1n, 24);
+    z64.writeBigUInt64LE(1n, 32);
+    z64.writeBigUInt64LE(BigInt(s.central.length), 40);
+    z64.writeBigUInt64LE(BigInt(cd2At), 48);
+    const loc = Buffer.alloc(20);
+    loc.writeUInt32LE(0x07064b50, 0);
+    loc.writeBigUInt64LE(BigInt(z64At), 8);
+    loc.writeUInt32LE(1, 16);
+    body = Buffer.concat([body, z64, loc]);
+    expect(artifactProblem("C2_zip64.zip", Buffer.concat([body, zEnd(1, body.length - cd1At, cd1At)]))).toMatch(/zip64|looks like a zip but Orchid can't read it/);
+    // C: the 32-bit end record points at the first directory only, with the zip64 records between.
+    expect(artifactProblem("C_zip64.zip", Buffer.concat([body, zEnd(1, a.central.length, cd1At)]))).toMatch(/zip64|looks like a zip but Orchid can't read it/);
+  });
+
+  it("refuses a local header that disagrees with its directory record, or data whose CRC is wrong (D_methodmix)", () => {
+    const d = zEntry("s.txt", SEC, 0, { method: 8, dirMethod: 0 });
+    expect(artifactProblem("D_methodmix.zip", Buffer.concat([d.local, d.central, zEnd(1, d.central.length, d.local.length)]))).toMatch(unreadable);
+    const plain = Buffer.from("fine\n");
+    const wrongCrc = zCentral("a.txt", 0, 1234, plain.length, plain.length, 0);
+    const local = zLocal("a.txt", plain, 0, 1234, plain.length);
+    expect(artifactProblem("crc.zip", Buffer.concat([local, wrongCrc, zEnd(1, wrongCrc.length, local.length)]))).toMatch(unreadable);
+    const otherName = zEntry("a.txt", GOOD, 0);
+    const renamed = Buffer.concat([zLocal("b.txt", deflateRawSync(GOOD), 8, crc32(GOOD), GOOD.length), otherName.central]);
+    expect(artifactProblem("name.zip", Buffer.concat([renamed, zEnd(1, otherName.central.length, renamed.length - otherName.central.length)]))).toMatch(unreadable);
+    const flags = zEntry("a.txt", GOOD, 0);
+    flags.local.writeUInt16LE(1, 6);
+    expect(artifactProblem("flags.zip", Buffer.concat([flags.local, flags.central, zEnd(1, flags.central.length, flags.local.length)]))).toMatch(unreadable);
+  });
+
+  it("refuses local headers the directory does not list (E_localonly)", () => {
+    const hidden = zLocal("s.txt", deflateRawSync(SEC), 8, crc32(SEC), SEC.length);
+    const a = zEntry("a.txt", GOOD, hidden.length);
+    const files = Buffer.concat([hidden, a.local]);
+    expect(artifactProblem("E_localonly.zip", Buffer.concat([files, a.central, zEnd(1, a.central.length, files.length)]))).toMatch(unreadable);
+    // The same hidden entry as a "stub" in front, with offsets counted from after it.
+    const b = zEntry("a.txt", GOOD, 0);
+    expect(artifactProblem("E2.zip", Buffer.concat([hidden, b.local, b.central, zEnd(1, b.central.length, b.local.length)]))).toMatch(unreadable);
+    // A gap between entries.
+    const c = zEntry("a.txt", GOOD, 0);
+    const gap = Buffer.alloc(7);
+    const d = zEntry("b.txt", GOOD, c.local.length + gap.length);
+    const dir = Buffer.concat([c.central, d.central]);
+    const at = c.local.length + gap.length + d.local.length;
+    expect(artifactProblem("gap.zip", Buffer.concat([c.local, gap, d.local, dir, zEnd(2, dir.length, at)]))).toMatch(unreadable);
+    expect(artifactProblem("nogap.zip", zip({ "a.txt": "x", "b.txt": "y" }))).toBeUndefined();
+  });
+
+  it("reads data descriptors, with and without their signature", () => {
+    for (const sig of [true, false]) {
+      const data = deflateRawSync(GOOD);
+      const local = zLocal("a.txt", data, 8, 0, 0, 8);
+      const desc = Buffer.alloc(sig ? 16 : 12);
+      let o = 0;
+      if (sig) o = desc.writeUInt32LE(0x08074b50, 0);
+      o = desc.writeUInt32LE(crc32(GOOD), o);
+      o = desc.writeUInt32LE(data.length, o);
+      desc.writeUInt32LE(GOOD.length, o);
+      const central = zCentral("a.txt", 8, crc32(GOOD), data.length, GOOD.length, 0, 8);
+      const files = Buffer.concat([local, desc]);
+      expect(artifactProblem("dd.zip", Buffer.concat([files, central, zEnd(1, central.length, files.length)])), String(sig)).toBeUndefined();
+    }
+  });
+});
+
+describe("credential paths are judged after . and .. are resolved (#224 review)", () => {
+  it("catches ./.git/config, a/../.git/x and ./.env", () => {
+    for (const p of ["./.git/config", "a/../.git/x", ".//.orchid/ledger.db", "./.env", "a/./b/../.npmrc", "x/../../.git/HEAD"]) expect(secretFile(p), p).toBe(true);
+    for (const p of ["./docs/report.md", "a/../b/index.html"]) expect(secretFile(p), p).toBe(false);
   });
 });
