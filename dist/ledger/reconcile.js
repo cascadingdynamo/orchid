@@ -1,4 +1,4 @@
-import { normalizePath } from "../git/worktrees.js";
+import { placeKey } from "../git/worktrees.js";
 import { TERMINAL_AGENT_STATUSES } from "./schema.js";
 /**
  * Checks the agent's recorded pid. Agents registered without a pid are "unknown",
@@ -24,7 +24,7 @@ const ACTOR = "reconcile";
 export function worktreeViews(listed, agents) {
     return listed.map((wt) => {
         const agentIds = agents
-            .filter((a) => a.worktree_path && normalizePath(a.worktree_path) === wt.path)
+            .filter((a) => a.worktree_path && placeKey(a.worktree_path) === wt.path)
             .map((a) => a.id);
         // A prunable entry is a worktree git still knows about whose directory is gone.
         return { ...wt, agentIds, orphan: !wt.main && !wt.bare && !wt.prunable && agentIds.length === 0 };
@@ -46,7 +46,11 @@ export function reconcile(ledger, worktrees, sessions) {
                 continue;
             // A queued agent may be registered before its worktree is created, so only
             // agents that have started can be abandoned for a missing worktree.
-            if (agent.status !== "queued" && agent.worktree_path && !existing.has(normalizePath(agent.worktree_path))) {
+            // A stored worktree that cannot be resolved (a symlink loop) is skipped: neither gone nor fatal.
+            const key = agent.worktree_path ? placeKey(agent.worktree_path) : undefined;
+            if (agent.worktree_path && key === undefined)
+                continue;
+            if (agent.status !== "queued" && key !== undefined && !existing.has(key)) {
                 abandoned.push(ledger.updateAgent(agent.id, { status: "abandoned", last_summary: `Worktree ${agent.worktree_path} is gone (was ${agent.status}).` }, ACTOR));
                 continue;
             }

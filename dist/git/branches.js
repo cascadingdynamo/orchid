@@ -1,5 +1,5 @@
 import { spawnGit } from "./daemon-git.js";
-import { GitWorktreeSource, gitState, normalizePath } from "./worktrees.js";
+import { GitWorktreeSource, gitState, placeKey } from "./worktrees.js";
 const short = (tip) => tip.slice(0, 7);
 function git(root, args) {
     const r = spawnGit(["-C", root, ...args], { encoding: "utf8", timeout: 120_000 });
@@ -68,7 +68,7 @@ export function cleanupMerged(p, branch, record) {
         report.removed.push(b);
     };
     const wt = local ? worktreeOf(p.root, branch) : undefined;
-    if (wt && (wt.main || normalizePath(wt.path) === normalizePath(p.root))) {
+    if (wt && (wt.main || (placeKey(wt.path) ?? wt.path) === placeKey(p.root))) {
         report.left.push(`${branch}: kept the local branch, because the main checkout has it checked out.`);
     }
     else if (wt && gitState(wt.path).clean === false) {

@@ -60,6 +60,24 @@ function underOrchid(word, dir, root) {
     const rel = path.relative(top, at).split(path.sep);
     return rel[0] === ".orchid";
 }
+/** What a folder must not hold when it is hard-linked whole: Orchid's state and the owner's files. */
+const HELD = [".orchid", ".git", "orchid.config.json", "ROADMAP.md", ".claude/settings.json", ".claude/settings.local.json"];
+/** Whether `word` (from `dir`) is a folder holding one of HELD in the main checkout or the worktree (`.`, `.claude`, a parent). */
+function holdsProtected(word, dir, scope) {
+    const p = expandPath(dir, word);
+    if (p === UNKNOWN)
+        return true;
+    const at = tryReal(p);
+    if (at === undefined)
+        return true;
+    return [scope.root, scope.worktree].some((top) => {
+        const t = top ? tryReal(top) : undefined;
+        return t !== undefined && HELD.some((h) => {
+            const rel = path.relative(at, path.join(t, h));
+            return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+        });
+    });
+}
 /** Why writing `word` from `dir` is refused: the file itself, or a directory holding a protected file. */
 function writeProblem(word, dir, scope, asTree = false) {
     let file;
@@ -334,7 +352,7 @@ function commandProblem(words, at, scope) {
         const ops = positional(args);
         const toDir = args.some((a) => a === "-t" || a.startsWith("--target-directory"));
         for (const source of toDir || ops.length === 1 ? ops : ops.slice(0, -1)) {
-            if (underOrchid(source, at.dir, scope.root) || writeProblem(source, at.dir, scope))
+            if (underOrchid(source, at.dir, scope.root) || writeProblem(source, at.dir, scope, true) || holdsProtected(source, at.dir, scope))
                 return `\`${name}\` hard-links ${source}, a file agents may not write; a hard link would let them. Copy its content instead.`;
         }
     }
