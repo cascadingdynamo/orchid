@@ -291,6 +291,17 @@ describe("a stored worktree that loops is skipped by lookups, not fatal (#117 re
     expect(ledger.listAgents().find((a) => a.id === "w-loop")?.status).toBe("running");
   });
 
+  it("a dead agent whose stored worktree loops is still marked stalled", () => {
+    const { repo, loop } = looped();
+    const ledger = new Ledger(":memory:");
+    ledger.registerAgent({ role: "worker", id: "w-loop", worktree_path: loop, status: "running" });
+    const probe = new FakeSessionProbe();
+    probe.set("w-loop", "dead");
+    const r = reconcile(ledger, new GitWorktreeSource(repo), probe);
+    expect(r.abandoned).toEqual([]);
+    expect(r.stalled.map((a) => a.id)).toEqual(["w-loop"]);
+  });
+
   it("streamWorktreeFor finds an unrelated stream past a looping one", () => {
     const { repo, loop } = looped();
     const ledger = new Ledger(":memory:");
