@@ -1,8 +1,9 @@
 import { orchestratorPlace } from "../src/git/admin.js";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { startDashboard } from "../src/dashboard.js";
+import { ORCHID_ICON_SVG } from "../src/dashboard-icon.js";
 import { loadProjects, prefixedChannels, startDaemon } from "../src/daemon.js";
 import { FakeChatClient } from "../src/discord/fake.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
@@ -114,6 +115,31 @@ describe("daemon", () => {
       expect(json[0]).toMatchObject({ name: "app", supervisor: { state: "running" } });
       expect(json[0].board).toMatchObject({ slots: 0, maxStreams: 4, waiting: { ready: [{ id: "T1" }] } });
       expect((await fetch(`http://127.0.0.1:${port}/nope`)).status).toBe(404);
+    } finally {
+      server.close();
+      await daemon.stop();
+    }
+  });
+
+  it("serves the brand icon as its favicon and shows it in the header at a fixed size (#23)", async () => {
+    const a = tempRepo();
+    const daemon = await startDaemon({ projects: [{ name: "app", root: a, supervise: false }], runner: new FakeSessionRunner(), log: () => {} });
+    const server = await startDashboard(daemon.projects, 0);
+    try {
+      const port = (server.address() as { port: number }).port;
+      const brand = readFileSync(path.join(import.meta.dirname, "..", "assets", "brand", "orchid-icon-transparent.svg"), "utf8").replace(/\r\n/g, "\n"); // CRLF on a Windows checkout
+      expect(ORCHID_ICON_SVG).toBe(brand);
+      for (const route of ["/favicon.svg", "/favicon.ico"]) {
+        const icon = await fetch(`http://127.0.0.1:${port}${route}`);
+        expect(icon.status, route).toBe(200);
+        expect(icon.headers.get("content-type"), route).toBe("image/svg+xml");
+        expect(await icon.text(), route).toBe(brand);
+      }
+      const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
+      expect(html).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg">');
+      expect(html).toContain('<h1><img class="logo" src="/favicon.svg" width="32" height="32" alt="">Orchid</h1>');
+      expect(html).toContain(".logo{flex:none;width:32px;height:32px}");
+      expect(html).not.toMatch(/(src|href)="https?:/);
     } finally {
       server.close();
       await daemon.stop();
