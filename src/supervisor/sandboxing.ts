@@ -24,16 +24,23 @@ export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox
  * secrets file is made first when it is not there (prepareSecretsFile, #303 review B3), so the
  * sandbox hides a real file rather than a stand-in it may delete while sandboxes still run.
  * Nothing else in src/ asks for a plan: a guard in test/setup/secrets-file-ready.test.ts.
+ * `opts` go to the plan as they are, such as the plugin folders a session loads (#296).
  */
-export function planSandbox(root: string, config: OrchidConfig, support: SandboxSupport, env: NodeJS.ProcessEnv = process.env): SandboxPlan {
+export function planSandbox(root: string, config: OrchidConfig, support: SandboxSupport, env: NodeJS.ProcessEnv = process.env, opts: PlanOptions = {}): SandboxPlan {
   const extraWrite = config.agentSandbox.extraWrite ?? [];
   prepareSecretsFile(env, undefined, agentReach(root, projectWritable(root, extraWrite)));
-  return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
+  return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, ...opts });
+}
+
+/** What a caller of planSandbox adds to the plan. */
+export interface PlanOptions {
+  /** The plugin folders the session loads (its init message), read-only to agents (#296). */
+  plugins?: string[];
 }
 
 /** Set the project up for a sandboxed session and say how agents will run. */
-export function prepareSandbox(root: string, config: OrchidConfig, support: SandboxSupport, ledger?: Ledger, env: NodeJS.ProcessEnv = process.env): SandboxPlan {
-  const plan = planSandbox(root, config, support, env);
+export function prepareSandbox(root: string, config: OrchidConfig, support: SandboxSupport, ledger?: Ledger, env: NodeJS.ProcessEnv = process.env, opts: PlanOptions = {}): SandboxPlan {
+  const plan = planSandbox(root, config, support, env, opts);
   if (plan.mode !== "sandboxed") return plan;
   for (const d of plan.mkdirs) mkdirSync(d, { recursive: true });
   // With a forge, the place starts from main as last verified with it (#89); the daemon verifies
@@ -41,7 +48,7 @@ export function prepareSandbox(root: string, config: OrchidConfig, support: Sand
   const verified = ledger && (config.github?.repo || config.forge) ? lastVerified(ledger) : undefined;
   ensureOrchestratorPlace(root, baseOf(config), remoteOf(config), verified);
   // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
-  return planSandbox(root, config, support, env);
+  return planSandbox(root, config, support, env, opts);
 }
 
 /** Snapshot an agent's place before its command and say what is uncommitted there. Fails closed. */
