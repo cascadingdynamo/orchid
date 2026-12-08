@@ -81,7 +81,7 @@ describe("a line that runs git takes only plain commands beside it (#164)", () =
     expect(work("function f { :; }; git status")).toMatch(/may not define shell functions/);
     expect(work('git() { ./evil "$@"; }; git status')).toMatch(/cannot read/);
     expect(work("LD_PRELOAD=./evil.so git status")).toMatch(/LD_PRELOAD/);
-    expect(work("G=git; $G status")).toMatch(/named by a variable/);
+    expect(work("g=git; $g status")).toMatch(/named by a variable/);
   });
 
   it("keeps the everyday lines allowed", () => {
@@ -287,7 +287,8 @@ describe("a line that runs git sets only lowercase variables (#164)", () => {
   it.runIf(process.platform !== "win32")("each refused line does run another program in bash", () => {
     const { wt, sh } = setup();
     const marker = path.join(wt, "ran");
-    const evil = `#!/bin/sh\ntouch '${marker}'\n`;
+    // A redirect, not touch: with PATH=1 the script finds no programs either.
+    const evil = `#!/bin/sh\n: > '${marker}'\n`;
     writeFileSync(path.join(wt, "evil"), evil);
     chmodSync(path.join(wt, "evil"), 0o755);
     execFileSync("mkdir", ["-p", path.join(wt, "1")]);
