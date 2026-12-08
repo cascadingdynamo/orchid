@@ -178,6 +178,22 @@ describe("PreToolUse hook", () => {
     expect(agent).toMatchObject({ status: "done", last_summary: "Lexer done, 14 tests pass." });
   });
 
+  it("#37: starting a reviewer leaves a verifying task alone", async () => {
+    const repo = tempRepo();
+    await orchid(repo, ["init", "--template", "node"]);
+    const ledger = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    ledger.addTask({ id: "T1", title: "lexer", status: "verifying" });
+    ledger.close();
+    const id = (await orchid(repo, ["agent", "register", "--role", "worker", "--kind", "reviewer", "--task", "T1"])).out;
+    const spawn = await hook(repo, "pre-tool-use", { tool_name: "Agent", tool_input: { prompt: `[orchid:${id}] Review T1.` } });
+    expect(decision(spawn.out)).toBeUndefined();
+    await hook(repo, "subagent-start", { agent_id: "sub-r", agent_type: "orchid:reviewer" });
+    const check = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(check.getTask("T1")!.status).toBe("verifying");
+    expect(check.getAgent(id)!.status).toBe("running");
+    check.close();
+  });
+
   it("can be switched off in orchid.config.json", async () => {
     const repo = tempRepo();
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ requireLedgerEntryForAgents: false }));
