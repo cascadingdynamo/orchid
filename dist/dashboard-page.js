@@ -62,22 +62,24 @@ const STATE_TEXT = {
     idle: { text: "Idle", label: "Idle: switch to Active" },
     paused: { text: "Paused", label: "Paused: resume" },
 };
-/**
- * The state button. Read-only (`canAct` false: the page was reached by a name other than this
- * machine's loopback address, so it carries no secret) it still shows the state, disabled.
- */
-function controlHtml(p, canStop, canAct) {
+const DISABLED_TITLE = {
+    "needs-link": "Open the dashboard link printed in your terminal to change this",
+    "read-only": "Open the page at 127.0.0.1 on this machine to change this",
+};
+/** The state button. Read-only it still shows the state, disabled. */
+function controlHtml(p, canStop, access) {
     if (!p.control)
         return "";
     const s = STATE_TEXT[p.control];
-    if (!canAct) {
-        return `<div class="ctl"><div class="sb"><button class="state" type="button" data-state="${p.control}" disabled title="Open the page at 127.0.0.1 on this machine to change this"><span class="lamp"></span><span class="lbl">${s.text}</span></button></div></div>`;
+    if (access !== "act") {
+        return `<div class="ctl"><div class="sb"><button class="state" type="button" data-state="${p.control}" disabled title="${DISABLED_TITLE[access]}"><span class="lamp"></span><span class="lbl">${s.text}</span></button></div></div>`;
     }
     const menu = canStop
         ? `<button class="car" type="button" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">${CARET}</button></div>` +
             '<div class="menu" role="menu" hidden><button role="menuitem" type="button" data-action="stop">Stop Orchid…<small>Stops agents, saves their work, and exits. Asks first.</small></button></div>'
         : "</div>";
-    return `<div class="ctl"><div class="sb"><button class="state" type="button" data-state="${p.control}" aria-label="${s.label}"><span class="lamp"></span><span class="lbl">${s.text}</span></button>${menu}</div>`;
+    // The notice for a refused action lies over the page under the button, so showing it moves nothing.
+    return `<div class="ctl"><div class="sb"><button class="state" type="button" data-state="${p.control}" aria-label="${s.label}"><span class="lamp"></span><span class="lbl">${s.text}</span></button>${menu}<p class="note" role="status" hidden></p></div>`;
 }
 export function renderRegions(view) {
     return {
@@ -86,25 +88,27 @@ export function renderRegions(view) {
         projects: view.projects.map((p, i) => ({ key: p.key, control: p.control, health: healthHtml(p), waiting: waitingHtml(p), streams: streamsHtml(p, i) })),
     };
 }
-function projectHtml(p, i, canStop, canAct) {
+function projectHtml(p, i, canStop, access) {
     return (`<section class="proj" data-project="${escape(p.key)}"><header><h1 class="name">${ORCHID_HEADER_SVG}<span>${escape(p.name)}</span></h1>` +
-        `${controlHtml(p, canStop, canAct)}<div class="health" data-region="health">${healthHtml(p)}</div></header>` +
+        `${controlHtml(p, canStop, access)}<div class="health" data-region="health">${healthHtml(p)}</div></header>` +
         `<div data-region="waiting">${waitingHtml(p)}</div><h2>Streams</h2><div class="streams" data-region="streams">${streamsHtml(p, i)}</div></section>`);
 }
-/** The whole page. An empty `token` makes it read-only (see controlHtml). */
+/** The whole page. It carries no secret: actions are allowed by the session cookie (src/dashboard.ts). */
 export function renderPage(view, opts) {
-    const canAct = opts.token !== "";
-    const canStop = canAct && opts.canStop;
-    const foot = `<footer class="foot">${view.queue !== null ? `<span data-region="queue">${escape(view.queue)}</span>` : ""}<a href="/api/status">Raw status (JSON)</a><span class="upd" id="upd" aria-live="off">Updated 0 s ago</span></footer>`;
+    const canStop = opts.access === "act" && opts.canStop;
+    const hint = opts.access === "needs-link" ? `<span class="ro">${READ_ONLY_HINT}</span>` : "";
+    const foot = `<footer class="foot">${hint}${view.queue !== null ? `<span data-region="queue">${escape(view.queue)}</span>` : ""}<a href="/api/status">Raw status (JSON)</a><span class="upd" id="upd" aria-live="off">Updated 0 s ago</span></footer>`;
     const confirm = canStop
         ? '<dialog id="confirm" aria-labelledby="confirm-h"><p><strong id="confirm-h">Stop Orchid?</strong> Running agents stop, their work is saved, and Orchid exits. Start it again with <code>orchid supervise</code>.</p><div class="row"><button class="btn" type="button" value="cancel" autofocus>Cancel</button><button class="btn stop" type="button" value="stop">Stop</button></div></dialog>'
         : "";
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="orchid-token" content="${escape(opts.token)}"><title>${escape(view.title)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<title>${escape(view.title)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>${CSS}</style></head>
-<body><main class="d">${view.projects.map((p, i) => projectHtml(p, i, canStop, canAct)).join("")}${foot}</main>${confirm}
-<script>${SCRIPT}</script></body></html>`;
+<body><main class="d">${view.projects.map((p, i) => projectHtml(p, i, canStop, opts.access)).join("")}${foot}</main>${confirm}
+<script>${PAGE_SCRIPT}</script></body></html>`;
 }
+/** The line a read-only page opened on this machine shows: how to get the button working. */
+const READ_ONLY_HINT = "Read-only: to use the state button, open the dashboard link printed in the terminal where <code>orchid supervise</code> runs, or run <code>orchid dashboard --link</code> for a new one.";
 const CSS = `:root{color-scheme:light dark;--bg:#faf9fc;--ink:#292039;--mut:#6b5f7a;--surf:#f5eafc;--line:#e2d6f2;--acc:#8060b7;--accInk:#fff;--ok:#1f7a4d;--okbg:#e3f4ea;--crit:#a3122a;--critbg:#fde4e7;--warn:#8a5a00;--warnbg:#fbefd5;--track:#e2d6f2;--okL:#1f9d5c;--idleL:#d99a0b;--focus:#8060b7}
 @media (prefers-color-scheme:dark){:root{--bg:#292039;--ink:#F5F1FA;--mut:#C0B5D0;--surf:#35294a;--line:#46365f;--acc:#a78bd4;--accInk:#1d1629;--ok:#8fe0b4;--okbg:#1f3a2d;--crit:#ffb3be;--critbg:#4a1621;--warn:#f3cf7a;--warnbg:#43341a;--track:#4b3b66;--okL:#4fd18b;--idleL:#f3c04a;--focus:#a78bd4}}
 *{box-sizing:border-box;min-width:0}html{scrollbar-gutter:stable;background:var(--bg)}
@@ -157,14 +161,15 @@ dialog::backdrop{background:rgb(0 0 0 / .15)}dialog p{margin:0 0 12px;font-size:
 .btn{height:32px;min-width:64px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:550 13px system-ui,sans-serif;cursor:pointer}
 .btn:hover{background:var(--surf)}.btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .btn.stop{color:var(--crit);border-color:color-mix(in srgb,var(--crit) 45%,var(--line))}
+.note{position:absolute;right:0;top:38px;margin:0;height:32px;display:flex;align-items:center;white-space:nowrap;padding:0 10px;border-radius:8px;background:var(--warnbg);color:var(--warn);font-size:13px;box-shadow:0 8px 28px rgb(0 0 0 / .18);z-index:3}.note[hidden]{display:none}
+.ro code{font:12.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .gone{background:var(--surf);border-radius:12px;padding:14px;margin-top:16px}
 @media (max-width:700px){.d{padding:14px}.st{grid-template-columns:minmax(0,1fr);height:auto;min-height:44px;padding:8px 6px;gap:4px}.st .tc{display:none}.st .task{padding-left:22px}.st .trk{padding-left:22px;grid-template-columns:repeat(6,minmax(0,1fr)) 84px}
 .it{grid-template-columns:22px minmax(0,1fr)}.t b{white-space:normal}.act{grid-column:2;justify-content:flex-start;max-width:100%}.tasks{grid-template-columns:minmax(0,1fr);padding-left:28px}}
 @media (prefers-reduced-motion:reduce){.chev{transition:none}}`;
 // The page's script: plain browser JavaScript, no template placeholders inside.
-const SCRIPT = String.raw `(()=>{
-const token=document.querySelector('meta[name=orchid-token]').content;
-const EVERY=15000;const opened=new Set();let last=Date.now(),failed=false,timer=null,stopped=false;
+export const PAGE_SCRIPT = String.raw `(()=>{
+const EVERY=15000;const opened=new Set();let last=Date.now(),failed=false,timer=null,stopped=false,gen=0,noteTimer=null;
 const upd=document.getElementById('upd');
 const keyOf=r=>r.closest('.proj').dataset.project+'/'+r.dataset.stream;
 function setOpen(r,open){r.setAttribute('aria-expanded',String(open));const p=document.getElementById(r.getAttribute('aria-controls'));if(p)p.hidden=!open}
@@ -186,11 +191,17 @@ const dlg=document.getElementById('confirm');
 if(dlg)dlg.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;dlg.close();if(b.value==='stop')act(dlg.dataset.project,'stop')});
 async function act(project,action,btn){
   if(btn)btn.setAttribute('aria-busy','true');
+  note(project,'');
   try{
-    const res=await fetch('/api/action',{method:'POST',headers:{'content-type':'application/json','x-orchid-token':token},body:JSON.stringify({project,action})});
-    if(action==='stop'&&res.ok){stopped=true;clearTimeout(timer);document.querySelector('main').innerHTML='<p class="gone">Orchid stopped: agents stopped and their work is saved. Start it again with <code>orchid supervise</code>.</p>';document.title='orchid (stopped)';return}
-    if(res.ok)apply(await res.json());
-  }catch(e){}finally{if(btn)btn.removeAttribute('aria-busy')}
+    const res=await fetch('/api/action',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({project,action})});
+    if(!res.ok){note(project,'That did not go through. Reload the page.');return}
+    if(action==='stop'){stopped=true;clearTimeout(timer);document.querySelector('main').innerHTML='<p class="gone">Orchid stopped: agents stopped and their work is saved. Start it again with <code>orchid supervise</code>.</p>';document.title='orchid (stopped)';return}
+    apply(await res.json());
+  }catch(e){note(project,'That did not go through. Reload the page.')}finally{if(btn)btn.removeAttribute('aria-busy')}
+}
+function note(project,text){
+  const sec=[...document.querySelectorAll('.proj')].find(s=>s.dataset.project===project);const n=sec&&sec.querySelector('.note');if(!n)return;
+  clearTimeout(noteTimer);n.textContent=text;n.hidden=!text;if(text)noteTimer=setTimeout(()=>{n.hidden=true},10000);
 }
 const STATE={active:['Active','Active: switch to Idle'],idle:['Idle','Idle: switch to Active'],paused:['Paused','Paused: resume']};
 function swap(el,html){if(el&&el.innerHTML!==html)el.innerHTML=html}
@@ -213,9 +224,11 @@ function apply(v){
 function tick(){if(stopped)return;const s=Math.round((Date.now()-last)/1000);upd.textContent=(failed?'Not answering, last update ':'Updated ')+s+' s ago';upd.classList.toggle('late',failed)}
 async function poll(){
   clearTimeout(timer);if(stopped||document.hidden)return;
-  try{const res=await fetch('/api/view',{cache:'no-store'});if(!res.ok)throw new Error(String(res.status));apply(await res.json())}catch(e){failed=true;tick()}
+  // One chain at a time: a hide and show while a request is out starts a new one, and the old one ends here.
+  const g=++gen;
+  try{const res=await fetch('/api/view',{cache:'no-store'});if(!res.ok)throw new Error(String(res.status));const v=await res.json();if(g!==gen)return;apply(v)}catch(e){if(g!==gen)return;failed=true;tick()}
   timer=setTimeout(poll,EVERY);
 }
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();else clearTimeout(timer)});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();else{gen++;clearTimeout(timer)}});
 setInterval(tick,1000);timer=setTimeout(poll,EVERY);
 })();`;

@@ -18,6 +18,11 @@ export function parseAuthStatus(json) {
         apiProvider: typeof raw.apiProvider === "string" ? raw.apiProvider : undefined,
     };
 }
+export function loginKind(status) {
+    if (status.apiProvider && status.apiProvider !== "firstParty")
+        return "api";
+    return status.authMethod && API_METHODS.has(status.authMethod) ? "api" : "subscription";
+}
 /** A problem that should stop the supervisor from starting, or undefined if the login is fine. */
 export function authProblem(status, allowApiBilling) {
     if (!status.loggedIn)

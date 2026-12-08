@@ -109,8 +109,8 @@ export function projectView(src, now) {
         cap: board.budget.cap,
         maxStreams: board.maxStreams,
         capReason: board.budget.reason,
-        windows,
-        api: config.allowApiBilling ? {} : undefined,
+        windows: src.login === "api" ? [] : windows,
+        api: src.login === "api" ? {} : undefined,
         limitResetAt: status?.limit ? Date.parse(status.limit.resumeAt) : undefined,
         softLimit: config.usage.softLimit ?? 0.75,
         hardLimit: config.usage.hardLimit,
@@ -131,8 +131,8 @@ export function queueLine(jobs) {
     return `Test queue: ${running.length} running${tasks.length ? ` (${tasks.join(", ")})` : ""}${waiting ? `, ${waiting} ${why}` : ""}`;
 }
 /** Everything the page shows, for every project this process runs. */
-export function buildView(projects, jobs, now = Date.now()) {
-    const views = projects.map((p) => projectView({ name: p.entry.name, ledger: p.project.ledger, config: loadConfig(p.project.paths.root), supervisor: p.supervisor }, now));
+export function buildView(projects, jobs, now = Date.now(), login) {
+    const views = projects.map((p) => projectView({ name: p.entry.name, ledger: p.project.ledger, config: loadConfig(p.project.paths.root), supervisor: p.supervisor, login }, now));
     const waitingCount = views.reduce((n, v) => n + v.waiting.length, 0);
     const name = views.length === 1 ? views[0].name : "orchid";
     return { projects: views, queue: jobs ? queueLine(jobs.list()) : null, waitingCount, title: waitingCount ? `(${waitingCount}) ${name}` : name, builtAt: now };
