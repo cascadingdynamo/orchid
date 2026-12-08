@@ -103,11 +103,10 @@ function secretsFolder(file: string, env: NodeJS.ProcessEnv, home: string): "pri
 /**
  * Make the secrets file, empty, when it is not there (#303 review, B3): `orchid supervise` calls it
  * before every session and every command (prepareSandbox and the per-command refresh in
- * src/supervisor/). On Linux the sandbox hides a single file by mounting /dev/null over it, and for
- * a path that is not there it makes an empty stand-in, which it deletes when its own sandboxes end
- * (counted per Claude Code process, so another stream's session can delete it under a sandbox still
- * running); Orchid's next save would then make a new, readable file. A file that is there when the
- * sandbox starts is masked, and Orchid rewrites it in place, so it stays hidden. The file's folder is
+ * src/supervisor/). On Linux the sandbox hides a single file by mounting /dev/null over it when it
+ * starts, and for a read-deny path that is not there it mounts nothing: a file first saved there
+ * later is readable in every sandbox already running (#328 has the wider class). A file that is
+ * there when the sandbox starts is masked, and Orchid rewrites it in place, so it stays hidden. The file's folder is
  * made only when it is Orchid's (secretsFolderIsOrchids, with the project's `places`); otherwise
  * the file is left for `orchid setup` and the doctor says why. Returns whether the file is there now.
  */

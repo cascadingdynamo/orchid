@@ -101,7 +101,10 @@ it. Orchid needs much less, so give it a token for this one repository:
 3. Under Repository permissions, set Contents, Pull requests and Issues to Read and write.
    Metadata is Read-only, which GitHub sets for you. Leave everything else at No access.
 4. Add the token to Orchid's secrets file (`~/.config/orchid/.env`, or `%APPDATA%\orchid\.env`
-   on Windows) as a line `ORCHID_GITHUB_TOKEN=<the token>`.
+   on Windows) as a line `ORCHID_GITHUB_TOKEN=<the token>`, with Orchid stopped: an editor that
+   saves by replacing the file leaves the new one readable to agents' sandboxes already running
+   ([sandbox.md](sandbox.md)). To remove it later, run `orchid setup --clear ORCHID_GITHUB_TOKEN`
+   (safe while Orchid runs); never delete the file.
 
 Orchid reads the token from that file each time it uses GitHub, so it needs no restart. Every
 `gh` call Orchid makes gets it as `GH_TOKEN`, in place of your `gh` login, and Orchid's `git push`

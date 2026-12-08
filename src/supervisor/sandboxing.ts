@@ -22,7 +22,7 @@ export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox
 /**
  * The sandbox plan for the project, made the one way every session and command gets it: the
  * secrets file is made first when it is not there (prepareSecretsFile, #303 review B3), so the
- * sandbox hides a real file rather than a stand-in it may delete while sandboxes still run.
+ * sandbox has a real file to mask: for a read-deny path that is not there it mounts nothing.
  * Nothing else in src/ asks for a plan: a guard in test/setup/secrets-file-ready.test.ts.
  * `opts` go to the plan as they are, such as the plugin folders a session loads (#296).
  */

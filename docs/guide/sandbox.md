@@ -62,10 +62,18 @@ The settings are built in `src/authority/sandbox.ts`:
     `orchid doctor` warns you to give the file a folder of its own (a folder holding anything else, a
     populated `~/.config` too, is shared). It also warns when the file is inside the worktrees, the
     temp folder or an `extraWrite` entry, where an agent could rename a folder above it.
-    On Linux a single file is hidden by mounting an empty file over it, which works only on a file
-    that is there when the sandbox starts. So `orchid supervise` makes the secrets file, empty and
-    private, before every session and command when it is not there yet. Orchid always saves it in
-    place, so a running sandbox keeps it hidden;
+    On Linux a single file is hidden by mounting an empty file over it when the sandbox starts.
+    For a denied path that is not there then, nothing is mounted, so a file made there later is
+    readable in that sandbox (the runtime makes a stand-in only for a missing write-denied path
+    inside a write area). So `orchid supervise` makes the secrets file, empty and private, before
+    every session and command when it is not there yet, and Orchid always saves it in place, so a
+    running sandbox keeps it hidden. Never delete the secrets file while Orchid runs: the next one
+    is a new file, which sandboxes already running can read. To remove a value, run
+    `orchid setup --clear <name>` (such as `ORCHID_GITHUB_TOKEN`), which rewrites it in place. Edit
+    it by hand only with Orchid stopped: many editors save by writing a new file and renaming it
+    over the old one, which the running sandboxes don't mask either. The same limits apply to
+    other denied files and folders made or replaced while a sandbox runs
+    ([#328](https://github.com/cascadingdynamo/orchid/issues/328));
   - `~/.claude` (every session's transcripts and your settings), apart from the shell snapshots
     Claude Code itself needs;
   - Orchid's machine state (`~/.local/state/orchid`, and `$XDG_STATE_HOME/orchid` or

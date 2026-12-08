@@ -101,11 +101,14 @@ bad state.
   reads the setting again at its next look; the running-dir record is read again a few times
   before it counts as not Orchid's; `readEnvFile` says what to do when the file is not a regular
   file, rather than reading it as "no secrets", and `orchid doctor` shows that as a failed check.
-- **The secrets file is there before any sandbox starts** (#303 review, round 3, B3's creation
-  half). The sandbox runtime makes an empty stand-in for a single-file deny path that is not there,
-  and deletes it when its own sandboxes end. That count is per Claude Code process, so one stream's
-  session could delete the stand-in while another stream's sandbox still ran; Orchid's next save
-  then made a new file that sandbox could read. Now `planSandbox` in src/supervisor/sandboxing.ts,
+- **The secrets file is there before any sandbox starts** (#303 review, rounds 3 and 4, B3's
+  creation half). On Linux the sandbox runtime fixes its mounts when a sandbox starts. A read-deny
+  path that is there is masked (a file by mounting an empty one over it). For a read-deny path
+  that is not there, it mounts nothing, so a file made there later is readable in every sandbox
+  already running. It makes an empty stand-in only for a write-deny path that is not there inside a
+  write area, not for read denies. (Round 3 of the review described a stand-in for read denies
+  too; round 4 ran the real runtime, 0.0.83, and found none.) So a secrets file first saved while
+  a sandbox ran was readable there. Now `planSandbox` in src/supervisor/sandboxing.ts,
   the only caller of `sandboxPlan`, first calls `prepareSecretsFile` (src/setup/env.ts): when the
   file is not there it is made empty through `writePrivateFile` (with `ifAbsent`, so a file that
   is there is never touched), and its folder is made only when `secretsFolderIsOrchids`, given the
@@ -113,7 +116,14 @@ bad state.
   again before each command go through it. Workers run inside the orchestrator's Claude Code
   process and its sandbox, and hooks, `orchid run` and the Docker and SSH hosts start no OS
   sandbox, so this is the one place. A guard test keeps `sandboxPlan` to that one caller; a real
-  bubblewrap test plays the stand-in's cleanup and checks the sandbox still reads nothing.
+  bubblewrap test starts a sandbox as the runtime does (a mask only on a file that is there) and
+  checks that a save after `prepareSecretsFile` stays hidden, and that one without it is read.
+- **The rest of that class is #328.** The same mounts miss a denied file that is replaced by a
+  rename, and a denied folder or single credential file (`~/.netrc`, `~/.git-credentials`, ...)
+  first made after a sandbox started. Orchid's own folders are denied whole and exist before any
+  sandbox starts, so the defaults are covered; #328 tracks the rest. Until then, never delete the
+  secrets file while Orchid runs (the next one is a new file, unmasked in running sandboxes), and
+  clear a value with `orchid setup --clear <name>`, which rewrites the file in place.
 
 ## Windows
 

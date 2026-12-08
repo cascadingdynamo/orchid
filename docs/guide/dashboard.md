@@ -22,6 +22,9 @@ The setting is one file in Orchid's private folder, `~/.config/orchid/dashboard.
 secrets file and never in a project's config. Agents can neither read it nor change it: the
 sandbox denies that folder ([What is enforced](authority.md#what-is-enforced)), and the commands
 refuse to run for an agent. One setting covers every project the Orchid on this machine runs.
+If the file is there but can't be read (not a setting Orchid wrote, or not a regular file), a
+running Orchid leaves the dashboard as it is, on or off, and reads the file again at each look.
+When that lasts for three looks, it says once in its log that it is ignoring the setting, and why.
 
 A relative `XDG_CONFIG_HOME` is ignored, as the XDG spec says. When Orchid runs as a service whose
 `XDG_CONFIG_HOME` differs from your shell's, the `orchid dashboard` commands still use the running
