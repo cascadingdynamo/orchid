@@ -13,10 +13,9 @@ import { createHash } from "node:crypto";
 const closecheckTag = (task: string) => `closecheck:${task}`;
 /** One key per set of unchecked points, so a new verifier report asks again. */
 const closeKey = (points: string[]) => createHash("sha256").update(points.join("\n")).digest("hex").slice(0, 10);
-import { execFile } from "node:child_process";
+import { execRunner, type CliRunner } from "../forge/cli.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
 import { bugHits, listBugs } from "../bugs/bugs.js";
 import { gateMode, type OrchidConfig } from "../config.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
@@ -522,19 +521,19 @@ export function formatRecordResult(r: RecordResult): string {
 
 /** The Projects board through `gh api graphql`. Fields are looked up by name once. */
 export class GhProjectBoard implements ProjectBoard {
-  private readonly run = promisify(execFile);
   private project?: { id: string; fields: Map<string, { id: string; options?: Map<string, string> }> };
 
   constructor(
     private readonly owner: string,
     private readonly number: number,
     private readonly gh = "gh",
+    private readonly run: CliRunner = execRunner,
   ) {}
 
   private async graphql<T>(query: string, vars: Record<string, string | number>): Promise<T> {
     const args = ["api", "graphql", "-f", `query=${query}`];
     for (const [k, v] of Object.entries(vars)) args.push(typeof v === "number" ? "-F" : "-f", `${k}=${v}`);
-    const { stdout } = await this.run(this.gh, args, { maxBuffer: 10 * 1024 * 1024 });
+    const stdout = await this.run(this.gh, args);
     const body = JSON.parse(stdout) as { data?: T; errors?: { message: string }[] };
     if (body.errors?.length) throw new Error(body.errors.map((e) => e.message).join("; "));
     return body.data!;

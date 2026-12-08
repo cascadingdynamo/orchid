@@ -3,7 +3,8 @@
 <!-- orchid:description GitHub, GitLab, Gitea or Forgejo as the record: issue sync, milestones, epics, PR links, CI and ADRs. -->
 
 With `github.repo` set, GitHub holds the durable record and markdown files are views of it.
-Orchid uses the `gh` login on your machine and stores no GitHub token. Every
+Orchid uses the `gh` login on your machine, or a narrow token for the one repository when you
+give it one ([A narrow GitHub token](#a-narrow-github-token)). Every
 `syncMinutes` (default 5) the daemon, or `orchid issues sync` by hand, does one pass:
 
 Anyone, agents included, reads one issue or pull request with `orchid issues show <n>` or
@@ -86,6 +87,32 @@ carries on.
 ```json
 "github": { "repo": "you/app", "fileInbox": true, "roadmap": true, "project": { "owner": "you", "number": 3 } }
 ```
+
+### A narrow GitHub token
+
+Your `gh` login can usually do anything you can: change the repository's settings, or delete
+it. Orchid needs much less, so give it a token for this one repository:
+
+1. On GitHub, open Settings → Developer settings → Personal access tokens → Fine-grained
+   tokens → Generate new token.
+2. Under Repository access, choose Only select repositories and pick the project's repository.
+3. Under Repository permissions, set Contents, Pull requests and Issues to Read and write.
+   Metadata is Read-only, which GitHub sets for you. Leave everything else at No access.
+4. Add the token to Orchid's secrets file (`~/.config/orchid/.env`, or `%APPDATA%\orchid\.env`
+   on Windows) as a line `ORCHID_GITHUB_TOKEN=<the token>`.
+
+Orchid reads the token from that file each time it uses GitHub, so it needs no restart. Every
+`gh` call Orchid makes gets it as `GH_TOKEN`, in place of your `gh` login, and Orchid's `git push`
+and `git fetch` to a remote at `https://github.com` use it through a credential helper that
+reads it from git's environment (an ssh remote keeps your ssh key). It never goes on a command line or into a log, and agents never get it: their
+sessions start without `ORCHID_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`. Without the token,
+Orchid uses your `gh` login as before.
+
+`orchid doctor` asks GitHub what the login in use may do in the repository. If it is an admin,
+doctor warns that the login can change repo settings and delete the repo, and names the file to
+put the token in. Without a token, it recommends one in one line. A fine-grained token may not
+reach a Projects board owned by your user account; then the sync skips the board
+(`github.project`) and says so once.
 
 ## GitLab, Gitea and Forgejo
 
