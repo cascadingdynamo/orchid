@@ -7,7 +7,7 @@ import { AGENT_MARKERS } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs, type GitArgs } from "./git-args.js";
 import { gitLineProblem, isGit, mayRunGit } from "./git-line.js";
-import { discoveredRepoProblem, namedRepoProblem, PLANTED_ADVICE } from "./git-repo.js";
+import { discoveredRepoProblem, namedRepoProblem, ownGitPlaces, PLANTED_ADVICE } from "./git-repo.js";
 import { shellWriteProblem } from "./paths.js";
 import { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
 
@@ -263,10 +263,15 @@ function gitTargetProblem(target: string, scope: ShellScope, repository: boolean
  * (safe.bareRepository=explicit, #164); naming one is refused here, and a `.git` file or link that
  * leads to one is refused where git would find it (discoveredRepoProblem).
  */
-function plantedRepoProblem(word: string, at: string): string | undefined {
-  if (at !== UNKNOWN) return namedRepoProblem(at, word);
+function plantedRepoProblem(word: string, at: string, scope: ShellScope): string | undefined {
+  if (at !== UNKNOWN) return namedRepoProblem(at, word, ownPlaces(scope));
   if (word.split(/[\\/]/).some((c) => pathKey(c) === ".git")) return undefined;
   return `\`${word}\` is not a .git folder, so its config may be one an agent wrote, and git would follow it (a URL rewrite, a program to run). ${PLANTED_ADVICE}`;
+}
+
+/** Where a `.git` file or link of the agent's may lead (git-repo.ts): its own worktree, or the main checkout for the orchestrator. */
+function ownPlaces(scope: ShellScope): string[] {
+  return ownGitPlaces(scope.kind === "worker" && scope.worktree ? scope.worktree : scope.root);
 }
 
 /** gitTargetProblem for a word as written: a place Orchid cannot locate (`cd -` before it) is judged by its name. */
@@ -464,7 +469,7 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
       if (out) return out;
       dir = expandPath(dir, o.value ?? "");
     } else if (o.name === "--bare") {
-      const planted = plantedRepoProblem(dir === UNKNOWN ? "." : dir, dir);
+      const planted = plantedRepoProblem(dir === UNKNOWN ? "." : dir, dir, scope);
       if (planted) return `\`git --bare\`: ${planted}`;
       targets.push({ at: dir, repository: true });
     }
@@ -480,7 +485,7 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
       const out = leaves(scope, dir, v);
       if (out) return out;
       const p = expandPath(dir, v);
-      const planted = o.name === "--git-dir" ? plantedRepoProblem(v, p) : undefined;
+      const planted = o.name === "--git-dir" ? plantedRepoProblem(v, p, scope) : undefined;
       if (planted) return `\`git --git-dir\`: ${planted}`;
       trees.push(o.name === "--git-dir" && p !== UNKNOWN ? path.dirname(p) : p);
       targets.push({ at: p, repository: o.name === "--git-dir" });
@@ -498,7 +503,7 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
   if (sub === undefined) return undefined;
   // Without --git-dir or --bare, git finds its repository from where it runs: a `.git` file or link there may lead anywhere.
   if (sub !== "version" && sub !== "help" && dir !== UNKNOWN && !head.options.some((o) => o.name === "--git-dir" || o.name === "--bare")) {
-    const found = discoveredRepoProblem(dir);
+    const found = discoveredRepoProblem(dir, dir, ownPlaces(scope));
     if (found) return `\`git ${sub}\` in ${dir}: ${found}`;
   }
   let words2 = words.slice(2 + head.end);

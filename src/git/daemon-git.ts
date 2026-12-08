@@ -135,13 +135,19 @@ const shq = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 
 // (uploadpack.packObjectsHook is honoured only from protected config, never the repository's.)
 const TRANSPORT_CONFIG = ["uploadpack.allowAnySHA1InWant=true", "receive.denyCurrentBranch=ignore", "receive.fsckObjects=true"];
-const otherSide = (cmd: string) =>
-  `${Object.entries(AGENT_REPO_ENV).map(([k, v]) => `${k}=${shq(v)}`).join(" ")} git ${[...agentRepoConfig(), ...TRANSPORT_CONFIG].map((c) => `-c ${shq(c)}`).join(" ")} ${cmd}`;
+const otherSide = (cmd: string, extra: readonly string[] = TRANSPORT_CONFIG) =>
+  `${Object.entries(AGENT_REPO_ENV).map(([k, v]) => `${k}=${shq(v)}`).join(" ")} git ${[...agentRepoConfig(), ...extra].map((c) => `-c ${shq(c)}`).join(" ")} ${cmd}`;
 /** Only for a fetch from a repository of Orchid's or the owner's that needs a commit by name (makePlace). */
 const UPLOAD_PACK = () => `--upload-pack=${otherSide("upload-pack")}`;
 const RECEIVE_PACK = () => `--receive-pack=${otherSide("receive-pack")}`;
 const NO_LAZY_FETCH = { GIT_NO_LAZY_FETCH: AGENT_REPO_ENV.GIT_NO_LAZY_FETCH } as const;
 const TRANSPORT: Record<string, () => string> = { fetch: UPLOAD_PACK, pull: UPLOAD_PACK, clone: UPLOAD_PACK, "ls-remote": UPLOAD_PACK, push: RECEIVE_PACK };
+/**
+ * The same other side for git's local transports started any other way (execGit, spawnGit): a
+ * repository of Orchid's or the owner's, so git's own receive rules stay (no denyCurrentBranch=ignore).
+ */
+const PLAIN_UPLOAD_PACK = () => `--upload-pack=${otherSide("upload-pack", [])}`;
+const PLAIN_TRANSPORT: Record<string, () => string> = { fetch: PLAIN_UPLOAD_PACK, pull: PLAIN_UPLOAD_PACK, clone: PLAIN_UPLOAD_PACK, "ls-remote": PLAIN_UPLOAD_PACK, push: () => `--receive-pack=${otherSide("receive-pack", ["receive.fsckObjects=true"])}` };
 
 /**
  * Git on, from or into a repository an agent could have written: the one hardened entry point
@@ -588,14 +594,41 @@ export function gitInvocation(args: string[], cwd: string | undefined, env: Node
   return invocation(args, cwd, env, options, false);
 }
 
-/** Subcommands that run git on the other side of a transport, in the repository a word names. */
-const REACHES = new Set(["fetch", "pull", "push", "clone", "ls-remote", "fetch-pack", "send-pack", "archive"]);
+/**
+ * Subcommands that run git on the other side of a transport, in the repository a word or a remote
+ * names; `remote` for `remote update` (a fetch of every remote), `submodule` (its clone and update
+ * fetch from URLs the repository's files name; Orchid never runs it, see invocation).
+ */
+const REACHES = new Set(["fetch", "pull", "push", "clone", "ls-remote", "fetch-pack", "send-pack", "archive", "remote", "submodule"]);
+
+/** `u` names a repository on this machine: a path or a `file://` URL, not `scheme://` or ssh's `host:path`. */
+function isLocalUrl(u: string): boolean {
+  if (/^file:/i.test(u)) return true;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) return false;
+  // `host:path` is ssh where the colon comes before any slash; a Windows drive is a path.
+  if (/^[^/\\]*:/.test(u) && !/^[A-Za-z]:([\\/]|$)/.test(u)) return false;
+  return true;
+}
+
+/** The path a local URL names, from `dir`; undefined when it does not decode. */
+function localPath(u: string, dir: string): string | undefined {
+  let p = u;
+  if (/^file:\/\//i.test(p)) {
+    try {
+      p = decodeURIComponent(p.replace(/^file:\/\/(localhost)?/i, ""));
+    } catch {
+      return undefined;
+    }
+  }
+  return path.isAbsolute(p) ? p : join(dir, p);
+}
 
 /**
  * The word of `args` naming a repository in an agents' area (a path, a `file://` URL, or
  * `--remote=` of archive) that a transport subcommand would run git in, or undefined (#317, class
  * 2). Only agentRepoGit may reach one: git started any other way would run the other side with the
- * repository's own config.
+ * repository's own config. Remotes named by name are asked of git (reachedUrls) once the
+ * invocation is placed.
  */
 function agentRemote(args: string[], cwd: string): string | undefined {
   const at = subcommandAt(args);
@@ -603,17 +636,11 @@ function agentRemote(args: string[], cwd: string): string | undefined {
   let dir = cwd;
   for (let i = 0; i < at; i++) if (args[i] === "-C" && args[i + 1] !== undefined) dir = join(dir, args[++i]!);
   for (const word of args.slice(at + 1)) {
-    let p = word.startsWith("--remote=") ? word.slice("--remote=".length) : word;
+    const p = word.startsWith("--remote=") ? word.slice("--remote=".length) : word.startsWith("--repo=") ? word.slice("--repo=".length) : word;
     if (p.startsWith("-")) continue;
-    if (/^file:\/\//i.test(p)) {
-      try {
-        p = decodeURIComponent(p.replace(/^file:\/\/(localhost)?/i, ""));
-      } catch {
-        return word;
-      }
-    }
-    const full = path.isAbsolute(p) ? p : join(dir, p);
-    if (!path.isAbsolute(p) && !existsSync(full)) continue;
+    const full = localPath(p, dir);
+    if (full === undefined) return word;
+    if (!path.isAbsolute(p) && !/^file:/i.test(p) && !existsSync(full)) continue;
     try {
       if (agentAreaOf(full)) return word;
     } catch {
@@ -623,15 +650,87 @@ function agentRemote(args: string[], cwd: string): string | undefined {
   return undefined;
 }
 
+/**
+ * Every URL a transport subcommand may reach, asked of git itself with the invocation's own options
+ * and config, so `-c remote.<n>.url`, insteadOf, pushurl and pushInsteadOf count (PR #283 round 3):
+ * the remotes its words name (`--repo=` too), and every remote when it names none (git's choice
+ * then depends on the branch's config: all of them are judged) or with `--all` or `remote update`.
+ * A word that is no remote's name is a URL or a path, rewritten as git would. Only reads config:
+ * `remote`, `remote get-url` and `ls-remote --get-url` start no transport.
+ */
+function reachedUrls(global: string[], sub: string, rest: string[], cwd: string | undefined, env: NodeJS.ProcessEnv): string[] {
+  const ask = (args: string[]): string[] => {
+    const r = spawnSync("git", [...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return r.status === 0 ? r.stdout.split("\n").filter(Boolean) : [];
+  };
+  const remotes = new Set(ask(["remote"]));
+  // The repository word as git reads the subcommand's options (git-args.ts): `--repo=`, else the first plain word.
+  const read = parseGitArgs(rest, sub);
+  const option = (name: string) => read.options.find((o) => o.name === name)?.value;
+  let targets: string[] = [];
+  let every = sub === "remote" || rest.includes("--all");
+  if (sub === "archive") targets = option("--remote") === undefined ? [] : [option("--remote")!];
+  else if (sub === "fetch" && rest.includes("--multiple")) targets = read.plain;
+  else if (!every) {
+    const first = option("--repo") ?? read.plain[0];
+    if (first === undefined) every = true;
+    else targets = [first];
+  }
+  const urls: string[] = [];
+  for (const name of every ? [...remotes] : targets.filter((t) => remotes.has(t))) {
+    // `remote get-url` knows no remote set only by `-c`: its raw values count too, as written and rewritten.
+    const raw = [...ask(["config", "--get-all", `remote.${name}.url`]), ...ask(["config", "--get-all", `remote.${name}.pushurl`])];
+    urls.push(...ask(["remote", "get-url", "--all", "--", name]), ...ask(["remote", "get-url", "--push", "--all", "--", name]), ...ask(["ls-remote", "--get-url", "--", name]), ...raw);
+    for (const r of raw) urls.push(...ask(["ls-remote", "--get-url", "--", r]));
+  }
+  for (const w of every ? [] : targets.filter((t) => !remotes.has(t))) urls.push(...ask(["ls-remote", "--get-url", "--", w]));
+  return urls;
+}
+
+/**
+ * The invocation with every local transport hardened (#317, class 2), however its remote was named:
+ * a URL in an agents' area is refused (only agentRepoGit goes there), and when every URL the
+ * subcommand may reach is on this machine its other side runs as agentRepoGit's does: no hooks, no
+ * system or global config, the overrides, no auto gc, no lazy fetch. (A transport to another
+ * machine runs nothing here: its other side is that machine's.)
+ */
+function hardenedTransport(inv: { args: string[]; env: NodeJS.ProcessEnv }, cwd: string | undefined): { args: string[]; env: NodeJS.ProcessEnv } {
+  const at = subcommandAt(inv.args);
+  const sub = inv.args[at]!;
+  if (sub === "submodule") throw new Error("Orchid runs no git submodule: its clone and update run git in repositories the submodule's files name (#317).");
+  if (!REACHES.has(sub) || (sub === "remote" && inv.args[at + 1] !== "update")) return inv;
+  const global = inv.args.slice(0, at);
+  let dir = cwd ?? process.cwd();
+  for (let i = 0; i < global.length; i++) if (global[i] === "-C" && global[i + 1] !== undefined) dir = join(dir, global[++i]!);
+  const urls = reachedUrls(global, sub, inv.args.slice(at + 1), cwd, inv.env);
+  for (const u of urls) {
+    if (!isLocalUrl(u)) continue;
+    const p = localPath(u, dir);
+    // Nothing there (a clone's new folder): no git runs in it.
+    if (p !== undefined && !existsSync(p)) continue;
+    let reached: boolean;
+    try {
+      reached = p === undefined || agentAreaOf(p) !== undefined;
+    } catch {
+      reached = true;
+    }
+    if (reached) throw new Error(`Orchid runs git into the agent's repository ${u} only through agentRepoGit (#317).`);
+  }
+  const pack = PLAIN_TRANSPORT[sub];
+  if (!pack || !urls.length || !urls.every(isLocalUrl)) return inv;
+  return { args: [...inv.args.slice(0, at + 1), pack(), ...inv.args.slice(at + 1)], env: inv.env };
+}
+
 function invocation(args: string[], cwd: string | undefined, env: NodeJS.ProcessEnv | undefined, options: GitOptions, agentRepo: boolean): { args: string[]; env: NodeJS.ProcessEnv } {
   if (!agentRepo) {
     const reached = agentRemote(args, cwd ?? process.cwd());
     if (reached) throw new Error(`Orchid runs git into the agent's repository ${reached} only through agentRepoGit (#317).`);
   }
   const placed = placedInvocation(args, cwd, env, options);
-  const inv = { args: hardened(placed.args, placed.env, cwd), env: placed.env };
+  let inv = { args: hardened(placed.args, placed.env, cwd), env: placed.env };
   const at = subcommandAt(inv.args);
   if (at < 0) return inv;
+  if (!agentRepo) inv = hardenedTransport(inv, cwd);
   const global = inv.args.slice(0, at);
   const creds = gitCredentialEnv(inv.args.slice(at), inv.env, (remote, push) => remoteUrl(global, remote, push, cwd, inv.env));
   return { args: inv.args, env: { ...inv.env, ...creds } };

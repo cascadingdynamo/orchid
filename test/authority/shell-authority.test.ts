@@ -332,6 +332,28 @@ describe("repositories an agent made (#228)", () => {
     for (const c of ["git status", "git --git-dir=.git log -1", "git -C . push https://x/a main"]) expect(work(c), c).toMatch(/Run git in your own checkout/);
   });
 
+  it("refuses a .git file or link that leads to the main repository's or another place's git folder (PR #283 round 3)", () => {
+    // A .git file an agent made, naming the main repository's git folder: git there would write the owner's config.
+    mkdirSync(path.join(wt, "rt"));
+    writeFileSync(path.join(wt, "rt", ".git"), `gitdir: ${path.join(repo, ".git")}\n`);
+    mkdirSync(path.join(wt, "rl"));
+    symlinkSync(path.join(repo, ".git"), path.join(wt, "rl", ".git"));
+    // Another place's git folder.
+    const other = addWorktree(repo, "wt-other");
+    git(other, "init", "-q", "inner");
+    mkdirSync(path.join(wt, "ro"));
+    writeFileSync(path.join(wt, "ro", ".git"), `gitdir: ${path.join(other, "inner", ".git")}\n`);
+    for (const c of ["git -C rt remote set-url origin https://x/y", "cd rt && git config remote.origin.url /tmp/z", "git -C rl remote set-url origin https://x/y", "git -C ro status", "git --git-dir=rt/.git log -1"]) {
+      expect(work(c), c).toMatch(/not your own checkout's|Run git in your own checkout/);
+    }
+    // The worker's own checkout, and a repository git made inside it, still work; the orchestrator's own main repository too.
+    git(wt, "init", "-q", "nest");
+    mkdirSync(path.join(wt, "nf"));
+    writeFileSync(path.join(wt, "nf", ".git"), `gitdir: ${path.join(wt, "nest", ".git")}\n`);
+    for (const c of ["git status", "git -C nest status", "git -C nf status"]) expect(work(c), c).toBeUndefined();
+    expect(orch(`git -C ${bashPath(wt)}/rt status`)).toBeUndefined();
+  });
+
   it("walks past a .git folder git would not open, as git does, and judges where it leads (PR #283 review)", () => {
     mkdirSync(path.join(wt, "gf"));
     writeFileSync(path.join(wt, "gf", ".git"), "gitdir: ../fake\n");
