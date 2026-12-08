@@ -1,9 +1,12 @@
-import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync } from "node:fs";
 import path from "node:path";
+import { execGit } from "../git/daemon-git.js";
+export const LIMITS = { files: 20_000, ms: 2_000 };
 const SKIP = new Set([".git", "node_modules", ".orchid"]);
 const ARCHIVE = ".archive";
-const MAX_FILES = 20_000;
 const MAX_BYTES = 1_000_000;
+/** A file with a NUL byte in its first 8 KB is binary and not read. */
+const SNIFF = 8192;
 const STORED = 50;
 /** How many the approval card lists; the rest are counted. */
 export const SHOWN = 10;
@@ -81,86 +84,132 @@ function referrersIn(rel, text, targets) {
             continue;
         }
         if (config) {
-            found = targets.find((t) => mentions(line, t) || mentions(line, path.posix.basename(t)));
+            found = targets.find((t) => mentions(line, t));
             if (found)
                 at("config", found);
+            else {
+                found = targets.find((t) => mentions(line, path.posix.basename(t)));
+                if (found)
+                    out.push({ file: rel, line: i + 1, kind: "config", target: found, byName: true });
+            }
         }
     }
     return out;
 }
+/** The project's files, project-relative: git's tracked and not-ignored untracked files, or a walk without git. */
+function projectFiles(root) {
+    try {
+        const out = execGit(["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 256 * 1024 * 1024 });
+        return [...new Set(out.split("\0").filter(Boolean))].sort();
+    }
+    catch {
+        const files = [];
+        const walk = (dir) => {
+            let names;
+            try {
+                names = readdirSync(path.join(root, dir)).sort();
+            }
+            catch {
+                return;
+            }
+            for (const name of names) {
+                if (SKIP.has(name) || files.length >= 200_000)
+                    continue;
+                const rel = dir ? `${dir}/${name}` : name;
+                let dirent = false;
+                try {
+                    dirent = lstatSync(path.join(root, rel)).isDirectory();
+                }
+                catch {
+                    continue;
+                }
+                if (dirent)
+                    walk(rel);
+                else
+                    files.push(rel);
+            }
+        };
+        walk("");
+        return files;
+    }
+}
+/** The text of a file, or undefined when it is binary (a NUL in its first 8 KB) or unreadable. */
+function readText(full) {
+    try {
+        const fd = openSync(full, "r");
+        try {
+            const head = Buffer.alloc(SNIFF);
+            const n = readSync(fd, head, 0, SNIFF, 0);
+            if (head.subarray(0, n).includes(0))
+                return undefined;
+        }
+        finally {
+            closeSync(fd);
+        }
+        return readFileSync(full, "utf8");
+    }
+    catch {
+        return undefined;
+    }
+}
 /**
  * Everything in the project at `root` that points at one of `paths` (project-relative, as
- * checkPaths returns them). Bounded: at most 20,000 files of under 1 MB each are read, and the
- * first 50 referrers are kept with the total count.
+ * checkPaths returns them). Bounded: files under 1 MB, at most `limits.files` of them and for at
+ * most `limits.ms`; past either the result is `truncated`. The first 50 referrers are kept with
+ * the total count.
  */
-export function findReferrers(root, paths) {
+export function findReferrers(root, paths, limits = LIMITS) {
     const targets = paths.map((p) => slash(p).replace(/\/$/, ""));
     const list = [];
     let total = 0;
-    let files = 0;
+    let searched = 0;
+    let truncated = false;
     const add = (r) => {
         total++;
         if (list.length < STORED)
             list.push(r);
     };
-    const walk = (dir) => {
-        let names;
+    const deadline = Date.now() + limits.ms;
+    for (const rel of projectFiles(root)) {
+        const parts = rel.split("/");
+        if (parts.some((p) => SKIP.has(p)) || parts[0] === ARCHIVE || hit(rel, targets))
+            continue;
+        if (searched >= limits.files || Date.now() >= deadline) {
+            truncated = true;
+            break;
+        }
+        const full = path.join(root, rel);
+        let st;
         try {
-            names = readdirSync(path.join(root, dir)).sort();
+            st = lstatSync(full);
         }
         catch {
-            return;
+            continue; // tracked but gone from disk
         }
-        for (const name of names) {
-            if (files >= MAX_FILES)
-                return;
-            const rel = dir ? `${dir}/${name}` : name;
-            if (SKIP.has(name) || rel === ARCHIVE || hit(rel, targets))
-                continue;
-            const full = path.join(root, rel);
-            let st;
+        if (st.isSymbolicLink()) {
+            let link;
             try {
-                st = lstatSync(full);
+                link = slash(readlinkSync(full));
             }
             catch {
                 continue;
             }
-            if (st.isSymbolicLink()) {
-                let link;
-                try {
-                    link = slash(readlinkSync(full));
-                }
-                catch {
-                    continue;
-                }
-                const to = path.isAbsolute(link) ? slash(path.relative(root, link)) : path.posix.join(path.posix.dirname(rel), link);
-                const found = to.startsWith("../") ? undefined : hit(to.replace(/\/$/, ""), targets);
-                if (found)
-                    add({ file: rel, kind: "symlink", target: found });
-                continue;
-            }
-            if (st.isDirectory()) {
-                walk(rel);
-                continue;
-            }
-            if (!st.isFile() || st.size > MAX_BYTES)
-                continue;
-            files++;
-            let text;
-            try {
-                text = readFileSync(full, "utf8");
-            }
-            catch {
-                continue;
-            }
-            if (text.includes("\0"))
-                continue; // binary
-            for (const r of referrersIn(rel, text, targets))
-                add(r);
+            const to = path.isAbsolute(link) ? slash(path.relative(root, link)) : path.posix.join(path.posix.dirname(rel), link);
+            const found = to.startsWith("../") ? undefined : hit(to.replace(/\/$/, ""), targets);
+            if (found)
+                add({ file: rel, kind: "symlink", target: found });
+            continue;
         }
-    };
-    walk("");
-    return { list, total };
+        if (!st.isFile() || st.size > MAX_BYTES)
+            continue;
+        searched++;
+        const text = readText(full);
+        if (text === undefined)
+            continue;
+        for (const r of referrersIn(rel, text, targets))
+            add(r);
+    }
+    return { list, total, searched, truncated };
 }
 /**
  * The approval card's lines: what points at the paths (at most SHOWN, then a count of the rest),
@@ -169,10 +218,13 @@ export function findReferrers(root, paths) {
 export function referrersText(found, several = false) {
     const it = several ? "them" : "it";
     const outside = `Orchid can't see cron jobs, systemd units or other repos; check those for ${it} yourself.`;
+    const partial = found.truncated ? [`Searched the first ${found.searched.toLocaleString("en-US")} files only; there may be more references.`] : [];
     if (!found.total)
-        return `No references found in the repo.\n${outside}`;
+        return [...(found.truncated ? [] : ["No references found in the repo."]), ...partial, outside].join("\n");
     const head = found.total === 1 ? `1 place in the repo points at ${it} and breaks when ${it} moves:` : `${found.total} places in the repo point at ${it} and break when ${it} moves:`;
-    const rows = found.list.slice(0, SHOWN).map((r) => `- ${r.file}${r.line ? `:${r.line}` : ""} (${r.kind}${several ? ` to ${r.target}` : ""})`);
+    const rows = found.list.slice(0, SHOWN).map((r) => `- ${code(r.file)}${r.line ? `:${r.line}` : ""} (${r.kind}${r.byName ? ", by file name only" : ""}${several ? ` to ${code(r.target)}` : ""})`);
     const rest = found.total - rows.length;
-    return [head, ...rows, ...(rest > 0 ? [`and ${rest} more`] : []), outside].join("\n");
+    return [head, ...rows, ...(rest > 0 ? [`and ${rest} more`] : []), ...partial, outside].join("\n");
 }
+/** A path in backticks, so Discord shows it as written: Markdown in a file name is not read as Markdown. */
+const code = (p) => `\`${p.replace(/`/g, "'")}\``;
