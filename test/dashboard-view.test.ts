@@ -4,6 +4,7 @@ import { DEFAULT_CONFIG } from "../src/config.js";
 import { healthBadges, projectView, queueLine, type HealthInput, type SupervisorLike } from "../src/dashboard-view.js";
 import { Project, projectPaths } from "../src/ledger/project.js";
 import type { JobRow } from "../src/jobs/queue.js";
+import { raiseWarning } from "../src/ledger/warnings.js";
 import { FakeSessionProbe, tempRepo } from "./helpers.js";
 
 const NOW = Date.parse("2026-12-07T12:00:00Z");
@@ -88,12 +89,34 @@ describe("dashboard project view", () => {
     expect(view(sup())).toBe("paused");
   });
 
-  it("reads the usage windows saved for the account, and an API user's budget", () => {
+  it("shows a subscription login only its usage limits, even with API billing allowed", () => {
     const ledger = ledgerFor();
     ledger.setSetting("usage.window.five_hour", JSON.stringify({ window: "five_hour", utilization: 0.5, resetsAt: NOW + 3_600_000, at: new Date(NOW - 60_000).toISOString() }));
-    const texts = (allowApiBilling: boolean) => projectView({ name: "app", ledger, config: { ...DEFAULT_CONFIG, allowApiBilling } }, NOW).health.map((b) => b.text);
+    const texts = (allowApiBilling: boolean) => projectView({ name: "app", ledger, config: { ...DEFAULT_CONFIG, allowApiBilling }, login: "subscription" }, NOW).health.map((b) => b.text);
     expect(texts(false)).toEqual(["Slots 0 of 4", "5-hour limit 50%"]);
-    expect(texts(true)).toContain("API budget not set");
+    expect(texts(true)).toEqual(["Slots 0 of 4", "5-hour limit 50%"]);
+  });
+
+  it("shows an API login only its budget badge, never the subscription's limits", () => {
+    const ledger = ledgerFor();
+    ledger.setSetting("usage.window.five_hour", JSON.stringify({ window: "five_hour", utilization: 0.5, resetsAt: NOW + 3_600_000, at: new Date(NOW - 60_000).toISOString() }));
+    const texts = projectView({ name: "app", ledger, config: { ...DEFAULT_CONFIG, allowApiBilling: true }, login: "api" }, NOW).health.map((b) => b.text);
+    expect(texts).toEqual(["Slots 0 of 4", "API budget not set"]);
+  });
+
+  it("shows no budget badge when the login is unknown", () => {
+    const texts = projectView({ name: "app", ledger: ledgerFor(), config: { ...DEFAULT_CONFIG, allowApiBilling: true } }, NOW).health.map((b) => b.text);
+    expect(texts).not.toContain("API budget not set");
+  });
+
+  it("keeps gate warning counts, precision, recommendations and rework off the page (they stay in orchid status)", () => {
+    const ledger = ledgerFor();
+    ledger.addTask({ id: "T1", title: "Work" });
+    raiseWarning(ledger, { rule: "comments", task: "T1", message: "Says what, not why.", fix: "Say why." });
+    const v = projectView({ name: "app", ledger, config: DEFAULT_CONFIG }, NOW);
+    const all = JSON.stringify(v);
+    expect(all).not.toMatch(/Warnings:|precision|Recommendations|rework/i);
+    expect(v.waiting).toEqual([]);
   });
 });
 

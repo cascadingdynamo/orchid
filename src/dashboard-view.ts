@@ -8,6 +8,7 @@ import { accountFromEnv } from "./streams/account.js";
 import { BOARD_STAGES, STAGE_LABELS, buildBoard, type BoardCard, type BoardRow } from "./streams/board.js";
 import { awaitingMerge } from "./streams/next.js";
 import { staleReading, usageReadings } from "./streams/usage.js";
+import type { LoginKind } from "./supervisor/auth.js";
 
 /**
  * What the dashboard shows, as plain data (docs/decisions/2026-12-07-dashboard-redesign.md): per
@@ -97,7 +98,7 @@ export interface HealthInput {
   capReason?: string;
   /** The usage windows this account has readings for. */
   windows: { window: string; used: number; resetsAt?: number }[];
-  /** Set when this project may bill the API (#142); budget 0 or absent means none is set. */
+  /** Set for an API login (#142); budget 0 or absent means none is set. */
   api?: { budget?: number; spent?: number };
   /** Waiting for a usage limit to reset. */
   limitResetAt?: number;
@@ -136,6 +137,11 @@ export interface ViewSource {
   ledger: Ledger;
   config: OrchidConfig;
   supervisor?: SupervisorLike;
+  /**
+   * How Claude Code is logged in, read when the supervisor started. A subscription sees only its
+   * usage limits; an API login sees only its budget badge. Unknown: the limits it has readings for.
+   */
+  login?: LoginKind;
 }
 
 const oneLine = (s: string) => s.split("\n")[0]!.trim();
@@ -214,8 +220,8 @@ export function projectView(src: ViewSource, now: number): ProjectView {
     cap: board.budget.cap,
     maxStreams: board.maxStreams,
     capReason: board.budget.reason,
-    windows,
-    api: config.allowApiBilling ? {} : undefined,
+    windows: src.login === "api" ? [] : windows,
+    api: src.login === "api" ? {} : undefined,
     limitResetAt: status?.limit ? Date.parse(status.limit.resumeAt) : undefined,
     softLimit: config.usage.softLimit ?? 0.75,
     hardLimit: config.usage.hardLimit,
@@ -237,9 +243,9 @@ export function queueLine(jobs: JobRow[]): string {
 }
 
 /** Everything the page shows, for every project this process runs. */
-export function buildView(projects: RunningProject[], jobs?: Pick<JobQueue, "list">, now = Date.now()): DashboardView {
+export function buildView(projects: RunningProject[], jobs?: Pick<JobQueue, "list">, now = Date.now(), login?: LoginKind): DashboardView {
   const views = projects.map((p) =>
-    projectView({ name: p.entry.name, ledger: p.project.ledger, config: loadConfig(p.project.paths.root), supervisor: p.supervisor }, now),
+    projectView({ name: p.entry.name, ledger: p.project.ledger, config: loadConfig(p.project.paths.root), supervisor: p.supervisor, login }, now),
   );
   const waitingCount = views.reduce((n, v) => n + v.waiting.length, 0);
   const name = views.length === 1 ? views[0]!.name : "orchid";

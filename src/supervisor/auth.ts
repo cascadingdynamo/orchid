@@ -29,6 +29,14 @@ export function parseAuthStatus(json: string): AuthStatus {
   };
 }
 
+/** How the login bills: an API account (an API key or a cloud provider) or a Claude subscription. */
+export type LoginKind = "api" | "subscription";
+
+export function loginKind(status: AuthStatus): LoginKind {
+  if (status.apiProvider && status.apiProvider !== "firstParty") return "api";
+  return status.authMethod && API_METHODS.has(status.authMethod) ? "api" : "subscription";
+}
+
 /** A problem that should stop the supervisor from starting, or undefined if the login is fine. */
 export function authProblem(status: AuthStatus, allowApiBilling: boolean): string | undefined {
   if (!status.loggedIn) return "Claude Code is not logged in. Run `claude` once and log in with your Claude account.";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { authProblem, parseAuthStatus } from "../../src/supervisor/auth.js";
+import { authProblem, loginKind, parseAuthStatus } from "../../src/supervisor/auth.js";
 
 describe("auth checks", () => {
   it("accepts a Claude subscription login", () => {
@@ -13,5 +13,11 @@ describe("auth checks", () => {
     expect(authProblem({ loggedIn: true, authMethod: "api_key" }, true)).toBeUndefined();
     expect(authProblem({ loggedIn: true, authMethod: "oauth_token", apiProvider: "bedrock" }, false)).toMatch(/bedrock/);
     expect(authProblem({ loggedIn: false }, true)).toMatch(/not logged in/);
+  });
+
+  it("tells an API login from a subscription login", () => {
+    expect(loginKind({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" })).toBe("subscription");
+    expect(loginKind({ loggedIn: true, authMethod: "api_key", apiProvider: "firstParty" })).toBe("api");
+    expect(loginKind({ loggedIn: true, authMethod: "oauth_token", apiProvider: "bedrock" })).toBe("api");
   });
 });
