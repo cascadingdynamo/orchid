@@ -17,6 +17,27 @@ export const GIT_INSTALL = process.platform === "win32"
     : process.platform === "darwin"
         ? "Install it with: xcode-select --install (or brew install git, or https://git-scm.com/download/mac)."
         : "Install it with your package manager (sudo apt install git, sudo dnf install git, ...) or see https://git-scm.com/download/linux.";
+/** Memory kept for the owner, and assumed per test run, in the test-slot heuristic. */
+const OWNER_GB = 4;
+const GB_PER_TEST_RUN = 4;
+/**
+ * A heuristic, not a measurement: half the CPU threads (a test runner uses several), and the memory left
+ * after OWNER_GB for the owner at GB_PER_TEST_RUN each; the smaller wins, at least 1. The queue then
+ * runs fewer when measured free memory is short (docs/guide/quality.md); this only sets the ceiling.
+ */
+export function recommendTestSlots(threads, totalMb) {
+    const gb = Math.round(totalMb / 1024);
+    const slots = Math.max(1, Math.min(Math.floor(threads / 2), Math.floor((gb - OWNER_GB) / GB_PER_TEST_RUN)));
+    return { slots, reason: `${threads} CPU threads, ${gb} GB: ${slots} test slot${slots === 1 ? "" : "s"}` };
+}
+/** The recommendation as a doctor line, next to what the project's config has. */
+export function testSlotsCheck(o, config) {
+    const threads = o.threads ?? (os.availableParallelism?.() ?? os.cpus().length);
+    const r = recommendTestSlots(threads, o.totalMb ?? Math.round(os.totalmem() / 1024 / 1024));
+    const set = config?.pools.test;
+    const now = set === undefined ? "" : set === r.slots ? "; pools.test matches" : `; pools.test is ${set} (set it in ${CONFIG_FILE} to follow this)`;
+    return { name: "Test slots", level: "ok", detail: `${r.reason} recommended (a heuristic: half the CPU threads, ${GB_PER_TEST_RUN} GB a run after ${OWNER_GB} GB for you)${now}` };
+}
 /**
  * The OS sandbox around agents' commands (docs/guide/sandbox.md): present, missing and required
  * (agents do not start), or missing and turned off by the owner (restricted mode, a lasting badge).
@@ -103,6 +124,7 @@ export function machineChecks(o) {
                 : { name: "Claude login", level: "ok", detail: `${status.authMethod ?? "logged in"} (your subscription)` });
     }
     out.push(...sandboxCheck(o, config));
+    out.push(testSlotsCheck(o, config));
     const gh = which(o.shell, "gh");
     if (!gh)
         out.push({ name: "GitHub CLI", level: "warn", detail: "not found; only needed for the GitHub sync and `orchid ci sync`", fix: "Install gh (https://cli.github.com) and run `gh auth login`." });
