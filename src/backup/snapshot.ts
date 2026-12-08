@@ -119,6 +119,19 @@ export function worktreeHead(root: string, worktree: string): string | undefined
 
 const tipsFile = (root: string) => path.join(backupDir(root), "orchid-tips.json");
 
+/** Which tip of each ref backup.git holds, and the ref it is saved as (orchid-tips.json). */
+type SavedTips = Record<string, { sha: string; saved: string }>;
+
+function readSavedTips(root: string): SavedTips {
+  try {
+    const raw = JSON.parse(readFileSync(tipsFile(root), "utf8")) as Record<string, unknown>;
+    // An entry without the ref it is saved as (the file's first form) cannot be checked against a prune: dropped, so saved again.
+    return Object.fromEntries(Object.entries(raw).filter(([, v]) => v && typeof v === "object" && typeof (v as { sha?: unknown }).sha === "string" && typeof (v as { saved?: unknown }).saved === "string")) as SavedTips;
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Save every branch and tag tip of the main repository that changed since the last save, under
  * refs/tips/<stamp>/..., so a rewritten or deleted branch's old commits stay reachable here.
@@ -126,15 +139,11 @@ const tipsFile = (root: string) => path.join(backupDir(root), "orchid-tips.json"
 export function saveTips(root: string, now = new Date()): number {
   ensureBackup(root);
   const current = currentTips(root);
-  let saved: Record<string, string> = {};
-  try {
-    saved = JSON.parse(readFileSync(tipsFile(root), "utf8")) as Record<string, string>;
-  } catch {
-    saved = {};
-  }
-  const changed = Object.entries(current).filter(([ref, sha]) => saved[ref] !== sha);
+  const saved = readSavedTips(root);
+  const changed = Object.entries(current).filter(([ref, sha]) => saved[ref]?.sha !== sha);
   if (!changed.length) return 0;
   const at = stamp(now);
+  const fetched: SavedTips = {};
   // From the main repository, and from each clone's mirror (daemon-owned): never from a clone itself.
   const bySource = new Map<string, string[]>();
   const places = clonePlaces(root);
@@ -144,11 +153,12 @@ export function saveTips(root: string, now = new Date()): number {
     const p = place ? agentPlaceOf(place) : undefined;
     const source = m ? (p ? mirrorDir(p) : undefined) : path.join(root, ".git");
     if (!source) continue;
-    const spec = `+${m ? `refs/${m[2]}` : ref}:refs/tips/${at}/${ref.slice(5)}`;
-    bySource.set(source, [...(bySource.get(source) ?? []), spec]);
+    const target = `refs/tips/${at}/${ref.slice(5)}`;
+    bySource.set(source, [...(bySource.get(source) ?? []), `+${m ? `refs/${m[2]}` : ref}:${target}`]);
+    fetched[ref] = { sha: current[ref]!, saved: target };
   }
   for (const [source, specs] of bySource) bgit(root, ["fetch", "-q", "--no-tags", "--no-write-fetch-head", source, ...specs]);
-  writeFileSync(tipsFile(root), JSON.stringify({ ...saved, ...current }));
+  writeFileSync(tipsFile(root), JSON.stringify({ ...saved, ...fetched }));
   return changed.length;
 }
 
@@ -301,6 +311,12 @@ export function pruneBackups(root: string, retentionDays: number, now = new Date
   });
   if (!old.length) return 0;
   bgit(root, ["update-ref", "--stdin"], {}, old.map((r) => `delete ${r}\n`).join(""));
+  // orchid-tips.json says which tips backup.git holds: a tip whose saved ref went is not held any
+  // more, and is saved again at the next saveTips (else a branch deleted later could not be restored).
+  const gone = new Set(old);
+  const saved = readSavedTips(root);
+  const kept = Object.fromEntries(Object.entries(saved).filter(([, v]) => !gone.has(v.saved)));
+  if (existsSync(tipsFile(root))) writeFileSync(tipsFile(root), JSON.stringify(kept));
   bgit(root, ["gc", "-q", "--prune=now"]);
   // gc deleted what no ref names: blobs and trees the snapshot indexes may still list for files
   // unchanged since (add skips them by their stat data), so write-tree would fail on them. The

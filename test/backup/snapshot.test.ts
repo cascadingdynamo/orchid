@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { backupDir, backupNow, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
+import { backupDir, backupNow, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, saveTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
 import { addWorktree, bashPath, git, tempDir, tempRepo } from "../helpers.js";
 
 describe("worktree snapshots (the layer that does not depend on reading the command)", () => {
@@ -236,5 +236,18 @@ exec "${realGit}" "$@"
     git(repo, "branch", "made-in-main");
     commit(linked, "moved");
     expect(currentTips(linked)).toMatchObject({ "refs/heads/made-in-main": git(repo, "rev-parse", "main"), "refs/heads/feat/w13": git(linked, "rev-parse", "HEAD") });
+  });
+
+  // orchid-tips.json says which tips backup.git holds; a prune that drops them must drop that too.
+  it("saves a tip again after a prune dropped its old save, so a branch deleted later can be restored", () => {
+    const repo = tempRepo();
+    const tip = git(repo, "rev-parse", "main");
+    expect(saveTips(repo, new Date("2026-11-01T00:00:00Z"))).toBeGreaterThan(0);
+    expect(pruneBackups(repo, 14, new Date("2026-12-08T00:00:00Z"))).toBeGreaterThan(0);
+    expect(savedTips(repo, "refs/heads/main")).toEqual([]);
+    expect(saveTips(repo, new Date("2026-12-08T00:00:00Z"))).toBeGreaterThan(0);
+    expect(savedTips(repo, "refs/heads/main").map((t) => t.commit)).toEqual([tip]);
+    // Unchanged since: nothing saved again.
+    expect(saveTips(repo, new Date("2026-12-08T00:01:00Z"))).toBe(0);
   });
 });
