@@ -35,7 +35,8 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
      `stream pr`, and wait for CI on them);
    - every task in the stream is built (done on its branch);
    - the review is clean: no review warning on its tasks without a fix or reason, and nobody
-     has asked for changes on the PR (GitHub and Gitea reviews; GitLab's merge status);
+     has asked for changes on the PR (GitHub and Gitea reviews; on GitLab each reviewer's state,
+     the merge status, and threads the project requires resolved);
    - the PR body has its links (the `pr_links` gate, read from the PR on the forge; it blocks in
      block or strict mode, including the strict mode of a high-risk task);
    - the required checks passed on that exact commit.

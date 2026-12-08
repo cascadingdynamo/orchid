@@ -20,7 +20,7 @@ async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Prom
 const T0 = Date.parse("2026-12-04T19:00:00Z");
 const HOUR = 3_600_000;
 
-function setup(script: FakeScript = () => {}, repo = tempRepo()) {
+function setup(script: FakeScript = () => {}, repo = tempRepo(), terminal = false) {
   const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
   const runner = new FakeSessionRunner(script);
   const clock = { now: T0 };
@@ -33,6 +33,7 @@ function setup(script: FakeScript = () => {}, repo = tempRepo()) {
     limitCheckMs: 5,
     idleCheckMs: 5,
     now: () => clock.now,
+    terminal,
   });
   const alerts: string[] = [];
   supervisor.on({ alert: (t) => !t.startsWith("Context window:") && alerts.push(t) });
@@ -148,6 +149,61 @@ describe("usage limit", () => {
     expect(b.runner.sessions).toHaveLength(1);
     expect(b.ledger.listEvents({ kind: "usage.resumed" })[0]!.payload).toMatchObject({ why: "manual" });
     await b.supervisor.stop();
+  });
+
+  it("claims resumed after a limit only when the orchestrator runs; a halt says why, once (#111)", async () => {
+    const resetsAt = T0 + HOUR;
+    const a = setup(hitsLimit({ status: "rejected", resetsAt, window: "five_hour" }));
+    await a.supervisor.start();
+    await waitFor(() => a.supervisor.state === "limited", "limited");
+    a.runner.support = { supported: false, missing: [], reason: "the sandbox needs bwrap, which is not installed" };
+    // The owner's resume: the halt is the answer, not an alert.
+    const before = a.alerts.length;
+    await a.supervisor.resume();
+    expect(a.supervisor.state).toBe("halted");
+    expect(a.supervisor.haltReason).toContain("Not starting agents: the sandbox needs bwrap");
+    expect(a.alerts.slice(before)).toEqual([]);
+    await a.supervisor.stop();
+
+    // The reset: one alert with the reason, and no "Resumed".
+    const b = setup(hitsLimit({ status: "rejected", resetsAt, window: "five_hour" }));
+    await b.supervisor.start();
+    await waitFor(() => b.supervisor.state === "limited", "limited");
+    b.runner.support = { supported: false, missing: [], reason: "the sandbox needs bwrap, which is not installed" };
+    b.clock.now = resetsAt + 121_000;
+    await waitFor(() => b.supervisor.state === "halted", "halted");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(b.alerts.filter((x) => x.startsWith("Not starting agents"))).toHaveLength(1);
+    expect(b.alerts.join("\n")).not.toContain("Resumed after the usage limit");
+    await b.supervisor.stop();
+  });
+
+  it("gives advice that works on the surface: no /orchid resume without Discord for a limit, and a pause says Discord lifts it (#111)", async () => {
+    const a = setup(hitsLimit({ status: "rejected", resetsAt: T0 + HOUR, window: "five_hour" }), tempRepo(), true);
+    await a.supervisor.start();
+    await waitFor(() => a.supervisor.state === "limited", "limited");
+    expect(a.alerts.join("\n")).toContain("Usage limit reached");
+    expect(a.alerts.join("\n")).not.toContain("/orchid resume");
+    await a.supervisor.stop();
+
+    const b = setup(() => {}, a.repo, true);
+    await b.supervisor.start();
+    expect(b.alerts[0]).toContain("waiting for the usage limit to reset");
+    expect(b.alerts[0]).not.toContain("/orchid resume");
+    await b.supervisor.stop();
+
+    const c = setup(() => {}, tempRepo(), true);
+    c.ledger.setSetting("paused", "1");
+    await c.supervisor.start();
+    expect(c.supervisor.state).toBe("paused");
+    expect(c.alerts[0]).toBe("Orchid is paused from a previous run, and only /orchid resume in Discord lifts a pause: nothing runs until then.");
+    await c.supervisor.stop();
+
+    const d = setup(() => {}, tempRepo());
+    d.ledger.setSetting("paused", "1");
+    await d.supervisor.start();
+    expect(d.alerts[0]).toBe("Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
+    await d.supervisor.stop();
   });
 
   it("warns once per window when usage is close to the limit", async () => {
