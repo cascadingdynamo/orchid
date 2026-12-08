@@ -21,3 +21,15 @@ sections, frontmatter, `.gitignore`) assumed LF. Orchid's own checkout is LF thr
   CRLF file. A new file is written with LF; git converts it on checkout as configured.
 - Reads that simulate an agent's edit (the protected-file and comment checks) keep the raw text,
   because the edit's `old_string` is matched against the file as it is on disk.
+
+## Amendments
+
+- 2026-12-08 (review of #288): where Orchid mirrors another program's parser it splits the way
+  that program does. `GIT_LINE` (LF, a CR before it dropped) is for git's config, `.gitignore`
+  and git's command output, where a lone CR stays inside the line; worktrees are listed with
+  `git worktree list --porcelain -z` and split at NUL; shell and sed command separators are named
+  constants. The guard test also catches `split(/\n/g)`, `split("\r\n")`, `split(EOL)` and other
+  line-break regexes. `eolOf` picks CRLF if the file has any, else LF if any, and a lone CR only
+  when there is no LF; `rewriteText` turns only the file's own breaks into LF, so a lone CR inside
+  a line is never written back as a break. The protected-file check reads an Edit both on the raw
+  file and in LF (the Edit tool matches either), and refuses an `old_string` found in neither.

@@ -107,9 +107,37 @@ describe("compressed text inside plain files (#229)", () => {
 
   it("refuses a PDF stream Orchid cannot read, and an encrypted PDF", () => {
     expect(artifactProblem("report.pdf", pdf([{ dict: "/Filter /LZWDecode", data: Buffer.from("\x80\x0b\x60\x50") }]))).toMatch(/report\.pdf has a PDF stream Orchid cannot read \(LZWDecode\)/);
-    expect(artifactProblem("report.pdf", pdf([{ dict: "/Filter [/ASCII85Decode /FlateDecode]", data: Buffer.from("z~>") }]))).toMatch(/ASCII85Decode FlateDecode/);
+    expect(artifactProblem("report.pdf", pdf([{ dict: "/Filter [/RunLengthDecode /FlateDecode]", data: Buffer.from("\x80") }]))).toMatch(/RunLengthDecode FlateDecode/);
+    expect(artifactProblem("report.pdf", pdf([{ dict: "/Filter [/ASCII85Decode /FlateDecode]", data: Buffer.from("z~>") }]))).toMatch(/could not be unpacked to check it/);
     expect(artifactProblem("report.pdf", pdf([{ dict: "/Filter /FlateDecode", data: Buffer.from("not zlib data") }]))).toMatch(/could not be unpacked to check it/);
     expect(artifactProblem("report.pdf", pdf([{ dict: "/Filter /FlateDecode", data: deflateSync(page("x")) }], "<< /Root 1 0 R /Encrypt 9 0 R >>"))).toMatch(/report\.pdf is an encrypted PDF/);
+  });
+
+  it("reads a /Length kept in an object stream, as Ghostscript writes it, and checks it", () => {
+    const L = (s: string) => Buffer.from(s, "latin1");
+    const content = deflateSync(page(FAKE.ghp));
+    const build = (length: number) => {
+      const packed = deflateSync(L(`6 0 ${length}`));
+      return Buffer.concat([
+        L("%PDF-1.7\n5 0 obj\n<< /Length 6 0 R /Filter /FlateDecode >>\nstream\n"),
+        content,
+        L(`\nendstream\nendobj\n8 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Length ${packed.length} /Filter /FlateDecode >>\nstream\n`),
+        packed,
+        L("\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"),
+      ]);
+    };
+    expect(artifactProblem("report.pdf", build(content.length))).toMatch(/GitHub token/);
+    expect(artifactProblem("report.pdf", build(content.length - 5))).toMatch(/\/Length does not end where its endstream is/);
+  });
+
+  it("reads ASCII85 and ASCIIHex ahead of Flate", () => {
+    const hex = deflateSync(page(FAKE.ghp)).toString("hex") + ">";
+    expect(artifactProblem("report.pdf", pdf([{ dict: "/Filter [/AHx /Fl]", data: Buffer.from(hex) }]))).toMatch(/GitHub token/);
+    expect(artifactProblem("report.pdf", pdf([{ dict: "/Filter /ASCIIHexDecode", data: Buffer.from("zz>") }]))).toMatch(/not hex/);
+  });
+
+  it("refuses a file with a PDF keyword outside any object, with the reason", () => {
+    expect(artifactProblem("notes.md", Buffer.from("A PDF stream ends with the endstream keyword.\n"))).toMatch(/notes\.md is a PDF Orchid cannot read with certainty \(an endstream at byte \d+/);
   });
 
   it("counts what a PDF's streams unpack to against the limit", () => {

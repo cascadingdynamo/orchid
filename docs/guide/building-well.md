@@ -55,11 +55,14 @@ thrown away.
 - **Showing you.** `orchid share <file> --note "<what to evaluate>"` posts what the spike made
   (a self-contained HTML page, a zip, a diagram, a report, data) in the spike's thread, and a
   revision goes to the same thread. Refused: files that hold or look like secrets (by name, or a
-  private-key header or token prefix in the content, inside zips, gzips and tars too, and in a
-  PDF's compressed text streams or a PNG's compressed text chunks), archives and PDF streams
-  Orchid cannot read all of, encrypted PDFs, and HTML that uses the common ways a page reaches other hosts (best
-  effort, not a sandbox). Secrets written in UTF-16 or base64 are not detected, and a zip made by
-  streaming (`zip out.zip -`) is refused as zip64. Over Discord's upload
+  private-key header or token prefix in the content, inside zips, gzips and tars too, in a
+  PDF's streams, strings and attachments, and in a PNG's compressed text and pixels), archives and
+  PDFs Orchid cannot read with certainty, encrypted PDFs, and HTML that uses the common ways a page
+  reaches other hosts (best effort, not a sandbox). The check fails closed: a file that only
+  mentions a PDF keyword (`endstream`) outside a PDF object is refused too. Not detected: secrets
+  written in UTF-16 or base64, text a PDF draws as glyph IDs (subset or CID fonts, where the
+  letters come from the font's own tables), and a zip with more than 64 KB of bytes after its
+  end record (#297). A zip made by streaming (`zip out.zip -`) is refused as zip64. Over Discord's upload
   limit it is gzipped once; if that still does
   not fit, it stays here, and the thread gets its path and size (and a preview, with
   `--preview`) while #alerts tells you.
