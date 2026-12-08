@@ -182,6 +182,27 @@ describe("finding 6: one protected-paths list", () => {
     expect(w(path.join(wt, "ROADMAP.md"), { old_string: "## M1", new_string: "## M1\n### Parser" }, "Edit")).toBeUndefined();
   });
 
+  // Claude Code's Edit matches an LF old_string in a CRLF file, so the check must read the edit
+  // that way too, and refuse an edit whose old_string it finds in neither form (#165 review).
+  it("checks an Edit of a CRLF orchid.config.json the way the Edit tool applies it", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "wt-a");
+    const file = path.join(wt, "orchid.config.json");
+    const edit = (old_string: string, new_string: string) => editProblem({ kind: "worker", tool: "Edit", input: { file_path: file, old_string, new_string }, root: repo, worktree: wt });
+    const multi = (edits: { old_string: string; new_string: string }[]) => editProblem({ kind: "worker", tool: "MultiEdit", input: { file_path: file, edits }, root: repo, worktree: wt });
+    writeFileSync(file, '{\r\n  "gates": {\r\n    "tests": true\r\n  },\r\n  "docs": []\r\n}\r\n');
+    expect(edit('"gates": {\n    "tests": true', '"gates": {\n    "tests": false')).toMatch(/owner's/);
+    expect(edit('"tests": true', '"tests": false')).toMatch(/owner's/);
+    expect(multi([{ old_string: '"docs": []', new_string: '"docs": ["a"]' }, { old_string: '"gates": {\n    "tests": true', new_string: '"gates": {\n    "tests": false' }])).toMatch(/owner's/);
+    expect(edit('  },\n  "docs": []', '  },\n  "docs": ["a"]')).toBeUndefined();
+    expect(edit('"docs": []', '"docs": ["a"]')).toBeUndefined();
+    expect(edit('"nothing": 1', '"nothing": 2')).toMatch(/can't find/);
+    writeFileSync(path.join(wt, "ROADMAP.md"), "# R\r\n<!-- orchid:purpose (x) -->\r\n**Purpose:** A\r\n<!-- /orchid:purpose -->\r\n## M1\r\n");
+    const road = (old_string: string, new_string: string) => editProblem({ kind: "worker", tool: "Edit", input: { file_path: path.join(wt, "ROADMAP.md"), old_string, new_string }, root: repo, worktree: wt });
+    expect(road("-->\n**Purpose:** A", "-->\n**Purpose:** B")).toMatch(/purpose section/);
+    expect(road("## M1", "## M1\n### Parser")).toBeUndefined();
+  });
+
   it("keeps the orchestrator out of the main checkout's config and settings", () => {
     const repo = tempRepo();
     const o = (file: string) => editProblem({ kind: "orchestrator", tool: "Write", input: { file_path: path.join(repo, file), content: "{}" }, root: repo });

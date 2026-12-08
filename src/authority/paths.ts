@@ -81,19 +81,47 @@ export interface EditRequest {
   worktree?: string;
 }
 
-/** The file as it would be after the edit, or undefined when Orchid cannot tell. */
+/**
+ * The file as it would be after the edit, or undefined when Orchid cannot tell: an unknown tool, or
+ * an edit whose old_string is not in the text (the edit then matches text Orchid did not see).
+ */
 export function contentAfter(tool: string, input: Record<string, unknown>, current: string): string | undefined {
   if (tool === "Write") return typeof input.content === "string" ? input.content : undefined;
-  const apply = (text: string, e: Record<string, unknown>) => {
+  const apply = (text: string | undefined, e: Record<string, unknown>) => {
+    if (text === undefined) return undefined;
     const from = String(e.old_string ?? "");
     const to = String(e.new_string ?? "");
     if (!from) return to + text;
+    if (!text.includes(from)) return undefined;
     return e.replace_all ? text.split(from).join(to) : text.replace(from, () => to);
   };
   if (tool === "Edit") return apply(current, input);
   if (tool === "MultiEdit" && Array.isArray(input.edits)) return (input.edits as Record<string, unknown>[]).reduce(apply, current);
   return undefined;
 }
+
+/** The edit's strings with their line endings turned into LF. */
+function lfInput(input: Record<string, unknown>): Record<string, unknown> {
+  const lf = (e: Record<string, unknown>) => ({ ...e, ...(typeof e.old_string === "string" ? { old_string: toLf(e.old_string) } : {}), ...(typeof e.new_string === "string" ? { new_string: toLf(e.new_string) } : {}) });
+  return Array.isArray(input.edits) ? { ...input, edits: (input.edits as Record<string, unknown>[]).map(lf) } : lf(input);
+}
+
+/**
+ * Every way an edit may land on `current`, as before and after: on the file as it is, and on the file
+ * and the edit both in LF (Claude Code's Edit matches an LF old_string in a CRLF file). A reading
+ * where an old_string is missing is left out; undefined when none is left, because then Orchid
+ * cannot tell what the edit changes and refuses it.
+ */
+function readingsOf(tool: string, input: Record<string, unknown>, current: string): { before: string; after: string }[] | undefined {
+  const readings = tool === "Write" ? [{ before: current, input }] : [{ before: current, input }, { before: toLf(current), input: lfInput(input) }];
+  const out = readings.flatMap((r) => {
+    const after = contentAfter(tool, r.input, r.before);
+    return after === undefined ? [] : [{ before: r.before, after }];
+  });
+  return out.length ? out : undefined;
+}
+
+const notFound = (rel: string) => `Orchid can't find this edit's old_string in ${rel}, as the file is or with LF line endings, so it can't tell what the edit changes. Read the file again and edit text that is in it.`;
 
 function purposeOf(raw: string): string {
   // A CRLF roadmap and an LF edit of it hold the same purpose (#165).
@@ -259,16 +287,18 @@ function editProblemIn(req: EditRequest): string | undefined {
   if (!hit) return undefined;
   if (hit.partial === "config" && isTop(rel, "orchid.config.json")) {
     if (mainCheckout) return "orchid.config.json in the main checkout is the owner's. Ask with `orchid question ask`.";
-    // Raw, not LF: the edit's old_string is matched against the file as it is on disk.
+    // Raw and in LF: the edit tool matches old_string either way, so both readings must keep the owner's keys.
     const current = existsSync(abs) ? readFileSync(abs, "utf8") : "{}";
-    const after = contentAfter(req.tool, req.input, current);
-    if (after === undefined || ownerKeys(after) === undefined || ownerKeys(after) !== ownerKeys(current)) return hit.why(rel);
+    const readings = readingsOf(req.tool, req.input, current);
+    if (!readings) return notFound(rel);
+    if (readings.some((r) => ownerKeys(r.after) === undefined || ownerKeys(r.after) !== ownerKeys(r.before))) return hit.why(rel);
     return undefined;
   }
   if (hit.partial === "purpose" && isTop(rel, "ROADMAP.md")) {
     const current = existsSync(abs) ? readFileSync(abs, "utf8") : "";
-    const after = contentAfter(req.tool, req.input, current);
-    if (after === undefined || purposeOf(after) !== purposeOf(current)) return "The purpose section of ROADMAP.md is the owner's (orchid purpose set); leave it as it is.";
+    const readings = readingsOf(req.tool, req.input, current);
+    if (!readings) return notFound(rel);
+    if (readings.some((r) => purposeOf(r.after) !== purposeOf(r.before))) return "The purpose section of ROADMAP.md is the owner's (orchid purpose set); leave it as it is.";
     return undefined;
   }
   // A config or roadmap deeper in the tree is the project's own file, not Orchid's.
