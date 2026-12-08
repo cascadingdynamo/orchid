@@ -13,6 +13,7 @@ import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
 import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee } from "../dashboard-settings.js";
 import { lockfileIn } from "./lockfile.js";
 import { emptyDir } from "./empty-dir.js";
+import { orchidUserDir, ownerUserDir, runningUserDir } from "./user-paths.js";
 import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
@@ -183,12 +184,32 @@ export function machineChecks(o) {
         out.push({ name: "Discord", level: "fail", detail: `missing ${missing.join(", ")}`, fix: "orchid setup --discord" });
     else
         out.push({ name: "Discord", level: "ok", detail: `token, owner and server set (${o.env.DISCORD_TOKEN ? "from the environment" : file})` });
-    out.push(dashboardCheck(o.env));
+    const folder = userDirCheck(o.env, o.platform, o.home);
+    if (folder)
+        out.push(folder);
+    out.push(dashboardCheck(o.env, o.home));
     return out;
 }
-/** Who can see the dashboard, in plain words (src/dashboard-settings.ts); a warning when sharing is asked for but has no key. */
-export function dashboardCheck(env) {
-    const s = readDashboardSettings(dashboardSettingsFile(env));
+/**
+ * A warning when this shell's private folder is not the one the running Orchid recorded (#188):
+ * the shell and the service set XDG_CONFIG_HOME differently, so `orchid setup` here writes a
+ * secrets file the running Orchid neither reads nor hides from its agents.
+ */
+export function userDirCheck(env, platform = process.platform, home = os.homedir()) {
+    const running = runningUserDir(home);
+    const here = orchidUserDir(env, platform, home);
+    if (!running || path.resolve(running) === path.resolve(here))
+        return undefined;
+    return {
+        name: "Orchid's folder",
+        level: "warn",
+        detail: `the running Orchid keeps its private files in ${running}, but this shell's are in ${here}: \`orchid setup\` here saves secrets the running Orchid neither reads nor hides from its agents`,
+        fix: "Set XDG_CONFIG_HOME the same way in your shell and for the service (or in neither), then restart Orchid.",
+    };
+}
+/** Who can see the dashboard, in plain words (src/dashboard-settings.ts); a warning when sharing is asked for but has no key. Read from the running Orchid's folder (#188). */
+export function dashboardCheck(env, home) {
+    const s = readDashboardSettings(dashboardSettingsFile(env, ownerUserDir(env, process.platform, home)));
     const refused = s.on && (listenAddress(s).refused || (s.hosts.length && !s.key));
     return refused
         ? { name: "Dashboard", level: "warn", detail: whoCanSee(s), fix: "orchid dashboard key, or orchid dashboard on --this-computer-only" }

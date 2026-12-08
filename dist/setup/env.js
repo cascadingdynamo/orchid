@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import path from "node:path";
-import { orchidUserDir } from "./user-paths.js";
+import os from "node:os";
+import { envDir, orchidUserDir, runningUserDirRecord } from "./user-paths.js";
 /**
  * Orchid's own secrets file, outside every repository: ~/.config/orchid/.env (XDG_CONFIG_HOME,
  * or %APPDATA%\orchid on Windows), mode 0600. `orchid setup` writes it; `orchid supervise`,
@@ -23,8 +24,16 @@ export const SECRET_VARS = ["DISCORD_TOKEN", "DISCORD_BOT_TOKEN", "NTFY_URL", "D
 export const ENV_KEYS = ["DISCORD_TOKEN", "DISCORD_OWNER_ID", "DISCORD_GUILD_ID", "DISCORD_APP_ID", "NTFY_URL"];
 /** Orchid's user-level folder: defined in src/setup/user-paths.ts, which the deny side uses too. */
 export { orchidUserDir };
+/** The secrets file: ORCHID_ENV_FILE when it is an absolute path (a relative one is ignored, as XDG folders are), else .env in Orchid's folder. */
 export function orchidEnvFile(env = process.env) {
-    return env.ORCHID_ENV_FILE || path.join(orchidUserDir(env), ".env");
+    return envDir(env.ORCHID_ENV_FILE) ?? path.join(orchidUserDir(env), ".env");
+}
+/**
+ * Record the private folder this Orchid uses, for the owner's commands to use too
+ * (ownerUserDir in src/setup/user-paths.ts). `orchid supervise` calls it before it starts anything.
+ */
+export function recordRunningUserDir(env = process.env, platform = process.platform, home = os.homedir()) {
+    writePrivateFile(runningUserDirRecord(home), `${orchidUserDir(env, platform, home)}\n`);
 }
 export function parseEnv(text) {
     const out = {};
@@ -65,26 +74,29 @@ function runFile(cmd, args) {
         return { status: err.status ?? null, stdout: String(err.stdout ?? ""), stderr: String(err.stderr ?? err.message ?? "") };
     }
 }
-/** Who you are to Windows' ACLs: your SID from `whoami /user`, else %USERNAME%. */
+/**
+ * Who you are to Windows' ACLs: your SID from `whoami /user`. Never %USERNAME%: a bare name without
+ * its domain can name another account, so without the SID the write fails (#188).
+ */
 function windowsUser(o) {
     const r = (o.run ?? runFile)("whoami", ["/user", "/fo", "csv", "/nh"]);
     const sid = r.status === 0 ? /S-1-[0-9-]+/.exec(r.stdout)?.[0] : undefined;
     if (sid)
         return `*${sid}`;
-    const name = (o.env ?? process.env).USERNAME;
-    if (name)
-        return name;
     throw new Error(`Orchid could not tell who you are to make a file private (whoami /user: ${(r.stderr || r.stdout).trim() || `exit ${r.status}`}).`);
 }
 /**
- * Windows: make a file, or a folder and what it will hold, readable only by you. icacls removes
- * the inherited entries and grants you alone full control. It stops other accounts, not programs
- * running as you, agents included (docs/guide/authority.md#on-native-windows).
+ * Windows: make a file, or a folder and what it will hold, readable only by you. icacls grants you
+ * alone full control first, then removes the inherited entries: done the other way, a failed grant
+ * would leave a folder no one can open (#188). It stops other accounts, not programs running as
+ * you, agents included (docs/guide/authority.md#on-native-windows).
  */
 function restrictToYou(target, folder, user, o) {
-    const r = (o.run ?? runFile)("icacls", [target, "/inheritance:r", "/grant:r", `${user}:${folder ? "(OI)(CI)F" : "F"}`]);
-    if (r.status !== 0)
-        throw new Error(`icacls could not make ${target} private to you (exit ${r.status}): ${(r.stderr || r.stdout).trim()}`);
+    for (const args of [["/grant:r", `${user}:${folder ? "(OI)(CI)F" : "F"}`], ["/inheritance:r"]]) {
+        const r = (o.run ?? runFile)("icacls", [target, ...args]);
+        if (r.status !== 0)
+            throw new Error(`icacls could not make ${target} private to you (exit ${r.status}): ${(r.stderr || r.stdout).trim()}`);
+    }
 }
 /** The folder must be a real folder of yours, not a link to somewhere else; on Linux and macOS it is made 0700. */
 function checkPrivateFolder(dir, platform) {
@@ -100,35 +112,44 @@ function checkPrivateFolder(dir, platform) {
     chmodSync(dir, 0o700);
 }
 /**
- * Write a file only you can read, replaced whole: written under a random name opened exclusively
- * (so a link planted beside it is never followed), made private, then renamed over the file (a
- * link at the file itself is replaced, not written through). The folder must be a real folder of
- * yours. On Linux and macOS the file is 0600 and the folder 0700, even a folder that was there.
- * On Windows icacls restricts the file, and the folder when this makes it, to you; a failure
- * there is an error, never ignored. The secrets file and the dashboard's one-time link
- * (src/dashboard-link.ts) are written this way.
+ * Write a file only you can read, replaced whole: made empty under a random name opened
+ * exclusively (so a link planted beside it is never followed), made private, only then written,
+ * and renamed over the file (a link at the file itself is replaced, not written through). The
+ * folder must be a real folder of yours. On Linux and macOS the file is 0600 and the folder 0700,
+ * even a folder that was there. On Windows icacls restricts the file, and the folders this makes,
+ * to you before anything is written; a failure there is an error, never ignored, and the folders
+ * this made are removed again, so the next write makes and restricts them afresh (#188). The
+ * secrets file and the dashboard's one-time link (src/dashboard-link.ts) are written this way.
  */
 export function writePrivateFile(file, body, o = {}) {
     const platform = o.platform ?? process.platform;
     const dir = path.dirname(file);
-    const made = mkdirSync(dir, { recursive: true, mode: 0o700 }) !== undefined;
-    checkPrivateFolder(dir, platform);
     const user = platform === "win32" ? windowsUser(o) : "";
-    if (made && platform === "win32")
-        restrictToYou(dir, true, user, o);
+    // The first folder made, when this made any: everything under it is this call's.
+    const made = mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+        checkPrivateFolder(dir, platform);
+        if (made !== undefined && platform === "win32")
+            restrictToYou(dir, true, user, o);
+    }
+    catch (e) {
+        if (made !== undefined)
+            rmSync(made, { recursive: true, force: true });
+        throw e;
+    }
     const tmp = path.join(dir, `.${path.basename(file)}.${randomBytes(12).toString("hex")}.tmp`);
     const fd = openSync(tmp, "wx", 0o600);
     try {
         try {
+            if (platform === "win32")
+                restrictToYou(tmp, false, user, o);
+            else
+                fchmodSync(fd, 0o600);
             writeSync(fd, body);
         }
         finally {
             closeSync(fd);
         }
-        if (platform === "win32")
-            restrictToYou(tmp, false, user, o);
-        else
-            chmodSync(tmp, 0o600);
         renameSync(tmp, file);
     }
     catch (e) {

@@ -91,14 +91,15 @@ export function expandHome(p, home = os.homedir()) {
 /**
  * The credential paths, absolute: CREDENTIAL_PATHS plus Orchid's private user folder wherever it
  * may be ($XDG_CONFIG_HOME/orchid, %APPDATA%\orchid), from the same helper
- * the write side uses (src/setup/user-paths.ts), and the secrets file itself where ORCHID_ENV_FILE
- * puts it elsewhere (it holds the GitHub token, #80). Also Orchid's machine state wherever it may
+ * the write side uses (src/setup/user-paths.ts), and the secrets file and its folder where
+ * ORCHID_ENV_FILE puts it elsewhere (it holds the GitHub token, #80; it is written under a temp name
+ * in that folder first, and the folder is made private, #188). Also Orchid's machine state wherever it may
  * be, and the account database (spend and usage of every project) and job queue with their SQLite
  * side files where ORCHID_ACCOUNT_DB and ORCHID_JOBS_DB put them elsewhere (#221): resolved by the
  * same helpers that open them, so the hidden file is the opened one.
  */
 export function credentialPaths(env = process.env, home = os.homedir()) {
-    return [...new Set([...CREDENTIAL_PATHS.map((p) => expandHome(p, home)), ...orchidPrivateDirs(env, home), path.resolve(orchidEnvFile(env)), ...orchidStateDirs(env, home), ...orchidStateFiles(env, home)])];
+    return [...new Set([...CREDENTIAL_PATHS.map((p) => expandHome(p, home)), ...orchidPrivateDirs(env, home), path.resolve(orchidEnvFile(env)), path.dirname(path.resolve(orchidEnvFile(env))), ...orchidStateDirs(env, home), ...orchidStateFiles(env, home)])];
 }
 /**
  * Folders no agent writes, in the sandbox (denyWrite) and in every mode's refusals: the app menu,

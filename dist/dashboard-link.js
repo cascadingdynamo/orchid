@@ -15,9 +15,13 @@ import { appMenuDir } from "./setup/user-paths.js";
  */
 /** How long a one-time link works. */
 export const LINK_MS = 10 * 60_000;
-/** Where the running dashboard keeps its one-time link: ~/.config/orchid/dashboard-link. */
-export function dashboardLinkFile(env = process.env) {
-    return path.join(orchidUserDir(env), "dashboard-link");
+/**
+ * Where the running dashboard keeps its one-time link: ~/.config/orchid/dashboard-link. The owner's
+ * commands pass the folder the running Orchid recorded (ownerUserDir), so a shell with another
+ * XDG_CONFIG_HOME still meets it there (#188).
+ */
+export function dashboardLinkFile(env = process.env, dir = orchidUserDir(env)) {
+    return path.join(dir, "dashboard-link");
 }
 /** Where `orchid dashboard --open` asks the running dashboard for a new link: the link file's name plus `.request`. */
 export function linkRequestFile(linkFile) {
@@ -73,9 +77,13 @@ export async function openDashboard(o) {
     await o.openUrl(link);
     return true;
 }
-/** The program that opens a file in the default browser, and its arguments: xdg-open, open, or start. */
+/**
+ * The program that opens a file in the default browser, and its arguments: xdg-open, open, or
+ * explorer.exe. Never cmd.exe's start: cmd reads a `&` in the path (a profile folder named A&B) as
+ * a second command (#188).
+ */
 export function browserCommand(target, platform = process.platform) {
-    return platform === "darwin" ? ["open", [target]] : platform === "win32" ? ["cmd", ["/c", "start", "", target]] : ["xdg-open", [target]];
+    return platform === "darwin" ? ["open", [target]] : platform === "win32" ? ["explorer.exe", [target]] : ["xdg-open", [target]];
 }
 /** The page `--open` hands the browser: it forwards to the link at once, by meta refresh and by script, with a plain link if a browser blocks both. */
 export function redirectPage(url) {
