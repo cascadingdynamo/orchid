@@ -98,26 +98,30 @@ export function externalIn(page) {
 }
 /** Archive formats Orchid cannot look inside, by name. */
 const OPAQUE = /\.(?:7z|rar|xz|bz2|zst|lz|lzma|tbz2?|txz|dmg|iso)$/i;
+/** More end records than this in one file is not a zip Orchid reads (it bounds the work, too). */
+const ZIP_ENDS_MAX = 8;
 /**
- * Where a zip's end-of-central-directory record starts, searching from the back as unzip does, or
- * -1. Only a record whose comment ends exactly at the end of the data counts, so text that merely
- * holds the signature is not taken for a zip.
+ * Where every end-of-central-directory record in the last 64 KB plus 22 bytes starts, nearest the
+ * end first: the window unzip searches. Bytes after a record (unzip tolerates them) do not hide it,
+ * and since tools differ on which record they use, every one found is read.
  */
-function endOfZip(data) {
+function zipEnds(data) {
+    const out = [];
     for (let i = data.length - 22; i >= Math.max(0, data.length - 65_557); i--) {
-        if (data.readUInt32LE(i) === 0x06054b50 && i + 22 + data.readUInt16LE(i + 20) === data.length)
-            return i;
+        if (data.readUInt32LE(i) === 0x06054b50)
+            out.push(i);
     }
-    return -1;
+    return out;
 }
 /**
  * What the bytes are, by their magic numbers, not their name: a renamed archive, a .docx or an
- * .svgz is still read, and so is a zip with a stub in front (a self-extracting zip), found by its
- * end record.
+ * .svgz is still read, and so is a zip with a stub in front (a self-extracting zip) or bytes after
+ * it, found by its end record. Anything with an end record is a zip: read as one or refused, never
+ * scanned as a plain file.
  */
 function sniff(name, data) {
     const at = (i, ...b) => b.every((x, k) => data[i + k] === x);
-    if (at(0, 0x50, 0x4b, 0x03, 0x04) || endOfZip(data) >= 0)
+    if (at(0, 0x50, 0x4b, 0x03, 0x04) || zipEnds(data).length > 0)
         return "zip";
     if (at(0, 0x1f, 0x8b))
         return "gzip";
@@ -162,11 +166,18 @@ class Unpacked {
         return data;
     }
 }
-/** The files in a zip, unpacked; throws when one cannot be read and checked. */
+/**
+ * The files in a zip, unpacked, by every end record in it; throws when there is none, too many, or
+ * one that cannot be read and checked.
+ */
 function zipEntries(zip, label, room) {
-    const eocd = endOfZip(zip);
-    if (eocd < 0)
+    const ends = zipEnds(zip);
+    if (ends.length === 0 || ends.length > ZIP_ENDS_MAX)
         throw new Error(`${label} is not a zip Orchid can read.`);
+    return ends.flatMap((eocd) => zipEntriesAt(zip, eocd, label, room));
+}
+/** The files in a zip by the end record at `eocd`, unpacked; throws when one cannot be read and checked. */
+function zipEntriesAt(zip, eocd, label, room) {
     const count = zip.readUInt16LE(eocd + 10);
     const dirSize = zip.readUInt32LE(eocd + 12);
     const dirAt = zip.readUInt32LE(eocd + 16);
@@ -212,14 +223,50 @@ function zipEntries(zip, label, room) {
     }
     return out;
 }
+/** Tar types with no content: hard and symbolic links, character and block devices, folders, fifos. */
+const TAR_NO_DATA = new Set(["1", "2", "3", "4", "5", "6"]);
 /**
- * The files in a tar, by the names in their headers. A size that is not plain octal digits (a
- * sign, other digits, base-256 for files over 8 GB, empty) or that runs past the end of the data
- * is refused, and each step must move forward, so a crafted header cannot loop or skip the check.
+ * Tar types read as files: regular ("0", NUL), contiguous ("7"), and the letters POSIX leaves to
+ * implementations (GNU sparse "S", Solaris "X"...), which a tar that does not know them extracts
+ * as regular files. Metadata types (pax "x"/"g", GNU "L"/"K") are handled before this.
+ */
+const tarFile = (type) => type === "" || type === "0" || type === "7" || /^[A-Z]$/.test(type);
+/** The records of a pax extended header (`<length> <key>=<value>\n` each); throws `unreadable()` on a malformed one. */
+function paxRecords(data, unreadable) {
+    const out = new Map();
+    for (let at = 0; at < data.length;) {
+        const space = data.indexOf(0x20, at);
+        const digits = space < 0 ? "" : data.subarray(at, space).toString("latin1");
+        if (!/^[1-9][0-9]{0,8}$/.test(digits))
+            throw unreadable();
+        const end = at + Number(digits);
+        // The record ends in a newline after its key, past the length and the space: always forward.
+        if (end > data.length || end <= space + 1 || data[end - 1] !== 0x0a)
+            throw unreadable();
+        const record = data.subarray(space + 1, end - 1).toString("utf8");
+        const eq = record.indexOf("=");
+        if (eq <= 0)
+            throw unreadable();
+        out.set(record.slice(0, eq), record.slice(eq + 1));
+        at = end;
+    }
+    return out;
+}
+/**
+ * The files in a tar, by the names in their headers and in the pax or GNU long-name headers before
+ * them. A size that is not plain octal digits (a sign, other digits, base-256 for files over 8 GB,
+ * empty) or that runs past the end of the data is refused, and each step must move forward, so a
+ * crafted header cannot loop or skip the check. Every entry that carries data is checked,
+ * metadata headers included; a type Orchid cannot classify, a link, device or folder that claims
+ * data, or a pax size that differs from the header's (tar would read the archive differently) is
+ * refused.
  */
 function tarEntries(tar, label) {
     const unreadable = () => new Error(`${label} is not a tar Orchid can read.`);
     const out = [];
+    // What the pax and GNU long-name headers say about the next entry.
+    let names = [];
+    let paxSize;
     for (let at = 0; at + 512 <= tar.length;) {
         const head = tar.subarray(at, at + 512);
         if (head.every((b) => b === 0))
@@ -232,9 +279,47 @@ function tarEntries(tar, label) {
         const size = parseInt(digits, 8);
         if (at + 512 + size > tar.length)
             throw unreadable();
-        // Only regular files carry content to check (type "0" or NUL); links and folders have none.
-        if (["0", "", "7"].includes(field(156, 1)))
-            out.push({ name, data: tar.subarray(at + 512, at + 512 + size) });
+        const type = field(156, 1);
+        const data = tar.subarray(at + 512, at + 512 + size);
+        if (type === "x" || type === "g" || type === "L" || type === "K") {
+            // Metadata, checked as content too (a comment or a link target can hold a secret).
+            out.push({ name, data });
+            if (type === "L") {
+                const end = data.indexOf(0);
+                names.push(data.subarray(0, end < 0 ? data.length : end).toString("utf8"));
+            }
+            else if (type !== "K") {
+                const records = paxRecords(data, unreadable);
+                // A global path or size would apply to every entry after it: not something Orchid reads.
+                if (type === "g" && (records.has("path") || records.has("size")))
+                    throw unreadable();
+                const p = records.get("path");
+                if (p)
+                    names.push(p);
+                const s = records.get("size");
+                if (s !== undefined) {
+                    if (!/^[0-9]{1,15}$/.test(s))
+                        throw unreadable();
+                    paxSize = Number(s);
+                }
+            }
+        }
+        else if (TAR_NO_DATA.has(type)) {
+            if (size !== 0 || (paxSize ?? 0) !== 0)
+                throw unreadable();
+            names = [];
+            paxSize = undefined;
+        }
+        else if (tarFile(type)) {
+            if (paxSize !== undefined && paxSize !== size)
+                throw unreadable();
+            for (const n of new Set([name, ...names]))
+                out.push({ name: n, data });
+            names = [];
+            paxSize = undefined;
+        }
+        else
+            throw unreadable();
         const next = at + 512 + Math.ceil(size / 512) * 512;
         if (!(next > at))
             throw unreadable();
