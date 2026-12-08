@@ -52,7 +52,7 @@ const EXTERNAL = [
     [new RegExp(String.raw `\blocation(?:\.href)?\s*=\s*["'\`]\s*${SCHEME}`, "i"), "a redirect to another host"],
 ];
 const PAGE = /\.(?:html?|xhtml|svg)$/i;
-const NAMED = { colon: ":", sol: "/", bsol: "\\", period: ".", lpar: "(", rpar: ")", quot: '"', apos: "'", amp: "&", lt: "<", gt: ">", tab: "\t", newline: "\n", nbsp: " " };
+const NAMED = Object.assign(Object.create(null), { colon: ":", sol: "/", bsol: "\\", period: ".", lpar: "(", rpar: ")", quot: '"', apos: "'", amp: "&", lt: "<", gt: ">", tab: "\t", newline: "\n", nbsp: " " });
 /** The page with character references decoded (`&#x2F;`, `&#47`, `&colon;`...), as a browser reads attribute values. */
 function decodeEntities(text) {
     return text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));?/gi, (m, hex, dec, name) => {
@@ -60,7 +60,8 @@ function decodeEntities(text) {
             const code = parseInt(hex ?? dec, hex ? 16 : 10);
             return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
         }
-        return NAMED[name.toLowerCase()] ?? m;
+        const key = name.toLowerCase();
+        return Object.hasOwn(NAMED, key) ? NAMED[key] : m;
     });
 }
 /** Quoted attribute values with whitespace and control characters taken out: browsers skip them in a URL (`h t\ttps://`). */
@@ -97,10 +98,26 @@ export function externalIn(page) {
 }
 /** Archive formats Orchid cannot look inside, by name. */
 const OPAQUE = /\.(?:7z|rar|xz|bz2|zst|lz|lzma|tbz2?|txz|dmg|iso)$/i;
-/** What the bytes are, by their magic numbers, not their name: a renamed archive, a .docx or an .svgz is still read. */
+/**
+ * Where a zip's end-of-central-directory record starts, searching from the back as unzip does, or
+ * -1. Only a record whose comment ends exactly at the end of the data counts, so text that merely
+ * holds the signature is not taken for a zip.
+ */
+function endOfZip(data) {
+    for (let i = data.length - 22; i >= Math.max(0, data.length - 65_557); i--) {
+        if (data.readUInt32LE(i) === 0x06054b50 && i + 22 + data.readUInt16LE(i + 20) === data.length)
+            return i;
+    }
+    return -1;
+}
+/**
+ * What the bytes are, by their magic numbers, not their name: a renamed archive, a .docx or an
+ * .svgz is still read, and so is a zip with a stub in front (a self-extracting zip), found by its
+ * end record.
+ */
 function sniff(name, data) {
     const at = (i, ...b) => b.every((x, k) => data[i + k] === x);
-    if (at(0, 0x50, 0x4b, 0x03, 0x04) || at(0, 0x50, 0x4b, 0x05, 0x06))
+    if (at(0, 0x50, 0x4b, 0x03, 0x04) || endOfZip(data) >= 0)
         return "zip";
     if (at(0, 0x1f, 0x8b))
         return "gzip";
@@ -147,19 +164,19 @@ class Unpacked {
 }
 /** The files in a zip, unpacked; throws when one cannot be read and checked. */
 function zipEntries(zip, label, room) {
-    let eocd = -1;
-    for (let i = zip.length - 22; i >= Math.max(0, zip.length - 65_557); i--) {
-        if (zip.readUInt32LE(i) === 0x06054b50) {
-            eocd = i;
-            break;
-        }
-    }
+    const eocd = endOfZip(zip);
     if (eocd < 0)
         throw new Error(`${label} is not a zip Orchid can read.`);
     const count = zip.readUInt16LE(eocd + 10);
-    let at = zip.readUInt32LE(eocd + 16);
-    if (count === 0xffff || at === 0xffffffff)
+    const dirSize = zip.readUInt32LE(eocd + 12);
+    const dirAt = zip.readUInt32LE(eocd + 16);
+    if (count === 0xffff || dirAt === 0xffffffff)
         throw new Error(`${label} is a zip64 archive, which Orchid cannot check. Zip it without zip64.`);
+    // Offsets count from the start of the zip; a stub in front (a self-extracting zip) shifts them all.
+    const shift = eocd - dirSize - dirAt;
+    if (shift < 0)
+        throw new Error(`${label} is not a zip Orchid can read.`);
+    let at = dirAt + shift;
     const out = [];
     for (let n = 0; n < count; n++) {
         if (at + 46 > zip.length || zip.readUInt32LE(at) !== 0x02014b50)
@@ -171,7 +188,7 @@ function zipEntries(zip, label, room) {
         const nameLen = zip.readUInt16LE(at + 28);
         const extraLen = zip.readUInt16LE(at + 30);
         const commentLen = zip.readUInt16LE(at + 32);
-        const local = zip.readUInt32LE(at + 42);
+        const local = zip.readUInt32LE(at + 42) + shift;
         const name = zip.subarray(at + 46, at + 46 + nameLen).toString("utf8");
         at += 46 + nameLen + extraLen + commentLen;
         if (name.endsWith("/"))
@@ -195,20 +212,33 @@ function zipEntries(zip, label, room) {
     }
     return out;
 }
-/** The files in a tar, by the names in their headers. */
-function tarEntries(tar) {
+/**
+ * The files in a tar, by the names in their headers. A size that is not plain octal digits (a
+ * sign, other digits, base-256 for files over 8 GB, empty) or that runs past the end of the data
+ * is refused, and each step must move forward, so a crafted header cannot loop or skip the check.
+ */
+function tarEntries(tar, label) {
+    const unreadable = () => new Error(`${label} is not a tar Orchid can read.`);
     const out = [];
     for (let at = 0; at + 512 <= tar.length;) {
         const head = tar.subarray(at, at + 512);
         if (head.every((b) => b === 0))
             break;
-        const field = (from, len) => head.subarray(from, from + len).toString("utf8").replace(/\0.*$/s, "");
-        const name = [field(345, 155), field(0, 100)].filter(Boolean).join("/");
-        const size = parseInt(field(124, 12).trim() || "0", 8) || 0;
+        const field = (from, len) => head.subarray(from, from + len).toString("latin1").replace(/\0.*$/s, "");
+        const name = [field(345, 155), field(0, 100)].filter(Boolean).map((f) => Buffer.from(f, "latin1").toString("utf8")).join("/");
+        const digits = field(124, 12).trim();
+        if (!/^[0-7]+$/.test(digits))
+            throw unreadable();
+        const size = parseInt(digits, 8);
+        if (at + 512 + size > tar.length)
+            throw unreadable();
         // Only regular files carry content to check (type "0" or NUL); links and folders have none.
         if (["0", "", "7"].includes(field(156, 1)))
             out.push({ name, data: tar.subarray(at + 512, at + 512 + size) });
-        at += 512 + Math.ceil(size / 512) * 512;
+        const next = at + 512 + Math.ceil(size / 512) * 512;
+        if (!(next > at))
+            throw unreadable();
+        at = next;
     }
     return out;
 }
@@ -224,11 +254,11 @@ function contents(name, data, label, room, depth = 0) {
     if (kind === "zip")
         return zipEntries(data, label, room).flatMap((e) => contents(e.name, e.data, label, room, depth + 1));
     if (kind === "tar")
-        return tarEntries(data).flatMap((e) => contents(e.name, e.data, label, room, depth + 1));
+        return tarEntries(data, label).flatMap((e) => contents(e.name, e.data, label, room, depth + 1));
     const inner = room.inflate(gunzipSync, data);
     const unzipped = name.replace(/\.svgz$/i, ".svg").replace(/\.tgz$/i, ".tar").replace(/\.gz$/i, "");
     // A gzip holds one file; a tar inside it is read as part of the same archive.
-    return sniff(unzipped, inner) === "tar" ? tarEntries(inner).flatMap((e) => contents(e.name, e.data, label, room, depth + 1)) : contents(unzipped, inner, label, room, depth + 1);
+    return sniff(unzipped, inner) === "tar" ? tarEntries(inner, label).flatMap((e) => contents(e.name, e.data, label, room, depth + 1)) : contents(unzipped, inner, label, room, depth + 1);
 }
 /**
  * Why `bytes` (a file called `name`) must not leave this machine, or undefined. Checks the name and
