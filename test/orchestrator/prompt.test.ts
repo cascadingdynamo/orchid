@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
+import { OWNER_ONLY } from "../../src/authority/owner-only.js";
 import { buildOrchestratorPrompt, mechanismRules } from "../../src/orchestrator/prompt.js";
 import { orchidRoot } from "../../src/update/update.js";
 import { git, tempRepo, testProject } from "../helpers.js";
@@ -112,5 +113,35 @@ describe("spikes (#136)", () => {
     expect(brief).toContain("orchid share <file>");
     const skill = flat(readFileSync(path.join(orchidRoot(), "plugin", "skills", "orchid-plan", "SKILL.md"), "utf8"));
     expect(skill).toContain("A spike (kind spike) needs only `## Scope`");
+  });
+});
+
+describe("ask only when it matters (#285 F1)", () => {
+  const flat = (text: string) => text.replace(/\s+/g, " ");
+  const boundary = "at a boundary (security, permissions, spending, a release, purpose or scope, relaxing a required check) or when the other reading would change the design";
+
+  it("the orchestrator checks recall before asking, asks only at a boundary, and settles routine choices itself", () => {
+    const text = flat(prompt(tempRepo()));
+    expect(text).toContain("Before deciding, redoing or asking about something, `orchid recall <topic>`");
+    expect(text).toContain("If a recorded answer or decision covers it, act on it and cite it.");
+    expect(text).toContain(`Ask the owner only when it matters: ${boundary}.`);
+    expect(text).toContain("Settle routine, reversible choices inside approved scope yourself and record why");
+    expect(text).toContain("An answered decision is not asked again unless something changed; then the new question says what changed.");
+  });
+
+  it("the implementer brief carries the same rule", () => {
+    const brief = flat(readFileSync(path.join(orchidRoot(), "plugin", "agents", "implementer.md"), "utf8"));
+    expect(brief).toContain("Ask the owner only when it matters. First `orchid recall <topic>`: if a recorded answer or decision covers it, act on it and cite it.");
+    expect(brief).toContain(`Ask only ${boundary}`);
+    expect(brief).toContain("settle routine, reversible choices inside your task's scope yourself and say why in the stream notes");
+  });
+
+  it("the promote refusal does not send agents to ask: the inbox card already offers Promote", () => {
+    expect(OWNER_ONLY["task.promote"]).not.toMatch(/question ask/);
+    expect(OWNER_ONLY["task.promote"]).toContain("Its inbox card already offers Promote");
+    // The other refusals ask only when the work needs it, not by reflex.
+    for (const [key, text] of Object.entries(OWNER_ONLY)) {
+      if (text.includes("question ask")) expect(text, key).toContain("If your work needs it, ask with `orchid question ask`.");
+    }
   });
 });

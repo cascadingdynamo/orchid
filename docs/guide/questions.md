@@ -33,6 +33,16 @@ nothing does. The bot's status shows the count ("2 waiting on you") or what Orch
 ("working", "paused"). Once a question has waited `questionReminderMinutes` while the
 orchestrator is idle, its line gets ⏰ and you get one ping for it; there are no other reminders.
 
+## When Orchid asks
+
+You keep the authority without being asked about everything. The orchestrator and its workers
+check `orchid recall` before they ask: if one of your answers or a recorded decision already
+covers the question, they act on it and cite it. They ask only at a boundary (security,
+permissions, spending, a release, purpose or scope, relaxing a required check) or when the other
+reading would change the design. Routine, reversible choices inside the scope you approved they
+settle themselves, and they write down why in the plan, a stream note or an ADR. Inbox items wait
+for your Promote on their card; agents do not ask about them.
+
 ## How you answer questions
 
 Agents choose only the kind of question; Orchid alone decides how it looks in #inbox, the
