@@ -3,9 +3,10 @@ import { chmodSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { execRunner, forgeEnv, gitCredentialEnv, githubToken, GITHUB_TOKEN_VAR } from "../../src/forge/cli.js";
+import { loadConfig } from "../../src/config.js";
 import { makeForge } from "../../src/forge/forge.js";
 import { gitInvocation } from "../../src/git/daemon-git.js";
-import { tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo } from "../helpers.js";
 
 /** Never a real token: tests point ORCHID_ENV_FILE at a temp secrets file holding this. */
 const FAKE = "github_pat_FAKE_for_tests_only_0123456789";
@@ -78,6 +79,7 @@ describe("the narrow GitHub token (#80)", () => {
 
   it("gives git that talks to a remote a credential helper reading the token from git's environment", () => {
     const repo = tempRepo();
+    git(repo, "remote", "add", "origin", "https://github.com/o/r.git");
     const env = secrets(FAKE);
     const push = gitInvocation(["push", "origin", "refs/heads/main:refs/heads/main"], repo, env);
     expect(push.args.join(" ")).not.toContain(FAKE);
@@ -87,9 +89,11 @@ describe("the narrow GitHub token (#80)", () => {
     // Git that stays local gets nothing.
     const status = gitInvocation(["status"], repo, env);
     expect(status.env[GITHUB_TOKEN_VAR]).toBeUndefined();
-    expect(gitCredentialEnv("status", env)).toEqual({});
+    const hub = () => "https://github.com/o/r.git";
+    expect(gitCredentialEnv(["status"], env, hub)).toEqual({});
     // No token: git is as before.
-    expect(gitCredentialEnv("push", secrets())).toEqual({});
+    expect(gitCredentialEnv(["push", "origin"], secrets(), hub)).toEqual({});
+    expect(gitInvocation(["push", "origin", "refs/heads/main:refs/heads/main"], repo, secrets()).env[GITHUB_TOKEN_VAR]).toBeUndefined();
   });
 
   it("answers git's credential request for github.com with the token, over the owner's own helper", () => {
@@ -97,13 +101,64 @@ describe("the narrow GitHub token (#80)", () => {
     const global = path.join(dir, "gitconfig");
     writeFileSync(global, "[credential]\n\thelper = \"!f() { echo username=owner; echo password=owner-wide; }; f\"\n");
     const env = { ...secrets(FAKE), GIT_CONFIG_GLOBAL: global, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
-    const inv = gitInvocation(["fetch", "origin"], dir, env);
+    const inv = gitInvocation(["fetch", "https://github.com/o/r.git"], dir, env);
+    expect(inv.env[GITHUB_TOKEN_VAR]).toBe(FAKE);
     const fill = (e: NodeJS.ProcessEnv, host: string) => execFileSync("git", ["credential", "fill"], { cwd: dir, env: e, input: `protocol=https\nhost=${host}\n\n`, encoding: "utf8" });
     const got = fill(inv.env, "github.com");
     expect(got).toContain("username=x-access-token");
     expect(got).toContain(`password=${FAKE}`);
     expect(got).not.toContain("owner-wide");
-    // Another host keeps the owner's own helper.
+    // Another host keeps the owner's own helper, and so do look-alikes of github.com.
     expect(fill(inv.env, "gitlab.com")).toContain("password=owner-wide");
+    for (const host of ["github.com.evil.com", "github.com:8443", "evil.com", "api.github.com"]) {
+      const out = fill(inv.env, host);
+      expect(out, host).not.toContain(FAKE);
+      expect(out, host).toContain("password=owner-wide");
+    }
+  });
+
+  it("gives the token only to git whose remote is https://github.com", () => {
+    const repo = tempRepo();
+    const env = secrets(FAKE);
+    const remotes: Record<string, string> = {
+      ssh: "git@github.com:o/r.git",
+      sshurl: "ssh://git@github.com/o/r.git",
+      gitlab: "https://gitlab.com/o/r.git",
+      lookalike: "https://github.com.evil.com/o/r.git",
+      port: "https://github.com:8443/o/r.git",
+      plain: "http://github.com/o/r.git",
+      local: path.join(tempDir(), "bare.git"),
+      hub: "https://github.com/o/r.git",
+    };
+    for (const [name, url] of Object.entries(remotes)) git(repo, "remote", "add", name, url);
+    const token = (args: string[]) => gitInvocation(args, repo, env).env[GITHUB_TOKEN_VAR];
+    for (const name of Object.keys(remotes).filter((n) => n !== "hub")) {
+      expect(token(["push", name, "refs/heads/main:refs/heads/main"]), name).toBeUndefined();
+      expect(token(["fetch", "-q", name, "main"]), name).toBeUndefined();
+      expect(token(["ls-remote", remotes[name]!]), name).toBeUndefined();
+    }
+    expect(token(["push", "-q", "hub", "refs/heads/main:refs/heads/main"])).toBe(FAKE);
+    expect(token(["fetch", "-q", "hub", "main"])).toBe(FAKE);
+    expect(token(["ls-remote", "--tags", "--refs", "https://github.com/o/r.git"])).toBe(FAKE);
+    // A remote that is not there, or no remote named: nothing.
+    expect(token(["fetch", "nowhere"])).toBeUndefined();
+    expect(token(["fetch"])).toBeUndefined();
+    // A push URL elsewhere wins for a push.
+    git(repo, "remote", "set-url", "--push", "hub", "git@github.com:o/r.git");
+    expect(token(["push", "hub", "refs/heads/main:refs/heads/main"])).toBeUndefined();
+    expect(token(["fetch", "hub", "main"])).toBe(FAKE);
+  });
+});
+
+describe("remote and base names in orchid.config.json (#80)", () => {
+  it("refuses one that git would read as an option", () => {
+    for (const bad of [{ release: { remote: "--upload-pack=touch /tmp/x" } }, { release: { branch: "-x" } }, { merge: { base: "--exec=x" } }]) {
+      const repo = tempRepo();
+      writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify(bad));
+      expect(() => loadConfig(repo), JSON.stringify(bad)).toThrow(/does not start with "-"/);
+    }
+    const ok = tempRepo();
+    writeFileSync(path.join(ok, "orchid.config.json"), JSON.stringify({ release: { remote: "upstream", branch: "trunk" }, merge: { base: "trunk" } }));
+    expect(loadConfig(ok).release.remote).toBe("upstream");
   });
 });

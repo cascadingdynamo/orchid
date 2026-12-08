@@ -87,11 +87,14 @@ describe("orchid doctor's login check", () => {
         return base.run(cmd, args, cwd, runEnv);
       },
     };
-    runDoctor({ env: { ...env(), PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk-x", ANTHROPIC_AUTH_TOKEN: "t" }, shell, home: tempDir() });
+    const logins = { ORCHID_GITHUB_TOKEN: "f", GH_TOKEN: "f", GITHUB_TOKEN: "f", GH_ENTERPRISE_TOKEN: "f", GITHUB_ENTERPRISE_TOKEN: "f", DISCORD_TOKEN: "f", NTFY_URL: "f" };
+    runDoctor({ env: { ...env(), PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk-x", ANTHROPIC_AUTH_TOKEN: "t", ...logins }, shell, home: tempDir() });
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ PATH: "/usr/bin" });
     expect(seen[0]).not.toHaveProperty("ANTHROPIC_API_KEY");
     expect(seen[0]).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
+    // Nor Orchid's secrets (#80): claude is not a forge CLI.
+    for (const k of Object.keys(logins)) expect(seen[0], k).not.toHaveProperty(k);
   });
 });
 

@@ -339,7 +339,34 @@ function withoutLocation(args: string[]): string[] {
  */
 export function gitInvocation(args: string[], cwd: string | undefined, env: NodeJS.ProcessEnv | undefined): { args: string[]; env: NodeJS.ProcessEnv } {
   const inv = placedInvocation(args, cwd, env);
-  return { args: inv.args, env: { ...inv.env, ...gitCredentialEnv(subcommand(inv.args), inv.env) } };
+  const at = subcommandAt(inv.args);
+  if (at < 0) return inv;
+  const global = inv.args.slice(0, at);
+  const creds = gitCredentialEnv(inv.args.slice(at), inv.env, (remote, push) => remoteUrl(global, remote, push, cwd, inv.env));
+  return { args: inv.args, env: { ...inv.env, ...creds } };
+}
+
+/** Where `subcommand` is in `args`, or -1. */
+function subcommandAt(args: string[]): number {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "-C" || a === "-c" || a === "--git-dir" || a === "--work-tree") i++;
+    else if (!a.startsWith("-")) return i;
+  }
+  return -1;
+}
+
+/**
+ * The URL git would use for `remote` (a remote's name or a URL), asked of git itself so url.insteadOf
+ * and, for a push, the push URL and pushInsteadOf apply. No network: `remote get-url` and
+ * `ls-remote --get-url` only read config. Undefined when git cannot say.
+ */
+function remoteUrl(global: string[], remote: string, push: boolean, cwd: string | undefined, env: NodeJS.ProcessEnv): string | undefined {
+  const ask = (args: string[]) => {
+    const r = spawnSync("git", [...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return r.status === 0 ? r.stdout.trim() || undefined : undefined;
+  };
+  return (push ? ask(["remote", "get-url", "--push", "--", remote]) : undefined) ?? ask(["ls-remote", "--get-url", "--", remote]);
 }
 
 function placedInvocation(args: string[], cwd: string | undefined, env: NodeJS.ProcessEnv | undefined): { args: string[]; env: NodeJS.ProcessEnv } {

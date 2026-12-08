@@ -101,8 +101,8 @@ it. Orchid needs much less, so give it a token for this one repository:
 
 Orchid reads the token from that file each time it uses GitHub, so it needs no restart. Every
 `gh` call Orchid makes gets it as `GH_TOKEN`, in place of your `gh` login, and Orchid's `git push`
-and `git fetch` to github.com use it through a credential helper that reads it from git's
-environment. It never goes on a command line or into a log, and agents never get it: their
+and `git fetch` to a remote at `https://github.com` use it through a credential helper that
+reads it from git's environment (an ssh remote keeps your ssh key). It never goes on a command line or into a log, and agents never get it: their
 sessions start without `ORCHID_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`. Without the token,
 Orchid uses your `gh` login as before.
 

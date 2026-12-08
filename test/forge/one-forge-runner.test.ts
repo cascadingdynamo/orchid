@@ -39,3 +39,21 @@ describe("one way to reach the forge (#80)", () => {
     expect(text).not.toMatch(/shell\.run\(\s*gh\b/);
   });
 });
+
+describe("one place builds git's GitHub login (#80)", () => {
+  it("calls gitCredentialEnv only from src/git/daemon-git.ts, and names the helper only in the forge helper", () => {
+    const calls = files(SRC).filter((f) => rel(f) !== HELPER && rel(f) !== "git/daemon-git.ts" && /\bgitCredentialEnv\b/.test(readFileSync(f, "utf8")));
+    expect(calls.map(rel)).toEqual([]);
+    const helper = files(SRC).filter((f) => rel(f) !== HELPER && /credential\.https?:|GIT_CREDENTIAL_HELPER|x-access-token/.test(readFileSync(f, "utf8")));
+    expect(helper.map(rel)).toEqual([]);
+  });
+
+  it("runs only local git from landing.ts's gitOut, which so never carries the token", () => {
+    const text = readFileSync(path.join(SRC, "streams", "landing.ts"), "utf8");
+    const subs = [...text.matchAll(/gitOut\(g,\s*\[\s*"([^"]+)"/g)].map((m) => m[1]);
+    expect(subs.length).toBeGreaterThan(3);
+    // Every call names its subcommand as a literal, so none can be a remote one.
+    expect([...text.matchAll(/gitOut\(g,/g)].length).toBe(subs.length);
+    for (const sub of subs) expect(["push", "fetch", "pull", "ls-remote", "clone"], sub).not.toContain(sub);
+  });
+});
