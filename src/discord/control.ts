@@ -35,7 +35,7 @@ import { notNow, notNowText, type NotNowResult } from "../direction/not-now.js";
 import { precision, precisionBadge } from "../direction/record.js";
 import { markPromoted, whyLine } from "../direction/serves.js";
 import { projectForge, type ForgeLinks } from "../forge/forge.js";
-import { actorRuns, enterIdle, idleState, isIdle, leaveIdle, ROADMAP_DONE } from "../actors/index.js";
+import { actorRuns, idleState, isIdle, leaveIdle, ownerIdle, ownerResume, ROADMAP_DONE } from "../actors/index.js";
 import { TraceBatch } from "./trace-batch.js";
 import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
 import { AgentImagePosts, imagePostRef, type AgentImageOptions } from "./agent-images.js";
@@ -1809,28 +1809,29 @@ export class ControlBot {
         await sup.pause();
         return reply("Paused. The orchestrator and its workers stopped, running tasks are marked paused, and nothing runs until /orchid resume.");
       case "idle": {
-        const entered = enterIdle(this.ledger, "owner (Discord)");
-        sup?.noticeIdle?.();
+        const entered = ownerIdle(this.ledger, sup, "owner (Discord)");
         // The Idle notice in #alerts is the confirmation; this only acknowledges the command.
         return reply(entered ? "✅ Idle" : "Already idle.", { ephemeral: true });
       }
       case "resume":
-        if (leaveIdle(this.ledger, "owner (Discord)")) {
-          sup?.noticeIdle?.();
-          if (!sup || sup.state === "running") return reply("✅ Resumed", { ephemeral: true });
-        }
-        if (!sup) return needSup();
-        {
-          const limited = sup.state === "limited";
-          await sup.resume();
+        switch (await ownerResume(this.ledger, sup, "owner (Discord)")) {
+          case "left-idle":
+            return reply("✅ Resumed", { ephemeral: true });
+          case "no-supervisor":
+            return needSup();
           // The cause still holds: the reason and fix are the answer (#111).
-          if (sup.state === "halted") return reply(sup.haltReason ?? "Still halted; the reason is in #alerts.");
+          case "halted":
+            return reply(sup?.haltReason ?? "Still halted; the reason is in #alerts.");
           // A pause lifted during a usage limit that still holds: back to waiting for the reset (#120).
-          const after: string = sup.state;
           // The alert in #alerts is the confirmation; this only acknowledges the command.
-          if (!limited && after === "limited") return reply("✅ Pause lifted", { ephemeral: true });
-          return reply(limited ? "Trying now. If the usage limit has not reset, Orchid will pause again and say when." : "Resumed.");
+          case "pause-lifted":
+            return reply("✅ Pause lifted", { ephemeral: true });
+          case "trying":
+            return reply("Trying now. If the usage limit has not reset, Orchid will pause again and say when.");
+          case "resumed":
+            return reply("Resumed.");
         }
+        break;
       case "clear":
         if (!sup) return needSup();
         sup.requestClear();

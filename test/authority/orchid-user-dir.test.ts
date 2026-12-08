@@ -1,0 +1,127 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { credentialPath, DEFAULT_AGENT_SANDBOX, sandboxPlan, writeDeniedPath } from "../../src/authority/index.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { decidePermission } from "../../src/supervisor/permissions.js";
+import { appMenuDirs, orchidPrivateDirs, orchidUserDir } from "../../src/setup/user-paths.js";
+import { dashboardLinkFile, launcherFile } from "../../src/dashboard-link.js";
+import { orchidEnvFile } from "../../src/setup/env.js";
+import { tempDir } from "../helpers.js";
+
+const supported = { supported: true, missing: [] };
+const realPlatform = process.platform;
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  Object.defineProperty(process, "platform", { value: realPlatform });
+});
+
+/** Puts the dashboard link and the secrets file in Orchid's folder, as the write side does. */
+function seed(env: NodeJS.ProcessEnv): { link: string; secrets: string; dir: string } {
+  const link = dashboardLinkFile(env);
+  const secrets = orchidEnvFile(env);
+  mkdirSync(path.dirname(link), { recursive: true });
+  writeFileSync(link, "http://127.0.0.1:7420/?t=x\n");
+  writeFileSync(secrets, "DISCORD_TOKEN=x\n");
+  return { link, secrets, dir: path.dirname(link) };
+}
+
+function expectDenied(dir: string, files: string[], platform: NodeJS.Platform, env: NodeJS.ProcessEnv, reader: string) {
+  const root = path.join(tempDir(), "proj");
+  mkdirSync(root, { recursive: true });
+  const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: os.homedir(), tmp: "/tmp", platform, support: supported, env });
+  expect(plan.settings!.filesystem.denyRead).toContain(dir);
+  // The literal ~/.config/orchid stays denied too.
+  expect(plan.settings!.filesystem.denyRead).toContain(path.join(os.homedir(), ".config", "orchid"));
+  const place = tempDir();
+  for (const file of files) {
+    expect(credentialPath(file)).toBe(dir);
+    for (const command of [`${reader} ${file}`, `cat ${file}`]) {
+      const d = decidePermission("Bash", { command }, { root: place, cwd: place, restricted: true }, DEFAULT_CONFIG);
+      expect(d, command).toMatchObject({ allow: false });
+      if (command.startsWith("cat")) expect((d as { reason?: string }).reason, command).toContain("credentials");
+    }
+    const r = decidePermission("Read", { file_path: file }, { root: place, cwd: place }, DEFAULT_CONFIG);
+    expect(r).toMatchObject({ allow: false });
+    expect((r as { reason?: string }).reason).toContain("credentials");
+  }
+}
+
+describe("Orchid's private user folder is one place, on both the write and the deny side", () => {
+  it("is ~/.config/orchid, $XDG_CONFIG_HOME/orchid, or %APPDATA%\\orchid on Windows; the deny side keeps the literal too", () => {
+    const home = "/h";
+    expect(orchidUserDir({}, "linux", home)).toBe(path.join(home, ".config", "orchid"));
+    expect(orchidUserDir({ XDG_CONFIG_HOME: "/x" }, "linux", home)).toBe(path.join("/x", "orchid"));
+    expect(orchidUserDir({ APPDATA: "/a" }, "win32", home)).toBe(path.join("/a", "orchid"));
+    expect(orchidPrivateDirs({ XDG_CONFIG_HOME: "/x" }, home)).toEqual([path.join(home, ".config", "orchid"), path.join("/x", "orchid")]);
+    expect(orchidPrivateDirs({ APPDATA: "/a" }, home)).toEqual([path.join(home, ".config", "orchid"), path.join("/a", "orchid")]);
+    expect(orchidPrivateDirs({}, home)).toEqual([path.join(home, ".config", "orchid")]);
+    // Whatever the platform, the folder the write side picks is one the deny side covers.
+    for (const platform of ["linux", "win32", "darwin"] as const) {
+      for (const env of [{}, { XDG_CONFIG_HOME: "/x" }, { APPDATA: "/a" }, { XDG_CONFIG_HOME: "/x", APPDATA: "/a" }]) {
+        expect(orchidPrivateDirs(env, home)).toContain(orchidUserDir(env, platform, home));
+      }
+    }
+  });
+
+  it("with XDG_CONFIG_HOME set, the link file and the secrets file are denied to the sandbox, restricted Bash and Read", () => {
+    const xdg = tempDir();
+    vi.stubEnv("XDG_CONFIG_HOME", xdg);
+    const env = { XDG_CONFIG_HOME: xdg };
+    const { link, secrets, dir } = seed(env);
+    expect(dir).toBe(path.join(xdg, "orchid"));
+    expectDenied(dir, [link, secrets], "linux", env, "head -1");
+  });
+
+  it("on Windows, %APPDATA%\\orchid is denied the same way (type and cat refused, Read refused)", () => {
+    const appdata = tempDir();
+    vi.stubEnv("APPDATA", appdata);
+    vi.stubEnv("XDG_CONFIG_HOME", "");
+    const env = { APPDATA: appdata };
+    // The write side, as on Windows. The deny side does not depend on the platform (orchidPrivateDirs),
+    // and its shell walker reads paths in the real platform's form, so it is judged as it runs here;
+    // CI's Windows job runs this test natively too.
+    Object.defineProperty(process, "platform", { value: "win32" });
+    const { link, secrets, dir } = seed(env);
+    Object.defineProperty(process, "platform", { value: realPlatform });
+    expect(dir).toBe(path.join(appdata, "orchid"));
+    expectDenied(dir, [link, secrets], "win32", env, "type");
+  });
+});
+
+describe("the app-menu folder, where the dashboard launcher lives, is closed to agents' writes", () => {
+  it("is ~/.local/share/applications and $XDG_DATA_HOME/applications, shared with the launcher's own path", () => {
+    const data = tempDir();
+    const home = "/h";
+    expect(appMenuDirs({ XDG_DATA_HOME: data }, home)).toEqual([path.join(home, ".local", "share", "applications"), path.join(data, "applications")]);
+    expect(path.dirname(launcherFile({ XDG_DATA_HOME: data }, home))).toBe(path.join(data, "applications"));
+  });
+
+  it("is in the sandbox's write-deny list and refused to Write/Edit and to Bash, restricted mode included", () => {
+    const data = tempDir();
+    vi.stubEnv("XDG_DATA_HOME", data);
+    const root = path.join(tempDir(), "proj");
+    mkdirSync(root, { recursive: true });
+    const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: os.homedir(), tmp: "/tmp", platform: "linux", support: supported, env: { XDG_DATA_HOME: data } });
+    expect(plan.settings!.filesystem.denyWrite).toEqual(expect.arrayContaining([path.join(data, "applications"), path.join(os.homedir(), ".local", "share", "applications")]));
+    const entry = launcherFile({ XDG_DATA_HOME: data });
+    const home = path.join(os.homedir(), ".local", "share", "applications", "orchid-dashboard.desktop");
+    expect(writeDeniedPath(entry)).toBe(path.join(data, "applications"));
+    expect(writeDeniedPath(home)).toBe(path.join(os.homedir(), ".local", "share", "applications"));
+    const place = tempDir();
+    for (const file of [entry, home]) {
+      for (const tool of ["Write", "Edit"]) {
+        const d = decidePermission(tool, { file_path: file, content: "x", old_string: "a", new_string: "b" }, { root: place, cwd: place }, DEFAULT_CONFIG);
+        expect(d, `${tool} ${file}`).toMatchObject({ allow: false });
+        expect((d as { reason?: string }).reason, `${tool} ${file}`).toContain("app menu");
+      }
+      for (const command of [`cat ${file}`, `echo x > ${file}`]) {
+        expect(decidePermission("Bash", { command }, { agentId: "w", worktree: place, root: place, cwd: place, restricted: true }, DEFAULT_CONFIG), command).toMatchObject({ allow: false });
+      }
+      const d = decidePermission("Bash", { command: `cat ${file}` }, { root: place, cwd: place, restricted: true }, DEFAULT_CONFIG);
+      expect((d as { reason?: string }).reason).toContain("app menu");
+    }
+  });
+});

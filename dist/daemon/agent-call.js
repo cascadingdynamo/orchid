@@ -9,11 +9,11 @@ import { projectPaths } from "../ledger/project.js";
 import { bringBackStreams } from "../streams/bring-back.js";
 import { baseOf } from "../streams/landed.js";
 /**
- * Commands an agent never runs through the daemon: they start or change Orchid itself, or set up
- * a project, and are the owner's, from their own terminal. Hooks run in Claude Code's own process,
+ * Commands an agent never runs through the daemon: they start or change Orchid itself, set up a
+ * project, or open the dashboard signed in, and are the owner's, from their own terminal. Hooks run in Claude Code's own process,
  * outside the agent's sandbox, and are never sent here.
  */
-export const OWNER_TERMINAL_COMMANDS = ["supervise", "update", "init", "setup", "adopt", "discord", "hook"];
+export const OWNER_TERMINAL_COMMANDS = ["supervise", "update", "init", "setup", "adopt", "discord", "hook", "dashboard"];
 /** Variables that say who calls or where: taken from the call (as labels), never from the daemon's own environment. */
 const CALLER_VARS = ["ORCHID_ROLE", "ORCHID_SESSION_ID", "ORCHID_AGENT_ID", "ORCHID_TASK_ID", "ORCHID_SUPERVISED", "ORCHID_ACTOR", "ORCHID_JOB_HELD", "ORCHID_UNCONFIRMED", "ORCHID_ROOT", "ORCHID_PLUGIN_DIR", SOCKET_VAR];
 /** The first word of the command, skipping options (`orchid --json status` is `status`). */
