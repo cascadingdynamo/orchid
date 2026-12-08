@@ -1,4 +1,5 @@
-import Database from "../db/sqlite.js";
+import type Database from "../db/sqlite.js";
+import { openLedgerDb } from "./open.js";
 import { changeable, normalizeQuestion, noteable, planAsk, tookRecommendation, type QuestionInput, type QuestionKind } from "./questions.js";
 import { requireOwner, type Actor } from "../authority/index.js";
 import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
@@ -303,9 +304,8 @@ export class Ledger {
   constructor(file: string, options: LedgerOptions = {}) {
     this.file = file === ":memory:" ? file : path.resolve(file);
     if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
-    this.db = new Database(file, { busyTimeoutMs: 5000 });
+    this.db = openLedgerDb(file);
     try {
-      this.db.pragma("foreign_keys = ON");
       migrate(this.db, undefined, file === ":memory:" ? undefined : (from) => backupLedger(this.db, file, from));
     } catch (err) {
       // A ledger refused (one from a newer Orchid, say) leaves no open handle behind (#178).
