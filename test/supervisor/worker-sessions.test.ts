@@ -6,7 +6,7 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import { buildOrchestratorPrompt } from "../../src/orchestrator/prompt.js";
 import { monthOf } from "../../src/streams/spend.js";
 import { FakeSessionRunner, type FakeSession } from "../../src/supervisor/fake.js";
-import { tempRepo, testProject } from "../helpers.js";
+import { bashPath, tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
 
 const isWorker = (s: FakeSession) => s.options.env.ORCHID_ROLE === "worker";
@@ -60,8 +60,8 @@ describe("workers in sessions of their own, under the supervisor (#106)", () => 
     await t.supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Do it." });
     const ask = t.workers()[0]!.options.canUseTool!;
     expect(await ask("Agent", { subagent_type: "Explore", prompt: "x" }, {})).toMatchObject({ allow: false, message: expect.stringMatching(/Workers do not spawn/) });
-    expect(await ask("Bash", { command: `echo hi > ${path.join(t.repo, "outside.txt")}` }, {})).toMatchObject({ allow: false, message: expect.stringMatching(/outside your worktree/) });
-    expect(await ask("Bash", { command: `echo hi > ${path.join(t.place, "inside.txt")}` }, {})).toEqual({ allow: true });
+    expect(await ask("Bash", { command: `echo hi > ${bashPath(path.join(t.repo, "outside.txt"))}` }, {})).toMatchObject({ allow: false, message: expect.stringMatching(/outside your worktree/) });
+    expect(await ask("Bash", { command: `echo hi > ${bashPath(path.join(t.place, "inside.txt"))}` }, {})).toEqual({ allow: true });
   });
 
   it("sends a finished worker's result to the orchestrator, and counts its spend", async () => {

@@ -73,11 +73,11 @@ describe("a worker's sandbox, run by sandbox-runtime (#106)", () => {
       mkdirSync(d, { recursive: true });
       return d;
     };
-    project.ledger.registerAgent({ id: "worker-a", role: "worker", worktree_path: place("a"), status: "queued" });
-    project.ledger.registerAgent({ id: "worker-b", role: "worker", worktree_path: place("b"), status: "queued" });
+    project.ledger.registerAgent({ id: "wa", role: "worker", worktree_path: place("a"), status: "queued" });
+    project.ledger.registerAgent({ id: "wb", role: "worker", worktree_path: place("b"), status: "queued" });
     try {
-      const b = await pool.start({ agent: "worker-b", type: "orchid:implementer", prompt: "x" });
-      const a = await pool.start({ agent: "worker-a", type: "orchid:implementer", prompt: "x" });
+      const b = await pool.start({ agent: "wb", type: "orchid:implementer", prompt: "x" });
+      const a = await pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
       const options = runner.sessions.at(-1)!.options;
       runtime = await import("@anthropic-ai/sandbox-runtime");
       try {
