@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { parseShell } from "../shell/shell.js";
-import { assignedVariables, expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
+import { assignedVariables, driveRelativeWord, expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs } from "./git-args.js";
@@ -108,7 +108,7 @@ function holdsProtected(word, dir, scope) {
  * Judged on every OS: the same words mean that on Windows, and a write there is refused.
  */
 function unplaceable(word) {
-    if (!/^[A-Za-z]:(?![\\/])/.test(word))
+    if (!driveRelativeWord(word))
         return undefined;
     return `\`${word}\` is a drive-relative path, so Orchid cannot tell where it lands. Git Bash reads an unquoted \\ as an escape (C:\\Users becomes C:Users): quote the path or write it with forward slashes.`;
 }
@@ -279,12 +279,17 @@ function localRepo(word, dir) {
     const p = expandPath(dir, word);
     return p !== UNKNOWN && existsSync(p) ? { paths: [word] } : undefined;
 }
-/** The repository a config key and value point a remote at: `remote.<n>.url`'s value, or `url.<base>.insteadOf`'s base. */
+/** The repository a config key and value point a remote at: `remote.<n>.url`'s value. */
 function remoteOfConfig(key, value) {
-    if (/^remote\..+\.(url|pushurl)$/i.test(key))
-        return value;
-    return /^url\.(.+)\.(insteadof|pushinsteadof)$/i.exec(key)?.[1];
+    return /^remote\..+\.(url|pushurl)$/i.test(key) ? value : undefined;
 }
+/**
+ * `url.<base>.insteadOf` and `pushInsteadOf` rewrite every URL git opens that starts with another
+ * prefix (#183 review): `url./.insteadOf=https://x/` turns `https://x/<path>` into a local path,
+ * which the check read as a URL. No agent sets them, for any base, wherever config is set.
+ */
+const rewriteKey = (key) => /^url\..*\.(insteadof|pushinsteadof)$/i.test(key);
+const REWRITE_KEY = "`url.<base>.insteadOf` and `pushInsteadOf` rewrite the URLs git opens, so Orchid could not tell which repository a git command works in. Name the repository's URL in full.";
 /**
  * Options that name a path git writes (#164), by full name (git-args.ts maps `-o` to the right
  * one per subcommand): `--output` (the diff family, archive, index-pack -o), `--export-marks`
@@ -385,6 +390,8 @@ function gitProblem(words, at, scope) {
             return how === "config" ? `\`git config ${key}\` sets a program git runs. Only the owner changes it.` : `\`git ${how} ${key}=...\` makes git run a program Orchid never saw. Run git without it.`;
         if (safeKey(key))
             return SAFE_KEY;
+        if (rewriteKey(key) && !reads)
+            return REWRITE_KEY;
         const remote = remoteOfConfig(key, val);
         const worktree = key.toLowerCase() === "core.worktree";
         if (how === "--config-env" && (worktree || remote !== undefined))
@@ -481,9 +488,10 @@ function gitProblem(words, at, scope) {
         return `\`git ${sub}\` is not a git command Orchid knows: an alias or a program named git-${sub} would run what Orchid cannot see. Run the git command it stands for.`;
     }
     const runs = `\`git ${sub}\` runs a program Orchid never saw. Run git without it.`;
-    const ext = words2.find((a) => /(^|[^a-z])ext::/i.test(a));
+    // ext:: runs a program; fd:: talks over a file descriptor Orchid cannot see. In any word, `-c` values too.
+    const ext = words.slice(1).find((a) => /(^|[^a-z])(ext|fd)::/i.test(a));
     if (ext)
-        return `\`${ext}\`: an ext:: remote runs a program. ${runs}`;
+        return `\`${ext}\`: an ext:: or fd:: remote runs a program or talks to one Orchid never saw. ${runs}`;
     const read = parseGitArgs(words2, sub);
     const { plain } = read;
     /** The arguments with options under their full names, for the checks that match them by name. */
@@ -532,6 +540,9 @@ function gitProblem(words, at, scope) {
             if (problem)
                 return problem;
         }
+        // `--rename-section foo url./` moves keys into a url section: an insteadOf by another road.
+        if ((has("--rename-section", "--copy-section") || ["rename-section", "copy-section"].includes(plain[0] ?? "")) && plain.some((a) => /^url\./i.test(a)))
+            return REWRITE_KEY;
         if (has("--file", "--blob") && !reads)
             return "`git config --file` writes another config file. Only the owner changes git's config.";
     }

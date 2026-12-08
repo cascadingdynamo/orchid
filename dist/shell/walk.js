@@ -32,7 +32,11 @@ export function expandPath(from, p) {
  * runs it knows: such a path cannot be judged ahead. Elsewhere `C:foo` is an ordinary name.
  */
 export function driveRelative(p) {
-    return process.platform === "win32" && /^[A-Za-z]:(?![\\/])/.test(p);
+    return process.platform === "win32" && driveRelativeWord(p);
+}
+/** Whether `p` is written as a drive-relative path (`C:x`, `C:`), on any OS: refused as a place to write or read (#180). */
+export function driveRelativeWord(p) {
+    return /^[A-Za-z]:(?![\\/])/.test(p);
 }
 /**
  * On Windows, a path as Git for Windows' bash writes it, in Windows' own form: `/c/Users/x` is
