@@ -126,11 +126,12 @@ describe("the supervisor's own environment names what is hidden (#221, #226)", (
 describe("Grep and Glob are judged by everything they search (#226)", () => {
   it("refuses a search root that holds a protected path, and a Glob pattern that reaches one", () => {
     const place = tempDir();
-    for (const p of ["~", home, path.join(home, ".local"), path.join(home, ".local", "state"), path.join(home, ".config"), "/"]) {
+    // `/` is the root of the cwd's drive on Windows, which may not hold the home folder: the win32 mock covers `C:\\`.
+    for (const p of ["~", home, path.join(home, ".local"), path.join(home, ".local", "state"), path.join(home, ".config"), ...(posix ? ["/"] : [])]) {
       expectRefused("Grep", { pattern: "token", path: p }, place);
       expectRefused("Glob", { pattern: "**/*", path: p }, place);
     }
-    for (const pattern of ["/**", "/*/*/.ssh/*", `${home}/.ssh/*`, `${home}/.git-credential?`, `${home}/.config/g*/hosts.yml`, "~/.*", `${home}/**/*.yml`]) expectRefused("Glob", { pattern }, place);
+    for (const pattern of [...(posix ? ["/**", "/*/*/.ssh/*"] : []), `${home}/.ssh/*`, `${home}/.git-credential?`, `${home}/.config/g*/hosts.yml`, "~/.*", `${home}/**/*.yml`]) expectRefused("Glob", { pattern }, place);
     // A relative pattern climbing out of the worktree is judged from where it lands.
     expectRefused("Glob", { pattern: path.relative(place, home) + "/.ss*/*" }, place);
     // Inside a protected folder, as before.

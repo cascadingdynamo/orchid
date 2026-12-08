@@ -282,6 +282,9 @@ export function recursiveReader(words: string[]): boolean {
   }
 }
 
+/** `dir/*`, the pattern a search root is judged as: everything under it (no doubled separator after a root such as `/` or `C:\\`). */
+const everythingUnder = (dir: string) => (/[\\/]$/.test(dir) ? dir + "*" : dir + path.sep + "*");
+
 export function pathInCommand(command: string, cwd: string, judge: (p: string) => string | undefined): string | undefined {
   let hit: string | undefined;
   const win = process.platform === "win32";
@@ -313,7 +316,7 @@ export function pathInCommand(command: string, cwd: string, judge: (p: string) =
       }
       for (const p of places) {
         hit ??= judge(p) ? p : undefined;
-        if (recursive) hit ??= judge(p + path.sep + "*") ? p : undefined;
+        if (recursive) hit ??= judge(everythingUnder(p)) ? p : undefined;
       }
     }
   };
@@ -330,7 +333,7 @@ export function pathInCommand(command: string, cwd: string, judge: (p: string) =
       }
       // A recursive reader given no folder reads where it runs (`rg token`, `cd ~ && grep -r token`);
       // which operand is its pattern and which a folder is not told apart, so the folder it runs in is judged always.
-      if (recursive && at.dir !== UNKNOWN) hit ??= judge(at.dir + path.sep + "*") ? at.dir : undefined;
+      if (recursive && at.dir !== UNKNOWN) hit ??= judge(everythingUnder(at.dir)) ? at.dir : undefined;
       return undefined;
     },
     () => undefined as unknown as true,
@@ -367,7 +370,7 @@ function readTargets(tool: string, input: Record<string, unknown>, cwd: string):
   if (tool === "Grep" || tool === "Glob") {
     const given = str(input.path);
     const root = given ? from(cwd, given) : cwd;
-    const out: [string, string | undefined][] = [[given ?? root, root + path.sep + "*"]];
+    const out: [string, string | undefined][] = [[given ?? root, everythingUnder(root)]];
     const pattern = tool === "Glob" ? str(input.pattern) : undefined;
     // Each brace alternative on its own (`{src,../../.ssh}/*`), from the root or as written when absolute.
     if (pattern) {
