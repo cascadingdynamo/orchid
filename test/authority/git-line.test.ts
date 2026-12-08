@@ -61,6 +61,16 @@ describe("a line that runs git takes only literal words and plain commands (#164
     'bash -c "$x"',
     'eval "$x"',
     "git-receive-pack .",
+    // round 9: unreadable lines (a function definition) with an expansion, glob or ~
+    "a=g; b=it; f() { $a$b -c core.pager=./evil log; }; f",
+    "f() { :; }; /usr/bin/gi[t] -C /main push origin main",
+    "f() { :; }; ~/bin/gi? push -f",
+    "[[ 1 -eq 'a[PATH=1]' ]]; git status",
+    "[[ -v 'a[PATH=1]' ]]; git status",
+    "[[ n -eq 0 ]] && git status",
+    "$HOME/$x status",
+    "/usr/bin/$x status",
+    "for ((i=0;i<3;i++)); do echo $i; done",
     // the trade-offs: plain to read, but worked out when the line runs
     'for f in *.ts; do git add "$f"; done',
     "git log -n $((n+1))",
@@ -72,7 +82,6 @@ describe("a line that runs git takes only literal words and plain commands (#164
     "git commit -F - <<EOF\n$(./evil)\nEOF",
     "git status <<< $x",
     "git status; (( n = 1 ))",
-    "[[ -n x ]] && git status",
     // rounds 6 and 7, still refused
     "hash -p ./evil git; git status",
     'git() { ./evil "$@"; }; git status',
@@ -144,6 +153,11 @@ describe("a line that runs git takes only literal words and plain commands (#164
     expect(sh("worker", "test -v 'a[PATH=1]'; git status")).toMatch(/`test -v`/);
     expect(sh("worker", "git commit -F - <<EOF\n$(./evil)\nEOF")).toMatch(/<<'EOF'/);
     expect(sh("worker", 'git() { ./evil "$@"; }; git status')).toMatch(/cannot read all of this line, and it may run git/);
+    // git only as an argument, or one command on its own: say why git counts.
+    expect(sh("worker", "strace -f git status")).toMatch(/^`strace` with a `git` argument can't be checked/);
+    expect(sh("worker", "setsid git -c core.pager=./evil log")).toMatch(/^`setsid` with a `git` argument can't be checked/);
+    expect(sh("worker", "xargs git add")).toMatch(/^`xargs` with a `git` argument can't be checked/);
+    expect(sh("worker", "[[ n -eq 0 ]] && git status")).toMatch(/plain numbers/);
   });
 
   it("allows the everyday lines", () => {
@@ -173,6 +187,10 @@ describe("a line that runs git takes only literal words and plain commands (#164
       "git push && gh pr create --fill",
       "{ git status; git log -1; }",
       "grep -rn git README.md",
+      "which git",
+      "type git && man git",
+      "[[ -d .git ]] && git status",
+      "[[ -n x && 1 -lt 2 ]] && git status",
     ];
     for (const kind of ["worker", "orchestrator"] as const) for (const command of allowed) expect(sh(kind, command), `${kind}: ${command}`).toBeUndefined();
   });
@@ -191,7 +209,9 @@ describe("a line that runs git takes only literal words and plain commands (#164
       "LC_ALL=C sort x",
       "export FOO=1; npm test",
       "declare -A M; M[k]=v; echo ${M[k]}",
-      "for ((i=0;i<3;i++)); do echo $i; done",
+      "$HOME/bin/tool",
+      '"$(pwd)"/x.sh; ls',
+      "$HOME/bin/tool; ls",
       'for f in *.ts; do echo "$f"; done',
       "ls | xargs wc -l",
       "find . -name '*.ts' -exec wc -l {} +",
@@ -232,6 +252,12 @@ describe("a line that runs git takes only literal words and plain commands (#164
       "test -v 'a[PATH=1]'; git status",
       "[ -v 'a[PATH=1]' ]; git status",
       "case x in x) ./evil;; esac; git status",
+      // round 9
+      "a=./1/g; b=it; f() { $a$b status; }; f",
+      "f() { :; }; ./1/gi[t] status",
+      "f() { :; }; ./1/gi? status",
+      "[[ 1 -eq 'a[PATH=1]' ]]; git status",
+      "[[ -v 'a[PATH=1]' ]]; git status",
       // earlier rounds
       "hash -p ./evil git; git status",
       'git() { ./evil "$@"; }; git status',
