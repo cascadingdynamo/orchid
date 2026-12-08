@@ -34,6 +34,12 @@ export async function runKeeper(deps) {
         const started = now();
         const code = await deps.spawnChild();
         const state = readUpdateState(deps.env);
+        // A setup problem the owner must fix (src/setup/setup-problem.ts) stops the keeper, and is checked
+        // first: the update did not cause it, so it is never rolled back for it.
+        if (code === EXIT_CONFIG) {
+            deps.log("Orchid stopped on a setup problem, so the keeper does not restart it.");
+            return EXIT_CONFIG;
+        }
         // The update just applied failed early: roll back.
         if (state?.status === "applied" && code !== 0 && code !== RESTART_CODE && now() - started < healthyMs) {
             deps.log(`Orchid ${state.to.slice(0, 7)} exited with ${code} right after the update; rolling back to ${state.from.slice(0, 7)}.`);
@@ -57,11 +63,6 @@ export async function runKeeper(deps) {
         }
         if (code === 0 || code === null)
             return 0;
-        // A setup problem the owner must fix (src/setup/setup-problem.ts): restarting would only repeat it.
-        if (code === EXIT_CONFIG) {
-            deps.log("Orchid stopped on a setup problem, so the keeper does not restart it.");
-            return EXIT_CONFIG;
-        }
         // A crash with no update in flight: restart a few times, then give up.
         if (++crashes > (deps.maxCrashRestarts ?? 5)) {
             deps.log(`Orchid exited with ${code} ${crashes} times in a row; the keeper stops. Check the log above.`);

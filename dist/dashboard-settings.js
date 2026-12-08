@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { orchidUserDir, readPrivateFile, writePrivateFile } from "./setup/env.js";
+import { TransientReadError } from "./setup/private-file.js";
 /**
  * The dashboard setting (docs/guide/dashboard.md#the-dashboard-setting): whether `orchid
  * supervise` serves the dashboard, on which port, whether other devices on your network may open
@@ -18,7 +19,16 @@ export function dashboardSettingsFile(env = process.env, dir = orchidUserDir(env
     return path.join(dir, "dashboard.json");
 }
 export function loadDashboardSettings(file) {
-    const read = readPrivateFile(file);
+    let read;
+    try {
+        read = readPrivateFile(file);
+    }
+    catch (e) {
+        // Failed for now: the running Orchid keeps what it had and reads again at its next look.
+        if (e instanceof TransientReadError)
+            return { state: "unreadable", reason: e.message };
+        throw e;
+    }
     if (read.state === "none")
         return { state: "missing" };
     // Bad, or changing (rewritten as it was read): unreadable for now; the running Orchid reads it again at its next look.
