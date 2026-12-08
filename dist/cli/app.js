@@ -5,7 +5,7 @@ import { verifiedBase } from "../authority/real-base.js";
 import { worktreesRoot } from "../authority/sandbox.js";
 import { samePlace, tryReal } from "../authority/real-path.js";
 import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
-import { streamSandbox } from "../sandbox/sandbox.js";
+import { quote, streamSandbox } from "../sandbox/sandbox.js";
 import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
 import { registerActorCommands } from "./actors.js";
@@ -1025,7 +1025,7 @@ export async function runCli(argv, deps) {
         const lines = tasks.map((t) => `${t.id}  ${statusLabel(p.ledger, t)}  ${t.title}${t.milestone ? `  [${t.milestone}]` : ""}`);
         const end = offset + tasks.length;
         if (end < total || offset > 0) {
-            const again = [opts.all ? "--all" : "", opts.status ? `--status ${opts.status.join(",")}` : "", opts.milestone !== undefined ? `--milestone ${JSON.stringify(opts.milestone)}` : "", limit !== TASK_PAGE ? `--limit ${limit}` : ""].filter(Boolean).join(" ");
+            const again = [opts.all ? "--all" : "", opts.status ? `--status ${opts.status.join(",")}` : "", opts.milestone !== undefined ? `--milestone ${quote(opts.milestone)}` : "", limit !== TASK_PAGE ? `--limit ${limit}` : ""].filter(Boolean).join(" ");
             lines.push("", `${tasks.length ? `${offset + 1}-${end}` : "None"} of ${total.toLocaleString("en-US")}.${end < total ? ` Next: \`${cmd} task list${again ? ` ${again}` : ""} --offset ${end}\`` : ""}`);
         }
         deps.out(lines.join("\n"));
