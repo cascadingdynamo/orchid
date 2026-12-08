@@ -206,7 +206,9 @@ dialog::backdrop{background:rgb(0 0 0 / .15)}dialog p{margin:0 0 12px;font-size:
 .note{position:absolute;right:0;top:38px;margin:0;height:32px;display:flex;align-items:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:calc(100vw - 32px);box-sizing:border-box;padding:0 10px;border-radius:8px;background:var(--warnbg);color:var(--warn);font-size:13px;box-shadow:0 8px 28px rgb(0 0 0 / .18);z-index:3}.note[hidden]{display:none}
 .ro code{font:12.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .gone{background:var(--surf);border-radius:12px;padding:14px;margin-top:16px}
-@media (max-width:700px){.d{padding:14px}.note{white-space:normal;width:max-content;height:auto;min-height:32px;padding:6px 10px;line-height:1.35}.st{grid-template-columns:minmax(0,1fr);height:auto;min-height:44px;padding:8px 6px;gap:4px}.st .tc{display:none}.st .task{padding-left:22px}.st .mdl{padding-left:22px}.st .mdl .b{width:auto}.st .trk{padding-left:22px;grid-template-columns:repeat(6,minmax(0,1fr)) 84px}
+/* A stream row's fixed cells take about 580px, so below 900px it stacks and its task keeps a readable width. */
+@media (max-width:900px){.st{grid-template-columns:minmax(0,1fr);height:auto;min-height:44px;padding:8px 6px;gap:4px}.st .tc{display:none}.st .task{padding-left:22px}.st .mdl{padding-left:22px}.st .mdl .b{width:auto}.st .trk{padding-left:22px;grid-template-columns:repeat(6,minmax(0,1fr)) 84px}}
+@media (max-width:700px){.d{padding:14px}.note{white-space:normal;width:max-content;height:auto;min-height:32px;padding:6px 10px;line-height:1.35}
 .it{grid-template-columns:22px minmax(0,1fr)}.t b{white-space:normal}.act{grid-column:2;justify-content:flex-start;max-width:100%}.tasks{grid-template-columns:minmax(0,1fr);padding-left:28px}}
 @media (prefers-reduced-motion:reduce){.chev{transition:none}}`;
 

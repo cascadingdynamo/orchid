@@ -207,3 +207,20 @@ describe("dashboard page script", () => {
     expect(b.note.textContent).toBe("That did not go through. Reload the page.");
   });
 });
+
+describe("a stream row's task keeps a readable width (#256 review)", () => {
+  const css = renderPage(view(), { access: "act", canStop: true });
+  const px = (re: RegExp) => Number(re.exec(css)![1]);
+
+  it("lays the row out in one line only where its task column gets at least 200px, and stacks it below", () => {
+    const cols = /\.st\{display:grid;grid-template-columns:([^;]+);gap:(\d+)px/.exec(css)!;
+    const fixed = cols[1]!.split(" ").filter((c) => /^\d+px$/.test(c)).reduce((a, c) => a + parseInt(c, 10), 0);
+    const gaps = (cols[1]!.split(" ").length - 1) * Number(cols[2]);
+    const stackBelow = px(/@media \(max-width:(\d+)px\)\{\.st\{grid-template-columns:minmax\(0,1fr\)/);
+    // At the narrowest one-line width: the page's side padding (20px each), the row's (6px each), and the risk badge's auto cell (at most 80px).
+    const task = stackBelow + 1 - 40 - 12 - fixed - gaps - 80;
+    expect(task).toBeGreaterThanOrEqual(200);
+    for (const width of [360, 720, 900]) expect(width <= stackBelow, `${width}px stacks`).toBe(true);
+    expect(1240 > stackBelow).toBe(true);
+  });
+});
