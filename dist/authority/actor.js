@@ -40,7 +40,8 @@ export function actor(env, where = {}) {
     // The orchestrator's own place counts as the main checkout (src/git/admin.ts).
     const elsewhere = !!top && !!where.root && !isMainPlace(top, where.root);
     const byPlace = elsewhere ? agents.find((a) => a.worktree_path && same(a.worktree_path, top)) : undefined;
-    if (env.ORCHID_ROLE === "worker" || bySession || elsewhere) {
+    // Only an agent that names the orchestrator is it: no role or an unknown one is a worker (#105).
+    if (env.ORCHID_ROLE !== "orchestrator" || bySession || elsewhere) {
         const agent = bySession ?? byPlace;
         return { kind: "worker", id: agent?.id ?? (env.ORCHID_ACTOR || "worker"), session, agent: agent?.id };
     }

@@ -29,7 +29,8 @@ export function commandOf(argv: string[]): string | undefined {
  * The environment an agent's command runs with in the daemon: the daemon's own (PATH, the forge's
  * login), the project's root, and the agent's identity. It always carries an agent's markers, so
  * the authority check (src/authority/actor.ts) can never take it for the owner, whatever the call
- * claims: the role is a worker's or the orchestrator's, nothing else.
+ * claims: the role is a worker's or the orchestrator's, nothing else. Only a call that names the
+ * orchestrator is run as it; no role or any other role gets a worker's rights (#105).
  */
 export function agentEnv(root: string, call: Pick<AgentCall, "identity">, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
@@ -39,7 +40,7 @@ export function agentEnv(root: string, call: Pick<AgentCall, "identity">, base: 
     ...env,
     ORCHID_ROOT: root,
     ORCHID_SUPERVISED: "daemon",
-    ORCHID_ROLE: id.role === "worker" ? "worker" : "orchestrator",
+    ORCHID_ROLE: id.role === "orchestrator" ? "orchestrator" : "worker",
     ...(id.session ? { ORCHID_SESSION_ID: id.session } : {}),
     ...(id.agent ? { ORCHID_AGENT_ID: id.agent } : {}),
     ...(id.task ? { ORCHID_TASK_ID: id.task } : {}),

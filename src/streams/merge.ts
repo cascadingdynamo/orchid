@@ -14,6 +14,7 @@ import { awaitingMerge, holdsSlot } from "./next.js";
 import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
 import { savedPr } from "./work-state.js";
 import { requestBlindReview } from "./blind-review.js";
+import { isAgentEnv } from "../authority/actor.js";
 
 /**
  * How a stream lands on main (issue #45, ADRs #46 and #47): only as a PR on the forge, merged
@@ -356,7 +357,8 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
  * the pre-tool-use hook refuses it for subagents as well.
  */
 export function mergeCallerProblem(ledger: Ledger, root: string, env: NodeJS.ProcessEnv, cwd: string): string | undefined {
-  if (env.ORCHID_ROLE === "worker") return "workers do not merge streams";
+  // An agent that does not name the orchestrator is a worker here, whatever else it names (#105).
+  if (isAgentEnv(env) && env.ORCHID_ROLE !== "orchestrator") return "workers do not merge streams";
   if (env.ORCHID_JOB_HELD === "1") return "a merge is not a job: run it directly, not inside orchid run";
   const session = env.ORCHID_SESSION_ID;
   if (session && ledger.listAgents().some((a) => a.role === "worker" && (a.session_id === session || a.id === session))) return "workers do not merge streams";
