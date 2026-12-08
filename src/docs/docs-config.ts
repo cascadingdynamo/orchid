@@ -13,6 +13,8 @@ export interface DocsConfig {
   scan: string[];
   /** History: references there are not checked (they describe the past). */
   history: string[];
+  /** Working notes (plans, stream notes): checked, but what is found there is advice, never a failure (#154). Untracked agent state never decides a release. */
+  notes: string[];
   /** Paths that live in the reader's project or machine, not in this repo (never checked). */
   external: string[];
   /** Hubs: short docs that link to topic files. Growth means a new topic file, not a bigger hub. */
@@ -39,6 +41,7 @@ export const DEFAULT_DOCS: DocsConfig = {
   scan: ["README.md", "CLAUDE.md", "AGENTS.md", "ROADMAP.md", "docs/**/*.md", ".orchid/streams/*/NOTES.md", ".orchid/plans/*.md"],
   history: ["docs/decisions.md", "docs/decisions/**", "docs/archive/**", "docs/superpowers/**", "CHANGELOG.md"],
   hubs: ["README.md", "CLAUDE.md", "AGENTS.md", "docs/README.md"],
+  notes: [".orchid/**"],
   external: [".orchid/**", ".claude/**"],
   staleAfterCommits: 10,
   growth: 0.25,
