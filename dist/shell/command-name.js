@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { tryReal } from "../authority/real-path.js";
 /**
  * The one reading of a command's name, for every guard that asks "is this rm / git / orchid?"
  * (#180). The OS finds a program more loosely than the word is written: Git for Windows' bash runs
@@ -15,7 +18,43 @@ export function commandName(word) {
     const base = word.slice(Math.max(word.lastIndexOf("/"), word.lastIndexOf("\\")) + 1);
     return base.toLowerCase().replace(/\.(exe|cmd|bat|com)$/, "");
 }
-/** Orchid itself: `orchid` under any of its Windows names, or its source entry or built CLI run with node. */
+/**
+ * Orchid by its name: `orchid` under any of its Windows names, or its source entry or built CLI run
+ * with node. For finding what a command does (does it merge a stream, what does `orchid run --`
+ * run) only: any program can bear the name, so a guard that lets Orchid through unasked uses
+ * isOwnOrchid().
+ */
 export function isOrchid(word) {
     return commandName(word) === "orchid" || /main\.[jt]s$|(^|[\\/])cli\.js$/i.test(word);
+}
+/**
+ * Whether `word`, a command's program run from `dir`, is Orchid itself, for a guard that lets it
+ * through without asking (#183). Either the bare name (`orchid`, `orchid.cmd`, `ORCHID`), which the
+ * shell finds on the PATH Orchid gave the session, unless the command sets PATH itself (`env` holds
+ * the variables it set); or a path that really leads to one of Orchid's own entries (see
+ * ownEntries). Any other program named orchid (`./evil/orchid`, `sub\orchid.exe`, `C:\x\orchid.cmd`)
+ * is one the agent may have written, so it is asked about like any project code.
+ */
+export function isOwnOrchid(word, dir, env = {}, entries = ownEntries) {
+    if (!/[\\/]|^[A-Za-z]:/.test(word))
+        return commandName(word) === "orchid" && env.PATH === undefined && env.Path === undefined;
+    const at = tryReal(path.isAbsolute(word) ? word : dir + path.sep + word);
+    return at !== undefined && entries().includes(at);
+}
+/**
+ * Orchid's own entries, where they really lead: the script this process runs (process.argv[1], the
+ * built CLI or its source entry) and the `orchid` that Orchid's own PATH finds (the npm bin link or
+ * its Windows .cmd shim). Read from Orchid's environment only, never the agent's.
+ */
+export function ownEntries() {
+    const names = process.platform === "win32" ? ["orchid.cmd", "orchid.exe", "orchid.bat", "orchid"] : ["orchid"];
+    const found = (process.env.PATH ?? process.env.Path ?? "")
+        .split(path.delimiter)
+        .filter((d) => d && path.isAbsolute(d))
+        .flatMap((d) => names.map((n) => path.join(d, n)))
+        .find((f) => existsSync(f));
+    return [process.argv[1], found].flatMap((p) => {
+        const r = p ? tryReal(p) : undefined;
+        return r === undefined ? [] : [r];
+    });
 }

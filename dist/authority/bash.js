@@ -5,7 +5,7 @@ import { expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { shellWriteProblem } from "./paths.js";
-import { real, tryReal, UnresolvablePath } from "./real-path.js";
+import { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
 /**
  * Git config keys whose value is a program git runs, or that load more config. Matched in
  * lower case; `*` is one dotted part. `git -c` with one of these, or `git config` writing one,
@@ -60,7 +60,7 @@ function underOrchid(word, dir, root) {
     if (top === undefined || at === undefined)
         return true;
     const rel = path.relative(top, at).split(path.sep);
-    return rel[0] === ".orchid";
+    return pathKey(rel[0] ?? "") === ".orchid";
 }
 /** What a folder must not hold when it is hard-linked whole: Orchid's state and the owner's files. */
 const HELD = [".orchid", ".git", "orchid.config.json", "ROADMAP.md", ".claude/settings.json", ".claude/settings.local.json"];

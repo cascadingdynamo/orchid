@@ -20,16 +20,45 @@ const parts = (p) => p.split(SEP).filter((s) => s !== "" && s !== ".");
  * written. Throws UnresolvablePath past 40 links, so a loop is refused, never judged as written.
  *
  * Each existing component takes its on-disk letter case (#131): on a case-insensitive file system
- * (macOS, Windows) `.ORCHID/backup.git` is `.orchid/backup.git`, and every protected-path rule
- * compares names exactly, so the case is settled here, once, never per rule. On Windows the result
- * is also the one spelling the OS reports for the folder (see longForm), whatever form it was given.
+ * (macOS, Windows) `.ORCHID/backup.git` is `.orchid/backup.git`. The components not made yet keep
+ * the case they were given; pathKey() folds that for every rule, in one place (#180). On Windows
+ * a drive root is the folder it maps to (driveRoot), and the result is also the one spelling the
+ * OS reports for the folder (see longForm), whatever form it was given.
  */
 export function real(p) {
     const out = longForm(walk(plainForm(p)));
-    // A symlink can lead to a UNC path (or the OS can spell a mapped drive as one): refused as one given.
-    if (process.platform === "win32" && UNC_START.test(out))
-        throw new UnresolvablePath(p, UNC_WHY);
+    if (process.platform === "win32") {
+        // A symlink can lead to a UNC path (or the OS can spell a mapped drive as one): refused as one given.
+        if (UNC_START.test(out))
+            throw new UnresolvablePath(p, UNC_WHY);
+        // Every component that exists now has its stored name; one that ends in a dot or space is a
+        // name not made yet. Win32 drops those (`a.json.` writes `a.json`), but Git Bash keeps them
+        // under another name and `\\?\` paths keep them as written, so which file it becomes depends
+        // on who writes it: refused, rather than judged as one of them (#180).
+        if (out.split(/[\\/]/).some((c) => /[. ]$/.test(c)))
+            throw new UnresolvablePath(p, TRAILING_WHY);
+    }
     return out;
+}
+const TRAILING_WHY = "has a name ending in a dot or space, which Windows may drop or keep depending on the program writing it";
+/**
+ * A path as the rules that judge it by name compare it (#180): the protected-path rules (through
+ * paths.ts), the credential paths, the `.orchid/` check of the shell. On Windows and macOS a file
+ * system ignores case, so `.CLAUDE\Settings.json` is `.claude/settings.json`, and on Windows a
+ * name's trailing dots and spaces are dropped. real() settles both for the components that exist;
+ * this settles them for the rest and for a path judged as written. A rule compares the key of the
+ * path with the key of its own names, never the raw text.
+ */
+export function pathKey(p) {
+    if (process.platform === "darwin")
+        return p.toLowerCase();
+    if (process.platform !== "win32")
+        return p;
+    return p
+        .split(/([\\/])/)
+        .map((c) => (c === "." || c === ".." || c === "/" || c === "\\" ? c : c.replace(/[. ]+$/, "")))
+        .join("")
+        .toLowerCase();
 }
 /** `\\?\`, `\\.\` (either slash) and `\??\`: Windows' prefixes that pass a path to the OS as it is. */
 const DEVICE = /^(?:[\\/]{2}[?.]|\\\?\?)[\\/]/;
@@ -94,15 +123,35 @@ function longForm(p) {
     }
     return rest.length ? path.join(head, ...rest) : head;
 }
+/**
+ * On Windows, the folder a drive root really is (#180): `subst S: C:\proj` makes `S:\x` the file
+ * `C:\proj\x`, and realpathSync.native (GetFinalPathNameByHandle) says so, as it spells a mapped
+ * network drive as its UNC path (refused in real()). A drive that leads nowhere is refused: a
+ * command can map it (`subst Q: C:\proj && echo > Q:\.orchid\orchid.db`) before it writes.
+ */
+function driveRoot(root, p) {
+    if (process.platform !== "win32")
+        return root;
+    try {
+        return realpathSync.native(root);
+    }
+    catch {
+        throw new UnresolvablePath(p, "is on a drive that does not exist, which a command could map (subst) to any folder");
+    }
+}
 function walk(p) {
     const abs = path.isAbsolute(p) ? p : process.cwd() + path.sep + p;
-    let done = path.parse(abs).root;
-    const todo = parts(abs.slice(done.length));
+    const root = path.parse(abs).root;
+    let done = driveRoot(root, p);
+    // `..` never climbs above a root: on a subst drive `S:\..` is still `S:\`, not the parent of the folder S: maps to.
+    let floor = done;
+    const todo = parts(abs.slice(root.length));
     let links = 0;
     while (todo.length) {
         const part = todo.shift();
         if (part === "..") {
-            done = path.dirname(done);
+            if (done !== floor)
+                done = path.dirname(done);
             continue;
         }
         const next = path.join(done, part);
@@ -129,8 +178,9 @@ function walk(p) {
             throw new UnresolvablePath(p);
         // A relative target is read from the link's own folder (`done`); an absolute one from its root.
         if (path.isAbsolute(target)) {
-            done = path.parse(target).root;
-            todo.unshift(...parts(target.slice(done.length)));
+            const top = path.parse(target).root;
+            done = floor = driveRoot(top, p);
+            todo.unshift(...parts(target.slice(top.length)));
         }
         else {
             todo.unshift(...parts(target));
