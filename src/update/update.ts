@@ -310,7 +310,7 @@ export function remoteReleaseTags(shell: Shell, root: string): string[] {
   // An install is not a repository: ls-remote runs outside every project (#184), so no config planted above the temp folder (a credential helper, core.sshCommand) runs.
   const outside = kind === "checkout" ? undefined : outsideProjects();
   const r = outside ? shell.run("git", ["ls-remote", "--tags", "--refs", remote], outside.cwd, outside.env) : shell.run("git", ["ls-remote", "--tags", "--refs", remote], root);
-  if (r.code !== 0) throw new Error(`Could not list Orchid's releases (${(r.stderr || r.stdout).trim().split(LINE_BREAK)[0]}).`);
+  if (r.code !== 0) throw new Error(`Could not list Orchid's releases (${(r.stderr || r.stdout).trim().split(GIT_LINE)[0]}).`);
   return r.stdout
     .split(GIT_LINE)
     .map((l) => l.split("\t")[1]?.replace("refs/tags/", "") ?? "")

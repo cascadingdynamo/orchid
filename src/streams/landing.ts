@@ -1,12 +1,12 @@
 import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
-
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseShell, type Command } from "../shell/shell.js";
 import { commandName, isOrchid } from "../shell/command-name.js";
 import { expandPath, LIMIT, UNKNOWN, walkCommands, type Unsure, type Where } from "../shell/walk.js";
 import { parseGitArgs } from "../authority/git-args.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_LINE } from "../text/lines.js";
 
 /**
  * Reads a shell command for git calls that would land work on main without a PR: merging,
@@ -113,11 +113,11 @@ function fetchHeadIsUpstream(g: GitAt, base: string, remote: string): boolean {
   if (!file || !url) return false;
   let text: string;
   try {
-    text = readText(path.resolve(g.dir, file));
+    text = readFileSync(path.resolve(g.dir, file), "utf8");
   } catch {
     return false;
   }
-  const forMerge = text.split(LINE_BREAK).filter((l) => l.trim() && !l.includes("\tnot-for-merge\t"));
+  const forMerge = text.split(GIT_LINE).filter((l) => l.trim() && !l.includes("\tnot-for-merge\t"));
   return (
     forMerge.length > 0 &&
     forMerge.every((l) => {

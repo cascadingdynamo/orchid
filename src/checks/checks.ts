@@ -12,7 +12,7 @@ import { importSpecifier, importTarget } from "../maintenance/imports.js";
 import { catalogFiles } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
 import type { BoundaryRule, PatternRule } from "./rules.js";
-import { LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
 
 export { DEFAULT_CHECKS, PATTERN_PRESETS, type BoundaryRule, type ChecksConfig, type PatternRule } from "./rules.js";
 
@@ -63,7 +63,7 @@ export function addedLines(cwd: string, base?: string): { base?: string; added: 
   const diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", mergeBase);
   let file: string | undefined;
   let lineNo = 0;
-  for (const l of diff.split(LINE_BREAK)) {
+  for (const l of diff.split(GIT_LINE)) {
     if (l.startsWith("+++ ")) {
       file = l.startsWith("+++ b/") ? l.slice(6) : undefined;
       continue;
