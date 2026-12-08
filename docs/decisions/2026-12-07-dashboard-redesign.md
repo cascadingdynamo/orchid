@@ -21,7 +21,7 @@ Nothing told you at a glance whether Orchid needed you.
 - Top to bottom: is anything waiting on me, is everything healthy, what's moving.
 - Lightweight: one page Orchid serves itself, no framework, no outside requests.
 - Works for subscription and API users alike (#142).
-- Serves the owner's Kinetic-era UI rules: no AI-template looks, no content shifts, no
+- Serves the owner's UI rules: no AI-template looks, no content shifts, no
   duplicated information, states as badges, hit areas of at least 24 px.
 
 Non-goals: answering questions from the page (that is #167), hosting on the LAN (#163), sorting
