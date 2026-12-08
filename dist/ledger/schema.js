@@ -265,12 +265,6 @@ const MIGRATIONS = [
     `
   ALTER TABLE questions ADD COLUMN answered_by TEXT;
   `,
-    // 9: the options the card's own asker set, once another agent's finding added more to Orchid's
-    // shared card (#295 review): the finder may withdraw its own options, never the asker's. NULL
-    // means every option is the asker's.
-    `
-  ALTER TABLE questions ADD COLUMN asker_options TEXT;
-  `,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 /** The ledger's schema version, without migrating it. */

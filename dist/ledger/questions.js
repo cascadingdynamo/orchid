@@ -294,9 +294,9 @@ const SHARED_CARDS = ["heal:"];
 const sharedCard = (subject) => !!subject && SHARED_CARDS.some((p) => subject.startsWith(p));
 /**
  * Check a finding another agent adds to Orchid's shared card, or refuse it. The asker must be
- * bound to the card's task; the card keeps its type, runs no command, and keeps Orchid's options
- * in their order (new ones go after), so a click on the card as it looked before still means the
- * same choice (buttons carry the option's index).
+ * bound to the card's task; the card keeps its type, runs no command, and keeps its options in
+ * their order (new ones go after, and none is removed), so a click on the card as it looked before
+ * still means the same choice (buttons carry the option's index).
  */
 function sharedCardFinding(card, q, boundTask) {
     const task = card.subject.slice(card.subject.indexOf(":") + 1);
@@ -307,11 +307,12 @@ function sharedCardFinding(card, q, boundTask) {
     if ((q.kind ?? "confirm") !== card.kind || q.action) {
         throw new Error(`Refused: a finding on #${card.id} cannot change its type or add a command. Ask it as a ${card.kind} question without --run or --type action.`);
     }
-    // Orchid's options, not ones an earlier finding added: the finder may withdraw its own.
-    const kept = card.asker_options ?? card.options ?? [];
+    // Options are only added, never removed (an earlier finding's included): a withdrawn one would
+    // shift the buttons after it.
+    const kept = card.options ?? [];
     const opts = q.options ?? [];
     if (opts.length < kept.length || kept.some((o, i) => opts[i] !== o)) {
-        throw new Error(`Refused: a finding on #${card.id} keeps Orchid's options in their order (${kept.join(" / ")}); add yours after them.`);
+        throw new Error(`Refused: a finding on #${card.id} keeps the card's options in their order (${kept.join(" / ")}); options are only added, never removed, so add yours after them.`);
     }
 }
 const FINDING = "\n\nFinding from ";
