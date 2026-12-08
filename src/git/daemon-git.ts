@@ -345,12 +345,16 @@ export function gitInvocation(args: string[], cwd: string | undefined, env: Node
   return { args: withoutLocation(args), env: { ...pinned, ...placeEnv(place) } };
 }
 
-/** execFileSync("git", ...), safely. */
+/**
+ * execFileSync("git", ...), safely. git's stderr is captured, never passed to the terminal: a
+ * failure carries it in the thrown error (its message and `.stderr`), so a caller that expects
+ * git to fail (a lookup outside a repository) prints nothing. Pass `stdio` to choose otherwise.
+ */
 export function execGit(args: string[], options: ExecFileSyncOptions & { encoding: BufferEncoding }): string;
 export function execGit(args: string[], options?: ExecFileSyncOptions): string | Buffer;
 export function execGit(args: string[], options: ExecFileSyncOptions = {}): string | Buffer {
   const inv = gitInvocation(args, options.cwd?.toString(), options.env);
-  return execFileSync("git", inv.args, { ...options, env: inv.env });
+  return execFileSync("git", inv.args, { stdio: "pipe", ...options, env: inv.env });
 }
 
 /** spawnSync("git", ...), safely. Refusals come back as a failed run. */

@@ -109,10 +109,20 @@ export function mainRepoRoot(cwd) {
     const place = agentPlaceOf(cwd);
     if (place)
         return normalizePath(place.root);
-    const commonDir = execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], {
-        cwd,
-        encoding: "utf8",
-    }).trim();
+    let commonDir;
+    try {
+        commonDir = execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" }).trim();
+    }
+    catch (err) {
+        const stderr = String(err.stderr ?? "").trim();
+        // Outside a repository: say so plainly. Anything else (dubious ownership, a broken repository,
+        // a refusal before git ran) keeps git's own words.
+        if (/not a git repository/i.test(stderr))
+            throw new Error(`Not in a git repository: ${cwd}. Run \`orchid setup\` here; it offers to make one.`);
+        if (stderr)
+            throw new Error(`git could not find the repository at ${cwd}: ${stderr}`);
+        throw err;
+    }
     return normalizePath(path.dirname(commonDir));
 }
 /** Branch, head commit and cleanliness of the tree at `cwd`. Fields are missing outside a repository. */
