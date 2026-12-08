@@ -187,3 +187,45 @@ describe("HTML checks see through encoding (#136 review)", () => {
   });
 });
 
+
+/** A one-file ustar archive whose size field is `size` as written, whatever the content. */
+function tarWithSize(size: string, content = "x"): Buffer {
+  const head = Buffer.alloc(512);
+  head.write("a.txt", 0, "utf8");
+  head.write("0000644\0", 100, "latin1");
+  head.write(size, 124, "latin1");
+  head.write("0", 156, "latin1");
+  head.write("ustar\0" + "00", 257, "latin1");
+  const data = Buffer.from(content);
+  return Buffer.concat([head, data, Buffer.alloc((512 - (data.length % 512)) % 512), Buffer.alloc(1024)]);
+}
+
+describe("broken archives are refused, never looped over (#136 second review)", () => {
+  it("refuses a tar whose size is negative, not octal, base-256 or past the end, plain or gzipped", () => {
+    for (const size of ["-1000\0", "-0000001000\0", "0000000009\0", "zz\0", "+12\0", "\0", "00000077777\0"]) {
+      expect(artifactProblem("rows.tar", tarWithSize(size)), JSON.stringify(size)).toMatch(/rows\.tar is not a tar Orchid can read/);
+      expect(artifactProblem("rows.tgz", gzipSync(tarWithSize(size))), JSON.stringify(size)).toMatch(/rows\.tgz is not a tar Orchid can read/);
+    }
+    const b256 = tarWithSize("");
+    b256[124] = 0x80;
+    expect(artifactProblem("rows.tar", b256)).toMatch(/not a tar Orchid can read/);
+    // A truncated tar: the header promises more than the file holds.
+    const cut = tar({ "a.txt": "y".repeat(2000) }).subarray(0, 1024);
+    expect(artifactProblem("rows.tar", cut)).toMatch(/not a tar Orchid can read/);
+    // Sizes padded with spaces, as some tars write them, still read.
+    expect(artifactProblem("rows.tar", tarWithSize("     34 \0", FAKE.xox))).toMatch(/Slack token/);
+  });
+
+  it("finds a zip with a stub in front of it, whatever its name", () => {
+    const stub = Buffer.concat([Buffer.from("MZ\x90\0 self-extractor stub "), Buffer.alloc(3000, 0x90)]);
+    expect(artifactProblem("setup.exe", Buffer.concat([stub, zip({ "conf/app.js": `t = "${FAKE.ghp}"` })]))).toMatch(/conf\/app\.js in setup\.exe contains what looks like a GitHub token/);
+    expect(artifactProblem("report.docx", Buffer.concat([stub, zip({ "word/document.xml": "<t>fine</t>" })]))).toBeUndefined();
+    // Text that merely mentions the end-of-zip signature is still plain text.
+    expect(artifactProblem("notes.txt", Buffer.from("PK\x05\x06 is how a zip ends"))).toBeUndefined();
+  });
+
+  it("does not read entity names off the object prototype", () => {
+    expect(() => externalIn("&constructor;&__proto__;&toString;&hasOwnProperty")).not.toThrow();
+    expect(externalIn("<p>&constructor; &toString;</p>")).toBeUndefined();
+  });
+});
