@@ -1,4 +1,5 @@
 import { isIdle } from "./idle.js";
+import { isPaused } from "./pause.js";
 export const ACTORS = [
     { name: "githubSync", label: "issue sync", kind: "plumbing", trace: "activity", every: "every github.syncMinutes (5)", does: "Syncs forge issues, milestones and the Projects board with the ledger.", off: "No sync; `orchid issues sync` still runs it by hand." },
     { name: "autoLand", label: "auto-land", kind: "development", trace: "activity", every: "5 minutes", does: "Opens PRs for finished streams and merges them once checks are green and review is clean.", off: "Finished streams wait; merge them with `orchid stream merge`." },
@@ -47,12 +48,19 @@ export function actorOn(config, name) {
     return actorSpec(name).safety === true || config.actors?.[name] !== false;
 }
 /**
- * Whether an actor may run now: its switch is on, and Idle does not hold it. `kind` overrides
+ * What still runs while the owner has paused Orchid (#120): the safety hooks, and the Discord
+ * mirror, so the owner sees where things stand and can resume. Nothing else runs on a timer.
+ */
+const RUNS_WHILE_PAUSED = new Set(["hooks", "discordSync"]);
+/**
+ * Whether an actor may run now: its switch is on, and neither the owner's pause nor Idle holds it. `kind` overrides
  * the actor's kind for one run (a scheduled summary is plumbing; a scheduled sweep is not).
  */
 export function actorHeld(ledger, config, name, kind = actorSpec(name).kind) {
     if (!actorOn(config, name))
         return "off";
+    if (!RUNS_WHILE_PAUSED.has(name) && isPaused(ledger))
+        return "paused";
     if (kind === "development" && isIdle(ledger))
         return "idle";
     return undefined;

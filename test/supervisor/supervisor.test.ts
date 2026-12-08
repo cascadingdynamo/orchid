@@ -1,3 +1,4 @@
+import { setPaused } from "../../src/actors/index.js";
 import path from "node:path";
 import { OWNER } from "../../src/authority/index.js";
 import { describe, expect, it } from "vitest";
@@ -379,30 +380,106 @@ describe("Supervisor", () => {
     await t.supervisor.stop();
   });
 
-  it("pause interrupts and persists; resume carries on", async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
-    const t = setup(async (m) => {
-      if (m.startsWith("Orchid started")) await gate;
-    });
+  it("pause stops all Claude use and persists; resume picks the interrupted work up first (#120)", async () => {
+    const t = setup();
+    t.ledger.addTask({ id: "T1", title: "Parser", status: "running" });
+    const worker = t.ledger.registerAgent({ role: "worker", task_id: "T1", status: "running" });
     await t.supervisor.start();
+    const first = t.runner.current!;
     await t.supervisor.pause();
-    expect(t.runner.current!.interrupted).toBe(1);
+    // The session closes, its workers with it; the running work is marked paused, with a checkpoint.
+    expect(first.closed).toBe(true);
+    expect(t.supervisor.state).toBe("paused");
     expect(t.ledger.getSetting("paused")).toBe("1");
-    release();
+    expect(t.ledger.getTask("T1")!.status).toBe("paused");
+    expect(t.ledger.getAgent(worker.id)!.status).toBe("paused");
+    expect(t.ledger.getSession(first.options.sessionId!)!.end_reason).toBe("stop");
+    expect(t.ledger.latestCheckpoint()!.note).toMatch(/^The owner paused Orchid\. .*Interrupted tasks: T1\./);
+    // No Claude starts while paused: not a queued message, not the supervisor's timer.
     t.supervisor.sendFromHuman("queued while paused");
-    await new Promise((r) => setTimeout(r, 30));
-    expect(t.runner.current!.received).not.toContain("queued while paused");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.runner.sessions).toHaveLength(1);
 
-    // A new supervisor process stays paused.
+    // A new supervisor process stays paused and starts nothing.
     const again = new Supervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner });
     await again.start();
     expect(again.state).toBe("paused");
     expect(t.runner.sessions).toHaveLength(1);
+    await t.supervisor.stop();
 
-    await t.supervisor.resume();
-    await waitFor(() => t.runner.current!.received.some((m) => m.startsWith("Orchid: resumed")), "resume");
+    // Resumed in the new process: the interrupted work comes from the ledger.
+    await again.resume();
+    expect(t.runner.sessions).toHaveLength(2);
+    expect(t.runner.current!.options.firstMessage).toMatch(/after the owner's pause\. These tasks were interrupted and come first: T1\./);
+    expect(t.ledger.getTask("T1")!.status).toBe("ready");
+    expect(t.ledger.getAgent(worker.id)).toMatchObject({ status: "abandoned", last_summary: "Interrupted by the owner's pause." });
     expect(t.ledger.getSetting("paused")).toBeUndefined();
+    expect(t.ledger.getSetting("paused.work")).toBeUndefined();
+    await again.stop();
+  });
+
+  it("a pause lifted with `orchid resume` while Orchid was stopped picks the interrupted work up at the next start (#120)", async () => {
+    const t = setup();
+    t.ledger.addTask({ id: "T1", title: "Parser", status: "running" });
+    const worker = t.ledger.registerAgent({ role: "worker", task_id: "T1", status: "running" });
+    await t.supervisor.start();
+    await t.supervisor.pause();
+    await t.supervisor.stop();
+    // The terminal's `orchid resume` with no daemon: only the stored pause changes.
+    setPaused(t.ledger, false);
+
+    const again = new Supervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner });
+    await again.start();
+    expect(again.state).toBe("running");
+    expect(t.runner.sessions).toHaveLength(2);
+    expect(t.runner.current!.options.firstMessage).toMatch(/These tasks were interrupted and come first: T1\./);
+    expect(t.ledger.getTask("T1")!.status).toBe("ready");
+    expect(t.ledger.getAgent(worker.id)!.status).toBe("abandoned");
+    expect(t.ledger.getSetting("paused.work")).toBeUndefined();
+    await again.stop();
+  });
+
+  it("starts no Claude once paused, on any path: a terminal pause the timer has not seen, a crash, pause racing resume (#120)", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    const alerts = t.alerts.length;
+    // The terminal's pause lands in the ledger; the session then crashes before the timer looks.
+    setPaused(t.ledger, true);
+    t.runner.current!.crash("boom");
+    await waitFor(() => t.supervisor.state === "paused", "paused");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(t.runner.sessions).toHaveLength(1);
+    expect(t.alerts.slice(alerts).join("\n")).not.toMatch(/Crash restart is off|Restarting in/);
+
+    // Pause and resume in a row: the resume waits for the pause, so the work it lifts is there.
+    await t.supervisor.resume();
+    expect(t.runner.sessions).toHaveLength(2);
+    t.ledger.addTask({ id: "T1", title: "Parser", status: "running" });
+    await Promise.all([t.supervisor.pause(), t.supervisor.resume()]);
+    expect(t.supervisor.state).toBe("running");
+    expect(t.runner.sessions).toHaveLength(3);
+    expect(t.runner.current!.options.firstMessage).toMatch(/come first: T1/);
+    expect(t.ledger.getTask("T1")!.status).toBe("ready");
+    await t.supervisor.stop();
+  });
+
+  it("launch() itself refuses while paused: a clear after a terminal pause the timer has not seen starts no session (#120)", async () => {
+    const t = setup(obedient(() => t.project));
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.ledger.addTask({ id: "T1", title: "Parser", status: "running" });
+    // The terminal's pause, written to the ledger only.
+    setPaused(t.ledger, true);
+    t.supervisor.requestClear();
+    await waitFor(() => t.runner.sessions[0]!.closed, "old session closed");
+    await waitFor(() => t.supervisor.state === "paused", "paused");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(t.runner.sessions).toHaveLength(1);
+    // What still showed running is held for the resume.
+    expect(t.ledger.getTask("T1")!.status).toBe("paused");
+    await t.supervisor.resume();
+    expect(t.runner.sessions).toHaveLength(2);
+    expect(t.runner.current!.options.firstMessage).toContain("come first: T1");
     await t.supervisor.stop();
   });
 

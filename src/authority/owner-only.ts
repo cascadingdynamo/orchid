@@ -20,6 +20,8 @@ export const OWNER_ONLY = {
   "stream.merged": "Only the owner records a stream as merged. Merge it with `orchid stream merge <name>`, or ask for it as an owner action.",
   "stream.not-now": "Only the owner says Not now to a stream.",
   idle: "Only the owner turns Idle on or off. Ask with `orchid question ask`.",
+  /** `orchid pause` and `orchid resume`, as /orchid pause and /orchid resume do in Discord (#120). */
+  pause: "Only the owner pauses or resumes Orchid. Ask with `orchid question ask`.",
   release: "Agents do not cut releases. Ask the owner, or preview with orchid release next.",
   "adopt.apply": "Only the owner applies the adoption drafts.",
   "bug.wontfix": "Only the owner closes a bug as won't fix.",

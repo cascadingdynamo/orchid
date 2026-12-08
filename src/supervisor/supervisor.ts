@@ -24,7 +24,7 @@ import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
-import { actorRuns, idleRefusal, idleState, isIdle, trace } from "../actors/index.js";
+import { actorRuns, idleRefusal, idleState, isIdle, isPaused, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, type PausedWork } from "../actors/index.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, ToolPermission, UsageLimitInfo } from "./session.js";
 import { approve, backupTick, before, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
@@ -205,6 +205,8 @@ export class Supervisor {
   private readonly activeSkills = new Map<string, { name: string; at: number }>();
   /** Idle as the orchestrator last heard it, so a change is told once. */
   private idleTold?: boolean;
+  /** The ledger's pause as last followed; undefined until start. */
+  private pauseSeen?: boolean;
   /** How the current session's agents run: sandboxed, restricted (no OS sandbox) or refused. */
   private sandboxPlan?: SandboxPlan;
   private backupTimer?: ReturnType<typeof setInterval>;
@@ -334,7 +336,8 @@ export class Supervisor {
       queuedMessages: this.outbox.length,
       pendingClear: this.pendingClear ?? null,
       turnActive: this.turnActive,
-      limit: this.limit
+      // The owner's pause wins over a usage limit held under it: every surface shows paused (#120).
+      limit: this.limit && this._state !== "paused"
         ? { resumeAt: new Date(this.limit.resumeAt).toISOString(), window: this.limit.window ?? null, pausedTasks: this.limit.pausedTasks }
         : null,
     };
@@ -342,8 +345,10 @@ export class Supervisor {
 
   /** Start supervising. Recovers from a previous crash, then launches the orchestrator. */
   async start(): Promise<void> {
+    this.pauseSeen = isPaused(this.ledger);
     this.idleTimer = setInterval(() => {
       this.noticeIdle();
+      void this.noticePause();
       if (!actorRuns(this.ledger, this.options.config, "supervisorTimer")) return;
       this.remindOpenQuestions();
       void this.healStreams();
@@ -352,6 +357,8 @@ export class Supervisor {
     this.idleTimer.unref?.();
     // Timed snapshots of agents' worktrees, between the ones taken before each command (src/backup).
     this.backupTimer = setInterval(() => {
+      // Paused: nothing runs on a timer (#120).
+      if (isPaused(this.ledger)) return;
       try {
         backupTick(this.ledger, this.options.project.paths.root, this.options.config);
       } catch (err) {
@@ -369,18 +376,25 @@ export class Supervisor {
     if (stale.length) {
       this.emit("alert", `Found ${stale.length} orchestrator session(s) that never ended cleanly; marked them crashed.`);
     }
-    if (this.ledger.getSetting("paused") === "1") {
+    // A saved usage limit is loaded first, so a pause on top of it keeps it (its timer stays off while paused).
+    const saved = this.ledger.getSetting(LIMIT_KEY);
+    if (saved) this.limit = JSON.parse(saved) as LimitState;
+    if (isPaused(this.ledger)) {
       this.setState("paused");
-      // Only Discord pauses, and only Discord lifts a pause: a restart keeps it.
-      this.emit("alert", this.options.terminal ? "Orchid is paused from a previous run, and only /orchid resume in Discord lifts a pause: nothing runs until then." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
+      // A restart keeps the pause; the owner lifts it from Discord or, with Orchid stopped, the terminal.
+      this.emit("alert", this.options.terminal ? "Orchid is paused from a previous run: nothing runs until you resume. Stop Orchid, run `orchid resume`, and start it again." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
       return;
     }
-    const saved = this.ledger.getSetting(LIMIT_KEY);
-    if (saved) {
-      this.limit = JSON.parse(saved) as LimitState;
+    if (this.limit) {
       this.setState("limited");
       this.emit("alert", `Orchid is waiting for the usage limit to reset. Resuming at ${formatResetTime(this.limit.resumeAt)}.${this.tryNow("try now")}`);
       this.startLimitTimer();
+      return;
+    }
+    // Lifted by `orchid resume` while Orchid was stopped: pick up what the pause interrupted.
+    const work = takePausedWork(this.ledger);
+    if (work) {
+      this.resumeAfterPause(work);
       return;
     }
     this.launch("startup");
@@ -388,6 +402,15 @@ export class Supervisor {
 
   private launch(source: string, firstMessage?: string): void {
     const { project, config, runner } = this.options;
+    // Paused (#120): no Claude starts, whatever path got here (a clear or crash restart mid-await,
+    // or a terminal pause the timer has not seen yet).
+    if (isPaused(this.ledger)) {
+      this.session = undefined;
+      this.pauseSeen = true;
+      this.setState("paused");
+      this.holdWork(this.runningWork());
+      return;
+    }
     if (actorRuns(this.ledger, config, "reconcile")) {
       const result = project.reconcile();
       if (result.abandoned.length || result.stalled.length || result.orphans.length) {
@@ -616,6 +639,11 @@ export class Supervisor {
   private async onCrash(error?: string): Promise<void> {
     if (this.sessionId) this.ledger.endSession(this.sessionId, "crash");
     this.session = undefined;
+    // Paused meanwhile: stay paused; no restart, and no word of crash restart being off.
+    if (isPaused(this.ledger)) {
+      await this.pause();
+      return;
+    }
     const now = this.now();
     const window = this.options.crashWindowMs ?? 10 * 60_000;
     this.crashTimes = [...this.crashTimes.filter((t) => now - t < window), now];
@@ -948,17 +976,76 @@ export class Supervisor {
     return this.options.terminal ? "" : ` Send /orchid resume to ${what}.`;
   }
 
-  async pause(): Promise<void> {
-    this.ledger.setSetting("paused", "1");
-    this.stopLimitTimer();
-    this.setState("paused");
-    if (this.turnActive && this.session) await this.interruptTurn(this.session);
+  /**
+   * The owner's `orchid pause|resume` changed the stored pause (#120): follow it, once per change,
+   * as /orchid pause and /orchid resume would.
+   */
+  async noticePause(): Promise<void> {
+    if (this.pauseSeen === undefined) return;
+    return this.serial(async () => {
+      const paused = isPaused(this.ledger);
+      if (paused === this.pauseSeen) return;
+      if (paused) await this.pauseNow();
+      else await this.resumeNow();
+    });
   }
 
-  async resume(): Promise<void> {
-    this.ledger.setSetting("paused", undefined);
+  /** Pause and resume run one at a time, so a resume never overtakes the pause it lifts. */
+  private pauseChain: Promise<void> = Promise.resolve();
+  private serial(run: () => Promise<void>): Promise<void> {
+    const next = this.pauseChain.then(run, run);
+    this.pauseChain = next.catch(() => {});
+    return next;
+  }
+
+  /**
+   * The owner's pause: all Claude use stops (#120). As at the usage limit, running work is marked
+   * paused, a checkpoint saved and the session closed, its workers with it; Orchid's actors hold
+   * (actorHeld) until the owner resumes. No timer resumes it.
+   */
+  pause(): Promise<void> {
+    return this.serial(() => this.pauseNow());
+  }
+
+  resume(): Promise<void> {
+    return this.serial(() => this.resumeNow());
+  }
+
+  private async pauseNow(): Promise<void> {
+    setPaused(this.ledger, true);
+    this.pauseSeen = true;
+    this.stopLimitTimer();
+    const work = this.runningWork();
+    this.setState("paused");
+    // Already stopped: the usage limit holds its own work; otherwise hold what still shows running.
+    if (!this.session) {
+      if (!this.limit) this.holdWork(work);
+      return;
+    }
+    if (work.pausedTasks.length || work.pausedAgents.length) this.ledger.setSetting(PAUSED_WORK_KEY, JSON.stringify(work));
+    await this.stopWork(work, "The owner paused Orchid. Nothing runs until they resume.", () =>
+      this.ledger.logEvent("orchid.paused", { ...work }, "supervisor"),
+    );
+  }
+
+  private async resumeNow(): Promise<void> {
+    const wasPaused = this._state === "paused";
+    setPaused(this.ledger, false);
+    this.pauseSeen = false;
     if (this.limit) {
+      // Lifting a pause during a usage limit that still holds goes back to waiting for the reset.
+      if (wasPaused && this.limit.resumeAt > this.now()) {
+        this.setState("limited");
+        this.startLimitTimer();
+        this.emit("alert", `Pause lifted. The usage limit still holds, so Orchid waits for the reset: resuming at ${formatResetTime(this.limit.resumeAt)}.${this.tryNow("try sooner")}`);
+        return;
+      }
       this.answer(() => this.resumeFromLimit("manual"));
+      return;
+    }
+    const work = takePausedWork(this.ledger);
+    if (work) {
+      this.answer(() => this.resumeAfterPause(work));
       return;
     }
     if (this._state === "halted" || !this.session) {
@@ -986,33 +1073,17 @@ export class Supervisor {
         ? info.resetsAt + margin
         : now + LIMIT_BACKOFF_MS[Math.min(Math.max(attempts, 1), LIMIT_BACKOFF_MS.length) - 1]!;
 
-    const pausedTasks = this.ledger.listTasks().filter((t) => t.status === "running").map((t) => t.id);
-    const pausedAgents = this.ledger.listAgents().filter((a) => a.status === "running").map((a) => a.id);
+    const work = this.runningWork();
+    const { pausedTasks, pausedAgents } = work;
     this.limit = { resumeAt, window: info.window, resetsAt: info.resetsAt, attempts, pausedTasks, pausedAgents };
     this.setState("limited");
 
-    const from = this.sessionId;
-    this.session = undefined;
-    this.turnActive = false;
-    this.intentionalClose.add(session);
-    const usage = (await session.contextUsage().catch(() => undefined)) ?? this.lastUsage;
-    session.close();
-
-    this.ledger.transaction(() => {
-      for (const id of pausedTasks) this.ledger.updateTask(id, { status: "paused" });
-      for (const id of pausedAgents) this.ledger.updateAgent(id, { status: "paused" }, "supervisor");
-      this.ledger.addCheckpoint({
-        source: "auto",
-        session_id: from,
-        note:
-          `Usage limit reached${info.window ? ` (${windowName(info.window)})` : ""}. Orchid paused the work and will resume at ${new Date(resumeAt).toISOString()}.` +
-          (pausedTasks.length ? ` Interrupted tasks: ${pausedTasks.join(", ")}.` : "") +
-          (this.lastText ? ` The orchestrator's last message was:\n\n${this.lastText.slice(-2000)}` : ""),
-        next_steps: pausedTasks.length ? [`Pick up the interrupted tasks first: ${pausedTasks.join(", ")}`] : [],
-      });
-      this.ledger.endSession(from, "limit", usage?.totalTokens);
-      this.ledger.logEvent("usage.limited", { window: info.window ?? null, resetsAt: info.resetsAt ?? null, resumeAt, pausedTasks, pausedAgents }, "supervisor");
-    });
+    await this.stopWork(
+      work,
+      `Usage limit reached${info.window ? ` (${windowName(info.window)})` : ""}. Orchid paused the work and will resume at ${new Date(resumeAt).toISOString()}.`,
+      () => this.ledger.logEvent("usage.limited", { window: info.window ?? null, resetsAt: info.resetsAt ?? null, resumeAt, pausedTasks, pausedAgents }, "supervisor"),
+      "limit",
+    );
 
     const weekly = info.window?.startsWith("seven_day") ?? false;
     if (weekly) {
@@ -1030,6 +1101,84 @@ export class Supervisor {
     const when = info.resetsAt ? `Resuming at ${formatResetTime(resumeAt)}.` : `Claude Code gave no reset time; trying again at ${formatResetTime(resumeAt)}.`;
     this.emit("alert", `Usage limit reached${info.window ? ` (${windowName(info.window)})` : ""}.${tasks} ${when}${this.tryNow("try sooner")}`);
     this.startLimitTimer();
+  }
+
+  /** The tasks and agents running now. */
+  private runningWork(): PausedWork {
+    return {
+      pausedTasks: this.ledger.listTasks().filter((t) => t.status === "running").map((t) => t.id),
+      pausedAgents: this.ledger.listAgents().filter((a) => a.status === "running").map((a) => a.id),
+    };
+  }
+
+  /**
+   * Stop all Claude use, for the usage limit and the owner's pause: close the session (its workers
+   * end with it), mark the running work paused, and save a checkpoint for the next session.
+   */
+  private async stopWork(work: PausedWork, note: string, record: () => void, end: "limit" | "stop" = "stop"): Promise<void> {
+    const session = this.session;
+    const from = this.sessionId;
+    this.session = undefined;
+    this.turnActive = false;
+    let usage = this.lastUsage;
+    if (session) {
+      this.intentionalClose.add(session);
+      usage = (await session.contextUsage().catch(() => undefined)) ?? this.lastUsage;
+      session.close();
+    }
+    const { pausedTasks, pausedAgents } = work;
+    this.ledger.transaction(() => {
+      for (const id of pausedTasks) this.ledger.updateTask(id, { status: "paused" });
+      for (const id of pausedAgents) this.ledger.updateAgent(id, { status: "paused" }, "supervisor");
+      if (from) {
+        this.ledger.addCheckpoint({
+          source: "auto",
+          session_id: from,
+          note:
+            note +
+            (pausedTasks.length ? ` Interrupted tasks: ${pausedTasks.join(", ")}.` : "") +
+            (this.lastText ? ` The orchestrator's last message was:\n\n${this.lastText.slice(-2000)}` : ""),
+          next_steps: pausedTasks.length ? [`Pick up the interrupted tasks first: ${pausedTasks.join(", ")}`] : [],
+        });
+        this.ledger.endSession(from, end, usage?.totalTokens);
+      }
+      record();
+    });
+  }
+
+  /** Put stopped work back: its tasks ready again, its agents abandoned (their processes ended with the session). */
+  private resumeWork(work: PausedWork, why: string, record: () => void): void {
+    this.ledger.transaction(() => {
+      for (const id of work.pausedTasks) {
+        if (this.ledger.getTask(id)?.status === "paused") this.ledger.updateTask(id, { status: "ready" });
+      }
+      for (const id of work.pausedAgents) {
+        if (this.ledger.getAgent(id)?.status === "paused") this.ledger.updateAgent(id, { status: "abandoned", last_summary: why }, "supervisor");
+      }
+      record();
+    });
+  }
+
+  /** Paused with no session to close: mark what still shows running paused, for the resume to pick up. */
+  private holdWork(work: PausedWork): void {
+    if (!work.pausedTasks.length && !work.pausedAgents.length) return;
+    this.ledger.transaction(() => {
+      for (const id of work.pausedTasks) this.ledger.updateTask(id, { status: "paused" });
+      for (const id of work.pausedAgents) this.ledger.updateAgent(id, { status: "paused" }, "supervisor");
+      const held = takePausedWork(this.ledger);
+      const all = { pausedTasks: [...new Set([...(held?.pausedTasks ?? []), ...work.pausedTasks])], pausedAgents: [...new Set([...(held?.pausedAgents ?? []), ...work.pausedAgents])] };
+      this.ledger.setSetting(PAUSED_WORK_KEY, JSON.stringify(all));
+    });
+  }
+
+  /** Start a fresh orchestrator after the owner's pause, the interrupted tasks first. */
+  private resumeAfterPause(work: PausedWork): void {
+    this.crashTimes = [];
+    this.resumeWork(work, "Interrupted by the owner's pause.", () => this.ledger.logEvent("orchid.resumed", { tasks: work.pausedTasks }, "supervisor"));
+    const first = work.pausedTasks.length
+      ? `Orchid resumed you after the owner's pause. These tasks were interrupted and come first: ${work.pausedTasks.join(", ")}. Their worktrees may hold uncommitted work; check them before you dispatch again. Your state is in the system prompt.`
+      : undefined;
+    this.launch("startup", first);
   }
 
   private lastLimitAttempts?: number;
@@ -1068,6 +1217,18 @@ export class Supervisor {
   private resumeFromLimit(why: "reset" | "manual"): void {
     const limit = this.limit;
     if (!limit) return;
+    // A pause the timer has not seen yet wins: the limit's work waits for the owner's resume (#120).
+    if (isPaused(this.ledger)) {
+      this.stopLimitTimer();
+      this.limit = undefined;
+      this.saveLimit();
+      if (limit.questionId !== undefined && this.ledger.getQuestion(limit.questionId)?.status === "open") this.ledger.cancelQuestion(limit.questionId);
+      this.holdWork({ pausedTasks: limit.pausedTasks, pausedAgents: limit.pausedAgents });
+      this.pauseSeen = true;
+      this.setState("paused");
+      this.emit("alert", "The usage limit is over, but Orchid is paused: nothing runs until you resume, and the interrupted tasks come first then.");
+      return;
+    }
     this.stopLimitTimer();
     this.lastLimitAttempts = limit.attempts;
     this.limit = undefined;
@@ -1075,18 +1236,7 @@ export class Supervisor {
     if (limit.questionId !== undefined && this.ledger.getQuestion(limit.questionId)?.status === "open") {
       this.ledger.cancelQuestion(limit.questionId);
     }
-    this.ledger.transaction(() => {
-      for (const id of limit.pausedTasks) {
-        if (this.ledger.getTask(id)?.status === "paused") this.ledger.updateTask(id, { status: "ready" });
-      }
-      // Their processes ended with the session; the orchestrator dispatches the work again.
-      for (const id of limit.pausedAgents) {
-        if (this.ledger.getAgent(id)?.status === "paused") {
-          this.ledger.updateAgent(id, { status: "abandoned", last_summary: "Interrupted by the usage limit." }, "supervisor");
-        }
-      }
-      this.ledger.logEvent("usage.resumed", { why, tasks: limit.pausedTasks }, "supervisor");
-    });
+    this.resumeWork(limit, "Interrupted by the usage limit.", () => this.ledger.logEvent("usage.resumed", { why, tasks: limit.pausedTasks }, "supervisor"));
     if (why === "reset") trace(this.ledger, "usageLimit", `resumed after the usage limit reset`);
     this.crashTimes = [];
     const first = limit.pausedTasks.length

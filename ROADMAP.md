@@ -4,7 +4,7 @@ Orchid now develops itself: this file is the orchestrator's work list. Each `##`
 
 **Built so far (PRs #1 to #8, #15).** Discord control, the ledger and CLI, hooks and `orchid init`, the supervisor with clears and checkpoints, scheduling with streams and usage limits, GitHub as the record, live updates with rollback, the plugin and skills, maintenance budgets, doc checks, `orchid setup` and `doctor`, releases, Discord channels by id, one account across projects, `orchid adopt`, and GitLab and Gitea beside GitHub. CI runs on Ubuntu and Windows. Everything is tested offline against fakes.
 
-**After the roadmap** (owner, 2026-12-07; see [the decision](docs/decisions/2026-12-07-after-the-roadmap.md)). Bug and security fixes are always welcome. Reliability and maintainability improvements need evidence. New features are deferred by default. Architectural changes are driven by research or a measured shortcoming.
+**After the roadmap** (owner, 2026-12-07; see [the decision](docs/decisions/2026-12-07-after-the-roadmap.md)). Bug and security fixes are always welcome. Reliability and maintainability improvements need evidence. New features are deferred by default. Architectural changes are driven by research or a measured shortcoming. The first project after the roadmap is a small Markdown link checker that Orchid builds by itself, as the real-run evidence for [architectural completeness](docs/decisions/2026-12-07-architectural-completeness.md) ([#133](https://github.com/cascadingdynamo/orchid/issues/133)).
 
 **Later, not scheduled.** These are not tasks: agents don't pick them up, and each becomes one only when the owner schedules it.
 
@@ -135,6 +135,11 @@ Done when: docs check rejects unknown names and warns on areas with neither list
 
 For each doc-map area, count the reads from the entry file to that area's docs or code by following links, and warn when it takes more than three.
 Done when: a test project with a deep area gets a warning naming the area, its count and the path taken.
+
+### Spikes for lightweight, interactive exploration (#136)
+
+Orchid considers a short spike before specifying or building when it would resolve uncertainty cheaper than rework, and runs cheap ones at its own discretion. Spikes skip production gates, never land, end done with a recorded finding (or dropped when abandoned), and share their artifacts in the spike's Discord thread; no production task follows automatically.
+Done when: #136's Done when has tests and the issue is closed.
 
 ### Windows and macOS CI blocking (#16, #118)
 
