@@ -408,8 +408,8 @@ describe("a socket's identity (#106)", () => {
     await expect(serveAgents(path.join(tempDir(), "x".repeat(100), "s.sock"), async () => 0, { bound: A })).rejects.toThrow(/too long for a Unix socket/);
   });
 
-  it.skipIf(process.platform === "win32")("says a worker's socket is still held by its previous start, not by another daemon", async () => {
+  it.skipIf(process.platform === "win32")("says something still serves a worker's socket: its previous start, or another Orchid daemon", async () => {
     const t = await recording({ bound: A });
-    await expect(serveAgents(t.server.path, async () => 0, { bound: A })).rejects.toThrow(`A previous start of this worker still holds its socket at ${t.server.path}; start it again once that start has ended.`);
+    await expect(serveAgents(t.server.path, async () => 0, { bound: A })).rejects.toThrow(`Something still serves this worker's socket at ${t.server.path} (its previous start, or another Orchid daemon); start it again once that has ended.`);
   });
 });

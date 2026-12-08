@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { worktreesRoot } from "../../src/authority/index.js";
 import { runCli, type CliDeps } from "../../src/cli/app.js";
-import type { WorkerStart } from "../../src/supervisor/workers.js";
+import { WorkerRefused, WorkerStartStopped, type WorkerStart } from "../../src/supervisor/workers.js";
 import { tempRepo, testProject } from "../helpers.js";
 
 const ORCHESTRATOR = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "orch-session" };
@@ -14,10 +14,10 @@ function setup() {
   mkdirSync(place, { recursive: true });
   const project = testProject(repo);
   const started: WorkerStart[] = [];
-  let fail: string | undefined;
+  let fail: Error | undefined;
   const workers: CliDeps["workers"] = {
     start: async (req) => {
-      if (fail) throw new Error(fail);
+      if (fail) throw fail;
       started.push(req);
       return { agent: req.agent, type: req.type, session: "w-session", place, sandbox: "sandboxed", startedAt: "now" };
     },
@@ -28,7 +28,7 @@ function setup() {
     const code = await runCli(argv, { cwd: repo, env, out: (t) => out.push(t), err: (t) => err.push(t), stdin: async () => o.stdin ?? "", ...(o.workers === null ? {} : { workers: o.workers ?? workers }) });
     return { code, out: out.join("\n"), err: err.join("\n") };
   };
-  return { repo, place, project, ledger: project.ledger, started, orchid, failWith: (m: string) => (fail = m) };
+  return { repo, place, project, ledger: project.ledger, started, orchid, failWith: (e: Error) => (fail = e) };
 }
 
 describe("orchid agent start (#106)", () => {
@@ -66,6 +66,7 @@ describe("orchid agent start (#106)", () => {
     expect(r.code).toBe(1);
     expect(r.err).toBe("Refused: agent w1 is running, not queued. Register a new worker for a new start.");
     expect(t.started).toEqual([]);
+    expect(t.ledger.listEvents({ kind: "worker.refused" }).map((e) => e.payload)).toEqual([{ agent: "w1", type: "orchid:implementer", reason: "agent w1 is running, not queued. Register a new worker for a new start." }]);
   });
 
   it("refuses an empty brief", async () => {
@@ -80,12 +81,30 @@ describe("orchid agent start (#106)", () => {
     const t = setup();
     t.ledger.addTask({ id: "T1", title: "Lexer", status: "ready" });
     t.ledger.registerAgent({ id: "w1", role: "worker", task_id: "T1", worktree_path: t.place, status: "queued" });
-    t.failWith("No worker type orchid:nope.");
+    t.failWith(new WorkerRefused("No worker type orchid:nope."));
     const r = await t.orchid(ORCHESTRATOR, ["agent", "start", "w1", "--type", "orchid:nope", "--prompt", "go"]);
     expect(r.code).toBe(1);
     expect(r.err).toBe("Refused: No worker type orchid:nope.");
     // The gate moved it to running; the failed start moved it back.
     expect(t.ledger.listEvents({ kind: "task.updated" }).map((e) => (e.payload.to as { status?: string }).status)).toEqual(["running", "ready"]);
     expect(t.ledger.getTask("T1")!.status).toBe("ready");
+  });
+
+  it("says a start Orchid stopped midway was not started, once", async () => {
+    const t = setup();
+    t.ledger.registerAgent({ id: "wa", role: "worker", worktree_path: t.place, status: "queued" });
+    t.failWith(new WorkerStartStopped("wa"));
+    const r = await t.orchid(ORCHESTRATOR, ["agent", "start", "wa", "--type", "orchid:implementer", "--prompt", "go"]);
+    expect(r.code).toBe(1);
+    expect(r.err).toBe("Not started: Orchid stopped while wa was starting.");
+  });
+
+  it("says a start that failed after it was let through was not started, with the reason", async () => {
+    const t = setup();
+    t.ledger.registerAgent({ id: "wa", role: "worker", worktree_path: t.place, status: "queued" });
+    t.failWith(new Error("the socket folder is full"));
+    const r = await t.orchid(ORCHESTRATOR, ["agent", "start", "wa", "--type", "orchid:implementer", "--prompt", "go"]);
+    expect(r.code).toBe(1);
+    expect(r.err).toBe("Not started: the socket folder is full");
   });
 });

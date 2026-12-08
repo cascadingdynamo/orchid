@@ -182,6 +182,28 @@ interface Running {
   started: Promise<void>;
 }
 
+/** A start refused before anything was reserved: its message is the whole reason. */
+export class WorkerRefused extends Error {
+  override name = "WorkerRefused";
+}
+
+/** A start Orchid stopped (a stop, a pause, a limit) before its session began. */
+export class WorkerStartStopped extends Error {
+  override name = "WorkerStartStopped";
+  constructor(agent: string) {
+    super(`Orchid stopped while ${agent} was starting.`);
+  }
+}
+
+/**
+ * Refuse a worker's start: a worker.refused event with the reason, and the error that says it. Every
+ * refusal says it this way, wherever it is made (the pool, the supervisor's state, the CLI's gate).
+ */
+export function refuseWorker(ledger: Ledger, req: { agent: string; type: string }, reason: string, place?: string | null): WorkerRefused {
+  if (ledger.isOpen) ledger.logEvent("worker.refused", { agent: req.agent, type: req.type, ...(place ? { place } : {}), reason }, "supervisor");
+  return new WorkerRefused(reason);
+}
+
 export class WorkerPool {
   private readonly running = new Map<string, Running>();
   /** Stopped starts still waiting on their socket, per agent: a restart waits for them before it serves. */
@@ -209,10 +231,7 @@ export class WorkerPool {
     const { ledger } = project;
     const root = project.paths.root;
     // Every refusal before the start is reserved is said the same way: the error, and a worker.refused event.
-    const refuse = (reason: string, place?: string | null): Error => {
-      if (ledger.isOpen) ledger.logEvent("worker.refused", { agent: req.agent, type: req.type, ...(place ? { place } : {}), reason }, "supervisor");
-      return new Error(reason);
-    };
+    const refuse = (reason: string, place?: string | null) => refuseWorker(ledger, req, reason, place);
     const agent = ledger.getAgent(req.agent);
     if (!agent) throw refuse(`No agent ${req.agent}.`);
     // A row from before ids were checked: its id becomes a folder and a socket name, so it must be a name.
@@ -235,14 +254,14 @@ export class WorkerPool {
     try {
       owner = copyOwnerSessionFiles(root, place);
     } catch (err) {
-      throw refuse(`Not starting ${agent.id}: ${(err as Error).message}`, place);
+      throw refuse((err as Error).message, place);
     }
     if (owner.excludeSkipped) ledger.logEvent("worker.git_exclude_skipped", { agent: agent.id, place, reason: owner.excludeSkipped }, "supervisor");
     const session = randomUUID();
     const socket = workerSocketPath(root, agent.id);
     const cache = sessionCacheDir(root, agent.id);
     const plan: SandboxPlan = workerSandbox(root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, { place, socket, cache, tmp: path.join(cache, "tmp") }, this.o.ownEnv);
-    if (plan.mode === "refused") throw refuse(`Not starting ${agent.id}: ${plan.reason}`, place);
+    if (plan.mode === "refused") throw refuse(plan.reason ?? "the operating system sandbox is required and not available here.", place);
 
     // A blind reviewer's session is frozen once, here, from the session Orchid made: never one an agent picked.
     const claimed = kind === "bound-reviewer";
@@ -259,7 +278,6 @@ export class WorkerPool {
     // Reserved before the first wait: a second start for this agent, another editor for its stream
     // (activeEditor counts running agents) and another agent for its place are all refused meanwhile.
     this.running.set(agent.id, r);
-    ledger.updateAgent(agent.id, { session_id: session, status: "running" }, "supervisor");
     // The socket is this session's while it runs: a call on it after the session ended is a nameless worker's.
     const bound: BoundIdentity = () => {
       const row = this.running.get(agent.id) === r ? ledger.getAgent(agent.id) : undefined;
@@ -268,9 +286,11 @@ export class WorkerPool {
     // After every wait: a stop (stop, stopAll) may have closed this start meanwhile, and a later
     // start of the same agent may hold its place in the pool. Then nothing more may start here.
     const stillOurs = () => {
-      if (r.closing || this.running.get(agent.id) !== r) throw new Error(`Orchid stopped while ${agent.id} was starting.`);
+      if (r.closing || this.running.get(agent.id) !== r) throw new WorkerStartStopped(agent.id);
     };
+    // From the reservation on, every way out settles r.started: a restart waits on it (unwinding).
     try {
+      ledger.updateAgent(agent.id, { session_id: session, status: "running" }, "supervisor");
       // A stopped start of this agent may still be serving its socket: its path is free once it has ended.
       const previous = this.unwinding.get(agent.id);
       if (previous) await previous;
@@ -305,8 +325,13 @@ export class WorkerPool {
         canUseTool: this.o.permissions({ role: "worker", agent: agent.id, session }),
       });
     } catch (err) {
-      await this.abandonStart(r);
-      started();
+      try {
+        await this.abandonStart(r);
+      } finally {
+        started();
+      }
+      // A stop is Orchid's own doing, said by the stop; anything else is this start failing.
+      if (!(err instanceof WorkerStartStopped) && ledger.isOpen) ledger.logEvent("worker.start_failed", { agent: agent.id, type: type.type, reason: (err as Error).message }, "supervisor");
       throw err;
     }
     started();
@@ -319,8 +344,12 @@ export class WorkerPool {
   private async abandonStart(r: Running): Promise<void> {
     r.closing = true;
     if (this.running.get(r.info.agent) === r) this.running.delete(r.info.agent);
-    this.unwrite(r);
-    await r.server?.close();
+    // The socket closes even when putting the row back fails, so a restart can serve its path.
+    try {
+      this.unwrite(r);
+    } finally {
+      await r.server?.close();
+    }
   }
 
   /**
@@ -347,11 +376,12 @@ export class WorkerPool {
     if (!r.session) {
       // A start still waiting: the row goes back now, so a restart reads it as it was before this
       // start, and a restart waits for this start's socket to close before it serves its own.
-      this.unwrite(r);
+      // The wait is set first: if putting the row back fails here, the start's own undo tries again.
       this.unwinding.set(agent, r.started);
       void r.started.then(() => {
         if (this.unwinding.get(agent) === r.started) this.unwinding.delete(agent);
       });
+      this.unwrite(r);
     }
     r.session?.close();
     await r.server?.close();

@@ -208,7 +208,7 @@ describe("the worker pool (#106)", () => {
   it("logs every refusal as worker.refused with its reason: a missing sandbox, a bad id, a busy place", async () => {
     const t = setup();
     t.runner.support = { supported: false, missing: ["bwrap"], reason: "no sandbox here" };
-    await expect(t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(/^Not starting wa: /);
+    await expect(t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(/^the sandbox|no sandbox|bwrap/);
     t.runner.support = { supported: true, missing: [] };
     t.ledger.db.prepare("INSERT INTO agents (id, role, worktree_path, status, started_at, updated_at, kind) VALUES (?, 'worker', ?, 'queued', 'x', 'x', 'implementer')").run("../x", t.place("c"));
     await expect(t.pool.start({ agent: "../x", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(/is not a name/);
@@ -220,7 +220,7 @@ describe("the worker pool (#106)", () => {
     expect(refused).toHaveLength(3);
     expect(refused).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ agent: "wa", place: t.a.worktree_path, reason: expect.stringMatching(/^Not starting wa: /) }),
+        expect.objectContaining({ agent: "wa", place: t.a.worktree_path, reason: expect.not.stringMatching(/Not starting/) }),
         expect.objectContaining({ agent: "../x", reason: expect.stringContaining("is not a name") }),
         expect.objectContaining({ agent: "wr", place: t.a.worktree_path, reason: expect.stringContaining("wa is running") }),
       ]),
@@ -409,11 +409,84 @@ describe("the worker pool (#106)", () => {
     expect(t.ledger.getAgent("wr")!.session_id).toBe(info.session);
   });
 
+  it("never leaves a restart waiting when undoing a stopped start fails: the restart goes on, and the socket still closes", async () => {
+    const t = setup();
+    const { pool, gates, closed } = gatedPool(t);
+    const first = pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+    await pool.stop("wa");
+    const second = pool.start({ agent: "wa", type: "orchid:implementer", prompt: "y" });
+    // The first start's undo reads the row once more; the database is busy then.
+    const getAgent = t.ledger.getAgent.bind(t.ledger);
+    let busy = true;
+    t.ledger.getAgent = (id: string) => {
+      if (busy) {
+        busy = false;
+        throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+      }
+      return getAgent(id);
+    };
+    gates[0]!();
+    await expect(first).rejects.toThrow(/database is locked|Orchid stopped while wa was starting\./);
+    expect(closed).toHaveLength(1);
+    const timeout = new Promise((r) => setTimeout(() => r("hung"), 1000));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(gates).toHaveLength(2);
+    gates[1]!();
+    const info = await Promise.race([second, timeout]);
+    expect(info).not.toBe("hung");
+    expect(t.ledger.getAgent("wa")).toMatchObject({ status: "running", session_id: (info as { session: string }).session });
+  });
+
+  it("keeps the pool free when writing the start to the row fails: the start fails and the agent can start again", async () => {
+    const t = setup();
+    t.runner.script = () => new Promise(() => {});
+    const updateAgent = t.ledger.updateAgent.bind(t.ledger);
+    let busy = true;
+    t.ledger.updateAgent = ((...args: Parameters<typeof updateAgent>) => {
+      if (busy) {
+        busy = false;
+        throw new Error("database is locked");
+      }
+      return updateAgent(...args);
+    }) as typeof updateAgent;
+    await expect(t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" })).rejects.toThrow("database is locked");
+    expect(t.pool.list()).toEqual([]);
+    const info = await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "y" });
+    expect(t.ledger.getAgent("wa")!.session_id).toBe(info.session);
+  });
+
+  it("logs one worker.start_failed with the reason when a reserved start fails, and none for a stop", async () => {
+    const t = setup();
+    t.runner.script = () => new Promise(() => {});
+    let n = 0;
+    const pool = new WorkerPool({
+      project: t.project,
+      config: DEFAULT_CONFIG,
+      runner: t.runner,
+      pluginDir: () => PLUGIN,
+      serve: async (socket, bound) => {
+        if (n++ === 0) throw new Error("the socket folder is full");
+        return serveAgents(socket, async () => 0, { bound });
+      },
+      permissions: () => async () => ({ allow: true }),
+    });
+    onCleanup(() => pool.stopAll().then(() => undefined));
+    await expect(pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" })).rejects.toThrow("the socket folder is full");
+    const { pool: gated, gates } = gatedPool(t);
+    const stopped = gated.start({ agent: "wb", type: "orchid:reviewer", prompt: "x" });
+    await gated.stop("wb");
+    gates[0]!();
+    await expect(stopped).rejects.toThrow("Orchid stopped while wb was starting.");
+    const failed = t.ledger.listEvents({ kind: "worker.start_failed" }).map((e) => e.payload);
+    expect(failed).toEqual([{ agent: "wa", type: "orchid:implementer", reason: "the socket folder is full" }]);
+    expect(t.ledger.listEvents({ kind: "worker.refused" })).toEqual([]);
+  });
+
   it("refuses to start, with one plain reason and a ledger event, when the owner's files cannot be copied in", async () => {
     const t = setup();
     const local = path.join(t.a.worktree_path!, "CLAUDE.local.md");
     mkdirSync(local);
-    await expect(t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(`Not starting wa: Orchid could not copy the owner's local Claude Code files into ${t.a.worktree_path}: ${local} is a folder; remove it.`);
+    await expect(t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(`Orchid could not copy the owner's local Claude Code files into ${t.a.worktree_path}: ${local} is a folder; remove it.`);
     expect(t.ledger.listEvents({ kind: "worker.refused" })[0]!.payload).toMatchObject({ agent: "wa", place: t.a.worktree_path, reason: expect.stringContaining("is a folder; remove it") });
     expect(t.ledger.getAgent("wa")).toMatchObject({ status: "queued", session_id: null });
     expect(t.runner.sessions).toHaveLength(0);

@@ -91,6 +91,7 @@ describe("workers in sessions of their own, under the supervisor (#106)", () => 
     expect(t.ledger.getAgent("w1")!.status).toBe("paused");
     expect(t.supervisor.workers.list()).toEqual([]);
     await expect(t.supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Again." })).rejects.toThrow(/Orchid is paused, so no worker starts now/);
+    expect(t.ledger.listEvents({ kind: "worker.refused" }).map((e) => e.payload)).toEqual([{ agent: "w1", type: "orchid:implementer", reason: "Orchid is paused, so no worker starts now." }]);
   });
 
   it("stops all work at the usage limit when a worker's turn hits it, and pauses that worker", async () => {

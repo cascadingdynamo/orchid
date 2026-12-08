@@ -315,8 +315,9 @@ export async function serveAgents(socketPath: string, handler: AgentHandler, opt
     chmodSync(path.dirname(socketPath), 0o700);
     if (existsSync(socketPath)) {
       if (await answers(socketPath)) {
-        // A bound socket is one worker's: what holds it is that worker's previous start, still closing.
-        throw new Error(options.bound !== undefined ? `A previous start of this worker still holds its socket at ${socketPath}; start it again once that start has ended.` : `Another Orchid daemon already listens at ${socketPath}.`);
+        // A bound socket is one worker's. Within one pool a restart waits for the previous start's socket,
+        // so what answers is that start still closing, or another Orchid daemon on the same project.
+        throw new Error(options.bound !== undefined ? `Something still serves this worker's socket at ${socketPath} (its previous start, or another Orchid daemon); start it again once that has ended.` : `Another Orchid daemon already listens at ${socketPath}.`);
       }
       // Gone already when something else removed the stale file meanwhile.
       rmSync(socketPath, { force: true });

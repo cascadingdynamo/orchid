@@ -19,7 +19,7 @@ import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import type { LoginKind } from "./auth.js";
 import { sessionEnv } from "./session-env.js";
-import { supervisedSpawnProblem, WorkerPool, type WorkerEnd, type WorkerIdentity, type WorkerSessionInfo, type WorkerStart } from "./workers.js";
+import { refuseWorker, supervisedSpawnProblem, WorkerPool, type WorkerEnd, type WorkerIdentity, type WorkerSessionInfo, type WorkerStart } from "./workers.js";
 import { SOCKET_VAR, type AgentServer, type BoundIdentity } from "../daemon/rpc.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
@@ -381,7 +381,7 @@ export class Supervisor {
    * Orchid is paused, stopped for a limit or halted: nothing new runs then.
    */
   async startWorker(req: WorkerStart): Promise<WorkerSessionInfo> {
-    if (this._state !== "running" && this._state !== "clearing") throw new Error(`Orchid is ${this._state}, so no worker starts now.`);
+    if (this._state !== "running" && this._state !== "clearing") throw refuseWorker(this.options.project.ledger, req, `Orchid is ${this._state}, so no worker starts now.`);
     return this.workers.start(req);
   }
 
