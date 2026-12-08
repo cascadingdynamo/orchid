@@ -25,7 +25,7 @@ const HOLDS_SLOT = new Set(["open", "review"]);
  */
 export function holdsSlot(ledger: Ledger, stream: Stream): boolean {
   if (!HOLDS_SLOT.has(stream.status)) return false;
-  const tasks = ledger.listTasks().filter((t) => t.stream_id === stream.id);
+  const tasks = ledger.streamTasks(stream.id);
   if (!tasks.length) return true; // just opened
   return tasks.some((t) => t.status !== "done" && t.status !== "dropped") || !!activeEditor(ledger, stream.id);
 }
@@ -83,9 +83,7 @@ export function streamNotesPath(orchidDir: string, streamId: string): string {
 
 /** The stream's one editor, if it has one working now. */
 export function activeEditor(ledger: Ledger, streamId: string, except?: string): Agent | undefined {
-  return ledger
-    .listAgents()
-    .find((a) => a.stream_id === streamId && a.kind === "implementer" && a.status === "running" && a.id !== except);
+  return ledger.runningEditor(streamId, except);
 }
 
 /** Whether a new stream may open in `lane` now, and why not. */

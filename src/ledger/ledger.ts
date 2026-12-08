@@ -1,7 +1,7 @@
 import type Database from "../db/sqlite.js";
 import { openLedgerDb } from "./open.js";
 import type { GateEventKind, GateEventPayload } from "./gate-names.js";
-import { changeable, normalizeQuestion, noteable, planAsk, tookRecommendation, type QuestionInput, type QuestionKind } from "./questions.js";
+import { changeable, normalizeQuestion, noteable, planAsk, referencedQuestions, tookRecommendation, type QuestionInput, type QuestionKind } from "./questions.js";
 import { requireOwner, type Actor } from "../authority/index.js";
 import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
@@ -414,13 +414,12 @@ export class Ledger {
 
   private nextAgentId(role: AgentRole): string {
     const prefix = role === "orchestrator" ? "orch" : "worker";
-    const ids = this.db.prepare("SELECT id FROM agents WHERE id LIKE ?").all(`${prefix}-%`) as { id: string }[];
-    let n = 0;
-    for (const { id } of ids) {
-      const m = /-(\d+)$/.exec(id);
-      if (m) n = Math.max(n, Number(m[1]));
-    }
-    return `${prefix}-${n + 1}`;
+    // The highest <prefix>-<n> in SQL (#248): one row back, not every agent id ever registered.
+    // Only ids that are exactly <prefix>-<digits> count; GLOB is case-sensitive, as ids are.
+    const row = this.db
+      .prepare("SELECT MAX(CAST(substr(id, ?) AS INTEGER)) AS n FROM agents WHERE id GLOB ? AND substr(id, ?) NOT GLOB '*[^0-9]*'")
+      .get(prefix.length + 2, `${prefix}-[0-9]*`, prefix.length + 2) as { n: number | null };
+    return `${prefix}-${Number(row.n ?? 0) + 1}`;
   }
 
   // ---- tasks --------------------------------------------------------------
@@ -516,7 +515,10 @@ export class Ledger {
   ask(input: QuestionInput): { question: Question; outcome: AskOutcome; why?: string } {
     const q = normalizeQuestion(input, Date.parse(this.ts()));
     return this.db.transaction(() => {
-      const plan = planAsk(q, this.listQuestions(), input.text);
+      // What planAsk reads: the open questions, and the ones the text names by number (#248).
+      const open = this.listQuestions("open");
+      const named = referencedQuestions(input.text).filter((id) => !open.some((o) => o.id === id)).map((id) => this.getQuestion(id)).filter((x): x is Question => !!x);
+      const plan = planAsk(q, [...open, ...named], input.text);
       if (plan.do === "same") return { question: this.getQuestion(plan.id)!, outcome: "same" as const };
       const action = q.action ? JSON.stringify(q.action) : null;
       if (plan.do === "update") {
@@ -924,6 +926,35 @@ export class Ledger {
     this.db.prepare("DELETE FROM events WHERE id = ?").run(id);
   }
 
+  // ---- lookups bounded by what they ask for (#248) -------------------------
+  // Each answers one stream's, task's or prefix's question through an index, so a view that asks
+  // it once per stream or per task stays linear in history, never quadratic.
+
+  /** One stream's tasks, oldest first. */
+  streamTasks(streamId: string): Task[] {
+    const rows = this.db.prepare("SELECT * FROM tasks WHERE stream_id = ? ORDER BY created_at, id").all(streamId) as (Omit<Task, "depends_on"> & { depends_on: string })[];
+    return rows.map((row) => ({ ...row, depends_on: JSON.parse(row.depends_on) }));
+  }
+
+  /** How many task ids start with `prefix` (case-sensitive), as a range on the primary key. */
+  countTasksWithPrefix(prefix: string): number {
+    if (!prefix) return Number((this.db.prepare("SELECT COUNT(*) AS n FROM tasks").get() as { n: number }).n);
+    const end = prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+    return Number((this.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE id >= ? AND id < ?").get(prefix, end) as { n: number }).n);
+  }
+
+  /** One stream's agents, oldest first. */
+  streamAgents(streamId: string): Agent[] {
+    return this.db.prepare("SELECT * FROM agents WHERE stream_id = ? ORDER BY started_at, id").all(streamId) as Agent[];
+  }
+
+  /** The stream's implementer at work now (the oldest, if several), other than `except`. */
+  runningEditor(streamId: string, except?: string): Agent | undefined {
+    return this.db
+      .prepare("SELECT * FROM agents WHERE status = 'running' AND stream_id = ? AND kind = 'implementer' AND id != ? ORDER BY started_at, id LIMIT 1")
+      .get(streamId, except ?? "") as Agent | undefined;
+  }
+
   // ---- events -------------------------------------------------------------
 
   /**
@@ -934,13 +965,15 @@ export class Ledger {
     this.event(kind, payload ?? {}, actor);
   }
 
-  listEvents(options: { kind?: string; limit?: number } = {}): LedgerEvent[] {
+  /**
+   * The newest `limit` events, oldest first: all, one kind, or with `task` only those whose payload
+   * names that task (filtered in SQL, #248).
+   */
+  listEvents(options: { kind?: string; limit?: number; task?: string } = {}): LedgerEvent[] {
     const limit = options.limit ?? 100;
-    const rows = (
-      options.kind
-        ? this.db.prepare("SELECT * FROM events WHERE kind = ? ORDER BY id DESC LIMIT ?").all(options.kind, limit)
-        : this.db.prepare("SELECT * FROM events ORDER BY id DESC LIMIT ?").all(limit)
-    ) as (Omit<LedgerEvent, "payload"> & { payload: string })[];
+    const where = [options.kind !== undefined ? "kind = ?" : "", options.task !== undefined ? "(CASE WHEN json_valid(payload) THEN json_extract(payload, '$.task') END) = ?" : ""].filter(Boolean);
+    const params = [options.kind, options.task].filter((x): x is string => x !== undefined);
+    const rows = this.db.prepare(`SELECT * FROM events ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`).all(...params, limit) as (Omit<LedgerEvent, "payload"> & { payload: string })[];
     return rows.map((row) => ({ ...row, payload: JSON.parse(row.payload) })).reverse();
   }
 

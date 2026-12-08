@@ -75,7 +75,7 @@ export interface PrLinks {
 
 /** The stream's tasks that still count (dropped ones don't). */
 export function streamTasks(ledger: Ledger, stream: string): Task[] {
-  return ledger.listTasks().filter((t) => t.stream_id === stream && t.status !== "dropped");
+  return ledger.streamTasks(stream).filter((t) => t.status !== "dropped");
 }
 
 /**

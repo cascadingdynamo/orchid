@@ -225,7 +225,7 @@ export function blindBrief(ledger: Ledger, stream: string, cmd = "orchid", dir?:
   const s = ledger.getStream(stream);
   if (!s) throw new Error(`No stream ${stream}.`);
   const pre = r?.when === "before-merge";
-  const tasks = ledger.listTasks().filter((t) => t.stream_id === stream && t.status !== "dropped");
+  const tasks = ledger.streamTasks(stream).filter((t) => t.status !== "dropped");
   const pr = savedPr(ledger, stream);
   const goal = (t: Task) => [`- ${t.title}${t.issue ? ` (issue #${t.issue})` : ""}`, ...taskChecklist(ledger, t).filter((p) => p !== t.title).map((p) => `  - ${p}`)];
   const range = r?.start && r.head ? `${r.start}..${r.head}` : s.branch ? `<base>...${s.branch}` : "the PR's diff";
@@ -265,8 +265,8 @@ export function recordFinding(ledger: Ledger, stream: string, f: { title: string
   if (!f.scenario.trim() || !f.evidence.trim()) throw new Error("A finding needs the failure scenario and the command and output that show it.");
   const pre = r.when === "before-merge";
   const prefix = pre ? `PRE-${stream}-` : `REV-${stream}-`;
-  const n = ledger.listTasks().filter((t) => t.id.startsWith(prefix)).length + 1;
-  const parent = ledger.listTasks().find((t) => t.stream_id === stream);
+  const n = ledger.countTasksWithPrefix(prefix) + 1;
+  const parent = ledger.streamTasks(stream)[0];
   // A spike stream takes no normal work (#136): a finding there goes to the inbox like a post-merge one.
   const task = pre && !isSpikeStream(ledger, stream)
     ? ledger.addTask({ id: `${prefix}${n}`, title: f.title, status: "ready", lane: "fix", stream_id: stream, ...(parent ? { parent: parent.id } : {}) })

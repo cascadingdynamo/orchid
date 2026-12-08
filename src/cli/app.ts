@@ -380,8 +380,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       const badge = modeBadge(p.ledger);
       // Rework is owner context, once a stream has landed (#103 rule 6): agents never see it.
-      const reworkOf = (id: string) => reworkLine(reworkRatio(p.ledger, id), landedOutcomes(p.ledger, id));
-      const rework = whoHere().kind === "owner" ? p.ledger.listStreams().filter((s) => reworkOf(s.id)).map((s) => `${s.display_name || s.id}: ${reworkOf(s.id)}`) : [];
+      // Once per stream, each lookup indexed (#248); outcomes only where a rework was measured.
+      const reworkOf = (id: string) => {
+        const r = reworkRatio(p.ledger, id);
+        return r?.total ? reworkLine(r, landedOutcomes(p.ledger, id)) : "";
+      };
+      const rework = whoHere().kind === "owner" ? p.ledger.listStreams().flatMap((s) => {
+        const line = reworkOf(s.id);
+        return line ? [`${s.display_name || s.id}: ${line}`] : [];
+      }) : [];
       const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
@@ -986,7 +993,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!t) throw new Error(`No task with id ${id}`);
       const mode = effectiveMode(p.ledger, config, undefined, t);
       const runs = p.ledger.listRuns({ task_id: id, limit: 5 });
-      const reviews = p.ledger.listEvents({ kind: "task.reviewed", limit: 100_000 }).filter((e) => e.payload.task === id).slice(-3);
+      const reviews = p.ledger.listEvents({ kind: "task.reviewed", task: id, limit: 3 });
       const check = selfCheck(p.ledger, id);
       if (opts.json) return json({ ...t, state: statusLabel(p.ledger, t), mode, runs, reviews: reviews.map((e) => e.payload), selfcheck: check ?? null });
       deps.out(
@@ -1566,7 +1573,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       for (const line of usageLines(budget, config.usage, config.hookCommand)) deps.out(line);
       for (const x of streams) {
         const editor = activeEditor(p.ledger, x.id);
-        const tasks = p.ledger.listTasks().filter((t) => t.stream_id === x.id);
+        const tasks = p.ledger.streamTasks(x.id);
         deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? " (built, waiting to merge; holds no slot)" : ""}  ${x.lane}  ${progressLine(p.ledger, tasks)} tasks${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
       }
     });
@@ -2074,7 +2081,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(`Project: ${config.enforcement}${Object.keys(config.gates).length ? ` (${Object.entries(config.gates).map(([g, m]) => `${g} ${m}`).join(", ")})` : ""}`);
       for (const s of p.ledger.listStreams().filter((x) => x.status !== "dropped" && x.status !== "merged")) {
         deps.out(`Stream ${s.id}: ${describeStreamModes(p.ledger, config, s.id)}`);
-        for (const t of p.ledger.listTasks().filter((x) => x.stream_id === s.id && x.status !== "done" && x.status !== "dropped")) {
+        for (const t of p.ledger.streamTasks(s.id).filter((x) => x.status !== "done" && x.status !== "dropped")) {
           deps.out(`  ${t.id}${t.risk ? ` (${t.risk} risk)` : ""}: ${effectiveMode(p.ledger, config, undefined, t)}`);
         }
       }
