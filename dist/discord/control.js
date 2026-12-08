@@ -17,6 +17,7 @@ import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questio
 import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { activeEditor, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
+import { holdLines, holdReason, modeLine, usageLines } from "../streams/usage-hold.js";
 import { warningLine } from "../ledger/warnings.js";
 import { DISCORD_ERRORS, discordError, splitMessage } from "./chat.js";
 import path from "node:path";
@@ -32,7 +33,7 @@ import { notNow, notNowText } from "../direction/not-now.js";
 import { precision, precisionBadge } from "../direction/record.js";
 import { markPromoted, whyLine } from "../direction/serves.js";
 import { projectForge } from "../forge/forge.js";
-import { actorRuns, idleState, isIdle, leaveIdle, ownerIdle, ownerResume, ROADMAP_DONE } from "../actors/index.js";
+import { actorRuns, idleState, isIdle, leaveIdle, ownerIdle, ownerResume, ownerSpendFreely, ownerSpendPaced, ROADMAP_DONE, spendFreelyText } from "../actors/index.js";
 import { TraceBatch } from "./trace-batch.js";
 import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
 import { AgentImagePosts, imagePostRef } from "./agent-images.js";
@@ -221,6 +222,11 @@ export const COMMANDS = [
         options: [{ name: "filter", description: "Only skills whose name contains this", type: "string" }],
     },
     { name: "streams", description: "Streams, their slots and their editors" },
+    {
+        name: "usage",
+        description: "Usage pacing now; set: free spends freely until the weekly reset, paced ends it",
+        options: [{ name: "set", description: "free (until the weekly reset) or paced", type: "string" }],
+    },
     {
         name: "priority",
         description: "Set a task's priority (higher runs sooner in its lane)",
@@ -1180,7 +1186,8 @@ export class ControlBot {
         const streams = this.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
         const budget = usageBudget(this.ledger, config);
         const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
-        const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (${budget.reason})` : ""}.`];
+        // What holds work back, and the spend-freely switch while it is on, in the shared words (usage-hold.ts, #232).
+        const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...holdLines(budget, config.usage)];
         for (const x of streams) {
             const mine = tasks.filter((t) => t.stream_id === x.id && t.status !== "dropped");
             const current = mine.find((t) => t.status === "running" || t.status === "verifying") ?? mine.find((t) => t.status === "blocked" || t.status === "paused");
@@ -1838,6 +1845,20 @@ export class ControlBot {
                         return reply("Resumed.");
                 }
                 break;
+            case "usage": {
+                // The same owner action as `orchid usage free-until-reset` and `orchid usage paced` (#232).
+                const who = discordActor(userId, this.options.ownerId);
+                const set = typeof options.set === "string" ? options.set.trim().toLowerCase() : "";
+                const config = loadConfig(this.options.project.paths.root);
+                if (set === "free")
+                    return reply(spendFreelyText(ownerSpendFreely(this.ledger, who), config.hookCommand));
+                if (set === "paced")
+                    return reply(ownerSpendPaced(this.ledger, who) ? "Paced again: usage pacing applies as orchid.config.json sets it." : "Not spending freely: pacing already applies.");
+                if (set)
+                    return reply(`"${set}" is not a choice: use set:free or set:paced.`, { ephemeral: true });
+                const budget = usageBudget(this.ledger, config);
+                return reply([modeLine(budget, config.usage), ...usageLines(budget, config.usage)].join("\n"));
+            }
             case "clear":
                 if (!sup)
                     return needSup();
@@ -2013,7 +2034,7 @@ export class ControlBot {
         const streams = this.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
         const budget = usageBudget(this.ledger, config);
         const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
-        const lines = [`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap ${config.maxStreams}; ${budget.reason})` : ""}.`];
+        const lines = [`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...usageLines(budget, config.usage)];
         for (const x of streams) {
             const editor = activeEditor(this.ledger, x.id);
             const tasks = this.ledger.listTasks().filter((t) => t.stream_id === x.id);
@@ -2137,7 +2158,7 @@ export class ControlBot {
         const start = new Date(Math.ceil((now + 3_600_000) / 3_600_000) * 3_600_000);
         const description = [
             bugs,
-            `Usage: ${budget.reason || `${budget.cap} of ${config.maxStreams} stream slots`}.`,
+            holdReason(budget, config.usage) ?? `Usage: ${budget.cap} of ${config.maxStreams} stream slots.`,
             ...gates,
         ]
             .filter(Boolean)

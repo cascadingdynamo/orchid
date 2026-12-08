@@ -331,7 +331,7 @@ export async function runCli(argv, deps) {
         // Rework is owner context, once a stream has landed (#103 rule 6): agents never see it.
         const reworkOf = (id) => reworkLine(reworkRatio(p.ledger, id), landedOutcomes(p.ledger, id));
         const rework = whoHere().kind === "owner" ? p.ledger.listStreams().filter((s) => reworkOf(s.id)).map((s) => `${s.display_name || s.id}: ${reworkOf(s.id)}`) : [];
-        const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+        const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
         if (notes.length)
             deps.out(notes.join("\n") + "\n");
         deps.out(renderStateMarkdown(snapshot));
@@ -1572,8 +1572,8 @@ export async function runCli(argv, deps) {
             return json(streams);
         const budget = canOpen(p.ledger, config, "feature").budget;
         const holding = streams.filter((x) => holdsSlot(p.ledger, x)).length;
-        deps.out(`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap ${config.maxStreams}; ${budget.reason})` : ""}.`);
-        for (const line of usageLines({ ...budget, reason: undefined }))
+        deps.out(`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`);
+        for (const line of usageLines(budget, config.usage))
             deps.out(line);
         for (const x of streams) {
             const editor = activeEditor(p.ledger, x.id);

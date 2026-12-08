@@ -9,7 +9,7 @@ import { AGENT_STATE } from "./authority/paths.js";
 import { DEFAULT_BUGS } from "./bugs/bugs-config.js";
 import { DEFAULT_REUSE } from "./reuse/reuse-config.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS } from "./checks/rules.js";
-import { DEFAULT_USAGE } from "./streams/usage-config.js";
+import { DEFAULT_USAGE, MAX_HARD_LIMIT, USAGE_MODES } from "./streams/usage-config.js";
 import { backupsConfig, DEFAULT_BACKUPS } from "./backup/index.js";
 import { agentSandboxConfig, DEFAULT_AGENT_SANDBOX } from "./authority/sandbox.js";
 import { healthConfig } from "./maintenance/health-config.js";
@@ -275,10 +275,13 @@ export function loadConfig(root) {
     const rawUsage = (raw.usage ?? {});
     config.usage = { ...DEFAULT_USAGE, ...rawUsage, pace: { ...DEFAULT_USAGE.pace, ...(rawUsage.pace ?? {}) } };
     const u = config.usage;
-    if (u.mode !== "pace" && u.mode !== "fixed")
-        throw new Error(`${CONFIG_FILE}: usage.mode must be "pace" or "fixed"`);
-    if (!(u.hardLimit > 0 && u.hardLimit <= 1))
-        throw new Error(`${CONFIG_FILE}: usage.hardLimit must be above 0 and at most 1`);
+    if (!USAGE_MODES.includes(u.mode))
+        throw new Error(`${CONFIG_FILE}: usage.mode must be "pace", "fixed" or "off" (it is ${JSON.stringify(u.mode)})`);
+    if (!(typeof u.hardLimit === "number" && u.hardLimit > 0 && u.hardLimit <= MAX_HARD_LIMIT)) {
+        throw new Error(`${CONFIG_FILE}: usage.hardLimit must be a number above 0 and at most ${MAX_HARD_LIMIT} (it is ${JSON.stringify(u.hardLimit)}). At 1, sessions run into your account's usage limit and wait for the reset, the orchestrator's too.`);
+    }
+    if (u.mode === "off" && u.softLimit !== undefined)
+        throw new Error(`${CONFIG_FILE}: usage.softLimit does nothing when usage.mode is "off". Remove softLimit, or set usage.mode to "fixed" to throttle at it.`);
     if (!(u.share >= 0))
         throw new Error(`${CONFIG_FILE}: usage.share must be 0 or more`);
     if (!Number.isInteger(u.priority))
