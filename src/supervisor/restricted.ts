@@ -7,6 +7,7 @@ import { assignedVariables, UNKNOWN, walkCommands, expandPath } from "../shell/w
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
 import { execOption, gitSubcommand, isWatched, parseGitArgs } from "../authority/git-args.js";
+import { configFileKeys } from "../git/daemon-git.js";
 
 /**
  * Restricted mode: agents run without the OS sandbox (native Windows, or the owner set
@@ -81,19 +82,14 @@ export function gitRunsPrograms(place: string): string[] {
     return [];
   }
   if (!isDir) return [`${gitdir} is not a folder, so Orchid cannot tell what git there runs`];
+  // Git reads its own config here (configFileKeys): a parser of Orchid's missed `[core] fsmonitor = x`
+  // on the header's line (#317, class 1). Includes are not followed: an include is itself reported.
   for (const f of ["config", "config.worktree"]) {
-    const text = read(path.join(gitdir, f)) ?? "";
-    let section = "";
-    for (const raw of text.split("\n")) {
-      const line = raw.trim();
-      const head = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"(.*)")?\s*\]/.exec(line);
-      if (head) {
-        section = head[2] !== undefined ? `${head[1]}.${head[2]}` : head[1]!;
-        continue;
-      }
-      const kv = /^([A-Za-z][A-Za-z0-9-]*)\s*(=|$)/.exec(line);
-      if (kv && PROGRAM_KEYS.test(`${section}.${kv[1]}=`)) found.push(`${section}.${kv[1]}`);
-    }
+    const file = path.join(gitdir, f);
+    if (read(file) === undefined) continue;
+    const keys = configFileKeys(file);
+    if (keys === undefined) found.push(`${file}, which git cannot read as config`);
+    else for (const k of keys) if (PROGRAM_KEYS.test(`${k}=`)) found.push(k);
   }
   try {
     for (const n of readdirSync(path.join(gitdir, "hooks"))) if (!n.endsWith(".sample")) found.push(`hook ${n}`);

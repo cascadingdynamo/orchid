@@ -52,9 +52,11 @@ const shellWord = (p: string) => `'${p.replace(/'/g, "'\\''")}'`;
  * repository's hook still runs). A promisor remote is a named key too: git that meets a missing
  * object runs its uploadpack, so git aimed at a repository an agent could write never lazy-fetches
  * (NO_LAZY_FETCH in daemon-git.ts). Those are
- * kept out at their source: Orchid's git never takes an agent's `-c` or variables (src/git/agent-git.ts),
- * never reads an agent's git folder (the mirrors and scratch pins of daemon-git.ts and scratch.ts), and
- * its diffs and blames run with `--no-ext-diff` and `--no-textconv` (NO_PROGRAMS). See
+ * kept away from where they would run: Orchid's git never takes an agent's `-c` or variables
+ * (src/git/agent-git.ts), reads an agent's place only through Orchid's mirror (daemon-git.ts) and its
+ * scratch worktrees only pinned (scratch.ts), never goes into a submodule (below), hardens the other
+ * side of every local transport (daemon-git.ts), and its diffs and blames run with `--no-ext-diff`
+ * and `--no-textconv` (NO_PROGRAMS). See
  * docs/decisions/2026-12-08-git-config-agents-control.md.
  *
  * The keys the owner may set for themselves keep the owner's own global value (their global config

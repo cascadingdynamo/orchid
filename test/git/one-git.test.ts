@@ -25,6 +25,74 @@ describe("one way to run git", () => {
     expect(offenders.map(rel)).toEqual([]);
   });
 
+  /**
+   * The check above reads text; this one reads how child_process reaches each file (PR #283 round 3).
+   * A TypeScript AST would be stronger, but the compiler here is the native one (TypeScript 7), which
+   * has no JavaScript API, and some 45 modules start programs (the owner's tools, browsers, claude),
+   * so a short list of modules allowed to import child_process is not feasible. Instead:
+   * - child_process comes in only as named imports, never aliased, a namespace, a default, require() or import();
+   * - an imported function is only ever called, never passed on or renamed (which would hide its calls);
+   * - every call names its program as a literal that is not git, or is one listed here with its reason,
+   *   so a new call that could start git from a variable fails until someone looks at it.
+   */
+  it("starts no program from a variable that could be git, except the calls listed with their reason", () => {
+    const VARIABLE_PROGRAMS: Record<string, string[]> = {
+      // The OS's opener for the dashboard link: open, xdg-open or cmd /c start.
+      "dashboard-link.ts": ["cmd"],
+      // The owner's job and check commands, through their shell.
+      "jobs/exec.ts": ["posixShell("],
+      "maintenance/health.ts": ["posixShell("],
+      // The measured arm's command, the owner's.
+      "measure/grade.ts": ["cmd === \"node\" ? process.execPath : cmd!"],
+      // whoami and icacls on Windows.
+      "setup/env.ts": ["cmd"],
+      // The claude CLI, and which/where to find it.
+      "supervisor/auth.ts": ["claudePath", "cmd"],
+      "update/versions.ts": ["claudePath"],
+      // The update's shell: git goes to spawnGit on the same line.
+      "update/update.ts": ["cmd"],
+      // The keeper starts the daemon: node itself.
+      "cli/app.ts": ["process.execPath"],
+    };
+    // A child_process function passed on as a value, with its reason: the forge CLI's runner (gh, glab).
+    const VALUE_USES: Record<string, string[]> = { "forge/cli.ts": ["const exec = promisify(execFile);"] };
+    const problems: string[] = [];
+    for (const f of files(SRC)) {
+      const name = rel(f);
+      if (name === "git/daemon-git.ts") continue;
+      const text = readFileSync(f, "utf8");
+      // A dynamic import is read as a named one when it is destructured by name (`const { spawn } = await import(...)`).
+      const named = /import\s*\{([^}]*)\}\s*from\s*["'](?:node:)?child_process["'];?|const\s*\{([^}]*)\}\s*=\s*await\s+import\(\s*["'](?:node:)?child_process["']\s*\);?/g;
+      if (/\brequire\(\s*["'](node:)?child_process["']|import\s+(\*\s+as\s+)?\w+\s+from\s+["'](node:)?child_process["']/.test(text) || /\bimport\(\s*["'](node:)?child_process["']/.test(text.replace(named, "").replace(/import\(["']node:child_process["']\)\.\w+/g, ""))) problems.push(`${name}: child_process imported other than by name`);
+      const fns: string[] = [];
+      for (const m of text.matchAll(named)) {
+        for (const b of (m[1] ?? m[2])!.split(",").map((x) => x.trim()).filter((x) => x && !x.startsWith("type "))) {
+          if (/\sas\s|:/.test(b)) problems.push(`${name}: ${b} renames a child_process function`);
+          else fns.push(b);
+        }
+      }
+      const body = text.replace(named, "");
+      for (const fn of fns) {
+        for (const m of body.matchAll(new RegExp(`\\b${fn}\\b(\\s*\\(\\s*([^,)]*))?`, "g"))) {
+          if (m[1] === undefined) {
+            // Named in a comment, a type or prose is fine; as a value (`= fn`, `(fn)`, `fn,`) it would hide its calls.
+            const after = body.slice(m.index + fn.length).trimStart()[0] ?? "";
+            const before = body.slice(0, m.index).trimEnd().slice(-1);
+            if (!",);]}".includes(after) && !"=(,[:?".includes(before)) continue;
+            const line = body.slice(body.lastIndexOf("\n", m.index) + 1, body.indexOf("\n", m.index));
+            if (!/^\s*(\/\/|\*|\/\*)/.test(line) && !/ReturnType<typeof/.test(line) && !(VALUE_USES[name] ?? []).includes(line.trim())) problems.push(`${name}: ${fn} used other than called: ${line.trim()}`);
+            continue;
+          }
+          const first = m[2]!.trim();
+          if (/^["'`]/.test(first)) {
+            if (/^["'`](git|git\.exe)(["'`]|\s)/i.test(first)) problems.push(`${name}: ${fn}(${first}`);
+          } else if (!(VARIABLE_PROGRAMS[name] ?? []).includes(first)) problems.push(`${name}: ${fn}(${first} starts a program from a variable`);
+        }
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
   it("names the base branch in full wherever git is given it", () => {
     // Short names resolve through refs/tags and refs/heads before refs/remotes: an agent's tag or
     // branch could stand in for the base. Exempt: Orchid's own install (update.ts), and the shell

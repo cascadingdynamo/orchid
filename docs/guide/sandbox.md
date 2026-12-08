@@ -132,8 +132,22 @@ name a filter, a textconv or an fsmonitor program, and its `.git` can point anyw
   and its programs (kept as the owner's global config sets them, as is `core.sshCommand`). Its
   diffs, logs, shows and blames run with `--no-ext-diff --no-textconv`. Keys that take a name (filters,
   diff drivers, `remote.<n>.uploadpack`, `url.<base>.insteadOf`, aliases, credential helpers,
-  includes) cannot be overridden; Orchid's git never reads config an agent wrote, so they stay
-  out at their source (src/git/safe.ts).
+  includes) cannot be overridden, so they are kept away from every place where they would run
+  (src/git/safe.ts):
+  - git aimed at an agent's place reads Orchid's mirror of it, never the clone's git folder;
+  - it never goes into a submodule (`submodule.recurse=false`, `--ignore-submodules=all` and the
+    like), whose git folder an agent can write;
+  - a fetch, pull or push whose remote, however it is named (a path, a remote's name, `-c
+    remote.<n>.url`, insteadOf, the remote git picks when none is named), leads into an agents'
+    area is refused unless it goes through the hardened entry below, and every transport to a
+    repository on this machine runs its other side hardened.
+  Known limit: this is narrower than "Orchid's git never reads config an agent wrote". The other
+  side of a hardened fetch from or push into a clone still reads that clone's config; it runs
+  nothing from it, because no filter, diff driver, alias or URL rewrite is used there and gc, hooks
+  and lazy fetch are off.
+- The owner's global config is read as data with every file it includes, `includeIf` too, as git
+  would read it where the command works: the landing check sees an owner alias or `push.default`
+  kept in an included file, and the overrides keep the owner's `core.sshCommand` and signing from one.
 - Git Orchid runs to read an agent's command (the landing check) takes only where that command
   works (`-C`, `--git-dir`, `--work-tree`, `GIT_DIR`, `GIT_WORK_TREE`). Its `-c` settings are read
   as data, never passed to git, and its other options and variables are dropped (#240,

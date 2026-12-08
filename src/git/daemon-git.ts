@@ -160,7 +160,9 @@ export function agentRepoGit(args: string[], { exact, ...options }: ExecFileSync
   const at = subcommandAt(args);
   if (at < 0) throw new Error("agentRepoGit runs a git subcommand.");
   const pack = TRANSPORT[args[at]!];
-  const full = [...agentRepoConfig().flatMap((c) => ["-c", c]), ...args.slice(0, at + 1), ...(pack ? [pack()] : []), ...args.slice(at + 1)];
+  // safe.bareRepository=explicit: git finds no bare repository on its way up from where it runs (a
+  // folder of plain files an agent wrote, whose config git would read); one named explicitly opens.
+  const full = [...[...agentRepoConfig(), "safe.bareRepository=explicit"].flatMap((c) => ["-c", c]), ...args.slice(0, at + 1), ...(pack ? [pack()] : []), ...args.slice(at + 1)];
   const env = { ...(options.env ?? ownEnv()), ...AGENT_REPO_ENV };
   const inv = invocation(full, options.cwd?.toString(), env, { exact }, true);
   return execFileSync("git", inv.args, { stdio: "pipe", ...options, env: inv.env });
@@ -385,6 +387,18 @@ export function ownerGlobalConfig(env: NodeJS.ProcessEnv = process.env, at?: Glo
 export function globalConfigValues(key: string, gitDir?: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const out = (gitDir ? readOwnerGlobal(["--get-all", key], env, { gitDir }) : undefined) ?? readOwnerGlobal(["--get-all", key], env) ?? "";
   return out.split("\0").slice(0, -1);
+}
+
+/**
+ * The keys a config file sets, as git reads them (section and name lower case, a subsection as
+ * written), its includes not followed: for restricted mode's look at what git in a place would run
+ * (#317, class 1: ask git rather than parse its files again). Read as data, outside every project,
+ * with no system or global config. Undefined when git cannot read the file as config.
+ */
+export function configFileKeys(file: string): string[] | undefined {
+  const out = process.platform === "win32" ? outsideProjects(systemReadEnv()) : { cwd: "/", env: { ...systemReadEnv(), GIT_CEILING_DIRECTORIES: "/" } };
+  const r = spawnSync("git", ["config", "--file", file, "--no-includes", "--null", "--name-only", "--list"], { cwd: out.cwd, env: { ...out.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: DEV_NULL }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  return r.status === 0 ? r.stdout.split("\0").filter(Boolean) : undefined;
 }
 
 /**

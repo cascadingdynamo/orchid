@@ -1,9 +1,9 @@
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { execGit, historyCopy, ownerGlobalConfig } from "../../src/git/daemon-git.js";
 import { agentConfig, agentGitOut, agentGitWhere } from "../../src/git/agent-git.js";
-import { safeGitConfig } from "../../src/git/safe.js";
+import { AGENT_GIT_CONFIG, safeGitConfig } from "../../src/git/safe.js";
 import { measureRework } from "../../src/streams/rework.js";
 import { bashPath, git, tempDir, tempRepo } from "../helpers.js";
 
@@ -268,5 +268,35 @@ describe("the owner's global config is read with its includes, where git works (
     expect(args).toContain("commit.gpgSign=true");
     // Elsewhere the includeIf does not match.
     expect(hardened(["status"], env, tempRepo()).join(" ")).toContain("commit.gpgSign=false");
+  });
+});
+
+describe("git Orchid runs for an agent finds no bare repository on its own (#317)", () => {
+  /** A folder of plain files that git would take for a bare repository, whose config names a program. */
+  function plantedBare() {
+    const e = evil();
+    const dir = tempDir();
+    git(dir, "init", "-q", "--bare", "planted");
+    const bare = path.join(dir, "planted");
+    writeFileSync(path.join(bare, "config"), readFileSync(path.join(bare, "config"), "utf8") + `[core]\n\tfsmonitor = ${e.script}\n[alias]\n\tship = push origin HEAD:main\n`);
+    mkdirSync(path.join(bare, "sub"));
+    return { e, bare };
+  }
+
+  it("the fixture: plain git in it opens the planted repository", () => {
+    const { bare } = plantedBare();
+    expect(git(path.join(bare, "sub"), "config", "alias.ship")).toBe("push origin HEAD:main");
+  });
+
+  it("agentRepoGit's probes and the shell walk's premise: safe.bareRepository=explicit", () => {
+    const { e, bare } = plantedBare();
+    const where = agentGitWhere(path.join(bare, "sub"), [], {});
+    expect(agentGitOut(where, ["config", "alias.ship"])).toBeUndefined();
+    expect(agentGitOut(where, ["status"])).toBeUndefined();
+    expect(e.ran()).toBe("");
+    // Agents' own git has it too, so discovery never lands on one the walk in git-repo.ts did not judge.
+    expect(AGENT_GIT_CONFIG).toContainEqual(["safe.bareRepository", "explicit"]);
+    // Named explicitly, it still opens.
+    expect(agentGitOut(agentGitWhere(bare, [{ name: "--git-dir", value: bare }], {}), ["config", "alias.ship"])).toBe("push origin HEAD:main");
   });
 });

@@ -237,7 +237,11 @@ variables or loop in a separate command.
   that leads to a folder that is not a `.git` folder is refused, wherever git would find it from
   the folder it runs in (`git -C gf push`, `cd gf && git status`), and so is `--git-dir` naming
   one. A linked worktree's `.git` file may lead only to the record the main repository keeps for
-  that worktree (src/authority/git-repo.ts). The check finds the repository as git does: a `.git`
+  that worktree (src/authority/git-repo.ts). A `.git` file or link may lead only into the agent's
+  own checkout or its own git folder: one naming the main repository's `.git`, or another place's,
+  would let `git -C <dir> remote set-url` write config that is not the agent's. The walk looks only
+  for `.git` at each folder, so it relies on `safe.bareRepository=explicit` (above): without it git
+  would open a planted bare repository on the way up. The check finds the repository as git does: a `.git`
   folder git would not open (an empty `mkdir .git`) is passed by, a `commondir` is followed, and a
   `.git` file is read with git's exact rules (`gitdir: ../.git ` names `.git `, with the space).
   `mkdir` of a `.git` folder, and writes to `.git ` or `.git.`, are writes into `.git`. Known limit:

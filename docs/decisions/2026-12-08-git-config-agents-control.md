@@ -99,6 +99,29 @@ pointed one of Orchid's worktrees at.
    time, can plant a repository, `.git` folder and all; the check reads only the commands it sees.
    The OS sandbox is what confines the agent's own git.
 
+5. **Round 3 of the PR #283 review** (Part of #317, class 2). Three gaps in "Orchid's git never
+   reads config an agent wrote", each closed by class rather than by case:
+   - The owner's global config was read from `/` without `--includes`, so an alias, `push.default`,
+     `core.sshCommand` or `commit.gpgSign` in an included file was lost and the landing check let
+     `git ship` through. It is now read with `--includes`, `GIT_DIR` pinned to the git folder the
+     command works in (an agent's place rather than Orchid's mirror of it), so `gitdir:`,
+     `onbranch:` and `hasconfig:` conditions match as for the owner's git. Data only.
+   - Git that looks into a submodule starts a child git there with the submodule's own git folder
+     (`.git/modules/<name>`, agent-writable), whose named keys no value overrides. Every git
+     Orchid runs now has `submodule.recurse=false`, `fetch.recurseSubmodules=false`,
+     `push.recurseSubmodules=no`, `diff.ignoreSubmodules=all`, `diff.submodule=short` and
+     `status.submoduleSummary=false`; status, the diffs, log and show get `--ignore-submodules=all`;
+     `git submodule` is refused, and a guard keeps `--recurse-submodules` out of Orchid's source.
+   - A remote named by name (`push evil`, `-c remote.zz.url=<clone> push zz`) reached a clone's
+     receive-pack unhardened. Every transport from execGit now asks git (`remote get-url`,
+     `ls-remote --get-url`, the raw values) for every URL it may reach, the implicit remote
+     included: one in an agents' area is refused, and when every URL is local the other side runs
+     hardened. The shell check also refuses a `.git` file or link leading outside the agent's own
+     checkout and git folder (the main repository's `.git`, another place's). Restricted mode asks
+     git for a place's config keys (`git config --file --no-includes --name-only --list`) rather
+     than parsing them. The claim in docs/guide/sandbox.md is narrowed to what holds: the other
+     side of a hardened transport still reads a clone's config, and runs nothing from it.
+
 ## Not decided here
 
 A local push into a bare repository an agent made (`git push ./plant`) still runs that
@@ -107,7 +130,10 @@ on native Windows nothing confines it until #106. Tracked in #306.
 
 ## Cost
 
-The owner's global ssh and signing settings are read once per daemon and kept until it restarts.
+The owner's global ssh and signing settings, includes and all, are read once per place git works
+in and kept until the daemon restarts (an `includeIf "onbranch:"` is matched against the branch
+checked out at that first read). Orchid's status and diffs show a submodule only as its recorded
+commit, never its work tree's changes.
 Textconv and external diffs never show in Orchid's diffs. The owner's global `core.askPass` is not
 used (`GIT_ASKPASS` is).
 
