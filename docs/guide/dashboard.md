@@ -14,9 +14,10 @@ The design and its reasons are in
 - **The header** is the Orchid icon and the project name, the state button, and health badges:
   the orchestrator's context, stream slots, and only the limits your Claude Code login has. A
   subscription login shows its 5-hour and weekly limits and nothing about API spend, even with
-  `allowApiBilling` on. An API login (an API key, or a cloud provider) shows only its budget: an
-  amber "API budget not set" badge until a spending budget exists
-  ([#142](https://github.com/cascadingdynamo/orchid/issues/142)). A badge turns amber or red when
+  `allowApiBilling` on. API billing (`allowApiBilling` on, and an API login or an API key in
+  Orchid's environment) shows only its budget: this month's spend against `apiBudget.monthlyUsd`,
+  red once reached, or an amber "API budget not set" badge while the budget is 0
+  ([Claude login and billing](setup.md#claude-login-and-billing)). A badge turns amber or red when
   its limit is close or reached; hover it for the details. Orchid reads how you are logged in again
   every 5 minutes, so the badges follow a login change. Gate warning counts, precision,
   recommendations taken and rework stay in `orchid status`.

@@ -13,7 +13,7 @@ import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { LIMIT_RETRY_MS, readingBudget, type SavedReading, type UsageReading } from "../streams/usage.js";
 import { accountFromEnv, type Account } from "../streams/account.js";
-import { apiLine, monthOf, nextMonthStart, recordSpend } from "../streams/spend.js";
+import { apiLine, BILLING_KEY, monthOf, nextMonthStart, recordSpend } from "../streams/spend.js";
 import { loadConfig, type ApiBudget } from "../config.js";
 import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
@@ -145,6 +145,7 @@ const LIMIT_KEY = "usage.limit";
 const HALT_KEY = "halt.alerted";
 /** The API budget stop chat was told, so a restart does not post it again (#142). */
 const BUDGET_KEY = "budget.alerted";
+
 
 /** Over the API budget (#142): whose budget, the month's spend and the budget, in USD. */
 interface BudgetOver {
@@ -419,12 +420,16 @@ export class Supervisor {
       limit: this.limit && this._state !== "paused"
         ? { resumeAt: new Date(this.limit.resumeAt).toISOString(), window: this.limit.window ?? null, pausedTasks: this.limit.pausedTasks, kind: this.limit.kind ?? "usage" }
         : null,
+      // API billing only (#142): this month's spend against the project's budget.
+      api: this.options.billing === "api" ? { spent: this.ledger.apiSpent(monthOf(this.now())), budget: this.apiBudget.monthlyUsd } : null,
     };
   }
 
   /** Start supervising. Recovers from a previous crash, then launches the orchestrator. */
   async start(): Promise<void> {
     this.pauseSeen = isPaused(this.ledger);
+    // For `orchid status`, which runs apart from the supervisor (#142).
+    this.ledger.setSetting(BILLING_KEY, this.options.billing ?? "subscription");
     // A second start replaces the timers, never leaves the first ones running.
     this.stopTimers();
     // Every timer stops itself once the ledger is closed, whoever closed it (src/db/ticks.ts, #178).

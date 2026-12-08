@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
-import { addWorktree, tempRepo } from "../helpers.js";
+import { addWorktree, tempRepo, testProject } from "../helpers.js";
 
 async function orchid(cwd: string, ...argv: string[]) {
   const out: string[] = [];
@@ -204,5 +204,15 @@ describe("orchid CLI", () => {
     const outside = addWorktree(repo, "wt-outside");
     expect((await orchid(repo, "stream", "update", "s2", "--worktree", outside)).code).toBe(0);
     expect((await orchid(repo, "stream", "update", "s1", "--worktree", path.join(places, "s1"))).code).toBe(0);
+  });
+
+  it("says this month's API spend in status for API billing only (#142)", async () => {
+    const repo = tempRepo();
+    const { ledger } = testProject(repo);
+    ledger.addApiSpent(new Date().toISOString().slice(0, 7), 4.5);
+    ledger.setSetting("billing.kind", "subscription");
+    expect((await orchid(repo, "status")).out).not.toContain("API $");
+    ledger.setSetting("billing.kind", "api");
+    expect((await orchid(repo, "status")).out).toContain("API $4.50 of $0 this month.");
   });
 });

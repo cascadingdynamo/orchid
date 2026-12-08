@@ -1,3 +1,4 @@
+import type { ApiBudget } from "../config.js";
 import type { Ledger } from "../ledger/ledger.js";
 import type { Account } from "./account.js";
 
@@ -56,4 +57,12 @@ export function usd(n: number, cents = false): string {
 /** The one way spend against a budget is said: "API $12.40 of $50 this month". */
 export function apiLine(spent: number, budget: number): string {
   return `API ${usd(spent, true)} of ${usd(budget)} this month`;
+}
+
+/** How the supervisor's sessions bill, as it last started, for readers apart from it (`orchid status`). */
+export const BILLING_KEY = "billing.kind";
+
+/** `orchid status`'s line for API billing; nothing for a subscription. */
+export function apiStatusLines(ledger: Ledger, budget: ApiBudget, now = Date.now()): string[] {
+  return ledger.getSetting(BILLING_KEY) === "api" ? [`${apiLine(ledger.apiSpent(monthOf(now)), budget.monthlyUsd)}.`] : [];
 }

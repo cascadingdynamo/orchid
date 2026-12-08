@@ -1,3 +1,4 @@
+import { apiLine } from "../streams/spend.js";
 import { modeBadge } from "../authority/sandbox.js";
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
@@ -66,7 +67,9 @@ export interface SupervisorControl {
     compactions: number;
     queuedMessages: number;
     turnActive?: boolean;
-    limit?: { resumeAt: string; window: string | null; pausedTasks: string[] } | null;
+    limit?: { resumeAt: string; window: string | null; pausedTasks: string[]; kind?: "usage" | "budget" } | null;
+    /** API billing only: this month's spend and the budget (#142). */
+    api?: { spent: number; budget: number } | null;
   };
   on(listener: SupervisorListener): void;
   /** The ticket lets Discord acknowledge the message; a supervisor without one gets 👀 only. */
@@ -76,6 +79,8 @@ export interface SupervisorControl {
   resume(): Promise<void>;
   /** Why it is halted and how to fix it, while it is. */
   readonly haltReason?: string;
+  /** While stopped for the API budget: why a resume does not start it (#142). */
+  readonly budgetReason?: string;
   /** Idle was turned on or off: tell the orchestrator now instead of at the next tick. */
   noticeIdle?(): void;
 }
@@ -842,6 +847,7 @@ export class ControlBot {
   private queuedLine(): string {
     const st = this.options.supervisor?.status();
     if (!st) return "";
+    if (st.limit?.kind === "budget") return `Queued: Orchid is stopped at the API budget. The orchestrator reads this after /orchid resume, or at the new month <t:${Math.round(Date.parse(st.limit.resumeAt) / 1000)}:R>.`;
     if (st.limit) return `Queued: the usage limit is reached. The orchestrator reads this when it resets <t:${Math.round(Date.parse(st.limit.resumeAt) / 1000)}:R>.`;
     if (st.state === "paused") return "Queued: Orchid is paused. The orchestrator reads this after /orchid resume.";
     if (st.state === "halted" || st.state === "stopped") return "Queued: the orchestrator is stopped. It reads this after /orchid resume.";
@@ -1830,6 +1836,9 @@ export class ControlBot {
             return reply("✅ Pause lifted", { ephemeral: true });
           case "trying":
             return reply("Trying now. If the usage limit has not reset, Orchid will pause again and say when.");
+          // Still over the API budget: the amount and the key to raise are the answer (#142).
+          case "over-budget":
+            return reply(sup?.budgetReason ?? "Still over the API budget; the reason is in #alerts.");
           case "resumed":
             return reply("Resumed.");
         }
@@ -2152,13 +2161,17 @@ export class ControlBot {
     const sup = this.options.supervisor?.status();
     if (sup) {
       const ctx = sup.context ? `${Math.round(sup.context.fraction * 100)}% context` : "context unknown";
-      if (sup.limit) {
+      if (sup.limit?.kind === "budget") {
+        const sec = Math.round(Date.parse(sup.limit.resumeAt) / 1000);
+        lines.push(`Orchestrator: **stopped at the API budget** until <t:${sec}:f> (<t:${sec}:R>); raise the budget and /orchid resume to start sooner.`);
+      } else if (sup.limit) {
         const sec = Math.round(Date.parse(sup.limit.resumeAt) / 1000);
         const paused = sup.limit.pausedTasks.length ? ` Paused tasks: ${sup.limit.pausedTasks.join(", ")}.` : "";
         lines.push(`Orchestrator: **waiting for the usage limit**. Resumes <t:${sec}:f> (<t:${sec}:R>); /orchid resume tries now.${paused}`);
       } else {
         lines.push(`Orchestrator: **${sup.state}**, ${ctx}, ${sup.compactions} compaction(s) this session${sup.queuedMessages ? `, ${sup.queuedMessages} message(s) queued` : ""}.`);
       }
+      if (sup.api) lines.push(`${apiLine(sup.api.spent, sup.api.budget)}.`);
     } else {
       lines.push("No supervisor running.");
     }
