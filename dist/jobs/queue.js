@@ -104,20 +104,24 @@ export class JobQueue {
     db;
     probe;
     now;
+    platform;
     constructor(file = defaultJobsDbPath(), options = {}) {
         if (file !== ":memory:")
             mkdirSync(path.dirname(file), { recursive: true });
-        this.db = new Database(file);
-        this.db.pragma("journal_mode = WAL");
-        this.db.pragma("busy_timeout = 10000");
-        this.db.exec(SCHEMA);
-        for (const [table, column, type] of ADDED_COLUMNS) {
-            const cols = this.db.prepare(`PRAGMA table_info(${table})`).all();
-            if (!cols.some((c) => c.name === column))
-                this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-        }
+        this.db = new Database(file, { busyTimeoutMs: 10000 });
+        // One write transaction, checked inside: several processes may open an old file at once,
+        // and the second must see the first one's columns instead of adding them again.
+        this.db.transaction(() => {
+            this.db.exec(SCHEMA);
+            for (const [table, column, type] of ADDED_COLUMNS) {
+                const cols = this.db.prepare(`PRAGMA table_info(${table})`).all();
+                if (!cols.some((c) => c.name === column))
+                    this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+            }
+        }).immediate();
         this.probe = options.probe ?? osProcessProbe;
         this.now = options.now ?? (() => new Date());
+        this.platform = options.platform ?? process.platform;
     }
     close() {
         this.db.close();
@@ -138,9 +142,9 @@ export class JobQueue {
      * Take a slot if this job is first in line for its pool and a slot is free.
      * Runs as one BEGIN IMMEDIATE transaction, so two processes never take the same slot.
      *
-     * Memory: the job waits while free memory is below its kind's `minFreeMb`, or, while any other
-     * job on the machine is running, below the kind's recorded peak plus headroom. With nothing
-     * running it starts as before, so a peak measured too high can slow the queue but never stop it.
+     * Memory: the job waits while free memory is below its kind's `minFreeMb`, or, while another job
+     * of its pool is running, below the kind's recorded peak plus headroom (not on macOS; see
+     * `memoryNeed`). With nothing of its pool running it starts as before, so a peak measured too high can slow the queue but never stop it.
      * A kind with no recorded peak waits only for `minFreeMb`. The pool's slots stay the ceiling.
      */
     tryAcquire(id, options = {}) {
@@ -167,7 +171,7 @@ export class JobQueue {
             const waiting = rows.filter((r) => r.state === "waiting").sort((a, b) => compareJobs(a, b, medians));
             if (waiting[0]?.id !== id)
                 return hold(null);
-            const need = this.memoryNeed(me.kind, options);
+            const need = this.memoryNeed(me.kind, options, running > 0);
             if (need && this.probe.freeMb() < need)
                 return hold(`waiting for ${formatMb(need)} free`);
             this.db.prepare("UPDATE jobs SET state = 'running', started_at = ?, wait_reason = NULL WHERE id = ?").run(this.now().toISOString(), id);
@@ -176,10 +180,12 @@ export class JobQueue {
         return take.immediate();
     }
     /** The free memory, in MB, this kind needs now; 0 when it need not wait for any. */
-    memoryNeed(kind, options) {
+    memoryNeed(kind, options, poolBusy) {
         const floor = options.minFreeMb ?? 0;
-        const busy = this.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state = 'running'").get().n > 0;
-        const peak = busy ? this.peakMb(kind) : undefined;
+        // macOS's free memory counts only free pages (cache counts as used), so measured peaks would
+        // hold nearly every second job: there a kind waits only for its minFreeMb, as with no history.
+        const measured = poolBusy && this.platform !== "darwin";
+        const peak = measured ? this.peakMb(kind) : undefined;
         return Math.max(floor, peak === undefined ? 0 : peak + (options.headroomMb ?? DEFAULT_HEADROOM_MB));
     }
     /** The kind's recorded peak memory: the highest over its last few measured runs, or undefined. */
