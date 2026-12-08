@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.0 - 2026-12-08
+
+### Breaking
+
+- **usage:** Pacing off switch, higher hard limit, spend-until-reset, and naming what holds work back (#232) (#245) (29e9430)
+
+### Added
+
+- **docs:** Warn when an area is more than three reads from the entry file (#101) (#207) (3d096c8)
+- **measure:** Harness measurement tooling and task fixtures (#107, part A) (#214) (c13d2f5)
+- **spikes:** Short exploration tasks that never land, with shared artifacts (#136) (#212) (ee1d1f5)
+- **billing:** API billing with a monthly spending budget (#142) (#215) (732fd74)
+- **dashboard:** Optional LAN dashboard with login and an off switch (#163) (#236) (563604c)
+
+### Fixed
+
+- **account:** Supervisors under the daemon reach the account database (#216) (#220) (3179c4a)
+- **macos:** Make the macOS test jobs pass (#217) (#219) (38cfb6c)
+- **authority:** Hide a custom account database from agents (#221) (#225) (fe6758e)
+- **authority:** Windows long paths, .exe names and system git config (#180) (#183) (9552793)
+- **billing:** Close the turn-end spend window, exact tests, plain alerts (#223) (#227) (cf6a14e)
+- **share:** Scan stubbed zips with trailing bytes and unknown tar types (#222) (#224) (f441cfb)
+- **git:** Keep the no-hooks folder where agents can't write (#184) (#238) (1141150)
+
 ## 0.3.0 - 2026-12-08
 
 ### Added
