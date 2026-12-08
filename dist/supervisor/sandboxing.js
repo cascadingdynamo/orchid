@@ -2,6 +2,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage } from "../authority/index.js";
 import { backupNow, clonePlaces, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
+import { latestSnapshots } from "../backup/index.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
 import { ensureOrchestratorPlace } from "../git/admin.js";
 import { lastVerified } from "../authority/real-base.js";
@@ -31,20 +32,23 @@ export function prepareSandbox(root, config, support, ledger, env = process.env)
 export const WRITING_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"];
 export function before(root, place, config, onError) {
     try {
-        const snap = backupNow(root, place, { maxFileMb: config.backups.maxFileMb });
+        // Read fresh for every command: the destructive-command checks judge against it.
+        const head = worktreeHead(root, place);
+        // One listing of the latest snapshots serves every place in this pass (#193).
+        const latest = latestSnapshots(root);
+        const snap = backupNow(root, place, { maxFileMb: config.backups.maxFileMb, head, latest });
         // Every other agent's place too (unchanged ones store nothing): agents share one sandbox, so one
         // can delete another's place; what it held a moment before is kept.
         for (const other of clonePlaces(root).values()) {
             if (path.resolve(other) === path.resolve(place))
                 continue;
             try {
-                snapshotWorktree(root, other, { maxFileMb: config.backups.maxFileMb });
+                snapshotWorktree(root, other, { maxFileMb: config.backups.maxFileMb, latest });
             }
             catch (err) {
                 onError(err);
             }
         }
-        const head = worktreeHead(root, place);
         // Commits and branches are read where they are: the clone (through its mirror), or the main repository.
         const repo = agentPlaceOf(place) ? place : root;
         return { state: gitWorkState(repo, { head, branch: worktreeBranch(place), changed: snap ? snapshotChanges(root, snap.commit) : [] }), snapshot: snap?.ref };

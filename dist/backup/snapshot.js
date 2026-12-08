@@ -1,5 +1,5 @@
 import { agentPlaceOf, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, RECEIVE_PACK, syncMirror } from "../git/daemon-git.js";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 export const DEFAULT_BACKUPS = { retentionDays: 14, intervalMinutes: 5, maxFileMb: 20 };
 export function backupsConfig(raw, file) {
@@ -131,24 +131,36 @@ export function saveTips(root, now = new Date()) {
     writeFileSync(tipsFile(root), JSON.stringify({ ...saved, ...current }));
     return changed.length;
 }
+/** Every worktree's latest snapshot, by key (taken at or before `before`), from one git: what a pass over several places shares. */
+export function latestSnapshots(root, before = Infinity, key) {
+    const out = new Map();
+    if (!existsSync(backupDir(root)))
+        return out;
+    const lines = bgit(root, ["for-each-ref", "--format=%(objectname) %(tree) %(refname)", key ? `refs/snapshots/${key}/` : "refs/snapshots/"]);
+    for (const l of lines ? lines.split("\n") : []) {
+        const [commit, tree, ref] = l.split(" ");
+        const parts = ref.split("/");
+        const at = fromStamp(parts.at(-1).replace(/-\d+$/, ""));
+        if (!(at <= before) || parts.length !== 4)
+            continue;
+        const k = parts[2];
+        const seen = out.get(k);
+        // Same second: the later -n suffix wins, as the sort by name did.
+        if (!seen || at > seen.at || (at === seen.at && suffix(ref) > suffix(seen.ref)))
+            out.set(k, { ref: ref, commit: commit, tree: tree, at });
+    }
+    return out;
+}
+const suffix = (ref) => Number(/-(\d+)$/.exec(ref)?.[1] ?? 1);
 /** The latest snapshot ref of a worktree, with its tree. */
 export function latestSnapshot(root, key, before = Infinity) {
-    if (!existsSync(backupDir(root)))
-        return undefined;
-    const out = bgit(root, ["for-each-ref", "--format=%(objectname) %(refname)", `refs/snapshots/${key}/`]);
-    const all = (out ? out.split("\n") : [])
-        .map((l) => {
-        const [commit, ref] = l.split(" ");
-        return { ref: ref, commit: commit, at: fromStamp(ref.split("/").pop()) };
-    })
-        .filter((s) => s.at <= before)
-        .sort((a, b) => a.at - b.at);
-    return all.at(-1);
+    return latestSnapshots(root, before, key).get(key);
 }
 /**
  * Snapshot a worktree's files into backup.git: its HEAD commit (fetched in) as the parent, the
  * working tree, untracked files that are not ignored included, as the tree. Skipped when the tree
  * is the same as the last snapshot's, unless `force` (an undo point always gets its own ref).
+ * An unchanged worktree costs two git (ls-files, add); the head is read only to store a commit.
  */
 export function snapshotWorktree(root, worktree, options = {}) {
     if (!existsSync(worktree))
@@ -156,20 +168,11 @@ export function snapshotWorktree(root, worktree, options = {}) {
     ensureBackup(root);
     const now = options.now ?? new Date();
     const key = worktreeKey(worktree);
-    // saveTips copies every branch tip in first; a detached HEAD on a commit no branch holds has no parent here.
-    let head = worktreeHead(root, worktree);
-    if (head) {
-        try {
-            bgit(root, ["cat-file", "-e", `${head}^{commit}`]);
-        }
-        catch {
-            head = undefined;
-        }
-    }
     // A persistent index per worktree keeps `add -A` fast (git reuses the stat data of unchanged files).
     const indexDir = path.join(backupDir(root), "orchid-index");
     mkdirSync(indexDir, { recursive: true });
-    const work = { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: path.join(indexDir, key) };
+    const index = path.join(indexDir, key);
+    const work = { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: index };
     const max = (options.maxFileMb ?? DEFAULT_BACKUPS.maxFileMb) * 1024 * 1024;
     const candidates = bgit(root, ["ls-files", "-z", "--others", "--modified", "--exclude-standard"], work)
         .split("\0")
@@ -185,19 +188,51 @@ export function snapshotWorktree(root, worktree, options = {}) {
     });
     // The worktree's own .git file and nested repositories' .git are not work to keep.
     bgit(root, ["add", "-A", "--", ".", ":(exclude).git", ...skipped.map((f) => `:(exclude,literal)${f}`)], work);
-    const tree = bgit(root, ["write-tree"], work);
-    const last = latestSnapshot(root, key);
-    if (last && !options.force && bgit(root, ["rev-parse", `${last.commit}^{tree}`]) === tree) {
+    const tree = indexTree(root, index, work);
+    const last = options.latest ? options.latest.get(key) : latestSnapshot(root, key);
+    if (last && !options.force && last.tree === tree) {
         return { ref: last.ref, commit: last.commit, tree, skipped, stored: false };
+    }
+    // saveTips copies every branch tip in first; a detached HEAD on a commit no branch holds has no parent here.
+    let head = options.head ?? worktreeHead(root, worktree);
+    if (head) {
+        try {
+            bgit(root, ["cat-file", "-e", `${head}^{commit}`]);
+        }
+        catch {
+            head = undefined;
+        }
     }
     const message = [`snapshot ${worktree} ${now.toISOString()}${options.label ? ` (${options.label})` : ""}`, ...(skipped.length ? ["", `Left out (over ${options.maxFileMb ?? DEFAULT_BACKUPS.maxFileMb} MB): ${skipped.join(", ")}`] : [])].join("\n");
     const commit = bgit(root, ["commit-tree", tree, ...(head ? ["-p", head] : []), "-m", message], { GIT_AUTHOR_NAME: "Orchid", GIT_AUTHOR_EMAIL: "orchid@localhost", GIT_COMMITTER_NAME: "Orchid", GIT_COMMITTER_EMAIL: "orchid@localhost" });
-    let at = stamp(now);
-    let ref = `refs/snapshots/${key}/${at}`;
-    for (let n = 2; refExists(root, ref); n++)
-        ref = `refs/snapshots/${key}/${at}-${n}`;
-    bgit(root, ["update-ref", ref, commit]);
-    return { ref, commit, tree, skipped, stored: true };
+    const at = stamp(now);
+    // Created only where no ref is yet (an empty old value): a second snapshot in the same second takes the next -n.
+    for (let n = 1;; n++) {
+        const ref = n === 1 ? `refs/snapshots/${key}/${at}` : `refs/snapshots/${key}/${at}-${n}`;
+        try {
+            bgit(root, ["update-ref", ref, commit, ""]);
+            return { ref, commit, tree, skipped, stored: true };
+        }
+        catch (err) {
+            if (n >= 50 || !refExists(root, ref))
+                throw err;
+        }
+    }
+}
+/** The tree of a snapshot index: write-tree, or its last answer while the index file is unchanged (see indexTrees). */
+function indexTree(root, index, work) {
+    const before = indexStamp(index);
+    const hit = indexTrees.get(index);
+    if (before && hit?.stamp === before)
+        return hit.tree;
+    const tree = bgit(root, ["write-tree"], work);
+    // write-tree may rewrite the index (its cached trees): stamped after.
+    const after = indexStamp(index);
+    if (after)
+        indexTrees.set(index, { stamp: after, tree });
+    else
+        indexTrees.delete(index);
+    return tree;
 }
 function refExists(root, ref) {
     try {
@@ -228,6 +263,12 @@ export function pruneBackups(root, retentionDays, now = new Date()) {
         return 0;
     bgit(root, ["update-ref", "--stdin"], {}, old.map((r) => `delete ${r}\n`).join(""));
     bgit(root, ["gc", "-q", "--prune=now"]);
+    // gc deleted what no ref names: blobs and trees the snapshot indexes may still list for files
+    // unchanged since (add skips them by their stat data), so write-tree would fail on them. The
+    // indexes start again (the next add of each worktree hashes every file once), and so do the
+    // cached trees.
+    rmSync(path.join(backupDir(root), "orchid-index"), { recursive: true, force: true });
+    indexTrees.clear();
     return old.length;
 }
 /** Write a snapshot's files back into `worktree` (made again when it was deleted). Files it lacks are left alone. */
@@ -288,20 +329,8 @@ export function snapshotKeys(root) {
 }
 /** What a snapshot holds that its HEAD does not: modified (M), deleted (D) and new, never committed (A). */
 export function snapshotChanges(root, commit) {
-    let parent = "";
-    try {
-        parent = bgit(root, ["rev-parse", "--verify", "-q", `${commit}^`]);
-    }
-    catch {
-        parent = "";
-    }
-    const out = parent
-        ? bgit(root, ["diff-tree", "-r", "--no-renames", "--name-status", parent, commit])
-        : bgit(root, ["ls-tree", "-r", "--name-only", commit])
-            .split("\n")
-            .filter(Boolean)
-            .map((p) => `A\t${p}`)
-            .join("\n");
+    // One git: against its parent, or (--root) every file added when it has none.
+    const out = bgit(root, ["diff-tree", "-r", "--no-renames", "--no-commit-id", "--name-status", "--root", commit]);
     return (out ? out.split("\n") : []).map((l) => {
         const [s, p] = l.split("\t");
         return { path: p, status: (s === "D" ? "D" : s === "A" ? "A" : "M") };
@@ -354,14 +383,93 @@ function cloneTips(root, key, place) {
     catch {
         return {};
     }
-    const lines = execGit(["--git-dir", mirror, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"], { encoding: "utf8" }).trim();
+    const lines = listRefs(mirror, ["refs/heads"], () => execGit(["--git-dir", mirror, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"], { encoding: "utf8" }).trim());
     return Object.fromEntries((lines ? lines.split("\n") : []).map((l) => l.split(" ")).map(([sha, ref]) => [`refs/places/${key}/${ref.slice(5)}`, sha]));
 }
 /** Every branch and tag tip of the main repository now, and every branch of the agents' clones. */
 export function currentTips(root) {
-    const lines = execGit(["-C", root, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"], { encoding: "utf8" }).trim();
+    const lines = listRefs(path.join(root, ".git"), ["refs/heads", "refs/tags"], () => execGit(["-C", root, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"], { encoding: "utf8" }).trim());
     const out = Object.fromEntries((lines ? lines.split("\n") : []).map((l) => l.split(" ")).map(([sha, ref]) => [ref, sha]));
     for (const [key, place] of clonePlaces(root))
         Object.assign(out, cloneTips(root, key, place));
     return out;
+}
+/**
+ * Git processes are the cost of a snapshot (#284, #193): every agent command snapshots every
+ * place, each git a synchronous spawn that blocks the daemon, and slow to start on Windows. Two
+ * caches spare the git whose answer cannot have changed. Both live in this process's memory only,
+ * and both are checked against the files git itself writes, so a change made by anyone (another
+ * Orchid process, the owner's git, an agent's git in its clone) is seen:
+ *
+ * - `refLists`: a repository's `for-each-ref` output (the main repository's branches and tags, a
+ *   mirror's branches), kept with a stamp of its ref files (HEAD, packed-refs, the loose refs
+ *   asked for, reftable): size, mtime and inode of each. Git writes a ref by renaming a lock file
+ *   over it, so every ref write changes the stamp; any difference asks git again. It feeds only
+ *   saveTips and currentTips (what backup.git keeps), never a permission check: the head the
+ *   destructive-command checks use is read fresh for each command (src/supervisor/sandboxing.ts).
+ * - `indexTrees`: the tree `write-tree` gave for a snapshot index, kept with the index file's
+ *   stamp (size, mtime, inode and git's own checksum at its end). `add -A` runs every time and
+ *   rewrites the index whenever the worktree differs from it, so an unchanged stamp means the same
+ *   tree. Dropped, with the indexes themselves, when pruneBackups lets git delete objects.
+ */
+const refLists = new Map();
+const indexTrees = new Map();
+/** A stamp of the ref files in `gitdir` that `prefixes` (refs/heads, refs/tags) can live in. */
+function refsStamp(gitdir, prefixes) {
+    const parts = [];
+    const walk = (p) => {
+        try {
+            const s = lstatSync(p);
+            parts.push(`${p}:${s.mtimeMs}:${s.size}:${s.ino}`);
+            if (s.isDirectory())
+                for (const n of readdirSync(p).sort())
+                    walk(path.join(p, n));
+        }
+        catch {
+            parts.push(`${p}:-`);
+        }
+    };
+    for (const f of ["HEAD", "packed-refs", "reftable", ...prefixes])
+        walk(path.join(gitdir, f));
+    return parts.join("|");
+}
+/** `list()` (a for-each-ref of `prefixes` in `gitdir`), or its last answer when no ref file there changed. */
+function listRefs(gitdir, prefixes, list) {
+    const key = `${gitdir}\0${prefixes.join(" ")}`;
+    const stamp = refsStamp(gitdir, prefixes);
+    const hit = refLists.get(key);
+    if (hit && hit.stamp === stamp)
+        return hit.lines;
+    const lines = list();
+    // Stamped before git ran: a ref written while it ran makes the next call ask again.
+    refLists.set(key, { stamp, lines });
+    return lines;
+}
+/** A stamp of an index file: its size, mtime, inode and the checksum git writes at its end. Undefined when there is none to trust. */
+function indexStamp(file) {
+    let fd;
+    try {
+        fd = openSync(file, "r");
+        const s = fstatSync(fd);
+        if (s.size < 64)
+            return undefined;
+        const tail = Buffer.alloc(32);
+        readSync(fd, tail, 0, 32, s.size - 32);
+        // index.skipHash (feature.manyFiles) writes no checksum: then the stamp is not enough.
+        if (tail.subarray(12).every((b) => b === 0))
+            return undefined;
+        return `${s.size}:${s.mtimeMs}:${s.ino}:${tail.toString("hex")}`;
+    }
+    catch {
+        return undefined;
+    }
+    finally {
+        if (fd !== undefined)
+            closeSync(fd);
+    }
+}
+/** Forget every cached answer (tests; and pruneBackups, which lets git delete objects). */
+export function forgetGitCaches() {
+    refLists.clear();
+    indexTrees.clear();
 }
