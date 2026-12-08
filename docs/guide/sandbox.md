@@ -117,7 +117,8 @@ name a filter, a textconv or an fsmonitor program, and its `.git` can point anyw
 | WSL2 | Sandboxed, as Linux. `wsl -l -v` must show VERSION 2. Keep the project on WSL's own disk (not under /mnt/c) and install Claude Code inside WSL. |
 
 A refused start prints its reason and both ways forward on every `orchid supervise`, and the last
-line says nothing runs until you fix it and restart (with Discord: `/orchid resume`).
+line says nothing runs until you fix it and restart (with Discord: `/orchid resume`, which answers
+with the reason again while the cause still holds).
 
 ### Restricted mode (no operating system sandbox)
 

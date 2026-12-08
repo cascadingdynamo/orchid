@@ -54,7 +54,7 @@ describe("the agent sandbox in the supervisor", () => {
     expect(t.alerts.filter((a) => a.startsWith("Not starting agents"))).toHaveLength(1);
     expect(t.alerts[0]).toContain("Then send /orchid resume.");
     await t.supervisor.stop();
-    const again = new Supervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner, idleCheckMs: 50, resumeHow: "restart orchid supervise" });
+    const again = new Supervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner, idleCheckMs: 50, terminal: true });
     const alerts: string[] = [];
     again.on({ alert: (a) => alerts.push(a) });
     await again.start();

@@ -140,6 +140,27 @@ describe("daemon", () => {
     }
     expect(runner.sessions).toHaveLength(0);
   });
+
+  it("answers /orchid resume with the reason and fix while the halt's cause still holds, not \"Resumed.\" (#111)", async () => {
+    const a = tempRepo();
+    const client = new FakeChatClient({ inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" }, ["tasks"]);
+    const runner = new FakeSessionRunner();
+    runner.support = { supported: false, missing: [], reason: "Claude Code has no sandbox on native Windows (it needs WSL2)" };
+    const daemon = await startDaemon({ projects: [{ name: "app", root: a }], runner, chat: { client, ownerId: OWNER }, pollMs: 0, watchMs: 0, log: () => {} });
+    try {
+      const told = () => client.inChannel("alerts").filter((m) => m.content.includes("Not starting agents")).length;
+      const before = told();
+      const replies = await client.command("resume", OWNER);
+      expect(replies.join("\n")).not.toContain("Resumed");
+      expect(replies.join("\n")).toContain("Not starting agents: Claude Code has no sandbox on native Windows");
+      expect(replies.join("\n")).toContain("agentSandbox.required");
+      // The reply is the answer: no second notice in #alerts.
+      expect(told()).toBe(before);
+      expect(daemon.projects[0]!.supervisor!.state).toBe("halted");
+    } finally {
+      await daemon.stop();
+    }
+  });
 });
 
 describe("loadProjects", () => {

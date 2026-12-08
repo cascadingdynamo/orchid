@@ -202,7 +202,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const supervisor =
       entry.supervise === false
         ? undefined
-        : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable, env: agents ? { [SOCKET_VAR]: agents.path } : undefined, resumeHow });
+        : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable, env: agents ? { [SOCKET_VAR]: agents.path } : undefined, terminal: !options.chat });
     let bot: ControlBot | undefined;
     if (options.chat) {
       // The bot finds its channels by saved id, and creates or recreates what is missing, with
