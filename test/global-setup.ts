@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statfsSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { mainRepoRoot } from "../src/git/worktrees.js";
@@ -108,6 +108,11 @@ export function isolateEnv(env: NodeJS.ProcessEnv, sandbox: string): NodeJS.Proc
   env.HOME = path.join(sandbox, "home");
   env.USERPROFILE = env.HOME;
   mkdirSync(env.HOME, { recursive: true });
+  // The suite's own temp folder (#196): every temp repo, and the tsx cache of each orchid child
+  // process (os.tmpdir()/tsx-<uid>, never cleaned by tsx), lives here and goes at teardown.
+  const tmp = path.join(sandbox, "tmp");
+  mkdirSync(tmp, { recursive: true });
+  env.TMPDIR = env.TMP = env.TEMP = tmp;
   env[SANDBOX_VAR] = sandbox;
   return env;
 }
@@ -147,11 +152,31 @@ function sweepStaleSandboxes(tmp: string, now = Date.now()): void {
 }
 
 /**
+ * Free space the suite asks of its temp folder before it starts (#196). A full run measured about
+ * 12 MB at its peak (sampled once a second); the rest is room for a run alongside and for whatever
+ * else shares the folder.
+ */
+export const SUITE_TEMP_MB = 256;
+
+/**
+ * Why the suite can't run in `tmp`, or undefined. A temp folder nearly full (a small tmpfs /tmp)
+ * failed a dozen unrelated tests with "database or disk is full", "disk I/O error" or ENOSPC from
+ * git, some runs and not others (#196): the run now stops first and says why.
+ */
+export function tempSpaceProblem(tmp: string, needMb = SUITE_TEMP_MB, stats: { bavail: number; bsize: number } = statfsSync(tmp)): string | undefined {
+  const freeMb = Math.floor((stats.bavail * stats.bsize) / 1024 / 1024);
+  if (freeMb >= needMb) return undefined;
+  return `The temp folder ${tmp} has ${freeMb} MB free, and the test suite needs about ${needMb} MB there. Free some space in it (tsx's cache, ${path.join(tmp, "tsx-*")}, can go), or point TMPDIR at a folder with room.`;
+}
+
+/**
  * A run killed before its teardown leaves its sandbox behind; the next run removes the ones a day
  * old or more (#178), never a sandbox a run going on now may still use.
  */
 export default function setup(): () => void {
   sweepStaleSandboxes(os.tmpdir());
+  const short = tempSpaceProblem(os.tmpdir());
+  if (short) throw new Error(short);
   const sandbox = prepare(process.env, true);
   return () => rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

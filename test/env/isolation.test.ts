@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { orchidEnvFile } from "../../src/setup/env.js";
 import { userReleaseFile } from "../../src/release/omit.js";
-import { canonical, isolateEnv, isProtected, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, SANDBOX_VAR } from "../global-setup.js";
+import { canonical, isolateEnv, isProtected, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, SANDBOX_VAR, tempSpaceProblem } from "../global-setup.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
 const temps: string[] = [];
@@ -30,6 +30,22 @@ describe("isolateEnv and protectedPaths", () => {
     expect(env.HOME).toBe(path.join(sandbox, "home"));
     expect(env.USERPROFILE).toBe(env.HOME);
     expect(existsSync(env.HOME!)).toBe(true);
+  });
+
+  it("gives the suite its own temp folder, removed with the sandbox (#196)", () => {
+    const sandbox = temp();
+    const env: NodeJS.ProcessEnv = { TMPDIR: "/real-tmp", TMP: "/real-tmp", TEMP: "/real-tmp", HOME: "/home/u" };
+    isolateEnv(env, sandbox);
+    for (const k of ["TMPDIR", "TMP", "TEMP"]) expect(env[k], k).toBe(path.join(sandbox, "tmp"));
+    expect(existsSync(env.TMPDIR!)).toBe(true);
+  });
+
+  it("stops the run with a plain reason when the temp folder is nearly full (#196)", () => {
+    const mb = 1024 * 1024;
+    expect(tempSpaceProblem("/t", 256, { bavail: 300, bsize: mb })).toBeUndefined();
+    expect(tempSpaceProblem("/t", 256, { bavail: 200, bsize: mb })).toBe(
+      `The temp folder /t has 200 MB free, and the test suite needs about 256 MB there. Free some space in it (tsx's cache, ${path.join("/t", "tsx-*")}, can go), or point TMPDIR at a folder with room.`,
+    );
   });
 
   it("guards the real home's state, the parent's ORCHID_* files and its project ledger", () => {
