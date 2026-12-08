@@ -1,9 +1,9 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
-import { execOption, GIT_COMMANDS, gitSubcommand, parseGitArgs } from "./git-args.js";
+import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs } from "./git-args.js";
 import { shellWriteProblem } from "./paths.js";
 import { real, tryReal, UnresolvablePath } from "./real-path.js";
 /**
@@ -30,6 +30,12 @@ const EXEC_KEYS = [
     /^(difftool|mergetool|sendemail|web|browser|man)\./,
     // A template folder's hooks are copied into every repository init or clone makes.
     /^init\.templatedir$/,
+    // `submodule.<name>.update = !cmd` runs the command on `git submodule update`.
+    /^submodule\..*\.update$/,
+    /^lfs\.(extension|customtransfer|standalonetransferagent)/,
+    /^help\.browser$/,
+    // Not a program, but a file git writes the cookies to.
+    /^http\.(.+\.)?cookiefile$/,
 ];
 const execKey = (key) => EXEC_KEYS.some((re) => re.test(key.toLowerCase()));
 /** `safe.*` decides which repositories git trusts; agents' git runs with safe.bareRepository=explicit (src/git/safe.ts, #164). */
@@ -40,6 +46,18 @@ const RELATIVE_WORKTREE = "A relative core.worktree is read from the repository'
 const absolute = (p) => path.isAbsolute(p) || /^~/.test(p);
 /** Variables that make git run a program, read other config, or work on another repository. */
 const GIT_ENV = /^GIT_/;
+/**
+ * The variables outside GIT_* that git takes config or programs from (#164 review): `HOME=$PWD/h
+ * git status` reads a planted h/.gitconfig with core.fsmonitor, `PATH=$PWD/bin:$PATH git fetch`
+ * runs a planted ssh or git-<name>, the editors and pagers run whatever they name. With GIT_ENV
+ * (GIT_PAGER, GIT_ASKPASS, GIT_SSH, GIT_SSH_COMMAND, GIT_EDITOR, GIT_SEQUENCE_EDITOR ...) they are
+ * refused for git; other programs keep them.
+ */
+const GIT_PROGRAM_ENV = new Set(["HOME", "XDG_CONFIG_HOME", "PATH", "EDITOR", "VISUAL", "PAGER", "SSH_ASKPASS"]);
+/** A variable's name as the system compares names: Windows reads `git_dir` and `Path` as GIT_DIR and PATH. */
+const envName = (name) => (process.platform === "win32" ? name.toUpperCase() : name);
+const gitVariable = (name) => GIT_ENV.test(envName(name));
+const gitProgramVariable = (name) => gitVariable(name) || GIT_PROGRAM_ENV.has(envName(name));
 /** `git config` modes that only read. */
 const CONFIG_READS = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list", "--show-origin", "--show-scope", "--name-only", "get", "list"]);
 /** Whether `p` is in `dir`, links followed; a path that cannot be resolved is in nothing. */
@@ -123,7 +141,7 @@ const EXEC_SUB_ACTIONS = { bisect: "run", submodule: "foreach" };
  * main checkout: `git checkout evil .claude`, `git reset --hard <rev>`, a merge or a stash pop
  * would rewrite protected files there. Its work lands through PRs.
  */
-const TREE_WRITERS = new Set(["checkout", "switch", "restore", "reset", "merge", "rebase", "cherry-pick", "revert", "read-tree", "stash", "am", "apply", "pull", "clean", "rm", "mv", "update-index", "checkout-index"]);
+const TREE_WRITERS = new Set(["checkout", "switch", "restore", "reset", "merge", "rebase", "cherry-pick", "revert", "read-tree", "stash", "am", "apply", "pull", "clean", "rm", "mv", "update-index", "checkout-index", "lfs pull", "lfs fetch", "lfs checkout", "lfs track", "lfs untrack"]);
 /**
  * Bringing the main checkout up to date with landed work: `git merge --ff-only <remote>/<base>`,
  * and `git pull --ff-only <remote> <base>`. Only fast-forwards to the base on the
@@ -145,11 +163,13 @@ function fastForwardToBase(sub, args, scope) {
     return false;
 }
 /** The read-only forms of those subcommands. */
-function readsOnly(sub, args) {
+function readsOnly(sub, args, read) {
     if (sub === "stash")
         return ["list", "show"].includes(args[0] ?? "");
     if (sub === "apply")
-        return !args.includes("--apply") && args.some((a) => ["--check", "--stat", "--numstat", "--summary"].includes(a));
+        return patchProblem(sub, read) === undefined;
+    if (sub === "lfs track")
+        return args.length === 0;
     if (sub === "clean")
         return args.some((a) => a === "--dry-run" || /^-[a-zA-Z]*n/.test(a)) && !args.some((a) => /^-[a-zA-Z]*f/.test(a) || a === "--force");
     return false;
@@ -251,53 +271,35 @@ function remoteOfConfig(key, value) {
  */
 const OUTPUT_FILE = new Set(["--output", "--export-marks", "--config-file", "--build-fake-ancestor"]);
 const OUTPUT_DIR = new Set(["--output-directory", "--separate-git-dir", "--object-dir"]);
-const CHECKOUT_FAMILY = new Set(["checkout", "restore", "rm", "mv", "checkout-index"]);
+const CHECKOUT_FAMILY = new Set(["checkout", "restore", "rm", "mv", "checkout-index", "lfs checkout"]);
 /**
- * The paths a patch names (#164 review): `diff --git`, `---`/`+++`, and rename and copy lines, read
- * fail closed. A name may hold spaces and `-p<n>` strips any number of leading folders, so each
- * word of each name, and every tail of its folders, is a path git may write.
+ * `git apply` and `git am` write whatever paths a patch names, and Orchid cannot read a patch the
+ * way git does (#164 review: C-quoted names, base64 or quoted-printable mail, stgit series, a file
+ * swapped after the check). Agents may only report on a patch: apply with --check, --stat, --numstat
+ * or --summary (git then applies nothing, unless an option below makes it), the last of `--x` and
+ * `--no-x` winning as in git. For am, they may step the session git already holds: it lives in
+ * .git/rebase-apply, which no agent may write (paths.ts), so it applies only what git put there.
  */
-function patchPaths(text) {
-    const out = new Set();
-    for (const m of text.matchAll(/^(?:diff --git |--- |\+\+\+ |(?:rename|copy) (?:from|to) )(.*)$/gm)) {
-        for (const word of m[1].replace(/\t.*$/, "").split(" ")) {
-            const parts = word.replace(/^"|"$/g, "").split("/").filter(Boolean);
-            for (let i = 0; i < parts.length; i++)
-                out.add(parts.slice(i).join("/"));
-        }
+const APPLY_REPORTS = ["--check", "--stat", "--numstat", "--summary"];
+const APPLY_WRITES = new Set(["--apply", "--index", "--cached", "--3way", "--reject", "--intent-to-add", "--build-fake-ancestor"]);
+const AM_STEPS = new Set(["--show-current-patch", "--abort", "--quit", "--continue", "--resolved", "--skip"]);
+const PATCH_WRITES = "git apply/am can write any file a patch names; apply the change with the edit tools instead.";
+function patchProblem(sub, read) {
+    if (sub === "am")
+        return read.plain.length === 0 && read.options.length > 0 && read.options.every((o) => AM_STEPS.has(o.name)) ? undefined : PATCH_WRITES;
+    const reports = new Set();
+    for (const o of read.options) {
+        if (APPLY_WRITES.has(o.name))
+            return PATCH_WRITES;
+        if (APPLY_REPORTS.includes(o.name))
+            reports.add(o.name);
+        // `--no-<x>`, abbreviated as git allows (`--no-n` is --no-numstat), turns a report off.
+        else if (o.name.startsWith("--no-"))
+            for (const r of APPLY_REPORTS)
+                if (r.startsWith(`--${o.name.slice(5)}`))
+                    reports.delete(r);
     }
-    return [...out];
-}
-/** `git am` actions that go on with a series already read, and take no new patch. */
-const AM_RESUMES = new Set(["--continue", "-r", "--resolved", "--skip", "--abort", "--quit", "--retry", "--show-current-patch"]);
-/** Why `git apply`/`git am` may not write what its patches name, read from the files; a patch Orchid cannot read is refused. */
-function patchProblem(sub, plain, directory, dir, scope) {
-    const files = plain.filter((w) => w !== "-");
-    if (files.length === 0 || files.length < plain.length)
-        return `\`git ${sub}\` from standard input applies a patch Orchid cannot read first. Save it to a file and name the file.`;
-    // Patch paths are read from the top of the work tree: judged from there and from where git runs.
-    const tops = [...new Set([dir, scope.worktree ?? scope.root])];
-    for (const file of files) {
-        const p = expandPath(dir, file);
-        let text;
-        try {
-            if (p === UNKNOWN || !statSync(p).isFile())
-                throw new Error("not a file");
-            text = readFileSync(p, "latin1");
-        }
-        catch {
-            return `\`git ${sub} ${file}\`: Orchid reads a patch before git applies it, and cannot read ${file} as a file. Name the patch file.`;
-        }
-        for (const rel of patchPaths(text)) {
-            const target = directory ? path.posix.join(directory, rel) : rel;
-            for (const top of tops) {
-                const problem = writeProblem(target, top, scope);
-                if (problem)
-                    return `\`git ${sub} ${file}\` writes ${target}: ${problem}`;
-            }
-        }
-    }
-    return undefined;
+    return reports.size ? undefined : PATCH_WRITES;
 }
 /** What a subcommand's positionals name for git to write: files, folders, and local repositories it works in. */
 function positionalWrites(sub, plain, stdout) {
@@ -326,6 +328,8 @@ function positionalWrites(sub, plain, stdout) {
         case "push":
         case "fetch":
         case "pull":
+        case "lfs fetch":
+        case "lfs pull":
             return { files: [], dirs: [], repos: at(0) };
         case "remote":
             return { files: [], dirs: [], repos: plain[0] === "add" || plain[0] === "set-url" ? at(2) : [] };
@@ -431,13 +435,21 @@ function gitProblem(words, at, scope) {
         if (problem)
             return problem;
     }
-    const sub = gitSubcommand(words[1 + head.end]);
+    let sub = gitSubcommand(words[1 + head.end]);
     if (sub === undefined)
         return undefined;
-    // An alias, or a git-<name> program on PATH, runs what Orchid cannot read.
-    if (!GIT_COMMANDS.has(sub))
+    let words2 = words.slice(2 + head.end);
+    if (sub === "lfs") {
+        // git-lfs's own subcommands, judged as `lfs <name>` (git-args.ts).
+        if (lfsKind(words2) === undefined)
+            return `\`git lfs${words2[0] === undefined ? "" : ` ${words2[0]}`}\` installs hooks, rewrites config or history, or is not one Orchid knows. Agents run git lfs's reads and pull, fetch, checkout, track and untrack; ask the owner for the rest.`;
+        sub = `lfs ${words2[0]}`;
+        words2 = words2.slice(1);
+    }
+    else if (!GIT_COMMANDS.has(sub)) {
+        // An alias, or a git-<name> program on PATH, runs what Orchid cannot read.
         return `\`git ${sub}\` is not a git command Orchid knows: an alias or a program named git-${sub} would run what Orchid cannot see. Run the git command it stands for.`;
-    const words2 = words.slice(2 + head.end);
+    }
     const runs = `\`git ${sub}\` runs a program Orchid never saw. Run git without it.`;
     const ext = words2.find((a) => /(^|[^a-z])ext::/i.test(a));
     if (ext)
@@ -466,6 +478,9 @@ function gitProblem(words, at, scope) {
             // checkout-index writes `<prefix><path>`: `--prefix=.cla ude/settings.json` is .claude/settings.json (#164).
             outputs.push({ word: v, folder: true });
             prefix = v;
+        }
+        else if (o.name === "--to" && sub === "lfs checkout") {
+            outputs.push({ word: v, folder: false });
         }
         else if (o.name === "--repo" && sub === "push") {
             repos.push(v);
@@ -519,17 +534,15 @@ function gitProblem(words, at, scope) {
         if (upstream)
             return upstream;
     }
-    if (scope.kind === "orchestrator" && TREE_WRITERS.has(sub) && !readsOnly(sub, args) && !fastForwardToBase(sub, args, scope) && [dir, ...trees].some((d) => inMainCheckout(scope.root, d))) {
+    if (scope.kind === "orchestrator" && TREE_WRITERS.has(sub) && !readsOnly(sub, args, read) && !fastForwardToBase(sub, args, scope) && [dir, ...trees].some((d) => inMainCheckout(scope.root, d))) {
         return `\`git ${sub}\` rewrites files in the main checkout, which is the owner's. Do the work in a stream's worktree; it lands through a PR (orchid stream pr). To bring the checkout up to date: \`git fetch ${scope.remote ?? "origin"} ${scope.base ?? "main"}\` then \`git merge --ff-only ${scope.remote ?? "origin"}/${scope.base ?? "main"}\`.`;
     }
-    // A patch is files an agent wrote, applied by name: judged by the paths it names. Merge, reset,
-    // stash pop, cherry-pick and the like write what commits hold: a protected change on a branch waits
-    // for the owner before it lands, the main checkout's protected files are watched (watch.ts), and
-    // the OS sandbox keeps writes in the worktree. Without a sandbox (native Windows), restricted mode
-    // asks the owner for each of those commands.
-    if ((sub === "apply" || sub === "am") && !readsOnly(sub, args) && !(sub === "am" && read.options.some((o) => AM_RESUMES.has(o.name)))) {
-        const directory = read.options.filter((o) => o.name === "--directory").at(-1)?.value ?? "";
-        const problem = patchProblem(sub, plain, directory, dir, scope);
+    // Merge, reset, stash pop, cherry-pick and the like write what commits hold: a protected change on
+    // a branch waits for the owner before it lands, the main checkout's protected files are watched
+    // (watch.ts), and the OS sandbox keeps writes in the worktree. Without a sandbox (native Windows),
+    // restricted mode asks the owner for each of those commands. A patch is not a commit.
+    if (sub === "apply" || sub === "am") {
+        const problem = patchProblem(sub, read);
         if (problem)
             return problem;
     }
@@ -568,15 +581,19 @@ function targetOf(args) {
 }
 /** Shell builtins that export a variable with `-x` (and un-export it with `+x`). */
 const DECLARES = new Set(["declare", "typeset", "local"]);
-function commandProblem(words, at, scope) {
+/** `runsGit`: the whole command runs git somewhere, so an export of git's variables reaches it. */
+function commandProblem(words, at, scope, runsGit) {
     const env = Object.keys(at.env);
     const marker = env.find((k) => AGENT_MARKERS.includes(k) || k === "ORCHID_ACTOR");
     if (marker)
         return `\`${marker}=...\` changes who Orchid thinks is calling. Run the command as it is.`;
-    const gitVar = env.find((k) => GIT_ENV.test(k));
+    const gitVar = env.find(gitVariable);
     if (gitVar)
         return `\`${gitVar}=...\` can make git run a program or use another repository. Run git without it.`;
     const name = path.basename(words[0] ?? "");
+    const programVar = name === "git" ? env.find(gitProgramVariable) : undefined;
+    if (programVar)
+        return `\`${programVar}=...\` points git at config or programs Orchid never saw. Run git without it.`;
     const args = words.slice(1);
     if (name === "env" && args.some((a) => /^-[a-zA-Z]*[ui]|^--unset|^--ignore-environment|^-$/.test(a))) {
         return "`env -u` and `env -i` drop the variables that tell Orchid who is calling. Run the command as it is.";
@@ -591,9 +608,12 @@ function commandProblem(words, at, scope) {
     }
     // `declare -x` and its kin export like `export`; `declare +x` un-exports like `export -n`.
     const exports = name === "export" || (DECLARES.has(name) && args.some((a) => /^[-+][a-zA-Z]*x/.test(a)));
-    if ((name === "unset" || exports) && args.some((a) => /^ORCHID_|^GIT_/.test(a) || (name === "export" && a === "-n"))) {
+    if ((name === "unset" || exports) && args.some((a) => /^ORCHID_/.test(a) || gitVariable(a) || (name === "export" && a === "-n"))) {
         return `\`${name}\` of Orchid's or git's variables changes who Orchid thinks is calling. Leave them as they are.`;
     }
+    const exported = exports && runsGit ? args.find((a) => gitProgramVariable(a.split("=")[0])) : undefined;
+    if (exported)
+        return `\`${name} ${exported.split("=")[0]}\` points the git this command runs at config or programs Orchid never saw. Run git without it.`;
     if (name === "set" && args.some((a, i) => /^-[a-zA-Z]*a/.test(a) || (a === "allexport" && /^-[a-zA-Z]*o$/.test(args[i - 1] ?? "")))) {
         return "`set -a` exports every variable set after it, git's and Orchid's too, where Orchid cannot see them. Export the variables you need by name.";
     }
@@ -630,7 +650,8 @@ const WRITE_OPS = new Set([">", ">>", ">|", "&>", "&>>"]);
 /** Why an agent may not run `command`, or undefined. Shell Orchid cannot read is judged by judgeBash. */
 export function shellAuthorityProblem(command, scope) {
     const start = scope.cwd ?? (scope.kind === "worker" ? (scope.worktree ?? UNKNOWN) : scope.root);
-    return walkCommands(command, start, (words, at) => commandProblem(words, at, scope), () => undefined, 0, (r, at) => {
+    const runsGit = walkCommands(command, start, (words) => (path.basename(words[0] ?? "") === "git" ? true : undefined), () => false) === true;
+    return walkCommands(command, start, (words, at) => commandProblem(words, at, scope, runsGit), () => undefined, 0, (r, at) => {
         if (!WRITE_OPS.has(r.op) || /^\/dev\/(null|stdout|stderr)$/.test(r.target.text))
             return undefined;
         const problem = writeProblem(r.target.text, at.dir, scope);

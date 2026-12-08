@@ -5,7 +5,7 @@ import { normalizeCommand } from "../authority/approval.js";
 import { ORCHID, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
-import { gitSubcommand, parseGitArgs } from "../authority/git-args.js";
+import { execOption, gitSubcommand, isWatched, parseGitArgs } from "../authority/git-args.js";
 /**
  * Commands that execute project code: package scripts, test/build/lint runners, make and the like,
  * interpreters given a file, and any program named by a path. Without the OS sandbox each runs, as
@@ -119,7 +119,8 @@ function gitReads(words) {
     if (read?.sub === undefined)
         return false;
     const { sub, args } = read;
-    if (args.some((a) => /^--(output|ext-diff|textconv|open-files-in-pager)|^-O/.test(a)))
+    // Read as git reads them (git-args.ts): `grep -iOsh` bundles -O, `--open=sh` abbreviates --open-files-in-pager.
+    if (parseGitArgs(args, sub).options.some((o) => execOption(o.name) || isWatched(sub, o.name)))
         return false;
     return GIT_READS.has(sub) || (GIT_LISTS[sub]?.(args) ?? false);
 }

@@ -150,8 +150,13 @@ function walkCommand(cmd, at, w, depth) {
             const [k, ...v] = words.shift().text.split("=");
             local.env[k] = v.join("=");
         }
-        if (!words.length)
+        // A bare assignment (`PATH=x; git ...`) sets the shell's own variable: an exported one (PATH,
+        // HOME) reaches every command after it, so later commands see it as theirs (#164 review).
+        if (!words.length) {
+            if (guard === 0)
+                Object.assign(at.env, local.env);
             break;
+        }
         const found = w.visit(words.map((x) => x.text), local, depth, words.map((x) => x.dynamic));
         if (found)
             return found;
