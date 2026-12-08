@@ -512,6 +512,21 @@ describe("ControlBot", () => {
     expect(added).toEqual(["Now on Sonnet 4.8, was Sonnet 5: Sonnet 5 declined (cyber)."]);
   });
 
+  it("says how long a top-tier decline that went on with another model holds (#256 review)", async () => {
+    const t = await setup();
+    t.ledger.addStream({ id: "parser", display_name: "Parser" });
+    t.ledger.addTask({ id: "T1", title: "Lex it", status: "running", stream_id: "parser" });
+    t.ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", stream_id: "parser", status: "running" });
+    await t.bot.sync();
+    recordSelection(t.ledger, { session: "s1", role: "implementer", agent: "w1", task: "T1", stream: "parser" }, { model: "fable", fallbackModel: "opus", tier: "top", reason: "owner override (implementer: top)", why: "your implementer setting" });
+    recordRunning(t.ledger, "s1", "fable", "your implementer setting");
+    await t.bot.sync();
+    const before = t.client.posts[0]!.messages.length;
+    recordDecline(t.ledger, "s1", { from: "fable", to: "claude-opus-4-8", category: "cyber" }, { tier: "top", next: "opus" });
+    await t.bot.sync();
+    expect(t.client.posts[0]!.messages.slice(before)).toEqual(["Now on Opus 4.8, was Fable: Fable declined (cyber). T1 runs on Opus for the next 7 days."]);
+  });
+
   it("says once in the thread when a top-tier decline ended the turn (#256)", async () => {
     const t = await setup();
     t.ledger.addStream({ id: "parser", display_name: "Parser" });
