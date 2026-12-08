@@ -137,7 +137,7 @@ export function machineChecks(o) {
             status = undefined;
         }
         const p = status && authProblem(status, config?.allowApiBilling ?? false, o.env);
-        // API billing: an API login, or an API key in the environment sessions start with (presence only, #142).
+        // API billing: an API login, or an API key in the environment sessions start with (set and non-empty, #142).
         const billing = status ? billingKind({ allowApiBilling: config?.allowApiBilling ?? false }, loginKind(status), o.env) : "subscription";
         out.push(!status
             ? { name: "Claude login", level: "fail", blocking: true, detail: "could not read `claude auth status`", fix: "Run `claude` once and log in with your Claude account." }

@@ -26,7 +26,7 @@ export function loginKind(status) {
 /**
  * How the orchestrator's sessions bill (#142): "api" when API billing is allowed and either the
  * login is an API one or an API key variable is in the environment (which then wins over the
- * subscription login). The variables are checked by presence only; their values are never read.
+ * subscription login). A variable counts only when it is set and non-empty; its value is never printed.
  */
 export function billingKind(config, login, env) {
     if (!config.allowApiBilling)
@@ -35,15 +35,21 @@ export function billingKind(config, login, env) {
         return "api";
     return hasApiKeyVar(env) ? "api" : "subscription";
 }
-/** Is an API key variable in `env`? By presence only: the value is never read. */
+/**
+ * Is an API key variable set in `env`? Only a non-empty string counts: an empty variable gives the
+ * CLI nothing to use. The value is never printed or passed on from here.
+ */
 function hasApiKeyVar(env) {
-    return API_KEY_VARS.some((k) => Object.prototype.hasOwnProperty.call(env, k));
+    return API_KEY_VARS.some((k) => {
+        const v = env[k];
+        return typeof v === "string" && v.length > 0;
+    });
 }
 /**
  * A problem that should stop the supervisor from starting, or undefined if the login is fine.
  * `status` is read without the API key variables (readAuthStatus), so it shows the subscription
  * login only. With API billing allowed, sessions keep those variables and the CLI uses the key, so
- * a key in `env` (presence only) stands in for a missing login (#223).
+ * a non-empty key in `env` stands in for a missing login (#223).
  */
 export function authProblem(status, allowApiBilling, env = process.env) {
     if (!status.loggedIn) {
