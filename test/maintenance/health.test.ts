@@ -4,6 +4,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "../../src/config.js";
 import { runCli } from "../../src/cli/app.js";
+import { GENERATED_OUTPUT } from "../../src/maintenance/health-config.js";
+import { ownsPath } from "../../src/streams/next.js";
 import { healthConfig, initialBaseline, judge, measure, plannedRegressions, readBaseline, updateBaseline, emptyBaseline, type Measurement } from "../../src/maintenance/health.js";
 import { healthRecord, metricBlocks, requestException, runHealthCheck } from "../../src/maintenance/ratchet.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
@@ -310,5 +312,19 @@ describe("health CLI", () => {
     expect(JSON.parse(readFileSync(path.join(t.repo, "orchid.config.json"), "utf8")).health).toBeDefined();
     t.p.close();
     void DEFAULT_CONFIG;
+  });
+});
+
+describe("generated output", () => {
+  const skipped = (file: string) => ownsPath([...GENERATED_OUTPUT], file);
+  it("skips build output folders at any depth, and generated folders by whole name only", () => {
+    expect(skipped("dist/a.js")).toBe(true);
+    expect(skipped("packages/web/dist/a.js")).toBe(true);
+    expect(skipped("a/b/node_modules/x/i.js")).toBe(true);
+    expect(skipped("generated/a.ts")).toBe(true);
+    expect(skipped("src/api/generated/a.ts")).toBe(true);
+    expect(skipped("src/regenerated/a.ts")).toBe(false);
+    expect(skipped("src/distance.ts")).toBe(false);
+    expect(skipped("src/dist.ts")).toBe(false);
   });
 });

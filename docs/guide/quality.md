@@ -50,8 +50,8 @@ It never runs per commit. For an agent the daemon records it, while the lint, ty
 commands run in the agent's own shell ([agents act through the daemon](authority.md#agents-act-through-the-daemon)). Type and lint errors can block; file size, complexity, duplication,
 coverage and lint warnings warn unless `health.blockVanity` is set.
 
-Build output and generated files (dist, build, vendor and node_modules folders, minified
-scripts, type declarations, generated folders) are never measured, and `orchid check` and the
+Build output and generated files (dist, build, vendor, node_modules and generated folders at any depth, minified
+scripts, type declarations) are never measured, and `orchid check` and the
 modularity gate skip them too, both as code under review and as the code it is compared
 against. Orchid commits its own `dist/`, which would otherwise repeat every finding in `src/`.
 
