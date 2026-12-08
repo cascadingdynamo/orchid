@@ -5,6 +5,7 @@
  */
 export { actor, discordActor, isAgentEnv, isOwner, OWNER, AGENT_MARKERS, tagWorkerCommand, UNCONFIRMED_VAR, untagWorkerCommand, workerTag } from "./actor.js";
 export { ConfirmInDiscord, OWNER_ACTION_EVENT, OWNER_ONLY, ownerOnlyProblem, requireOwner, withOwnerActionLog } from "./owner-only.js";
+export { requireReviewRegistrar } from "./review-gate.js";
 export { askerTag, isReservedTag, ownerAnswered, RESERVED_TAG_PREFIXES } from "./tags.js";
 export { AGENT_STATE, contentAfter, editProblem, OWNER_CONFIG_KEYS, PROTECTED, PROTECTED_FILES, protectedChange, real, shellWriteProblem, tryReal, UnresolvablePath } from "./paths.js";
 export { shellAuthorityProblem } from "./bash.js";

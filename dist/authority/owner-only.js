@@ -28,6 +28,10 @@ export const OWNER_ONLY = {
     "skills.toggle": "Turning skills on or off is for the owner. Ask with `orchid question ask`.",
     /** Restoring files or refs from an undo point or a snapshot (src/authority/backup.ts). */
     undo: "Only the owner restores from an undo point or a snapshot. Ask with `orchid question ask`.",
+    /** `orchid agent register --review`: the orchestrator may too (src/authority/review-gate.ts); a worker never registers the reviewer that would pass its work. */
+    "review.register": "Only the owner or the orchestrator registers a blind reviewer; a stream's worker never does.",
+    /** Recording a blind review (`orchid review finding` and `done`) as the owner, not as its registered reviewer (src/streams/blind-review.ts). */
+    "review.record": "Only a registered reviewer or the owner records a blind review.",
     /** The keys in OWNER_CONFIG_KEYS (paths.ts): gates, actors, attribution, questions, idle, permissions, the agent sandbox, backups, the forge and the base branch, and merge.requirePr and merge.requiredChecks. */
     config: "Changing gates, actors, attribution, questions, idle, permissions, agentSandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks or release.remote/branch in orchid.config.json is for the owner. Ask with `orchid question ask`.",
 };

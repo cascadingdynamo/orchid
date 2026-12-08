@@ -39,7 +39,8 @@ export function actor(env, where = {}) {
     // Only an agent that names the orchestrator is it: no role or an unknown one is a worker (#105).
     if (env.ORCHID_ROLE !== "orchestrator" || bySession || elsewhere) {
         const agent = bySession ?? byPlace;
-        return { kind: "worker", id: agent?.id ?? (env.ORCHID_ACTOR || "worker"), session, agent: agent?.id };
+        const placed = !!bySession && !!top && bySession.session_id === session && !!bySession.worktree_path && same(bySession.worktree_path, top);
+        return { kind: "worker", id: agent?.id ?? (env.ORCHID_ACTOR || "worker"), session, agent: agent?.id, ...(placed ? { placed } : {}) };
     }
     return { kind: "orchestrator", id: env.ORCHID_ACTOR || "orchestrator", session };
 }

@@ -17,42 +17,59 @@ function gitOut(root, args) {
         return undefined;
     }
 }
-/** The base ref (the remote's first), where the branch at `headSha` left it, and the files it changes since. */
-export function changedAgainstBase(root, config, headSha) {
-    const base = [`refs/remotes/${remoteOf(config)}/${baseOf(config)}`, `refs/heads/${baseOf(config)}`].find((r) => gitOut(root, ["rev-parse", "--verify", "-q", r]) !== undefined);
+/**
+ * The base ref (the remote's first), where the branch at `headSha` left it, and the files it
+ * changes since. With `baseSha` (the forge's head of the base, verifiedBase in
+ * src/authority/real-base.ts) that commit is the base: the local refs are agent-writable
+ * (`git update-ref`), so a check that must hold, like the pre-merge review, passes it.
+ */
+export function changedAgainstBase(root, config, headSha, baseSha) {
+    const base = baseSha ?? [`refs/remotes/${remoteOf(config)}/${baseOf(config)}`, `refs/heads/${baseOf(config)}`].find((r) => gitOut(root, ["rev-parse", "--verify", "-q", r]) !== undefined);
     const from = base ? gitOut(root, ["merge-base", base, headSha])?.trim() || undefined : undefined;
     const names = from ? (gitOut(root, ["diff", "--name-only", "--no-renames", from, headSha]) ?? "").split("\n").filter(Boolean) : [];
     return { base, from, names };
 }
 const MAP = "docs/doc-map.json";
-/** The doc map's areas at `rev`: none when it has no map, a problem when the map won't parse. */
+/**
+ * The doc map's areas at `rev`: none only when git confirms `rev` has no map; a problem when the
+ * map can't be read (any other git failure) or won't parse. It fails closed.
+ */
 function mapAt(root, rev) {
-    const text = gitOut(root, ["show", `${rev}:${MAP}`]);
-    if (text === undefined)
+    const at = rev.slice(0, 10);
+    const listed = gitOut(root, ["ls-tree", "--name-only", `${rev}^{commit}`, "--", MAP]);
+    if (listed === undefined)
+        return { areas: [], problem: `${MAP} at ${at} can't be read (git could not list ${at})` };
+    if (!listed.trim())
         return { areas: [] };
+    const text = gitOut(root, ["cat-file", "blob", `${rev}:${MAP}`]);
+    if (text === undefined)
+        return { areas: [], problem: `${MAP} at ${at} can't be read (git could not show it)` };
     try {
         const areas = JSON.parse(text).areas ?? [];
         if (!Array.isArray(areas))
-            return { areas: [], problem: `${MAP} at ${rev.slice(0, 10)} has no list of areas` };
+            return { areas: [], problem: `${MAP} at ${at} has no list of areas` };
         return { areas: areas };
     }
     catch (err) {
-        return { areas: [], problem: `${MAP} at ${rev.slice(0, 10)} does not parse (${err.message})` };
+        return { areas: [], problem: `${MAP} at ${at} does not parse (${err.message})` };
     }
 }
 /** The review fields (and the code of before-merge areas) of a map: a change to them is critical. */
 const reviewShape = (areas) => JSON.stringify(areas.filter((a) => a.review !== undefined).map((a) => [a.name, a.review, a.review === "before-merge" ? a.code : null]));
 /**
  * The before-merge areas the PR at `headSha` touches, by name, with where it left the base. The
- * areas are read from the doc map as the base branch has it now (so a branch cannot drop the field
- * for its own PR); the doc map is the only place the field is read (#110). A branch that changes a
+ * areas are read from the doc map at the forge's head of the base (`baseSha`), so neither a branch
+ * nor a moved local ref can drop the field for its own PR; the doc map is the only place the field
+ * is read (#110). A branch that changes a
  * `review` field (or a before-merge area's code globs) touches a critical area itself. It fails
  * closed: when the base, the branch point or the base's map can't be read, `problem` says why.
  */
-export function criticalAreasTouched(root, config, headSha) {
-    const { base, from, names } = changedAgainstBase(root, config, headSha);
+export function criticalAreasTouched(root, config, headSha, baseSha) {
+    if (!baseSha)
+        return { areas: [], problem: `the forge's head of ${baseOf(config)} is not known` };
+    const { base, from, names } = changedAgainstBase(root, config, headSha, baseSha);
     if (!base)
-        return { areas: [], problem: `there is no ${remoteOf(config)}/${baseOf(config)} or ${baseOf(config)} here to compare it with` };
+        return { areas: [], problem: `there is no ${baseOf(config)} to compare it with` };
     if (!from)
         return { areas: [], problem: `where ${headSha.slice(0, 7)} left ${baseOf(config)} can't be found` };
     const map = mapAt(root, base);
@@ -74,7 +91,7 @@ export const ROUNDS_TO_TELL = 3;
  * a review of its head passed. A head with no review gets one asked for.
  */
 export function preMergeHold(ledger, root, config, stream, pr) {
-    const touched = criticalAreasTouched(root, config, pr.headSha);
+    const touched = criticalAreasTouched(root, config, pr.headSha, pr.baseSha);
     if (touched.problem)
         return `PR #${pr.number} waits: Orchid can't tell whether it changes a critical area, because ${touched.problem}.`;
     if (!touched.areas.length)
