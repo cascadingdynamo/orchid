@@ -66,7 +66,7 @@ What changed with it:
   default; the handoff warning is gone.
 - A worse health number needs a one-line reason, not necessarily a fix; only the blocking
   metrics (type and lint errors) need a fix or the owner's yes. A third copy says "consider
-  extracting"; growth in an existing file's comments alone is not a finding.
+  extracting"; comment growth in an existing file asks to check each comment says why.
 - The skill cap (10) and the follow-up cap (3) stay.
 
 The orchestrator prompt and the implementer brief carry this principle as a fourth line next to

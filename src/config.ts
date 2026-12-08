@@ -208,7 +208,7 @@ export interface OrchidConfig {
   /** The maintenance lane: its share of stream time, the weekly sweep and the candidate poll. */
   /** Modularity review at done: a run of this many meaningful added lines found elsewhere is duplicated logic. */
   modularity: { window: number };
-  /** Comment hygiene: the most of a new file that may be comments. Growth in an existing file alone is not a finding (#140). */
+  /** Comment hygiene: the most of a new file that may be comments. In an existing file, comments that grew are flagged: check each says why. */
   comments: { maxRatio: number };
   /** Feature intake: plans that touch this many files (or more) need a spec, like features and foundations. */
   intake: { specFiles: number };
@@ -563,7 +563,7 @@ export function configPaths(config: OrchidConfig): [string, string][] {
  * Gates added after the first block-mode projects, which stay in warn until a project sets them
  * itself, whatever its `enforcement` (Marc: "keep warn mode as the default for new gates").
  */
-export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments", "attribution"]);
+export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments", "attribution"]);
 
 /**
  * Gates that block unless a project turns them down itself: deleting files needs the owner (Marc,
@@ -573,7 +573,7 @@ export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "
  */
 export const BLOCK_BY_DEFAULT: ReadonlySet<string> = new Set(["delete", "selfcheck", "close_verify"]);
 
-/** Gates that are off unless a project turns them on: the plan's "Redo-better candidates" section is optional (#140). */
+/** Gates that are off unless a project turns them on: the plan's "Redo-better candidates" section is optional (#140). Checked before WARN_BY_DEFAULT, so one a project turns on still stays advisory. */
 export const OFF_BY_DEFAULT: ReadonlySet<string> = new Set(["redo_better"]);
 
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */

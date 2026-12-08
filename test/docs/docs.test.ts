@@ -174,6 +174,16 @@ describe("docs in the workflow", () => {
     expect(broken.code).toBe(1);
   });
 
+  it("several decisions in one file still fail --strict: one decision per file (#140)", async () => {
+    const repo = repoWithDocs();
+    write(repo, "docs/decisions/2026-01-01-two.md", "---\ndescription: Two at once.\ntopic: two\nstatus: active\n---\n## 2026-01-01: One\n\nx\n\n## 2026-01-02: Two\n\ny\n");
+    commit(repo);
+    const out: string[] = [];
+    const code = await runCli(["docs", "check", "--strict"], { cwd: repo, env: {}, out: (s) => out.push(s), err: (s) => out.push(s), echoRuns: false });
+    expect(out[0]).toMatch(/2 decisions in one file/);
+    expect(code).toBe(1);
+  });
+
   it("a project's own docs.maxLines cap still fails, as it chose (#140)", () => {
     const repo = repoWithDocs();
     write(repo, "docs/parser.md", "# Parser\n" + "detail\n".repeat(30));

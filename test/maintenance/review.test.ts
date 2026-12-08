@@ -31,7 +31,7 @@ describe("comment hygiene", () => {
     expect(commentProblem("The queue is FIFO so a retry cannot starve newer jobs.")).toBeUndefined();
   });
 
-  it("finds stale comments over changed bodies; growth in an existing file alone is not a finding (#140)", () => {
+  it("finds stale comments over changed bodies, and comment growth in existing files", () => {
     const repo = tempRepo();
     write(repo, "src/sum.ts", "// Adds two numbers.\nexport function sum(a: number, b: number) {\n  return a + b;\n}\n");
     commit(repo);
@@ -45,10 +45,8 @@ describe("comment hygiene", () => {
     write(repo, "src/sum.ts", "// Multiplies two numbers.\n// It used to add them.\nexport function sum(a: number, b: number) {\n  return a * b;\n}\n");
     commit(repo);
     const kinds = commentFindings(repo, 0.35).map((f) => f.kind).sort();
-    expect(kinds).toEqual(["changelog"]);
-    write(repo, "src/sum.ts", "// Multiplies two numbers.\n// Products overflow past 2^53, so callers keep inputs small.\n// See the decision on number sizes.\nexport function sum(a: number, b: number) {\n  return a * b;\n}\n");
-    commit(repo);
-    expect(commentFindings(repo, 0.35)).toEqual([]);
+    expect(kinds).toEqual(["changelog", "growth"]);
+    expect(commentFindings(repo, 0.35).find((f) => f.kind === "growth")!.message).toBe("comments grew from 1 to 2 lines: check each says why.");
   });
 
   it("warns at the moment an agent writes a bad comment, once, with the line", () => {

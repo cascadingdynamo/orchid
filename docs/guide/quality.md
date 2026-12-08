@@ -79,7 +79,8 @@ tasks, never a poll. Only a bug that keeps coming back becomes a task, in the in
 release ([what the work serves](direction.md)). Promoted maintenance work runs in the
 `maintenance` lane. Its share of stream-hours, the upkeep share, is information: `orchid next`
 and the weekly report show it, beside the owner's limit when `maintenance.share` sets one, and
-it never reorders or blocks work (#140). Plans and handoffs may list "Redo-better candidates";
+it never reorders or blocks work (#140). `maintenance.share` is now that optional limit, shown
+as information (0, the default, sets none); before #140 it was a 20% floor that reordered work. Plans and handoffs may list "Redo-better candidates";
 the section is optional.
 
 ## Standard checks

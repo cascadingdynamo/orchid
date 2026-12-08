@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, gateMode, type OrchidConfig } from "../../src/config.js";
 import { checkMove } from "../../src/ledger/gates.js";
+import { effectiveMode } from "../../src/ledger/modes.js";
 import { recordBug } from "../../src/bugs/bugs.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { applyPoll, fileFindings, formatShare, formatSweep, maintenanceShare, MAINTENANCE_LANE, runSweep, sweepCandidates } from "../../src/maintenance/sweep.js";
@@ -152,6 +153,17 @@ describe("redo-better candidates are optional (#140)", () => {
     expect(gateMode(DEFAULT_CONFIG, "redo_better")).toBe("off");
     expect(gateMode({ ...DEFAULT_CONFIG, enforcement: "block" }, "redo_better")).toBe("off");
     expect(gateMode({ ...DEFAULT_CONFIG, gates: { redo_better: "warn" } }, "redo_better")).toBe("warn");
+  });
+
+  it("a project that turns it on with warn is not tightened by risk tier", () => {
+    const t = setup();
+    const config = { ...t.config, gates: { redo_better: "warn" as const } };
+    const high = t.ledger.addTask({ id: "H1", title: "x", status: "planned", risk: "high" });
+    const medium = t.ledger.addTask({ id: "M1", title: "y", status: "planned", risk: "medium" });
+    expect(effectiveMode(t.ledger, config, "redo_better", high)).toBe("warn");
+    expect(effectiveMode(t.ledger, config, "redo_better", medium)).toBe("warn");
+    expect(effectiveMode(t.ledger, t.config, "redo_better", high)).toBe("off");
+    t.p.close();
   });
 
   it("a plan without the section passes the ready move, unless the project turns the gate on", () => {

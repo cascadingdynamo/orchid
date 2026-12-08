@@ -91,8 +91,8 @@ A comment says why, never what or when (gate `comments`). Flagged as they are wr
 again at done: change-log comments ("updated to fix", "previously", "added by Claude"),
 commented-out code, and TODOs with no issue link. At done: a comment above a function whose
 body changed while the comment did not (update it, delete it, or confirm it with a reason),
-and new files over `comments.maxRatio` (35%) comments ("comments grew: check each says why").
-Growth in an existing file alone is not a finding (#140).
+comment growth in an existing file ("comments grew: check each says why"), and new files over
+`comments.maxRatio` (35%) comments.
 
 ## Lean docs
 

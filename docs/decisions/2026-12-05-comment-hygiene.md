@@ -14,8 +14,7 @@ confusing. Approved as proposed, warn by default.
 - **At done.** The same on the branch's added lines, plus stale comments (a function's body changed,
   the comment block above it did not) and growth: an existing file's comment lines may not grow,
   and a new file stays under `comments.maxRatio`.
-- **Amended 2026-12-07 (#140).** Growth in an existing file alone is no longer a finding: each
-  added comment is still checked by the rules above, and a new file over the ratio reads
-  "comments grew: check each says why".
+- **Amended 2026-12-07 (#140).** Growth in an existing file is still flagged (warn by default),
+  but the message asks for a check instead of a cut: "comments grew: check each says why".
 - **Heuristics.** Patterns, not a parser: they will miss some and flag a few. Warn mode with a
   reason fits that; a project can block once it trusts them.
