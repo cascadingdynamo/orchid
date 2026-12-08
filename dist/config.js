@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { inAgentCall } from "./authority/applied.js";
 import { placeProblem } from "./authority/places.js";
+import { AGENT_STATE } from "./authority/paths.js";
 import { DEFAULT_BUGS } from "./bugs/bugs-config.js";
 import { DEFAULT_REUSE } from "./reuse/reuse-config.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS } from "./checks/rules.js";
@@ -30,7 +31,7 @@ export const DEFAULT_CONFIG = {
     repeatFailureLimit: 3,
     followUpCap: 3,
     bugs: DEFAULT_BUGS,
-    orchestratorEditable: [".orchid/", "ROADMAP.md", "docs/"],
+    orchestratorEditable: [...AGENT_STATE, "ROADMAP.md", "docs/"],
     requireLedgerEntryForAgents: true,
     hookCommand: "orchid",
     boundaryMinFraction: 0.15,

@@ -15,18 +15,29 @@ export const OWNER_CONFIG_KEYS = [
     "allowedTools", "workerBash", "orchestratorBash", "skillBash", "orchestratorEditable", "permissionMode", "requireLedgerEntryForAgents",
     "agentSandbox", "backups",
 ];
+/**
+ * The only places under `.orchid/` an agent edits with the Edit tools: task plans, stream notes,
+ * and drafts for the owner. Everything else there is the daemon's own (the ledger, the lock,
+ * backup.git, run/, staging/, mirrors, STATE.md): it changes only through `orchid` commands.
+ * The default orchestratorEditable names these, not all of `.orchid/`.
+ */
+export const AGENT_STATE = [".orchid/plans/", ".orchid/streams/", ".orchid/skills/drafts/", ".orchid/decisions/drafts/"];
 export const PURPOSE_START = "<!-- orchid:purpose";
 export const PURPOSE_END = "<!-- /orchid:purpose -->";
+/** `p` with `..` and every symlink resolved: the nearest existing ancestor's real path, plus the rest. */
 function real(p) {
-    try {
-        return realpathSync(p);
-    }
-    catch {
+    let dir = path.resolve(p);
+    const rest = [];
+    for (;;) {
         try {
-            return path.join(realpathSync(path.dirname(p)), path.basename(p));
+            return path.join(realpathSync(dir), ...rest);
         }
         catch {
-            return path.resolve(p);
+            const up = path.dirname(dir);
+            if (up === dir)
+                return path.resolve(p);
+            rest.unshift(path.basename(dir));
+            dir = up;
         }
     }
 }
@@ -73,6 +84,11 @@ export const PROTECTED = [
     { match: (rel) => SETTINGS.test(rel), why: (rel) => `${rel} holds Claude Code's permissions; only the owner changes it.` },
     // The ledger and the supervisor's lock are written only through Orchid, by every agent.
     { match: (rel) => /^\.orchid\/(orchid\.db.*|supervisor\.json)$/.test(rel), why: () => "Orchid's ledger and lock change only through `orchid` commands." },
+    // The rest of the daemon's state (backup.git, run/, staging/, mirrors ...), by every agent.
+    {
+        match: (rel) => segments(rel)[0] === ".orchid" && !AGENT_STATE.some((p) => rel.startsWith(p)),
+        why: (rel) => `${rel} is the daemon's own state; it changes only through \`orchid\` commands. Agents edit only ${AGENT_STATE.join(", ")}.`,
+    },
     { match: (rel, kind) => kind === "worker" && segments(rel)[0] === ".orchid", why: () => ".orchid/ is Orchid's state; workers record through `orchid` commands." },
     {
         match: (rel) => path.posix.basename(rel) === "orchid.config.json",
