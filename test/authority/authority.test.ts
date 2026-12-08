@@ -28,6 +28,8 @@ describe("who is calling", () => {
     // An agent's markers without the orchestrator's role are a worker's, never more (#105).
     expect(actor({ ORCHID_SESSION_ID: "s1" }).kind).toBe("worker");
     expect(actor({ ORCHID_SUPERVISED: "1" }).kind).toBe("worker");
+    // An agent the OS found with none of its variables (src/cli/app.ts) is a worker too.
+    expect(actor({ ORCHID_SUPERVISED: "os" }).kind).toBe("worker");
     expect(actor({ ORCHID_ROLE: "x", ORCHID_SESSION_ID: "s1" }).kind).toBe("worker");
     expect(actor({ ORCHID_ROLE: "worker" }).kind).toBe("worker");
   });
