@@ -19,7 +19,8 @@ import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import type { LoginKind } from "./auth.js";
 import { sessionEnv } from "./session-env.js";
-import { SOCKET_VAR } from "../daemon/rpc.js";
+import { WORKER_TYPE_PREFIX, WorkerPool, type WorkerEnd, type WorkerIdentity, type WorkerSessionInfo, type WorkerStart } from "./workers.js";
+import { SOCKET_VAR, type AgentServer, type BoundIdentity } from "../daemon/rpc.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
 import { tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
@@ -36,10 +37,8 @@ import type { SandboxPlan } from "../authority/index.js";
 export type ClearReason = "task_boundary" | "compaction" | "context" | "manual" | "update";
 export type SupervisorState = "stopped" | "running" | "paused" | "clearing" | "halted" | "limited";
 
-/** Who a session is, for its permissions: the orchestrator today; workers get their own sessions in #106. */
-export interface SessionIdentity {
-  role: "orchestrator";
-}
+/** Who a session is, for its permissions: the orchestrator, or a worker in a session of its own (#106). */
+export type SessionIdentity = { role: "orchestrator" } | WorkerIdentity;
 
 export interface SupervisorListener {
   /** The orchestrator said something. Every step's text: for logs, not for Discord. */
@@ -116,6 +115,8 @@ export interface SupervisorOptions {
   terminal?: boolean;
   /** How the sessions bill (billingKind in auth.ts). Only "api" checks the API budget (#142). Default subscription. */
   billing?: LoginKind;
+  /** Serve a socket bound to one worker session (the daemon's agentCliHandler, #106). Without it workers have no socket. */
+  serveWorker?: (socket: string, bound: BoundIdentity) => Promise<AgentServer>;
 }
 
 export function checkpointInstruction(cmd: string): string {
@@ -346,10 +347,50 @@ export class Supervisor {
   /** How often API work retries an account database that failed to open. */
   private static readonly ACCOUNT_RETRY_MS = 30_000;
 
+  /** The workers running in sessions of their own (#106). */
+  readonly workers: WorkerPool;
+
   constructor(private readonly options: SupervisorOptions) {
     this.now = options.now ?? Date.now;
     this.apiBudget = options.config.apiBudget ?? { monthlyUsd: 0 };
     this.openAccount();
+    // The orchestrator's socket is its own; a worker's session gets one of its own from the pool.
+    const { [SOCKET_VAR]: _socket, ...env } = options.env ?? {};
+    this.workers = new WorkerPool({
+      project: options.project,
+      config: options.config,
+      runner: options.runner,
+      pluginDir: () => this.pluginDir(),
+      claudeExecutable: options.claudeExecutable,
+      env,
+      ownEnv: this.ownEnv(),
+      serve: options.serveWorker,
+      permissions: (identity) => this.sessionPermissions(identity),
+      turnEnded: (session, event) => this.recordTurn(session, event),
+      rateLimit: (limit) => {
+        this.noteUsage(limit);
+        if (limit.status === "rejected") void this.enterLimit(limit);
+      },
+      limited: () => void this.enterLimit(this.lastLimit ?? { status: "rejected" }),
+      ended: (end) => this.workerEnded(end),
+    });
+  }
+
+  /**
+   * Start a registered worker in a session of its own (`orchid agent start`, #106). Refused while
+   * Orchid is paused, stopped for a limit or halted: nothing new runs then.
+   */
+  async startWorker(req: WorkerStart): Promise<WorkerSessionInfo> {
+    if (this._state !== "running" && this._state !== "clearing") throw new Error(`Orchid is ${this._state}, so no worker starts now.`);
+    return this.workers.start(req);
+  }
+
+  /** A worker's session ended by itself. Its result goes to the orchestrator; a failure reaches it through healStreams. */
+  private workerEnded(end: WorkerEnd): void {
+    if (!end.ok) return;
+    const what = [end.type, end.agent.task_id ? `task ${end.agent.task_id}` : undefined].filter(Boolean).join(", ");
+    const text = end.text?.trim() ? `Its last message:\n\n${end.text.trim().slice(-4000)}` : "It left no message.";
+    this.sendFromHuman(`Orchid: worker ${end.agent.id} (${what}) finished. ${text}`);
   }
 
   /**
@@ -626,7 +667,7 @@ export class Supervisor {
     this.pluginHeldNoted = false;
 
     const id = randomUUID();
-    const prompt = buildOrchestratorPrompt(project, config);
+    const prompt = buildOrchestratorPrompt(project, config, { workers: "sessions" });
     const session = runner.start({
       // Sandboxed, the orchestrator works from its own place, so the main checkout is not the
       // session's (always writable) cwd (src/git/admin.ts).
@@ -677,42 +718,54 @@ export class Supervisor {
   /**
    * How a session's permission requests are answered (its `canUseTool`): idle, skills, the policy
    * (decidePermission), the snapshot before a write and the owner's approval. `identity` is the
-   * session's own; its subagents (workers today) are told apart by the SDK's agentId.
+   * session's own: the orchestrator, or a worker in a session of its own (#106). The orchestrator's
+   * subagents (Explore, Plan, or a worker without a supervisor) are told apart by the SDK's agentId.
    */
   private sessionPermissions(identity: SessionIdentity): NonNullable<StartOptions["canUseTool"]> {
     const { project, config } = this.options;
+    const worker = identity.role === "worker" ? identity : undefined;
     return async (tool, input, ctx) => {
-      const who = ctx.agentId ?? identity.role;
-      // Idle is enforced here, not left to the orchestrator's restraint: no new workers.
-      if ((tool === "Agent" || tool === "Task") && idleHolds(this.ledger, true)) {
-        const reason = idleRefusal("starting a worker", config.hookCommand);
-        this.ledger.logEvent("idle.refused", { tool, agent: who }, "supervisor");
-        return { allow: false, message: reason };
+      const who = worker?.agent ?? ctx.agentId ?? identity.role;
+      if (tool === "Agent" || tool === "Task") {
+        // Orchid's workers run in sessions of their own, each with its own sandbox and socket (#106).
+        const type = String(input.subagent_type ?? "");
+        if (type.startsWith(WORKER_TYPE_PREFIX)) {
+          this.ledger.logEvent("guard.denied", { tool, rule: "worker_subagent", type, agent: who }, "supervisor");
+          return { allow: false, message: `Orchid's workers run in sessions of their own, not as subagents. Start it with \`${config.hookCommand} agent start <id> --type ${type} --prompt -\` and the brief on stdin; its result comes back to you as a message. Explore and Plan subagents are fine for reading.` };
+        }
+        // Idle is enforced here, not left to the orchestrator's restraint: no new workers.
+        if (idleHolds(this.ledger, true)) {
+          const reason = idleRefusal("starting a worker", config.hookCommand);
+          this.ledger.logEvent("idle.refused", { tool, agent: who }, "supervisor");
+          return { allow: false, message: reason };
+        }
       }
       // Remember which skill a session is using, so the commands it runs get skillBash and a refusal names the skill.
       if (tool === "Skill") this.activeSkills.set(who, { name: String(input.skill ?? input.command ?? "?"), at: this.now() });
       const active = this.activeSkills.get(who);
       const skill = active && this.now() - active.at < SKILL_WINDOW_MS ? active.name : undefined;
       // A worker may write with redirects inside its own worktree, so the policy needs to know where that is.
-      const agent = ctx.agentId ? this.ledger.listAgents().find((a) => a.session_id === ctx.agentId) : undefined;
-      // A worker's command carries its own identity (src/authority/actor.ts); it is judged as the worker wrote it.
-      const ids = ctx.agentId ? { session: ctx.agentId, agent: agent?.id } : undefined;
+      const agent = worker ? this.ledger.getAgent(worker.agent) : ctx.agentId ? this.ledger.listAgents().find((a) => a.session_id === ctx.agentId) : undefined;
+      // A subagent's command carries its own identity (src/authority/actor.ts); it is judged as the worker wrote it.
+      // A worker's own session has its identity in its environment and its socket.
+      const ids = ctx.agentId && !worker ? { session: ctx.agentId, agent: agent?.id } : undefined;
       const asked = tool === "Bash" && ids ? { ...input, command: untagWorkerCommand(String(input.command ?? ""), ids) } : input;
-      const cwd = (ctx.agentId ? agent?.worktree_path : undefined) ?? this.orchestratorCwd();
-      if (tool === "Bash") await this.refreshSandbox();
+      const cwd = (worker || ctx.agentId ? agent?.worktree_path : undefined) ?? this.orchestratorCwd();
+      if (tool === "Bash" && !worker) await this.refreshSandbox();
       // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
       const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, (err) => this.alertOnce("snapshot", `Orchid could not snapshot ${cwd} before an agent's command: ${err.message}. Every delete asks you until it can.`)) : undefined;
-      const d = decidePermission(tool, asked, { ...ctx, skill, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: this.sandboxPlan?.mode === "restricted", env: this.ownEnv() }, config);
+      // The policy tells a worker by its agentId: a worker session's is its own session.
+      const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, skill, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: this.sandboxPlan?.mode === "restricted", env: this.ownEnv() }, config);
       const allowed = (): ToolPermission => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
       if (d.allow) return allowed();
       if (d.ask) {
-        await this.refreshSandbox();
+        if (!worker) await this.refreshSandbox();
         const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs });
         if (r.allow) return allowed();
         return { allow: false, message: r.message };
       }
       this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, ...(skill ? { skill } : {}) }, "supervisor");
-      const key = `${ctx.agentId ? "worker" : identity.role}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
+      const key = `${worker || ctx.agentId ? "worker" : identity.role}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
       if (!this.deniedKeys.has(key)) {
         this.deniedKeys.add(key);
         this.emit("alert", skill ? `While running the ${skill} skill: ${d.reason} If the skill needs it, add the program to skillBash in orchid.config.json.` : `${d.reason}`);
@@ -753,24 +806,7 @@ export class Supervisor {
         break;
       case "rate_limit":
         this.lastLimit = event.limit;
-        {
-          // When and where it was taken, so an old or foreign reading can be told apart (src/streams/usage.ts).
-          const reading = JSON.stringify({ ...event.limit, at: new Date(this.now()).toISOString(), from: path.basename(this.options.project.paths.root) } satisfies SavedReading);
-          this.ledger.setSetting("usage.last", reading);
-          // One reading per window, so the budget can pace the 5-hour and 7-day windows together.
-          if (event.limit.window) this.ledger.setSetting(`usage.window.${event.limit.window}`, reading);
-          // How the weekly limit moves against the 5-hour one, to translate between them.
-          {
-            const read = (w: string) => {
-              const v = this.ledger.getSetting(`usage.window.${w}`);
-              const r = v ? (JSON.parse(v) as UsageReading) : undefined;
-              return r && typeof r.utilization === "number" ? { used: r.utilization, resetsAt: r.resetsAt } : undefined;
-            };
-            learnRatio(this.ledger, read("five_hour"), read("seven_day"));
-          }
-          // The account is shared by every project on this login: other projects pace by this too.
-          this.account?.saveReading(JSON.parse(reading) as UsageReading);
-        }
+        this.noteUsage(event.limit);
         if (event.limit.status === "allowed_warning" && this.warnedLimitWindow !== event.limit.window) {
           // Claude Code warns early; tell the owner only when the budget (pace, limits in the config) actually slows Orchid.
           const budget = readingBudget(event.limit, this.options.config.usage, this.options.config.maxStreams, this.now());
@@ -798,13 +834,31 @@ export class Supervisor {
     }
   }
 
-  /** A turn ended: record its spend, answer the owner, then stop for a limit or the budget, or go on. */
-  private turnEnded(event: Extract<SessionEvent, { type: "turn_end" }>): void {
+  /** A usage reading, from the orchestrator's session or a worker's: kept for pacing, here and for the account. */
+  private noteUsage(limit: UsageLimitInfo): void {
+    // When and where it was taken, so an old or foreign reading can be told apart (src/streams/usage.ts).
+    const reading = JSON.stringify({ ...limit, at: new Date(this.now()).toISOString(), from: path.basename(this.options.project.paths.root) } satisfies SavedReading);
+    this.ledger.setSetting("usage.last", reading);
+    // One reading per window, so the budget can pace the 5-hour and 7-day windows together.
+    if (limit.window) this.ledger.setSetting(`usage.window.${limit.window}`, reading);
+    // How the weekly limit moves against the 5-hour one, to translate between them.
+    const read = (w: string) => {
+      const v = this.ledger.getSetting(`usage.window.${w}`);
+      const r = v ? (JSON.parse(v) as UsageReading) : undefined;
+      return r && typeof r.utilization === "number" ? { used: r.utilization, resetsAt: r.resetsAt } : undefined;
+    };
+    learnRatio(this.ledger, read("five_hour"), read("seven_day"));
+    // The account is shared by every project on this login: other projects pace by this too.
+    this.account?.saveReading(JSON.parse(reading) as UsageReading);
+  }
+
+  /** A turn ended in some session, the orchestrator's or a worker's: its tokens and its spend (#142). */
+  private recordTurn(sessionId: string | undefined, event: Extract<SessionEvent, { type: "turn_end" }>): void {
     if (event.tokens) this.ledger.setSetting("tokens.total", String(Number(this.ledger.getSetting("tokens.total") ?? 0) + event.tokens));
     // Spend is recorded whatever the billing; only API billing checks it against a budget.
-    if (event.costUsd !== undefined && this.sessionId) {
+    if (event.costUsd !== undefined && sessionId) {
       const billing = this.options.billing ?? "subscription";
-      const r = recordSpend({ ledger: this.ledger, account: this.account, root: this.options.project.paths.root, sessionId: this.sessionId, cost: event.costUsd, last: this.spendSeen, now: this.now(), billing, pending: this.pendingSpend });
+      const r = recordSpend({ ledger: this.ledger, account: this.account, root: this.options.project.paths.root, sessionId, cost: event.costUsd, last: this.spendSeen, now: this.now(), billing, pending: this.pendingSpend });
       if (r.apiHeldForAccount && billing === "api") {
         // With an account budget, the account's API total is short until the pending spend reaches it: stop.
         // Without one, only that total is late; the ledger, which this project's budget reads, has the spend.
@@ -812,6 +866,11 @@ export class Supervisor {
         this.alertOnce("account-spend", `The account total couldn't be updated (${r.accountError!.message}); Orchid will add this spend once it can. This project's budget still applies.`);
       }
     }
+  }
+
+  /** A turn ended: record its spend, answer the owner, then stop for a limit or the budget, or go on. */
+  private turnEnded(event: Extract<SessionEvent, { type: "turn_end" }>): void {
+    this.recordTurn(this.sessionId, event);
     const reply = this.replying && this.replyText.trim() ? this.replyText.trim() : undefined;
     if (reply) this.emit("reply", reply);
     const answered = this.current;
@@ -1157,7 +1216,7 @@ export class Supervisor {
 
   /**
    * A safe moment to restart Orchid for an update: no orchestrator turn running and no worker
-   * queued, running or blocked. Running workers are subagents of the orchestrator's session, so a
+   * queued, running or blocked. Running workers' sessions end when Orchid stops, so a
    * restart before then would kill them mid-task.
    */
   atRestartBoundary(): { ok: boolean; reason?: string } {
@@ -1431,6 +1490,8 @@ export class Supervisor {
     const from = this.sessionId;
     this.session = undefined;
     this.turnActive = false;
+    // Workers in sessions of their own stop too; their agents are in `work` and marked paused below.
+    await this.workers.stopAll();
     let usage = this.lastUsage;
     if (session) {
       this.intentionalClose.add(session);
@@ -1699,6 +1760,7 @@ export class Supervisor {
     const session = this.session;
     this.stopTimers();
     this.setState("stopped");
+    await this.workers.stopAll();
     this.current?.done({ ok: false, stopped: true });
     this.current = undefined;
     if (session && this.sessionId) {

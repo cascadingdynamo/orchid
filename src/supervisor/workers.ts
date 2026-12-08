@@ -8,7 +8,8 @@ import { isClosedDbError } from "../db/ticks.js";
 import { workerSocketPath, type AgentServer, type BoundIdentity } from "../daemon/rpc.js";
 import { orchestratorPlace } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
-import type { Agent } from "../ledger/ledger.js";
+import type { Agent, Ledger } from "../ledger/ledger.js";
+import { claimReviewerSession, isBoundReviewer } from "../streams/blind-review.js";
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { writeHandoff } from "../streams/heal.js";
@@ -55,6 +56,30 @@ function parseWorkerType(type: string, text: string): WorkerType {
   const front = m?.[1] ?? "";
   const tools = /^tools:\s*(.+)$/m.exec(front)?.[1];
   return { type, brief: (m?.[2] ?? text).trim(), ...(tools ? { tools: tools.split(",").map((t) => t.trim()).filter(Boolean) } : {}) };
+}
+
+/**
+ * Which ledger rows a worker type may run, for `orchid agent start` and for a subagent the
+ * SubagentStart hook matches to a row by its type (it has no prompt to read). One rule for every
+ * kind: Orchid's role types run only rows of their own kind, and a bound blind reviewer (`--review`)
+ * is its own kind, run only by orchid:blind-reviewer. Any other type (orchid:diagnoser, a subagent
+ * Claude Code named otherwise or not at all) runs an implementer or an unbound reviewer.
+ */
+export type RowKind = "implementer" | "reviewer" | "bound-reviewer";
+const FITS: Record<string, RowKind[]> = {
+  "orchid:blind-reviewer": ["bound-reviewer"],
+  "orchid:implementer": ["implementer"],
+  "orchid:reviewer": ["reviewer"],
+  "orchid:verifier": ["reviewer"],
+};
+const ANY_UNBOUND: RowKind[] = ["implementer", "reviewer"];
+
+export function rowKindsFor(type: string | undefined): RowKind[] {
+  return FITS[type ?? ""] ?? ANY_UNBOUND;
+}
+
+export function rowKind(ledger: Ledger, a: { id: string; kind: string }): RowKind {
+  return isBoundReviewer(ledger, a.id) ? "bound-reviewer" : a.kind === "reviewer" ? "reviewer" : "implementer";
 }
 
 /** Who a worker session is: the ledger agent and the session Orchid started for it. */
@@ -110,6 +135,8 @@ export interface WorkerPoolOptions {
   turnEnded?: (session: string, event: Extract<SessionEvent, { type: "turn_end" }>) => void;
   /** A usage reading from a worker's session. */
   rateLimit?: (limit: UsageLimitInfo) => void;
+  /** A worker's turn stopped at the usage limit: the supervisor stops all work until the reset. */
+  limited?: () => void;
   /** A worker session ended by itself. */
   ended?: (end: WorkerEnd) => void;
 }
@@ -153,6 +180,8 @@ export class WorkerPool {
     const pluginDir = this.o.pluginDir();
     const type = workerType(pluginDir, req.type);
     if (!type) throw new Error(`No worker type ${req.type}. Types: ${this.types().join(", ") || "none (Orchid's plugin is missing)"}.`);
+    const kind = rowKind(ledger, agent);
+    if (!rowKindsFor(type.type).includes(kind)) throw new Error(`${agent.id} is ${kind === "bound-reviewer" ? "a blind reviewer (orchid:blind-reviewer)" : `registered as ${kind === "reviewer" ? "a reviewer" : "an implementer"}`}, which ${type.type} does not run.`);
     const place = agent.worktree_path;
     if (!place || !isWorkerPlace(root, place)) throw new Error(`${agent.id} has ${place ? `${place}, which is not a place Orchid made` : "no worktree"}. A worker runs in its stream's worktree or a checking place Orchid made: register it with --task, --stream, --review, --verify or --reproduce.`);
     const session = randomUUID();
@@ -174,6 +203,8 @@ export class WorkerPool {
         r.server = await this.o.serve(socket, bound);
         r.info.socket = r.server.path;
       }
+      // A blind reviewer's session is frozen once, here, from the session Orchid made: never one an agent picked.
+      if (kind === "bound-reviewer" && !claimReviewerSession(ledger, agent.id, session)) throw new Error(`${agent.id} has run as a blind reviewer before. Register a fresh one with --review.`);
       ledger.updateAgent(agent.id, { session_id: session, status: "running" }, "supervisor");
       r.session = runner.start({
         cwd: place,
@@ -252,7 +283,10 @@ export class WorkerPool {
       case "turn_end":
         this.o.turnEnded?.(r.info.session, event);
         // At the usage limit the supervisor stops all work, this worker's included, and marks it paused.
-        if (event.rateLimited) break;
+        if (event.rateLimited) {
+          this.o.limited?.();
+          break;
+        }
         // One brief, one turn: its last message is the worker's result.
         this.finish(r, event.ok ? undefined : (event.error ?? "its turn failed"));
         break;

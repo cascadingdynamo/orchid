@@ -35,7 +35,7 @@ function setup(config: Partial<OrchidConfig> = {}) {
   const ledger = project.ledger;
   ledger.addTask({ id: "T1", title: "one", status: "running" });
   const a = ledger.registerAgent({ id: "worker-a", role: "worker", task_id: "T1", worktree_path: place("a"), status: "queued" });
-  const b = ledger.registerAgent({ id: "worker-b", role: "worker", worktree_path: place("b"), status: "queued" });
+  const b = ledger.registerAgent({ id: "worker-b", role: "worker", kind: "reviewer", worktree_path: place("b"), status: "queued" });
   return { repo, project, ledger, runner, pool, ended, seen, a, b, place };
 }
 
