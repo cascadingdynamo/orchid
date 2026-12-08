@@ -148,7 +148,9 @@ export class OwnerWatch {
     }
     for (const n of names) {
       try {
-        out.set(n, readFileSync(path.join(this.claudeDir, n), "utf8"));
+        // Read as git stores it: a checkout with core.autocrlf (Git for Windows' default) has CRLF
+        // where the committed baseline has LF, and line endings change no setting.
+        out.set(n, readFileSync(path.join(this.claudeDir, n), "utf8").replace(/\r\n/g, "\n"));
       } catch {
         out.set(n, null);
       }
