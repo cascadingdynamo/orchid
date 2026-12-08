@@ -16,8 +16,19 @@ This page says what each layer covers and what none of them cover.
 ## The operating system sandbox
 
 Orchid starts every session with Claude Code's sandbox switched on. It uses bubblewrap on Linux
-and Seatbelt on macOS. Subagents run in the same session, so the orchestrator and every worker
-share it.
+and Seatbelt on macOS. Under `orchid supervise`, each worker runs in a session of its own
+(`orchid agent start`), with its own sandbox and its own socket to the daemon:
+
+- A worker writes only its own place (its stream's clone, or the checking place Orchid made for
+  it) and its own cache folder, which is also its temp folder. Other workers' clones, the
+  orchestrator's place, the main checkout and `.orchid` are read-only to it.
+- It cannot read other workers' caches and temp folders, or the run folder apart from its own
+  socket, so it reaches neither the shared socket nor another worker's.
+- Every `orchid` call on its socket acts as that worker, whatever the call says it is.
+- The orchestrator starts only Explore and Plan subagents, for reading and planning; a worker's
+  session starts none.
+
+Without `orchid supervise`, Orchid's workers are subagents of your session and share its sandbox.
 
 The settings are built in `src/authority/sandbox.ts`:
 
@@ -177,6 +188,11 @@ there is. So more of it needs you:
   `orchid stream merge`.
 - **The badge.** "Unsandboxed: restricted" stays in the Discord status, in `orchid status` and in
   `orchid doctor` for as long as this lasts.
+- **Workers are not kept apart.** Each worker still gets a session and a socket of its own, but
+  nothing at the operating system level stops one from writing another's clone, reading its temp
+  folder, or calling the daemon on the shared socket while claiming to be the orchestrator. Only
+  Orchid's checks on file tools and commands stand in the way. On native Windows the per-worker
+  named pipes are not a security boundary either.
 
 ## Destructive commands
 
@@ -290,8 +306,8 @@ Snapshots are what save you from a command Orchid did not see as destructive. Fo
     ([Who may do what](authority.md)).
   - A Write that empties a non-empty file asks you.
 - **Hooks and MCP servers.** Claude Code runs them outside the sandbox.
-- **One sandbox for all.** The orchestrator and every worker share one session, so they share one
-  sandbox. A worker can write another stream's clone. Orchid's checks refuse that by path, but the
+- **Subagents without `orchid supervise`.** Workers started as subagents share your session's
+  sandbox, so one can write another stream's clone. Orchid's checks refuse that by path, but the
   operating system does not; the snapshots before each tool call keep what was there.
 - **What the daemon copies.** The daemon reads a clone's objects to bring work back. Orchid refuses
   borrowed objects and linked packs, but a loose object file an agent links to elsewhere would be

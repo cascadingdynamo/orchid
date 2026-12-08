@@ -28,12 +28,17 @@ async function setup(workerScript: (message: string, s: FakeSession) => void | P
 }
 
 describe("workers in sessions of their own, under the supervisor (#106)", () => {
-  it("refuses Orchid's worker types as the orchestrator's subagents, and keeps Explore and Plan", async () => {
+  it("lets the orchestrator start only untagged Explore and Plan subagents", async () => {
     const t = await setup();
     const ask = t.orchestrator.options.canUseTool!;
     const refused = await ask("Agent", { subagent_type: "orchid:implementer", prompt: "[orchid:w1] go" }, {});
     expect(refused).toMatchObject({ allow: false });
-    expect((refused as { message: string }).message).toContain("orchid agent start <id> --type orchid:implementer --prompt -");
+    expect((refused as { message: string }).message).toContain("orchid agent start <id> --type <type> --prompt -");
+    // Anything else is refused too: a general-purpose or untyped spawn, and a reading type carrying a worker's tag.
+    for (const input of [{ subagent_type: "general-purpose", prompt: "[orchid:w1] go" }, { prompt: "[orchid:w1] go" }, { subagent_type: "general-purpose", prompt: "go" }, { subagent_type: "Explore", description: "[orchid:w1]", prompt: "go" }]) {
+      expect(await ask("Agent", input, {})).toMatchObject({ allow: false });
+    }
+    expect(t.ledger.getAgent("w1")!.status).toBe("queued");
     expect(await ask("Agent", { subagent_type: "Explore", prompt: "find the parser" }, {})).toEqual({ allow: true });
     expect(await ask("Agent", { subagent_type: "Plan", prompt: "plan it" }, {})).toEqual({ allow: true });
   });
@@ -59,7 +64,8 @@ describe("workers in sessions of their own, under the supervisor (#106)", () => 
     const t = await setup(() => new Promise(() => {}));
     await t.supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Do it." });
     const ask = t.workers()[0]!.options.canUseTool!;
-    expect(await ask("Agent", { subagent_type: "Explore", prompt: "x" }, {})).toMatchObject({ allow: false, message: expect.stringMatching(/Workers do not spawn/) });
+    expect(await ask("Agent", { subagent_type: "Explore", prompt: "x" }, {})).toMatchObject({ allow: false, message: expect.stringMatching(/Workers do not start subagents/) });
+    expect(await ask("Task", { subagent_type: "orchid:implementer", prompt: "[orchid:w1] x" }, {})).toMatchObject({ allow: false });
     expect(await ask("Bash", { command: `echo hi > ${bashPath(path.join(t.repo, "outside.txt"))}` }, {})).toMatchObject({ allow: false, message: expect.stringMatching(/outside your worktree/) });
     expect(await ask("Bash", { command: `echo hi > ${bashPath(path.join(t.place, "inside.txt"))}` }, {})).toEqual({ allow: true });
   });

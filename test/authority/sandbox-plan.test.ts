@@ -296,6 +296,12 @@ describe("orchid stream open", () => {
 });
 
 describe("one session's sandbox (#106)", () => {
+  it("gives each agent a cache folder directly inside the agents' cache folder, and refuses an id that would leave it", () => {
+    const root = path.join(tempDir(), "proj");
+    expect(sessionCacheDir(root, "worker-1")).toBe(path.join(path.resolve(worktreesRoot(root)), ".agent-cache", "worker-1"));
+    for (const id of ["../../..", "..", ".", "a/b", "a/../..", ""]) expect(() => sessionCacheDir(root, id)).toThrow(/does not name a folder of its own/);
+  });
+
   /** A project with two workers' places, sockets and caches. */
   function layout() {
     const home = tempDir();

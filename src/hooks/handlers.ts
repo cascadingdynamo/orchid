@@ -20,7 +20,7 @@ import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { checkoutRoot, relPath, searchBeforeCreate } from "../reuse/guard.js";
 import { areasFor, docAreas } from "../docs/docs.js";
 import { checkEdit } from "../checks/checks.js";
-import { agentEnded, rowKind, rowKindsFor } from "../supervisor/workers.js";
+import { agentEnded, rowKind, rowKindsFor, supervisedSpawnProblem } from "../supervisor/workers.js";
 import { spawnProblem } from "../supervisor/spawn.js";
 import { claimReviewerSession, isBoundReviewer } from "../streams/blind-review.js";
 import { landsOnBase, runsStreamMerge, TOO_DEEP, UNKNOWN_VALUE, UNREADABLE, UNRESOLVED } from "../streams/landing.js";
@@ -243,6 +243,12 @@ export function subagentStart(payload: HookPayload, ctx: HookContext): HookResul
     return OK;
   }
 
+  // Under the supervisor no subagent is a worker: workers run in sessions of their own (#106), and an
+  // Explore or Plan subagent claims no row.
+  if (ctx.env.ORCHID_SUPERVISED === "1") {
+    ledger.logEvent("subagent.claim_refused", { agent_id: subId, agent_type: payload.agent_type ?? null, reason: "supervised" }, "hook");
+    return OK;
+  }
   // The spawns the PreToolUse guard let through with no session yet, oldest first, that this type fits.
   const fits = rowKindsFor(payload.agent_type);
   const requested = ledger.listEvents({ kind: "agent.spawn_requested", limit: 1000 }).map((e) => String(e.payload.id));
@@ -651,6 +657,19 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
       ctx.project.ledger.logEvent("guard.denied", { tool, rule: "protected_path", file: String(input.file_path ?? input.notebook_path ?? "") }, "hook");
       return deny(`Orchid: ${problem}`);
     }
+  }
+
+  // Under the supervisor, workers run in sessions of their own (#106): the orchestrator starts only
+  // read-only subagents, and a worker's session none. canUseTool refuses the same; this holds it
+  // where an allow rule skips that.
+  if (SPAWN_TOOLS.has(tool) && ctx.env.ORCHID_SUPERVISED === "1") {
+    const problem = supervisedSpawnProblem(input, hookRole(payload, ctx), ctx.config.hookCommand);
+    if (problem) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "supervised_spawn", type: String(input.subagent_type ?? "") }, "hook");
+      return deny(`Orchid: ${problem}`);
+    }
+    // An Explore or Plan subagent: no worker, so no ledger entry and no idle hold (agent start has those).
+    return OK;
   }
 
   if (hookRole(payload, ctx) !== "orchestrator") return tagged(OK);

@@ -60,6 +60,7 @@ describe("the worker pool (#106)", () => {
     const s = t.runner.current!;
     expect(s.options.cwd).toBe(t.a.worktree_path);
     expect(s.options.firstMessage).toBe("Do T1.");
+    expect(info.sandbox).toBe("sandboxed");
     expect(s.options.systemPromptAppend).toContain("You are Orchid worker wa");
     expect(s.options.systemPromptAppend).toContain("You are an Orchid implementer");
     // The worker's own sandbox: its place, never the other worker's.
@@ -148,6 +149,57 @@ describe("the worker pool (#106)", () => {
     t.ledger.registerAgent({ id: "we", role: "worker", status: "queued" });
     await expect(t.pool.start({ agent: "we", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(/has no worktree/);
     expect(t.ledger.getAgent("wc")).toMatchObject({ status: "queued", session_id: null });
+  });
+
+  it("refuses a row whose id is not a name, so it never becomes a path in the sandbox", async () => {
+    const t = setup();
+    // As a row from before ids were checked would be.
+    t.ledger.db.prepare("INSERT INTO agents (id, role, worktree_path, status, started_at, updated_at, kind) VALUES (?, 'worker', ?, 'queued', 'x', 'x', 'implementer')").run("../../..", t.place("c"));
+    await expect(t.pool.start({ agent: "../../..", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(/is not a name/);
+    expect(t.runner.sessions).toHaveLength(0);
+  });
+
+  it("runs one agent per place: a reviewer pointed at a running worker's clone waits", async () => {
+    const t = setup();
+    t.runner.script = () => new Promise(() => {});
+    await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+    t.ledger.registerAgent({ id: "wr", role: "worker", kind: "reviewer", worktree_path: t.a.worktree_path!, status: "queued" });
+    await expect(t.pool.start({ agent: "wr", type: "orchid:reviewer", prompt: "x" })).rejects.toThrow(/wa is running in .*One agent works in a place at a time/);
+    expect(t.ledger.getAgent("wr")).toMatchObject({ status: "queued", session_id: null });
+    await t.pool.stop("wa");
+    t.ledger.updateAgent("wa", { status: "done" });
+    await t.pool.start({ agent: "wr", type: "orchid:reviewer", prompt: "x" });
+  });
+
+  it("marks the row running before its first wait, so another editor or a second start sees it", async () => {
+    const t = setup();
+    t.runner.script = () => new Promise(() => {});
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const pool = new WorkerPool({
+      project: t.project,
+      config: DEFAULT_CONFIG,
+      runner: t.runner,
+      pluginDir: () => PLUGIN,
+      serve: async (socket, bound) => (await gate, serveAgents(socket, async () => 0, { bound })),
+      permissions: () => async () => ({ allow: true }),
+    });
+    onCleanup(() => pool.stopAll().then(() => undefined));
+    t.ledger.registerAgent({ id: "wr", role: "worker", kind: "reviewer", worktree_path: t.a.worktree_path!, status: "queued" });
+    const first = pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+    expect(t.ledger.getAgent("wa")!.status).toBe("running");
+    await expect(pool.start({ agent: "wr", type: "orchid:reviewer", prompt: "x" })).rejects.toThrow(/wa is running/);
+    release();
+    await first;
+    expect(t.runner.sessions).toHaveLength(1);
+  });
+
+  it("says when a worker runs without an operating system sandbox (restricted mode)", async () => {
+    const t = setup({ agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false } });
+    t.runner.support = { supported: false, missing: [], reason: "no sandbox here" };
+    t.runner.script = () => new Promise(() => {});
+    expect((await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" })).sandbox).toBe("restricted");
+    expect(t.ledger.listEvents({ kind: "worker.started" })[0]!.payload).toMatchObject({ agent: "wa", sandbox: "restricted" });
   });
 
   it("puts the agent row back when its session cannot start", async () => {

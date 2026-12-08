@@ -19,7 +19,7 @@ function setup() {
     start: async (req) => {
       if (fail) throw new Error(fail);
       started.push(req);
-      return { agent: req.agent, type: req.type, session: "w-session", place, startedAt: "now" };
+      return { agent: req.agent, type: req.type, session: "w-session", place, sandbox: "sandboxed", startedAt: "now" };
     },
   };
   const orchid = async (env: Record<string, string>, argv: string[], o: { stdin?: string; workers?: CliDeps["workers"] | null } = {}) => {

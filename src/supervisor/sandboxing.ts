@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type SessionSandbox, type WorkState } from "../authority/index.js";
+import { agentCacheDir, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type SessionSandbox, type WorkState } from "../authority/index.js";
 import { backupNow, clonePlaces, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
 import type { OrchidConfig } from "../config.js";
@@ -39,7 +39,19 @@ export function workerSandbox(root: string, config: OrchidConfig, support: Sandb
   const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, session });
   if (plan.mode !== "refused") for (const d of plan.mkdirs) mkdirSync(d, { recursive: true });
   if (plan.mode === "restricted") mkdirSync(session.tmp, { recursive: true });
-  return plan;
+  return hideOtherCaches(plan, root, session.cache);
+}
+
+/**
+ * Other workers' caches and temp folders stay unread: the agents' cache folder is hidden and only the
+ * session's own is shown again, so one made after this session started is hidden too.
+ * TODO(#106 step 6): fold into sandboxPlan once #226's changes to sandbox.ts have landed.
+ */
+function hideOtherCaches(plan: SandboxPlan, root: string, own: string): SandboxPlan {
+  const fs = plan.settings?.filesystem;
+  if (!fs) return plan;
+  const all = agentCacheDir(root);
+  return { ...plan, settings: { ...plan.settings!, filesystem: { ...fs, denyRead: [...new Set([...fs.denyRead, all])], allowRead: [...new Set([...fs.allowRead, own])] } } };
 }
 
 /** Snapshot an agent's place before its command and say what is uncommitted there. Fails closed. */

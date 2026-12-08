@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { worktreesRoot, type SandboxSettings } from "../../src/authority/index.js";
+import { orchestratorPlace } from "../../src/git/admin.js";
 import { onPath } from "../../src/authority/sandbox.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { serveAgents } from "../../src/daemon/rpc.js";
+import { agentSocketPath, serveAgents, type AgentServer } from "../../src/daemon/rpc.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { WorkerPool } from "../../src/supervisor/workers.js";
 import { tempRepo, testProject } from "../helpers.js";
@@ -37,13 +38,19 @@ function runtimeConfig(s: SandboxSettings) {
   };
 }
 
-/** Runs in the sandbox: what it could write and which sockets it could reach. */
+/** Runs in the sandbox: what it could write and read, and which sockets it could reach. */
 const PROBE = `
 const fs = require("node:fs"), net = require("node:net");
-const [own, other, ownSock, otherSock, tmp] = process.argv.slice(1);
+const a = JSON.parse(process.argv[1]);
 const write = (dir) => { try { fs.writeFileSync(dir + "/probe.txt", "x"); return true; } catch { return false; } };
+const read = (f) => { try { fs.readFileSync(f, "utf8"); return true; } catch { return false; } };
+const list = (d) => { try { fs.readdirSync(d); return true; } catch { return false; } };
 const connect = (p) => new Promise((r) => { const s = net.connect(p); s.once("connect", () => { s.destroy(); r(true); }); s.once("error", () => r(false)); });
-(async () => console.log(JSON.stringify({ own: write(own), other: write(other), tmp: write(tmp), ownSock: await connect(ownSock), otherSock: await connect(otherSock) })))();
+(async () => console.log(JSON.stringify({
+  own: write(a.own), tmp: write(a.tmp) && read(a.tmp + "/probe.txt"), other: write(a.other), orchestrator: write(a.orchestrator),
+  main: write(a.main), orchid: write(a.orchid), otherTmp: read(a.otherSecret) || list(a.otherTmp), otherCache: list(a.otherCache),
+  ownSock: await connect(a.ownSock), otherSock: await connect(a.otherSock), shared: await connect(a.shared),
+})))();
 `;
 
 const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -73,10 +80,16 @@ describe("a worker's sandbox, run by sandbox-runtime (#106)", () => {
       mkdirSync(d, { recursive: true });
       return d;
     };
+    let shared: AgentServer | undefined;
     project.ledger.registerAgent({ id: "wa", role: "worker", worktree_path: place("a"), status: "queued" });
     project.ledger.registerAgent({ id: "wb", role: "worker", worktree_path: place("b"), status: "queued" });
     try {
+      // The shared socket, as the daemon serves it: a worker's sandbox must not reach it.
+      shared = await serveAgents(agentSocketPath(repo), async () => 0);
+      mkdirSync(orchestratorPlace(repo), { recursive: true });
       const b = await pool.start({ agent: "wb", type: "orchid:implementer", prompt: "x" });
+      const bTmp = runner.sessions.at(-1)!.options.env.TMPDIR!;
+      writeFileSync(path.join(bTmp, "secret.txt"), "B's");
       const a = await pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
       const options = runner.sessions.at(-1)!.options;
       runtime = await import("@anthropic-ai/sandbox-runtime");
@@ -85,18 +98,26 @@ describe("a worker's sandbox, run by sandbox-runtime (#106)", () => {
       } catch (err) {
         return ctx.skip(`No real sandbox run: sandbox-runtime could not start a sandbox here (${(err as Error).message}).`);
       }
-      const command = [process.execPath, "-e", PROBE, a.place, b.place, a.socket!, b.socket!, options.env.TMPDIR!].map(quote).join(" ");
+      const args = {
+        own: a.place, tmp: options.env.TMPDIR!, other: b.place, orchestrator: orchestratorPlace(repo), main: repo, orchid: path.join(repo, ".orchid"),
+        otherTmp: bTmp, otherSecret: path.join(bTmp, "secret.txt"), otherCache: path.dirname(bTmp), ownSock: a.socket!, otherSock: b.socket!, shared: shared.path,
+      };
+      const command = [process.execPath, "-e", PROBE, JSON.stringify(args)].map(quote).join(" ");
       const wrapped = await runtime.SandboxManager.wrapWithSandbox(command);
       // Not spawnSync: the sockets' servers run in this process and must answer meanwhile.
       const r = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) =>
         execFile("bash", ["-c", wrapped], { timeout: 60_000 }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout, stderr })),
       );
       expect(r.code, r.stderr).toBe(0);
-      expect(JSON.parse(r.stdout.trim().split("\n").at(-1)!)).toEqual({ own: true, other: false, tmp: true, ownSock: true, otherSock: false });
+      expect(JSON.parse(r.stdout.trim().split("\n").at(-1)!)).toEqual({
+        own: true, tmp: true, other: false, orchestrator: false, main: false, orchid: false, otherTmp: false, otherCache: false,
+        ownSock: true, otherSock: false, shared: false,
+      });
       expect(existsSync(path.join(a.place, "probe.txt"))).toBe(true);
       expect(existsSync(path.join(b.place, "probe.txt"))).toBe(false);
     } finally {
       await pool.stopAll();
+      await shared?.close();
     }
   });
 });

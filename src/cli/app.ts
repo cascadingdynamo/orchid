@@ -532,7 +532,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       try {
         const info = await deps.workers.start({ agent: id, type: opts.type, prompt });
         refresh();
-        deps.out(`${id} started as ${opts.type} in ${info.place}. Its result comes to you as a message when it finishes.`);
+        const unsandboxed = info.sandbox === "restricted" ? " It runs without an operating system sandbox (restricted mode), so only Orchid's checks keep it out of other places." : "";
+        deps.out(`${id} started as ${opts.type} in ${info.place}.${unsandboxed} Its result comes to you as a message when it finishes.`);
       } catch (err) {
         // Nothing started: the task goes back to where it was before the gate moved it.
         if (taskBefore && p.ledger.getTask(taskBefore.id)?.status !== taskBefore.status) p.ledger.updateTask(taskBefore.id, { status: taskBefore.status });
