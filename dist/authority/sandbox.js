@@ -84,9 +84,9 @@ export const CREDENTIAL_PATHS = [
     "~/.claude.json",
     "~/.local/share/orchid",
 ];
-/** `~/x` to an absolute path. */
+/** `~/x` (on Windows `~\\x` too) to an absolute path. */
 export function expandHome(p, home = os.homedir()) {
-    return p === "~" ? home : p.startsWith("~/") ? path.join(home, p.slice(2)) : p;
+    return p === "~" ? home : p.startsWith("~/") || (process.platform === "win32" && p.startsWith("~\\")) ? path.join(home, p.slice(2)) : p;
 }
 /**
  * The credential paths, absolute: CREDENTIAL_PATHS plus Orchid's private user folder wherever it
