@@ -365,7 +365,9 @@ export async function runCli(argv, deps) {
             opts.kind = "reviewer";
             opts.task ??= opts.verify ?? opts.reproduce;
         }
-        if (opts.role === "worker" && idleHeld("starting a worker", true)) {
+        // When the roadmap is done, a worker still starts for fix work (its --task), as a failed fix gets a fresh agent.
+        const workerTask = opts.task ? p.ledger.getTask(opts.task) : undefined;
+        if (opts.role === "worker" && idleHeld("starting a worker", !!workerTask && isFixWork(workerTask))) {
             taskExit = 1;
             return;
         }
@@ -1118,12 +1120,14 @@ export async function runCli(argv, deps) {
         .option("--force", "owner only: open even over the cap (logged)")
         .action(async (name, opts) => {
         const p = open();
-        // A fix stream still opens when the roadmap is done (#130).
+        // A fix stream still opens when the roadmap is done (#130): decided by its tasks alone, every
+        // one of them fix work (the --lane flag says nothing about what the stream will do).
         const fixTask = (id) => {
             const t = p.ledger.getTask(id);
             return !!t && isFixWork(t);
         };
-        const forFix = opts.lane === "fix" || (opts.task ?? []).some(fixTask);
+        const named = (opts.task ?? []);
+        const forFix = named.length > 0 && named.every(fixTask);
         if (idleHeld(`opening stream ${name}`, forFix)) {
             taskExit = 1;
             return;
@@ -1497,13 +1501,13 @@ export async function runCli(argv, deps) {
         const config = loadConfig(p.paths.root);
         // When the roadmap is done, Orchid goes idle by itself (#130); a new ROADMAP task resumes it.
         const issues = deps.issues ?? projectForge(p.paths.root, config)?.issues();
-        const done = await checkRoadmapDone(p.ledger, config, p.paths.dir, p.paths.root, issues ? (n) => issues.get(n) : undefined);
+        const done = await checkRoadmapDone(p.ledger, config, p.paths.dir, p.paths.root, issues ? (n) => issues.get(n, { strict: true }) : undefined);
         if (done.say)
             deps.err(done.say);
         if (done.changed === "entered")
             deps.err(roadmapDoneLine(config.hookCommand));
         if (done.changed === "left")
-            deps.err("A new ROADMAP task is in: Idle (roadmap done) is off, and development continues.");
+            deps.err("New work is queued: Idle (roadmap done) is off, and development continues.");
         if (done.changed)
             refresh();
         const next = nextWork(p.ledger, config, p.paths.dir, p.paths.root);

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { enterIdle, fixesAllowed, idleState, isFixWork, leaveIdle, ROADMAP_DONE } from "../actors/index.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
@@ -33,13 +33,18 @@ export async function checkRoadmapDone(ledger, config, orchidDir, root, lookup, 
         return {};
     const tasks = roadmapTasks(ledger);
     if (fixesAllowed(ledger)) {
-        const fresh = tasks.find((t) => t.status !== "done");
+        // Queued work that is not a fix: a new ROADMAP task, or a task the owner added or promoted.
+        const fresh = ledger.listTasks().find((t) => t.status !== "done" && t.status !== "dropped" && t.status !== "inbox" && !isFixWork(t));
         const section = fresh ? undefined : gaps(ledger, config, root)[0];
         if (!fresh && !section)
             return {};
-        leaveIdle(ledger, fresh ? `a new ROADMAP task (${fresh.id})` : `a new ROADMAP section (${section})`);
+        const what = fresh ? `${fresh.milestone || fresh.roadmap_ref ? "a new ROADMAP task" : "a new task"} (${fresh.id})` : `a new ROADMAP section (${section})`;
+        leaveIdle(ledger, what);
         return { changed: "left" };
     }
+    // No roadmap, or nothing on it: nothing was planned, which is not the same as done.
+    if (!root || !existsSync(path.resolve(root, config.roadmap)) || !tasks.length)
+        return {};
     const next = nextWork(ledger, config, orchidDir, root);
     if (next.action !== "wait" || next.reason !== ROADMAP_MAY_BE_DONE)
         return {};

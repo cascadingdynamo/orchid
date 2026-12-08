@@ -213,13 +213,13 @@ export async function startDaemon(options) {
                         trace(project.ledger, "githubSync", syncSummary(r));
                     lastSkipped = skipped;
                     // The sync is where closed issues and new ROADMAP tasks arrive: check whether the roadmap is done (#130).
-                    const done = await checkRoadmapDone(project.ledger, cfg, project.paths.dir, project.paths.root, (n) => source.get(n));
+                    const done = await checkRoadmapDone(project.ledger, cfg, project.paths.dir, project.paths.root, (n) => source.get(n, { strict: true }));
                     if (done.say)
                         log(`[${entry.name}] ${done.say}`);
                     if (done.changed === "entered")
                         log(`[${entry.name}] ${roadmapDoneLine(cfg.hookCommand)}`);
                     if (done.changed === "left")
-                        log(`[${entry.name}] a new ROADMAP task is in: Idle (roadmap done) is off, and development continues.`);
+                        log(`[${entry.name}] new work is queued: Idle (roadmap done) is off, and development continues.`);
                     if (done.changed)
                         supervisor?.noticeIdle();
                 }
