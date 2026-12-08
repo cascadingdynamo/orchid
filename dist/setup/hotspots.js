@@ -102,7 +102,7 @@ export function foundationSections(spots) {
         }
         const size = forSize(h);
         const what = size ? `Split ${h.file}` : `Extract the shared code in ${h.file}`;
-        out.push(`### Foundation: ${what}`, "", `Why: ${h.why.join(", ")}. ${size ? "Split it along its responsibilities into modules with one job each, behind one entry file, step by step." : "Move the repeated logic into one place and call it from each copy."}${h.tested ? "" : ` Depends on the characterization tests for ${h.file}.`}`, "", `Done when: the tests still pass unchanged, and ${size ? `review judges that each module split from ${h.file} has one clear responsibility behind one entry file` : "the copies call the shared code"}.`, "");
+        out.push(`### Foundation: ${what}`, "", `Why: ${h.why.join(", ")}. ${size ? "First judge whether a split is worth its cost here (size alone is not a defect); if it is, split it along its responsibilities into modules with one job each, behind one entry file, step by step." : "Move the repeated logic into one place and call it from each copy."}${h.tested ? "" : ` Depends on the characterization tests for ${h.file}.`}`, "", `Done when: the tests still pass unchanged, and ${size ? `review judges that each module split from ${h.file} has one clear responsibility behind one entry file` : "the copies call the shared code"}.`, "");
     }
     return out;
 }
