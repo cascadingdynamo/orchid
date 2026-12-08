@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { LIMIT_RETRY_MS, readingBudget } from "../streams/usage.js";
-import { accountFromEnv } from "../streams/account.js";
+import { accountFor } from "../streams/account.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { API_KEY_VARS } from "./auth.js";
@@ -198,9 +198,12 @@ export class Supervisor {
             this.alertOnce("sandbox-update", `Orchid could not update the running session's sandbox: ${err.message}`);
         }
     }
+    /** The account database shared by the machine's projects, if Orchid runs with one: every account.db call goes through it (#216). */
+    account;
     constructor(options) {
         this.options = options;
         this.now = options.now ?? Date.now;
+        this.account = accountFor(options);
     }
     get state() {
         return this._state;
@@ -507,7 +510,7 @@ export class Supervisor {
                         learnRatio(this.ledger, read("five_hour"), read("seven_day"));
                     }
                     // The account is shared by every project on this login: other projects pace by this too.
-                    accountFromEnv(this.options.env ?? process.env)?.saveReading(JSON.parse(reading));
+                    this.account?.saveReading(JSON.parse(reading));
                 }
                 if (event.limit.status === "allowed_warning" && this.warnedLimitWindow !== event.limit.window) {
                     // Claude Code warns early; tell the owner only when the budget (pace, limits in the config) actually slows Orchid.
@@ -1114,7 +1117,7 @@ export class Supervisor {
     lastLimitAttempts;
     saveLimit() {
         this.ledger.setSetting(LIMIT_KEY, this.limit ? JSON.stringify(this.limit) : undefined);
-        accountFromEnv(this.options.env ?? process.env)?.setLimit(this.limit?.resumeAt);
+        this.account?.setLimit(this.limit?.resumeAt);
     }
     startLimitTimer() {
         this.stopLimitTimer();

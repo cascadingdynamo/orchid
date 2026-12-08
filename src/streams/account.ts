@@ -87,6 +87,8 @@ export class Account {
 
   close(): void {
     this.db.close();
+    // The next accountFromEnv for this file opens it afresh instead of handing out a closed one.
+    for (const [file, a] of open) if (a === this) open.delete(file);
   }
 }
 
@@ -102,6 +104,16 @@ export function accountFromEnv(env: NodeJS.ProcessEnv = process.env): Account | 
     open.set(file, a);
   }
   return a;
+}
+
+/**
+ * The account for a part of Orchid that takes extra environment (`options.env`): the process's
+ * own environment, which `orchid supervise` gives ORCHID_ACCOUNT_DB, with `options.env` on top.
+ * Extra environment adds to the process's and never hides its account: the daemon gives each
+ * supervisor only its agents' socket (#216). Resolve it once and keep the handle.
+ */
+export function accountFor(options: { env?: Record<string, string | undefined> } = {}): Account | undefined {
+  return accountFromEnv({ ...process.env, ...options.env });
 }
 
 /** Each active project's fair share of `total` slots, by weight. Active: it holds a slot or wants one. */
