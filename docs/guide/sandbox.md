@@ -135,7 +135,8 @@ there is. So more of it needs you:
 
 - **Runs without asking:**
   - commands whose every part only reads (the read-only list), git's reading subcommands, and
-    `orchid` itself;
+    `orchid` itself: the bare name `orchid`, or a path that really leads to Orchid's install. Any
+    other program named orchid (`./tools/orchid`, `C:\x\orchid.cmd`) is asked like project code;
   - the exact commands you list in `agentSandbox.restricted.allow`. The text must match exactly,
     apart from spaces. There are no patterns.
   - The list may not name a command that runs project code: package scripts and runners

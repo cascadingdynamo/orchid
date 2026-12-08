@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { normalizeCommand } from "../authority/approval.js";
-import { commandName, isOrchid } from "../shell/command-name.js";
+import { commandName, isOwnOrchid } from "../shell/command-name.js";
 import { UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
@@ -192,7 +192,10 @@ export function restrictedTier(command: string, scope: RestrictedScope): Restric
         const targets = name === "touch" || name === "mkdir" || name === "tee" || name === "truncate" ? ops : name === "dd" ? words.filter((w) => w.startsWith("of=")).map((w) => w.slice(3)) : t > 0 ? [words[t]!.includes("=") ? words[t]!.split("=")[1]! : (words[t + 1] ?? "")] : ops.slice(-1);
         for (const target of targets) never ??= outside(at.dir, target);
       }
-      if (isOrchid(words[0] ?? "") || words[0] === scope.hookCommand) return undefined;
+      // Orchid itself, by its bare name or its real install path; a program merely named orchid asks (#183).
+      // The owner's hook command too, as long as the command does not set the PATH it is found on.
+      const ownPath = at.env.PATH === undefined && at.env.Path === undefined;
+      if (isOwnOrchid(words[0] ?? "", at.dir, at.env) || (words[0] === scope.hookCommand && ownPath)) return undefined;
       // The builtin only (see commandName): a program named CD is asked like any other.
       if (words[0] === "cd") return undefined;
       // Git reads too run what the repository's config names (fsmonitor, textconv, a pager).

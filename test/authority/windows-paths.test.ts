@@ -31,6 +31,7 @@ const { real, editProblem, protectedChange, shellWriteProblem, UnresolvablePath 
 const { credentialPath } = await import("../../src/authority/sandbox.js");
 const { destructiveCommand } = await import("../../src/authority/destructive.js");
 const { driveRelative, expandPath, UNKNOWN } = await import("../../src/shell/walk.js");
+const { isOwnOrchid } = await import("../../src/shell/command-name.js");
 
 const root = "C:\\proj";
 const wt = "C:\\proj-worktrees\\w1";
@@ -241,5 +242,23 @@ describe("a file not made yet, in any case or with trailing dots and spaces (#18
     expect(credentialPath("C:\\Users\\me\\.Claude\\.Credentials.json", [], home)).toBeDefined();
     expect(credentialPath("C:\\Users\\me\\.ssh.\\id_rsa", [], home)).toBeDefined();
     expect(credentialPath("C:\\Users\\me\\src\\a.ts", [], home)).toBeUndefined();
+  });
+});
+
+describe("Orchid itself, on Windows (#183)", () => {
+  const entry = "C:\\Program Files\\nodejs\\node_modules\\orchid\\dist\\cli\\main.js";
+  const shim = "C:\\Users\\me\\AppData\\Roaming\\npm\\orchid.cmd";
+  const entries = () => [entry, shim];
+  it("is the bare name, in any of its Windows spellings, unless the command sets PATH", () => {
+    for (const w of ["orchid", "orchid.cmd", "ORCHID.EXE", "Orchid.bat"]) expect(isOwnOrchid(w, wt, {}, entries), w).toBe(true);
+    expect(isOwnOrchid("orchid", wt, { PATH: "C:\\proj\\evil" }, entries)).toBe(false);
+    expect(isOwnOrchid("orchid.cmd", wt, { Path: "C:\\proj\\evil" }, entries)).toBe(false);
+  });
+  it("is a path only when it leads to Orchid's own entry or shim", () => {
+    expect(isOwnOrchid(entry, wt, {}, entries)).toBe(true);
+    expect(isOwnOrchid(shim, wt, {}, entries)).toBe(true);
+    for (const w of [".\\evil\\orchid", "./evil/orchid", "sub\\orchid.exe", "evil/orchid.cmd", "C:\\x\\orchid.cmd", "C:\\proj\\node_modules\\.bin\\orchid.cmd", "\\\\127.1\\C$\\x\\orchid.cmd"]) {
+      expect(isOwnOrchid(w, wt, {}, entries), w).toBe(false);
+    }
   });
 });

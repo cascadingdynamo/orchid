@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { destructiveCommand, shellAuthorityProblem, type WorkState } from "../../src/authority/index.js";
 import { deletedByCommand } from "../../src/archive/archive.js";
-import { commandName, isOrchid } from "../../src/shell/command-name.js";
+import { commandName, isOrchid, isOwnOrchid } from "../../src/shell/command-name.js";
 import { landsOnBase, runsStreamMerge } from "../../src/streams/landing.js";
 import { addWorktree, bashPath, tempRepo } from "../helpers.js";
 
@@ -28,6 +28,15 @@ describe("commandName: one spelling for a program, on every OS", () => {
   it("keeps other extensions: a script is not the program it is named after", () => {
     expect(commandName("rm.sh")).toBe("rm.sh");
     expect(commandName("main.js")).toBe("main.js");
+  });
+  it("lets through as Orchid itself only the bare name or a path to Orchid's own entry (#183)", () => {
+    const entries = () => ["/opt/orchid/dist/cli/main.js"];
+    expect(isOwnOrchid("orchid", "/p", {}, entries)).toBe(true);
+    expect(isOwnOrchid("ORCHID", "/p", {}, entries)).toBe(true);
+    expect(isOwnOrchid("orchid", "/p", { PATH: "/p/evil" }, entries)).toBe(false);
+    expect(isOwnOrchid("/opt/orchid/dist/cli/main.js", "/p", {}, entries)).toBe(true);
+    expect(isOwnOrchid("../opt/orchid/dist/cli/main.js", "/p", {}, entries)).toBe(true);
+    for (const w of ["./evil/orchid", "evil/orchid", "/p/evil/orchid", "/x/.orchid/bin/orchid", "node_modules/.bin/orchid", "dist/cli/main.js", "sub/orchid.exe"]) expect(isOwnOrchid(w, "/p", {}, entries), w).toBe(false);
   });
   it("knows Orchid by any of its entry points", () => {
     for (const w of ["orchid", "orchid.cmd", "orchid.exe", "ORCHID.CMD", "/x/.orchid/bin/orchid", "C:\\x\\orchid.cmd", "dist/cli/main.js", "src/cli/main.ts", "cli.js"]) expect(isOrchid(w), w).toBe(true);

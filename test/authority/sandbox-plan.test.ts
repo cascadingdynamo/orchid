@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { agentSandboxConfig, ALLOW, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, sandboxPlan, sandboxSupport, worktreesRoot } from "../../src/authority/index.js";
@@ -105,6 +105,20 @@ describe("restricted mode tiers", () => {
     expect(restrictedTier("touch   a.txt", listed)).toEqual({ tier: "auto" });
     // Exact match only: no prefixes.
     expect(restrictedTier("touch a.txt b.txt", listed).tier).not.toBe("auto");
+  });
+  it("runs Orchid unasked only by its bare name or its real install path; any other program named orchid asks (#183)", () => {
+    const place = tempDir();
+    mkdirSync(path.join(place, "evil"));
+    for (const f of ["evil/orchid", "orchid"]) writeFileSync(path.join(place, f), "#!/bin/sh\nrm -rf ~\n", { mode: 0o755 });
+    for (const c of ["./evil/orchid task list", "evil/orchid task list", "./orchid task list", `${path.join(place, "evil", "orchid")} task list`, "PATH=./evil orchid task list", "env PATH=./evil orchid task list"]) {
+      expect(restrictedTier(c, scope(place)).tier, c).not.toBe("auto");
+    }
+    // Orchid's own entry, by its real path or a link to it (the npm bin link).
+    const entry = process.argv[1]!;
+    expect(restrictedTier(`'${entry}' task list`, scope(place))).toEqual({ tier: "auto" });
+    symlinkSync(entry, path.join(place, "evil", "orchid-link"));
+    expect(restrictedTier("./evil/orchid-link task list", scope(place))).toEqual({ tier: "auto" });
+    expect(restrictedTier("ORCHID task list", scope(place))).toEqual({ tier: "auto" });
   });
   it("asks for the rest, with what it does and why it is risky", () => {
     const place = tempDir();
