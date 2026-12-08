@@ -30,7 +30,7 @@ const BASE = {
 };
 /** Starting points. A project picks one with `preset` and overrides any key. */
 export const RELEASE_PRESETS = {
-    /** Semver from commits; the version lives in package.json (or pyproject.toml, Cargo.toml) and the tag. */
+    /** Semver from commits; the version lives in package.json and package-lock.json (or pyproject.toml, Cargo.toml) and the tag. */
     semver: {},
     /** The tag is the only version, files stay untouched, prereleases carry numbers only. */
     "tags-only": { files: [], prerelease: { suffix: "-{n}", channels: ["build"] } },
