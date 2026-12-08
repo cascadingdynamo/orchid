@@ -251,7 +251,9 @@ function gitProblem(words: string[], at: Where, scope: ShellScope, dynamic: bool
       if (problem) return `\`git ${sub} ${p}\` rewrites a protected file: ${problem}`;
     }
   }
-  // Refs and config are shared by every worktree, so this holds wherever git runs.
+  // In restricted mode agents work in git worktrees of the project repository, which share its refs
+  // and config, so this holds wherever git runs. An early warning only: the guarantee is the result
+  // check after the command (base-invariant.ts).
   const unknownPlace = dir === UNKNOWN || trees.length > 0;
   const moves = baseSourceProblem(sub, { args, dynamic: dynamic.slice(i + 1) }, names, () => (unknownPlace ? names.base : checkedOut(dir, names.base)));
   if (moves) return moves;

@@ -1,8 +1,8 @@
 ---
-description: Agents may not change what main fast-forwards from (its upstream config, the remotes' settings, main's tracking ref or a name that shadows it), in any checkout; both shell checks ask one rule, and the orchestrator's pull in the main checkout names the base.
+description: Main and what it fast-forwards from are guaranteed by a result check after every agent Bash command and before every land (main, origin/main, origin/HEAD and the upstream config are put back when they moved); the command parser that refuses the known ways is only an early warning, not extended per bypass.
 topic: main fast-forward upstream tracking ref
 status: active
-areas: src/authority, src/streams
+areas: src/authority, src/streams, src/hooks, src/backup
 ---
 # 2026-12-07: What main fast-forwards from stays put
 
@@ -10,58 +10,70 @@ Issue #89, found in the independent review of #88. The orchestrator may fast-for
 checkout to landed work, and each command of two chains passed the checks on its own:
 `git branch -u origin/<stream>` (or `git config branch.main.merge refs/heads/<stream>`) then
 `git pull --ff-only`, and `git fetch origin <stream>:refs/remotes/origin/main` then
-`git merge --ff-only origin/main`. Either fast-forwarded main onto a stream's unmerged commit
-(tests reproduce both in a real repository). The allowance trusted that `origin/main` and main's
-upstream point where they did when it was written; nothing kept them there. The OS sandbox lowers
-the risk, but the command check has to be right on its own.
+`git merge --ff-only origin/main`. Either fast-forwarded main onto a stream's unmerged commit.
 
-## Decision
+A first fix read the commands better (src/authority/base-source.ts). An adversarial review of it
+reproduced more ways past both checks: a symbolic ref aliasing origin/main and written through
+(`update-ref`, `fetch`, `branch -f`, or origin/HEAD after `remote set-head`), `git update-ref HEAD
+<sha>` in the main checkout, abbreviated long options (`--refm=`, `--set-upstream-t=`), main
+renamed away and made again by `git worktree add .../main`, and `git fetch --set-upstream`. Each
+could be patched, and the next one found. This is the loop that #103 rule 3 (boundaries over
+parsing) rules out.
 
-One rule, `baseSourceProblem` in src/authority/base-source.ts, asked by both shell checks: the
-authority check every agent's command passes (src/authority/bash.ts) and the main-landing hook
-(src/streams/landing.ts). It refuses, for every agent and in any checkout (refs and config are
-shared by all worktrees), what moves main or changes what its fast-forward reads:
+## Decision (owner, 2026-12-07): check the result, not the command
 
-- **Main's upstream**: `branch -u`/`--set-upstream-to`/`--unset-upstream` on main (named, or
-  checked out where it runs), `push -u` of main to anything but the remote's main, and config
-  writes to `branch.<base>.*`.
-- **The remotes**: config writes to `remote.*` and `url.*` (a second remote's fetch mapping can
-  write into refs/remotes/origin/; insteadOf can swap origin's URL), `git remote set-url`,
-  `set-branches`, `rename` and `remove` of the remote, `add` of it or `add --mirror`, and `-c`,
-  `--config-env` or `GIT_CONFIG*` setting any of those for one call.
-- **The refs**: main, `refs/remotes/<remote>/<base>`, and the names that shadow their short forms
-  (`main` resolves through refs/main and refs/tags/main before refs/heads/main; `origin/main`
-  through refs/origin/main, refs/tags/origin/main and refs/heads/origin/main first). Writing any
-  of them with fetch or pull refspecs, `--refmap`, push (to `.` or anywhere: a tag `main` on the
-  remote makes `git pull origin main` fetch the tag), `update-ref`, `symbolic-ref`, `branch`,
-  `tag`, `checkout -b`, `switch -c` or `worktree add -b` is refused; only main fetched from the
-  remote may go to main or its tracking ref (`git fetch origin main:refs/remotes/origin/main`,
-  the standard `refs/heads/*:refs/remotes/origin/*`). `git replace`, `fast-import`, `replay` and
-  `update-ref --stdin` are refused: they write what Orchid cannot read first, or make one commit
-  stand in for another.
-- **A second checkout of main** (`--ignore-other-worktrees`, `worktree add -f`,
-  `symbolic-ref HEAD refs/heads/main`), where the rest would no longer see main as checked out.
-- A value only known when it runs in any of those places is refused.
+**The guarantee** is one result check, `checkBase` in src/authority/base-invariant.ts, on the
+project's repository:
 
-At the fast-forward itself, defence in depth: the orchestrator's pull in the main checkout must
-name the base (`git pull --ff-only origin <base>`); a bare `git pull --ff-only` is refused there,
-as the issue asked. `git merge --ff-only origin/<base>` is refused when a branch or tag of that
-name stands in front of the tracking ref (`refs/remotes/origin/<base>` in full is accepted). The
-landing hook lets a bare pull or a merge of `@{u}` through only while main's upstream is the
-remote's main, read from the config at check time.
+- refs/heads/<base> exists, is not a symbolic ref, and moved during the command, if at all, only
+  to an ancestor-or-equal of the remote's real base;
+- refs/remotes/<remote>/<base> is a plain ref at the remote's real base, and
+  refs/remotes/<remote>/HEAD, if there, is a symbolic ref to it;
+- `branch.<base>.remote`, `branch.<base>.merge`, `remote.<remote>.url` and `remote.<remote>.fetch`
+  equal their recorded values.
 
-Normal stream work is unchanged: fetching (`git fetch origin`, `git fetch origin main`), merging
-or rebasing origin/main into a stream branch, a stream branch's own upstream (`git branch -u`,
-`git push -u origin HEAD` in its worktree), tags, and pushing the stream.
+The remote's real base is recorded by Orchid's own fetch (`fetchBase`: an explicit refspec into the
+tracking ref, used when Orchid lands a PR and syncs main), or asked of the remote with ls-remote
+when nothing is recorded yet or the tracking ref differs (an agent's plain fetch of newly landed
+work is confirmed that way and recorded). It is never read from refs/remotes/<remote>/<base>. The
+config is recorded at the first check. The record sits beside the saved tips in
+.orchid/backup.git, which the sandbox keeps read-only for agents.
+
+**When it fails**, what moved is put back: main to its tip saved before the command (the snapshot
+taken before every agent command, src/backup, reused rather than a second store), the tracking ref
+and origin/HEAD and the config to the recorded values. In a main checkout with main out, its files
+follow only when they are the moved commit's, and local changes are never touched. The agent gets
+one message naming what moved, and the ledger an `authority.base_restored` event. Nothing is
+deleted: a symbolic ref that writes through to main or its tracking ref is reported and left, and
+every write through it is put back.
+
+**Where it runs**: after every agent Bash command, in the PostToolUse hook (outside the sandbox;
+its matcher is now `Read|Bash`), in every mode: it is a few git reads, so one code path is simpler
+than one per mode. And before Orchid lands a PR or syncs main (`mergeStreamPr`, `syncBase`).
+
+**The command parser stays as an early warning**: it still refuses the known ways up front (so an
+agent learns before it acts), in both shell checks, but it is not extended per bypass. In
+restricted mode agents work in git worktrees of the project repository, which share its refs and
+config, so it applies in any checkout there; in sandboxed mode agents work in their own clones.
+The orchestrator's pull in the main checkout names the base (`git pull --ff-only origin <base>`);
+a bare `git pull --ff-only` follows main's upstream config and is refused there.
 
 ## Considered
 
-- **Only refusing the follow-up commands** (allow only `merge --ff-only origin/main` with the
-  ref checked against the remote): `origin/main` itself is what the fetch moved, and checking the
-  remote would need the network in the check. Keeping its sources put is local and readable.
-- **Refusing these only in the main checkout**: refs and config are shared, so a worker's fetch
-  into refs/remotes/origin/main moves what the orchestrator then merges.
+- **Patching the parser for each bypass**: what #103 rule 3 rules out. Git has too many ways to
+  write a ref (symbolic refs, abbreviations, side effects of other commands).
+- **Trusting origin/<base> as the reference**: it is the very ref the second route moved.
+- **Asking the remote on every check**: one ls-remote per agent command costs the network; it is
+  asked only when the record is missing or the tracking ref moved.
 
-Limits, as in [One authority check](2026-12-05-one-authority-check.md): a program an agent may
-run (node, python) can still write .git directly; the shell check refuses writes to `.git` it can
-read, and the OS sandbox and branch protection on the forge are the harder boundaries.
+## Limits
+
+- Between a command and its check main could be moved, and without the hook installed nothing
+  checks after the command; the next check (or the land step) puts it back, unless a timed
+  snapshot saved the moved tip as the pre-command value first. Branch protection on the forge stays
+  the hard boundary for what reaches origin.
+- The config recorded at the first check is trusted. An owner who changes the remote's URL or
+  main's upstream on purpose must also update .orchid/backup.git/orchid-base.json (or remove it to
+  record afresh).
+- Agents' own clones (sandboxed mode, `.orchestrator`) have their own main; changing it there is
+  cosmetic and not checked. Which branch the main checkout has out is not part of the invariant.

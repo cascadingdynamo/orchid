@@ -1,3 +1,4 @@
+import { checkBase, fetchBase } from "../authority/base-invariant.js";
 import { execGit } from "../git/daemon-git.js";
 import { isMainPlace } from "../git/admin.js";
 import { execFileSync } from "node:child_process";
@@ -342,7 +343,11 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
   }
   // Where the base was just before: with a fast-forward merge there is no merge commit, and a
   // revert (orchid stream revert) needs this to know which commits the stream brought.
-  git(root, ["fetch", "-q", remoteOf(config), pr.base]);
+  // Main and what it fast-forwards from are put back first if an agent moved them (#89), then
+  // fetched by Orchid itself, which records the remote's base.
+  guardBase(ledger, root, { base: baseOf(config), remote: remoteOf(config) }, "merge");
+  if (pr.base === baseOf(config)) fetchBase(root, { base: pr.base, remote: remoteOf(config) });
+  else git(root, ["fetch", "-q", remoteOf(config), pr.base]);
   const before = git(root, ["rev-parse", "--verify", "-q", `refs/remotes/${remoteOf(config)}/${pr.base}`]) ?? null;
   await pulls.merge(pr.number, pr.headSha!);
   ledger.logEvent("stream.pr_merged", { stream, pr: pr.number, sha: pr.headSha, base: pr.base, before });
@@ -367,15 +372,22 @@ export function mergeCallerProblem(ledger: Ledger, root: string, env: NodeJS.Pro
 }
 
 /** After a merge on the forge: fetch main, and fast-forward the main checkout if it is on main and clean. */
-export function syncBase(root: string, config: LandingConfig): string {
+export function syncBase(root: string, config: LandingConfig, ledger?: Ledger): string {
   const remote = remoteOf(config);
   const base = baseOf(config);
-  if (git(root, ["fetch", "-q", remote, base]) === undefined) return `Could not fetch ${remote}/${base}; pull it before merging main into other streams.`;
+  guardBase(ledger, root, { base, remote }, "sync");
+  if (fetchBase(root, { base, remote }) !== undefined) return `Could not fetch ${remote}/${base}; pull it before merging main into other streams.`;
   // The orchestrator's place is its session's cwd and agent-writable: Orchid neither remakes it
   // mid-session nor runs git in it. It is made afresh before each session; the orchestrator can
   // fetch the base into it itself.
   if (git(root, ["rev-parse", "--abbrev-ref", "HEAD"]) !== base || git(root, ["status", "--porcelain", "--untracked-files=no"])) return `Fetched ${remote}/${base}; this checkout is not a clean ${base}, so it was left as it is.`;
   return git(root, ["merge", "-q", "--ff-only", `refs/remotes/${remote}/${base}`]) === undefined ? `Fetched ${remote}/${base} but could not fast-forward ${base}.` : `${base} is now at ${remote}/${base}.`;
+}
+
+/** The result check (src/authority/base-invariant.ts) before Orchid lands or syncs main: what moved is put back and logged. */
+function guardBase(ledger: Ledger | undefined, root: string, names: { base: string; remote: string }, step: string): void {
+  const check = checkBase(root, names);
+  if (check.restored.length || check.problems.length) ledger?.logEvent("authority.base_restored", { ...check, step }, "orchid");
 }
 
 /** A merged stream frees its waiters, and every open stream with work left gets a task to merge main in. */

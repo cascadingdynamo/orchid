@@ -119,7 +119,8 @@ These are refused before they run, for the orchestrator and workers alike:
   checkout up to date with landed work: `git merge --ff-only origin/<base>` and
   `git pull --ff-only origin <base>`, the base named (a bare pull follows main's upstream config).
 - Anything that moves main or changes what its fast-forward reads, for every agent in any
-  checkout (refs and config are shared by all worktrees): writing main's upstream
+  checkout (in restricted mode agents' git worktrees share the project's refs and config). This
+  reading of the command is an early warning; the guarantee is the result check below. Writing main's upstream
   (`git branch -u`, `--set-upstream-to`, `push -u` from main, `git config branch.<base>.*`),
   a remote's settings (`git config remote.*` or `url.*`, `git remote set-url`, `set-branches`,
   `rename`, `remove`, `add --mirror`, or any of those through `git -c`); writing main, its
@@ -128,6 +129,15 @@ These are refused before they run, for the orchestrator and workers alike:
   push, `update-ref`, `symbolic-ref`, `branch`, `tag`, `checkout -b` or `worktree add -b`;
   `git replace`, `fast-import` and `replay`; and checking main out a second time. `origin/<base>`
   that a branch or tag of that name stands in front of is refused for the fast-forward (#89).
+- **The result, after every agent Bash command** (the PostToolUse hook, outside the sandbox, in
+  every mode) and before Orchid lands or syncs main: main exists, is not a symbolic ref, and moved
+  during the command only to landed work (an ancestor of the remote's real base, which Orchid
+  records from its own fetch or asks of the remote, never from `origin/<base>`);
+  `origin/<base>` is a plain ref at that base and `origin/HEAD` points at it; and main's upstream
+  and the remote's URL and fetch config are as recorded. What moved is put back (main to its tip
+  saved before the command), named to the agent in one message and logged as
+  `authority.base_restored`. Nothing is deleted: symbolic refs that write through to main are
+  reported and left.
 - A PR that changes a protected file landing without you: auto-land, `orchid stream merge` and
   `orchid stream pr` look at the branch's diff, and a change to `.claude/settings*.json`, the owner
   keys of orchid.config.json, the purpose, git's config or the ledger asks you once per PR (again

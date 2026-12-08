@@ -249,7 +249,7 @@ async function tagAndPublish(env: CompleteEnv, p: PendingRelease): Promise<strin
   const line = `Released ${p.tag}: PR #${p.pr} merged, and ${p.tag} is tagged at ${target.slice(0, 7)} and pushed.${url ? ` ${url}` : ""}${note}`;
   if (p.milestone) settleProposal(ledger, p.milestone, "released", line);
   else ledger.logEvent("release.released", { tag: p.tag, pr: p.pr, note: line }, "supervisor");
-  syncBase(root, config);
+  syncBase(root, config, ledger);
   if (config.branches.cleanup) cleanupMerged({ root, remote, base }, p.branch, ledgerRecorder(ledger));
   return line;
 }

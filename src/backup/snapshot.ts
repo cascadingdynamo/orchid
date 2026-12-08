@@ -146,6 +146,15 @@ export function saveTips(root: string, now = new Date()): number {
   return changed.length;
 }
 
+/** A tip as the last save before an agent's command (or the timer) saw it: what Orchid can put back. */
+export function savedTip(root: string, ref: string): string | undefined {
+  try {
+    return (JSON.parse(readFileSync(tipsFile(root), "utf8")) as Record<string, string>)[ref];
+  } catch {
+    return undefined;
+  }
+}
+
 export interface Snapshot {
   ref: string;
   commit: string;

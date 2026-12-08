@@ -13,10 +13,15 @@ import { execGit } from "../git/daemon-git.js";
  * That is main's upstream config (`branch.<base>.*`), the remotes' config and URLs (`remote.*`,
  * `url.*`), main and its tracking ref, and the names that shadow them (`main` resolves through
  * refs/main and refs/tags/main before refs/heads/main; `origin/main` through refs/origin/main,
- * refs/tags/origin/main and refs/heads/origin/main before refs/remotes/origin/main). Refs and
- * config are shared by every worktree, so this holds in a stream's worktree too. Both shell
- * checks ask it: the authority check (src/authority/bash.ts) and the main-landing hook
- * (src/streams/landing.ts). Writing .git's files directly is already refused (paths.ts).
+ * refs/tags/origin/main and refs/heads/origin/main before refs/remotes/origin/main). In
+ * restricted mode agents work in git worktrees of the project repository, which share its refs
+ * and config, so this holds in a stream's worktree too. Both shell checks ask it: the authority
+ * check (src/authority/bash.ts) and the main-landing hook (src/streams/landing.ts).
+ *
+ * This is an early warning, not the guarantee: a review found more ways past it (symbolic refs,
+ * abbreviated options, a renamed main made again). The guarantee is the result check after every
+ * agent command, src/authority/base-invariant.ts, and this parser is not extended per bypass (#103,
+ * rule 3: boundaries over parsing).
  */
 
 export interface BaseNames {

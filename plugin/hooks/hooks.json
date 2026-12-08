@@ -73,7 +73,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Read",
+        "matcher": "Read|Bash",
         "hooks": [
           {
             "type": "command",
@@ -98,6 +98,11 @@
           {
             "type": "command",
             "if": "Read(//**/*.webp)",
+            "command": "orchid hook post-tool-use --via plugin --plugin-root \"${CLAUDE_PLUGIN_ROOT}\""
+          },
+          {
+            "type": "command",
+            "if": "Bash",
             "command": "orchid hook post-tool-use --via plugin --plugin-root \"${CLAUDE_PLUGIN_ROOT}\""
           }
         ]

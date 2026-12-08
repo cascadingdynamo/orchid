@@ -140,7 +140,7 @@ export function finishMerge(env: LandEnv, stream: string): string[] {
   const s = ledger.getStream(stream)!;
   ledger.updateStream(stream, { status: "merged" });
   afterMerged(ledger, stream, root);
-  const after = [syncBase(root, config)];
+  const after = [syncBase(root, config, ledger)];
   if (config.branches.cleanup && actorRuns(ledger, config, "branchCleanup") && s.branch) {
     const r: TidyReport = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
     if (r.done.length) after.push(`Cleaned up: ${r.done.join("; ")}.${r.removed.length ? ` Undo with orchid branch restore ${s.branch}.` : ""}`);
