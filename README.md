@@ -116,3 +116,5 @@ The ledger is `.orchid/orchid.db` under the main worktree, shared by every workt
 ## License
 
 MIT: see [LICENSE](LICENSE).
+
+<!-- orchid:verified 2026-12-08 -->

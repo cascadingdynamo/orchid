@@ -4,10 +4,12 @@ import path from "node:path";
 import { withViaOrchid } from "../attribution/attribution.js";
 import type { OrchidConfig } from "../config.js";
 import type { PullRequestInfo, PullRequests } from "../forge/pulls.js";
+import type { ForgeSetting } from "../forge/forge.js";
 import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
 import type { CiSource } from "../github/ci.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { baseOf, ciNotGreen, remoteOf, syncBase } from "../streams/merge.js";
+import { verifiedBase } from "../authority/real-base.js";
 import type { Shell } from "../update/update.js";
 import type { ReleaseConfig } from "./config.js";
 import { settleProposal } from "./propose.js";
@@ -91,6 +93,9 @@ export interface OpenReleasePr {
   commitMessage: string;
   /** attribution.orchid: end the PR description and the release notes with "via Orchid". */
   viaOrchid?: boolean;
+  /** The forge orchid.config.json names, for main's real head (src/authority/real-base.ts). */
+  github?: { repo: string };
+  forge?: ForgeSetting;
   now?: Date;
 }
 
@@ -106,6 +111,11 @@ export async function openReleasePr(o: OpenReleasePr): Promise<PullRequestInfo &
   const branch = `release/${plan.tag}`;
   const base = config.branch;
   const from = must(shell, root, ["rev-parse", "HEAD"]);
+  // The release is cut only from main as the forge has it (#89): HEAD must be its head or behind
+  // it, and main here not past it, so a release PR never carries work that has not landed.
+  const real = await verifiedBase(root, { github: o.github, forge: o.forge, merge: { base }, release: { remote: config.remote, branch: base } }, pulls, ledger);
+  if ("problem" in real) throw new Error(real.problem);
+  if (from !== real.sha && !run(shell, root, ["merge-base", "--is-ancestor", from, real.sha]).ok) throw new Error(`HEAD is at ${from.slice(0, 7)}, which is not on the forge's ${base} (${real.sha.slice(0, 7)}). Release from ${base} as it is on the forge.`);
   const found = await pulls.find(branch);
   let pr: PullRequestInfo | undefined = found?.state === "open" && found.base === base && found.headSha ? found : undefined;
   let headSha = pr?.headSha;
@@ -198,6 +208,8 @@ async function advance(env: CompleteEnv, p: PendingRelease, persist: () => void)
       return line;
     }
     if (!pr.merged) {
+      const real = await verifiedBase(env.root, env.config, pulls, ledger);
+      if ("problem" in real) return `Release ${p.tag} waits: ${real.problem}`;
       if (pr.headSha !== p.headSha) return `Release ${p.tag} waits: PR #${p.pr} is at ${pr.headSha?.slice(0, 7) ?? "an unknown commit"}, not the release commit ${p.headSha.slice(0, 7)}. Orchid merges only the commit it made: close the PR and run orchid release again.`;
       const notGreen = await ciNotGreen({ pulls, ci: env.ci, config: env.config }, p.base, p.headSha);
       if (notGreen) return `Release ${p.tag} waits on PR #${p.pr}: CI on ${p.headSha.slice(0, 7)} is not green (${notGreen}).`;
@@ -228,8 +240,10 @@ async function tagAndPublish(env: CompleteEnv, p: PendingRelease): Promise<strin
   const { shell, root, config, ledger } = env;
   const remote = remoteOf(config);
   const base = baseOf(config);
-  run(shell, root, ["fetch", "-q", remote, base]);
-  const target = await releaseCommitOnMain(env, p, `refs/remotes/${remote}/${base}`);
+  // The tag goes only on a commit on main as the forge has it (#89), never on what refs here say.
+  const real = await verifiedBase(root, config, env.pulls, ledger);
+  if ("problem" in real) return `Release ${p.tag} waits: ${real.problem}`;
+  const target = await releaseCommitOnMain(env, p, real.sha);
   if (!target) return `Release ${p.tag}: PR #${p.pr} is merged, but its release commit is not on ${remote}/${base} yet. Orchid looks again on the next pass.`;
   const existing = run(shell, root, ["rev-parse", "-q", "--verify", `refs/tags/${p.tag}^{commit}`]).out;
   if (existing && existing !== target) throw new Error(`The tag ${p.tag} already exists at ${existing.slice(0, 7)}, not at the release commit ${target.slice(0, 7)}.`);
@@ -249,7 +263,7 @@ async function tagAndPublish(env: CompleteEnv, p: PendingRelease): Promise<strin
   const line = `Released ${p.tag}: PR #${p.pr} merged, and ${p.tag} is tagged at ${target.slice(0, 7)} and pushed.${url ? ` ${url}` : ""}${note}`;
   if (p.milestone) settleProposal(ledger, p.milestone, "released", line);
   else ledger.logEvent("release.released", { tag: p.tag, pr: p.pr, note: line }, "supervisor");
-  syncBase(root, config);
+  await syncBase(root, config, env.pulls, ledger);
   if (config.branches.cleanup) cleanupMerged({ root, remote, base }, p.branch, ledgerRecorder(ledger));
   return line;
 }

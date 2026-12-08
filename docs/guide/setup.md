@@ -13,7 +13,10 @@ accepts. It never sets your git name or email; if git has none, it tells you the
 the Claude login with `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` removed, so it reports the
 subscription login Orchid's sessions use, not an API key. When the project has a lockfile but
 no `worktreeSetup`, doctor warns and names the line to add ([Fresh stream worktrees](worktrees.md)). GitHub is
-optional: without it the issue sync and PR links are off and everything else works.
+optional: without it the issue sync and PR links are off and everything else works. On GitLab,
+Gitea or Forgejo, doctor warns until orchid.config.json names the forge (`forge.kind` and
+`forge.host`): until then Orchid won't land, merge, sync, release or start streams, because it reads
+where main really is only from a forge the config names ([Who may do what](authority.md#where-main-really-is)).
 
 Setup asks two questions about credit lines, with yes recommended: keep Claude Code's lines
 (Co-Authored-By, "Generated with Claude Code") in commits and PRs, and add a "via Orchid" line

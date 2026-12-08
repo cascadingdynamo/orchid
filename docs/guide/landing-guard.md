@@ -18,7 +18,7 @@ its worktrees; git in any other repository (a scratch repo under /tmp, say) is n
 This hook does not refuse the commands below, but the shell policy for agents
 ([Who may do what](authority.md#what-is-enforced)) is stricter for the orchestrator in the main
 checkout: there it may bring main up to date only with `git merge --ff-only origin/main` or
-`git pull --ff-only`, and runs no other command that writes the working tree; `--exec` options
+`git pull --ff-only origin main` (the base named: a bare pull follows main's upstream config, #89), and runs no other command that writes the working tree; `--exec` options
 are refused for every agent.
 
 Everyday commands pass this hook: bringing main up to date (`git pull`, `git pull --ff-only`,
