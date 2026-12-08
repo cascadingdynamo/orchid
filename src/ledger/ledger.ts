@@ -903,6 +903,11 @@ export class Ledger {
     return rows.reverse();
   }
 
+  /** Every run on exactly this commit, under any task, oldest first. */
+  runsOnCommit(commitSha: string): Run[] {
+    return this.db.prepare("SELECT * FROM runs WHERE commit_sha = ? ORDER BY id").all(commitSha) as Run[];
+  }
+
   /** A passing run of the task on exactly this commit, from a clean tree: the done gate's evidence. */
   passingRun(taskId: string, commitSha: string, kind?: string): Run | undefined {
     // Without a kind, any run but a `check` run: checks look at the diff, they don't test it.

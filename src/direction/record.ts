@@ -36,11 +36,14 @@ export function foundBy(ledger: Ledger, taskId: string): FoundBy | undefined {
 }
 
 export function recordServes(ledger: Ledger, taskId: string, rec: ServesRecord, actor?: string): void {
-  // What a task serves is one of the facts its admission read: frozen once it is admitted (#286 D2).
-  const frozen = admittedLock(ledger, taskId);
-  if (frozen) throw new Error(`Refused: what ${taskId} serves is fixed, since ${frozen}.`);
-  ledger.setSetting(KEY(taskId), JSON.stringify(rec));
-  ledger.logEvent("task.serves", { task: taskId, ...rec }, actor);
+  // What a task serves is one of the facts its admission read: frozen once it is admitted (#286 D2),
+  // checked in the write's own transaction (#317).
+  ledger.transaction(() => {
+    const frozen = admittedLock(ledger, taskId);
+    if (frozen) throw new Error(`Refused: what ${taskId} serves is fixed, since ${frozen}.`);
+    ledger.setSetting(KEY(taskId), JSON.stringify(rec));
+    ledger.logEvent("task.serves", { task: taskId, ...rec }, actor);
+  });
 }
 
 /** The event a follow-up admitted straight to planned work logs (#286 D2). */
@@ -55,25 +58,28 @@ export function admittedLock(ledger: Ledger, taskId: string): string | undefined
   return e ? `it was admitted to planned work on proof of a failure (${String(e.payload.evidence ?? "forge CI")})` : undefined;
 }
 
-const RUN_CLAIM = (run: number) => `admission.run:${run}`;
+const EVIDENCE_CLAIM = (identity: string) => `admission.evidence:${identity}`;
 
 /**
- * Let the proving runs `runs` admit `taskId`, unless one of them already admitted another task: one
- * proving run admits at most one follow-up (#286 D2: admission must not scale past its evidence).
- * Checked and claimed in one write transaction, so two agents cannot both take a run. Returns
- * why not, or undefined when the runs are now the task's.
+ * Let the evidence `identities` (evidence.ts evidenceIdentity: a stream's red commit) admit
+ * `taskId`, unless one already admitted another task: one piece of evidence admits at most one
+ * follow-up (#286 D2: admission must not scale past its evidence). The claim is keyed to the
+ * evidence, not to a run, so every run recording the same red commit is the same claim (#317).
+ * Checked and claimed in one write transaction; inside fileTask's, it rolls back with the rest.
+ * Returns why not, or undefined when the evidence is now the task's.
  */
-export function claimProvingRuns(ledger: Ledger, runs: number[], taskId: string): string | undefined {
-  return ledger.db
-    .transaction(() => {
-      for (const run of runs) {
-        const by = ledger.getSetting(RUN_CLAIM(run));
-        if (by && by !== taskId) return `run ${run} already admitted ${by}`;
+export function claimEvidence(ledger: Ledger, identities: string[], taskId: string): string | undefined {
+  return ledger.transaction(() => {
+    for (const id of identities) {
+      const by = ledger.getSetting(EVIDENCE_CLAIM(id));
+      if (by && by !== taskId) {
+        const [stream, sha] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
+        return `the failure on ${sha.slice(0, 10)} in stream ${stream} already admitted ${by}`;
       }
-      for (const run of runs) ledger.setSetting(RUN_CLAIM(run), taskId);
-      return undefined;
-    })
-    .immediate();
+    }
+    for (const id of identities) ledger.setSetting(EVIDENCE_CLAIM(id), taskId);
+    return undefined;
+  });
 }
 
 export function servesOf(ledger: Ledger, taskId: string): ServesRecord | undefined {

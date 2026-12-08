@@ -22,7 +22,7 @@ export const OWNER_ONLY = {
   /** A task's kind once work on it started, or once a spike has its finding (#136): changing it then could skip production gates. */
   "task.kind": "Only the owner changes the kind of a task that has started, was admitted to planned work on proof of a failure, or is a spike that has its finding or has finished. If your work needs it, ask with `orchid question ask`.",
   /** The milestone or roadmap section of a task admitted to planned work on proof of a failure (#286 D2): admission read them. */
-  "task.admitted": "Only the owner changes the milestone or roadmap section of a task admitted to planned work on proof of a failure. If your work needs it, ask with `orchid question ask`.",
+  "task.admitted": "Only the owner changes the milestone, roadmap section or stream of a task admitted to planned work on proof of a failure. If your work needs it, ask with `orchid question ask`.",
   /** Reopening a spike stream (#136): a finished spike is dropped by design. */
   "stream.reopen-spike": "Only the owner reopens a spike stream. If your work needs it, ask with `orchid question ask`.",
   idle: "Only the owner turns Idle on or off. If your work needs it, ask with `orchid question ask`.",

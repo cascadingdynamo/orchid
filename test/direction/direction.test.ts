@@ -1,13 +1,14 @@
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { recordBug } from "../../src/bugs/bugs.js";
-import { DEFAULT_CONFIG } from "../../src/config.js";
+import { DEFAULT_CONFIG, loadConfig } from "../../src/config.js";
+import { fileTask } from "../../src/direction/admit.js";
 import { getGoal, listGoals, NEXT_RELEASE } from "../../src/direction/goals.js";
 import { foundBy, precision, precisionBadge, servesOf } from "../../src/direction/record.js";
 import { whyLine } from "../../src/direction/serves.js";
-import { isForgeRun } from "../../src/direction/evidence.js";
+import { isForgeRun, markForgeRun } from "../../src/direction/evidence.js";
 import { taskKind } from "../../src/ledger/spec.js";
 import type { CiSource } from "../../src/github/ci.js";
 import { ControlBot } from "../../src/discord/control.js";
@@ -312,17 +313,90 @@ describe("every task names what it serves", () => {
     expect(first.err).toContain("X1 is planned work");
     const second = await orchid(repo, ["task", "add", "X2", "Rewrite the auth layer", "--serves", `bug:run:${red.id}`], on);
     expect(second.err).toContain(`X2 waits in Next release until the owner promotes it.`);
-    expect(second.err).toContain(`run ${red.id} already admitted X1`);
+    expect(second.err).toContain(`the failure on ${sha.slice(0, 10)} in stream s1 already admitted X1`);
     // A bug class whose proving hit is that same run is the same evidence.
     const l0 = ledgerOf(repo);
     const hit = recordBug(l0, { ...DEFAULT_CONFIG }, { text: "Error: boom\n    at parse (src/parse.ts:1:1)", kind: "test", source: "orchid-run", task_id: "P1", run_id: red.id, report: false }) as { bug: { id: number } };
     l0.close();
     const third = await orchid(repo, ["task", "add", "X3", "Add telemetry", "--serves", `bug:bug#${hit.bug.id}`], on);
-    expect(third.err).toContain(`run ${red.id} already admitted X1`);
+    expect(third.err).toContain(`the failure on ${sha.slice(0, 10)} in stream s1 already admitted X1`);
     const l = ledgerOf(repo);
     expect(l.getTask("X1")).toMatchObject({ status: "planned", milestone: "M3" });
     for (const id of ["X2", "X3"]) expect(l.getTask(id), id).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
     expect(l.listEvents({ kind: "task.admitted" }).map((e) => e.payload.task)).toEqual(["X1"]);
+    l.close();
+  });
+
+  it("counts one red commit of a stream as one piece of evidence, whatever task or run recorded it (#286 D2, #317)", async () => {
+    const { repo, sha, on } = await parentInStream();
+    await orchid(repo, ["task", "add", "P2", "Lexer", "--ref", "Parser"], AGENT);
+    const l0 = ledgerOf(repo);
+    l0.updateTask("P2", { stream_id: "s1" });
+    l0.close();
+    // The reviewer's probe: the same red commit synced with no task, as P1 and as P2.
+    const a = (await ciSync(repo, ["--stream", "s1", "--sha", sha], AGENT)).run!;
+    expect((await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run).toBeUndefined();
+    expect((await ciSync(repo, ["--stream", "s1", "--sha", sha], { ...AGENT, ORCHID_TASK_ID: "P2" })).run).toBeUndefined();
+    // A second forge run on that commit (an older ledger, or two syncs at once) is still the same evidence.
+    const l1 = ledgerOf(repo);
+    const twin = l1.startRun({ task_id: "P2", stream_id: "s1", kind: "ci", command: `github checks on ${sha.slice(0, 10)}`, cwd: repo, commit_sha: sha, clean: true });
+    markForgeRun(l1, twin, sha);
+    l1.finishRun(twin.id, 1, 0);
+    expect(l1.listRuns({ limit: 100 }).filter((r) => r.kind === "ci" && isForgeRun(l1, r)).map((r) => r.id)).toEqual([a.id, twin.id]);
+    l1.close();
+    const first = await orchid(repo, ["task", "add", "X1", "Fix the red CI", "--serves", `bug:run:${a.id}`], on);
+    expect(first.err).toContain("X1 is planned work");
+    const second = await orchid(repo, ["task", "add", "X2", "Unrelated feature", "--serves", `bug:run:${twin.id}`], { ...AGENT, ORCHID_TASK_ID: "P2" });
+    expect(second.err).toContain(`the failure on ${sha.slice(0, 10)} in stream s1 already admitted X1`);
+    const l = ledgerOf(repo);
+    expect(l.getTask("X2")).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
+    expect(l.listEvents({ kind: "task.admitted" }).map((e) => e.payload.task)).toEqual(["X1"]);
+    l.close();
+  });
+
+  it("admits all or nothing: a failure part-way through leaves no claim, task, serves or event behind (#286 D2, #317)", async () => {
+    const { repo, sha, on } = await parentInStream();
+    const red = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!;
+    const l = ledgerOf(repo);
+    const input = { task: { id: "A1", title: "Fix the red CI", status: "inbox" as const, parent: "P1" }, by: { agent: true, id: "P1" }, serves: `bug:run:${red.id}`, ctx: { root: repo, config: loadConfig(repo) } };
+    // The last step of an admission, its event, fails: everything before it must go too.
+    const log = l.logEvent.bind(l);
+    const spy = vi.spyOn(l, "logEvent").mockImplementation((kind, payload, actor) => {
+      if (kind === "task.admitted") throw new Error("crash before the event");
+      return log(kind, payload, actor);
+    });
+    expect(() => fileTask(l, input)).toThrow("crash before the event");
+    spy.mockRestore();
+    expect(l.getTask("A1")).toBeUndefined();
+    expect(servesOf(l, "A1")).toBeUndefined();
+    expect(l.db.prepare("SELECT key FROM kv WHERE key LIKE 'admission.%'").all()).toEqual([]);
+    // ...so the same evidence still admits, once.
+    expect(fileTask(l, input)).toMatchObject({ task: { id: "A1", status: "planned" } });
+    expect(l.listEvents({ kind: "task.admitted" }).map((e) => e.payload.task)).toEqual(["A1"]);
+    l.close();
+  });
+
+  it("admits a follow-up only into its parent's stream (#286 D2, #317)", async () => {
+    const { repo, sha, on } = await parentInStream();
+    await streamWithCommit(repo, "s2");
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ followUpCap: 100 }));
+    const red = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!;
+    const away = await orchid(repo, ["task", "add", "S2", "Fix it over there", "--stream", "s2", "--serves", `bug:run:${red.id}`], on);
+    expect(away.err).toContain("Not admitted: it is filed in stream s2, not P1's stream s1.");
+    // With no stream named, it goes where the failure is.
+    const here = await orchid(repo, ["task", "add", "S1", "Fix it", "--serves", `bug:run:${red.id}`], on);
+    expect(here.err).toContain("S1 is planned work");
+    let l = ledgerOf(repo);
+    expect(l.getTask("S2")).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE, stream_id: "s2" });
+    expect(l.getTask("S1")).toMatchObject({ status: "planned", stream_id: "s1" });
+    l.close();
+    // Its stream is frozen with the rest: an agent cannot open a stream around it.
+    const moved = await orchid(repo, ["stream", "open", "s9", "--task", "S1"], on);
+    expect(moved.code).not.toBe(0);
+    expect(moved.err).toMatch(/Refused: S1's stream is fixed, since it was admitted to planned work/);
+    l = ledgerOf(repo);
+    expect(l.getStream("s9")).toBeUndefined();
+    expect(l.getTask("S1")).toMatchObject({ stream_id: "s1" });
     l.close();
   });
 

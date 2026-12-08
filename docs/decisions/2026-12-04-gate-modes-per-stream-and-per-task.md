@@ -50,8 +50,11 @@ out, so adding or removing a file to touch is not a departure on its own; prose 
 Under ## Test plan a line may be added without a departure only when it adds one of the
 project's configured test commands (`isConfiguredTestLine`): a `release.checks` entry or a
 pattern of the test job kind (the default patterns, such as `npm test` and `pytest`, count),
-exactly, or followed by arguments that each start with `-` or contain `/` or `.`, none of them a
-shell word such as `rm`, `curl` or `and`; or `orchid run test|check -- <such a command>`;
+exactly, or followed by the runner's own subcommand words from one table (`vitest run`, `watch`
+or `related`; `cargo test` or `nextest run`; `go test`; `dotnet test`; `npm test` or `run test...`;
+jest none), then arguments that each start with `-` or contain `/` or `.`, none of them a shell
+word such as `rm`, `curl` or `and`, a flag of more than three dash-joined words, or a path of
+nothing but plain words (`also/rewrite/the/session/store`); or `orchid run test|check -- <such a command>`;
 backticked or not; plain ASCII, with no shell operator (`&&`, `||`, `;`, `|`, `&`, `>`, `<`, `$(`,
 a backtick) and no `$` anywhere. Anything else departs, a command the project never configured
 included. Removing or editing an approved
@@ -62,7 +65,10 @@ the owner again; the third let any backticked lowercase command through, `` `npm
 ... | sh` `` and `` `CI=1 ...` `` included, and dropped every HTML comment, so scope could hide
 in one; the fourth took any words after a configured command as its arguments, so
 `npm test and also rewrite the session store` or `npm test -- --exec rm -rf src` passed. Prose
-behind a command is now refused wholesale rather than modelled, #317 class 1.)
+behind a command is now refused wholesale rather than modelled, #317 class 1; the fifth read
+`npx vitest run` as prose, since `run` is a bare word, and let prose through shaped as a flag or a
+path, hence the subcommand table and the two shape checks. They over-refuse on purpose: a false
+departure only asks the owner again.)
 Only then does landing ask, once per head commit, naming what departed. The adversarial review,
 the evidence on the final commit, the protected-file question and the release question are
 unchanged.

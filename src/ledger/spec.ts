@@ -110,14 +110,60 @@ const SHELL_WORDS = new Set(
   "rm rmdir curl wget sh bash zsh dash fish ksh eval exec source sudo su doas nc ncat netcat socat ssh scp rsync chmod chown mv cp dd ln tee xargs env kill pkill mkfifo nohup git node npx python python3 perl ruby php and or then also plus after before do done if fi else elif while until for in delete remove rewrite replace drop migrate move install uninstall publish push deploy".split(" "),
 );
 
-/** One argument after a configured command: a flag (`-x`, `--grep=keys`) or a path (`test/a.ts`, `a.spec.js`), and nothing a shell reads specially. */
+/**
+ * Each test runner's own subcommand words (#286 D3): after a configured command that ends in the
+ * runner's name (`npx vitest`, `vitest`, `cargo`), the first arguments may be one of these, read as
+ * the runner's word, not plan prose. The one table: a runner not here takes none. Each entry is the
+ * words in order; a RegExp matches one word (npm's script name, kept to test scripts).
+ */
+const RUNNER_SUBCOMMANDS: Record<string, readonly (readonly (string | RegExp)[])[]> = {
+  vitest: [["run"], ["watch"], ["related"]],
+  jest: [],
+  cargo: [["test"], ["nextest", "run"]],
+  go: [["test"]],
+  dotnet: [["test"]],
+  npm: [["test"], ["run", /^test(?:[:-][a-z0-9-]+)*$/]],
+};
+
+/** How many of `words` are the runner's own subcommand, after configured command `configured`; 0 when none. */
+function subcommandWords(configured: string, words: string[]): number {
+  const table = RUNNER_SUBCOMMANDS[configured.split(" ").at(-1)!.toLowerCase()];
+  for (const sub of table ?? []) {
+    if (sub.length <= words.length && sub.every((w, i) => (typeof w === "string" ? w === words[i] : w.test(words[i]!)))) return sub.length;
+  }
+  return 0;
+}
+
+/**
+ * Folders and names a test path is made of: a path of nothing but plain words is prose shaped as a
+ * path (`also/rewrite/the/session/store`), unless one of its words is one of these.
+ */
+const TEST_PATH_WORDS = new Set("test tests spec specs __tests__ e2e unit integration src lib fixtures".split(" "));
+/** A file extension a test path ends in: left out before its words are read. */
+const CODE_EXTENSION = /\.(?:[cm]?[jt]sx?|py|rs|go|cs|java|kt|rb|php|swift|c|cc|cpp|h|hpp|json|snap)$/;
+
+/** Whether `token`, a path, is only plain words (two letters or more, no digits or `_`): prose shaped as a path. */
+function proseAsPath(token: string): boolean {
+  const words = token.replace(/:.*$/, "").replace(CODE_EXTENSION, "").split(/[/.]/).filter(Boolean);
+  return words.length > 0 && words.every((w) => /^[a-z]{2,}$/i.test(w) && !TEST_PATH_WORDS.has(w.toLowerCase()));
+}
+
+/**
+ * One argument after a configured command: a flag (`-x`, `--grep=keys`) or a path (`test/a.ts`,
+ * `a.spec.js`), and nothing a shell reads specially. Prose shaped as either departs: a flag of more
+ * than three dash-joined words (`--and-also-rewrite-the-session-store`), or a path of nothing but
+ * plain words (proseAsPath). Simple and over-refusing: a false departure only asks the owner again.
+ */
 function plainArgument(token: string): boolean {
   if (!/^[A-Za-z0-9_./=:@,+%*-]+$/.test(token)) return false;
   if (!token.startsWith("-") && !/[/.]/.test(token)) return false;
+  const name = token.replace(/^-+/, "").split("=")[0]!;
+  if (token.startsWith("-") && name.split("-").filter(Boolean).length > 3) return false;
+  if (!token.startsWith("-") && proseAsPath(token)) return false;
   return !token
     .replace(/^-+/, "")
     .split("=")
-    .some((part) => SHELL_WORDS.has((part.split("/").at(-1) ?? "").toLowerCase()));
+    .some((part) => SHELL_WORDS.has((part.split("/").at(-1) ?? "").toLowerCase()) || (part.includes("/") && proseAsPath(part)));
 }
 
 /**
@@ -129,8 +175,10 @@ function plainArgument(token: string): boolean {
  *
  * - exactly a configured command: a `release.checks` entry, or a pattern of the test job kind (the
  *   defaults count, such as `npm test`, `npm run test` or `pytest`, and any the project
- *   configured); or such a command followed by arguments that each start with `-` or contain `/`
- *   or `.` (plainArgument), none of them a shell word such as `rm`, `curl` or `and`;
+ *   configured); or such a command followed by the runner's own subcommand words
+ *   (RUNNER_SUBCOMMANDS: `vitest run`, `cargo nextest run`), then arguments that are each a flag or
+ *   a path (plainArgument), none of them a shell word such as `rm`, `curl` or `and`, nor prose
+ *   shaped as a flag or a path;
  * - optionally wrapped as `orchid run test|check [--task <id>] -- <such a command>`;
  * - plain ASCII, with no shell operator (`&&`, `||`, `;`, `|`, `&`, `>`, `<`, `$(`, a backtick),
  *   no `$` anywhere, and no `VAR=` prefix.
@@ -150,7 +198,8 @@ export function isConfiguredTestLine(line: string, checks: ProjectChecks): boole
   return configured.some((c) => {
     if (command === c) return true;
     if (!command.startsWith(`${c} `)) return false;
-    return command.slice(c.length + 1).split(" ").every(plainArgument);
+    const args = command.slice(c.length + 1).split(" ");
+    return args.slice(subcommandWords(c, args)).every(plainArgument);
   });
 }
 

@@ -2,6 +2,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { setGoal } from "../../src/direction/goals.js";
+import { recordServes } from "../../src/direction/record.js";
 import { admissionFor, FROZEN_AFTER_ADMISSION, type AdmissionFacts } from "../../src/direction/serves.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 
@@ -59,19 +61,31 @@ describe("what admission read is decided before it and frozen after it (#286 D2,
   it("lists every fact admissionFor reads about the admitted task as frozen after admission", () => {
     // At run time: every key admissionFor reads from the facts it is given.
     const read = new Set<string>();
-    const facts = new Proxy({ kind: "normal", serves: { kind: "bug", ref: "run:1" }, parent: "P1" } as AdmissionFacts, {
+    const facts = new Proxy({ kind: "normal", serves: { kind: "bug", ref: "run:1" }, parent: "P1", stream: "s1" } as AdmissionFacts, {
       get(target, key) {
         read.add(String(key));
         return Reflect.get(target, key);
       },
     });
+    // Seeded so admissionFor passes every early return and reaches the evidence rule: a goal the
+    // owner set, a parent serving it in an open stream, and a failed run (it cannot prove a failure
+    // in /nonexistent, but every fact has been read by then).
     const ledger = new Ledger(":memory:");
     try {
-      admissionFor(ledger, { root: "/nonexistent", config: DEFAULT_CONFIG }, facts);
+      setGoal(ledger, "M3", {}, { owner: true, actor: "owner" });
+      ledger.addStream({ id: "s1", branch: "orchid/s1" });
+      ledger.addTask({ id: "P1", title: "Parser", status: "planned", stream_id: "s1" });
+      recordServes(ledger, "P1", { kind: "goal", ref: "M3" });
+      const run = ledger.startRun({ task_id: "P1", stream_id: "s1", kind: "ci", command: "github checks", cwd: ".", commit_sha: "a".repeat(40), clean: true });
+      ledger.finishRun(run.id, 1, 0);
+      const verdict = admissionFor(ledger, { root: "/nonexistent", config: DEFAULT_CONFIG }, facts);
+      // It got as far as judging the run: the rule's reason names it.
+      expect(verdict.admitted).toBeUndefined();
+      expect(verdict.why).toMatch(/\brun 1\b/);
     } finally {
       ledger.close();
     }
-    expect(read.size).toBeGreaterThan(0);
+    expect([...read].sort()).toEqual([...FROZEN_AFTER_ADMISSION].filter((k) => k !== "milestone" && k !== "roadmap_ref").sort());
     for (const key of read) expect(FROZEN_AFTER_ADMISSION as readonly string[], key).toContain(key);
     // In the source: every `facts.<name>` the function names, on any path.
     const named = [...body(text("direction/serves.ts"), "admissionFor").matchAll(/\bfacts\.(\w+)/g)].map((m) => m[1]!);
@@ -79,5 +93,18 @@ describe("what admission read is decided before it and frozen after it (#286 D2,
     for (const key of named) expect(FROZEN_AFTER_ADMISSION as readonly string[], key).toContain(key);
     // ...and nothing else about the task reaches it: it takes the facts, not the task's id.
     expect(text("direction/serves.ts")).toMatch(/function admissionFor\(ledger: Ledger, ctx: EvidenceContext, facts: AdmissionFacts\)/);
+  });
+});
+
+describe("an admission is written in one place, in one transaction (#286 D2, #317)", () => {
+  it("logs task.admitted, claims evidence and admits only through fileTask", () => {
+    const using = (re: RegExp) => files(SRC).filter((f) => re.test(readFileSync(f, "utf8"))).map(rel).sort();
+    // The event, written only by fileTask; the claim and the admission, reached only from it.
+    expect(using(/logEvent\(TASK_ADMITTED\b|logEvent\(\s*"task\.admitted"/)).toEqual(["direction/admit.ts"]);
+    expect(using(/\bclaimEvidence\(/)).toEqual(["direction/record.ts", "direction/serves.ts"]);
+    expect(using(/\badmitAgentTask\(/)).toEqual(["direction/admit.ts", "direction/serves.ts"]);
+    expect(using(/\bfileTask\(/)).toEqual(["cli/app.ts", "direction/admit.ts"]);
+    // ...and fileTask does all of it inside one ledger transaction.
+    expect(body(text("direction/admit.ts"), "fileTask")).toMatch(/^[^{]*\{\s*return ledger\.transaction\(\(\) => \{/);
   });
 });

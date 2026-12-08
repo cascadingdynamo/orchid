@@ -1,10 +1,10 @@
 import type { Ledger, Task } from "../ledger/ledger.js";
 import type { TaskStatus } from "../ledger/schema.js";
 import { issueAuthor } from "../streams/verify.js";
-import { failureEvidence, type EvidenceContext } from "./evidence.js";
+import { evidenceIdentity, failureEvidence, type EvidenceContext } from "./evidence.js";
 import { NEXT_RELEASE, getGoal } from "./goals.js";
 import { getPurpose, shortPurpose } from "./purpose.js";
-import { claimProvingRuns, noteFinding, recordServes, servesOf, type ServesKind, type ServesRecord } from "./record.js";
+import { claimEvidence, noteFinding, recordServes, servesOf, type ServesKind, type ServesRecord } from "./record.js";
 
 /**
  * Every task names what it serves (owner, 2026-12-05, after the first self-run "worked on the
@@ -118,31 +118,45 @@ export interface Admitted {
   parent: string;
   /** The recorded failure in the parent's work, for people: "`npm test` failed on 1a2b3c4 (run #42)". */
   evidence: string;
-  /** The runs that prove it: each admits this task and no other (claimProvingRuns). */
+  /** The runs that prove it, for people and the event. */
   runs: number[];
+  /** What they are evidence of (evidence.ts evidenceIdentity): each admits this task and no other (record.ts claimEvidence). */
+  claims: string[];
+  /** The parent's stream: an admitted follow-up is worked there, where the failure is. */
+  stream: string;
 }
 
 /**
- * What admission reads about the task being admitted (#286 D2): its kind, what it serves, and the
- * parent it follows up. `task add` works each out in full before it asks (the kind included, a
- * roadmap "Foundation:" section making it a foundation), and they are frozen after admission.
+ * What admission reads about the task being admitted (#286 D2): its kind, what it serves, the
+ * parent it follows up, and the stream it is filed in. `task add` works each out in full before it
+ * asks (the kind included, a roadmap "Foundation:" section making it a foundation), and they are
+ * frozen after admission.
  */
 export interface AdmissionFacts {
   kind: string;
   serves: ServesRecord;
   parent: string;
+  /** The stream it was filed in (--stream, or the one owning its --area), if any. */
+  stream?: string | null;
 }
 
 /**
  * The fields of an admitted task that only the owner changes after admission (#286 D2, #317): the
- * facts admissionFor reads (kind, serves, parent; a guard test holds this), and those admission set
- * or the kind is worked out from (milestone, roadmap_ref). Each path that changes one asks
- * record.ts admittedLock: `task kind` and the spike switch through spike.ts kindLockReason,
- * `task update` for milestone and roadmap_ref, recordServes for serves; no command changes parent.
+ * facts admissionFor reads (kind, serves, parent, stream; a guard test holds this), and those
+ * admission set or the kind is worked out from (milestone, roadmap_ref). Each path that changes one
+ * asks record.ts admittedLock inside the same write transaction as its write: `task kind` and the
+ * spike switch through spike.ts kindLockReason, `task update` for milestone and roadmap_ref,
+ * recordServes for serves, `stream open --task` for stream; no command changes parent.
+ *
+ * Orchid's own bookkeeping may still move these, as before admission: a failed landing or
+ * verification puts the task back to planned with no stream (landed.ts, verify.ts). The GitHub
+ * issue sync (github/issues.ts) takes a linked issue's title and milestone from GitHub; it is
+ * trusted as the owner, since only the owner (and collaborators they chose) can edit the repo's
+ * issues, and an agent's sandbox has no GitHub login to do it with.
  */
-export const FROZEN_AFTER_ADMISSION = ["kind", "serves", "parent", "milestone", "roadmap_ref"] as const;
+export const FROZEN_AFTER_ADMISSION = ["kind", "serves", "parent", "stream", "milestone", "roadmap_ref"] as const;
 
-/** The question that pauses a parent with too many follow-ups (app.ts checkFollowUpCap). */
+/** The question that pauses a parent with too many follow-ups (admit.ts followUpCap). */
 export const followUpsTag = (parentId: string) => `followups:${parentId}`;
 
 /**
@@ -157,9 +171,10 @@ export const followUpsTag = (parentId: string) => `followups:${parentId}`;
  * - the parent is not done, or is done in a stream that has not landed (merged or dropped), so the
  *   fix finishes the work already approved rather than starting new work;
  * - the owner is not reviewing the parent's follow-ups (the cap question is not open);
- * - it is ordinary work (kind normal), not a spike or a foundation.
+ * - it is ordinary work (kind normal), not a spike or a foundation;
+ * - it is filed in the parent's stream, or in none (it then goes there).
  *
- * And one proving run admits one follow-up (admitAgentTask claims the runs). Unrelated
+ * And one piece of evidence, a stream's red commit, admits one follow-up (admitAgentTask claims it). Unrelated
  * maintenance, features and scope expansion fail these tests and wait for Promote. `why` says
  * which, where the agent can act on it.
  */
@@ -174,8 +189,10 @@ export function admissionFor(ledger: Ledger, ctx: EvidenceContext, facts: Admiss
   if (parent.status === "done" && (!stream || stream.status === "merged" || stream.status === "dropped")) return {};
   const review = ledger.listQuestions("open").find((q) => q.agent_id === followUpsTag(parent.id));
   if (review) return { why: `the owner is reviewing ${parent.id}'s follow-ups (question #${review.id})` };
+  if (facts.stream && facts.stream !== parent.stream_id) return { why: `it is filed in stream ${facts.stream}, not ${parent.id}'s stream ${parent.stream_id}` };
   const proof = failureEvidence(ledger, ctx, facts.serves.ref, parent.stream_id);
-  return proof.proven ? { admitted: { goal: goal.name, parent: parent.id, evidence: proof.evidence, runs: proof.runs.map((r) => r.id) } } : {};
+  if (!proof.proven) return proof.why ? { why: proof.why } : {};
+  return { admitted: { goal: goal.name, parent: parent.id, evidence: proof.evidence, runs: proof.runs.map((r) => r.id), claims: [...new Set(proof.runs.map(evidenceIdentity))], stream: parent.stream_id } };
 }
 
 /**
@@ -184,13 +201,13 @@ export function admissionFor(ledger: Ledger, ctx: EvidenceContext, facts: Admiss
  * the inbox under Next release; a bug without a reproduced failure is a note.
  *
  * One kind of follow-up is admitted straight to planned work, in its parent's goal (#286 D2): one
- * that fixes a proven failure in its parent's approved work (admissionFor), on runs that admitted
+ * that fixes a proven failure in its parent's approved work (admissionFor), on evidence that admitted
  * no other task. The owner approved that goal and the parent's work, so finishing it lies within
  * that approval. Citing a parent, or calling itself a fix, is not enough: anything else still
  * waits for Promote. `kind` is the task's final kind, worked out before this is asked; with
  * `hold` (Idle) nothing is admitted and no run is claimed.
  */
-export function admitAgentTask(ledger: Ledger, ctx: EvidenceContext, input: ServesInput & { task: string; wanted: TaskStatus; milestone?: string; parent?: string; kind: string; hold?: boolean }): Admission {
+export function admitAgentTask(ledger: Ledger, ctx: EvidenceContext, input: ServesInput & { task: string; wanted: TaskStatus; milestone?: string; parent?: string; kind: string; stream?: string | null; hold?: boolean }): Admission {
   const verdict = judgeServes(ledger, input, false, ctx);
   if ("note" in verdict) return { status: "inbox", note: verdict.why };
   if (!verdict.ok) return { status: "inbox", milestone: NEXT_RELEASE, hint: verdict.hint };
@@ -198,9 +215,9 @@ export function admitAgentTask(ledger: Ledger, ctx: EvidenceContext, input: Serv
   if (input.parent) {
     const wait = (why?: string): Admission => ({ status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: `Follow-ups wait in Next release until the owner promotes them.${why ? ` Not admitted: ${why}.` : ""}` });
     if (input.hold) return wait();
-    const { admitted, why } = admissionFor(ledger, ctx, { kind: input.kind, serves: verdict.record, parent: input.parent });
+    const { admitted, why } = admissionFor(ledger, ctx, { kind: input.kind, serves: verdict.record, parent: input.parent, stream: input.stream });
     if (!admitted) return wait(why);
-    const taken = claimProvingRuns(ledger, admitted.runs, input.task);
+    const taken = claimEvidence(ledger, admitted.claims, input.task);
     if (taken) return wait(taken);
     return { status: "planned", milestone: admitted.goal, record: verdict.record, admitted };
   }

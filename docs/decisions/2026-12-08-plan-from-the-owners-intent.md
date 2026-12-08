@@ -92,14 +92,37 @@ the cap question was already open; a `--ref "Foundation: ..."` follow-up was adm
 work because its kind was worked out after admission; and `task kind` could turn an admitted fix
 into a feature. So:
 
-- one proving run admits at most one follow-up. The runs are claimed in one write transaction; a
-  later task citing the same run (or a bug class proved by it) waits in the inbox with "run N
-  already admitted <task>";
+- one piece of evidence admits at most one follow-up. A later task citing the same run (or a bug
+  class proved by it) waits in the inbox with "the failure on <commit> in stream <s> already
+  admitted <task>";
 - nothing is admitted while the parent's follow-up review (the cap question) is open;
 - `task add` works out everything admission reads (the kind included) before it asks, in one place;
 - what admission read (kind, serves, parent) and what it set or derives from (milestone, roadmap
   section) is frozen for anyone but the owner once `task.admitted` is logged. A guard test checks
   that every fact admission reads is in that frozen list.
+
+Amended after the fifth review (#317): the claim was keyed to the run record, not the evidence.
+`ci sync` deduplicated per task, so one red commit synced with no task, as P1 and as P2 made three
+forge runs that admitted three unrelated tasks. And admission was not atomic: `task add` claimed
+the runs, then wrote the task, what it serves, its kind, the cap check and the `task.admitted`
+event one by one, so a `task kind` could land in between, and a crash could leave a planned task
+with no event. So:
+
+- the evidence is a stream's red commit, `<stream>:<commit>` (evidence.ts `evidenceIdentity`). The
+  claim is `admission.evidence:<stream>:<commit>`, so every run recording that commit for that
+  stream is the same claim; `ci sync` also records a red forge answer once per stream and commit,
+  under any task (a pass is still recorded per task, since the done gate reads the task's own);
+- a whole `task add` is one ledger function, `fileTask` (src/direction/admit.ts), in one
+  `BEGIN IMMEDIATE` transaction: the admission decision, the claim, the task row, what it serves,
+  who found it, its kind, the follow-up cap and the event. If any step fails, all of it rolls
+  back, the claim included. Each path that changes a frozen fact reads the lock in its write's own
+  transaction (`task kind`, `task spike`, `task update`, `stream open --task`, `recordServes`);
+- every ledger transaction now begins IMMEDIATE (src/db/sqlite.ts). A deferred one read first and
+  took the write lock at its first write; when another process had written in between, SQLite
+  answered "database is locked" at once, with no busy wait, which parallel `task add`s hit even
+  without `--serves`;
+- an admitted follow-up is worked in its parent's stream: one filed in another stream waits for
+  Promote, and one filed in none goes to the parent's. The stream is frozen with the other facts.
 
 ## Amended 2026-12-08: a goal is accepted with its listed tasks (#286 D1)
 

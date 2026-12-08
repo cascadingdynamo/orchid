@@ -7,7 +7,7 @@ import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { templateComments } from "../../src/ledger/plans.js";
-import { acceptanceIds, approvalTag, checkSpec, departsFrom, planDeparture, planDigest, planFingerprint, recordPlanAsked, SPEC_TEMPLATE } from "../../src/ledger/spec.js";
+import { acceptanceIds, approvalTag, checkSpec, departsFrom, isConfiguredTestLine, type ProjectChecks, planDeparture, planDigest, planFingerprint, recordPlanAsked, SPEC_TEMPLATE } from "../../src/ledger/spec.js";
 import { ownerHold } from "../../src/streams/land.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
 
@@ -214,6 +214,26 @@ describe("specs", () => {
     // A command the project did not configure is plan text: removing or editing it departs too.
     const NODE = BASE.replace("## Risk\nlow", "## Risk\nhigh: keys.") + SPEC;
     expect(departsFrom(planDigest(NODE, checks), NODE.replace("node --test", "node --test --only smoke"), checks)).toBe(true);
+  });
+
+  it("knows each runner's own subcommand words, and reads prose shaped as a flag or a path as plan text (#286 D3, #317)", () => {
+    const same = (line: string, checks: ProjectChecks = DEFAULT_CONFIG) => isConfiguredTestLine(line, checks);
+    // The reviewer's false departures: `run` is vitest's own word, not prose.
+    for (const line of ["npx vitest run test/x.test.ts", "npx vitest run", "vitest run", "vitest watch", "npx vitest related src/a.ts", "pytest tests/", "npx vitest --run test/x.test.ts"]) expect(same(line), line).toBe(true);
+    // Runners the project configures by their bare name take only their own words.
+    const bare = { ...DEFAULT_CONFIG, release: { ...DEFAULT_CONFIG.release, checks: ["cargo", "go", "dotnet", "npx jest", "npm"] } };
+    for (const line of ["cargo test", "cargo nextest run", "cargo test --workspace", "go test ./...", "dotnet test", "npx jest test/a.test.js", "npm test", "npm run test", "npm run test:unit"]) expect(same(line, bare), line).toBe(true);
+    for (const line of ["cargo build", "cargo nextest", "go run ./x", "dotnet publish", "npx jest run", "npm run deploy", "npm publish", "npx vitest run run", "vitest rewrite"]) expect(same(line, bare), line).toBe(false);
+    // Prose shaped as a flag (more than three dash-joined words) or a path of plain words departs.
+    for (const line of [
+      "npm test --and-also-rewrite-the-session-store-to-JWT",
+      "npm test -- also/rewrite/the/session/store",
+      "npm test also.rewrite.session.store",
+      "npx vitest --config ./evil.config.mjs",
+      "npx vitest run session/store/",
+    ]) expect(same(line), line).toBe(false);
+    // ...while flags of up to three words and paths with a test folder, a file or a short name stay.
+    for (const line of ["npm test -- --no-file-parallelism", "npm test -- src/auth/session.test.ts", "pytest tests/test_x.py::test_login", "npm test -- test/x.test.ts"]) expect(same(line), line).toBe(true);
   });
 
   it("re-wrapping a paragraph, moving a section, or removing the template's own comments is the same plan; any other comment counts (#286 D3)", () => {

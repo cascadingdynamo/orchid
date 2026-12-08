@@ -122,10 +122,13 @@ approval. #inbox gets a notice that needs no answer, naming the failure ("`npm t
 1a2b3c4 (run #42)"), with a Drop button that
 works until work on it starts. Naming a parent, or calling a task a fix (`--lane fix`), is not
 enough: a follow-up without that proof, for another goal, a new feature, unrelated upkeep or
-anything that widens the scope still waits for Promote. One red run admits one follow-up: a second
-task citing the same run waits, with "run N already admitted <task>". Nothing is admitted while
-you are reviewing a parent's follow-ups. The follow-up cap still pauses a parent that gathers too
-many. Once admitted, a task's kind, milestone and roadmap section are yours alone to change.
+anything that widens the scope still waits for Promote. One red commit of a stream admits one
+follow-up, however many runs or tasks recorded it: a second task citing it waits, with "the
+failure on <commit> in stream <s> already admitted <task>". An admitted follow-up is worked in its
+parent's stream; one filed in another stream waits. Nothing is admitted while you are reviewing a
+parent's follow-ups. The follow-up cap still pauses a parent that gathers too many. Admission and
+everything it records happen in one transaction, so it is all or nothing. Once admitted, a task's
+kind, milestone, roadmap section and stream are yours alone to change.
 
 ## The evidence rule
 

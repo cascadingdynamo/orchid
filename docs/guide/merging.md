@@ -29,9 +29,10 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    once when the task became ready. Orchid asks you again in #inbox only when the work departs
    from that plan materially: the plan reads differently from when you approved it. Adding or
    removing a bare file path under Files, adding one of your configured test commands under Test
-   plan (a `release.checks` entry or a test-kind command such as `npm test`, alone, with flag
-   or path arguments such as `--grep=keys` or a test file's path, or in `orchid run test -- ...`,
-   but with no other words, no `&&`, `&`, `|`, `;`, redirect or `$`), re-wrapping
+   plan (a `release.checks` entry or a test-kind command such as `npm test`, alone, with the
+   runner's own word such as `vitest run`, with flag or path arguments such as `--grep=keys` or
+   a test file's path, or in `orchid run test -- ...`, but with no other words, no `&&`, `&`,
+   `|`, `;`, redirect or `$`, and no sentence written as a long flag or a path of plain words), re-wrapping
    text, moving a section and deleting the template's own comments do not count; other wording
    under Files, any other line added to the Test plan, any other comment, and removing or changing
    an approved test line do,
