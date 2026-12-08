@@ -67,7 +67,10 @@ The design and its reasons are in
   (ready, running, in review, built, landed, verified) and the stage. Click a line, or press Enter
   or Space on it, to see its tasks by stage.
 - **The footer** has the test queue, a link to the raw status as JSON (`/api/status`, for tools;
-  the full state stays in `orchid status`) and when the page last updated.
+  the full state stays in `orchid status`) and when the page last updated. In that JSON,
+  `snapshot.tasks` is the bounded list a fresh session sees (60 rows, more only when more
+  tasks than that are in flight; see [What a fresh session is told](context.md)), not every task; `orchid task list --all --json`
+  has them all.
 
 The tab title carries the waiting count, e.g. "(2) orchid". The page updates in place every 15
 seconds from `/api/view` while the tab is visible and pauses while it is hidden; opened streams
