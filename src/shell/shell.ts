@@ -13,6 +13,8 @@
  * an error.
  */
 
+import { globEscape, LIT } from "./glob.js";
+
 export type RedirectOp = ">" | ">>" | ">|" | "&>" | "&>>" | "<" | "<<" | "<<-" | "<<<" | ">&" | "<&";
 
 export interface Word {
@@ -23,8 +25,15 @@ export interface Word {
   expands: boolean;
   /** Unquoted brace expansion (`{a,b}`, `{1..3}`): one word becomes several. */
   braces: boolean;
-  /** An unquoted glob (`*`, `?`, `[...]`) or tilde prefix (`~`, `x=~/y`): the shell rewrites the word. */
+  /** An unquoted glob (`*`, `?`, any `[`) or tilde prefix (`~`, `x=~/y`): the shell rewrites the word. */
   pattern: boolean;
+  /**
+   * The word as a glob source (src/shell/glob.ts, #226 round 7): `text` with each character it
+   * quotes or escapes marked literal (LIT before it) where it could be read as a glob, a brace, `~`
+   * or `$`; an unquoted character, and an expansion's own text, as they are. So `e/'[n]'*` is a
+   * glob only at its `*`, and `e/\*star` names the file `*star`.
+   */
+  source: string;
   /** Commands substituted in it (`$(...)`, backticks, `<(...)`, an expanding heredoc body), parsed. */
   substitutions: List[];
   /** Holds backticks whose content Orchid cannot read as shell: what runs there is unknown. */
@@ -100,7 +109,19 @@ class ShellError extends Error {}
 const BREAK = " \t\n;&|()<>";
 const isBreak = (c: string | undefined) => c === undefined || BREAK.includes(c);
 
-const newWord = (): Word => ({ text: "", quoted: false, expands: false, braces: false, pattern: false, substitutions: [] });
+const newWord = (): Word => ({ text: "", quoted: false, expands: false, braces: false, pattern: false, source: "", substitutions: [] });
+
+/** Appends text bash takes literally (quoted or escaped) to a word: marked in its glob source. */
+function literal(w: Word, text: string): void {
+  w.text += text;
+  w.source += globEscape(text);
+}
+
+/** Appends unquoted text to a word, which bash may expand: as it is in both. */
+function bare(w: Word, text: string): void {
+  w.text += text;
+  w.source += text;
+}
 
 interface Heredoc {
   delim: string;
@@ -236,7 +257,7 @@ class Parser {
       if (this.peek() !== "|" || this.peek(1) === "|") break;
       if (this.peek(1) === "&") {
         // `a |& b` is `a 2>&1 | b`.
-        items.at(-1)!.redirects.push({ op: ">&", fd: "2", target: { ...newWord(), text: "1" } });
+        items.at(-1)!.redirects.push({ op: ">&", fd: "2", target: { ...newWord(), text: "1", source: "1" } });
         this.pos += 2;
       } else this.pos++;
       while (this.skipSpace(), this.peek() === "\n") this.newline();
@@ -335,7 +356,7 @@ class Parser {
         this.pos += 2;
         const body = this.parseList(")");
         this.pos++;
-        words.push({ ...newWord(), text: this.s.slice(start, this.pos), expands: true, substitutions: [body] });
+        words.push({ ...newWord(), text: this.s.slice(start, this.pos), source: this.s.slice(start, this.pos), expands: true, substitutions: [body] });
         continue;
       }
       words.push(this.readWord());
@@ -366,18 +387,20 @@ class Parser {
   private readWord(): Word {
     const w = newWord();
     const start = this.pos;
+    // Where the first unquoted `[` is in the word's source: a glob if any `]` follows it in the word.
+    let bracket = -1;
     while (!this.done()) {
       const c = this.peek()!;
       if (isBreak(c)) break;
       if (c === "\\") {
         const next = this.peek(1);
         if (next === undefined) this.fail("a trailing backslash");
-        if (next !== "\n") w.text += next;
+        if (next !== "\n") literal(w, next);
         this.pos += 2;
       } else if (c === "'") {
         const end = this.s.indexOf("'", this.pos + 1);
         if (end < 0) this.fail("an unclosed single quote");
-        w.text += this.s.slice(this.pos + 1, end);
+        literal(w, this.s.slice(this.pos + 1, end));
         w.quoted = true;
         this.pos = end + 1;
       } else if (c === '"') {
@@ -388,13 +411,19 @@ class Parser {
       else if (c === "$") this.readDollar(w);
       else {
         if (c === "{" && /^\{[^\s{}]*(,|\.\.)[^\s{}]*\}/.test(this.s.slice(this.pos))) w.braces = true;
-        // A glob, and `~` where bash expands it: at the start, or after an unquoted `=` or `:`.
-        if (c === "*" || c === "?" || (c === "[" && /^\[[^\s;&|()<>]*\]/.test(this.s.slice(this.pos)))) w.pattern = true;
+        // A glob, and `~` where bash expands it: at the start, or after an unquoted `=` or `:`. An
+        // unquoted `[` counts when any `]` follows it in the word, quoted or not, whatever lies
+        // between (a quoted space or `;`, round 7); a lone `[` or `[[` is no glob.
+        if (c === "*" || c === "?") w.pattern = true;
+        if (c === "[" && bracket < 0) bracket = w.source.length;
         if (c === "~" && (this.pos === start || /[=:]/.test(this.s[this.pos - 1]!))) w.pattern = true;
-        w.text += c;
+        // LIT itself in the command is text, never a mark.
+        if (c === LIT) literal(w, c);
+        else bare(w, c);
         this.pos++;
       }
     }
+    if (bracket >= 0 && w.source.indexOf("]", bracket) >= 0) w.pattern = true;
     return w;
   }
 
@@ -411,19 +440,19 @@ class Parser {
         return;
       }
       if (c === "\\" && /["\\$`\n]/.test(this.peek(1) ?? "")) {
-        if (this.peek(1) !== "\n") w.text += this.peek(1);
+        if (this.peek(1) !== "\n") literal(w, this.peek(1)!);
         this.pos += 2;
       } else if (c === "`") this.readBacktick(w);
       else if (c === "$") this.readDollar(w);
       else {
-        w.text += c;
+        literal(w, c);
         this.pos++;
       }
     }
   }
 
   private expansion(w: Word, start: number, detail?: string): void {
-    w.text += this.s.slice(start, this.pos);
+    bare(w, this.s.slice(start, this.pos));
     w.expands = true;
     this.info.expansions.push(detail ?? this.s.slice(start, Math.min(this.pos, start + 16)));
   }
@@ -491,7 +520,7 @@ class Parser {
       this.expansion(w, start);
     } else {
       // A lone $ (before a space, a quote or the end) is a literal dollar.
-      w.text += "$";
+      literal(w, "$");
       this.pos++;
     }
   }

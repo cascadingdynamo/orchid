@@ -215,11 +215,27 @@ describe.skipIf(!posix)("the programs a configured list may run follow links as 
   it.skipIf(!onPath("zip") || !onPath("unzip"))("zip stores what a link leads to unless -y", () => {
     check("zip", ["-qr", "out.zip", "d"], unzip);
     check("zip", ["-qry", "out.zip", "d"], unzip);
+    // Round 7: -n takes `-y` as its value, so links are followed; -y after the operands, or --sym, counts.
+    check("zip", ["-qr", "-n", "-y", "out.zip", "d"], unzip);
+    check("zip", ["-qr", "out.zip", "d", "-y"], unzip);
+    check("zip", ["-qr", "--sym", "out.zip", "d"], unzip);
+    check("zip", ["-qr", "-X-", "-y", "out.zip", "d"], unzip);
   });
 
   it.skipIf(!onPath("tar"))("tar stores the link unless -h", () => {
     check("tar", ["-cf", "out.tar", "d"], untar);
     check("tar", ["-chf", "out.tar", "d"], untar);
+    // Round 7: the old-style bundle without a dash.
+    check("tar", ["chf", "out.tar", "d"], untar);
+    check("tar", ["hcf", "out.tar", "d"], untar);
+    check("tar", ["cf", "out.tar", "d"], untar);
+  });
+
+  it.skipIf(!onPath("bsdtar") || !onPath("tar"))("bsdtar stores the link unless -L or -h, old style too", () => {
+    check("bsdtar", ["-cf", "out.tar", "d"], untar);
+    check("bsdtar", ["cLf", "out.tar", "d"], untar);
+    check("bsdtar", ["-cLf", "out.tar", "d"], untar);
+    check("bsdtar", ["cf", "out.tar", "d"], untar);
   });
 
   it.skipIf(!onPath("cp"))("cp -r copies the link unless -L", () => {
@@ -242,5 +258,38 @@ describe.skipIf(!posix)("the programs a configured list may run follow links as 
     expect(run("git", ["diff", "--no-index", "d", other], place)).not.toContain(MARK);
     expect(run("git", ["diff", "--no-index", "flink", "/dev/null"], place)).not.toContain(MARK);
     expect(pathInCommand(`git diff --no-index d '${other}'`, place, outsideJudge(outside))).toBeUndefined();
+  });
+});
+
+describe.skipIf(!posix || !onPath("bash"))("Orchid's glob candidates hold every path bash expands (#226 round 7)", () => {
+  /**
+   * Runs real bash over a folder whose names hold glob characters, with globskipdots off (as bash
+   * 5.1 and earlier) and dotglob on, the widest it reads: every path bash prints must be among what
+   * Orchid judges for the same word (expandWord), so Orchid is never narrower than bash.
+   */
+  const words = [
+    "in/*", "in/[[:alpha:]]*", "in/[[=n=]]etrc", "in/[[.n.]]etrc", "in/[!a]etrc", "in/[]n]etrc", "in/[n-]etrc", "e/'[n]'*", "e/\\[n\\]*", "e/\\**",
+    "e/'*'s*", "e/q\\?", "e/q?", "e/*", "src/.?/.?", "src/.[.]/*", "src/sub/.[.]/*", "*/n*", "?n/*", "in/['n ']etrc", "in/[n\\ ]etrc", "e/{x}", "e/\\{x\\}",
+  ];
+
+  it("expands each word no narrower than bash", async () => {
+    const { expandWord } = await import("../../src/shell/walk.js");
+    const { globUnescape } = await import("../../src/shell/glob.js");
+    const { parseShell } = await import("../../src/shell/shell.js");
+    const place = tempDir();
+    for (const d of ["in", "e", "src/sub"]) mkdirSync(path.join(place, d), { recursive: true });
+    for (const f of ["in/netrc", "in/.hidden", "e/[n]etrc", "e/q?", "e/*star", "e/{x}", "e/n", "src/sub/x"]) writeFileSync(path.join(place, f), "");
+    for (const word of words) {
+      const r = spawnSync("bash", ["-c", `shopt -u globskipdots 2>/dev/null; shopt -s dotglob; printf '%s\\n' ${word}`], { cwd: place, encoding: "utf8", timeout: 20_000 });
+      const printed = (r.stdout ?? "").split("\n").filter(Boolean);
+      const parsed = parseShell(`cat ${word}`);
+      if (!parsed.ok) throw new Error(parsed.error);
+      const item = parsed.script.list.pipelines[0]!.items[0]!;
+      if (item.kind !== "command") throw new Error("not a command");
+      const result = expandWord(place, item.words[1]!.source);
+      if (!("paths" in result)) throw new Error(`${word}: ${result.why}`);
+      const ours = new Set(result.paths.map(globUnescape));
+      for (const p of printed) expect(ours.has(path.join(place, p)) || ours.has(`${place}/${p}`), `${word}: bash printed ${p}`).toBe(true);
+    }
   });
 });

@@ -1,5 +1,6 @@
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { unmarked } from "../shell/glob.js";
 
 /** A path Orchid cannot resolve (a symlink loop, too many links, or on Windows a UNC path or data stream): every caller refuses it. */
 export class UnresolvablePath extends Error {
@@ -86,13 +87,14 @@ export function streamless(p: string): string {
 
 /**
  * Where a path stops being literal (#226): the index of its first glob character (`*`, `?`, `[`,
- * `{`) or unexpanded variable (`$`), or -1 for a plain path. On Windows the device prefixes
+ * `{`) or unexpanded variable (`$`) that is not marked literal (LIT, src/shell/glob.ts), or -1 for a
+ * plain path. On Windows the device prefixes
  * (`\\?\`, `\\.\`, `\??\`) are not globs: their `?` is skipped, so `\\?\C:\x` is plain.
  */
 export function globStart(p: string): number {
   const skip = process.platform === "win32" ? (DEVICE.exec(p)?.[0].length ?? 0) : 0;
-  const at = p.slice(skip).search(/[*?[{$]/);
-  return at < 0 ? -1 : skip + at;
+  // A character marked literal in a glob source (src/shell/glob.ts) is no glob.
+  return unmarked(p, "*?[{$", skip);
 }
 
 /**

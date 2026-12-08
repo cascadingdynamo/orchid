@@ -168,10 +168,24 @@ and `env cd` are programs that move nothing (#180).
     quoted), by every path it matches on disk, each judged where it really leads: in a worktree
     with a link `in/netrclink` to `~/.netrc`, `cat in/*`, `cat i?/netrclink` and `grep x in/*`
     are refused, and `cat *.md` is not. A match that is a folder is judged by everything under it
-    for a program that prints contents (`grep x in/*` when that folder holds a link to `~/.ssh`). A word
+    for a program that prints contents (`grep x in/*` when that folder holds a link to `~/.ssh`).
+    The word as written is judged too, since bash keeps a word that matches nothing. A word
     that matches more than 512 paths, needs more than 256 folders read, or meets a folder Orchid
-    cannot read is refused. Matching is wider than bash's: `*` also matches names starting with a
-    dot, and `**` matches any depth of real folders as well as one name.
+    cannot read is refused with its own reason ("name the folder or use the Grep/Glob tool"),
+    not as a credential, unless its part before the first wildcard already reaches one.
+  - Matching is wider than bash's, never narrower: `*` also matches names starting with a dot;
+    `**` matches any depth of real folders as well as one name; a component that starts with a
+    dot or a bracket also matches `.` and `..` (as bash 5.1 and earlier, or with globskipdots
+    off, read `src/.?/.?/.netrc`); and any bracket (`[[:alpha:]]`, `[[=n=]]`, `[z-a]`, `[]n]`)
+    matches any text up to the last `]` of its name, so no reading of a bracket is narrower and
+    none can make the check fail. Any unquoted `[` with a `]` after it makes a word a wildcard,
+    whatever lies between (`in/['n ']etrclink`).
+  - What a word quotes or escapes is literal: `cat 'e/[n]etrc'`, `cat e/\*star` and `cat
+    "e/{x}"` name those files, each judged where it really leads, and in `e/'[n]'*` only the `*`
+    is a wildcard. A path the Read, Grep or Glob tool is given is literal the same way, and so is
+    the folder a command runs in: a worktree named `w[1]` is that folder. A quoted leading `~`
+    is judged both as a folder named `~` and as your home folder, since some programs expand it
+    themselves.
   - Braces are expanded as bash does, before `~`, and each alternative is judged:
     `cat {,~/.ssh/}id_rsa` is refused. So is a word with more than 64 alternatives, and a Glob
     pattern is judged the same way. `~name` is that user's home folder; when Orchid cannot look
@@ -187,14 +201,18 @@ and `env cd` are programs that move nothing (#180).
     (each from the last), `--work-tree` and `--git-dir`, make's and tar's `-C`/`--directory`,
     npm's `--prefix`/`-C`, pnpm's `-C`/`--dir`, yarn's `--cwd` and go's `-C`. Each relative word
     is judged from where the command runs and from each such folder, so `git -C src diff
-    ../../../.netrc /dev/null` is refused. When the folder is a variable or wildcard, or the
-    option is bundled so its value is unclear (`tar -xCf d`), every relative word is refused.
+    ../../../.netrc /dev/null` is refused. Each program's options are read by one reader with its
+    own table of the options that take a value (src/shell/options.ts): `tar -xCf d` moves tar to
+    `f`, tar's old style (`tar cfC o.tar d`) is read, and so is `make -kC d`. When the folder is a
+    variable or wildcard, or the reader is not sure of the option or its value (a letter the table
+    does not list before it, an abbreviation of more than one option), every relative word is refused.
   - A program that reads whole folders (grep, rg, find, diff -r, du, ls -R, and for a
-    configured list tar, tree, cp -r, rsync -r, zip -r, `git --no-index`; git diff, which
-    compares a folder outside the work tree without `--no-index`, reads each folder it is given
-    whole) has each folder it is
-    given, and the folder it runs in, judged like a Grep search folder: `grep token ~`,
-    `diff -r ~/.config x` and `rg token ~/.config` are refused, `grep -rn foo src` is not. grep
+    configured list tar, tree, cp -r, rsync -r, zip -r; git with `--no-index`, `--untracked` or
+    `--no-exclude-standard`, git grep, diff and blame, and any git command with `--work-tree`,
+    which reads the files of that folder that carry the names its repository tracks) has each folder it is
+    given, and the folder it runs in (git's `-C` and `--work-tree` folders too), judged like a Grep
+    search folder: `grep token ~`, `diff -r ~/.config x`, `rg token ~/.config` and `git
+    --work-tree=../.. grep --untracked -h . -- :/` are refused, `grep -rn foo src` is not. grep
     always counts: in Claude Code's Bash tool it is ugrep, which reads a folder it is given
     without `-r` and recurses on `-NUM` and with no file. A folder given to a program that prints
     the files in it (grep, diff, cat ...) is judged the same way, recursive or not: `diff ~ x`.
@@ -207,9 +225,13 @@ and `env cd` are programs that move nothing (#180).
     Code's own ugrep and bfs to check); a link named in the command is judged where it leads.
     GNU diff follows the links in a folder it compares unless `--no-dereference`, so a folder
     given to diff without it is refused, and the refusal says to add `--no-dereference`. The
-    programs a configured list may run say the same, each checked by running it: zip follows
-    links unless `-y`; tar with `-h`/`--dereference` (bsdtar `-L`); cp with `-L`/`--dereference`;
-    rsync with `-L`, `-k`, `-K` or `--copy-*links`; tree with `-l`. git diff shows a link as the
+    programs a configured list may run say the same, each checked by running it, their options
+    read by the shared reader: zip follows links unless `-y` is surely given (`zip -r -n -y`
+    gives `-y` to `-n`, and nothing after a `-i`/`-x` list is sure); tar with `-h`/`--dereference`
+    (bsdtar `-L`), old style included (`tar chf`, `bsdtar cLf`); cp with `-L`/`--dereference`;
+    rsync with `-L`, `-k`, `-K` or `--copy-*links`; tree with `-l`. One that reads the names of
+    what it reads from a list (zip `-@`, tar `-T`/`--files-from`, rsync `--files-from`, tree
+    `--fromfile`) is refused, since Orchid does not see the list. git diff shows a link as the
     path it holds. The Grep tool runs rg with `--no-follow`.
   - A long or device path in a command (`\\?\C:\Users\me\.ssh\id_rsa`) is judged as its drive path;
     its `?` is not a wildcard.

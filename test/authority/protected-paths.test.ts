@@ -211,10 +211,15 @@ describe("braces, ~name and recursive readers (#226 review)", () => {
       `cat a{.md,/${up}/.ssh/id_rsa}`,
       `cat /{x,${home.slice(1)}}/.ssh/id_rsa`,
       "cat < {~/.ssh/id_rsa,}",
-      "cat {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}/x",
     ]) {
       expect(pathInCommand(command, place, judge), command).toBeDefined();
       expectRefused("Bash", { command }, place);
+    }
+    // Past the brace cap: refused for what it is (round 7), not as a credential.
+    const many = "cat {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}/x";
+    expect(pathInCommand(many, place, judge)).toBeDefined();
+    for (const ctx of [{ root: place, cwd: place }, { agentId: "w", worktree: place, root: place, cwd: place }]) {
+      expect((decidePermission("Bash", { command: many }, ctx, DEFAULT_CONFIG) as { reason: string }).reason).toContain("expands to more than 64 paths");
     }
     for (const pattern of [`{src,${path.relative(place, home)}/.ssh}/*`, `{a,${home}/.ssh}/*`, "{a,~/.ssh}/*"]) expectRefused("Glob", { pattern }, place);
     expectAllowed("Glob", { pattern: "{src,docs}/**/*.{ts,md}" }, place);
@@ -341,7 +346,9 @@ describe("every read-only program declares whether it recurses (#226 re-review)"
     for (const command of ["git diff --no-index ~/.config x", "git grep --no-index token", "tree ~", "cp -a ~/.config x"]) {
       expect(pathInCommand(command.includes("grep --no-index") ? `cd '${home}' && ${command}` : command, place, judge), command).toBeDefined();
     }
-    expect(recursiveReader(["git", "diff", "a", "b"])).toBe(false);
+    // git diff reads the tracked files of its work tree (round 7): judged as everything under it; git log reads none.
+    expect(recursiveReader(["git", "diff", "a", "b"])).toBe(true);
+    expect(recursiveReader(["git", "log", "-p"])).toBe(false);
     for (const words of [["wc", "--files0-from=list"], ["wc", "--files0", "list"], ["wc", "--f=list"], ["du", "--files0-from", "list"], ["sort", "--files0-from=list"]]) {
       expect(readOnlyProblem(words), words.join(" ")).toBeTruthy();
     }
