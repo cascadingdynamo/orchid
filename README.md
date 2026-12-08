@@ -10,8 +10,8 @@
 Orchid supervises a long-running Claude Code orchestrator so it can be cleared and reloaded at
 any time. Project state lives on disk in a SQLite ledger, a supervisor owns the
 orchestrator's lifecycle, agents work in streams with gates that keep them honest, and you
-steer it from Discord or the terminal. It runs on your Claude Code subscription, never as an
-API app.
+steer it from Discord or the terminal. It can use your existing Claude Code subscription (Pro or
+Max). API billing is an opt-in: see [Claude login and billing](docs/guide/setup.md#claude-login-and-billing).
 
 ## Quickstart (5 minutes)
 
