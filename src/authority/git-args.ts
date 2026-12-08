@@ -124,7 +124,7 @@ const SUBCOMMANDS: Record<string, string> = {
   "cherry-pick": "-m,--mainline= -s,--strategy= -X,--strategy-option= --cleanup=",
   "update-ref": "-m=",
   switch: "-c,--create= -C,--force-create= --orphan= --conflict=",
-  branch: "!-u,--set-upstream-to= --unset-upstream -d,--delete --delete-merged= --contains= --no-contains= --merged= --no-merged= --sort= --points-at= --format=",
+  branch: "!-u,--set-upstream-to= --unset-upstream -d,--delete --delete-merged= --dry-run --forked= --contains= --no-contains= --merged= --no-merged= --sort= --points-at= --format=",
   rebase: "!-x,--exec= --trailer= -s,--strategy= -X,--strategy-option= --onto= -C= --whitespace= --empty=",
   // git-lfs's subcommands that write (git lfs <name> -h), read as `lfs <name>`: checkout --to writes a file.
   "lfs checkout": "!--to= --ours --theirs --base",
