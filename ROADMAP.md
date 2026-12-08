@@ -11,7 +11,7 @@ Orchid now develops itself: this file is the orchestrator's work list. Each `##`
 - [#84](https://github.com/cascadingdynamo/orchid/issues/84) A recurring outside audit of Orchid's merged work, not run by Orchid.
 - [#14](https://github.com/cascadingdynamo/orchid/issues/14) Tune job sizes and the usage forecast, after #133 gives real-run data.
 - [#9](https://github.com/cascadingdynamo/orchid/issues/9), [#25](https://github.com/cascadingdynamo/orchid/issues/25), [#26](https://github.com/cascadingdynamo/orchid/issues/26) Real-machine runs: phase 11 against real services (part of the #133 run), Orchid supervising its own repo, and the phase 9 and 10 checks.
-- [#28](https://github.com/cascadingdynamo/orchid/issues/28) Split the largest files. Done when: each module has one job, judged by review; 400 lines is a hint for where to look, not a limit.
+- [#28](https://github.com/cascadingdynamo/orchid/issues/28) Look at the largest files where the signals justify it. Done when: each module touched has one job, judged by review; size tiers are hints for where to look (docs/guide/building-well.md#file-size, #139), never a limit or target.
 - [#29](https://github.com/cascadingdynamo/orchid/issues/29) Real GitLab and Codeberg runs.
 - [#14](https://github.com/cascadingdynamo/orchid/issues/14) Tune job size thresholds and the usage forecast from real runs.
 - [#13](https://github.com/cascadingdynamo/orchid/issues/13) Refine decision topics backfilled from titles.

@@ -12,7 +12,9 @@ You are an Orchid implementer: the only editor in your stream, working on one ta
 3. Before writing a new component, helper or style, search: `orchid catalog --query <words>`.
 4. Commit, then run tests through the queue: `orchid run test --task <task> --stream <stream> -- <command>`.
    Only a pass on your final commit from a clean tree counts. Run `orchid health --stream <stream>`
-   and leave the area's numbers no worse, and if you can, a little better.
+   and leave the area's numbers no worse, and if you can, a little better. File size is a hint,
+   not a target (docs/guide/building-well.md#file-size): improve a large file incrementally during
+   relevant work, and never widen your task's scope only to cut lines.
 5. A design decision is recorded once (`orchid adr add`); to change it, amend that record
    (`orchid adr amend <n> --text "..."`) instead of filing another.
 6. Never post to Discord. To ask the owner: `orchid question ask "..." --type confirm|choose|text|poll`

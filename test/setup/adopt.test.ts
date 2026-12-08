@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { CONFIG_FILE, DEFAULT_CONFIG, laneMinimum, loadConfig } from "../../src/config.js";
 import { FakeIssueSource } from "../../src/github/issues.js";
-import { applyAdopt, draftConfig, draftRoadmap, parseRemote, releaseFor, surveyProject, writeAdoptDrafts, type ProjectSurvey } from "../../src/setup/adopt.js";
+import { adoptPlan, applyAdopt, draftConfig, draftRoadmap, parseRemote, releaseFor, surveyProject, writeAdoptDrafts, type ProjectSurvey } from "../../src/setup/adopt.js";
 import { git, tempRepo } from "../helpers.js";
 
 function write(repo: string, file: string, data: string) {
@@ -151,24 +151,45 @@ describe("orchid adopt", () => {
     expect(() => loadConfig(repo)).not.toThrow();
   });
 
-  it("drafts foundation tasks for the worst spots, with characterization tests first where untested", () => {
+  it("suggests a foundation task for a large file that changes often and has no tests, with a Done when that names no line count (#139)", () => {
     const repo = existing();
-    const big = Array.from({ length: 450 }, (_, i) => `export const v${i} = ${i} * 2 + 1;`).join("\n");
-    write(repo, "src/parser/huge.ts", big);
+    for (let k = 0; k < 5; k++) {
+      write(repo, "src/parser/huge.ts", Array.from({ length: 1200 }, (_, i) => `export const v${i} = ${i} * 2 + ${k};`).join("\n"));
+      git(repo, "add", ".");
+      git(repo, "commit", "-q", "-m", `feat: huge ${k}`);
+    }
     write(repo, "src/ui/view.test.ts", "export {};\n");
     git(repo, "add", ".");
-    git(repo, "commit", "-q", "-m", "feat: huge");
+    git(repo, "commit", "-q", "-m", "test: view");
     const s = surveyProject(repo);
-    expect(s.hotspots).toEqual([expect.objectContaining({ file: "src/parser/huge.ts", lines: 450, tested: false })]);
+    expect(s.hotspots).toEqual([expect.objectContaining({ file: "src/parser/huge.ts", lines: 1200, tested: false })]);
+    expect(s.hotspots[0]!.why[0]).toBe("1200 lines (801-1,500: examine responsibility boundaries when modifying)");
     const roadmap = draftRoadmap(s);
     expect(roadmap).toContain("## 2. Foundations");
     expect(roadmap.indexOf("### Characterization tests: src/parser/huge.ts")).toBeLessThan(roadmap.indexOf("### Foundation: Split src/parser/huge.ts"));
     expect(roadmap).toContain("Depends on the characterization tests for src/parser/huge.ts.");
+    const split = roadmap.slice(roadmap.indexOf("### Foundation: Split src/parser/huge.ts"));
+    const doneWhen = split.split("\n").find((l) => l.startsWith("Done when:"))!;
+    expect(doneWhen).toContain("review judges");
+    expect(doneWhen).not.toMatch(/\d/);
+  });
+
+  it("drafts no task for a large file that is cohesive, rarely changed and tested: size alone is not a defect (#139)", () => {
+    const repo = existing();
+    write(repo, "src/parser/table.ts", Array.from({ length: 1200 }, (_, i) => `export const v${i} = ${i} * 2 + 1;`).join("\n"));
+    write(repo, "test/parser/table.test.ts", 'import { v0 } from "../../src/parser/table.js";\n');
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "feat: table");
+    const s = surveyProject(repo);
+    expect(s.hotspots).toEqual([]);
+    expect(draftRoadmap(s)).not.toContain("Foundations");
+    expect(adoptPlan(s)).toContain("Size alone is not a reason for a task.");
   });
 
   it("counts a file as tested when a test imports it, directly or through a re-export, whatever the test is named", () => {
     const repo = existing();
-    const big = (p: string) => Array.from({ length: 450 }, (_, i) => `export const ${p}${i} = ${i} * 2 + 1;`).join("\n");
+    // Over 3,000 lines: size alone puts a file on the list, so tested-ness shows for each.
+    const big = (p: string) => Array.from({ length: 3100 }, (_, i) => `export const ${p}${i} = ${i} * 2 + 1;`).join("\n");
     write(repo, "src/cli/app.ts", big("a"));
     write(repo, "src/hooks/handlers.ts", big("h"));
     write(repo, "src/hooks/index.ts", 'export * from "./handlers.js";\n');
