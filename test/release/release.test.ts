@@ -317,11 +317,10 @@ describe("checks in a release tree, never in the checkout", () => {
   it("clears a release tree left by a killed run, so its leftovers do not block the next", async () => {
     const r = project();
     const head = git(r, "rev-parse", "HEAD");
-    // A killed run: its temp folder, its worktree registration and the pid of a process that is gone.
-    const stale = mkdtempSync(path.join(tmpdir(), "orchid-release-"));
+    // A killed run: its temp folder, named for a process that is gone, and its worktree registration.
+    const stale = mkdtempSync(path.join(tmpdir(), `orchid-release-${spawnSync(process.execPath, ["-e", ""]).pid}-`));
     git(r, "worktree", "add", "-q", "--detach", path.join(stale, "wt"), "HEAD");
     symlinkSync(path.join(r, "node_modules"), path.join(stale, "wt", "node_modules"), "junction");
-    writeFileSync(path.join(stale, "pid"), String(spawnSync(process.execPath, ["-e", ""]).pid));
     const ok = await release(r, { checks: [isBumped] });
     expect(ok.released).toBe(true);
     expect(existsSync(stale)).toBe(false);
