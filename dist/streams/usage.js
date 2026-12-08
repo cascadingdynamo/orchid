@@ -145,7 +145,7 @@ function budgetFor(ledger, config, now, account) {
     const max = config.maxStreams;
     if (ledger.getSetting("usage.limit")) {
         const held = limitHeld(ledger);
-        return { cap: 0, level: "limited", hold: { kind: "limited", resetsAt: held.resetsAt, ...(held.apiBudget ? { apiBudget: true } : {}) }, reason: held.apiBudget ? "stopped at the API budget" : "waiting for the usage limit to reset" };
+        return { cap: 0, level: "limited", hold: { kind: "limited", resetsAt: held.resetsAt, ...(held.apiBudget ? { apiBudget: true, scope: held.scope, ...(held.cause ? { cause: held.cause } : {}) } : {}) }, reason: held.apiBudget ? "stopped at the API budget" : "waiting for the usage limit to reset" };
     }
     const until = account?.limitedUntil(now);
     if (until)
@@ -201,7 +201,12 @@ export function weeklyReset(ledger, now = Date.now(), account = accountFromEnv()
 function limitHeld(ledger) {
     try {
         const v = JSON.parse(ledger.getSetting("usage.limit") ?? "{}");
-        return { resetsAt: typeof v.resumeAt === "number" ? v.resumeAt : undefined, apiBudget: v.kind === "budget" };
+        return {
+            resetsAt: typeof v.resumeAt === "number" ? v.resumeAt : undefined,
+            apiBudget: v.kind === "budget",
+            scope: v.scope === "account" ? "account" : "project",
+            cause: typeof v.cause === "string" && v.cause ? v.cause : undefined,
+        };
     }
     catch {
         return {};

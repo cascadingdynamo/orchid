@@ -29,15 +29,25 @@ export async function ownerResume(ledger, sup, by) {
         return "pause-lifted";
     return limited ? "trying" : "resumed";
 }
+/**
+ * The owner's "spend freely until the reset" (#232): pacing off until the next weekly reset.
+ * Discord's /orchid usage and `orchid usage` call these; the dashboard's owner controls (#167)
+ * hook in here too. Agents are refused in either role.
+ * - on: turned on, ending at `state.until`. already: it was on (state is the running one).
+ * - no-reset: no weekly reset time is known yet, so there is nothing for it to end at.
+ */
+/** A weekly window's length: the longest spending freely can last. */
+const WEEK_MS = 7 * 24 * 3_600_000;
 export function ownerSpendFreely(ledger, who, now = Date.now(), account) {
     requireOwner(who, "usage.free");
     const running = spendFreely(ledger, now);
     if (running)
         return { kind: "already", state: running };
-    const until = weeklyReset(ledger, now, account);
-    if (!until)
+    const reset = weeklyReset(ledger, now, account);
+    if (!reset)
         return { kind: "no-reset" };
-    return { kind: "on", state: setSpendFreely(ledger, until, who.id, now) };
+    // Readings are files an agent without the OS sandbox could write: never past one week from now.
+    return { kind: "on", state: setSpendFreely(ledger, Math.min(reset, now + WEEK_MS), who.id, now) };
 }
 /** Back to paced before the reset. False when spending freely was not on. */
 export function ownerSpendPaced(ledger, who, now = Date.now()) {

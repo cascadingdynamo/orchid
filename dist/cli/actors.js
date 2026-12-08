@@ -101,7 +101,7 @@ export function registerActorCommands(program, ctx) {
         const p = ctx.open();
         const config = loadConfig(p.paths.root);
         const b = usageBudget(p.ledger, config);
-        deps.out([modeLine(b, config.usage), ...usageLines(b, config.usage)].join("\n"));
+        deps.out([modeLine(b, config.usage), ...usageLines(b, config.usage, config.hookCommand)].join("\n"));
     });
     usage
         .command("free-until-reset")

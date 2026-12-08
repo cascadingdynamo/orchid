@@ -40,7 +40,7 @@ export function healthBadges(h) {
     }
     // Last, so its text changing (Paced, Spending freely) moves no other badge.
     if (h.mode)
-        out.push({ text: h.mode.text, tone: h.mode.free ? "warn" : "plain", title: h.mode.title });
+        out.push({ text: h.mode.text, tone: h.mode.free ? "warn" : "plain", title: h.mode.title, kind: "mode" });
     return out;
 }
 const oneLine = (s) => s.split("\n")[0].trim();
@@ -118,9 +118,9 @@ export function projectView(src, now) {
         slots: board.slots,
         cap: board.budget.cap,
         maxStreams: board.maxStreams,
-        capReason: holdReason(board.budget, config.usage) ?? board.budget.reason,
+        capReason: holdReason(board.budget, config.usage, { cmd: config.hookCommand }) ?? board.budget.reason,
         // Pacing applies to subscription limits only; API billing has its budget badge instead.
-        mode: api ? undefined : modeBadge(board.budget, config.usage),
+        mode: api ? undefined : modeBadge(board.budget, config.usage, config.hookCommand),
         windows: api ? [] : windows,
         api: api ? { budget: config.apiBudget.monthlyUsd, spent: ledger.apiSpent(monthOf(now)) } : undefined,
         // A stop at the API budget shows as the budget badge, red.

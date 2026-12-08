@@ -40,9 +40,10 @@ function reading(h) {
     return `${used}${left}${h.note ? ` (${h.note})` : ""}`;
 }
 const MODE_OFF = 'set usage.mode to "off"';
-const FREE = "`orchid usage free-until-reset`";
-/** The sentence for a budget that holds work back. */
-function sentence(b, usage, lane) {
+const free = (cmd) => `\`${cmd} usage free-until-reset\``;
+/** The sentence for a budget that holds work back. `cmd` is config.hookCommand. */
+function sentence(b, usage, lane, cmd) {
+    const FREE = free(cmd);
     const h = b.hold;
     if (!h)
         return b.level !== "ok" && b.level !== "boost" && b.reason ? `Usage: ${b.reason}.` : undefined;
@@ -67,8 +68,13 @@ function sentence(b, usage, lane) {
                 return `Held by Claude Code: ${b.reason}. No Orchid setting changes this.`;
             return `Held by Claude Code: it refused a session for the ${limitName(h.window)}${h.resetsAt ? `, which resets ${utcTime(h.resetsAt)}` : ""}${h.note ? ` (${h.note})` : ""}, so ${effect(b, lane)}. No Orchid setting changes this.`;
         case "limited":
-            if (h.apiBudget)
-                return "Held by apiBudget.monthlyUsd: this month's API spend reached it, so no new streams. Raise apiBudget.monthlyUsd, then resume.";
+            if (h.apiBudget) {
+                const key = h.scope === "account" ? "apiBudget.accountMonthlyUsd" : "apiBudget.monthlyUsd";
+                const resumes = h.resetsAt ? `Orchid resumes ${utcTime(h.resetsAt)}, at the start of next month` : "Orchid resumes at the start of next month";
+                if (h.cause)
+                    return `Held by the API budget: Orchid can't count this month's API spend (${h.cause}), so it starts nothing rather than spend without a count. Fix that, then \`${cmd} resume\`.`;
+                return `Held by ${key}: ${h.scope === "account" ? "this month's API spend across all projects" : "this month's API spend"} reached it, so no new streams. ${resumes}, or raise ${key} and run \`${cmd} resume\`.`;
+            }
             return `Held by your account's usage limit: it was reached${h.resetsAt ? `, and Orchid resumes ${utcTime(h.resetsAt)}` : ", and Orchid waits for the reset"}, so no new streams. No Orchid setting changes this.`;
     }
 }
@@ -79,31 +85,31 @@ function sentence(b, usage, lane) {
 export function holdReason(b, usage, opts = {}) {
     if (b.level === "ok" || b.level === "boost")
         return undefined;
-    return sentence(b, usage, opts.lane);
+    return sentence(b, usage, opts.lane, opts.cmd ?? "orchid");
 }
 /** Why a lane cannot open a stream because every slot is taken: the setting, the count and what to change. */
-export function slotsReason(used, b, maxStreams, usage, lane) {
-    const held = holdReason(b, usage, { lane });
+export function slotsReason(used, b, maxStreams, usage, lane, cmd = "orchid") {
+    const held = holdReason(b, usage, { lane, cmd });
     if (b.cap < maxStreams && held)
         return `${used} of ${b.cap} stream slots in use. ${held}`;
     return `${used} of ${b.cap} stream slots in use (maxStreams is ${maxStreams}): new work waits for a stream to finish, or raise maxStreams`;
 }
 /** While the owner's spend-freely switch is on: one lasting status line, else nothing. */
-export function freeLine(b) {
-    return b.freeUntil ? `Spending freely until ${utcTime(b.freeUntil)} (the next weekly reset): pacing is off and only usage.hardLimit stops new streams. \`orchid usage paced\` ends it sooner.` : undefined;
+export function freeLine(b, cmd = "orchid") {
+    return b.freeUntil ? `Spending freely until ${utcTime(b.freeUntil)} (the next weekly reset): pacing is off and only usage.hardLimit stops new streams. \`${cmd} usage paced\` ends it sooner.` : undefined;
 }
 /**
  * The lasting usage lines: the spend-freely switch while it is on, then what holds work back (or
  * the boost near a reset). The Discord board shows these; `usageLines` adds stale readings.
  */
-export function holdLines(b, usage) {
-    const held = b.level === "boost" && b.reason ? `Usage: ${b.reason}.` : holdReason(b, usage);
-    const free = freeLine(b);
+export function holdLines(b, usage, cmd = "orchid") {
+    const held = b.level === "boost" && b.reason ? `Usage: ${b.reason}.` : holdReason(b, usage, { cmd });
+    const free = freeLine(b, cmd);
     return [...(free ? [free] : []), ...(held ? [held] : [])];
 }
 /** What the usage budget says, for `orchid status` and `orchid stream list`: nothing when all is well. */
-export function usageLines(b, usage) {
-    const head = usage ? holdLines(b, usage) : b.level !== "ok" && b.reason ? [`Usage: ${b.reason}.`] : [];
+export function usageLines(b, usage, cmd = "orchid") {
+    const head = usage ? holdLines(b, usage, cmd) : b.level !== "ok" && b.reason ? [`Usage: ${b.reason}.`] : [];
     return [...head, ...(b.stale ?? []).map((x) => `Usage: ${x}.`)];
 }
 /** What the configured mode does, in one clause, from orchid.config.json alone (doctor and setup). */
@@ -122,9 +128,9 @@ export function modeLine(b, usage) {
     return `Usage: ${modeText(usage)}.`;
 }
 /** The mode as a short badge label, for the dashboard: always present, so the header never shifts. */
-export function modeBadge(b, usage) {
+export function modeBadge(b, usage, cmd = "orchid") {
     if (b.freeUntil)
-        return { text: "Spending freely", free: true, title: `Until ${utcTime(b.freeUntil)}, the next weekly reset: pacing is off and only usage.hardLimit stops new streams. \`orchid usage paced\` ends it sooner.` };
+        return { text: "Spending freely", free: true, title: `Until ${utcTime(b.freeUntil)}, the next weekly reset: pacing is off and only usage.hardLimit stops new streams. \`${cmd} usage paced\` ends it sooner.` };
     const text = usage.mode === "off" ? "Pacing off" : usage.mode === "fixed" ? "Pacing fixed" : "Paced";
     return { text, free: false, title: `${modeText(usage)}.` };
 }
