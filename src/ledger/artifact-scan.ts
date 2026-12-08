@@ -13,8 +13,8 @@ import type { ScanLimits } from "./scan-budget.js";
  * child's main thread reports while the check runs in its worker thread) and kills the child over
  * SCAN_RSS_MB, or past the time limit. A worker thread's heap limit alone missed Buffers, which live
  * outside V8's heap (#288 review, round 4: 1.4 GB for an ASCII85 stream, 2 GB for 300,000 Flate
- * streams). One check runs at a time per daemon: the rest wait their turn, so several shares at once
- * never add up past the bound.
+ * streams). One check runs at a time per daemon: the rest wait their turn (inScanTurn), so several
+ * shares at once never add up past the bound, and a waiting share holds no file bytes.
  *
  * The ScanBudget inside makes ordinary refusals fast and plain; the bound is the backstop for what
  * the budget misses. A child that runs out of memory, crashes or runs out of time counts as a refusal
@@ -81,6 +81,42 @@ function childEnv(): NodeJS.ProcessEnv {
 
 /** The checks waiting or running: one at a time per process. */
 let queue: Promise<unknown> = Promise.resolve();
+/** How many checks are waiting for their turn (not counting the one running). */
+let waiting = 0;
+
+/**
+ * The most checks that wait for their turn; past it a share is refused as busy. A waiting check
+ * holds no file bytes (readArtifact reads the file when its turn comes), so this bounds the
+ * waiting callers, not memory.
+ */
+export const SCAN_QUEUE_MAX = 8;
+
+/** Too many checks already wait: the share is refused, to be tried again. */
+export class ScanBusy extends Error {
+  override name = "ScanBusy";
+  constructor(label: string) {
+    super(`Orchid is busy checking other shared files, so ${label} isn't shared. Try again in a minute.`);
+  }
+}
+
+/** Run the check of one file (the bytes in hand); only given out inside a turn. */
+export type CheckNow = (name: string, bytes: Buffer, options?: ScanOptions) => Promise<ScanResult>;
+
+/**
+ * Run `fn` when this check's turn comes, one at a time per process, with `check` to run the check
+ * itself. Anything `fn` needs to read (the file's bytes) it reads then, so a check that waits holds
+ * nothing. Refused with ScanBusy when SCAN_QUEUE_MAX checks already wait.
+ */
+export function inScanTurn<T>(label: string, fn: (check: CheckNow) => Promise<T>): Promise<T> {
+  if (waiting >= SCAN_QUEUE_MAX) return Promise.reject(new ScanBusy(path.basename(label)));
+  waiting++;
+  const run = queue.then(() => {
+    waiting--;
+    return fn(runChild);
+  });
+  queue = run.catch(() => undefined);
+  return run;
+}
 
 /** Why `bytes` (a file called `name`) must not leave this machine, or undefined; checked in a bounded child, one at a time. */
 export function scanArtifact(name: string, bytes: Buffer, options: ScanOptions = {}): Promise<string | undefined> {
@@ -89,12 +125,13 @@ export function scanArtifact(name: string, bytes: Buffer, options: ScanOptions =
 
 /** scanArtifact, with the child's peak memory and time as the daemon measured them. */
 export function scanArtifactMeasured(name: string, bytes: Buffer, options: ScanOptions = {}): Promise<ScanResult> {
-  const run = queue.then(() => runChild(name, bytes, options));
-  queue = run.catch(() => undefined);
-  return run;
+  return inScanTurn(name, (check) => check(name, bytes, options)).catch((err: unknown) => {
+    if (err instanceof ScanBusy) return { problem: err.message, peakRssMb: 0, startedAt: Date.now(), ms: 0 };
+    throw err;
+  });
 }
 
-function runChild(name: string, bytes: Buffer, options: ScanOptions): Promise<ScanResult> {
+function runChild(name: string, bytes: Buffer, options: ScanOptions = {}): Promise<ScanResult> {
   const label = path.basename(name);
   const timeoutMs = options.timeoutMs ?? SCAN_TIMEOUT_MS;
   const cap = (options.rssMb ?? SCAN_RSS_MB) * 1048576;

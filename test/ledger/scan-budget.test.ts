@@ -1,9 +1,10 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { crc32, deflateSync, gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { scanArtifact, scanArtifactMeasured } from "../../src/ledger/artifact-scan.js";
-import { artifactProblem } from "../../src/ledger/artifacts.js";
+import { SCAN_QUEUE_MAX, scanArtifact, scanArtifactMeasured } from "../../src/ledger/artifact-scan.js";
+import { artifactProblem, readArtifact } from "../../src/ledger/artifacts.js";
+import { tempDir } from "../helpers.js";
 import { SCAN_LIMITS, ScanBudget } from "../../src/ledger/scan-budget.js";
 
 /**
@@ -153,6 +154,26 @@ describe("the check runs in a bounded child process, one at a time, and fails cl
     expect(results.map((r) => r.problem)).toEqual([undefined, undefined, undefined]);
     const sorted = [...results].sort((a, b) => a.startedAt - b.startedAt);
     for (let i = 1; i < sorted.length; i++) expect(sorted[i]!.startedAt).toBeGreaterThanOrEqual(sorted[i - 1]!.startedAt + sorted[i - 1]!.ms);
+  });
+});
+
+describe("the queue of checks", () => {
+  it("refuses a share as busy past the most that may wait", async () => {
+    const results = await Promise.all(Array.from({ length: SCAN_QUEUE_MAX + 2 }, (_, i) => scanArtifact(`q${i}.txt`, Buffer.from("plain\n"))));
+    expect(results.filter((p) => p === undefined)).toHaveLength(SCAN_QUEUE_MAX);
+    expect(results.slice(SCAN_QUEUE_MAX)).toEqual([0, 1].map((i) => `Orchid is busy checking other shared files, so q${SCAN_QUEUE_MAX + i}.txt isn't shared. Try again in a minute.`));
+  });
+
+  it("reads a waiting share's file when its turn comes, not while it waits", async () => {
+    const dir = tempDir();
+    const file = path.join(dir, "notes.txt");
+    writeFileSync(file, "plain notes\n");
+    const first = scanArtifact("first.txt", Buffer.from("plain\n"));
+    const shared = readArtifact(file, [dir], (r) => path.relative(dir, r));
+    // Changed while the share waits behind the first check: the check sees the new text.
+    writeFileSync(file, `token ghp_${"A".repeat(36)}\n`);
+    expect(await first).toBeUndefined();
+    await expect(shared).rejects.toThrow(/GitHub token/);
   });
 });
 

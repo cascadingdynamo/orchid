@@ -38,7 +38,8 @@ output and frames did not.
    child's reports everywhere) and kills it over 512 MB, or after 60 s; a child that stops reporting
    off Linux is killed too. A kill, crash or out-of-memory is a refusal with a plain reason. One check
    runs at a time per daemon (a queue in artifact-scan.ts), so shares at once never add up past the
-   bound. The machine-wide job queue (src/jobs/queue.ts) was not reused: it admits `orchid run`
+   bound. A waiting share holds no file bytes: readArtifact reads the file when its turn comes
+   (round 5). At most 8 wait; past that a share is refused as busy, to be tried again in a minute. The machine-wide job queue (src/jobs/queue.ts) was not reused: it admits `orchid run`
    commands by slots and free memory and can hold a job for an hour behind a test run, while a share
    check is short and bounded by its own cap. Guard tests hold artifactProblem to the worker, the
    worker to the child, and the child to artifact-scan.ts.

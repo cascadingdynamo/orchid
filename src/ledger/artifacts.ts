@@ -6,7 +6,7 @@ import { readInsideOnce } from "./images.js";
 import type { Ledger } from "./ledger.js";
 import { embeddedStreams, type Span } from "./embedded.js";
 import { SCAN_LIMITS, ScanBudget, type ScanLimits } from "./scan-budget.js";
-import { scanArtifact, type ScanOptions } from "./artifact-scan.js";
+import { inScanTurn, type ScanOptions } from "./artifact-scan.js";
 
 /**
  * Spike artifacts (#136): `orchid share` posts a file a spike made (an HTML prototype, a zip, a
@@ -671,15 +671,19 @@ export class TooBigToCheck extends Error {
 
 /**
  * Read `file` once inside `roots` and check it may be shared, the check in a worker (artifact-scan.ts).
- * Returns its real path and bytes; throws the refusal, or TooBigToCheck for a file over ARTIFACT_READ_MAX.
+ * Returns its real path and bytes; throws the refusal, TooBigToCheck for a file over ARTIFACT_READ_MAX,
+ * or ScanBusy when too many shares already wait for their check.
  */
-export async function readArtifact(file: string, roots: string[], rel: (real: string) => string, scan: ScanOptions = {}): Promise<{ real: string; bytes: Buffer }> {
-  const r = readInsideOnce(file, roots, ARTIFACT_READ_MAX, (n) => new TooBigToCheck(file, n), "Save the file inside the worktree you are working in.");
-  const relative = rel(r.real);
-  if (secretFile(relative)) throw new Error(`${relative} looks like it holds secrets (its name or folder), so it is not shared.`);
-  const problem = await scanArtifact(path.basename(r.real), r.bytes, scan);
-  if (problem) throw new Error(problem);
-  return r;
+export function readArtifact(file: string, roots: string[], rel: (real: string) => string, scan: ScanOptions = {}): Promise<{ real: string; bytes: Buffer }> {
+  // The file is read when the check's turn comes, so a share waiting in the queue holds none of it.
+  return inScanTurn(file, async (check) => {
+    const r = readInsideOnce(file, roots, ARTIFACT_READ_MAX, (n) => new TooBigToCheck(file, n), "Save the file inside the worktree you are working in.");
+    const relative = rel(r.real);
+    if (secretFile(relative)) throw new Error(`${relative} looks like it holds secrets (its name or folder), so it is not shared.`);
+    const { problem } = await check(path.basename(r.real), r.bytes, scan);
+    if (problem) throw new Error(problem);
+    return r;
+  });
 }
 
 /** The next artifact number, taken before writing so two processes never write the same file. */
