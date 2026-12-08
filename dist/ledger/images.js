@@ -35,11 +35,13 @@ function openedPath(fd, file, st) {
     }
 }
 /**
- * Read `file` once and check it is a PNG, JPEG, GIF or WebP image of at most 8 MB inside one of
- * `roots`. Everything is judged on the one opened file and its bytes are returned, so swapping
- * the file or a link in its path after the check changes nothing (no second open).
+ * Open `file` once, check it is a regular file inside one of `roots` (after links are resolved, on
+ * the opened file itself), and read at most `max` bytes of it. Everything is judged on the one
+ * opened file and its bytes are returned, so swapping the file or a link in its path after the
+ * check changes nothing (no second open). `tooBig` is the refusal for a file over `max`.
+ * Shared by pictures (`orchid image`) and spike artifacts (`orchid share`, artifacts.ts).
  */
-export function readImage(file, roots) {
+export function readInsideOnce(file, roots, max, tooBig, outside = "Save it inside the worktree you are working in.") {
     let fd;
     try {
         // Non-blocking, so a named pipe called x.png cannot hang the caller.
@@ -61,29 +63,39 @@ export function readImage(file, roots) {
                 return [];
             }
         });
-        if (!allowed.some((r) => within(real, r))) {
-            throw new Error(`${file} is outside the project and its worktrees. Save the picture inside the worktree you are working in.`);
-        }
-        const tooBig = (n) => new Error(`${file} is ${(n / 1048576).toFixed(1)} MB; the limit is ${IMAGE_MAX_BYTES / 1048576} MB. Crop or compress it.`);
-        if (st.size > IMAGE_MAX_BYTES)
+        if (!allowed.some((r) => within(real, r)))
+            throw new Error(`${file} is outside the project and its worktrees. ${outside}`);
+        if (st.size > max)
             throw tooBig(st.size);
-        const bytes = Buffer.alloc(IMAGE_MAX_BYTES + 1);
+        // Room for what the file says it holds, plus one byte to notice it growing past the limit.
+        const bytes = Buffer.alloc(Math.min(st.size, max) + 1);
         let size = 0;
         for (let n; size < bytes.length && (n = readSync(fd, bytes, size, bytes.length - size, null)) > 0;)
             size += n;
-        if (size > IMAGE_MAX_BYTES)
+        if (size > max)
             throw tooBig(size);
-        const data = bytes.subarray(0, size);
-        const sig = SIGNATURES.find((x) => x.test(data));
-        if (!sig)
-            throw new Error(`${file} is not a PNG, JPEG, GIF or WebP image.`);
-        if (!sig.ext.includes(path.extname(real).toLowerCase()))
-            throw new Error(`${file} is a ${sig.type} image but its name says otherwise; name it ${sig.ext[0]}.`);
-        return { real, type: sig.type, bytes: Buffer.from(data) };
+        // More than it said it held: it is being written now, so what was read is not the whole file.
+        if (size > st.size)
+            throw new Error(`${file} changed while Orchid read it.`);
+        return { real, bytes: Buffer.from(bytes.subarray(0, size)) };
     }
     finally {
         closeSync(fd);
     }
+}
+/**
+ * Read `file` once and check it is a PNG, JPEG, GIF or WebP image of at most 8 MB inside one of
+ * `roots` (readInsideOnce).
+ */
+export function readImage(file, roots) {
+    const tooBig = (n) => new Error(`${file} is ${(n / 1048576).toFixed(1)} MB; the limit is ${IMAGE_MAX_BYTES / 1048576} MB. Crop or compress it.`);
+    const { real, bytes: data } = readInsideOnce(file, roots, IMAGE_MAX_BYTES, tooBig, "Save the picture inside the worktree you are working in.");
+    const sig = SIGNATURES.find((x) => x.test(data));
+    if (!sig)
+        throw new Error(`${file} is not a PNG, JPEG, GIF or WebP image.`);
+    if (!sig.ext.includes(path.extname(real).toLowerCase()))
+        throw new Error(`${file} is a ${sig.type} image but its name says otherwise; name it ${sig.ext[0]}.`);
+    return { real, type: sig.type, bytes: data };
 }
 /** Check that `file` is a PNG, JPEG, GIF or WebP image of at most 8 MB inside one of `roots`. Returns its real path and type. */
 export function checkImage(file, roots) {

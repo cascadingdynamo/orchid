@@ -1,4 +1,5 @@
 import { MAINTENANCE_LANE } from "../maintenance/sweep.js";
+import { isSpikeStream } from "./spike.js";
 import { fixesAllowed, isFixWork, isIdle } from "../actors/index.js";
 import { existsSync, readFileSync } from "node:fs";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
@@ -29,12 +30,13 @@ export function awaitingMerge(ledger, stream) {
     return HOLDS_SLOT.has(stream.status) && !holdsSlot(ledger, stream);
 }
 /**
- * Whether routing by area may give the stream new work: it is not merged or dropped, and not
- * finished and waiting to merge. A finished stream's PR is what lands next, so new work starts
+ * Whether routing by area may give the stream new work: it is not merged or dropped, not
+ * finished and waiting to merge, and not a spike. A finished stream's PR is what lands next, so new work starts
  * a stream of its own (first self-run: #62 was routed into a finishing stream's PR).
  */
 export function takesNewWork(ledger, stream) {
-    return stream.status !== "merged" && stream.status !== "dropped" && !awaitingMerge(ledger, stream);
+    // A spike stream takes no routed work: it never lands, so the work would not either (#136).
+    return stream.status !== "merged" && stream.status !== "dropped" && !awaitingMerge(ledger, stream) && !isSpikeStream(ledger, stream);
 }
 export { usageBudget } from "./usage.js";
 /**

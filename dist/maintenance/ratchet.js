@@ -2,7 +2,7 @@ import { baseRefs } from "../git/refs.js";
 import { execGit } from "../git/daemon-git.js";
 import { consumeAnswer, isYes, latestOwnerDecision } from "../ledger/answers.js";
 import { taskKind } from "../ledger/spec.js";
-import { effectiveMode } from "../ledger/modes.js";
+import { isSpikeTask } from "../streams/spike.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { areaOf, emptyBaseline, formatFinding, initialBaseline, judge, measure, plannedRegressions, projectAreas, readBaseline, updateBaseline, writeBaseline, } from "./health.js";
@@ -13,7 +13,7 @@ const EXCEPTIONS = "ratchet.exceptions";
 const NO_CHECK = "has no health check";
 export const exceptionTag = (task, metric, scope) => `ratchet:${task}:${metric}:${scope}`;
 export function isSpike(ledger, taskId) {
-    return ledger.getSetting(SPIKE_KEY(taskId)) === "spike";
+    return isSpikeTask(ledger, taskId);
 }
 export function setSpike(ledger, taskId, on) {
     ledger.setSetting(SPIKE_KEY(taskId), on ? "spike" : undefined);
@@ -25,34 +25,6 @@ export function healthRecord(ledger, taskId) {
 }
 export function healthOn(config) {
     return METRICS.some((m) => config.health.metrics[m].on);
-}
-/**
- * A spike skips ratchets while it explores, but cannot reach main until they pass. `block` is
- * the refusal when a spike in the stream holds the merge; `notes` are warnings to show. Both
- * `orchid stream merge` and Orchid's own landing pass ask here.
- */
-export function spikeHold(ledger, config, stream, force = false) {
-    const notes = [];
-    if (!healthOn(config))
-        return { notes };
-    for (const t of ledger.listTasks().filter((x) => x.stream_id === stream && isSpike(ledger, x.id))) {
-        const record = healthRecord(ledger, t.id);
-        const findings = record?.findings.filter((f) => !f.allowedBy) ?? [];
-        if (record && !findings.length)
-            continue;
-        const gate = findings.some((f) => f.behavioural) || !record ? "ratchet" : "ratchet_vanity";
-        const mode = effectiveMode(ledger, config, gate, t);
-        const what = `${t.id} is a spike and cannot merge until its ratchets pass: ${record ? findings.slice(0, 3).map(formatFinding).join("; ") : "it has no health check"}. Run orchid health --task ${t.id}.`;
-        if ((mode === "block" || mode === "strict") && !force) {
-            ledger.logEvent("gate.blocked", { gate, stream, task: t.id, reason: what });
-            return { block: what, notes };
-        }
-        if (mode !== "off") {
-            ledger.logEvent(force ? "gate.forced" : "gate.would_block", { gate, stream, task: t.id, reason: what });
-            notes.push(what);
-        }
-    }
-    return { notes };
 }
 const gitIn = (cwd) => (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
 /** Where the branch at `cwd` left `base` (main or master by default). */

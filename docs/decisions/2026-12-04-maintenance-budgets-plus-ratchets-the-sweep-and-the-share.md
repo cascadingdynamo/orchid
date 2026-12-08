@@ -27,8 +27,10 @@ and his list of ways ratchets harm development.
   with a 400-line budget.
 - **Mitigations** (Marc's list):
   1. Judged only at the done gate and the stream merge, never per commit. A **spike** task
-     (`orchid task spike <id>`) skips the ratchets, but its stream cannot be marked merged
-     until its health check is clean.
+     (`orchid task spike <id>`) skips the ratchets. Amended 2026-12-08 (#136): its stream
+     never lands at all, whatever its health check says (it was: it could not be marked merged
+     until the check was clean, and then it landed); see the
+     [spikes decision](2026-12-08-spikes-never-land-and-share-what-they-make.md).
   2. **Behavioural** metrics (type and lint errors) can block. **Vanity** metrics (coverage,
      file size, complexity, duplication, lint warnings) warn even in block streams unless the
      project sets `health.blockVanity`. Risk tiers do not tighten them.
@@ -37,7 +39,8 @@ and his list of ways ratchets harm development.
      planned → ready). Once one lands, `--write` sets the bar to the new value. Coverage in an
      area where the change only deleted files is not judged.
   4. Ratchet refusals count toward the task's retry budget (`retryBudget`, 2), then the task
-     is blocked and the owner gets a choice (re-plan, exception, spike, drop). The refusal
+     is blocked and the owner gets a choice (re-plan, exception, drop; "spike" was taken out on
+     2026-12-08, #136: a spike is not a way past the ratchets). The refusal
      says to rethink rather than retry. A missing health check is not a failure.
   5. The reviewer looks for gaming (meaningless assertions, arbitrary file splits, silenced
      rules) and records `--verdict gaming`, which counts as a failure.

@@ -266,11 +266,13 @@ describe("the ratchet at the done gate", () => {
     expect(t.ledger.getTask("T2")!.status).toBe("verifying");
     expect(await c.run("task", "done", "T2")).not.toBe(0);
     expect(t.ledger.getTask("T2")!.status).toBe("blocked");
-    expect(t.ledger.listQuestions().some((q) => q.agent_id === "ratchet-escalation:T2")).toBe(true);
+    const escalation = t.ledger.listQuestions().find((q) => q.agent_id === "ratchet-escalation:T2");
+    // A spike is not a way past the ratchets (#136): the choice is re-plan, exception or drop.
+    expect(escalation?.options).toEqual(["Re-plan the task", "Grant an exception", "Drop it"]);
     t.p.close();
   });
 
-  it("a spike skips the ratchets but cannot merge its stream until they pass", async () => {
+  it("a spike skips the ratchets, and its stream is never recorded as merged, even once they pass (#136)", async () => {
     // The self-check has its own tests; this one is about the ratchets.
     const t = project({ enforcement: "block", gates: { selfcheck: "off" }, health: { metrics: { typeErrors: { on: true, budget: 0, command: "cat types.txt" } } } as never });
     write(t.repo, "types.txt", "");
@@ -284,16 +286,17 @@ describe("the ratchet at the done gate", () => {
     write(t.repo, "types.txt", "src/x.ts(1,1): error TS1: bad\n");
     commitAll(t.repo);
     await c.run("run", "test", "--task", "T1", "--", "true");
-    expect(await c.run("task", "done", "T1")).toBe(0);
-    expect(t.ledger.eventsSince(0, "gate.blocked").filter((e) => e.payload.task === "T1")).toHaveLength(0);
-    // Its stream cannot merge until the ratchets pass.
+    // No ratchet refusal for a spike.
+    await c.run("task", "done", "T1");
+    expect(t.ledger.eventsSince(0, "gate.blocked").filter((e) => e.payload.task === "T1" && String(e.payload.gate).startsWith("ratchet"))).toHaveLength(0);
+    // Its stream is never recorded as merged: not while the ratchets fail, not once they pass, not with --force.
     expect(await c.run("stream", "update", "s1", "--status", "merged")).not.toBe(0);
-    expect(c.err.join("\n")).toContain("T1 is a spike and cannot merge");
-    expect(t.ledger.getStream("s1")!.status).not.toBe("merged");
+    expect(c.err.join("\n")).toContain("spike code never lands on main");
     write(t.repo, "types.txt", "");
     commitAll(t.repo);
-    expect(await c.run("health", "--task", "T1")).toBe(0);
-    expect(await c.run("stream", "update", "s1", "--status", "merged")).toBe(0);
+    expect(await c.run("stream", "update", "s1", "--status", "merged")).not.toBe(0);
+    expect(await c.run("stream", "update", "s1", "--status", "merged", "--force")).not.toBe(0);
+    expect(t.ledger.getStream("s1")!.status).not.toBe("merged");
     t.p.close();
   });
 });
