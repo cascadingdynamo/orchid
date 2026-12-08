@@ -1,12 +1,13 @@
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { EDIT_RESTORED } from "../../src/authority/index.js";
+import { EDIT_RESTORED, KEEP_BEFORE_MAX } from "../../src/authority/index.js";
+import { writeNoFollow } from "../../src/authority/after-edit.js";
 import { PURPOSE_END, PURPOSE_START } from "../../src/authority/paths.js";
 import { runCli } from "../../src/cli/app.js";
 import { MORE_GROUPS, mergeHooks } from "../../src/init.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { addWorktree, git, tempRepo } from "../helpers.js";
+import { addWorktree, git, tempDir, tempRepo } from "../helpers.js";
 
 /**
  * The check after an edit (#317, class 1): a protected change that gets past the PreToolUse
@@ -112,5 +113,59 @@ describe("the check after an edit of a protected file", () => {
     expect(edits?.hooks.map((h) => h.if)).toEqual([undefined]);
     const plugin = JSON.parse(readFileSync(path.join(process.cwd(), "plugin", "hooks", "hooks.json"), "utf8")).hooks.PostToolUse as { matcher: string; hooks: { if?: string }[] }[];
     expect(plugin.find((g) => g.matcher === "Edit|Write|MultiEdit|NotebookEdit")?.hooks.map((h) => h.if)).toEqual([undefined]);
+  });
+
+  it("refuses an edit of a protected file too big to keep, before it lands (fail closed)", async () => {
+    const repo = await project();
+    const file = path.join(repo, "ROADMAP.md");
+    writeFileSync(file, ROADMAP + "x".repeat(KEEP_BEFORE_MAX));
+    const input = { file_path: file, old_string: "intro", new_string: "intro2" };
+    const pre = await orchid(repo, ["hook", "pre-tool-use"], { cwd: repo, session_id: "s1", tool_name: "Edit", tool_input: input, tool_use_id: "t1" });
+    const out = JSON.parse(pre.out);
+    expect(out.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(out.hookSpecificOutput.permissionDecisionReason).toMatch(/too big/);
+  });
+
+  it("leaves another call's kept text alone when a check after an edit is not for it (concurrent subagents)", async () => {
+    const repo = await project();
+    const file = path.join(repo, "ROADMAP.md");
+    const input = { file_path: file, old_string: "intro", new_string: "intro2" };
+    await orchid(repo, ["hook", "pre-tool-use"], { cwd: repo, session_id: "s1", tool_name: "Edit", tool_input: input, tool_use_id: "a1" });
+    writeFileSync(file, ROADMAP.replace("intro", "intro, uncommitted"));
+    await orchid(repo, ["hook", "pre-tool-use"], { cwd: repo, session_id: "s2", tool_name: "Edit", tool_input: { ...input, old_string: "intro, uncommitted" }, tool_use_id: "b1" });
+    // a1's check runs after b1 kept its text: it finds no match and must not take b1's away.
+    await orchid(repo, ["hook", "post-tool-use"], { cwd: repo, session_id: "s1", tool_name: "Edit", tool_input: input, tool_use_id: "a1" });
+    writeFileSync(file, FORGED);
+    const post = await orchid(repo, ["hook", "post-tool-use"], { cwd: repo, session_id: "s2", tool_name: "Edit", tool_input: input, tool_use_id: "b1" });
+    expect(JSON.parse(post.out).reason).toMatch(/as it was before the edit/);
+    expect(readFileSync(file, "utf8")).toBe(ROADMAP.replace("intro", "intro, uncommitted"));
+  });
+
+  it("restores even when saving the agent's copy fails", async () => {
+    const repo = await project();
+    const file = path.join(repo, "ROADMAP.md");
+    writeFileSync(file, FORGED);
+    // Saving fails: .orchid/restored is a file, not a folder.
+    writeFileSync(path.join(repo, ".orchid", "restored"), "");
+    const post = await orchid(repo, ["hook", "post-tool-use"], { cwd: repo, session_id: "s1", tool_name: "Write", tool_input: { file_path: file, content: FORGED }, tool_use_id: "t7" });
+    expect(JSON.parse(post.out).decision).toBe("block");
+    expect(readFileSync(file, "utf8")).toBe(ROADMAP);
+  });
+
+  it("writes a restore over a link put in the file's place, not through it", () => {
+    const dir = tempDir();
+    const target = path.join(dir, "outside.md");
+    writeFileSync(target, "outside\n");
+    const file = path.join(dir, "ROADMAP.md");
+    symlinkSync(target, file);
+    writeNoFollow(file, "restored\n");
+    expect(lstatSync(file).isSymbolicLink()).toBe(false);
+    expect(readFileSync(file, "utf8")).toBe("restored\n");
+    expect(readFileSync(target, "utf8")).toBe("outside\n");
+    // A new file (the agent's saved copy) is never written through a link either.
+    const saved = path.join(dir, "saved.md");
+    symlinkSync(target, saved);
+    expect(() => writeNoFollow(saved, "x", { create: true })).toThrow();
+    expect(readFileSync(target, "utf8")).toBe("outside\n");
   });
 });
