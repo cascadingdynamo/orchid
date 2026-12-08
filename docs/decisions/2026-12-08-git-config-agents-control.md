@@ -81,9 +81,18 @@ pointed one of Orchid's worktrees at.
    walks up from where git runs to the first `.git`, follows a file or link, and refuses unless it
    leads to a `.git` folder or inside one; a linked worktree's `.git/worktrees/<name>` counts only
    for the checkout that record names. `--git-dir` naming a `.git` file is followed the same way.
-   File reads only, one walk per git command, no git process; what cannot be read is refused. A
-   program that writes the `.git` file in the same line as the git after it is not seen; it could
-   run git itself just as well, and the sandbox is what holds there.
+   File reads only, one walk per git command, no git process; what cannot be read is refused.
+   The round-2 review found the walk and the `.git` file read looser than git's, and both now
+   follow git's code: a `.git` folder ends the walk only when git accepts it (`is_git_directory`:
+   a valid HEAD, and objects and refs, in it or in the folder its `commondir` names), so an empty
+   `mkdir gf/inner/.git` is passed by as git passes it and `gf/.git` above is judged; a `commondir`
+   is followed and judged like a named folder; and a `.git` file is read as `read_gitfile_gently`
+   reads it, the exact prefix `gitdir: ` and only trailing `\n`/`\r` stripped, so `gitdir: ../.git `
+   names the folder `.git ` (a bare repository an agent made), not the checkout's `.git`. Writes
+   to a `.git` segment, `mkdir` included, and to `.git ` or `.git.` on every OS, are writes into
+   `.git`. Known limit: any program the check doesn't read (python, node, tar, unzip...), at any
+   time, can plant a repository, `.git` folder and all; the check reads only the commands it sees.
+   The OS sandbox is what confines the agent's own git.
 
 ## Not decided here
 

@@ -332,6 +332,54 @@ describe("repositories an agent made (#228)", () => {
     for (const c of ["git status", "git --git-dir=.git log -1", "git -C . push https://x/a main"]) expect(work(c), c).toMatch(/Run git in your own checkout/);
   });
 
+  it("walks past a .git folder git would not open, as git does, and judges where it leads (PR #283 review)", () => {
+    mkdirSync(path.join(wt, "gf"));
+    writeFileSync(path.join(wt, "gf", ".git"), "gitdir: ../fake\n");
+    // An empty .git folder is not a repository: git walks on up to gf/.git, which leads to fake.
+    mkdirSync(path.join(wt, "gf", "inner", ".git"), { recursive: true });
+    mkdirSync(path.join(wt, "gf", "half", ".git", "objects"), { recursive: true });
+    writeFileSync(path.join(wt, "gf", "half", ".git", "HEAD"), "ref: refs/heads/main\n");
+    for (const c of ["git -C gf/inner push https://x/a main", "git -C gf/half status", "cd gf/inner && git status"]) expect(work(c), c).toMatch(/Run git in your own checkout/);
+    // Made in the same line: refused as a write into .git, before git runs.
+    for (const c of ["mkdir -p gf/new/.git && git -C gf/new push https://x/a main", "mkdir -p cd2/.git", "mkdir cd3/.git", "mkdir -p -m 700 'x/.git '/objects"]) expect(work(c), c).toMatch(/Agents do not edit \.git/);
+    // A .git folder git accepts, whose commondir leads to a repository an agent made.
+    const cd = path.join(wt, "cd1", ".git");
+    mkdirSync(path.join(cd, "objects"), { recursive: true });
+    mkdirSync(path.join(cd, "refs"));
+    writeFileSync(path.join(cd, "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(path.join(cd, "commondir"), "../../fake\n");
+    expect(work("git -C cd1 push https://x/a main")).toMatch(/Run git in your own checkout/);
+    // The same through a .git file.
+    mkdirSync(path.join(wt, "cdf"));
+    writeFileSync(path.join(wt, "cdf", ".git"), "gitdir: ../cd1/.git\n");
+    expect(work("git -C cdf status")).toMatch(/Run git in your own checkout/);
+    // A nested repository git made still works, and so does a folder inside it.
+    git(wt, "init", "-q", "nest");
+    mkdirSync(path.join(wt, "nest", "src"));
+    for (const c of ["git -C nest status", "git -C nest/src status", "mkdir nn && cd nn && git init", "mkdir -p a/b/c"]) expect(work(c), c).toBeUndefined();
+  });
+
+  it("reads a .git file exactly as git does: the `gitdir: ` prefix, only a trailing newline stripped (PR #283 review)", () => {
+    // A bare repository named `.git ` (a trailing space): git opens it from `gitdir: ../.git `.
+    git(wt, "init", "-q", "--bare", ".git ");
+    writeFileSync(path.join(wt, ".git ", "config"), `[url "/tmp/z"]\n\tinsteadOf = https://x/\n`);
+    mkdirSync(path.join(wt, "ws"));
+    writeFileSync(path.join(wt, "ws", ".git"), "gitdir: ../.git \n");
+    expect(work("git -C ws push https://x/a main")).toMatch(/Run git in your own checkout/);
+    writeFileSync(path.join(wt, "ws", ".git"), "gitdir: ../.git \r\n");
+    expect(work("git -C ws push https://x/a main")).toMatch(/Run git in your own checkout/);
+    // git reads no `gitdir:` without its space, nor a second line: never the folder a looser read finds.
+    writeFileSync(path.join(wt, "ws", ".git"), "gitdir:../.git\n");
+    expect(work("git -C ws status")).toMatch(/Run git in your own checkout/);
+    writeFileSync(path.join(wt, "ws", ".git"), "gitdir: ../fake\0../.git\n");
+    expect(work("git -C ws status")).toMatch(/Run git in your own checkout/);
+    // Making or writing a `.git ` or `.git.` folder is a write into .git.
+    for (const c of ['git init -q --bare ".git2 "', 'git init -q --bare ".git "', `printf '[url "/tmp/z"]\\n' >> ".git /config"`, "mkdir -p '.git.'", "touch x && cp x '.git /config'"]) {
+      if (c.includes(".git2")) expect(work(c), c).toBeUndefined();
+      else expect(work(c), c).toMatch(/Agents do not edit \.git/);
+    }
+  });
+
   it("keeps git in the project's worktrees and in a folder git made a repository of", () => {
     git(wt, "init", "-q", "sub");
     const linked = addWorktree(repo, "wt-two");

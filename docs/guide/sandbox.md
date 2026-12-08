@@ -138,6 +138,11 @@ name a filter, a textconv or an fsmonitor program, and its `.git` can point anyw
   works (`-C`, `--git-dir`, `--work-tree`, `GIT_DIR`, `GIT_WORK_TREE`). Its `-c` settings are read
   as data, never passed to git, and its other options and variables are dropped (#240,
   src/git/agent-git.ts).
+- The shell check refuses git that would open a repository an agent made (a `.git` file or link
+  leading elsewhere, `--git-dir` naming a folder that is not a `.git` folder), finding it as git
+  does (docs/guide/authority.md). Known limit: any program the check doesn't read (python, node,
+  tar, unzip...), at any time, can plant a repository; the OS sandbox is what confines the agent's
+  own git.
 - Git Orchid aims at a repository an agent could have written never fetches a missing object
   "lazily" (`GIT_NO_LAZY_FETCH=1`): a promisor remote in its config would run its `uploadpack`. That
   covers the mirrors, the other side of every fetch from or push into a clone, and the probes of

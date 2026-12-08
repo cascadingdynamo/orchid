@@ -618,6 +618,8 @@ const WRITERS: Record<string, (args: string[]) => string[]> = {
   shred: (a) => positional(a),
   truncate: (a) => positional(a),
   touch: () => [],
+  // A `.git` folder made by hand is one git may pass by or open (PR #283 review): judged as a write there.
+  mkdir: (a) => positional(a),
   dd: (a) => a.filter((x) => x.startsWith("of=")).map((x) => x.slice(3)),
   sed: (a) => (a.some((x) => /^-[a-zA-Z]*i|^--in-place/.test(x)) ? positional(a).slice(a.some((x) => x === "-e" || x.startsWith("--expression")) ? 0 : 1) : []),
   perl: (a) => (a.some((x) => /^-[a-zA-Z]*i/.test(x)) ? positional(a) : []),
