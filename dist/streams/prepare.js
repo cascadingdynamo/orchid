@@ -4,6 +4,7 @@ import path from "node:path";
 import { placeKey } from "../git/worktrees.js";
 import { osProcessProbe } from "../jobs/queue.js";
 import { runJob } from "../jobs/run.js";
+import { everyTick } from "../db/ticks.js";
 /**
  * Preparing a fresh stream worktree (bug #1). `git worktree add` leaves no node_modules, so the
  * first build or test in a new stream failed on missing packages (TS2688). The project's
@@ -135,14 +136,13 @@ export async function prepareWorktree(o) {
             if (!beat())
                 return undefined;
             // And while it runs: one `npm ci` can outlast the stale age by itself.
-            const timer = setInterval(beat, o.heartbeatMs ?? 60_000);
-            timer.unref();
+            const timer = everyTick("setup heartbeat", beat, o.heartbeatMs ?? 60_000, { live: () => o.ledger.isOpen });
             let result;
             try {
                 result = await runJob({ ...o, kind: SETUP_KIND, command, cwd: o.worktree });
             }
             finally {
-                clearInterval(timer);
+                timer.stop();
             }
             if (result.timedOut) {
                 // No slot in time is not a failed install: put back what was there, so the next open or run tries again.
