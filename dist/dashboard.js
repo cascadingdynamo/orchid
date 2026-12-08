@@ -4,7 +4,7 @@ import { renderStateMarkdown } from "./ledger/state.js";
 import { recommendationBadges } from "./ledger/questions.js";
 import { BOARD_STAGES, STAGE_LABELS, buildBoard } from "./streams/board.js";
 import { reworkLine } from "./streams/rework.js";
-import { ORCHID_ICON_SVG } from "./dashboard-icon.js";
+import { ORCHID_FAVICON_SVG, ORCHID_HEADER_SVG } from "./dashboard-icon.js";
 const escape = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 /**
  * A read-only status page. It binds to 127.0.0.1 by default; to reach it from your
@@ -27,7 +27,7 @@ export function startDashboard(projects, port, host = "127.0.0.1", jobs) {
         }
         if (req.url === "/favicon.svg" || req.url === "/favicon.ico") {
             res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "max-age=86400" });
-            res.end(ORCHID_ICON_SVG);
+            res.end(ORCHID_FAVICON_SVG);
             return;
         }
         if (req.url !== "/" && req.url !== "/index.html") {
@@ -57,11 +57,11 @@ export function startDashboard(projects, port, host = "127.0.0.1", jobs) {
 <style>:root{color-scheme:light dark;--bg:#faf9fc;--ink:#292039;--muted:#756A83;--surface:#f5eafc;--line:#d7c5ee;--crit:#fee2e2;--focus:#8060b7}
 @media (prefers-color-scheme:dark){:root{--bg:#292039;--ink:#F5F1FA;--muted:#C0B5D0;--surface:#3b2853;--line:#563579;--crit:#450a0a;--focus:#a78bd4}}
 body{font:14px/1.5 system-ui,sans-serif;margin:16px;max-width:1100px;background:var(--bg);color:var(--ink)}pre{white-space:pre-wrap;background:var(--surface);padding:12px;border-radius:8px;overflow-x:auto}
-h1{display:flex;align-items:center;gap:10px}.logo{flex:none;width:32px;height:32px}
+h1{display:flex;align-items:center;gap:10px}.logo{flex:none;width:32px;height:32px}.logo .knockout{stroke:var(--bg)}
 table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid var(--line);padding:6px;vertical-align:top;text-align:left}th small{color:var(--muted)}
 .card{display:block;margin:2px 0;padding:2px 6px;border-radius:6px;background:var(--surface)}.badge{display:inline-block;margin:0 4px 4px 0;padding:1px 8px;border-radius:999px;background:var(--surface);color:var(--ink);font-size:12px;font-variant-numeric:tabular-nums}.crit{background:var(--crit)}.wrap{overflow-x:auto}
 summary{min-height:24px;line-height:24px;cursor:pointer}summary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}</style></head>
-<body><h1><img class="logo" src="/favicon.svg" width="32" height="32" alt="">Orchid</h1>${sections}${queueHtml}</body></html>`);
+<body><h1>${ORCHID_HEADER_SVG}Orchid</h1>${sections}${queueHtml}</body></html>`);
     });
     return new Promise((resolve, reject) => {
         server.once("error", reject);
