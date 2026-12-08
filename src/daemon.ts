@@ -1,4 +1,5 @@
 import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
+import { verifiedBase } from "./authority/real-base.js";
 import type { PullRequests } from "./forge/pulls.js";
 import type { CiSource } from "./github/ci.js";
 import { baseOf, releaseGates, remoteOf } from "./streams/merge.js";
@@ -260,6 +261,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       supervisor.on({ alert: (t) => log(`[${entry.name}] ${options.chat ? t : plainTimestamps(t)}`), state: (s) => log(`[${entry.name}] state: ${s}`) });
       // Without Discord the terminal is the only place to see the orchestrator talk.
       if (!options.chat) supervisor.on({ text: (t) => log(`[${entry.name}] orchestrator: ${t}`) });
+      // Main's head from the forge, verified before the orchestrator's place is made from it (#89).
+      if (config.github?.repo || config.forge) {
+        try {
+          const forge = options.forge ? options.forge(entry.root) : projectForge(entry.root, config);
+          if (forge) await verifiedBase(entry.root, config, forge.pulls(), project.ledger);
+        } catch (err) {
+          log(`[${entry.name}] could not verify main with the forge: ${(err as Error).message}`);
+        }
+      }
       await supervisor.start();
     }
     let sync: (() => Promise<void>) | undefined;
@@ -599,6 +609,19 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           if (!landOn && !releasesOn) continue;
           const forge = options.forge ? options.forge(root) : projectForge(root, cfg);
           if (!forge) continue;
+          // One check for the whole pass (#89): while main here is past the forge's main, nothing
+          // lands or releases, said once per problem rather than once per waiting stream.
+          const base = await verifiedBase(root, cfg, forge.pulls(), r.project.ledger);
+          const said = r.project.ledger.getSetting("base.problem_said") || undefined;
+          if ("problem" in base) {
+            // Keyed on the kind of problem: its text changes between checks (an HTTP code, the forge's head).
+            if (said !== base.kind) {
+              r.project.ledger.setSetting("base.problem_said", base.kind);
+              act(r, landOn ? "autoLand" : "releases", `Nothing lands or releases: ${base.problem}`);
+            }
+            continue;
+          }
+          if (said) r.project.ledger.setSetting("base.problem_said", "");
           if (landOn) {
             bringBackStreams(r.project.ledger, root, baseOf(cfg));
             const reports = await landReady({ ledger: r.project.ledger, root, orchidDir: r.project.paths.dir, config: cfg, pulls: forge.pulls(), ci: forge.ci() });

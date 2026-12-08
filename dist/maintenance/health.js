@@ -29,6 +29,7 @@ import { captureOutput, localRunRefused } from "../jobs/exec.js";
  *   retry budget; spikes skip ratchets but cannot merge until they pass.
  */
 import { BEHAVIOURAL, DEFAULT_HEALTH, METRICS } from "./health-config.js";
+import { sizeTier } from "./file-size.js";
 export { BEHAVIOURAL, DEFAULT_HEALTH, METRICS, healthConfig } from "./health-config.js";
 const HIGHER_IS_BETTER = new Set(["coverage"]);
 const PER_FILE = new Set(["fileLines", "complexity"]);
@@ -294,7 +295,10 @@ export function initialBaseline(measured, config) {
     return b;
 }
 export function formatFinding(f) {
-    const unit = f.metric === "coverage" ? "%" : f.metric === "fileLines" ? " lines" : "";
+    // File size is an indicator, not a limit (#139): name the tier as a hint instead of "over budget".
+    if (f.metric === "fileLines")
+        return `fileLines ${f.scope}: ${sizeTier(f.value)}, a hint, not a limit${f.kind === "worse-than-bar" ? ` (grew from ${f.bar})` : ""}${f.allowedBy ? ` (allowed: ${f.allowedBy})` : ""}`;
+    const unit = f.metric === "coverage" ? "%" : "";
     const what = f.kind === "over-budget"
         ? `${f.value}${unit}, ${f.metric === "coverage" ? "below" : "over"} its budget of ${f.bar}${unit}`
         : `${f.value}${unit}, worse than its bar of ${f.bar}${unit}`;

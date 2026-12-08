@@ -42,12 +42,26 @@ class FakeCi implements CiSource {
   }
 }
 
+/** The fake forge, whose branches are the bare remote's (main's real head comes from here, #89). */
+function forgeOf(r: string): FakePullRequests {
+  const pulls = new FakePullRequests();
+  const remote = git(r, "remote", "get-url", "origin");
+  pulls.headOf = (branch) => {
+    try {
+      return git(remote, "rev-parse", `refs/heads/${branch}`);
+    } catch {
+      return undefined;
+    }
+  };
+  return pulls;
+}
+
 async function release(r: string, ci: FakeCi, ...argv: string[]) {
   const out: string[] = [];
   const err: string[] = [];
   let code: number;
   try {
-    code = await runCli(["release", ...argv], { cwd: r, env: {}, out: (t) => out.push(t), err: (t) => err.push(t), now: () => NOW, releases: new FakeReleasePublisher(), ci, pulls: new FakePullRequests() });
+    code = await runCli(["release", ...argv], { cwd: r, env: {}, out: (t) => out.push(t), err: (t) => err.push(t), now: () => NOW, releases: new FakeReleasePublisher(), ci, pulls: forgeOf(r) });
   } catch (e) {
     code = 1;
     err.push((e as Error).message);
@@ -128,7 +142,7 @@ describe("orchid release and forge CI", () => {
     expect(git(remote, "rev-parse", "main")).toBe(tagged);
   });
 
-  it("a tag-only release from a main that is ahead of origin pushes the tag, never main", async () => {
+  it("a tag-only release from a main that is ahead of the forge's main is refused, and never pushes main (#89)", async () => {
     const r = repoWithCi({ push: true, publish: false, files: [], changelog: false, checks: [] });
     const remote = git(r, "remote", "get-url", "origin");
     const remoteMain = git(remote, "rev-parse", "main");
@@ -137,9 +151,11 @@ describe("orchid release and forge CI", () => {
     const ci = new FakeCi();
     ci.runs.set(head, [{ name: "ubuntu", status: "completed", conclusion: "success" }]);
     const res = await release(r, ci);
-    expect(res).toMatchObject({ code: 0 });
-    expect(res.out).toContain("to origin.");
-    expect(git(remote, "rev-parse", `${git(r, "tag", "--list")}^{commit}`)).toBe(head);
+    // A tag on a commit the forge's main doesn't have would publish unlanded work.
+    expect(res.code).toBe(1);
+    expect(res.err).toMatch(/refs\/heads\/main is at \w{7}, which is not on the forge's main/);
+    expect(git(r, "tag", "--list")).toBe("");
+    expect(git(remote, "tag", "--list")).toBe("");
     expect(git(remote, "rev-parse", "main")).toBe(remoteMain);
   });
 
@@ -164,7 +180,7 @@ describe("milestone releases from the daemon", () => {
     git(r, "commit", "-q", "-am", "chore: no sync in tests");
     git(r, "push", "-q", "origin", "main");
     const lines: string[] = [];
-    const pulls = new FakePullRequests();
+    const pulls = forgeOf(r);
     const forge = { pulls: () => pulls, ci: () => ci };
     const daemon = await startDaemon({ projects: [{ name: "app", root: r, supervise: false }], runner: new FakeSessionRunner(), log: (l) => lines.push(l), forge: () => forge, releases: () => new FakeReleasePublisher() });
     try {

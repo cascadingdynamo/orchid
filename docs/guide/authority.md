@@ -1,6 +1,6 @@
 # Who may do what
 
-<!-- orchid:description Who is calling (you, the orchestrator or a worker), owner authority through Discord while agents run, what only you may do, the files no agent edits, what is enforced, what is detected and put back, and the same-user limit (#80). -->
+<!-- orchid:description Who is calling (you, the orchestrator or a worker), owner authority through Discord while agents run, what only you may do, the files no agent edits, what is enforced, where main really is (the forge, checked before Orchid uses main), what is detected and put back, and the same-user limit (#80). -->
 
 An independent review found that an agent could approve its own work: a worker asked a question
 under one of Orchid's tags and answered it itself. Since then one module, `src/authority`, decides
@@ -91,8 +91,9 @@ One list in `src/authority/paths.ts`, for the Edit tools and the shell alike: th
 orchid.config.json, `.claude/settings*.json` anywhere, `.git`, git's own config (`~/.gitconfig`),
 Orchid's ledger and lock, and the purpose section of ROADMAP.md. A worker also edits only inside
 its own worktree and never under `.orchid/`. In a worktree's orchid.config.json it may change any
-key but gates, enforcement, actors, attribution, questions, idle, discord and the permission lists, which
-are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
+key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,
+the agent sandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks and
+release.remote/branch, which are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
 files are refused whole: use the Edit tool for the rest of a config or roadmap.
 
 ## What is enforced
@@ -120,12 +121,58 @@ These are refused before they run, for the orchestrator and workers alike:
   update-index and checkout-index (their read-only forms, like `stash list` and `apply --check`,
   are fine). Its work lands through PRs, from a stream's worktree. The one exception brings the
   checkout up to date with landed work: `git merge --ff-only origin/<base>` and
-  `git pull --ff-only`.
+  `git pull --ff-only origin <base>`, the base named (a bare pull follows main's upstream config).
+- In the main checkout, changing what `git pull` follows there: `git branch -u`,
+  `--set-upstream-to` or `--unset-upstream`, and `git config` writes to `branch.*.merge`,
+  `branch.*.remote`, `remote.*.url`, `remote.*.fetch` and `url.*.insteadOf` (#89). This is a small
+  early refusal, not the guarantee: [Where main really is](#where-main-really-is).
 - A PR that changes a protected file landing without you: auto-land, `orchid stream merge` and
   `orchid stream pr` look at the branch's diff, and a change to `.claude/settings*.json`, the owner
   keys of orchid.config.json, the purpose, git's config or the ledger asks you once per PR (again
   only if those changes differ), with the diff summary and Reject recommended. It lands only on
   your yes.
+
+## Where main really is
+
+Agents can move the main repository's main, or its tracking ref `origin/main`, onto work that
+never landed, and every git-side source of truth (main's upstream, the remote's URL, ls-remote,
+refs/remotes) is something they can change ([#89](https://github.com/cascadingdynamo/orchid/issues/89)).
+So Orchid asks the forge. It reads main's head from the forge's API, for the repository
+orchid.config.json names. Off GitHub, the config must name the forge (`forge.kind`, `forge.host`);
+one chosen by the remote URL is refused.
+
+Before each of its own uses of main, Orchid checks that main and `origin/main` in the main
+repository are each that head or behind it. Its uses of main are: starting a stream's place,
+merging a stream's PR, bringing the main checkout up to date after a merge, cutting and tagging a
+release. If the forge's commit is missing here it is fetched without writing any ref.
+A commit Orchid can't get is reported as unknown, never guessed. When either ref holds commits the
+forge's main doesn't:
+
+- Orchid refuses that step and names the ref and the commits ahead.
+- It won't land, merge, sync, release or start streams until the ref is reset to the forge's main,
+  by you or by the orchestrator for its own state.
+- It never moves local main or your work back, and it changes no files or config. Your own local
+  commit on main blocks landing the same way and is never touched. (Its ordinary fetches of the
+  base can put a poisoned `origin/main` back to the remote's, which loses nothing.)
+- The daemon's land pass checks once and says it once, not once per waiting stream or release.
+
+Every git Orchid runs ignores replace refs and grafts (`git replace --graft`, `.git/info/grafts`),
+which could otherwise make unmerged work look like main's history. Syncing refuses a symbolic main
+or `origin/main`. `github`, `forge`, `merge.base`, `merge.requirePr`, `merge.requiredChecks`, `release.remote` and
+`release.branch` are owner keys of orchid.config.json, so a stream PR that changes them waits for
+you. If the config names a
+forge Orchid can't set up, new streams are refused rather than started from refs here.
+
+The steps that pass use only the forge's commit: a new stream's place starts from it, the main
+checkout fast-forwards to it, and a release is tagged only on a commit on it. The orchestrator's
+own place starts from the head last verified, which the daemon checks before starting it.
+
+Nothing checks main after each agent command: the check before each step is the boundary. With `merge.requirePr` off and a forge named, streams land on local main, so after a landing main
+here is ahead of the forge's. Orchid then refuses new streams, syncing and releases until you push
+main to the forge (`git push origin main`); the refusal says so and never suggests resetting main,
+which would throw the landed work away. Without a forge there is nothing to ask, and a
+stream starts from main here as before
+([the decision](../decisions/2026-12-07-what-main-fast-forwards-from-stays-put.md)).
 
 ## What is detected and put back
 

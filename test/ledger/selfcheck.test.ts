@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { OWNER } from "../../src/authority/index.js";
 import { describe, expect, it } from "vitest";
@@ -125,6 +127,52 @@ describe("selfcheck and close_verify block by default", () => {
     l.answerQuestion(q.id, "yes", OWNER);
     l.close();
     expect((await orchid(repo, ["task", "done", "T1"], agent)).out).toBe("T1: built");
+  });
+
+  // #141: the gates all run, then each applies its own mode, so a warn gate's reason never carries a blocking finding.
+  function branchWithStaleDocs(config?: object): string {
+    const repo = tempRepo();
+    const git = (...a: string[]) => execFileSync("git", a, { cwd: repo });
+    mkdirSync(path.join(repo, "docs"), { recursive: true });
+    writeFileSync(path.join(repo, "docs", "doc-map.json"), JSON.stringify({ areas: [{ name: "sum", code: ["src/"], docs: ["docs/sum.md"] }] }));
+    writeFileSync(path.join(repo, "docs", "sum.md"), "# Sum\n");
+    if (config) writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify(config));
+    git("add", ".");
+    git("commit", "-q", "-m", "docs");
+    git("checkout", "-q", "-b", "feat/sum");
+    mkdirSync(path.join(repo, "src"));
+    writeFileSync(path.join(repo, "src", "sum.ts"), "export const sum = (a: number, b: number) => a + b;\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "feat: sum");
+    return repo;
+  }
+
+  it("a warn-mode docs finding with a reason does not carry the move past a blocking self-check", async () => {
+    const repo = branchWithStaleDocs();
+    let l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    l.addTask({ id: "T1", title: "Sum", status: "verifying" });
+    l.close();
+    await orchid(repo, ["run", "test", "--task", "T1", "--", "true"]);
+    const agent = { ORCHID_ROLE: "worker", ORCHID_ACTOR: "w1" };
+    const refused = await orchid(repo, ["task", "done", "T1", "--reason", "docs come later"], agent);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(/no self-check is recorded/);
+    expect(refused.err).toMatch(/A reason does not pass this gate/);
+    expect(refused.err).toMatch(/Also warned: docs/);
+    l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(l.getTask("T1")!.status).toBe("verifying");
+    l.close();
+  });
+
+  it("a warn-mode finding alone still moves with a reason", async () => {
+    const repo = branchWithStaleDocs({ gates: { selfcheck: "off" } });
+    let l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    l.addTask({ id: "T1", title: "Sum", status: "verifying" });
+    l.close();
+    await orchid(repo, ["run", "test", "--task", "T1", "--", "true"]);
+    const done = await orchid(repo, ["task", "done", "T1", "--reason", "docs come later"], { ORCHID_ROLE: "worker", ORCHID_ACTOR: "w1" });
+    expect(done.err).toMatch(/\[docs\]: "docs come later"/);
+    expect(done.out).toBe("T1: built");
   });
 
   it("an issue with points the verifier found unchecked stays open and asks the owner; their yes closes it, saying what was not verified", async () => {

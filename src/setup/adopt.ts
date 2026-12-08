@@ -41,7 +41,7 @@ export interface ProjectSurvey {
   milestones: { title: string; open?: number }[];
   /** Open issues, when they could be read. */
   openIssues?: number;
-  /** The worst spots, ranked by how much they block future work. */
+  /** Spots where the signals together justify a foundation task, ranked by how much they block future work. */
   hotspots: Hotspot[];
   worktreeSetup?: string[];
 }
@@ -217,7 +217,7 @@ export function draftRoadmap(s: ProjectSurvey): string {
     lines.push(
       `## ${n++}. Foundations`,
       "",
-      "The spots that would slow every later change the most, worst first. Each is a foundation task (orchid task add --kind foundation); where the code has no tests, characterization tests come first.",
+      "Spots where size, change frequency, copied code and missing tests together justify the work, worst first. Each is a foundation task (orchid task add --kind foundation); where the code has no tests, characterization tests come first.",
       "",
       ...foundationSections(s.hotspots),
     );
@@ -281,7 +281,7 @@ then run \`orchid adopt --apply\`. Nothing is copied over a file you already hav
 
 ## Foundations
 
-${s.hotspots.length ? `The worst spots, ranked by how much they would slow later work (size, copies, how often they change), drafted as foundation tasks in ROADMAP.md:\n\n${s.hotspots.map((h) => `- \`${h.file}\`: ${h.why.join(", ")}${h.tested ? "" : " (characterization tests first)"}`).join("\n")}` : "Nothing stands out: no file over 400 lines and little copied code."}
+${s.hotspots.length ? `Spots where the signals together justify a foundation task (size by tier, copied code, how often they change, missing tests), ranked by how much they would slow later work and drafted in ROADMAP.md:\n\n${s.hotspots.map((h) => `- \`${h.file}\`: ${h.why.join(", ")}${h.tested ? "" : " (characterization tests first)"}`).join("\n")}` : "Nothing stands out: no file is both large and often changed without tests, none is in the over-3,000-line tier, and little code is copied. Size alone is not a reason for a task."}
 
 ## Stream areas
 

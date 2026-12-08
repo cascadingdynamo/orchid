@@ -5,7 +5,7 @@ import { reviewGates } from "./review.js";
 import { selfCheckGate, selfcheckTag } from "./selfcheck.js";
 import { ownerOverride } from "./override.js";
 import { needsReproduction } from "../streams/verify.js";
-import { effectiveMode } from "./modes.js";
+import { effectiveMode, RANK } from "./modes.js";
 import { baseOf } from "../streams/landed.js";
 import { acknowledge, formatWarning, GATE_FIX, getWarning, raiseWarning, settleWarnings, warningId, type WarningInput } from "./warnings.js";
 import { plannedRegressions } from "../maintenance/health.js";
@@ -251,26 +251,36 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         }
       }
       // Code health: budgets and ratchets, judged here and at merge only, never per commit.
+      // Every gate runs, then each applies its own mode (#141): a warn finding an agent gives a reason
+      // for must never hide a later gate that blocks.
       if (ctx.config) {
-        const ratchet = ratchetGate(ctx.ledger, ctx.config, task, state.commit);
-        if (ratchet) return ratchet;
+        const config = ctx.config;
+        const findings: GateResult[] = [];
+        const add = (r: GateResult | undefined) => {
+          if (r) findings.push(r);
+        };
+        add(ratchetGate(ctx.ledger, config, task, state.commit));
         // Acceptance criteria in the spec map to tests this branch changed.
-        const accepted = acceptanceGate(ctx.ledger, task, task.plan_path ?? planPath(ctx.orchidDir, task.id), cwd);
-        if (accepted) return accepted;
+        add(acceptanceGate(ctx.ledger, task, task.plan_path ?? planPath(ctx.orchidDir, task.id), cwd));
         // Modularity and comment hygiene on what the branch adds.
-        const reviewed = reviewGates(ctx.ledger, ctx.config, task, cwd, state.commit);
-        if (reviewed) return reviewed;
+        add(reviewGates(ctx.ledger, config, task, cwd, state.commit));
         // Docs: code their docs cover changed, and no doc did (warn by default).
-        const stale = touchedWithoutDocs(cwd, docAreas(cwd, ctx.config.docs));
-        if (stale.length) return { ok: false, reason: stale.map((f) => f.message).join(" "), gate: "docs" };
+        const stale = touchedWithoutDocs(cwd, docAreas(cwd, config.docs));
+        if (stale.length) add({ ok: false, reason: stale.map((f) => f.message).join(" "), gate: "docs" });
         // Visual identity: search notes for new assets and tokens, look tests and screenshots for UI work.
-        const look = identityGate(ctx.ledger, ctx.config, task, cwd, state.commit, Boolean(options.strict));
-        if (look) return look;
-        // Last, so it never hides another gate's finding: the worker's self-check (selfcheck.ts).
-        if (effectiveMode(ctx.ledger, ctx.config, "selfcheck", task) !== "off") {
-          const checked = selfCheckGate(ctx.ledger, task, cwd, baseOf(ctx.config));
+        add(identityGate(ctx.ledger, config, task, cwd, state.commit, Boolean(options.strict)));
+        // The worker's self-check (selfcheck.ts).
+        if (effectiveMode(ctx.ledger, config, "selfcheck", task) !== "off") {
+          const checked = selfCheckGate(ctx.ledger, task, cwd, baseOf(config));
           // Past an incomplete self-check only on the owner's yes for this exact commit.
-          if (checked && !ownerOverride(ctx.ledger, selfcheckTag(task.id), state.commit.slice(0, 10))) return checked;
+          if (checked && !ownerOverride(ctx.ledger, selfcheckTag(task.id), state.commit.slice(0, 10))) add(checked);
+        }
+        // The first blocking finding refuses; else the first warning (off-mode findings go last).
+        const rank = (r: GateResult) => RANK[effectiveMode(ctx.ledger, config, r.gate, task)];
+        const first = findings.find((r) => rank(r) >= RANK.block) ?? findings.find((r) => rank(r) === RANK.warn) ?? findings[0];
+        if (first) {
+          const warned = findings.filter((r) => r !== first && rank(r) === RANK.warn).map((r) => r.gate);
+          return warned.length && rank(first) >= RANK.block ? { ...first, reason: `${first.reason} (Also warned: ${warned.join(", ")}.)` } : first;
         }
       }
       return { ok: true };

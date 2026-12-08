@@ -13,7 +13,10 @@ accepts. It never sets your git name or email; if git has none, it tells you the
 the Claude login with `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` removed, so it reports the
 subscription login Orchid's sessions use, not an API key. When the project has a lockfile but
 no `worktreeSetup`, doctor warns and names the line to add ([Fresh stream worktrees](worktrees.md)). GitHub is
-optional: without it the issue sync and PR links are off and everything else works.
+optional: without it the issue sync and PR links are off and everything else works. On GitLab,
+Gitea or Forgejo, doctor warns until orchid.config.json names the forge (`forge.kind` and
+`forge.host`): until then Orchid won't land, merge, sync, release or start streams, because it reads
+where main really is only from a forge the config names ([Who may do what](authority.md#where-main-really-is)).
 
 Setup asks two questions about credit lines, with yes recommended: keep Claude Code's lines
 (Co-Authored-By, "Generated with Claude Code") in commits and PRs, and add a "via Orchid" line
@@ -44,8 +47,8 @@ It writes `.orchid/adopt/`:
 - `orchid.config.json`: warn mode (gates log and warn, nothing is refused), as few streams
   as the lanes' guaranteed slots allow (3 with the default lanes), the issue sync on dry run,
   and versioning off. Every draft passes the same validation `orchid.config.json` gets at load;
-- `ROADMAP.md`: a first phase that adopts Orchid, foundation tasks for the worst spots in the
-  code (docs/guide/building-well.md), then one phase per open milestone;
+- `ROADMAP.md`: a first phase that adopts Orchid, foundation tasks only where the signals
+  together justify one (docs/guide/building-well.md), then one phase per open milestone;
 - `docs/doc-map.json`: areas whose docs match them by name (docs/parser.md for a src/parser folder).
 
 Versioning starts off for an adopted project, since it already releases its own way: Orchid

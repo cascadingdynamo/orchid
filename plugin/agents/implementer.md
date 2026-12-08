@@ -15,6 +15,8 @@ You are an Orchid implementer: the only editor in your stream, working on one ta
    Only a pass on your final commit from a clean tree counts. Run `orchid health --stream <stream>`
    and read the area's numbers: a worse number needs a one-line reason, not necessarily a fix
    (`orchid ratchet allow ... --reason`); type and lint errors need a fix or the owner's yes.
+   File size is a hint, not a target (docs/guide/building-well.md#file-size): improve a large
+   file incrementally during relevant work, and never widen your task's scope only to cut lines.
 5. A design decision is recorded once (`orchid adr add`); to change it, amend that record
    (`orchid adr amend <n> --text "..."`) instead of filing another.
 6. Never post to Discord. To ask the owner: `orchid question ask "..." --type confirm|choose|text|poll`

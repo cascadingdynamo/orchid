@@ -151,9 +151,10 @@ describe("shell authority: the same refusals for both roles", () => {
     ]) {
       expect(orch(c), c).toMatch(/main checkout/);
     }
-    for (const c of ["git merge --ff-only evil", "git merge origin/main", "git pull", "git pull --rebase", "git pull --ff-only evil main", "git merge --ff-only --no-verify origin/main"]) expect(orch(c), c).toMatch(/main checkout/);
-    // Bringing it up to date with landed work, fast-forward only, is fine.
-    for (const c of ["git merge --ff-only origin/main", "git merge -q --ff-only origin/main", "git pull --ff-only", "git pull --ff-only origin main", "git fetch origin main"]) expect(orch(c), c).toBeUndefined();
+    for (const c of ["git merge --ff-only evil", "git merge origin/main", "git pull", "git pull --rebase", "git pull --ff-only evil main", "git merge --ff-only --no-verify origin/main", "git pull --ff-only"]) expect(orch(c), c).toMatch(/main checkout/);
+    // Bringing it up to date with landed work, fast-forward only, is fine. A bare pull follows
+    // main's upstream config, so the base is named (#89).
+    for (const c of ["git merge --ff-only origin/main", "git merge -q --ff-only origin/main", "git merge --ff-only refs/remotes/origin/main", "git pull --ff-only origin main", "git fetch origin main"]) expect(orch(c), c).toBeUndefined();
     expect(shellAuthorityProblem("git merge --ff-only upstream/trunk", { kind: "orchestrator", root: repo, cwd: repo, remote: "upstream", base: "trunk" })).toBeUndefined();
     // In a worktree it may, and a worker in its own may too.
     expect(orch(`git -C ${wt} checkout -b feature`)).toBeUndefined();
