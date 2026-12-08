@@ -29,8 +29,9 @@ Which tests prove it works, run with `orchid run test --task <id> -- <command>`.
 The files or folders this task will touch.
 
 ## Redo-better candidates
-Things in this area that should be redone better, each with its cost, its benefit and a
-decision (now, later as a maintenance task, or never). "None found" is an answer.
+Optional: leave it out when there is nothing worth naming. Things in this area that should be
+redone better, each with its cost, its benefit and a decision (now, later as a
+`orchid stream note`, or never).
 
 ## Planned regressions
 Only when the task must make a code-health number worse for a while (a refactor that gets
