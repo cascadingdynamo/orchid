@@ -30,18 +30,21 @@ async function setup() {
   const client = new FakeChatClient(CHANNELS, ["tasks"]);
   const bot = new ControlBot(client, { ownerId: "owner-1", project, pollMs: 0 });
   await bot.start();
-  const orchid = async (...argv: string[]) => {
+  const run = async (env: Record<string, string>, ...argv: string[]) => {
     const out: string[] = [];
     const err: string[] = [];
     let code: number;
     try {
-      code = await runCli(argv, { cwd: wt, env: {}, out: (t) => out.push(t), err: (t) => err.push(t) });
+      code = await runCli(argv, { cwd: wt, env, out: (t) => out.push(t), err: (t) => err.push(t) });
     } catch (e) {
       code = 1;
       err.push((e as Error).message);
     }
     return { code, out: out.join("\n"), err: err.join("\n") };
   };
+  const orchid = (...argv: string[]) => run({}, ...argv);
+  /** The spike's own worker, working on S1. */
+  const worker = (...argv: string[]) => run({ ORCHID_ROLE: "worker", ORCHID_TASK_ID: "S1" }, ...argv);
   const file = (rel: string, content: string | Buffer) => {
     const f = path.join(wt, rel);
     mkdirSync(path.dirname(f), { recursive: true });
@@ -55,7 +58,7 @@ async function setup() {
     await bot.sync();
     await bot.sync();
   };
-  return { repo, wt, ledger, client, orchid, file, thread, uploads, alerts, sync, notes: () => readFileSync(streamNotesPath(project.paths.dir, "try-ui"), "utf8") };
+  return { repo, wt, ledger, client, orchid, worker, file, thread, uploads, alerts, sync, notes: () => readFileSync(streamNotesPath(project.paths.dir, "try-ui"), "utf8") };
 }
 
 describe("orchid share", () => {
@@ -131,4 +134,21 @@ describe("orchid share", () => {
     expect(t.alerts()[0]).toContain("Spike S1: `app.bin` is too large to upload");
     expect(t.notes()).toContain("posted app.bin");
   });
+
+  it("posts for the caller's own task only: a worker on S1 cannot post as another task (#136 review)", async () => {
+    const t = await setup();
+    t.ledger.addTask({ id: "S2", title: "Another try", stream_id: "try-ui", status: "running" });
+    setTaskKind(t.ledger, "S2", "spike");
+    t.file("report.md", "# Findings\n");
+    const other = await t.worker("share", "report.md", "--task", "S2", "--note", "x");
+    expect(other.code).not.toBe(0);
+    expect(other.err).toContain("you work on S1, so orchid share posts for S1 only, not S2");
+    t.file("shot.png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]));
+    expect((await t.worker("image", "shot.png", "--task", "S2")).err).toContain("orchid image posts for S1 only");
+    expect((await t.worker("share", "report.md", "--task", "S1", "--note", "Mine.")).code).toBe(0);
+    expect((await t.worker("share", "report.md", "--note", "Mine again.")).code).toBe(0);
+    // The owner may name any task.
+    expect((await t.orchid("share", "report.md", "--task", "S2", "--note", "For S2.")).code).toBe(0);
+  });
 });
+

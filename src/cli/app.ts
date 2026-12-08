@@ -628,6 +628,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   };
   let taskExit = 0;
 
+  /** An agent working on one task posts for that task only: a --task naming another is refused (the owner may name any). */
+  const ownTaskOnly = (named: string | undefined, command: string) => {
+    const own = deps.env.ORCHID_TASK_ID;
+    if (named && own && named !== own && me().kind !== "owner") throw new Error(`Refused: you work on ${own}, so orchid ${command} posts for ${own} only, not ${named}.`);
+  };
+
   /** A spike stream with every task done or dropped is finished: dropped, branch archived here, slot free (#136). */
   const spikeFinished = (stream: string | null | undefined) => {
     if (!stream) return;
@@ -1959,6 +1965,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--question <id>", "show it in #inbox with this question", parseIntStrict)
     .action((file: string, opts: { caption?: string; task?: string; stream?: string; question?: number }) => {
       const p = open();
+      ownTaskOnly(opts.task, "image");
       const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
       const task = taskId ? p.ledger.getTask(taskId) : undefined;
       if (taskId && !task) throw new Error(`No task ${taskId}.`);
@@ -1986,6 +1993,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--preview <file>", "a smaller preview or subset, posted when the file is too large for Discord")
     .action((file: string, opts: { note: string; task?: string; preview?: string }) => {
       const p = open();
+      ownTaskOnly(opts.task, "share");
       const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
       if (!taskId) throw new Error("Which spike? Pass --task <id>.");
       const task = p.ledger.getTask(taskId);
