@@ -14,7 +14,7 @@ import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
 import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee } from "../dashboard-settings.js";
 import { lockfileIn } from "./lockfile.js";
 import { emptyDir } from "./empty-dir.js";
-import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, runningUserDirRecord, secretsFolderIsOrchids } from "./user-paths.js";
+import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
 import { agentReach, agentWriteAreas, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
@@ -378,11 +378,15 @@ export function envFileCheck(env: NodeJS.ProcessEnv, home: string = os.homedir()
       fix: "Put ORCHID_ENV_FILE outside the project's worktrees and checks, the temp folder and agentSandbox.extraWrite, in a folder of its own.",
     };
   }
-  if (secretsFolderIsOrchids(file, env, home, places.reach)) return undefined;
+  const why = secretsFolderProblem(file, env, home, places.reach);
+  if (!why) return undefined;
+  const dir = path.dirname(file);
   return {
     name: "Secrets file",
     level: "warn",
-    detail: `${file} shares its folder with other files; agents are kept from the file, not from the folder`,
+    detail: existsSync(dir)
+      ? `${file} is in ${dir}, which ${why}; agents are kept from the file, not from the folder`
+      : `${dir}, the folder for ${file}, is not there, and it would ${why.replace(/^is /, "be ").replace(/^holds /, "hold ").replace(/^belongs /, "belong ")}. Orchid won't make it; made by hand or by \`orchid setup\`, agents are kept from the file, not from the folder`,
     fix: "Put ORCHID_ENV_FILE in a folder of its own.",
   };
 }

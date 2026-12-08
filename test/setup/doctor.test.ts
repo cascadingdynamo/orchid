@@ -315,6 +315,23 @@ describe("where ORCHID_ENV_FILE is", () => {
     }
   });
 
+  // #303 review, round 4 (N6): each warning says what is true of the folder, a missing one too.
+  it("says why the folder is not the file's own, and that a missing one is missing", () => {
+    const home = tempDir();
+    const populated = tempDir();
+    writeFileSync(path.join(populated, "notes.txt"), "mine\n");
+    const shared = envFileCheck({ ORCHID_ENV_FILE: path.join(populated, "orchid.env") }, home, none)!;
+    expect(shared.detail).toBe(`${path.join(populated, "orchid.env")} is in ${populated}, which holds other files too; agents are kept from the file, not from the folder`);
+    expect(envFileCheck({ ORCHID_ENV_FILE: path.join(home, "orchid.env") }, home, none)!.detail).toContain("which is your home folder");
+    // A folder that is not there, above a place agents reach.
+    const missing = path.join(tempDir(), "absent");
+    const project = path.join(missing, "project");
+    const c = envFileCheck({ ORCHID_ENV_FILE: path.join(missing, "orchid.env") }, home, { reach: [project], writeAreas: [] })!;
+    expect(c.detail).not.toContain("shares its folder");
+    expect(c.detail).not.toContain("other files");
+    expect(c.detail).toBe(`${missing}, the folder for ${path.join(missing, "orchid.env")}, is not there, and it would hold ${project}, which agents reach. Orchid won't make it; made by hand or by \`orchid setup\`, agents are kept from the file, not from the folder`);
+  });
+
   // #303 review (N2): the doctor asks the rule the deny side asks, with the places the sandbox uses.
   it("warns exactly when the sandbox denies the file by name, not its folder", async () => {
     const { envFileDenies } = await import("../../src/setup/user-paths.js");

@@ -189,22 +189,26 @@ export function holds(dir: string, p: string): boolean {
 }
 
 /**
- * The folder's own checks for secretsFolderIsOrchids: not the file system's root, not your home or
- * a folder holding it, holding none of `places` or the temp folder, and, when it is there, a real
- * folder of yours (not /etc).
+ * The folder's own checks for secretsFolderIsOrchids, as why it fails, or undefined: not the file
+ * system's root, not your home or a folder holding it, holding none of `places` or the temp folder,
+ * and, when it is there, a real folder of yours (not /etc). Each reason completes "the folder ...".
  */
-function couldBeOrchids(dir: string, home: string, places: string[], tmp: string): boolean {
-  if (path.parse(dir).root === dir) return false;
-  if ([home, tmp, ...places].some((p) => holds(dir, p))) return false;
+function whyNotOrchids(dir: string, home: string, places: string[], tmp: string): string | undefined {
+  if (path.parse(dir).root === dir) return "is the root of the file system";
+  if (holds(dir, home)) return path.resolve(dir) === path.resolve(home) ? "is your home folder" : `holds your home folder, ${home}`;
+  if (holds(dir, tmp)) return `holds the temp folder, ${tmp}`;
+  const place = places.find((p) => holds(dir, p));
+  if (place) return `holds ${place}, which agents reach`;
   try {
     const st = lstatSync(dir);
-    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    if (st.isSymbolicLink()) return "is a symlink";
+    if (!st.isDirectory()) return "is not a folder";
     const uid = process.getuid?.();
-    if (process.platform !== "win32" && uid !== undefined && st.uid !== uid) return false;
+    if (process.platform !== "win32" && uid !== undefined && st.uid !== uid) return "belongs to another user";
   } catch {
     // Not there yet: Orchid makes it, as yours.
   }
-  return true;
+  return undefined;
 }
 
 /**
@@ -219,16 +223,26 @@ function couldBeOrchids(dir: string, home: string, places: string[], tmp: string
  * ask this. The writer chmods only Orchid's own folders and the folders it makes (#303 review, round 3).
  */
 export function secretsFolderIsOrchids(file: string, env: NodeJS.ProcessEnv = process.env, home: string = os.homedir(), places: string[] = [], tmp: string = os.tmpdir()): boolean {
+  return secretsFolderProblem(file, env, home, places, tmp) === undefined;
+}
+
+/**
+ * secretsFolderIsOrchids' answer, as why not: undefined when the folder is Orchid's, else what is
+ * true of it, completing "the folder ..." (holds other files too, is your home folder, holds a
+ * place agents reach, ...). The doctor's warning says it (envFileCheck in src/setup/doctor.ts).
+ */
+export function secretsFolderProblem(file: string, env: NodeJS.ProcessEnv = process.env, home: string = os.homedir(), places: string[] = [], tmp: string = os.tmpdir()): string | undefined {
   const dir = path.dirname(path.resolve(file));
-  if (orchidPrivateDirs(env, home).some((d) => path.resolve(d) === dir)) return true;
-  if (!couldBeOrchids(dir, home, places, tmp)) return false;
+  if (orchidPrivateDirs(env, home).some((d) => path.resolve(d) === dir)) return undefined;
+  const why = whyNotOrchids(dir, home, places, tmp);
+  if (why) return why;
   let names: string[];
   try {
     names = readdirSync(dir);
   } catch {
-    return true; // Not there yet: Orchid makes it, private.
+    return undefined; // Not there yet: Orchid makes it, private.
   }
-  return names.every((n) => n === path.basename(file));
+  return names.every((n) => n === path.basename(file)) ? undefined : "holds other files too";
 }
 
 /**
