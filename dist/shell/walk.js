@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import path from "node:path";
+import { commandName, isOrchid } from "./command-name.js";
 import { parseShell } from "./shell.js";
 /**
  * Walks every simple command a shell command runs, for guards that look for one kind of command
@@ -48,8 +49,6 @@ export function windowsPath(p) {
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "su"]);
 const KEYWORDS = new Set(["{", "!", "if", "then", "else", "elif", "do", "while", "until", "time"]);
 const WRAPPERS = new Set(["command", "exec", "nohup", "builtin", "noglob", "stdbuf", "ionice", "sudo", "doas", "nice", "timeout"]);
-/** Orchid itself: `orchid`, its source entry, or its built CLI run with node. */
-export const ORCHID = /(^|\/)orchid$|main\.[jt]s$|(^|\/)cli\.js$/;
 /** Arguments xargs adds from its input: unknown, so a git call under xargs is judged as one with unknown values. */
 const FROM_STDIN = { text: "<stdin>", dynamic: true };
 const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces });
@@ -60,8 +59,8 @@ const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: 
  * `sh -c`, `eval`, `watch` and substitutions. Returns the first answer `visit` gives, or
  * `unsure(why)` where it cannot be sure.
  */
-export function walkCommands(command, cwd, visit, unsure, depth = 0, redirect) {
-    return walkScript(command, { dir: cwd, env: {}, stack: [] }, { visit, unsure, redirect }, depth);
+export function walkCommands(command, cwd, visit, unsure, depth = 0, redirect, assign) {
+    return walkScript(command, { dir: cwd, env: {}, stack: [] }, { visit, unsure, redirect, assign }, depth);
 }
 function walkScript(command, at, w, depth) {
     if (depth >= LIMIT)
@@ -193,30 +192,41 @@ function walkCommand(cmd, at, w, depth) {
     while (words.length && (KEYWORDS.has(words[0].text) || words[0].text === "function"))
         words = words.slice(words[0].text === "function" ? 2 : 1);
     const local = clone(at);
+    // Whether the first word may still be a shell builtin: only as written first, or after
+    // `command`/`builtin`. After any other wrapper (`env cd`, `sudo cd`) it is a program.
+    let builtin = true;
     for (let guard = 0; words.length; guard++) {
         if (guard >= 20)
             return w.unsure("deep");
+        const names = [];
         for (let set = assignmentWord(words[0]?.text ?? ""); set; set = assignmentWord(words[0]?.text ?? "")) {
             const word = words.shift();
             const value = word.text.slice(word.text.indexOf("=") + 1);
             // `PATH[0]=x` and `PATH+=x` set PATH too; a subscript's own arithmetic (`a[HOME=1]=x`) sets
             // HOME, and so does an expansion in the value (`x=$((HOME=1))`).
-            for (const name of word.dynamic ? [...set, ...expansionAssignments(word.text)] : set)
+            for (const name of word.dynamic ? [...set, ...expansionAssignments(word.text)] : set) {
                 local.env[name] = value;
+                names.push(name);
+            }
         }
         // A bare assignment (`PATH=x; git ...`) sets the shell's own variable: an exported one (PATH,
         // HOME) reaches every command after it, so later commands see it as theirs (#164 review).
         if (!words.length) {
             if (guard === 0)
                 Object.assign(at.env, local.env);
+            const found = names.length ? w.assign?.(names, local) : undefined;
+            if (found)
+                return found;
             break;
         }
         const found = w.visit(words.map((x) => x.text), local, depth, words.map((x) => x.dynamic));
         if (found)
             return found;
-        const name = path.basename(words[0].text);
-        if (moveDir(name, words.slice(1), at))
+        const name = commandName(words[0].text);
+        // A builtin is its exact word: `/usr/bin/cd` and `CD` are programs that move nothing.
+        if (builtin && moveDir(words[0].text, words.slice(1), at))
             break;
+        builtin &&= words[0].text === "command" || words[0].text === "builtin";
         if (name === "env") {
             let i = 1;
             for (; i < words.length; i++) {
@@ -289,7 +299,7 @@ function walkCommand(cmd, at, w, depth) {
         }
         // orchid run <kind> ... -- <command>, also through npm run orchid, npx, tsx or node.
         const dashes = words.map((x) => x.text).lastIndexOf("--");
-        if (dashes > 0 && words.slice(0, dashes).some((x) => ORCHID.test(x.text))) {
+        if (dashes > 0 && words.slice(0, dashes).some((x) => isOrchid(x.text))) {
             words = words.slice(dashes + 1);
             continue;
         }

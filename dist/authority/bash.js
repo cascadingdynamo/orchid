@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { commandName } from "../shell/command-name.js";
 import { parseShell } from "../shell/shell.js";
 import { assignedVariables, expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
@@ -7,7 +8,7 @@ import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs } from "./git-args.js";
 import { gitLineProblem, isGit, mayRunGit } from "./git-line.js";
 import { shellWriteProblem } from "./paths.js";
-import { real, tryReal, UnresolvablePath } from "./real-path.js";
+import { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
 /**
  * Git config keys whose value is a program git runs, or that load more config. Matched in
  * lower case; `*` is one dotted part. `git -c` with one of these, or `git config` writing one,
@@ -80,7 +81,7 @@ function underOrchid(word, dir, root) {
     if (top === undefined || at === undefined)
         return true;
     const rel = path.relative(top, at).split(path.sep);
-    return rel[0] === ".orchid";
+    return pathKey(rel[0] ?? "") === ".orchid";
 }
 /** What a folder must not hold when it is hard-linked whole: Orchid's state and the owner's files. */
 const HELD = [".orchid", ".git", "orchid.config.json", "ROADMAP.md", ".claude/settings.json", ".claude/settings.local.json"];
@@ -581,7 +582,7 @@ function commandProblem(words, at, scope, dynamic) {
     const marker = env.find((k) => AGENT_MARKERS.includes(k) || k === "ORCHID_ACTOR");
     if (marker)
         return `\`${marker}=...\` changes who Orchid thinks is calling. Run the command as it is.`;
-    const name = path.basename(words[0] ?? "");
+    const name = commandName(words[0] ?? "");
     const args = words.slice(1);
     if (name === "env" && args.some((a) => /^-[a-zA-Z]*[ui]|^--unset|^--ignore-environment|^-$/.test(a.replace(/^(-[a-zA-Z0-9]*?[SC])[\s\S]*$/, "$1")))) {
         return "`env -u` and `env -i` drop the variables that tell Orchid who is calling. Run the command as it is.";

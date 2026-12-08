@@ -2,7 +2,8 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { normalizeCommand } from "../authority/approval.js";
-import { ORCHID, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
+import { commandName, isOwnOrchid } from "../shell/command-name.js";
+import { assignedVariables, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
 import { execOption, gitSubcommand, isWatched, parseGitArgs } from "../authority/git-args.js";
@@ -14,12 +15,18 @@ import { execOption, gitSubcommand, isWatched, parseGitArgs } from "../authority
  * not name one.
  */
 const RUNNERS = /^(npm|pnpm|yarn|bun|npx|pnpx|bunx|corepack|make|gmake|just|cargo|go|rustc|gcc|cc|clang|g\+\+|javac|java|dotnet|pytest|py\.test|tox|nox|hatch|poetry|pipenv|uv|uvx|gradle|gradlew|mvn|mvnw|ant|rake|bundle|rails|rspec|composer|phpunit|deno|turbo|nx|lerna|vitest|jest|mocha|ava|tap|playwright|cypress|eslint|prettier|biome|tsc|tsx|ts-node|esbuild|vite|webpack|rollup|parcel|babel|ruff|mypy|pyright|flake8|pylint|black|isort|cmake|ninja|meson|bazel|bazelisk|scons|node|nodejs|python|python2|python3|ruby|perl|php|lua|Rscript|julia|bash|sh|zsh|dash|fish|ksh|pwsh|powershell|xargs|env|nohup|watch|time|timeout|nice|strace|ltrace|find)$/;
+/**
+ * A program named by a path, not found on PATH: `/` or `\` in it, or a drive (`C:\x`, `C:x`).
+ * commandName() folds such a word to its basename, so `sub\cat.exe` or `C:\x\git.exe` would
+ * otherwise read as the cat or git on PATH (#180).
+ */
+const namesPath = (prog) => /[\\/]|^[A-Za-z]:/.test(prog);
 /** Whether the command's program executes project code (see RUNNERS); `words` are one simple command. */
 export function runsProjectCode(words) {
     const prog = words[0] ?? "";
-    if (prog.includes("/"))
+    if (namesPath(prog))
         return true;
-    const name = path.basename(prog).replace(/\.(exe|cmd|bat|ps1)$/i, "");
+    const name = commandName(prog).replace(/\.ps1$/, "");
     if (/^python[0-9.]*$/.test(name))
         return true;
     return RUNNERS.test(name);
@@ -29,7 +36,7 @@ export function allowEntryProblem(entry) {
     const words = entry.trim().split(/\s+/);
     if (runsProjectCode(words))
         return `"${entry}" runs project code (scripts, tests, builds or an interpreter), which an agent can change before each run; without the sandbox such commands are asked every time and cannot be listed`;
-    if (path.basename(words[0] ?? "") === "git" && !/^(status|log|diff|show|branch|rev-parse|ls-files)$/.test(gitReadingSub(words)?.sub ?? ""))
+    if (commandName(words[0] ?? "") === "git" && !/^(status|log|diff|show|branch|rev-parse|ls-files)$/.test(gitReadingSub(words)?.sub ?? ""))
         return `"${entry}" runs git beyond reading; git can run hooks and programs the repository's config names, so it is asked each time`;
     return undefined;
 }
@@ -113,7 +120,7 @@ function gitReadingSub(words) {
     return { sub: gitSubcommand(words[1 + head.end]), args: words.slice(2 + head.end) };
 }
 function gitReads(words) {
-    if (path.basename(words[0] ?? "") !== "git")
+    if (commandName(words[0] ?? "") !== "git" || namesPath(words[0] ?? ""))
         return false;
     const read = gitReadingSub(words);
     if (read?.sub === undefined)
@@ -158,6 +165,34 @@ const within = (dir, p) => {
     const rel = path.relative(top, at);
     return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 };
+/**
+ * Builtins that change the shell's state for the commands after them: set or unset a variable
+ * (`export`, `read`, `printf -v` ...), or change how a name is found or what it runs (`hash -p`,
+ * `alias`, `enable -f`, `source` and `.`, which can do any of these). Matched as written, as bash
+ * finds a builtin only by its exact name (see commandName).
+ */
+const CHANGES_SHELL = new Set(["export", "declare", "typeset", "readonly", "local", "read", "unset", "printf", "mapfile", "readarray", "getopts", "hash", "alias", "enable", "source", ".", "set", "shopt", "builtin", "command", "eval", "exec", "trap", "function"]);
+/**
+ * Whether anything on the line may change what a bare `orchid` runs or how it runs (#183): any
+ * variable assignment at all, as a prefix (`NODE_OPTIONS=--require=./e.js orchid`) or a statement
+ * of its own (`FOO=1; orchid`, `BASH_CMDS[orchid]=x`), whatever the name, since NODE_OPTIONS,
+ * NODE_PATH, LD_PRELOAD and PATH each make Orchid's own program run other code; a builtin in
+ * CHANGES_SHELL; a function definition; or shell it cannot read. Then `orchid` is asked about like
+ * any other program. It reads the line itself, so it holds whatever ran before it (judgeBash or
+ * not). The walker reports bare assignments without carrying them to later commands.
+ */
+function lineSetsEnv(command, cwd) {
+    if (/\(\s*\)|(^|[\s;&|(])function\s/.test(command))
+        return true;
+    let sets = false;
+    walkCommands(command, cwd, (words, at, _depth, dynamic) => {
+        // assignedVariables (walk.ts) reads every way bash assigns: `NAME=`, declare/read/printf -v, `$((x=1))` ...
+        if (Object.keys(at.env).length || assignedVariables(words, dynamic).length || CHANGES_SHELL.has(words[0] ?? "") || /^[A-Za-z_]\w*\[/.test(words[0] ?? ""))
+            return (sets = true);
+        return undefined;
+    }, () => (sets = true), 0, undefined, () => (sets = true));
+    return sets;
+}
 export function restrictedTier(command, scope) {
     // A listed command never runs project code (allowEntryProblem refuses such entries at load), so
     // it runs without asking; one that slipped in anyway is asked like any other.
@@ -172,8 +207,9 @@ export function restrictedTier(command, scope) {
     };
     let never;
     let asks;
+    const setsEnv = lineSetsEnv(command, scope.cwd);
     walkCommands(command, scope.cwd, (words, at) => {
-        const name = path.basename(words[0] ?? "");
+        const name = commandName(words[0] ?? "");
         if (WRITERS.has(name)) {
             const ops = words.slice(1).filter((w) => !w.startsWith("-"));
             const t = words.findIndex((w) => w === "-t" || w.startsWith("--target-directory"));
@@ -181,14 +217,17 @@ export function restrictedTier(command, scope) {
             for (const target of targets)
                 never ??= outside(at.dir, target);
         }
-        if (ORCHID.test(words[0] ?? "") || words[0] === scope.hookCommand || name === "orchid")
+        // Orchid itself, by its bare name or its real install path; a program merely named orchid asks (#183).
+        // The owner's hook command too, as long as nothing on the line changes the shell it runs in (lineSetsEnv).
+        if (!setsEnv && (isOwnOrchid(words[0] ?? "", at.dir, at.env) || words[0] === scope.hookCommand))
             return undefined;
-        if (name === "cd")
+        // The builtin only (see commandName): a program named CD is asked like any other.
+        if (words[0] === "cd")
             return undefined;
         // Git reads too run what the repository's config names (fsmonitor, textconv, a pager).
         if (gitReads(words) && !gitRunsPrograms(scope.place).length)
             return undefined;
-        if (path.basename(words[0] ?? "") !== "git" && !runsProjectCode(words) && readOnlyProblem(words) === undefined)
+        if (name !== "git" && !runsProjectCode(words) && readOnlyProblem(words) === undefined)
             return undefined;
         asks ??= risk(words, scope.place);
         return undefined;
