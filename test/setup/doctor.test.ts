@@ -85,6 +85,12 @@ describe("orchid doctor and the project config", () => {
     expect(ok!.detail).not.toContain("fake-key");
     expect(machineChecks({ root: repoWithConfig({ allowApiBilling: true }), env: env(), shell }).find((c) => c.name === "Claude login")?.level).toBe("fail");
     expect(machineChecks({ root: repoWithConfig({}), env: withKey, shell }).find((c) => c.name === "Claude login")?.level).toBe("fail");
+    // An empty variable is no key: the login check fails and never says the sessions use it.
+    for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]) {
+      const empty = machineChecks({ root: repoWithConfig({ allowApiBilling: true, apiBudget: { monthlyUsd: 10 } }), env: { ...env(), [k]: "" }, shell }).find((c) => c.name === "Claude login");
+      expect(empty, k).toMatchObject({ level: "fail", detail: expect.stringContaining("not logged in") });
+      expect(empty!.detail, k).not.toContain("sessions use the API key");
+    }
   });
 });
 

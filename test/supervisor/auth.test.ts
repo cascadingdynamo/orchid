@@ -22,6 +22,12 @@ describe("auth checks", () => {
     // Not allowed, or no key: still refused.
     expect(authProblem({ loggedIn: false }, false, { ANTHROPIC_API_KEY: "fake-key" })).toMatch(/not logged in/);
     expect(authProblem({ loggedIn: false }, true, {})).toMatch(/not logged in/);
+    // An empty variable is no key: the CLI would have nothing to use.
+    for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]) {
+      expect(authProblem({ loggedIn: false }, true, { [k]: "" }), k).toMatch(/not logged in/);
+      expect(authProblem({ loggedIn: false }, true, { [k]: undefined }), k).toMatch(/not logged in/);
+      expect(billingKind({ allowApiBilling: true }, "subscription", { [k]: "" }), k).toBe("subscription");
+    }
     // With API billing allowed, the refusal names the other way in.
     expect(authProblem({ loggedIn: false }, true, {})).toContain("ANTHROPIC_API_KEY");
     expect(authProblem({ loggedIn: false }, false, {})).not.toContain("ANTHROPIC_API_KEY");
@@ -75,12 +81,19 @@ describe("billingKind (#142)", () => {
     expect(billingKind({ allowApiBilling: false }, "api", {})).toBe("subscription");
   });
 
-  it("checks the key variables by presence and never reads their values", () => {
-    const env = new Proxy({ ANTHROPIC_API_KEY: "secret" } as Record<string, string>, {
-      get: (_t, k) => {
-        throw new Error(`read ${String(k)}`);
+  it("looks only at the key variables, counts one only when it is non-empty, and never passes its value on (#223)", () => {
+    const seen: string[] = [];
+    const env = new Proxy({ ANTHROPIC_API_KEY: "fake-secret" } as Record<string, string>, {
+      get: (t, k) => {
+        seen.push(String(k));
+        return t[String(k)];
       },
     });
     expect(billingKind({ allowApiBilling: true }, sub, env)).toBe("api");
+    expect(authProblem({ loggedIn: false }, true, env)).toBeUndefined();
+    // Only the two key variables are looked at, and the answer never carries the value.
+    expect(new Set(seen)).toEqual(new Set(["ANTHROPIC_API_KEY"]));
+    expect(billingKind({ allowApiBilling: true }, sub, { ANTHROPIC_API_KEY: "" })).toBe("subscription");
+    expect(billingKind({ allowApiBilling: true }, sub, { ANTHROPIC_AUTH_TOKEN: "" })).toBe("subscription");
   });
 });
