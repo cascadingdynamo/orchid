@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import Database from "../db/sqlite.js";
+import { accountDbPath } from "../setup/user-paths.js";
 import type { UsageReading } from "./usage.js";
 
 /**
@@ -11,10 +11,9 @@ import type { UsageReading } from "./usage.js";
  * for itself and its sessions; without it, as in tests, each project paces alone.
  */
 
+/** ORCHID_ACCOUNT_DB, else account.db in the machine-state folder: the one path the sandbox hides too (src/setup/user-paths.ts). */
 export function defaultAccountDbPath(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.ORCHID_ACCOUNT_DB) return env.ORCHID_ACCOUNT_DB;
-  if (process.platform === "win32" && env.LOCALAPPDATA) return path.join(env.LOCALAPPDATA, "orchid", "account.db");
-  return path.join(env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "orchid", "account.db");
+  return accountDbPath(env);
 }
 
 /** A project's line in the account: what it holds and wants, and its claim on the shared slots. */

@@ -1,19 +1,16 @@
 import { mkdirSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import Database from "../db/sqlite.js";
+import { accountDbPath } from "../setup/user-paths.js";
 /**
  * The Claude account, shared by every project on the machine. Usage limits belong to the account,
  * not a project, so the readings, a reached limit and each project's open streams live in one
  * database outside any project (next to the job queue). `orchid supervise` sets ORCHID_ACCOUNT_DB
  * for itself and its sessions; without it, as in tests, each project paces alone.
  */
+/** ORCHID_ACCOUNT_DB, else account.db in the machine-state folder: the one path the sandbox hides too (src/setup/user-paths.ts). */
 export function defaultAccountDbPath(env = process.env) {
-    if (env.ORCHID_ACCOUNT_DB)
-        return env.ORCHID_ACCOUNT_DB;
-    if (process.platform === "win32" && env.LOCALAPPDATA)
-        return path.join(env.LOCALAPPDATA, "orchid", "account.db");
-    return path.join(env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "orchid", "account.db");
+    return accountDbPath(env);
 }
 /** A claim older than this is from a project that stopped; it is ignored. */
 export const CLAIM_TTL_MS = 15 * 60_000;

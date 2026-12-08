@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "../db/sqlite.js";
+import { jobsDbPath } from "../setup/user-paths.js";
 
 /**
  * The machine-wide queue behind `orchid run`. Memory and CPU are shared by every
@@ -10,10 +11,8 @@ import Database from "../db/sqlite.js";
  * (see docs/decisions/, "orchid run"). Each project's ledger keeps the results.
  */
 export function defaultJobsDbPath(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.ORCHID_JOBS_DB) return env.ORCHID_JOBS_DB;
-  if (process.platform === "win32" && env.LOCALAPPDATA) return path.join(env.LOCALAPPDATA, "orchid", "jobs.db");
-  const state = env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
-  return path.join(state, "orchid", "jobs.db");
+  // The one path the sandbox hides too (src/setup/user-paths.ts).
+  return jobsDbPath(env);
 }
 
 /** What the queue needs to know about processes. Faked in tests. */

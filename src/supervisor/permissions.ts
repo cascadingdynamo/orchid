@@ -179,6 +179,8 @@ export interface PermissionContext {
   state?: WorkState;
   /** Restricted mode: agents run without the OS sandbox (src/supervisor/restricted.ts). */
   restricted?: boolean;
+  /** The supervisor's environment, which names the account database and job queue to hide (#221). Default: this process's. */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** A path a Bash command names (any word, or a redirect) that `judge` flags: credentials and the folders no agent writes, refused in every mode. */
@@ -218,7 +220,7 @@ export function decidePermission(tool: string, input: Record<string, unknown>, c
   // Secrets: the Read tools are not sandboxed (only Bash is), so the same list is refused here.
   if (READERS.has(tool)) {
     const target = String(input.file_path ?? input.path ?? input.notebook_path ?? "");
-    const hit = target ? credentialPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target, extraDeny) : undefined;
+    const hit = target ? credentialPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target, extraDeny, undefined, [], context.env) : undefined;
     if (hit) return { allow: false, reason: `Orchid denied this: ${target} holds the owner's credentials (${hit}), which no agent reads.` };
   }
   if (ALWAYS.has(tool) || SKILL_TOOLS.has(tool)) return { allow: true };
@@ -293,7 +295,7 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
   const cwd = context.cwd ?? place ?? ".";
   const allowedRead = [path.join(homedir(), ".local", "share", "orchid", "app")];
   const extra = config.agentSandbox?.extraDenyRead ?? [];
-  const secret = pathInCommand(command, cwd, (p) => credentialPath(p, extra, undefined, allowedRead));
+  const secret = pathInCommand(command, cwd, (p) => credentialPath(p, extra, undefined, allowedRead, context.env));
   if (secret) return { allow: false, reason: `Orchid denied this command: it names ${secret}, which holds the owner's credentials. No agent reads them.` };
   const menu = pathInCommand(command, cwd, (p) => writeDeniedPath(p));
   if (menu) return { allow: false, reason: APP_MENU_REASON(menu) };

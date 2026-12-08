@@ -13,8 +13,8 @@ import { orchidRoot } from "../update/update.js";
  */
 export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 /** Set the project up for a sandboxed session and say how agents will run. */
-export function prepareSandbox(root, config, support, ledger) {
-    const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot() });
+export function prepareSandbox(root, config, support, ledger, env = process.env) {
+    const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
     if (plan.mode !== "sandboxed")
         return plan;
     for (const d of plan.mkdirs)
@@ -24,7 +24,7 @@ export function prepareSandbox(root, config, support, ledger) {
     const verified = ledger && (config.github?.repo || config.forge) ? lastVerified(ledger) : undefined;
     ensureOrchestratorPlace(root, baseOf(config), remoteOf(config), verified);
     // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
-    return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot() });
+    return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
 }
 /** Snapshot an agent's place before its command and say what is uncommitted there. Fails closed. */
 /** Tools that can change files: before each, every agent place is snapshotted. */

@@ -51,9 +51,11 @@ The settings are built in `src/authority/sandbox.ts`:
     `%APPDATA%\orchid` when set);
   - `~/.claude` (every session's transcripts and your settings), apart from the shell snapshots
     Claude Code itself needs;
-  - Orchid's machine state (`~/.local/state/orchid`: the job queue, usage readings, update
-    requests), the daemon's mirrors of agents' clones, and `.orchid/staging`, where Orchid builds
-    new places;
+  - Orchid's machine state (`~/.local/state/orchid`, and `$XDG_STATE_HOME/orchid` or
+    `%LOCALAPPDATA%\orchid` when set: the job queue, the account database with every project's
+    usage and spend, update requests). When `ORCHID_ACCOUNT_DB` or `ORCHID_JOBS_DB` puts a database
+    elsewhere, that file and its SQLite `-wal`, `-shm` and `-journal` files are refused too;
+  - the daemon's mirrors of agents' clones, and `.orchid/staging`, where Orchid builds new places;
   - the folder your other projects sit in (when it is under your home folder);
   - your `agentSandbox.extraDenyRead` paths.
 
