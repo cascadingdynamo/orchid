@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import path from "node:path";
+import { globStart } from "../authority/real-path.js";
 import { commandName, isOrchid } from "./command-name.js";
 import { parseShell } from "./shell.js";
 /**
@@ -13,19 +14,39 @@ import { parseShell } from "./shell.js";
 export const UNKNOWN = "\0unknown";
 /** Nesting (sh -c, eval, aliases) deeper than this is refused, not guessed at. */
 export const LIMIT = 6;
-/** `~`, `~/x`, `$HOME` and `${HOME}` expanded and made absolute (`..` kept for real()); a path with any other variable, a glob or braces is UNKNOWN. */
-export function expandPath(from, p) {
+/** `~`, `~/x`, `$HOME` and `${HOME}` expanded. */
+const homeWords = (p) => {
     const home = homedir();
-    const q = p.replace(/^~(?=\/|$)/, home).replace(/\$\{HOME\}|\$HOME\b/g, home);
-    if (q.includes("$") || /[*?]/.test(q) || /\{[^}]*(,|\.\.)[^}]*\}/.test(q))
-        return UNKNOWN;
+    return p.replace(/^~(?=\/|$)/, home).replace(/\$\{HOME\}|\$HOME\b/g, home);
+};
+/** Made absolute from `from` (`..` kept: `link/..` is the link target's parent, which only real() can tell). */
+function placed(from, q) {
     if (driveRelative(q))
         return UNKNOWN;
     const w = windowsPath(q);
-    // Not normalised: `link/..` is the link target's parent, which only real() can tell.
     if (path.isAbsolute(w))
         return w;
     return from === UNKNOWN ? UNKNOWN : windowsPath(from + path.sep + w);
+}
+/**
+ * `~`, `~/x`, `$HOME` and `${HOME}` expanded and made absolute (`..` kept for real()); a path with
+ * any other variable, a glob or braces is UNKNOWN (expandPattern places those). On Windows the `?`
+ * of a device prefix (`\\?\C:\x`) is no glob (#226).
+ */
+export function expandPath(from, p) {
+    const q = homeWords(p);
+    const glob = globStart(q);
+    if (q.includes("$") || (glob >= 0 && /[*?]/.test(q.slice(glob))) || /\{[^}]*(,|\.\.)[^}]*\}/.test(q))
+        return UNKNOWN;
+    return placed(from, q);
+}
+/**
+ * A word that may be a pattern (a glob, braces, a variable), placed as expandPath places a path
+ * but with its pattern characters kept, for a check that judges what it may match by its literal
+ * part (src/authority/sandbox.ts, #226). UNKNOWN when it cannot be placed.
+ */
+export function expandPattern(from, p) {
+    return placed(from, homeWords(p));
 }
 /**
  * On Windows, `C:foo` is relative to drive C's own current folder, which only the process that

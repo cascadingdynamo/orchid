@@ -2,7 +2,7 @@ import { tryReal } from "../authority/real-path.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialPath, writeDeniedPath, destructiveCommand, editProblem, shellAuthorityProblem } from "../authority/index.js";
-import { driveRelative, driveRelativeWord, expandPath, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
+import { driveRelative, driveRelativeWord, expandPath, expandPattern, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
 import { gateMode } from "../config.js";
@@ -204,8 +204,15 @@ export function unplacedInCommand(command, cwd) {
 export function pathInCommand(command, cwd, judge) {
     let hit;
     const win = process.platform === "win32";
-    // A word that may name a path: a separator, `~`, or on Windows a `\` or a drive (`C:\x`, `'C:\x'`).
-    const pathLike = (v) => /[/~]/.test(v) || (win && /\\|^[A-Za-z]:/.test(v));
+    // A word that may name a path: a separator, `~`, a glob (`*.md`, `.git-credential?`), or on Windows a `\` or a drive (`C:\x`, `'C:\x'`).
+    const pathLike = (v) => /[/~*?[]/.test(v) || (win && /\\|^[A-Za-z]:/.test(v));
+    // A path, or a pattern (a glob, braces, a variable) judged by its literal part (#226): `cat ~/.ssh/id_*`
+    // names ~/.ssh as surely as `cat ~/.ssh/id_rsa`. Undefined when it cannot be placed.
+    const place = (dir, word) => {
+        const p = expandPath(dir, word);
+        const q = p === UNKNOWN ? expandPattern(dir, word) : p;
+        return q === UNKNOWN ? undefined : q;
+    };
     walkCommands(command, cwd, (words, at) => {
         for (const word of words.slice(1)) {
             const w = expandDirs(word);
@@ -218,14 +225,14 @@ export function pathInCommand(command, cwd, judge) {
             // Drive-relative: no place to judge; unplacedInCommand refuses it, after the checks that can name a place.
             if (win && driveRelativeWord(named))
                 continue;
-            const p = expandPath(at.dir, named);
-            if (p !== UNKNOWN)
+            const p = place(at.dir, named);
+            if (p !== undefined)
                 hit ??= judge(p) ? p : undefined;
         }
         return undefined;
     }, () => undefined, 0, (r, at) => {
-        const p = expandPath(at.dir, expandDirs(r.target.text));
-        if (p !== UNKNOWN)
+        const p = place(at.dir, expandDirs(r.target.text));
+        if (p !== undefined)
             hit ??= judge(p) ? p : undefined;
         return undefined;
     });
@@ -241,6 +248,28 @@ export function pathInCommand(command, cwd, judge) {
 /** Why a command or edit naming the app-menu folder is refused. */
 const APP_MENU_REASON = (p) => `Orchid denied this: ${p} is in the app menu's folder, whose entries run commands as the owner. No agent changes it.`;
 const READERS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead"]);
+/**
+ * What a reading tool reaches, as [what the agent wrote, the path or pattern judged] (#226). Read
+ * and LS name one path. Grep and Glob search a folder and everything under it (hidden folders
+ * too), so the folder is judged as the pattern `<folder>/*`: refused when it is a protected path,
+ * is inside one, or holds one. Glob's pattern is judged as well, from that folder or, when
+ * absolute, as it is (by its literal part, so `/**` holds every protected path).
+ */
+function readTargets(tool, input, cwd) {
+    const str = (v) => (typeof v === "string" && v !== "" ? v : undefined);
+    const from = (base, p) => (path.isAbsolute(p) || p === "~" || p.startsWith("~/") ? p : base + path.sep + p);
+    if (tool === "Grep" || tool === "Glob") {
+        const given = str(input.path);
+        const root = given ? from(cwd, given) : cwd;
+        const out = [[given ?? root, root + path.sep + "*"]];
+        const pattern = tool === "Glob" ? str(input.pattern) : undefined;
+        if (pattern)
+            out.push([pattern, from(root, pattern)]);
+        return out;
+    }
+    const target = str(input.file_path) ?? str(input.path) ?? str(input.notebook_path);
+    return target ? [[target, from(cwd, target)]] : [];
+}
 export function decidePermission(tool, input, context, config) {
     const worker = Boolean(context.agentId);
     const extraDeny = config.agentSandbox?.extraDenyRead ?? [];
@@ -255,10 +284,11 @@ export function decidePermission(tool, input, context, config) {
     }
     // Secrets: the Read tools are not sandboxed (only Bash is), so the same list is refused here.
     if (READERS.has(tool)) {
-        const target = String(input.file_path ?? input.path ?? input.notebook_path ?? "");
-        const hit = target ? credentialPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target, extraDeny, undefined, [], context.env) : undefined;
-        if (hit)
-            return { allow: false, reason: `Orchid denied this: ${target} holds the owner's credentials (${hit}), which no agent reads.` };
+        for (const [target, judged] of readTargets(tool, input, context.cwd ?? context.root ?? process.cwd())) {
+            const hit = credentialPath(judged, extraDeny, undefined, [], context.env);
+            if (hit)
+                return { allow: false, reason: `Orchid denied this: ${target} ${tool === "Grep" || tool === "Glob" ? "reaches" : "holds"} the owner's credentials (${hit}), which no agent reads.` };
+        }
     }
     if (ALWAYS.has(tool) || SKILL_TOOLS.has(tool))
         return { allow: true };

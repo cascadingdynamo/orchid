@@ -83,6 +83,25 @@ export function streamless(p) {
     parts[last] = file;
     return head + parts.join("");
 }
+/**
+ * Where a path stops being literal (#226): the index of its first glob character (`*`, `?`, `[`,
+ * `{`) or unexpanded variable (`$`), or -1 for a plain path. On Windows the device prefixes
+ * (`\\?\`, `\\.\`, `\??\`) are not globs: their `?` is skipped, so `\\?\C:\x` is plain.
+ */
+export function globStart(p) {
+    const skip = process.platform === "win32" ? (DEVICE.exec(p)?.[0].length ?? 0) : 0;
+    const at = p.slice(skip).search(/[*?[{$]/);
+    return at < 0 ? -1 : skip + at;
+}
+/**
+ * Whether `inner` is `outer` or under it, both compared by pathKey (on Windows and macOS letter
+ * case does not count): the one comparison every protected-path rule makes (#180, #226).
+ */
+export function within(inner, outer) {
+    const a = pathKey(inner);
+    const b = pathKey(outer);
+    return a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
+}
 /** `\\?\`, `\\.\` (either slash) and `\??\`: Windows' prefixes that pass a path to the OS as it is. */
 const DEVICE = /^(?:[\\/]{2}[?.]|\\\?\?)[\\/]/;
 /** The start of a UNC path (`\\server\share`), in either slash. */
