@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0 - 2026-12-08
+
+### Added
+
+- **idle:** Orchid stops by itself when the roadmap is done (#172) (630bea6)
+- **review:** Independent review before merge for critical areas (#110) (#181) (4483dc8)
+
+### Fixed
+
+- Windows tests green (#16) (#157) (b86ccaf)
+
 ## 0.1.0 - 2026-12-08
 
 ### Added
