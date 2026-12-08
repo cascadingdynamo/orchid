@@ -112,3 +112,16 @@ describe("orchid doctor and worktreeSetup (#44)", () => {
     expect(setupCheck({ worktreeSetup: ["npm ci"] }, "package-lock.json")).toMatchObject({ level: "ok", detail: expect.stringContaining("npm ci") });
   });
 });
+
+describe("which failed checks stop orchid setup (#40)", () => {
+  it("is a flag on each Check: prerequisites block, optional or later-fixable items do not", () => {
+    const missing = { code: 1, stdout: "" };
+    const shell = fakeShell({ "which orchid": missing, "which bwrap": missing, "which socat": missing, "git --version": missing, "claude auth status": { code: 0, stdout: "not json" } });
+    const checks = machineChecks({ root: repoWithConfig({ maxStreams: -1 }), env: { ...env(), DISCORD_TOKEN: "x" }, shell, nodeVersion: "v20.0.0", platform: "linux" });
+    const blocking = (name: string) => checks.find((c) => c.name === name)?.blocking;
+    for (const name of ["Config", "Node.js", "git", "Claude login"]) expect(blocking(name), name).toBe(true);
+    for (const name of ["orchid on PATH", "Agent sandbox", "Discord"]) expect(blocking(name), name).toBeFalsy();
+    const noClaude = machineChecks({ env: env(), shell: fakeShell({ "which claude": missing }) });
+    expect(noClaude.find((c) => c.name === "Claude Code")).toMatchObject({ level: "fail", blocking: true });
+  });
+});

@@ -4,7 +4,8 @@
 
 ## A new project
 
-`orchid setup` in the project's folder checks the machine and writes `orchid.config.json` from
+`orchid setup` in the project's folder checks the machine (it stops on a missing or broken Node.js, git, Claude Code, Claude login
+or config, and only reports the rest) and writes `orchid.config.json` from
 a preset. Git is required: Orchid keeps branches, worktrees and evidence in it. If the folder
 is not a repository yet, setup offers to run `git init` and make a first commit, and `--yes`
 accepts. It never sets your git name or email; if git has none, it tells you the command to run.

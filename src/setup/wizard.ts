@@ -55,7 +55,7 @@ export async function runWizard(o: WizardOptions): Promise<number> {
   o.out("Orchid setup. Checking this machine first.\n");
   const machine = machineChecks({ env: o.env, shell: o.shell, root: o.root });
   o.out(formatChecks(machine.filter((c) => c.name !== "Discord")));
-  const blocking = machine.filter((c) => c.level === "fail" && ["Node.js", "git", "Claude Code", "Claude login", "Config"].includes(c.name));
+  const blocking = machine.filter((c) => c.level === "fail" && c.blocking);
   if (blocking.length) {
     o.out("\nFix the items marked ✗, then run `orchid setup` again.");
     return 1;
