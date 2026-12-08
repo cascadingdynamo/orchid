@@ -214,9 +214,10 @@ export function systemConfigEnv(platform: NodeJS.Platform = process.platform, se
   return out;
 }
 
-function baseEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+/** `exact`: carry no system settings (git that must keep a file's bytes, see systemConfigEnv). */
+function baseEnv(extra: NodeJS.ProcessEnv = {}, exact = false): NodeJS.ProcessEnv {
   const safe = safeGitEnv({ ...process.env, ...extra });
-  return { ...safe, ...systemConfigEnv(process.platform, undefined, safe), GIT_TERMINAL_PROMPT: "0", ...REAL_HISTORY_ENV };
+  return { ...safe, ...systemConfigEnv(process.platform, exact ? [] : undefined, safe), GIT_TERMINAL_PROMPT: "0", ...REAL_HISTORY_ENV };
 }
 
 const LOCATION_VARS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"];
@@ -406,18 +407,24 @@ function withoutLocation(args: string[]): string[] {
   return kept;
 }
 
+/** Options of Orchid's git beyond node's own. */
+export interface GitOptions {
+  /** Keep files' bytes exactly: none of the carried system settings (line endings), as snapshots need. */
+  exact?: boolean;
+}
+
 /** The args and env git aimed at `args`/`cwd` runs with. */
-export function gitInvocation(args: string[], cwd: string | undefined, env: NodeJS.ProcessEnv | undefined): { args: string[]; env: NodeJS.ProcessEnv } {
+export function gitInvocation(args: string[], cwd: string | undefined, env: NodeJS.ProcessEnv | undefined, { exact = false }: GitOptions = {}): { args: string[]; env: NodeJS.ProcessEnv } {
   const at = cwd ?? process.cwd();
   // Commands that use no repository of where they run (they name their own folder, or none).
   const sub = subcommand(args);
   if (sub === undefined || ["init", "clone", "version", "ls-remote", "--version", "help"].includes(sub)) {
     if (!["--version", "version", "help"].includes(sub ?? "")) {
-      const env2 = baseEnv(env);
+      const env2 = baseEnv(env, exact);
       for (const k of LOCATION_VARS) if (!env?.[k]) delete env2[k];
       return { args, env: env2 };
     }
-    return { args, env: baseEnv(env) };
+    return { args, env: baseEnv(env, exact) };
   }
   const dirs = repoDirs(args, at, env);
   const places = dirs.map(agentPlaceOf);
@@ -430,9 +437,9 @@ export function gitInvocation(args: string[], cwd: string | undefined, env: Node
     return !p || path.dirname(p.place) !== real(areaDir(p.root, p.area)) || !PLACE_NAME.test(path.basename(p.place)) && path.basename(p.place) !== ".orchestrator";
   });
   if (stray) throw new Error(`Orchid runs no git in ${stray}: it is in the agents' area but not a place Orchid made.`);
-  if (!place) return { args, env: baseEnv(env) };
+  if (!place) return { args, env: baseEnv(env, exact) };
   if (places.some((p) => p && p.place !== place.place)) throw new Error("Orchid runs no git across two agents' places at once.");
-  const pinned = baseEnv(env);
+  const pinned = baseEnv(env, exact);
   for (const k of LOCATION_VARS) delete pinned[k];
   return { args: withoutLocation(args), env: { ...pinned, ...placeEnv(place) } };
 }
@@ -442,10 +449,10 @@ export function gitInvocation(args: string[], cwd: string | undefined, env: Node
  * failure carries it in the thrown error (its message and `.stderr`), so a caller that expects
  * git to fail (a lookup outside a repository) prints nothing. Pass `stdio` to choose otherwise.
  */
-export function execGit(args: string[], options: ExecFileSyncOptions & { encoding: BufferEncoding }): string;
-export function execGit(args: string[], options?: ExecFileSyncOptions): string | Buffer;
-export function execGit(args: string[], options: ExecFileSyncOptions = {}): string | Buffer {
-  const inv = gitInvocation(args, options.cwd?.toString(), options.env);
+export function execGit(args: string[], options: ExecFileSyncOptions & GitOptions & { encoding: BufferEncoding }): string;
+export function execGit(args: string[], options?: ExecFileSyncOptions & GitOptions): string | Buffer;
+export function execGit(args: string[], { exact, ...options }: ExecFileSyncOptions & GitOptions = {}): string | Buffer {
+  const inv = gitInvocation(args, options.cwd?.toString(), options.env, { exact });
   return execFileSync("git", inv.args, { stdio: "pipe", ...options, env: inv.env });
 }
 
