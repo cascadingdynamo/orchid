@@ -187,3 +187,86 @@ describe("a promisor remote an agent names runs nothing (PR #283 review)", () =>
     expect(e.ran()).toBe("");
   });
 });
+
+/**
+ * The owner's global config, with every file it includes, as git reads it where the command works
+ * (PR #283 round 3): the landing check and the overrides read it as data, never dropping an
+ * `include` or an `includeIf` whose condition matches there.
+ */
+describe("the owner's global config is read with its includes, where git works (#317)", () => {
+  /** A fake home whose global config includes one file plainly and one for repositories under `under`. */
+  function ownerHome(under: string, plainly: string, conditional: string) {
+    const home = tempDir();
+    writeFileSync(path.join(home, "plain"), plainly);
+    writeFileSync(path.join(home, "work"), conditional);
+    const global = path.join(home, "gitconfig");
+    writeFileSync(global, `[user]\n\tname = a\n\temail = a@b\n[include]\n\tpath = ${bashPath(path.join(home, "plain"))}\n[includeIf "gitdir:${bashPath(under)}/"]\n\tpath = ${bashPath(path.join(home, "work"))}\n`);
+    return global;
+  }
+
+  function withGlobal<T>(global: string, fn: () => T): T {
+    const was = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = global;
+    try {
+      return fn();
+    } finally {
+      if (was === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = was;
+    }
+  }
+
+  it("refuses at landing an owner alias from an included file and from an includeIf gitdir file", async () => {
+    const { landsOnBase } = await import("../../src/streams/landing.js");
+    const repo = tempRepo();
+    const up = path.join(tempDir(), "up.git");
+    git(tempDir(), "init", "-q", "--bare", up);
+    git(repo, "remote", "add", "origin", up);
+    const global = ownerHome(path.dirname(repo), "[alias]\n\tship = push origin HEAD:main\n", "[alias]\n\tship2 = push origin HEAD:main\n");
+    withGlobal(global, () => {
+      expect(landsOnBase("git ship", repo, "main", "origin", { repo })).toBe("git ship");
+      expect(landsOnBase("git ship2", repo, "main", "origin", { repo })).toBe("git ship2");
+    });
+  });
+
+  it("matches an includeIf gitdir against an agent's own place, not Orchid's mirror of it", async () => {
+    const { addStreamWorktree, worktreesRoot } = await import("../../src/git/admin.js");
+    const { globalConfigValues } = await import("../../src/git/daemon-git.js");
+    const repo = tempRepo();
+    addStreamWorktree(repo, "s1", "orchid/s1", "HEAD");
+    const place = path.join(worktreesRoot(repo), "s1");
+    const global = ownerHome(worktreesRoot(repo), "", "[alias]\n\tship3 = push origin HEAD:main\n");
+    // Orchid's probes of the place read its mirror, under the project: the condition names the place.
+    const gitDir = agentGitOut(agentGitWhere(place, [], {}), ["rev-parse", "--absolute-git-dir"]);
+    expect(gitDir).toContain(path.join(".orchid", "mirrors"));
+    withGlobal(global, () => {
+      expect(globalConfigValues("alias.ship3", gitDir)).toEqual(["push origin HEAD:main"]);
+      expect(globalConfigValues("alias.ship3", path.join(repo, ".git"))).toEqual([]);
+    });
+  });
+
+  it("reads push.default from an includeIf gitdir file", async () => {
+    const { landsOnBase } = await import("../../src/streams/landing.js");
+    const repo = tempRepo();
+    const up = path.join(tempDir(), "up.git");
+    git(tempDir(), "init", "-q", "--bare", up);
+    git(repo, "remote", "add", "origin", up);
+    git(repo, "checkout", "-q", "-b", "feat");
+    // On feat, a plain push sends feat (simple); with matching it also sends main.
+    git(repo, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--allow-empty", "-m", "f");
+    const global = ownerHome(path.dirname(repo), "", "[push]\n\tdefault = matching\n");
+    withGlobal(global, () => expect(landsOnBase("git push origin", repo, "main", "origin", { repo })).toBe("git push origin"));
+  });
+
+  it("keeps the owner's core.sshCommand and commit.gpgSign from an included file", async () => {
+    const { hardened } = await import("../../src/git/daemon-git.js");
+    const repo = tempRepo();
+    const global = ownerHome(path.dirname(repo), "[core]\n\tsshCommand = ssh -i ~/.ssh/work\n", "[commit]\n\tgpgSign = true\n");
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
+    expect(new Map(safeGitConfig(env, ownerGlobalConfig(env))).get("core.sshCommand")).toBe("ssh -i ~/.ssh/work");
+    const args = hardened(["status"], env, repo).join(" ");
+    expect(args).toContain("core.sshCommand=ssh -i ~/.ssh/work");
+    expect(args).toContain("commit.gpgSign=true");
+    // Elsewhere the includeIf does not match.
+    expect(hardened(["status"], env, tempRepo()).join(" ")).toContain("commit.gpgSign=false");
+  });
+});

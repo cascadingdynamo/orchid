@@ -271,30 +271,98 @@ export function systemConfigEnv(platform: NodeJS.Platform = process.platform, se
 const OWNER_KEYS = /^(core\.sshcommand|(commit|tag|push)\.gpgsign|log\.showsignature|merge\.verifysignatures|gpg\.(program|(openpgp|x509|ssh)\.program|ssh\.defaultkeycommand))$/;
 const ownerCache = new Map<string, Map<string, string>>();
 
+/** Where git works, for reading the owner's global config as git would read it there. */
+export interface GlobalAt {
+  /** The global options before the subcommand (only -C, --git-dir, --work-tree and --bare are taken). */
+  args?: string[];
+  cwd?: string;
+  /** The git folder git works in (GIT_DIR), when it is pinned. */
+  gitDir?: string;
+}
+
 /**
- * The owner's own global git config for the keys the overrides keep (src/git/safe.ts), read once
- * per global config location as data, outside every project. Agents cannot write the global config
- * (the protected paths), so its values are the owner's. Nothing there is run here.
+ * The git folder an agent's own git would have in place of Orchid's mirror of it: conditions
+ * (`includeIf "gitdir:..."`) are matched against the folder the agent's git works in, not the
+ * mirror Orchid reads in its stead.
  */
-export function ownerGlobalConfig(env: NodeJS.ProcessEnv = process.env): OwnerConfig {
-  const where = [env.GIT_CONFIG_GLOBAL, env.HOME, env.USERPROFILE, env.XDG_CONFIG_HOME].join("\0");
+function ownGitDir(gitdir: string): string {
+  const m = /^(worktrees|checks)-(.+)\.git$/.exec(path.basename(gitdir));
+  const mirrors = path.dirname(gitdir);
+  if (!m || path.basename(mirrors) !== "mirrors" || path.basename(path.dirname(mirrors)) !== ".orchid") return gitdir;
+  return path.join(areaDir(path.dirname(path.dirname(mirrors)), m[1] as AgentPlace["area"]), m[2]!, ".git");
+}
+
+/** The options of `args` that say where git works (-C, --git-dir, --work-tree, --bare), before the subcommand. */
+function locationOptions(args: readonly string[]): string[] {
+  const at = subcommandAt([...args]);
+  const head = at < 0 ? args : args.slice(0, at);
+  const out: string[] = [];
+  for (let i = 0; i < head.length; i++) {
+    const a = head[i]!;
+    if ((a === "-C" || a === "--git-dir" || a === "--work-tree") && head[i + 1] !== undefined) out.push(a, head[++i]!);
+    else if (a === "--bare" || a.startsWith("--git-dir=") || a.startsWith("--work-tree=")) out.push(a);
+    else if (a === "-c" || a === "--config-env" || a === "--namespace" || a === "--attr-source" || a === "--shallow-file") i++;
+  }
+  return out;
+}
+
+/**
+ * Read the owner's global git config as data, with every file it includes (`--includes`), as git
+ * reads it where `at` says git works (PR #283 round 3): an `include.path` and an `includeIf` whose
+ * condition matches there (`gitdir:`, `onbranch:`, `hasconfig:`) count, as they do for the owner's
+ * own git. Without `--includes`, and from `/`, the owner's included aliases, push.default,
+ * core.sshCommand and signing were lost.
+ *
+ * Only reads: `git config --global` prints values of the owner's own files (which agents cannot
+ * write, the protected paths) and runs nothing. Where the git folder is known it is pinned
+ * (GIT_DIR), so git does not go looking; the system config, hooks, fsmonitor and lazy fetch stay
+ * off as for every git on an agent's repository. Undefined when git fails there (an unsafe
+ * owner, a broken repository): the caller then reads with no location.
+ */
+function readOwnerGlobal(read: string[], env: NodeJS.ProcessEnv, at?: GlobalAt): string | undefined {
+  const base = { ...systemReadEnv(env), GIT_CONFIG_NOSYSTEM: "1", GIT_NO_LAZY_FETCH: "1" };
+  let cwd: string;
+  let where: string[] = [];
+  let runEnv: NodeJS.ProcessEnv;
+  if (!at) {
+    // Windows looks for git.exe in the working folder first: there it runs in Orchid's empty
+    // folder (which every git there checks anyway, for hooks). Elsewhere the working folder picks
+    // no program, and the root makes nothing in Orchid's state folder.
+    const out = process.platform === "win32" ? outsideProjects(systemReadEnv(env)) : { cwd: "/", env: { ...systemReadEnv(env), GIT_CEILING_DIRECTORIES: "/" } };
+    cwd = out.cwd;
+    runEnv = { ...out.env, GIT_CONFIG_NOSYSTEM: "1" };
+  } else {
+    cwd = at.cwd ?? process.cwd();
+    runEnv = at.gitDir ? { ...base, GIT_DIR: ownGitDir(at.gitDir) } : base;
+    where = at.gitDir ? [] : locationOptions(at.args ?? []);
+  }
+  const config = [...agentRepoConfig(), "safe.bareRepository=explicit"].flatMap((c) => ["-c", c]);
+  const r = spawnSync("git", [...where, ...config, "config", "--global", "--includes", "--null", ...read], { cwd, env: runEnv, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  // 1: none of these keys is set.
+  if (r.status === 0) return r.stdout;
+  if (r.status === 1) return "";
+  return undefined;
+}
+
+/**
+ * The owner's own global git config for the keys the overrides keep (src/git/safe.ts), read as
+ * data with its includes (readOwnerGlobal), once per global config location and per place git
+ * works (`at`). Agents cannot write the global config (the protected paths), so its values are the
+ * owner's. Nothing there is run here. (An `includeIf "onbranch:..."` is read for the branch
+ * checked out when this place was first read in this process.)
+ */
+export function ownerGlobalConfig(env: NodeJS.ProcessEnv = process.env, at?: GlobalAt): OwnerConfig {
+  const where = [env.GIT_CONFIG_GLOBAL, env.HOME, env.USERPROFILE, env.XDG_CONFIG_HOME, at ? JSON.stringify([at.cwd, at.gitDir, locationOptions(at.args ?? [])]) : ""].join("\0");
   let values = ownerCache.get(where);
   if (!values) {
     values = new Map();
-    try {
-      // Windows looks for git.exe in the working folder first: there it runs in Orchid's empty
-      // folder (which every git there checks anyway, for hooks). Elsewhere the working folder picks
-      // no program, and the root makes nothing in Orchid's state folder.
-      const at = process.platform === "win32" ? outsideProjects(systemReadEnv(env)) : { cwd: "/", env: { ...systemReadEnv(env), GIT_CEILING_DIRECTORIES: "/" } };
-      const out = execFileSync("git", ["config", "--global", "--null", "--get-regexp", OWNER_KEYS.source], { cwd: at.cwd, env: at.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-      for (const e of out.split("\0").filter(Boolean)) {
-        const nl = e.indexOf("\n");
-        // The last value wins, as git reads one; a key with no value is true.
-        if (nl < 0) values.set(e.toLowerCase(), "true");
-        else values.set(e.slice(0, nl).toLowerCase(), e.slice(nl + 1));
-      }
-    } catch {
-      // No global config, or none of these keys: the overrides' own values.
+    // agentRepoGit reads no global config: nothing to read.
+    const out = env.GIT_CONFIG_GLOBAL === DEV_NULL ? "" : ((at ? readOwnerGlobal(["--get-regexp", OWNER_KEYS.source], env, at) : undefined) ?? readOwnerGlobal(["--get-regexp", OWNER_KEYS.source], env) ?? "");
+    for (const e of out.split("\0").filter(Boolean)) {
+      const nl = e.indexOf("\n");
+      // The last value wins, as git reads one; a key with no value is true.
+      if (nl < 0) values.set(e.toLowerCase(), "true");
+      else values.set(e.slice(0, nl).toLowerCase(), e.slice(nl + 1));
     }
     ownerCache.set(where, values);
   }
@@ -303,18 +371,14 @@ export function ownerGlobalConfig(env: NodeJS.ProcessEnv = process.env): OwnerCo
 }
 
 /**
- * Every value of `key` in the owner's global git config, read as data outside every project, as
- * ownerGlobalConfig reads it: for the landing check, whose reads of an agent's repository go
- * through agentRepoGit, which reads no global config (#317).
+ * Every value of `key` in the owner's global git config and the files it includes, read as data
+ * where git works (readOwnerGlobal): for the landing check, whose reads of an agent's repository
+ * go through agentRepoGit, which reads no global config (#317). `gitDir` is the git folder the
+ * agent's command works in, so an `includeIf` matches as it would for the agent's git.
  */
-export function globalConfigValues(key: string, env: NodeJS.ProcessEnv = process.env): string[] {
-  try {
-    const at = process.platform === "win32" ? outsideProjects(systemReadEnv(env)) : { cwd: "/", env: { ...systemReadEnv(env), GIT_CEILING_DIRECTORIES: "/" } };
-    const out = execFileSync("git", ["config", "--global", "--null", "--get-all", key], { cwd: at.cwd, env: at.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    return out.split("\0").slice(0, -1);
-  } catch {
-    return [];
-  }
+export function globalConfigValues(key: string, gitDir?: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const out = (gitDir ? readOwnerGlobal(["--get-all", key], env, { gitDir }) : undefined) ?? readOwnerGlobal(["--get-all", key], env) ?? "";
+  return out.split("\0").slice(0, -1);
 }
 
 /**
@@ -322,11 +386,12 @@ export function globalConfigValues(key: string, env: NodeJS.ProcessEnv = process
  * other `-c` and `GIT_CONFIG_*` entry, so they win (#240); and NO_PROGRAMS right after it (#239).
  * Git without a subcommand (`--version`) is left as it is.
  */
-export function hardened(args: string[], env: NodeJS.ProcessEnv): string[] {
+export function hardened(args: string[], env: NodeJS.ProcessEnv, cwd?: string): string[] {
   const at = subcommandAt(args);
   if (at < 0) return args;
   const sub = args[at]!;
-  const config = safeGitConfig(env, ownerGlobalConfig(env)).flatMap(([k, v]) => ["-c", `${k}=${v}`]);
+  const owner = ownerGlobalConfig(env, { args, cwd: cwd ?? process.cwd(), gitDir: env.GIT_DIR });
+  const config = safeGitConfig(env, owner).flatMap(([k, v]) => ["-c", `${k}=${v}`]);
   const rest = args.slice(at + 1);
   const after = sub === "stash" && rest[0] === "show" ? ["show", ...NO_PROGRAMS.diff!] : (NO_PROGRAMS[sub] ?? []);
   return [...args.slice(0, at), ...config, sub, ...after, ...rest.slice(sub === "stash" && rest[0] === "show" ? 1 : 0)];
@@ -350,7 +415,7 @@ function ownEnv(): NodeJS.ProcessEnv {
 
 function plain(args: string[], cwd: string): string {
   const env = ownEnv();
-  return execFileSync("git", hardened(args, env), { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  return execFileSync("git", hardened(args, env, cwd), { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
 /** A cheap fingerprint of what the clone's git state is now: HEAD, the index and the refs. */
@@ -564,7 +629,7 @@ function invocation(args: string[], cwd: string | undefined, env: NodeJS.Process
     if (reached) throw new Error(`Orchid runs git into the agent's repository ${reached} only through agentRepoGit (#317).`);
   }
   const placed = placedInvocation(args, cwd, env, options);
-  const inv = { args: hardened(placed.args, placed.env), env: placed.env };
+  const inv = { args: hardened(placed.args, placed.env, cwd), env: placed.env };
   const at = subcommandAt(inv.args);
   if (at < 0) return inv;
   const global = inv.args.slice(0, at);
@@ -716,7 +781,7 @@ export function makePlace(root: string, area: AgentPlace["area"], name: string, 
     const sha = plain(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", `${opts.from}^{commit}`], root);
     // --no-local: objects are copied through git, not hard-linked to the main repository's files.
     plain([...HARDENED_FETCH, "clone", "-q", "--no-local", "--no-checkout", root, staging], root);
-    const branchTip = opts.branch ? spawnSync("git", hardened(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", "-q", `refs/heads/${opts.branch}^{commit}`], ownEnv()), { env: ownEnv(), encoding: "utf8" }).stdout.trim() : "";
+    const branchTip = opts.branch ? spawnSync("git", hardened(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", "-q", `refs/heads/${opts.branch}^{commit}`], ownEnv(), root), { cwd: root, env: ownEnv(), encoding: "utf8" }).stdout.trim() : "";
     const want = branchTip || sha;
     plain(["--git-dir", path.join(staging, ".git"), ...HARDENED_FETCH, "fetch", "-q", UPLOAD_PACK(), "--no-tags", "--no-write-fetch-head", path.join(root, ".git"), want], root);
     const wt = ["--git-dir", path.join(staging, ".git"), "--work-tree", staging];

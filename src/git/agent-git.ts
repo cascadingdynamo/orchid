@@ -126,11 +126,20 @@ export function agentGitOut(w: AgentGitWhere, args: string[]): string | undefine
   }
 }
 
+const gitDirs = new WeakMap<AgentGitWhere, string | undefined>();
+
+/** The git folder the command works in, asked of git through the hardened entry (once per `w`). */
+function gitDirOf(w: AgentGitWhere): string | undefined {
+  if (!gitDirs.has(w)) gitDirs.set(w, agentGitOut(w, ["rev-parse", "--absolute-git-dir"]));
+  return gitDirs.get(w);
+}
+
 /**
  * A config value as the command's git would read it: the last `-c` that sets it, else the
  * repository's, else the owner's global config's. Orchid's git reads each as data: the repository's
  * through the hardened entry, which reads no global config (#317), so the global value is read on
- * its own (globalConfigValues). `all`: every value, the global ones first.
+ * its own (globalConfigValues), with the files it includes and the `includeIf` conditions that
+ * match in the command's git folder. `all`: every value, the global ones first.
  */
 export function agentConfig(w: AgentGitWhere, key: string, all = false): string | undefined {
   const k = configKey(key);
@@ -138,7 +147,7 @@ export function agentConfig(w: AgentGitWhere, key: string, all = false): string 
   if (!all && set.length) return set.at(-1);
   if (w.unknown || w.dir === undefined) return undefined;
   const stored = agentGitOut(w, ["config", all ? "--get-all" : "--get", key]);
-  const global = globalConfigValues(key);
+  const global = globalConfigValues(key, gitDirOf(w));
   if (!all) return stored ?? global.at(-1);
   const values = [...global, ...(stored ? stored.split("\n") : []), ...set];
   return values.length ? values.join("\n") : stored;
