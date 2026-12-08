@@ -14,8 +14,18 @@ import { pathKey, tryReal } from "./real-path.js";
  * checkout that folder's own `gitdir` record names (the main repository's records, never the
  * worktree's `.git` file alone).
  *
+ * A `.git` file or link (one an agent can make, unlike a `.git` folder) may also lead only into the
+ * agent's own checkout or its own git folder (`own`, PR #283 round 3): one naming the main
+ * repository's `.git`, or another place's, would let `git -C <dir> remote set-url` or `config`
+ * write config that is not the agent's.
+ *
  * File reads only, no git: one walk up from where git starts, as git's discovery walks. Never
  * throws: what cannot be read is refused.
+ *
+ * The walk looks only for `.git` at each folder, so it depends on git not taking a folder itself
+ * for a bare repository on the way up: agents' git runs with `safe.bareRepository=explicit`
+ * (AGENT_GIT_CONFIG in src/git/safe.ts, and agentRepoGit's probes), and git without it would open a
+ * planted bare repository (`HEAD`, `objects/`, `refs/`, `config`) the walk never judged.
  */
 /** Advice when git would open a git folder that is not one. */
 export const PLANTED_ADVICE = "Run git in your own checkout (git -C <dir>), or name its .git folder.";
@@ -56,6 +66,31 @@ export function gitfileTarget(file) {
         return undefined;
     }
     return from(path.dirname(file), text);
+}
+/** `p` is `top` or inside it (both real paths), compared as the OS compares names. */
+function isWithin(p, top) {
+    const a = pathKey(p);
+    const b = pathKey(top).replace(/[\\/]+$/, "");
+    return a === b || a.startsWith(b + "/") || a.startsWith(b + "\\");
+}
+/**
+ * The real folders a `.git` file or link of the agent's may lead into (gitFolderProblem): its own
+ * checkout `top` (a repository git made inside it too) and the git folder `top`'s own `.git` names
+ * (a linked worktree's record).
+ */
+export function ownGitPlaces(top) {
+    const out = [tryReal(top), tryReal(path.join(top, ".git"))];
+    try {
+        if (statSync(path.join(top, ".git")).isFile()) {
+            const t = gitfileTarget(path.join(top, ".git"));
+            if (t !== undefined)
+                out.push(tryReal(t));
+        }
+    }
+    catch {
+        // No .git there.
+    }
+    return out.filter((p) => p !== undefined);
 }
 /** Whether git reads `head` as a HEAD (git's validate_headref): a link into refs/, `ref: refs/...`, or an object name. */
 function validHead(head) {
@@ -118,7 +153,7 @@ function isGitDirectory(dir) {
  * Why the git folder `target` (as named or as found, before links) may not be opened from the
  * `.git` file or link `via` (undefined when named directly), or undefined.
  */
-function gitFolderProblem(target, via, shown) {
+function gitFolderProblem(target, via, shown, own, indirect) {
     const at = tryReal(target);
     if (at === undefined)
         return `\`${shown}\` leads to ${target}, which Orchid cannot resolve. ${PLANTED_ADVICE}`;
@@ -137,12 +172,14 @@ function gitFolderProblem(target, via, shown) {
         const next = gitfileTarget(at);
         if (next === undefined)
             return `\`${shown}\` is a .git file Orchid cannot read. ${PLANTED_ADVICE}`;
-        return gitFolderProblem(next, at, shown);
+        return gitFolderProblem(next, at, shown, own, true);
     }
     const parts = at.split(/[\\/]/).map(pathKey);
     const dotgit = parts.lastIndexOf(".git");
     if (dotgit < 0)
         return `\`${shown}\` leads to ${at}, which is not a .git folder, so its config may be one an agent wrote, and git would follow it (a URL rewrite, a program to run). ${PLANTED_ADVICE}`;
+    if (indirect && own && !own.some((o) => isWithin(at, o)))
+        return `\`${shown}\` leads to the git folder ${at}, which is not your own checkout's: git there would read and write another repository's config. ${PLANTED_ADVICE}`;
     // `<repo>/.git/worktrees/<name>`: only for the checkout its own record names.
     if (parts[dotgit + 1] === "worktrees" && parts.length === dotgit + 3) {
         let recorded;
@@ -178,7 +215,7 @@ function gitFolderProblem(target, via, shown) {
  * not accept (an empty `mkdir .git`) is passed by, as git passes it (PR #283 review); a `.git` file,
  * or a link, is followed and judged; anything else there is refused.
  */
-export function discoveredRepoProblem(dir, shown = dir) {
+export function discoveredRepoProblem(dir, shown = dir, own) {
     try {
         const start = tryReal(dir);
         if (start === undefined)
@@ -203,14 +240,14 @@ export function discoveredRepoProblem(dir, shown = dir) {
                 }
                 if (s?.isDirectory()) {
                     if (isGitDirectory(dot))
-                        return gitFolderProblem(dot, l.isSymbolicLink() ? undefined : dot, name);
+                        return gitFolderProblem(dot, l.isSymbolicLink() ? undefined : dot, name, own, l.isSymbolicLink());
                 }
                 else if (s?.isFile() && !l.isSymbolicLink()) {
-                    return gitFolderProblem(gitfileTarget(dot) ?? dot, dot, name);
+                    return gitFolderProblem(gitfileTarget(dot) ?? dot, dot, name, own, true);
                 }
                 else {
                     // A link to a file (read as a .git file), a dangling link, or something else: judged as named.
-                    return gitFolderProblem(dot, undefined, name);
+                    return gitFolderProblem(dot, undefined, name, own, true);
                 }
             }
             if (path.dirname(d) === d)
@@ -222,9 +259,16 @@ export function discoveredRepoProblem(dir, shown = dir) {
     }
 }
 /** Why git may not open the git folder `named` (`--git-dir`), followed as git does; `shown` is the word as written. */
-export function namedRepoProblem(named, shown) {
+export function namedRepoProblem(named, shown, own) {
     try {
-        return gitFolderProblem(named, undefined, shown);
+        let link = false;
+        try {
+            link = lstatSync(named).isSymbolicLink();
+        }
+        catch {
+            link = false;
+        }
+        return gitFolderProblem(named, undefined, shown, own, link);
     }
     catch (err) {
         return `Orchid cannot tell which repository \`${shown}\` is (${err.message}). ${PLANTED_ADVICE}`;

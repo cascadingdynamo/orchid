@@ -106,18 +106,26 @@ function agentRepoConfig() {
 const shq = (s) => `'${s.replace(/'/g, "'\\''")}'`;
 // (uploadpack.packObjectsHook is honoured only from protected config, never the repository's.)
 const TRANSPORT_CONFIG = ["uploadpack.allowAnySHA1InWant=true", "receive.denyCurrentBranch=ignore", "receive.fsckObjects=true"];
-const otherSide = (cmd) => `${Object.entries(AGENT_REPO_ENV).map(([k, v]) => `${k}=${shq(v)}`).join(" ")} git ${[...agentRepoConfig(), ...TRANSPORT_CONFIG].map((c) => `-c ${shq(c)}`).join(" ")} ${cmd}`;
+const otherSide = (cmd, extra = TRANSPORT_CONFIG) => `${Object.entries(AGENT_REPO_ENV).map(([k, v]) => `${k}=${shq(v)}`).join(" ")} git ${[...agentRepoConfig(), ...extra].map((c) => `-c ${shq(c)}`).join(" ")} ${cmd}`;
 /** Only for a fetch from a repository of Orchid's or the owner's that needs a commit by name (makePlace). */
 const UPLOAD_PACK = () => `--upload-pack=${otherSide("upload-pack")}`;
 const RECEIVE_PACK = () => `--receive-pack=${otherSide("receive-pack")}`;
 const NO_LAZY_FETCH = { GIT_NO_LAZY_FETCH: AGENT_REPO_ENV.GIT_NO_LAZY_FETCH };
 const TRANSPORT = { fetch: UPLOAD_PACK, pull: UPLOAD_PACK, clone: UPLOAD_PACK, "ls-remote": UPLOAD_PACK, push: RECEIVE_PACK };
+/**
+ * The same other side for git's local transports started any other way (execGit, spawnGit): a
+ * repository of Orchid's or the owner's, so git's own receive rules stay (no denyCurrentBranch=ignore).
+ */
+const PLAIN_UPLOAD_PACK = () => `--upload-pack=${otherSide("upload-pack", [])}`;
+const PLAIN_TRANSPORT = { fetch: PLAIN_UPLOAD_PACK, pull: PLAIN_UPLOAD_PACK, clone: PLAIN_UPLOAD_PACK, "ls-remote": PLAIN_UPLOAD_PACK, push: () => `--receive-pack=${otherSide("receive-pack", ["receive.fsckObjects=true"])}` };
 export function agentRepoGit(args, { exact, ...options } = {}) {
     const at = subcommandAt(args);
     if (at < 0)
         throw new Error("agentRepoGit runs a git subcommand.");
     const pack = TRANSPORT[args[at]];
-    const full = [...agentRepoConfig().flatMap((c) => ["-c", c]), ...args.slice(0, at + 1), ...(pack ? [pack()] : []), ...args.slice(at + 1)];
+    // safe.bareRepository=explicit: git finds no bare repository on its way up from where it runs (a
+    // folder of plain files an agent wrote, whose config git would read); one named explicitly opens.
+    const full = [...[...agentRepoConfig(), "safe.bareRepository=explicit"].flatMap((c) => ["-c", c]), ...args.slice(0, at + 1), ...(pack ? [pack()] : []), ...args.slice(at + 1)];
     const env = { ...(options.env ?? ownEnv()), ...AGENT_REPO_ENV };
     const inv = invocation(full, options.cwd?.toString(), env, { exact }, true);
     return execFileSync("git", inv.args, { stdio: "pipe", ...options, env: inv.env });
@@ -234,32 +242,94 @@ export function systemConfigEnv(platform = process.platform, settings, env = {})
 const OWNER_KEYS = /^(core\.sshcommand|(commit|tag|push)\.gpgsign|log\.showsignature|merge\.verifysignatures|gpg\.(program|(openpgp|x509|ssh)\.program|ssh\.defaultkeycommand))$/;
 const ownerCache = new Map();
 /**
- * The owner's own global git config for the keys the overrides keep (src/git/safe.ts), read once
- * per global config location as data, outside every project. Agents cannot write the global config
- * (the protected paths), so its values are the owner's. Nothing there is run here.
+ * The git folder an agent's own git would have in place of Orchid's mirror of it: conditions
+ * (`includeIf "gitdir:..."`) are matched against the folder the agent's git works in, not the
+ * mirror Orchid reads in its stead.
  */
-export function ownerGlobalConfig(env = process.env) {
-    const where = [env.GIT_CONFIG_GLOBAL, env.HOME, env.USERPROFILE, env.XDG_CONFIG_HOME].join("\0");
+function ownGitDir(gitdir) {
+    const m = /^(worktrees|checks)-(.+)\.git$/.exec(path.basename(gitdir));
+    const mirrors = path.dirname(gitdir);
+    if (!m || path.basename(mirrors) !== "mirrors" || path.basename(path.dirname(mirrors)) !== ".orchid")
+        return gitdir;
+    return path.join(areaDir(path.dirname(path.dirname(mirrors)), m[1]), m[2], ".git");
+}
+/** The options of `args` that say where git works (-C, --git-dir, --work-tree, --bare), before the subcommand. */
+function locationOptions(args) {
+    const at = subcommandAt([...args]);
+    const head = at < 0 ? args : args.slice(0, at);
+    const out = [];
+    for (let i = 0; i < head.length; i++) {
+        const a = head[i];
+        if ((a === "-C" || a === "--git-dir" || a === "--work-tree") && head[i + 1] !== undefined)
+            out.push(a, head[++i]);
+        else if (a === "--bare" || a.startsWith("--git-dir=") || a.startsWith("--work-tree="))
+            out.push(a);
+        else if (a === "-c" || a === "--config-env" || a === "--namespace" || a === "--attr-source" || a === "--shallow-file")
+            i++;
+    }
+    return out;
+}
+/**
+ * Read the owner's global git config as data, with every file it includes (`--includes`), as git
+ * reads it where `at` says git works (PR #283 round 3): an `include.path` and an `includeIf` whose
+ * condition matches there (`gitdir:`, `onbranch:`, `hasconfig:`) count, as they do for the owner's
+ * own git. Without `--includes`, and from `/`, the owner's included aliases, push.default,
+ * core.sshCommand and signing were lost.
+ *
+ * Only reads: `git config --global` prints values of the owner's own files (which agents cannot
+ * write, the protected paths) and runs nothing. Where the git folder is known it is pinned
+ * (GIT_DIR), so git does not go looking; the system config, hooks, fsmonitor and lazy fetch stay
+ * off as for every git on an agent's repository. Undefined when git fails there (an unsafe
+ * owner, a broken repository): the caller then reads with no location.
+ */
+function readOwnerGlobal(read, env, at) {
+    const base = { ...systemReadEnv(env), GIT_CONFIG_NOSYSTEM: "1", GIT_NO_LAZY_FETCH: "1" };
+    let cwd;
+    let where = [];
+    let runEnv;
+    if (!at) {
+        // Windows looks for git.exe in the working folder first: there it runs in Orchid's empty
+        // folder (which every git there checks anyway, for hooks). Elsewhere the working folder picks
+        // no program, and the root makes nothing in Orchid's state folder.
+        const out = process.platform === "win32" ? outsideProjects(systemReadEnv(env)) : { cwd: "/", env: { ...systemReadEnv(env), GIT_CEILING_DIRECTORIES: "/" } };
+        cwd = out.cwd;
+        runEnv = { ...out.env, GIT_CONFIG_NOSYSTEM: "1" };
+    }
+    else {
+        cwd = at.cwd ?? process.cwd();
+        runEnv = at.gitDir ? { ...base, GIT_DIR: ownGitDir(at.gitDir) } : base;
+        where = at.gitDir ? [] : locationOptions(at.args ?? []);
+    }
+    const config = [...agentRepoConfig(), "safe.bareRepository=explicit"].flatMap((c) => ["-c", c]);
+    const r = spawnSync("git", [...where, ...config, "config", "--global", "--includes", "--null", ...read], { cwd, env: runEnv, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    // 1: none of these keys is set.
+    if (r.status === 0)
+        return r.stdout;
+    if (r.status === 1)
+        return "";
+    return undefined;
+}
+/**
+ * The owner's own global git config for the keys the overrides keep (src/git/safe.ts), read as
+ * data with its includes (readOwnerGlobal), once per global config location and per place git
+ * works (`at`). Agents cannot write the global config (the protected paths), so its values are the
+ * owner's. Nothing there is run here. (An `includeIf "onbranch:..."` is read for the branch
+ * checked out when this place was first read in this process.)
+ */
+export function ownerGlobalConfig(env = process.env, at) {
+    const where = [env.GIT_CONFIG_GLOBAL, env.HOME, env.USERPROFILE, env.XDG_CONFIG_HOME, at ? JSON.stringify([at.cwd, at.gitDir, locationOptions(at.args ?? [])]) : ""].join("\0");
     let values = ownerCache.get(where);
     if (!values) {
         values = new Map();
-        try {
-            // Windows looks for git.exe in the working folder first: there it runs in Orchid's empty
-            // folder (which every git there checks anyway, for hooks). Elsewhere the working folder picks
-            // no program, and the root makes nothing in Orchid's state folder.
-            const at = process.platform === "win32" ? outsideProjects(systemReadEnv(env)) : { cwd: "/", env: { ...systemReadEnv(env), GIT_CEILING_DIRECTORIES: "/" } };
-            const out = execFileSync("git", ["config", "--global", "--null", "--get-regexp", OWNER_KEYS.source], { cwd: at.cwd, env: at.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-            for (const e of out.split("\0").filter(Boolean)) {
-                const nl = e.indexOf("\n");
-                // The last value wins, as git reads one; a key with no value is true.
-                if (nl < 0)
-                    values.set(e.toLowerCase(), "true");
-                else
-                    values.set(e.slice(0, nl).toLowerCase(), e.slice(nl + 1));
-            }
-        }
-        catch {
-            // No global config, or none of these keys: the overrides' own values.
+        // agentRepoGit reads no global config: nothing to read.
+        const out = env.GIT_CONFIG_GLOBAL === DEV_NULL ? "" : ((at ? readOwnerGlobal(["--get-regexp", OWNER_KEYS.source], env, at) : undefined) ?? readOwnerGlobal(["--get-regexp", OWNER_KEYS.source], env) ?? "");
+        for (const e of out.split("\0").filter(Boolean)) {
+            const nl = e.indexOf("\n");
+            // The last value wins, as git reads one; a key with no value is true.
+            if (nl < 0)
+                values.set(e.toLowerCase(), "true");
+            else
+                values.set(e.slice(0, nl).toLowerCase(), e.slice(nl + 1));
         }
         ownerCache.set(where, values);
     }
@@ -267,31 +337,38 @@ export function ownerGlobalConfig(env = process.env) {
     return (key) => found.get(key);
 }
 /**
- * Every value of `key` in the owner's global git config, read as data outside every project, as
- * ownerGlobalConfig reads it: for the landing check, whose reads of an agent's repository go
- * through agentRepoGit, which reads no global config (#317).
+ * Every value of `key` in the owner's global git config and the files it includes, read as data
+ * where git works (readOwnerGlobal): for the landing check, whose reads of an agent's repository
+ * go through agentRepoGit, which reads no global config (#317). `gitDir` is the git folder the
+ * agent's command works in, so an `includeIf` matches as it would for the agent's git.
  */
-export function globalConfigValues(key, env = process.env) {
-    try {
-        const at = process.platform === "win32" ? outsideProjects(systemReadEnv(env)) : { cwd: "/", env: { ...systemReadEnv(env), GIT_CEILING_DIRECTORIES: "/" } };
-        const out = execFileSync("git", ["config", "--global", "--null", "--get-all", key], { cwd: at.cwd, env: at.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-        return out.split("\0").slice(0, -1);
-    }
-    catch {
-        return [];
-    }
+export function globalConfigValues(key, gitDir, env = process.env) {
+    const out = (gitDir ? readOwnerGlobal(["--get-all", key], env, { gitDir }) : undefined) ?? readOwnerGlobal(["--get-all", key], env) ?? "";
+    return out.split("\0").slice(0, -1);
+}
+/**
+ * The keys a config file sets, as git reads them (section and name lower case, a subsection as
+ * written), its includes not followed: for restricted mode's look at what git in a place would run
+ * (#317, class 1: ask git rather than parse its files again). Read as data, outside every project,
+ * with no system or global config. Undefined when git cannot read the file as config.
+ */
+export function configFileKeys(file) {
+    const out = process.platform === "win32" ? outsideProjects(systemReadEnv()) : { cwd: "/", env: { ...systemReadEnv(), GIT_CEILING_DIRECTORIES: "/" } };
+    const r = spawnSync("git", ["config", "--file", file, "--no-includes", "--null", "--name-only", "--list"], { cwd: out.cwd, env: { ...out.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: DEV_NULL }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return r.status === 0 ? r.stdout.split("\0").filter(Boolean) : undefined;
 }
 /**
  * `args` with the overrides as `-c` right before the subcommand, where git reads them after every
  * other `-c` and `GIT_CONFIG_*` entry, so they win (#240); and NO_PROGRAMS right after it (#239).
  * Git without a subcommand (`--version`) is left as it is.
  */
-export function hardened(args, env) {
+export function hardened(args, env, cwd) {
     const at = subcommandAt(args);
     if (at < 0)
         return args;
     const sub = args[at];
-    const config = safeGitConfig(env, ownerGlobalConfig(env)).flatMap(([k, v]) => ["-c", `${k}=${v}`]);
+    const owner = ownerGlobalConfig(env, { args, cwd: cwd ?? process.cwd(), gitDir: env.GIT_DIR });
+    const config = safeGitConfig(env, owner).flatMap(([k, v]) => ["-c", `${k}=${v}`]);
     const rest = args.slice(at + 1);
     const after = sub === "stash" && rest[0] === "show" ? ["show", ...NO_PROGRAMS.diff] : (NO_PROGRAMS[sub] ?? []);
     return [...args.slice(0, at), ...config, sub, ...after, ...rest.slice(sub === "stash" && rest[0] === "show" ? 1 : 0)];
@@ -312,7 +389,7 @@ function ownEnv() {
 }
 function plain(args, cwd) {
     const env = ownEnv();
-    return execFileSync("git", hardened(args, env), { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    return execFileSync("git", hardened(args, env, cwd), { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 /** A cheap fingerprint of what the clone's git state is now: HEAD, the index and the refs. */
 function fingerprint(gitdir) {
@@ -501,13 +578,42 @@ function withoutLocation(args) {
 export function gitInvocation(args, cwd, env, options = {}) {
     return invocation(args, cwd, env, options, false);
 }
-/** Subcommands that run git on the other side of a transport, in the repository a word names. */
-const REACHES = new Set(["fetch", "pull", "push", "clone", "ls-remote", "fetch-pack", "send-pack", "archive"]);
+/**
+ * Subcommands that run git on the other side of a transport, in the repository a word or a remote
+ * names; `remote` for `remote update` (a fetch of every remote), `submodule` (its clone and update
+ * fetch from URLs the repository's files name; Orchid never runs it, see invocation).
+ */
+const REACHES = new Set(["fetch", "pull", "push", "clone", "ls-remote", "fetch-pack", "send-pack", "archive", "remote", "submodule"]);
+/** `u` names a repository on this machine: a path or a `file://` URL, not `scheme://` or ssh's `host:path`. */
+function isLocalUrl(u) {
+    if (/^file:/i.test(u))
+        return true;
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(u))
+        return false;
+    // `host:path` is ssh where the colon comes before any slash; a Windows drive is a path.
+    if (/^[^/\\]*:/.test(u) && !/^[A-Za-z]:([\\/]|$)/.test(u))
+        return false;
+    return true;
+}
+/** The path a local URL names, from `dir`; undefined when it does not decode. */
+function localPath(u, dir) {
+    let p = u;
+    if (/^file:\/\//i.test(p)) {
+        try {
+            p = decodeURIComponent(p.replace(/^file:\/\/(localhost)?/i, ""));
+        }
+        catch {
+            return undefined;
+        }
+    }
+    return path.isAbsolute(p) ? p : join(dir, p);
+}
 /**
  * The word of `args` naming a repository in an agents' area (a path, a `file://` URL, or
  * `--remote=` of archive) that a transport subcommand would run git in, or undefined (#317, class
  * 2). Only agentRepoGit may reach one: git started any other way would run the other side with the
- * repository's own config.
+ * repository's own config. Remotes named by name are asked of git (reachedUrls) once the
+ * invocation is placed.
  */
 function agentRemote(args, cwd) {
     const at = subcommandAt(args);
@@ -518,19 +624,13 @@ function agentRemote(args, cwd) {
         if (args[i] === "-C" && args[i + 1] !== undefined)
             dir = join(dir, args[++i]);
     for (const word of args.slice(at + 1)) {
-        let p = word.startsWith("--remote=") ? word.slice("--remote=".length) : word;
+        const p = word.startsWith("--remote=") ? word.slice("--remote=".length) : word.startsWith("--repo=") ? word.slice("--repo=".length) : word;
         if (p.startsWith("-"))
             continue;
-        if (/^file:\/\//i.test(p)) {
-            try {
-                p = decodeURIComponent(p.replace(/^file:\/\/(localhost)?/i, ""));
-            }
-            catch {
-                return word;
-            }
-        }
-        const full = path.isAbsolute(p) ? p : join(dir, p);
-        if (!path.isAbsolute(p) && !existsSync(full))
+        const full = localPath(p, dir);
+        if (full === undefined)
+            return word;
+        if (!path.isAbsolute(p) && !/^file:/i.test(p) && !existsSync(full))
             continue;
         try {
             if (agentAreaOf(full))
@@ -542,6 +642,90 @@ function agentRemote(args, cwd) {
     }
     return undefined;
 }
+/**
+ * Every URL a transport subcommand may reach, asked of git itself with the invocation's own options
+ * and config, so `-c remote.<n>.url`, insteadOf, pushurl and pushInsteadOf count (PR #283 round 3):
+ * the remotes its words name (`--repo=` too), and every remote when it names none (git's choice
+ * then depends on the branch's config: all of them are judged) or with `--all` or `remote update`.
+ * A word that is no remote's name is a URL or a path, rewritten as git would. Only reads config:
+ * `remote`, `remote get-url` and `ls-remote --get-url` start no transport.
+ */
+function reachedUrls(global, sub, rest, cwd, env) {
+    const ask = (args) => {
+        const r = spawnSync("git", [...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+        return r.status === 0 ? r.stdout.split("\n").filter(Boolean) : [];
+    };
+    const remotes = new Set(ask(["remote"]));
+    // The repository word as git reads the subcommand's options (git-args.ts): `--repo=`, else the first plain word.
+    const read = parseGitArgs(rest, sub);
+    const option = (name) => read.options.find((o) => o.name === name)?.value;
+    let targets = [];
+    let every = sub === "remote" || rest.includes("--all");
+    if (sub === "archive")
+        targets = option("--remote") === undefined ? [] : [option("--remote")];
+    else if (sub === "fetch" && rest.includes("--multiple"))
+        targets = read.plain;
+    else if (!every) {
+        const first = option("--repo") ?? read.plain[0];
+        if (first === undefined)
+            every = true;
+        else
+            targets = [first];
+    }
+    const urls = [];
+    for (const name of every ? [...remotes] : targets.filter((t) => remotes.has(t))) {
+        // `remote get-url` knows no remote set only by `-c`: its raw values count too, as written and rewritten.
+        const raw = [...ask(["config", "--get-all", `remote.${name}.url`]), ...ask(["config", "--get-all", `remote.${name}.pushurl`])];
+        urls.push(...ask(["remote", "get-url", "--all", "--", name]), ...ask(["remote", "get-url", "--push", "--all", "--", name]), ...ask(["ls-remote", "--get-url", "--", name]), ...raw);
+        for (const r of raw)
+            urls.push(...ask(["ls-remote", "--get-url", "--", r]));
+    }
+    for (const w of every ? [] : targets.filter((t) => !remotes.has(t)))
+        urls.push(...ask(["ls-remote", "--get-url", "--", w]));
+    return urls;
+}
+/**
+ * The invocation with every local transport hardened (#317, class 2), however its remote was named:
+ * a URL in an agents' area is refused (only agentRepoGit goes there), and when every URL the
+ * subcommand may reach is on this machine its other side runs as agentRepoGit's does: no hooks, no
+ * system or global config, the overrides, no auto gc, no lazy fetch. (A transport to another
+ * machine runs nothing here: its other side is that machine's.)
+ */
+function hardenedTransport(inv, cwd) {
+    const at = subcommandAt(inv.args);
+    const sub = inv.args[at];
+    if (sub === "submodule")
+        throw new Error("Orchid runs no git submodule: its clone and update run git in repositories the submodule's files name (#317).");
+    if (!REACHES.has(sub) || (sub === "remote" && inv.args[at + 1] !== "update"))
+        return inv;
+    const global = inv.args.slice(0, at);
+    let dir = cwd ?? process.cwd();
+    for (let i = 0; i < global.length; i++)
+        if (global[i] === "-C" && global[i + 1] !== undefined)
+            dir = join(dir, global[++i]);
+    const urls = reachedUrls(global, sub, inv.args.slice(at + 1), cwd, inv.env);
+    for (const u of urls) {
+        if (!isLocalUrl(u))
+            continue;
+        const p = localPath(u, dir);
+        // Nothing there (a clone's new folder): no git runs in it.
+        if (p !== undefined && !existsSync(p))
+            continue;
+        let reached;
+        try {
+            reached = p === undefined || agentAreaOf(p) !== undefined;
+        }
+        catch {
+            reached = true;
+        }
+        if (reached)
+            throw new Error(`Orchid runs git into the agent's repository ${u} only through agentRepoGit (#317).`);
+    }
+    const pack = PLAIN_TRANSPORT[sub];
+    if (!pack || !urls.length || !urls.every(isLocalUrl))
+        return inv;
+    return { args: [...inv.args.slice(0, at + 1), pack(), ...inv.args.slice(at + 1)], env: inv.env };
+}
 function invocation(args, cwd, env, options, agentRepo) {
     if (!agentRepo) {
         const reached = agentRemote(args, cwd ?? process.cwd());
@@ -549,10 +733,12 @@ function invocation(args, cwd, env, options, agentRepo) {
             throw new Error(`Orchid runs git into the agent's repository ${reached} only through agentRepoGit (#317).`);
     }
     const placed = placedInvocation(args, cwd, env, options);
-    const inv = { args: hardened(placed.args, placed.env), env: placed.env };
+    let inv = { args: hardened(placed.args, placed.env, cwd), env: placed.env };
     const at = subcommandAt(inv.args);
     if (at < 0)
         return inv;
+    if (!agentRepo)
+        inv = hardenedTransport(inv, cwd);
     const global = inv.args.slice(0, at);
     const creds = gitCredentialEnv(inv.args.slice(at), inv.env, (remote, push) => remoteUrl(global, remote, push, cwd, inv.env));
     return { args: inv.args, env: { ...inv.env, ...creds } };
@@ -704,7 +890,7 @@ export function makePlace(root, area, name, opts) {
         const sha = plain(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", `${opts.from}^{commit}`], root);
         // --no-local: objects are copied through git, not hard-linked to the main repository's files.
         plain([...HARDENED_FETCH, "clone", "-q", "--no-local", "--no-checkout", root, staging], root);
-        const branchTip = opts.branch ? spawnSync("git", hardened(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", "-q", `refs/heads/${opts.branch}^{commit}`], ownEnv()), { env: ownEnv(), encoding: "utf8" }).stdout.trim() : "";
+        const branchTip = opts.branch ? spawnSync("git", hardened(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", "-q", `refs/heads/${opts.branch}^{commit}`], ownEnv(), root), { cwd: root, env: ownEnv(), encoding: "utf8" }).stdout.trim() : "";
         const want = branchTip || sha;
         plain(["--git-dir", path.join(staging, ".git"), ...HARDENED_FETCH, "fetch", "-q", UPLOAD_PACK(), "--no-tags", "--no-write-fetch-head", path.join(root, ".git"), want], root);
         const wt = ["--git-dir", path.join(staging, ".git"), "--work-tree", staging];
