@@ -92,3 +92,42 @@ export function kindMix(ledger: Ledger, stream: string, change: { task: string; 
   if (!spikes.length || !normal.length) return undefined;
   return `Stream ${stream} would hold spike ${spikes.join(", ")} and normal work ${normal.join(", ")}. A spike never lands, so normal work beside it would not land either: give the spike a stream of its own (orchid stream open <name> --task <id>).`;
 }
+
+/** Logged once per spike when it reaches its budget; the Discord bot says so in the stream's thread. */
+export const SPIKE_BUDGET_REACHED = "spike.budget_reached";
+
+interface SpikeCount {
+  calls: number;
+  /** When its first tool call came (ms). */
+  since: number;
+  told: boolean;
+}
+
+/**
+ * Count one tool call by an agent working on a spike (the PreToolUse hook calls this) and return
+ * the one notice for the agent when the spike first reaches its budget (`spikes.budget`): tool
+ * calls across its agents, or minutes since its first call. Nothing is stopped or blocked; later
+ * calls are counted and get no notice. Undefined for any other task.
+ */
+export function countSpikeCall(ledger: Ledger, budget: { minutes: number; toolCalls: number }, agent: { id: string; task_id: string | null; stream_id: string | null }, cmd = "orchid", now = Date.now()): string | undefined {
+  const task = agent.task_id;
+  if (!task || !isSpikeTask(ledger, task)) return undefined;
+  const key = `spike.calls:${task}`;
+  return ledger.db
+    .transaction(() => {
+      const c = (JSON.parse(ledger.getSetting(key) ?? "null") as SpikeCount | null) ?? { calls: 0, since: now, told: false };
+      c.calls++;
+      const minutes = Math.floor((now - c.since) / 60_000);
+      const reached = c.calls >= budget.toolCalls || minutes >= budget.minutes;
+      const tell = reached && !c.told;
+      if (tell) c.told = true;
+      ledger.setSetting(key, JSON.stringify(c));
+      if (!tell) return undefined;
+      ledger.logEvent(SPIKE_BUDGET_REACHED, { task, stream: agent.stream_id, agent: agent.id, calls: c.calls, minutes, budget }, "hook");
+      return (
+        `Orchid: spike ${task} has reached its budget (${budget.minutes} minutes or ${budget.toolCalls} tool calls; it is at ${minutes} minutes and ${c.calls} calls). ` +
+        `Record what it taught and stop: \`${cmd} task done ${task} --finding "<what you learned>"\`. If the question needs more, say so in the finding; the orchestrator asks the owner.`
+      );
+    })
+    .immediate();
+}

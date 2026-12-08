@@ -83,6 +83,12 @@ export interface OrchidConfig {
   repeatFailureLimit: number;
   /** Open follow-up tasks a feature may collect before it pauses for your review. */
   followUpCap: number;
+  /**
+   * Spikes (#136): a cheap spike is one task and one agent within this budget. At the budget the
+   * agent is told once to record its finding and stop, and the stream's thread says so once; it is
+   * never stopped or blocked. Above it, the orchestrator asks you first.
+   */
+  spikes: { budget: { minutes: number; toolCalls: number } };
   /** Bugs by class: when a recurring failure gets a root-cause task, what counts as a test file, report window. */
   bugs: BugsConfig;
   /**
@@ -286,6 +292,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   retryBudget: 2,
   repeatFailureLimit: 3,
   followUpCap: 3,
+  spikes: { budget: { minutes: 45, toolCalls: 60 } },
   bugs: DEFAULT_BUGS,
   orchestratorEditable: [...AGENT_STATE, "ROADMAP.md", "docs/"],
   requireLedgerEntryForAgents: true,
@@ -379,6 +386,12 @@ export function loadConfig(root: string): OrchidConfig {
   if (discord !== undefined && (!discord || typeof discord !== "object" || Array.isArray(discord))) throw new Error(`${CONFIG_FILE}: discord must be an object`);
   config.discord = { ...DEFAULT_CONFIG.discord, ...((discord as Partial<OrchidConfig["discord"]> | undefined) ?? {}) };
   if (typeof config.discord.showAgentImages !== "boolean") throw new Error(`${CONFIG_FILE}: discord.showAgentImages must be true or false`);
+  const spikes = (raw as { spikes?: { budget?: unknown } }).spikes;
+  config.spikes = { budget: { ...DEFAULT_CONFIG.spikes.budget, ...((spikes?.budget as Partial<OrchidConfig["spikes"]["budget"]> | undefined) ?? {}) } };
+  for (const key of ["minutes", "toolCalls"] as const) {
+    const v = config.spikes.budget[key];
+    if (!Number.isInteger(v) || v < 1) throw new Error(`${CONFIG_FILE}: spikes.budget.${key} must be a whole number, 1 or more`);
+  }
   config.branches = { ...DEFAULT_CONFIG.branches, ...((raw as Partial<OrchidConfig>).branches ?? {}) };
   if (typeof config.branches.cleanup !== "boolean") throw new Error(`${CONFIG_FILE}: branches.cleanup must be true or false`);
   if (!Number.isInteger(config.branches.archiveAfterDays) || config.branches.archiveAfterDays < 1) throw new Error(`${CONFIG_FILE}: branches.archiveAfterDays must be a whole number of days, 1 or more`);

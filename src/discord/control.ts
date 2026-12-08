@@ -8,7 +8,7 @@ import type { HumanTicket } from "../supervisor/supervisor.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
 import { progressLine, statusLabel } from "../streams/work-state.js";
-import { isSpikeStream, isSpikeTask } from "../streams/spike.js";
+import { isSpikeStream, isSpikeTask, SPIKE_BUDGET_REACHED } from "../streams/spike.js";
 import { proveClaims } from "../streams/claims.js";
 import { discordActor, OWNER, ownerOnlyProblem } from "../authority/index.js";
 import { withOwnerInteraction } from "../authority/applied.js";
@@ -992,6 +992,12 @@ export class ControlBot {
       case "stream.not_now":
         await this.onNotNowDone(p as unknown as NotNowResult);
         break;
+      case SPIKE_BUDGET_REACHED: {
+        // One line, once per spike: the agent was told; nothing was stopped (#136).
+        const b = (p.budget ?? {}) as { minutes?: number; toolCalls?: number };
+        if (p.stream) await this.streamLine(String(p.stream), `Spike ${String(p.task)} reached its budget (${String(b.minutes)} minutes or ${String(b.toolCalls)} tool calls). ${String(p.agent)} was told to record its finding and stop; nothing was stopped.`);
+        break;
+      }
       case "maintenance.report":
         await this.post("activity", String(p.text ?? ""));
         break;
