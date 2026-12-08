@@ -98,6 +98,8 @@ Agents run Claude Code as your user, on your machine.
 - [Versions and releases](docs/guide/releases.md): versions from commits, presets (semver,
   calver, tags-only, your own template), `orchid release` and milestone releases.
 - [Updating Orchid](docs/guide/updates.md): `orchid update`, rollback, Claude Code versions.
+- [What a fresh session is told](docs/guide/context.md): the bounded task list in the prompt and
+  STATE.md, the history line, and `orchid task list` for the rest.
 - [ROADMAP.md](ROADMAP.md): build phases and what still needs a real-machine test.
 - [Decisions](docs/decisions/README.md): why each choice was made, one decision per file.
 
