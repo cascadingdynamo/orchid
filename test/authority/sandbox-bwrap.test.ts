@@ -1,5 +1,5 @@
 import { execFile, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync, symlinkSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -25,18 +25,34 @@ function bwrapMissing(): string | undefined {
 const depth = (p: string) => p.split(path.sep).filter(Boolean).length;
 
 /**
- * bubblewrap arguments for a plan's filesystem rules: the machine read-only; then, shallowest path
- * first so a deeper rule wins, denied reads hidden (an empty folder, or /dev/null for a file),
- * allowed reads shown read-only, allowed writes bound writable and denied writes read-only.
+ * bubblewrap arguments for a plan's filesystem rules, as sandbox-runtime builds them: the machine
+ * read-only; then, shallowest path first so a deeper rule wins, denied reads hidden (an empty
+ * folder, or /dev/null for a file), allowed reads shown read-only, allowed writes bound writable and
+ * denied writes read-only. A path that does not exist is skipped, and every path is bound where it
+ * really leads: bubblewrap makes its mount points inside the new root, where an absolute link such
+ * as Ubuntu's /var/run -> /run points outside it ("Can't mkdir /var/run/dbus").
  */
 function bwrapArgs(fs: SandboxSettings["filesystem"]): string[] {
   type Rule = { p: string; order: number; args: () => string[] };
-  const rules: Rule[] = [
-    ...fs.denyRead.map((p) => ({ p, order: 0, args: () => (statSync(p).isDirectory() ? ["--tmpfs", p] : ["--ro-bind", "/dev/null", p]) })),
-    ...fs.allowRead.map((p) => ({ p, order: 1, args: () => ["--ro-bind", p, p] })),
-    ...fs.allowWrite.map((p) => ({ p, order: 2, args: () => ["--bind", p, p] })),
-    ...fs.denyWrite.map((p) => ({ p, order: 3, args: () => ["--ro-bind", p, p] })),
-  ].filter((r) => existsSync(r.p));
+  const rule = (order: number, args: (p: string) => string[]) => (raw: string): Rule[] => {
+    if (!existsSync(raw)) return [];
+    const p = realpathSync(raw);
+    return [{ p, order, args: () => args(p) }];
+  };
+  const all: Rule[] = [
+    ...fs.denyRead.flatMap(rule(0, (p) => (statSync(p).isDirectory() ? ["--tmpfs", p] : ["--ro-bind", "/dev/null", p]))),
+    ...fs.allowRead.flatMap(rule(1, (p) => ["--ro-bind", p, p])),
+    ...fs.allowWrite.flatMap(rule(2, (p) => ["--bind", p, p])),
+    ...fs.denyWrite.flatMap(rule(3, (p) => ["--ro-bind", p, p])),
+  ];
+  // Two paths that lead to one place (/run/dbus and /var/run/dbus) are one rule.
+  const seen = new Set<string>();
+  const rules = all.filter((r) => {
+    const key = `${r.order}:${r.p}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   rules.sort((a, b) => depth(a.p) - depth(b.p) || a.order - b.order);
   return ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", ...rules.flatMap((r) => r.args()), "--unshare-net", "--unshare-pid", "--die-with-parent"];
 }
@@ -69,6 +85,24 @@ const connect = (p) => new Promise((r) => { const s = net.connect(p); s.once("da
 
 describe("one session's sandbox, for real (#106)", () => {
   const missing = bwrapMissing();
+
+  it("skips rules for paths that do not exist and binds linked paths where they lead", async (ctx) => {
+    const dir = tempDir();
+    const real = path.join(dir, "real");
+    mkdirSync(path.join(real, "hidden"), { recursive: true });
+    // An absolute link, like Ubuntu's /var/run -> /run.
+    symlinkSync(real, path.join(dir, "link"));
+    const fs = { denyRead: [path.join(dir, "missing", "dbus"), path.join(dir, "link", "hidden"), path.join(real, "hidden")], allowRead: [], allowWrite: [path.join(dir, "gone")], denyWrite: [] };
+    const args = bwrapArgs(fs);
+    expect(args.join(" ")).not.toContain("missing");
+    expect(args.join(" ")).not.toContain("gone");
+    expect(args.join(" ")).not.toContain(path.join(dir, "link"));
+    expect(args.filter((a) => a === path.join(real, "hidden"))).toHaveLength(1);
+    if (missing) return ctx.skip(`No real sandbox run: ${missing}.`);
+    const r = spawnSync("bwrap", [...args, "true"], { encoding: "utf8" });
+    expect(r.status, r.stderr).toBe(0);
+  });
+
   it("keeps worker A out of worker B's clone and socket, and lets it write its own place", async (ctx) => {
     if (missing) return ctx.skip(`No real sandbox run: ${missing}.`);
     const home = tempDir();
