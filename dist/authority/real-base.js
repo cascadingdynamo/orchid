@@ -56,7 +56,7 @@ function commitsBetween(root, from, to, max = 5) {
  * Why the main repository's base refs are not where the forge has the base, or undefined when each
  * is the real head or behind it. `real` must be here (haveCommit). It only reads.
  */
-export function baseProblem(root, names, real) {
+export function baseProblem(root, names, real, o = {}) {
     if (!hasCommit(root, real))
         return `Orchid doesn't have the commit the forge says ${names.base} is at (${real.slice(0, 7)}), so it can't tell whether ${names.base} here is on it`;
     const out = [];
@@ -69,6 +69,10 @@ export function baseProblem(root, names, real) {
     }
     if (!out.length)
         return undefined;
+    // Without PRs streams land on local main, so main ahead of the forge is landed work: it goes up,
+    // never back (a reset would throw it away).
+    if (o.localLanding)
+        return `${out.join(". ")}. Streams land on local ${names.base} here (merge.requirePr is off), so this is landed work the forge doesn't have yet. Orchid won't sync, release or start streams until it is on the forge: push ${names.base} to the forge (git push ${names.remote} ${names.base}). Orchid never moves local ${names.base} or your work back itself`;
     return `${out.join(". ")}. Orchid won't land, merge, sync, release or start streams until this is resolved: reset it to the forge's ${names.base} (git fetch ${names.remote} ${names.base}, then move the ref to ${real.slice(0, 7)}), or land that work through a PR. Orchid never moves local main or your work back itself`;
 }
 /**
@@ -86,7 +90,7 @@ export async function verifiedBase(root, config, pulls, ledger) {
         problem = real.problem;
     else {
         const missing = haveCommit(root, names, real.sha);
-        problem = missing ? `Orchid can't check ${names.base}: ${missing}` : baseProblem(root, names, real.sha);
+        problem = missing ? `Orchid can't check ${names.base}: ${missing}` : baseProblem(root, names, real.sha, { localLanding: config.merge?.requirePr === false });
         kind = missing ? "unknown" : `ahead:${[...(problem ?? "").matchAll(/(refs\/\S+) is at/g)].map((m) => m[1]).join(",")}`;
     }
     if (problem) {
