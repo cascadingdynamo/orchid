@@ -4,7 +4,8 @@ import type { Command } from "commander";
 import { loadConfig } from "../config.js";
 import { dropGoal, listGoals, NEXT_RELEASE, setGoal } from "../direction/goals.js";
 import { notNow, notNowText } from "../direction/not-now.js";
-import { askPieces, PIECE_BATCH, planView, proposeGoal, proposeTask, type Piece } from "../direction/plan-pieces.js";
+import { applyIntent } from "../direction/intent.js";
+import { applyPieces, askPieces, PIECE_BATCH, planView, proposeGoal, proposeTask, type Piece } from "../direction/plan-pieces.js";
 import { getPurpose, setPurpose } from "../direction/purpose.js";
 import { roadmapView } from "../direction/view.js";
 import { precision, precisionBadge } from "../direction/record.js";
@@ -118,6 +119,24 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
       const out = asked(ledger, p, `the task ${id} "${p.name}" for the goal "${p.goal}"`);
       ctx.refresh();
       deps.out(out);
+    });
+
+  plan
+    .command("apply")
+    .description("Apply the owner's answers about the intent and the plan pieces now, and ask the next pieces (the daemon does this every minute).")
+    .action(() => {
+      const p = ctx.open();
+      const cfg = loadConfig(p.paths.root);
+      const intent = applyIntent(p.ledger, roadmapFile(p), who().actor);
+      const pieces = applyPieces(p.ledger, { orchidDir: p.paths.dir, root: p.paths.root, roadmap: cfg.roadmap }, who().actor);
+      const asked = askPieces(p.ledger);
+      ctx.refresh();
+      const lines = [
+        ...intent.map((a) => `Applied your answer about ${a.kind === "release" ? "the next release" : a.kind === "purpose" ? "the purpose" : "what is out of scope"} (#${a.question}).`),
+        ...pieces.map((o) => `${o.piece.kind === "goal" ? `Goal "${o.piece.name}"` : `Task ${o.piece.task} "${o.piece.name}"`}: ${o.outcome === "change-asked" ? "asked for your wording" : o.outcome}${o.reason ? ` (${o.reason})` : ""}.`),
+        ...(asked.length ? [`Asked about ${asked.length} more piece(s): ${asked.map((x) => `#${x.question}`).join(", ")}.`] : []),
+      ];
+      deps.out(lines.length ? lines.join("\n") : "Nothing answered to apply.");
     });
 
   stream

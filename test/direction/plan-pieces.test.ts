@@ -7,6 +7,7 @@ import { getGoal, listGoals } from "../../src/direction/goals.js";
 import { applyPieces, askPieces, getPiece, goalPieceId, listPieces, PIECE_BATCH, pieceTag, planView, proposeGoal, proposeTask, taskPieceId } from "../../src/direction/plan-pieces.js";
 import { servesOf } from "../../src/direction/record.js";
 import type { Ledger } from "../../src/ledger/ledger.js";
+import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { tempDir, tempRepo, testLedger, testProject } from "../helpers.js";
 
 const AGENT = { ORCHID_ROLE: "orchestrator" };
@@ -144,5 +145,38 @@ describe("the plan, piece by piece (#97)", () => {
     expect(listGoals(p.ledger)).toEqual([]);
     expect(p.ledger.listTasks()).toEqual([]);
     expect(planView(p.ledger)).toContain("[draft]");
+    const goalQ = p.ledger.listQuestions("open")[0]!.id;
+    p.close();
+    expect((await orchid(repo, ["question", "answer", String(goalQ), "Accept"])).code).toBe(0);
+    const applied = await orchid(repo, ["plan", "apply"]);
+    expect(applied.out).toMatch(/^Goal "Faster builds": accepted\.\nAsked about 1 more piece\(s\): #\d+\.$/);
+  });
+
+  it("the daemon's approvals pass applies the intent and piece answers, traces an accepted piece once, and asks the next", async () => {
+    const { startDaemon } = await import("../../src/daemon.js");
+    const { askIntent, foundInRepo } = await import("../../src/direction/intent.js");
+    const repo = tempRepo();
+    const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner: new FakeSessionRunner(), log: () => {} });
+    try {
+      const ledger = daemon.projects[0]!.project.ledger;
+      askIntent(ledger, "app", foundInRepo(repo));
+      ledger.answerQuestion(ledger.listQuestions().find((q) => q.agent_id === "intent:release")!.id, "Faster builds", OWNER);
+      proposeGoal(ledger, { name: "Faster builds" }, "orchestrator");
+      proposeGoal(ledger, { name: "Plugins" }, "orchestrator");
+      proposeTask(ledger, { task: "T1", title: "Cache dependencies", goal: "Faster builds" }, "orchestrator");
+      askPieces(ledger);
+      answer(ledger, "goal/faster builds", "Accept");
+      answer(ledger, "goal/plugins", "Drop");
+      daemon.approvals();
+      expect(listGoals(ledger).map((g) => g.name)).toEqual(["Faster builds"]);
+      expect(getPiece(ledger, "task/T1")!.status).toBe("asked");
+      const lines = ledger.listEvents({ kind: "actor.trace" }).filter((e) => e.actor === "approvals").map((e) => String(e.payload.line));
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toMatch(/^approvals: Kept your answer about the next release for the plan \(#\d+\)\.$/);
+      expect(lines[1]).toMatch(/^approvals: Set the goal "Faster builds", on your yes to #\d+ at <t:\d+:t>\.$/);
+      expect(ledger.listEvents({ limit: 1000 }).filter((e) => e.actor === "owner" && e.kind.startsWith("piece"))).toEqual([]);
+    } finally {
+      await daemon.stop();
+    }
   });
 });

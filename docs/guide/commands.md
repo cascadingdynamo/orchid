@@ -120,6 +120,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid plan show`: Each drafted goal with its tasks under it, and where each stands: draft, asked, accepted or dropped.
 - `orchid plan propose-goal <name>`: Draft a release goal for the owner to accept, change or drop. It becomes a goal only when they accept it.
 - `orchid plan propose-task <id> <title>`: Draft a task under a drafted or set goal. It is asked once its goal is accepted, and becomes a planned task only when the owner accepts it.
+- `orchid plan apply`: Apply the owner's answers about the intent and the plan pieces now, and ask the next pieces (the daemon does this every minute).
 - `orchid docs`: Doc staleness and size: covered code, references, generated sections, last-verified markers.
 - `orchid docs check`: Flag references to nothing, out-of-date generated sections, decision frontmatter and missing descriptions; print advice on docs whose code moved on, orphans and growth.
 - `orchid docs find <topic>`: Only the doc sections about a topic, with their file and lines; never whole files. For agents: read this instead of a long explainer.
