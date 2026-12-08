@@ -234,7 +234,7 @@ describe("restricted mode tiers", () => {
     expect(restrictedTier("git commit -m x", scope(place))).toMatchObject({ tier: "ask", recommend: "Allow" });
     expect(restrictedTier("git status", scope(place))).toEqual({ tier: "auto" });
     git(place, "config", "core.hooksPath", ".husky");
-    expect(restrictedTier("git commit -m x", scope(place))).toMatchObject({ tier: "ask", recommend: "Deny", risk: expect.stringContaining("core.hooksPath") });
+    expect(restrictedTier("git commit -m x", scope(place))).toMatchObject({ tier: "ask", recommend: "Deny", risk: expect.stringMatching(/core\.hookspath/i) });
     expect(restrictedTier("git status", scope(place))).toMatchObject({ tier: "ask", recommend: "Deny" });
     const other = tempRepo();
     writeFileSync(path.join(other, ".git", "hooks", "pre-commit"), "#!/bin/sh\n", { mode: 0o755 });
@@ -242,7 +242,7 @@ describe("restricted mode tiers", () => {
     // A commit may start gc, which runs gc.recentObjectsHook (PR #283 review).
     const gc = tempRepo();
     git(gc, "config", "gc.recentObjectsHook", "./h.sh");
-    expect(restrictedTier("git commit -m x", scope(gc))).toMatchObject({ tier: "ask", recommend: "Deny", risk: expect.stringContaining("gc.recentObjectsHook") });
+    expect(restrictedTier("git commit -m x", scope(gc))).toMatchObject({ tier: "ask", recommend: "Deny", risk: expect.stringMatching(/gc\.recentobjectshook/i) });
   });
 
   it("recommends Deny for the network, packages and inline code, and says why", () => {
