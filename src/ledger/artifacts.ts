@@ -385,6 +385,8 @@ function zipEntriesAt(zip: Buffer, eocd: number, label: string, budget: ScanBudg
     const size = zip.readUInt32LE(at + 24);
     const offset = zip.readUInt32LE(at + 42);
     if (packed === 0xffffffff || size === 0xffffffff || offset === 0xffffffff) throw zip64(label);
+    // Each entry is a record with its names, kept: charged as a piece.
+    budget.piece();
     listed.push({ name: nameRaw.toString("utf8"), names: [nameRaw.toString("utf8"), ...extras.paths], nameRaw, flags: zip.readUInt16LE(at + 8), method: zip.readUInt16LE(at + 10), crc: zip.readUInt32LE(at + 16), packed, size, local: offset + shift, start: 0 });
     at = next;
   }

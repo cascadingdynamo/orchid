@@ -34,6 +34,14 @@ export function unpackedLimitMb(limits: ScanLimits): number {
   return mb >= 10 ? Math.floor(mb / 10) * 10 : +mb.toFixed(2);
 }
 
+/**
+ * About what V8 holds for one small piece beside its bytes: a Buffer or a view of one, a parsed
+ * token, a chunk or entry record. Charged for each Buffer the budget makes and each piece a decoder
+ * keeps (piece()), so millions of tiny pieces (13 million one-byte PDF strings, 3 million empty PNG
+ * chunks: #288 review, round 5) run out of budget well before the child's memory bound.
+ */
+export const PIECE_BYTES = 256;
+
 /** Zlib or raw deflate with a hard output limit, read whole: throws when cut short, or with data after its end other than `trailing`. */
 type Unpack = (raw: Buffer, o: { maxOutputLength: number }) => { buffer: Buffer; used: number };
 
@@ -83,16 +91,22 @@ export class ScanBudget {
     if (this.bytesLeft < 0) throw this.overBytes();
   }
 
-  /** A zeroed buffer of `n` bytes, charged first. */
+  /** A zeroed buffer of `n` bytes, charged first (with what the Buffer holds beside them). */
   buffer(n: number): Buffer {
-    this.alloc(n);
+    this.alloc(n + PIECE_BYTES);
     return Buffer.alloc(n);
   }
 
   /** A copy of `data`, charged first. */
   copy(data: Buffer): Buffer {
-    this.alloc(data.length);
+    this.alloc(data.length + PIECE_BYTES);
     return Buffer.from(data);
+  }
+
+  /** Charge `n` small pieces a decoder keeps or makes (tokens, chunks, entries): memory and work, before it does. */
+  piece(n = 1): void {
+    this.work(n);
+    this.alloc(n * PIECE_BYTES);
   }
 
   /** Bytes grown one at a time (a decoder's output), into a Buffer charged as it grows: never a `number[]`. */

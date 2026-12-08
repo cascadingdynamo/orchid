@@ -6,7 +6,7 @@ import { fork } from "node:child_process";
 import { SCAN_QUEUE_MAX, scanArtifact, scanArtifactMeasured, scanEntry } from "../../src/ledger/artifact-scan.js";
 import { artifactProblem, readArtifact } from "../../src/ledger/artifacts.js";
 import { tempDir } from "../helpers.js";
-import { SCAN_LIMITS, ScanBudget } from "../../src/ledger/scan-budget.js";
+import { PIECE_BYTES, SCAN_LIMITS, ScanBudget } from "../../src/ledger/scan-budget.js";
 
 /**
  * The scan budget and the worker (#317: untrusted decoding inside the daemon with no resource
@@ -199,10 +199,10 @@ describe("the check runs in a worker, and fails closed", () => {
   it("refuses when the worker runs out of time or memory", async () => {
     // With the budget lifted, b3's drawn picture takes longer than a tiny time limit.
     expect(await scanArtifact("b3-palette.png", b3(), { timeoutMs: 1, limits: { work: 1e12 } })).toMatch(/took longer than .* to check, so it isn't shared/);
-    // A heap too small for the check: a PDF object of two million strings fills it, the worker dies,
-    // and the file is refused.
+    // A heap too small for the check: with the budget lifted, a PDF object of two million strings
+    // fills it, the worker dies, and the file is refused.
     const strings = Buffer.from(`%PDF-1.4\n1 0 obj [${"(a)".repeat(2_000_000)}] endobj\n`, "latin1");
-    expect(await scanArtifact("many.pdf", strings, { heapMb: 8, timeoutMs: 30_000 })).toMatch(/needs more memory to check than Orchid allows|could not finish checking/);
+    expect(await scanArtifact("many.pdf", strings, { heapMb: 8, timeoutMs: 30_000, limits: { bytes: 1e12, work: 1e12 } })).toMatch(/needs more memory to check than Orchid allows|could not finish checking/);
   });
 });
 
@@ -274,8 +274,7 @@ describe("every decoder takes the budget (guard)", () => {
     const text = src("embedded.ts");
     const lexer = text.slice(text.indexOf("class Lexer {"), text.indexOf("\ninterface PdfStream"));
     expect(lexer).toMatch(/private readonly budget: ScanBudget/);
-    expect(lexer).toMatch(/this\.budget\.work\(1\)/);
-    expect(lexer).toMatch(/this\.budget\.alloc\(TOKEN_BYTES\)/);
+    expect(lexer).toMatch(/this\.budget\.piece\(\)/);
     for (const m of text.matchAll(/new Lexer\(([^;]*)\);/g)) expect(m[1], m[0]).toMatch(/,\s*budget\)?$/);
     expect(text).toMatch(/const regionOf = \(at: number\) => \{\n\s*budget\.work\(/);
   });
@@ -285,5 +284,28 @@ describe("the unpack refusal names the limit a file really meets", () => {
   it("says about 60 MB unpacked with the default budget, not the 200 MB the bytes are counted against", () => {
     const budget = new ScanBudget("big.zip");
     expect(() => budget.alloc(SCAN_LIMITS.bytes + 1)).toThrow("big.zip is too large to check (over about 60 MB unpacked), so it isn't shared. Share a smaller file.");
+  });
+});
+
+describe("many small pieces are charged what they hold (#288 review, round 5)", () => {
+  // 13 million one-byte literals, or 3 million empty IDAT chunks, cost hundreds of bytes each in
+  // objects and Buffer views: charged only for their bytes, they reached the memory bound first.
+  const LIMITS = { bytes: 64 * 1048576, work: 1e12 };
+  it("refuses a PDF of 200,000 one-byte strings by the budget", () => {
+    const pdf = Buffer.from(`%PDF-1.7\n1 0 obj\n[${"(a)".repeat(200_000)}]\nendobj\n`, "latin1");
+    expect(artifactProblem("many-lit.pdf", pdf, LIMITS)).toMatch(/too large to check/);
+  });
+
+  it("refuses a PNG of 300,000 empty IDAT chunks by the budget", () => {
+    const z = deflateSync(Buffer.from([0, 0]));
+    const empty = chunk("IDAT", Buffer.alloc(0));
+    const parts = [SIG, ihdr(1, 1, 8, 0), chunk("IDAT", z.subarray(0, 2)), ...Array.from({ length: 300_000 }, () => empty), chunk("IDAT", z.subarray(2)), chunk("IEND", Buffer.alloc(0))];
+    expect(artifactProblem("many-idat.png", Buffer.concat(parts), LIMITS)).toMatch(/too large to check|more work/);
+  });
+
+  it("charges each Buffer the budget makes for what V8 holds beside its bytes", () => {
+    const budget = new ScanBudget("x", { bytes: PIECE_BYTES + 10, work: 10 });
+    budget.buffer(10);
+    expect(() => budget.alloc(1)).toThrow(/too large to check/);
   });
 });

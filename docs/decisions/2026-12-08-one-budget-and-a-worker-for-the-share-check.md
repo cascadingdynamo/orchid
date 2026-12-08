@@ -50,6 +50,12 @@ output and frames did not.
    strings), never a `number[]`; a guard test refuses one. Unpacking is charged twice its output,
    since zlib holds its pieces and the joined result at once. A picture whose drawing runs out of
    budget is refused as "over about 30 million pixels".
+5. Round 5: small pieces are charged what V8 holds for them. Each token, each PNG chunk and zip
+   entry record, and each Buffer the budget makes is charged a fixed 256 bytes (PIECE_BYTES) beside
+   its bytes. Charged only for their bytes, 13 million one-byte literals or 3 million empty IDAT
+   chunks reached the 512 MB bound before the budget; now the budget refuses them, with the child's
+   memory growing about as fast as the charges. The review's legitimate shares (a 10 MB keyword
+   PDF, a 19 MB string PDF, a 65,000-entry zip, a 100,000-file tar.gz) are still shared.
 
 ## Cost
 

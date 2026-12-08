@@ -83,6 +83,8 @@ function pngStreams(data: Buffer, label: string, budget: ScanBudget): Buffer[] {
     const len = data.readUInt32BE(at);
     const type = data.toString("latin1", at + 4, at + 8);
     if (!/^[A-Za-z]{4}$/.test(type) || at + 12 + len > data.length) break;
+    // Each chunk is a record and a view of its body, kept: charged as a piece (3 million empty IDAT chunks, round 5).
+    budget.piece();
     seen.add(at + 4);
     const body = data.subarray(at + 8, at + 8 + len);
     if (type === "IHDR") ihdr = body;
@@ -342,9 +344,6 @@ function hexAt(b: Buffer, at: number, budget: ScanBudget): { bytes: Buffer; end:
   return undefined;
 }
 
-/** About what one parsed token (a Value) holds in memory, with the garbage parsing it leaves. */
-const TOKEN_BYTES = 128;
-
 /** About what one kept object definition, or one stream's record, holds beyond its tokens. */
 const OBJECT_BYTES = 512;
 
@@ -396,8 +395,7 @@ class Lexer {
     if (depth > 64) throw new ParseError("objects nested too deep");
     // A token's value is an object Orchid may keep (every object's definitions are kept): charged as
     // memory too, about what V8 holds for one.
-    this.budget.work(1);
-    this.budget.alloc(TOKEN_BYTES);
+    this.budget.piece();
     this.skip();
     const b = this.b;
     const c = b[this.pos];
