@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli/app.js";
 import { FakeReleasePublisher } from "../../src/release/publisher.js";
 import { releaseConfig } from "../../src/release/config.js";
 import { omitter, userOmitList, userReleaseFile } from "../../src/release/omit.js";
@@ -86,5 +87,25 @@ describe("every path that renders commit titles", () => {
     await runRelease({ root: r, config: releaseConfig({}), shell: realShell, now: NOW, repo: "o/n", publisher, omit: ["zorblax"] });
     expect(publisher.created[0]!.notes).toContain("Doc checks after another project");
     expect(git(r, "show", "HEAD:CHANGELOG.md").toLowerCase()).not.toContain("zorblax");
+  });
+
+  it("the `release next` preview, its uncounted commits and its --json", async () => {
+    const r = repo();
+    git(r, "commit", "-q", "--allow-empty", "-m", "Tidy after Zorblax");
+    const env = userDir({ changelog: { omit: ["zorbl[a]x"] } });
+    const run = async (...argv: string[]) => {
+      const out: string[] = [];
+      expect(await runCli(argv, { cwd: r, env, out: (t) => out.push(t), err: (t) => out.push(t), now: () => NOW })).toBe(0);
+      return out.join("\n");
+    };
+    const text = await run("release", "next");
+    expect(text).toContain("Tidy after another project");
+    expect(text).toContain("Doc checks after another project");
+    const json = await run("release", "next", "--json");
+    const plan = JSON.parse(json) as { commits: { subject: string; scope?: string }[]; skipped: string[] };
+    expect(plan.commits.map((c) => c.subject)).toContain("doc checks after another project");
+    expect(plan.commits.map((c) => c.scope)).toContain("another project");
+    expect(plan.skipped.join()).toContain("Tidy after another project");
+    expect(`${text}${json}`.toLowerCase()).not.toContain("zorblax");
   });
 });
