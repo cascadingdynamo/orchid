@@ -136,6 +136,20 @@ export function claimReviewerSession(ledger: Ledger, agent: string, session: str
 }
 
 /**
+ * Undo claimReviewerSession for a session that never started (its worker's start failed): the
+ * reviewer is unclaimed again, so the next start can bind its own session. Only `session`'s claim
+ * is freed, never one a later start or hook made.
+ */
+export function releaseReviewerSession(ledger: Ledger, agent: string, session: string): void {
+  ledger.db
+    .transaction(() => {
+      const b = binding(ledger, agent);
+      if (b?.session === session) ledger.setSetting(bindKey(agent), JSON.stringify({ ...b, session: null }));
+    })
+    .immediate();
+}
+
+/**
  * Who may record a finding or end the review of `stream`: an agent registered as its reviewer
  * (`orchid agent register --role worker --kind reviewer --review <stream>`), bound to the head it
  * was registered for, or the owner (recorded as theirs). The stream's worker and the orchestrator

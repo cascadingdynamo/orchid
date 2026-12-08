@@ -1,32 +1,5 @@
-import { existsSync } from "node:fs";
-import path from "node:path";
-import { CONFIG_FILE } from "../config.js";
-import { groupLabel, missingHookGroups, settingsRunOrchid } from "../hooks/hook-set.js";
-import { projectPaths } from "../ledger/project.js";
 import { readClaudeVersion } from "../update/versions.js";
 import { applyUpdate, describePlan, orchidRoot, defaultUpdateRef, planInstallUpdate, readUpdateState, realShell, runningKeeper, writeUpdateState, } from "../update/update.js";
-/**
- * Hooks this version needs that the project's .claude/settings lack (src/hooks/hook-set.ts), as a
- * plain note; undefined outside a project, for a plugin-only install, or with nothing missing.
- * `orchid update` changes Orchid, not projects' committed settings, so it says what to run.
- */
-export function missingHooksNote(cwd, env) {
-    if (!cwd)
-        return undefined;
-    let root;
-    try {
-        root = projectPaths(cwd, env).root;
-    }
-    catch {
-        return undefined;
-    }
-    if (!existsSync(path.join(root, CONFIG_FILE)) || !settingsRunOrchid(root))
-        return undefined;
-    const missing = missingHookGroups(root);
-    if (!missing.length)
-        return undefined;
-    return `This project's .claude/settings lacks Orchid's ${missing.map((g) => `${groupLabel(g)} hook (${g.purpose})`).join(", ")}. Run \`orchid init\` in ${root} to add it (it keeps your own hooks); do the same in each project set up with an older Orchid (\`orchid doctor\` there says).`;
-}
 /** `orchid update`: move Orchid to origin/main safely, now or at the running supervisor's next task boundary. */
 export function registerUpdateCommand(program, deps, setExit) {
     program
@@ -53,9 +26,6 @@ export function registerUpdateCommand(program, deps, setExit) {
         }
         const plan = planInstallUpdate(shell, root, ref);
         deps.out(describePlan(plan));
-        const hooksNote = missingHooksNote(deps.cwd, deps.env);
-        if (hooksNote)
-            deps.err(hooksNote);
         if (opts.check) {
             const v = readClaudeVersion();
             deps.out(`Claude Code: ${v ?? "not found on PATH"}. New sessions use whatever \`claude\` is installed; running ones keep theirs.`);

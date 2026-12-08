@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { assetEntries, imageSize } from "../identity/identity.js";
-import { LINE_BREAK, readText } from "../text/lines.js";
 export { DEFAULT_REUSE } from "./reuse-config.js";
 const SCRIPT = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", ".orchid", "coverage", ".next", ".turbo"]);
@@ -76,7 +75,7 @@ function exportsWithTs(ts, file, text) {
     const doc = (n) => {
         const jsDoc = n.jsDoc;
         const c = jsDoc?.[0]?.comment;
-        return typeof c === "string" ? c.split(LINE_BREAK)[0].trim() : undefined;
+        return typeof c === "string" ? c.split("\n")[0].trim() : undefined;
     };
     const line = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
     const push = (name, decl, n) => out.push({ name, kind: kindFor(name, decl, file), file, line: line(n), doc: doc(n) });
@@ -100,7 +99,7 @@ function exportsWithTs(ts, file, text) {
 const EXPORT_RE = /^export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?(function\*?|class|const|let|var|interface|type|enum)\s+([A-Za-z_$][\w$]*)/;
 function exportsWithScan(file, text) {
     const out = [];
-    const lines = text.split(LINE_BREAK);
+    const lines = text.split(/\r?\n/);
     lines.forEach((l, i) => {
         const m = EXPORT_RE.exec(l.trim());
         if (!m)
@@ -116,7 +115,7 @@ function exportsWithScan(file, text) {
 function cssTokens(file, text) {
     const out = [];
     const seen = new Set();
-    text.split(LINE_BREAK).forEach((l, i) => {
+    text.split(/\r?\n/).forEach((l, i) => {
         for (const m of l.matchAll(/(--[\w-]+)\s*:/g)) {
             if (seen.has(m[1]))
                 continue;
@@ -133,7 +132,7 @@ export function buildCatalog(root, config, now = new Date()) {
     for (const file of catalogFiles(root, config.catalog)) {
         let text;
         try {
-            text = readText(path.join(root, file));
+            text = readFileSync(path.join(root, file), "utf8");
         }
         catch {
             continue;

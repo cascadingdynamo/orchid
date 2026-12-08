@@ -10,7 +10,7 @@ import { progressLine, statusLabel } from "../streams/work-state.js";
 import { isSpikeStream, isSpikeTask, SPIKE_BUDGET_REACHED } from "../streams/spike.js";
 import { ARTIFACT_POSTED, COMPRESSED, gzipCopy } from "../ledger/artifacts.js";
 import { proveClaims } from "../streams/claims.js";
-import { discordActor, EDIT_RESTORED, OWNER, ownerOnlyProblem } from "../authority/index.js";
+import { discordActor, OWNER, ownerOnlyProblem } from "../authority/index.js";
 import { withOwnerInteraction } from "../authority/applied.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
@@ -39,7 +39,6 @@ import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
 import { AgentImagePosts, imagePostRef } from "./agent-images.js";
 import { IMAGE_SEEN, OWNER_NOTE_DELIVERED, pruneAgentImages, queueOwnerNote, takeOwnerNotes } from "../ledger/agent-images.js";
 import { everyTick } from "../db/ticks.js";
-import { LINE_BREAK } from "../text/lines.js";
 /** The message under a stream's post that carries its Not now button (#86). */
 const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Next release and stops it. Its branch is kept.";
 /** How long an archived, locked or forbidden forum post is left before tagging it again. */
@@ -891,15 +890,6 @@ export class ControlBot {
             case "worktree.orphan":
                 await this.post("alerts", `Orphan worktree: ${p.path}${p.branch ? ` (${p.branch})` : ""}. No agent owns it. Orchid will not delete it; decide what to do.`);
                 break;
-            case EDIT_RESTORED: {
-                // The check after an edit (src/authority/after-edit.ts) caught a change to the owner's part of a file.
-                const what = p.kind === "purpose" ? "the purpose in ROADMAP.md" : p.kind === "config" ? "your keys in orchid.config.json" : String(p.rel);
-                const by = p.agent ? ` (${String(p.agent)})` : "";
-                await this.post("alerts", p.restored
-                    ? `An agent's ${String(p.tool)}${by} changed ${what} at ${String(p.file)}. Orchid put the file back as it was ${String(p.restored)}${p.saved ? `; the agent's version is in ${String(p.saved)}` : ""}.`
-                    : `An agent's ${String(p.tool)}${by} changed ${what} at ${String(p.file)}, and Orchid has no earlier version to put back. Check the file${p.saved ? `; the agent's version is also in ${String(p.saved)}` : ""}.`);
-                break;
-            }
             case "checkpoint":
                 await this.post("activity", `Checkpoint ${p.id} saved (${p.source === "auto" ? "automatic" : "by the orchestrator"}).`);
                 break;
@@ -1573,7 +1563,7 @@ export class ControlBot {
         finally {
             this.runningActions.delete(q.id);
         }
-        const first = result.output.trim().split(LINE_BREAK).filter(Boolean).at(-1)?.slice(0, 300) ?? "";
+        const first = result.output.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 300) ?? "";
         this.ledger.logEvent("owner.action", { question: q.id, argv: q.action, code: result.code }, "owner");
         if (result.code === 0) {
             this.ledger.setSetting(`qran:${q.id}`, new Date().toISOString());
@@ -2247,7 +2237,7 @@ export class ControlBot {
         lines.push(questions.length ? `Open questions: ${questions.map((q) => this.links.message(`#${q.id}`, this.ids.inbox, q.discord_message_id)).join(", ")}.` : "No open questions.");
         const cp = this.ledger.latestCheckpoint();
         if (cp)
-            lines.push(`Last checkpoint ${cp.ts}: ${cp.note.split(LINE_BREAK)[0].slice(0, 200)}`);
+            lines.push(`Last checkpoint ${cp.ts}: ${cp.note.split("\n")[0].slice(0, 200)}`);
         return lines.join("\n");
     }
     /** Whether a channel is one of this project's. */

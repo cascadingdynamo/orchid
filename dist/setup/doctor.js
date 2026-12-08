@@ -4,7 +4,6 @@ import path from "node:path";
 import { CONFIG_FILE, ConfigError, loadConfig } from "../config.js";
 import { claudeAttributionProblem } from "../attribution/attribution.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
-import { groupLabel, missingHookGroups, settingsRunOrchid } from "../hooks/hook-set.js";
 import { listSkills } from "../skills/skills.js";
 import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
 import { usd } from "../streams/spend.js";
@@ -12,13 +11,11 @@ import { modeText } from "../streams/usage-hold.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
 import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee } from "../dashboard-settings.js";
-import { lockfileIn } from "./lockfile.js";
+import { lockfileConflict, lockfileIn, lockfileList } from "./lockfile.js";
 import { emptyDir } from "./empty-dir.js";
-import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
+import { defaultDomains, installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
-import { LINE_BREAK, readText } from "../text/lines.js";
-import { ignoresOrchid } from "../init.js";
 /** Where to get git, by platform. */
 export const GIT_INSTALL = process.platform === "win32"
     ? "Install it from https://git-scm.com/download/win (or: winget install Git.Git)."
@@ -86,7 +83,7 @@ export function plainEnv(env) {
 const which = (shell, cmd, env) => {
     // `where` looks in its working folder first: Orchid's empty folder, not the temp folder agents write to (#184).
     const r = shell.run(process.platform === "win32" ? "where" : "which", [cmd], emptyDir(env), env && plainEnv(env));
-    return r.code === 0 ? r.stdout.split(LINE_BREAK)[0]?.trim() : undefined;
+    return r.code === 0 ? r.stdout.split(/\r?\n/)[0]?.trim() : undefined;
 };
 function readConfig(root) {
     if (!root || !existsSync(path.join(root, CONFIG_FILE)))
@@ -197,20 +194,6 @@ export function dashboardCheck(env) {
         ? { name: "Dashboard", level: "warn", detail: whoCanSee(s), fix: "orchid dashboard key, or orchid dashboard on --this-computer-only" }
         : { name: "Dashboard", level: "ok", detail: whoCanSee(s) };
 }
-/**
- * Orchid's hooks: the plugin alone (init --hooks plugin), or every required group in the settings
- * (src/hooks/hook-set.ts). Settings that run some of Orchid's hooks but lack a group fail, naming
- * it: an install from before that group (the check after an edit, say) runs without it.
- */
-export function hooksCheck(root, pluginOn) {
-    const inSettings = settingsRunOrchid(root);
-    if (!inSettings)
-        return pluginOn ? { name: "Hooks", level: "ok", detail: "Orchid's plugin carries its hooks" } : { name: "Hooks", level: "fail", detail: "Claude Code will not call Orchid", fix: "orchid init" };
-    const missing = missingHookGroups(root);
-    if (!missing.length)
-        return { name: "Hooks", level: "ok", detail: "every Orchid hook is in .claude/settings" };
-    return { name: "Hooks", level: "fail", detail: `.claude/settings lacks Orchid's ${missing.map((g) => `${groupLabel(g)} hook (${g.purpose})`).join(", ")}`, fix: "orchid init (it rewrites Orchid's hooks and keeps your own)" };
-}
 export function projectChecks(o) {
     const out = [];
     const root = o.root;
@@ -231,9 +214,10 @@ export function projectChecks(o) {
     out.push({ name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` });
     out.push(usagePacingCheck(config));
     const ignore = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";
-    out.push(ignoresOrchid(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" });
-    const settings = [".claude/settings.json", ".claude/settings.local.json"].map((f) => (existsSync(path.join(root, f)) ? readText(path.join(root, f)) : "")).join("\n");
-    out.push(hooksCheck(root, settings.includes(`"${ORCHID_PLUGIN}": true`)));
+    out.push(/^\/?\.orchid\/?$/m.test(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" });
+    const settings = [".claude/settings.json", ".claude/settings.local.json"].map((f) => (existsSync(path.join(root, f)) ? readFileSync(path.join(root, f), "utf8") : "")).join("\n");
+    const hooks = /orchid(\.js)?["']? hook |orchid hook /.test(settings) || settings.includes(`"${ORCHID_PLUGIN}": true`);
+    out.push(hooks ? { name: "Hooks", level: "ok", detail: "Orchid's hooks or plugin are in .claude/settings" } : { name: "Hooks", level: "fail", detail: "Claude Code will not call Orchid", fix: "orchid init" });
     const credit = claudeAttributionProblem(root, config.attribution);
     out.push(credit
         ? { name: "Attribution", level: "warn", detail: credit, fix: "orchid init (it writes Claude Code's attribution setting to match)" }
@@ -245,7 +229,7 @@ export function projectChecks(o) {
         out.push(naming ? { name: "Forge", level: "warn", blocking: false, detail: `${naming}. Until then Orchid won't land, merge, sync, release or start streams`, fix: `Set "forge": {"kind": ..., "host": ...} in ${CONFIG_FILE}.` } : { name: "Forge", level: "ok", detail: "named in the config" });
     }
     out.push(...githubLoginCheck(o, config));
-    out.push(...worktreeSetupCheck(root, config));
+    out.push(...worktreeSetupCheck(root, config), ...lockfileConflictCheck(root), ...networkCheck(o, root, config));
     const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings.includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
     out.push(report.missing.length
         ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.join(", ")}`, fix: report.missing.map((p) => `claude plugin install ${p} --scope project`).join("; ") }
@@ -285,7 +269,7 @@ export function githubLoginCheck(o, config) {
         return [{ name: "GitHub login", level: "warn", detail: `Orchid uses your gh login for ${repo}; a fine-grained token for this repo only is recommended, in ${file} as ${GITHUB_TOKEN_VAR} (docs/guide/github.md#a-narrow-github-token).` }];
     if (admin === false)
         return [{ name: "GitHub login", level: "ok", detail: `the token in ${file}, with no admin rights on ${repo}` }];
-    const why = (r.stderr || r.stdout).trim().split(LINE_BREAK)[0] || `exit ${r.code}`;
+    const why = (r.stderr || r.stdout).trim().split("\n")[0] || `exit ${r.code}`;
     return [{ name: "GitHub login", level: "warn", detail: `could not read what the token in ${file} may do in ${repo} (${why})`, fix: `Check that the token is for ${repo}, has not expired, and has read access to metadata.` }];
 }
 /**
@@ -300,6 +284,24 @@ function worktreeSetupCheck(root, config) {
     if (!lock || "worktreeSetup" in raw)
         return [];
     return [{ name: "Worktree setup", level: "warn", detail: `${lock.file} is here but worktreeSetup is not set, so new stream worktrees start without packages`, fix: `Add "worktreeSetup": ["${lock.command}"] to ${CONFIG_FILE}.` }];
+}
+/** Two lockfiles that install differently: the first wins silently unless someone says so (#250). */
+function lockfileConflictCheck(root) {
+    const both = lockfileConflict(root);
+    if (!both)
+        return [];
+    return [{ name: "Lockfiles", level: "warn", detail: `${lockfileList(both)} are both here and install differently; Orchid's default setup uses ${both[0]}`, fix: `Delete the lockfile you don't use, or set "worktreeSetup" in ${CONFIG_FILE} to the install you want.` }];
+}
+/**
+ * No registry the sandbox can name: agents get no network until the owner lists what they need (#250).
+ * Only where an OS sandbox runs: without one, agents are refused or unsandboxed, and no host list applies.
+ */
+function networkCheck(o, root, config) {
+    if (config.agentSandbox.allowedDomains !== undefined || defaultDomains(root).length)
+        return [];
+    if (!sandboxSupport(o.platform ?? process.platform, (n) => Boolean(which(o.shell, n, o.env))).supported)
+        return [];
+    return [{ name: "Network", level: "warn", detail: "no package registry Orchid recognises is here, so sandboxed agents can reach no host", fix: `List the hosts your builds download from in ${CONFIG_FILE}: "agentSandbox": { "allowedDomains": ["<host>"] }.` }];
 }
 export function runDoctor(o) {
     const machine = machineChecks(o);

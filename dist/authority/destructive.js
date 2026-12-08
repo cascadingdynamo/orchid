@@ -6,7 +6,6 @@ import { commandName } from "../shell/command-name.js";
 import { driveRelative, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { tryReal } from "./real-path.js";
-import { GIT_LINE } from "../text/lines.js";
 /** Whether `p` is in `dir`, as written: both must already be resolved (resolvePath, place). */
 const within = (dir, p) => {
     const rel = path.relative(dir, p);
@@ -309,8 +308,8 @@ export function gitWorkState(root, input) {
     return {
         changed: input.changed,
         branch: input.branch,
-        tracked: (rel) => (head ? git(["ls-tree", "-r", "--name-only", head, "--", rel === "." ? "." : rel]).split(GIT_LINE).filter(Boolean) : []),
-        commits: (range) => (head ? git(["log", "--oneline", "-20", range.replace(/HEAD/g, head)]).split(GIT_LINE).filter(Boolean) : []),
+        tracked: (rel) => (head ? git(["ls-tree", "-r", "--name-only", head, "--", rel === "." ? "." : rel]).split("\n").filter(Boolean) : []),
+        commits: (range) => (head ? git(["log", "--oneline", "-20", range.replace(/HEAD/g, head)]).split("\n").filter(Boolean) : []),
         headPushed: () => (head ? git(["branch", "-r", "--contains", head]) !== "" : false),
         hasStash: () => git(["rev-parse", "-q", "--verify", "refs/stash"]) !== "",
     };

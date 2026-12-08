@@ -42,7 +42,18 @@ jobs:
       - name: Clean install (no compiler needed)
         run: npm ci
       - run: npm run typecheck
+      # The real sandbox test (test/supervisor/workers-sandbox.test.ts) needs bubblewrap, socat and
+      # ripgrep (sandbox-runtime finds the files it must protect with rg on Linux); Ubuntu 24.04's
+      # AppArmor blocks bubblewrap's user namespace unless this is switched off.
+      - name: Sandbox tools for the real worker-sandbox test
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get install -y -qq bubblewrap socat ripgrep || (sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat ripgrep)
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm test -- --reporter=default --reporter=json --outputFile.json=vitest-report.json
+        env:
+          # Linux and macOS must run the real sandbox test: it fails, never skips, where it cannot.
+          VITEST_ORCHID_REQUIRE_REAL_SANDBOX: ${{ matrix.os != 'windows-latest' && '1' || '' }}
       # Windows has a larger per-test budget (vitest.config.ts): list the slowest tests, so growth
       # stays visible instead of hiding under the budget.
       - name: Slowest tests

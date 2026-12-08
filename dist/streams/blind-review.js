@@ -5,7 +5,6 @@ import { streamStart } from "./landed.js";
 import { savedPr } from "./work-state.js";
 import { taskChecklist } from "./verify.js";
 import { isSpikeStream } from "./spike.js";
-import { GIT_LINE } from "../text/lines.js";
 const key = (stream) => `review.blind:${stream}`;
 const preKey = (stream) => `review.premerge:${stream}`;
 export const evidenceKey = (task) => `task.evidence:${task}`;
@@ -69,6 +68,20 @@ export function claimReviewerSession(ledger, agent, session) {
             return false;
         ledger.setSetting(bindKey(agent), JSON.stringify({ ...b, session }));
         return true;
+    })
+        .immediate();
+}
+/**
+ * Undo claimReviewerSession for a session that never started (its worker's start failed): the
+ * reviewer is unclaimed again, so the next start can bind its own session. Only `session`'s claim
+ * is freed, never one a later start or hook made.
+ */
+export function releaseReviewerSession(ledger, agent, session) {
+    ledger.db
+        .transaction(() => {
+        const b = binding(ledger, agent);
+        if (b?.session === session)
+            ledger.setSetting(bindKey(agent), JSON.stringify({ ...b, session: null }));
     })
         .immediate();
 }
@@ -148,7 +161,7 @@ export function reviewedFiles(ledger, stream, root) {
     if (!r?.start || !to)
         return [];
     const out = spawnGit(["-C", root, "diff", "--name-only", "--no-renames", r.start, to], { encoding: "utf8" });
-    return out.status === 0 ? (out.stdout ?? "").split(GIT_LINE).filter(Boolean) : [];
+    return out.status === 0 ? (out.stdout ?? "").split("\n").filter(Boolean) : [];
 }
 /**
  * What the blind reviewer is given: the goal and the diff, nothing the author wrote about it.

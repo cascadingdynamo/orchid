@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { LINE_BREAK } from "../text/lines.js";
 const KEY = (id) => `warning:${id}`;
 const INDEX = "warnings.index";
 export function warningId(w) {
@@ -107,7 +106,7 @@ export function acknowledge(ledger, id, reason, by) {
     const w = getWarning(ledger, id);
     if (!w)
         throw new Error(`No warning ${id}. \`orchid warn list\` shows them.`);
-    const line = reason.trim().split(LINE_BREAK)[0];
+    const line = reason.trim().split("\n")[0];
     if (line.length < 8)
         throw new Error("Give a real reason, in one line: why is going ahead right here?");
     const done = { ...w, reason: line, by, reasonAt: new Date().toISOString() };
@@ -139,9 +138,10 @@ export const GATE_FIX = {
     plan: "write the plan file with Scope, Risk, Test plan and Files.",
     spec: "add the spec sections to the plan (orchid spec template).",
     acceptance: "put each AC id in the name or a comment of the test that checks it.",
-    repro: "register the orchid:verifier subagent with orchid agent register --role worker --kind reviewer --reproduce <task> (its own worktree on the default branch), have it reproduce the issue there and record it with orchid task repro.",
+    repro: "register an orchid:verifier worker with orchid agent register --role worker --kind reviewer --reproduce <task> (its own worktree on the default branch), have it reproduce the issue there and record it with orchid task repro.",
     selfcheck: "record a self-check: each Done when line with its test, likely failure modes with tests (or none credible: <why>), changed docs' new or changed promises with tests (orchid task selfcheck <id> --template).",
     evidence: "commit, then run the tests through orchid run on that commit.",
+    evidence_command: "run the project's test command (release.checks) through orchid run on that commit.",
     docs: 'update the doc that covers the code, or add a commit trailer "Docs: unaffected — <reason>".',
     redo_better: 'add a "## Redo-better candidates" section to the plan ("None found" is an answer).',
     identity: "record a search note for the new asset, run the look tests, or post before and after screenshots.",

@@ -1,7 +1,6 @@
 import { actionLabel } from "../ledger/owner-actions.js";
 import { questionTaskId } from "../ledger/questions.js";
 import { awaitingMerge } from "../streams/next.js";
-import { LINE_BREAK } from "../text/lines.js";
 export const SETTING_REMINDED = (id) => `remind:${id}`;
 export const SETTING_MERGE_POST = (stream) => `merge-wait:${stream}`;
 function verb(q) {
@@ -19,7 +18,7 @@ function verb(q) {
     }
 }
 function short(text, n = 90) {
-    const line = text.split(LINE_BREAK)[0].trim();
+    const line = text.split("\n")[0].trim();
     return line.length > n ? `${line.slice(0, n - 1)}…` : line;
 }
 export function waitingItems(ledger, links, inboxId, orchestratorId) {

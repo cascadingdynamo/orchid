@@ -1,7 +1,6 @@
 import { servesOf } from "../direction/record.js";
 import { uncovered } from "./checklist.js";
 import { verification, workState } from "./work-state.js";
-import { LINE_BREAK } from "../text/lines.js";
 export { issueChecklist, taskChecklist } from "./checklist.js";
 /**
  * Issue verification by a fresh agent (the orchid:verifier subagent, never the task's implementer):
@@ -54,7 +53,7 @@ export function needsReproduction(ledger, task) {
 export function independenceProblem(ledger, task, who) {
     // A worker is judged by the agent the ledger names for its session, never by where it runs: one it cannot name could be anyone.
     if (who.kind === "worker" && !who.agent)
-        return `Orchid cannot tell which agent you are (no ledger agent has session ${who.session ?? "?"}), so it cannot check you did not work on ${task.id}. Verify from a registered agent spawned with [orchid:<id>].`;
+        return `Orchid cannot tell which agent you are (no ledger agent has session ${who.session ?? "?"}), so it cannot check you did not work on ${task.id}. Verify as a registered agent the orchestrator started (orchid agent start).`;
     const workers = ledger
         .listAgents()
         .filter((a) => a.id === task.owner_agent || a.task_id === task.id || (!!task.stream_id && a.stream_id === task.stream_id && a.kind === "implementer"));
@@ -156,7 +155,7 @@ export function parseVerification(text) {
     let section = "";
     let proof = "";
     const points = [];
-    for (const line of text.split(LINE_BREAK)) {
+    for (const line of text.split(/\r?\n/)) {
         const h = /^#{1,4}\s+(.+?)\s*$/.exec(line);
         if (h) {
             section = h[1].toLowerCase();

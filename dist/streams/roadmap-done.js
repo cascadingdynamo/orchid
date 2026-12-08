@@ -1,10 +1,9 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { enterIdle, fixesAllowed, idleState, isFixWork, leaveIdle, ROADMAP_DONE } from "../actors/index.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { nextWork, ROADMAP_MAY_BE_DONE } from "./next.js";
-import { LINE_BREAK, readText } from "../text/lines.js";
 /** The roadmap's set of tasks when Orchid entered; after the owner resumes, the same set does not re-enter. */
 const FIRED_KEY = "idle.roadmapDone.fired";
 /** Set once the owner was told the forge could not confirm, so it is said once. */
@@ -21,7 +20,7 @@ function gaps(ledger, config, root) {
         return [];
     let text;
     try {
-        text = readText(path.resolve(root, config.roadmap));
+        text = readFileSync(path.resolve(root, config.roadmap), "utf8");
     }
     catch {
         return [];
@@ -70,7 +69,7 @@ export async function checkRoadmapDone(ledger, config, orchidDir, root, lookup, 
             issue = await lookup(t.issue);
         }
         catch (err) {
-            problem = err.message.split(LINE_BREAK)[0];
+            problem = err.message.split("\n")[0];
             break;
         }
         // Still open on the forge (or gone): not done yet. The next check sees it again.

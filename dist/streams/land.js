@@ -9,7 +9,6 @@ import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStream
 import { awaitingMerge } from "./next.js";
 import { changedAgainstBase, preMergeHold } from "./pre-merge.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
-import { LINE_BREAK } from "../text/lines.js";
 /** Tasks whose risk tier means the owner approves the landing. */
 export function highRiskTasks(ledger, stream) {
     return streamTasks(ledger, stream).filter((t) => t.risk === "high");
@@ -207,7 +206,7 @@ export async function landReady(env) {
             }
         }
         catch (err) {
-            report = { stream: s.id, action: "waiting", lines: [err.message.split(LINE_BREAK)[0]] };
+            report = { stream: s.id, action: "waiting", lines: [err.message.split("\n")[0]] };
         }
         // A stream waiting on the same things is reported once, not every pass.
         const key = `land.last:${s.id}`;

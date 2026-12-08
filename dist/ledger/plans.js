@@ -1,8 +1,7 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { planPath } from "./gates.js";
 import { SPEC_TEMPLATE } from "./spec.js";
-import { LINE_BREAK, readText } from "../text/lines.js";
 /**
  * Draft plans (round 3 report). A roadmap task starts planned and needs a plan file before it
  * is ready, but nothing wrote one, so roadmap work never started. Orchid now drafts the plan
@@ -39,7 +38,7 @@ export function namesRef(text, ref) {
 }
 /** The text under the roadmap heading that names `ref`, up to the next heading of the same or a higher level. */
 export function roadmapSection(roadmap, ref) {
-    const lines = roadmap.split(LINE_BREAK);
+    const lines = roadmap.split(/\r?\n/);
     const want = plainHeading(ref);
     if (!want)
         return undefined;
@@ -60,7 +59,7 @@ export function roadmapSection(roadmap, ref) {
 /** Lines of the section that read like a done criterion or a test, for the test plan. */
 function testHints(section) {
     return section
-        .split(LINE_BREAK)
+        .split("\n")
         .map((l) => l.replace(/^\s*[-*]\s*/, "").trim())
         .filter((l) => /\b(done when|done criterion|done:|tests?\b|verified|passes)\b/i.test(l))
         .slice(0, 5);
@@ -78,7 +77,7 @@ export function planFiles(plan) {
     const end = rest.search(/^#{1,3}\s/m);
     const section = end < 0 ? rest : rest.slice(0, end);
     const out = new Set();
-    for (const line of section.split(LINE_BREAK)) {
+    for (const line of section.split("\n")) {
         const ticked = [...line.matchAll(/`([^`\s]+)`/g)].map((t) => t[1]);
         const bare = /^\s*[-*]\s+([\w.@*/-]+)/.exec(line)?.[1];
         for (const t of ticked.length ? ticked : bare ? [bare] : [])
@@ -90,7 +89,7 @@ export function planFiles(plan) {
 /** What a task touches: its stream's paths and the files its plan names. */
 export function taskFiles(orchidDir, root, task, owned = []) {
     const plan = path.resolve(root, task.plan_path ?? planPath(orchidDir, task.id));
-    return [...owned, ...(existsSync(plan) ? planFiles(readText(plan)) : [])];
+    return [...owned, ...(existsSync(plan) ? planFiles(readFileSync(plan, "utf8")) : [])];
 }
 export function draftPlanText(task, roadmap, kind = "normal") {
     const section = task.roadmap_ref && roadmap ? roadmapSection(roadmap, task.roadmap_ref) : undefined;
@@ -123,7 +122,7 @@ export function draftPlan(orchidDir, root, roadmapFile, task, kind = "normal") {
         return { path: file, created: false };
     let roadmap;
     try {
-        roadmap = readText(path.resolve(root, roadmapFile));
+        roadmap = readFileSync(path.resolve(root, roadmapFile), "utf8");
     }
     catch {
         roadmap = undefined;
@@ -139,7 +138,7 @@ export function draftPlan(orchidDir, root, roadmapFile, task, kind = "normal") {
 }
 /** Headings of level 2 or deeper with no deeper heading under them: the roadmap's units of work. */
 export function roadmapLeaves(roadmap) {
-    const lines = roadmap.split(LINE_BREAK);
+    const lines = roadmap.split(/\r?\n/);
     const heads = lines.map((l, i) => ({ i, m: /^(#{2,6})\s+(.+?)\s*#*\s*$/.exec(l) })).filter((h) => h.m);
     const out = [];
     heads.forEach((h, k) => {
@@ -164,7 +163,7 @@ export function roadmapGaps(roadmap, tasks, taskHeading) {
     const norm = plainHeading;
     return roadmapLeaves(roadmap)
         .filter((s) => !only || only.test(s.heading))
-        .filter((s) => !DONE_MARK.test(s.heading) && !DONE_MARK.test(s.body.split(LINE_BREAK)[0] ?? ""))
+        .filter((s) => !DONE_MARK.test(s.heading) && !DONE_MARK.test(s.body.split("\n")[0] ?? ""))
         .filter((s) => {
         const h = norm(s.heading);
         return !refs.some((r) => namesRef(h, r) || namesRef(r, h));
@@ -176,7 +175,7 @@ export function roadmapPhase(roadmap, ref) {
     const want = plainHeading(ref);
     if (!want)
         return undefined;
-    const lines = roadmap.split(LINE_BREAK);
+    const lines = roadmap.split(/\r?\n/);
     let phase;
     for (const l of lines) {
         const h = /^(#{2,6})\s+(.+?)\s*#*\s*$/.exec(l);

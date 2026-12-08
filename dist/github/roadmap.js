@@ -1,5 +1,4 @@
 import { GENERATED_ROADMAP, roadmapSection } from "../ledger/plans.js";
-import { LINE_BREAK } from "../text/lines.js";
 /**
  * ROADMAP.md as a generated view (Marc: "not just rely on md documents"). Once roadmap phases
  * live on GitHub as milestones with epic issues, the file is rendered from the ledger, which
@@ -20,7 +19,7 @@ function sectionText(previous, ref) {
     const body = roadmapSection(previous, ref);
     if (!body)
         return undefined;
-    const lines = body.split(LINE_BREAK);
+    const lines = body.split("\n");
     const sub = lines.findIndex((l) => /^#{1,6}\s/.test(l));
     const kept = (sub < 0 ? lines : lines.slice(0, sub))
         .filter((l) => !TASK_LINE.test(l))
@@ -31,7 +30,7 @@ function sectionText(previous, ref) {
 /** Phases in the order they first appear in the previous roadmap, then in task order. */
 function phaseOrder(tasks, previous) {
     const order = [];
-    for (const l of (previous ?? "").split(LINE_BREAK)) {
+    for (const l of (previous ?? "").split(/\r?\n/)) {
         const h = /^##\s+(.+?)\s*#*\s*$/.exec(l);
         if (h)
             order.push(h[1].replace(/\s+✅$/, ""));

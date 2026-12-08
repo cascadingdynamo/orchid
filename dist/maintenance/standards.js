@@ -6,7 +6,6 @@ import { ownsPath } from "../streams/next.js";
 import { checkVersioning } from "../release/release.js";
 import { realShell } from "../update/update.js";
 import { blockingDocFindings, checkReferences } from "../docs/docs.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
 /**
  * Common standard checks, as presets any project can turn on (`standards` in the config):
  * Conventional Commits, a docs check (links and named files resolve), and contract test kits
@@ -20,7 +19,7 @@ const TYPES = "feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert|spik
 const CONVENTIONAL = new RegExp(`^(${TYPES})(\\([\\w ./,-]+\\))?!?: \\S`);
 /** Why a commit message is not a Conventional Commit, or undefined when it is (merges and reverts pass). */
 export function commitMessageProblem(message) {
-    const subject = message.split(LINE_BREAK).find((l) => l.trim() && !l.startsWith("#"))?.trim() ?? "";
+    const subject = message.split("\n").find((l) => l.trim() && !l.startsWith("#"))?.trim() ?? "";
     if (!subject)
         return "The commit message is empty.";
     if (/^(Merge|Revert) /.test(subject) || /^(fixup|squash)! /.test(subject))
@@ -52,7 +51,7 @@ export function docsCheck(root, config) {
 /** Every registry entry needs its kit's tests: `tests` with {name} replaced by the file's base name. */
 export function contractKits(root, contracts) {
     const out = [];
-    const files = git(root, "ls-files").split(GIT_LINE).filter(Boolean);
+    const files = git(root, "ls-files").split("\n").filter(Boolean);
     for (const c of contracts) {
         for (const f of files.filter((x) => ownsPath([c.registry], x) && !/\.(test|spec)\./.test(x))) {
             const name = path.basename(f).replace(/\.[^.]+$/, "");

@@ -3,11 +3,10 @@ import { execGit } from "../git/daemon-git.js";
 import { consumeAnswer, isYes, latestOwnerDecision } from "../ledger/answers.js";
 import { taskKind } from "../ledger/spec.js";
 import { isSpikeTask } from "../streams/spike.js";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { areaOf, emptyBaseline, formatFinding, initialBaseline, judge, measure, plannedRegressions, projectAreas, readBaseline, updateBaseline, writeBaseline, } from "./health.js";
 import { BEHAVIOURAL, METRICS } from "./health-config.js";
-import { GIT_LINE, readText } from "../text/lines.js";
 const recordKey = (task) => `health:${task}`;
 const SPIKE_KEY = (task) => `task.kind:${task}`;
 const EXCEPTIONS = "ratchet.exceptions";
@@ -57,7 +56,7 @@ export function branchStart(cwd, base) {
             continue;
         }
         try {
-            const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split(GIT_LINE).filter(Boolean);
+            const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split("\n").filter(Boolean);
             return own.length ? git("rev-parse", `${own.at(-1)}^1`).trim() : undefined;
         }
         catch {
@@ -74,7 +73,7 @@ export function touchedScopes(cwd, areas, base) {
         return undefined;
     const files = new Set();
     const changed = new Map(); // area → any change other than a deletion
-    for (const line of git("diff", "--name-status", "--no-renames", mergeBase).split(GIT_LINE)) {
+    for (const line of git("diff", "--name-status", "--no-renames", mergeBase).split("\n")) {
         const [status, file] = line.split("\t");
         if (!status || !file)
             continue;
@@ -196,7 +195,7 @@ export function runHealthCheck(input) {
     baseline = { ...baseline, notes: [...baseline.notes, ...grantedNotes(ledger).filter((n) => !baseline.notes.some((x) => x.metric === n.metric && x.scope === n.scope && x.value === n.value))] };
     const measured = measure({ cwd: input.cwd, config: config.health, areas, run: input.run }, { duplicateMinLines: config.checks.duplicateMinLines });
     const touched = input.all ? undefined : touchedScopes(input.cwd, areas, input.base);
-    const planText = input.task?.plan_path && existsSync(input.task.plan_path) ? readText(input.task.plan_path) : "";
+    const planText = input.task?.plan_path && existsSync(input.task.plan_path) ? readFileSync(input.task.plan_path, "utf8") : "";
     const planned = planText && plannedApproved(ledger, input.task) ? plannedRegressions(planText) : [];
     const judgement = judge(measured, baseline, config.health, { touched, planned });
     const open = judgement.findings.filter((f) => !f.allowedBy);

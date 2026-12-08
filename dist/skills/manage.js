@@ -5,7 +5,6 @@ import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync 
 import path from "node:path";
 import { moveToArchive, requestArchive, saveRequest } from "../archive/archive.js";
 import { readSkill } from "./skills.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
 /**
  * Skill management (Marc, 2026-12-05: skills, without "skill creep"). Self-written skills are
  * project know-how only, named `orchid-<name>`, capped per project, proposed on Discord before
@@ -149,7 +148,7 @@ export function applyProposals(ledger, root, now = new Date(), by) {
 const KNOWN_OUTPUT = { superpowers: ["docs/superpowers", "docs/plans"] };
 function tracked(root) {
     try {
-        return execGit(["-C", root, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split(GIT_LINE).filter(Boolean);
+        return execGit(["-C", root, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\n").filter(Boolean);
     }
     catch {
         return [];
@@ -179,19 +178,19 @@ export function residue(ledger, root, skill) {
             continue;
         let text = "";
         try {
-            text = readText(path.join(root, f));
+            text = readFileSync(path.join(root, f), "utf8");
         }
         catch {
             continue;
         }
-        text.split(LINE_BREAK).forEach((l, i) => {
+        text.split("\n").forEach((l, i) => {
             if (word.test(l))
                 references.push(`${f}:${i + 1}`);
         });
     }
     const settings = [];
     for (const f of [".claude/settings.json", ".claude/settings.local.json"]) {
-        const text = existsSync(path.join(root, f)) ? readText(path.join(root, f)) : "";
+        const text = existsSync(path.join(root, f)) ? readFileSync(path.join(root, f), "utf8") : "";
         if (text && word.test(text))
             settings.push(f);
     }

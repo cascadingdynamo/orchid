@@ -2,11 +2,10 @@ import { baseRefs } from "../git/refs.js";
 import { execGit } from "../git/daemon-git.js";
 import { isYes, latestOwnerDecision } from "./answers.js";
 import { TEST_FILE } from "../maintenance/diff.js";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { effectiveMode } from "./modes.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
 export const TASK_KINDS = ["normal", "feature", "foundation", "spike"];
 const KIND_KEY = (task) => `task.kind:${task}`;
 export function taskKind(ledger, taskId) {
@@ -47,7 +46,7 @@ export const specTag = (taskId) => `spec:${taskId}`;
 export function planSections(text) {
     const out = new Map();
     let current;
-    for (const line of text.split(LINE_BREAK)) {
+    for (const line of text.split(/\r?\n/)) {
         const h = /^#{1,3}\s+(.+?)\s*$/.exec(line);
         if (h) {
             current = h[1].toLowerCase();
@@ -66,7 +65,7 @@ export function acceptanceIds(text) {
 function planFiles(text) {
     const body = planSections(text).get("files") ?? "";
     return body
-        .split(LINE_BREAK)
+        .split("\n")
         .map((l) => l.replace(/^\s*[-*]\s*/, "").replace(/`/g, "").trim())
         .filter(Boolean);
 }
@@ -127,21 +126,21 @@ export function changedTests(cwd, base) {
     if (!mergeBase)
         return undefined;
     return git("diff", "--name-only", "--diff-filter=AM", mergeBase)
-        .split(GIT_LINE)
+        .split("\n")
         .filter((f) => f && TEST_FILE.test(f) && existsSync(path.join(cwd, f)));
 }
 /** The acceptance gate, run at done: each criterion id appears in a test this branch adds or changes. */
 export function acceptanceGate(ledger, task, planFile, cwd, extraTests = []) {
     if (!planFile || !existsSync(planFile))
         return undefined;
-    const ids = acceptanceIds(readText(planFile));
+    const ids = acceptanceIds(readFileSync(planFile, "utf8"));
     if (!ids.length)
         return undefined;
     const tests = changedTests(cwd);
     if (!tests)
         return undefined;
     const files = [...new Set([...tests, ...extraTests.filter((f) => !ownsPath(tests, f))])];
-    const text = files.map((f) => readText(path.join(cwd, f))).join("\n");
+    const text = files.map((f) => readFileSync(path.join(cwd, f), "utf8")).join("\n");
     const missing = ids.filter((id) => !new RegExp(`\\b${id}\\b`).test(text));
     if (!missing.length)
         return undefined;

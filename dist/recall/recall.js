@@ -1,9 +1,8 @@
 import { repoRelative } from "../git/worktrees.js";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { activeDecisions, tokens } from "../docs/decisions.js";
 import { streamNotesPath } from "../streams/next.js";
-import { LINE_BREAK, readText } from "../text/lines.js";
 function documents(ledger, config, root, orchidDir) {
     const docs = [];
     const cmd = config.hookCommand;
@@ -14,7 +13,7 @@ function documents(ledger, config, root, orchidDir) {
         docs.push({ source: "task", ref: t.id, when: t.updated_at, title: `${t.title} (${t.status})`, body: t.roadmap_ref ?? "", more: `${cmd} task show ${t.id}` });
         const plan = t.plan_path ? path.resolve(root, t.plan_path) : undefined;
         if (plan && existsSync(plan))
-            docs.push({ source: "spec", ref: t.id, when: t.updated_at, title: `spec of ${t.id} ${t.title}`, body: readText(plan).slice(0, 20_000), more: t.plan_path });
+            docs.push({ source: "spec", ref: t.id, when: t.updated_at, title: `spec of ${t.id} ${t.title}`, body: readFileSync(plan, "utf8").slice(0, 20_000), more: t.plan_path });
     }
     for (const q of ledger.listQuestions()) {
         if (q.status !== "answered" || !q.answer)
@@ -35,11 +34,11 @@ function documents(ledger, config, root, orchidDir) {
     for (const id of ledger.db.prepare("SELECT id FROM checkpoints ORDER BY id DESC LIMIT 200").all()) {
         const c = ledger.getCheckpoint(id.id);
         if (c)
-            docs.push({ source: "checkpoint", ref: `checkpoint ${c.id}`, when: c.ts, title: c.note.split(LINE_BREAK)[0].slice(0, 120), body: `${c.note}\n${c.decisions.join("\n")}\n${c.next_steps.join("\n")}`, more: `${cmd} recall --show "checkpoint:checkpoint ${c.id}"` });
+            docs.push({ source: "checkpoint", ref: `checkpoint ${c.id}`, when: c.ts, title: c.note.split("\n")[0].slice(0, 120), body: `${c.note}\n${c.decisions.join("\n")}\n${c.next_steps.join("\n")}`, more: `${cmd} recall --show "checkpoint:checkpoint ${c.id}"` });
     }
     for (const s of ledger.listStreams()) {
         const notes = streamNotesPath(orchidDir, s.id);
-        const text = existsSync(notes) ? readText(notes).slice(-20_000) : "";
+        const text = existsSync(notes) ? readFileSync(notes, "utf8").slice(-20_000) : "";
         docs.push({ source: "stream", ref: s.id, when: s.updated_at, title: `stream ${s.display_name} (${s.status})`, body: text, more: repoRelative(root, notes) });
     }
     return docs;
@@ -56,7 +55,7 @@ export function recallShow(ledger, config, root, orchidDir, spec, max = 4000) {
 function snippet(body, want, width = 160) {
     let best = "";
     let bestScore = 0;
-    for (const line of body.split(LINE_BREAK)) {
+    for (const line of body.split("\n")) {
         const l = line.trim();
         if (!l)
             continue;

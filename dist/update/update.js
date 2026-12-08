@@ -5,7 +5,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultJobsDbPath } from "../jobs/queue.js";
 import { outsideProjects } from "../setup/empty-dir.js";
-import { GIT_LINE } from "../text/lines.js";
 export const realShell = {
     run(cmd, args, cwd, env) {
         const options = { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15 * 60_000 };
@@ -47,7 +46,7 @@ export function writeUpdateState(state, env = process.env) {
 function must(shell, cmd, args, cwd, what) {
     const r = shell.run(cmd, args, cwd);
     if (r.code !== 0)
-        throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().split(GIT_LINE).slice(-5).join("\n")}`);
+        throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().split("\n").slice(-5).join("\n")}`);
     return r.stdout.trim();
 }
 /** Files that need neither a build nor a restart when they change. */
@@ -72,8 +71,8 @@ export function planUpdate(shell, root, ref = "origin/main") {
     if (shell.run("git", ["merge-base", "--is-ancestor", from, to], root).code !== 0) {
         throw new Error(`The Orchid checkout has commits that ${ref} does not (${from.slice(0, 7)}). Orchid only fast-forwards; sort the branch out by hand.`);
     }
-    const commits = must(shell, "git", ["log", "--oneline", `${from}..${to}`], root, "git log").split(GIT_LINE).filter(Boolean);
-    const files = must(shell, "git", ["diff", "--name-only", from, to], root, "git diff").split(GIT_LINE).filter(Boolean);
+    const commits = must(shell, "git", ["log", "--oneline", `${from}..${to}`], root, "git log").split("\n").filter(Boolean);
+    const files = must(shell, "git", ["diff", "--name-only", from, to], root, "git diff").split("\n").filter(Boolean);
     return {
         kind: "checkout",
         tag,
@@ -241,9 +240,9 @@ export function remoteReleaseTags(shell, root) {
     const outside = kind === "checkout" ? undefined : outsideProjects();
     const r = outside ? shell.run("git", ["ls-remote", "--tags", "--refs", remote], outside.cwd, outside.env) : shell.run("git", ["ls-remote", "--tags", "--refs", remote], root);
     if (r.code !== 0)
-        throw new Error(`Could not list Orchid's releases (${(r.stderr || r.stdout).trim().split(GIT_LINE)[0]}).`);
+        throw new Error(`Could not list Orchid's releases (${(r.stderr || r.stdout).trim().split("\n")[0]}).`);
     return r.stdout
-        .split(GIT_LINE)
+        .split("\n")
         .map((l) => l.split("\t")[1]?.replace("refs/tags/", "") ?? "")
         .filter((t) => SEMVER.test(t))
         .sort(compareTags);

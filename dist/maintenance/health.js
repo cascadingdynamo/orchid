@@ -6,7 +6,6 @@ import path from "node:path";
 import { ownsPath, streamArea } from "../streams/next.js";
 import { captureOutput, localRunRefused } from "../jobs/exec.js";
 import { posixShell, shellArgs } from "../shell/posix.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
 /**
  * Code health: budgets plus ratchets (design doc, "Maintenance"; Marc, 2026-12-04).
  *
@@ -78,7 +77,7 @@ function listFiles(ctx) {
         return [];
     }
     const include = new RegExp(ctx.config.include);
-    return out.split(GIT_LINE).filter((f) => f && include.test(f) && !ownsPath(ctx.config.exclude, f) && existsSync(path.join(ctx.cwd, f)));
+    return out.split("\n").filter((f) => f && include.test(f) && !ownsPath(ctx.config.exclude, f) && existsSync(path.join(ctx.cwd, f)));
 }
 const defaultRun = (command, cwd) => {
     // In the daemon, for an agent: the commands' output must come from the agent's shell (healthRuns).
@@ -91,7 +90,7 @@ const defaultRun = (command, cwd) => {
 /** file:line references in tool output, attributed to areas; lines with none count for "*". */
 function countByArea(output, match, ctx) {
     const counts = new Map();
-    for (const line of output.split(LINE_BREAK)) {
+    for (const line of output.split("\n")) {
         if (!match.test(line))
             continue;
         const ref = /([\w@./-]+\.\w+)[:(]\d+/.exec(line)?.[1];
@@ -104,8 +103,8 @@ function countByArea(output, match, ctx) {
 function duplication(files, ctx, min) {
     const seen = new Map();
     for (const f of files) {
-        const lines = readText(path.join(ctx.cwd, f))
-            .split(LINE_BREAK)
+        const lines = readFileSync(path.join(ctx.cwd, f), "utf8")
+            .split("\n")
             .map((l) => l.trim())
             .filter((l) => l.length > 2 && !/^[{}()[\];,]*$/.test(l) && !/^(import|export \{|\/\/|\*|#)/.test(l));
         for (let i = 0; i + min <= lines.length; i++) {
@@ -150,7 +149,7 @@ export function measure(ctx, options = {}) {
     const areas = new Set(files.map((f) => areaOf(f, ctx.areas)));
     if (cfg.fileLines.on) {
         for (const f of files)
-            out.push({ metric: "fileLines", scope: f, value: readText(path.join(ctx.cwd, f)).split(LINE_BREAK).length });
+            out.push({ metric: "fileLines", scope: f, value: readFileSync(path.join(ctx.cwd, f), "utf8").split("\n").length });
     }
     if (cfg.complexity.on && cfg.complexity.command) {
         const re = new RegExp(cfg.complexity.pattern ?? DEFAULT_HEALTH.metrics.complexity.pattern, "g");

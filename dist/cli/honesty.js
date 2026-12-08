@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { checkWorktreePath } from "../git/check-worktree.js";
+import { readFileSync } from "node:fs";
 import { actor, agentPath } from "../authority/index.js";
 import { changedSinceBase } from "../bugs/bugs.js";
 import { reachLines } from "../docs/hits.js";
@@ -11,7 +12,6 @@ import { blindBrief, finishBlindReview, reviewedFiles, pendingBlindReviews, reco
 import { baseHead, baseOf } from "../streams/landed.js";
 import { awaitingVerification, CANT_REPRODUCE_LABEL, independenceProblem, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
 import { recordVerification, statusLabel } from "../streams/work-state.js";
-import { readText } from "../text/lines.js";
 /** Who runs the command: a worker is named by its session or worktree, so independence holds. */
 const callerHere = (deps, p) => actor(deps.env, p ? { agents: () => p.ledger.listAgents(), root: p.paths.root, cwd: deps.cwd } : {});
 const actorOf = (deps, p) => {
@@ -23,10 +23,10 @@ export function freshAgentWork(p, cmd) {
     const out = [];
     const toVerify = awaitingVerification(p.ledger);
     if (toVerify.length) {
-        out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier before their issues close: ${toVerify.slice(0, 3).map((t) => `${t.id} (issue #${t.issue})`).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --verify <id>\` (Orchid makes its worktree on the default branch) and spawn the orchid:verifier subagent there with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file <report>\`.`);
+        out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier before their issues close: ${toVerify.slice(0, 3).map((t) => `${t.id} (issue #${t.issue})`).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --verify <id>\` (Orchid makes its worktree on the default branch) and start an orchid:verifier worker there with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file <report>\`.`);
     }
     const pending = pendingBlindReviews(p.ledger);
-    const spawn = `Register it with \`${cmd} agent register --role worker --kind reviewer --review <stream>\` (Orchid makes its worktree at the commit under review) and spawn a fresh orchid:blind-reviewer subagent there with only the output of \`${cmd} review brief <stream>\`, nothing else.`;
+    const spawn = `Register it with \`${cmd} agent register --role worker --kind reviewer --review <stream>\` (Orchid makes its worktree at the commit under review) and start a fresh orchid:blind-reviewer worker there with only the output of \`${cmd} review brief <stream>\`, nothing else.`;
     const pre = pending.filter((r) => r.when === "before-merge");
     if (pre.length)
         out.push(`Also: ${pre.length} stream PR(s) touch critical areas and wait for a blind review before they can merge: ${pre.slice(0, 3).map((r) => r.stream).join(", ")}. ${spawn}`);
@@ -57,7 +57,7 @@ export function registerHonestyCommands(program, task, ctx) {
         const doneWhen = taskDoneWhen(p.ledger, t);
         if (opts.template || !opts.file)
             return deps.out(selfCheckTemplate(doneWhen, docs));
-        const check = { ...parseSelfCheck(readText(agentPath(deps.env, p.paths.root, deps.cwd, opts.file))), commit: gitState(cwd).commit ?? undefined };
+        const check = { ...parseSelfCheck(readFileSync(agentPath(deps.env, p.paths.root, deps.cwd, opts.file), "utf8")), commit: gitState(cwd).commit ?? undefined };
         recordSelfCheck(p.ledger, id, check, actorOf(deps));
         const problems = selfCheckProblems(check, doneWhen, docs);
         ctx.refresh();
@@ -119,7 +119,7 @@ export function registerHonestyCommands(program, task, ctx) {
         const problem = independenceProblem(p.ledger, t, callerHere(deps, p));
         if (problem)
             throw new Error(problem);
-        const report = parseVerification(readText(agentPath(deps.env, p.paths.root, deps.cwd, opts.file)));
+        const report = parseVerification(readFileSync(agentPath(deps.env, p.paths.root, deps.cwd, opts.file), "utf8"));
         if (!report.proof)
             throw new Error("The report has no ## Proof line: say what you re-ran on the default branch and what it printed.");
         const commit = opts.commit ?? baseHead(p.paths.root, config);
