@@ -32,6 +32,15 @@ export function normalizePath(p: string, base = process.cwd()): string {
   return r;
 }
 
+/**
+ * normalizePath for comparing and looking up, never for storing: undefined for a path that cannot
+ * be resolved (a symlink loop an agent made of a stored worktree), which matches nothing. One such
+ * entry must not stop a lookup over every stream or agent.
+ */
+export function placeKey(p: string, base = process.cwd()): string | undefined {
+  return tryReal(path.isAbsolute(p) ? p : base + path.sep + p);
+}
+
 /** Parse `git worktree list --porcelain` output. */
 export function parseWorktreePorcelain(output: string): Worktree[] {
   const result: Worktree[] = [];
@@ -77,7 +86,7 @@ export class GitWorktreeSource implements WorktreeSource {
       cwd: this.repoDir,
       encoding: "utf8",
     });
-    return [...parseWorktreePorcelain(out).map((wt) => ({ ...wt, path: normalizePath(wt.path) })), ...agentClones(this.repoDir)];
+    return [...parseWorktreePorcelain(out).map((wt) => ({ ...wt, path: placeKey(wt.path) ?? wt.path })), ...agentClones(this.repoDir)];
   }
 }
 
@@ -107,7 +116,7 @@ export function agentClones(repoDir: string): Worktree[] {
         if (!lstatSync(gitdir).isDirectory()) continue;
         const head = readFileSync(path.join(gitdir, "HEAD"), "utf8");
         const m = /^ref: refs\/heads\/(.+)$/m.exec(head);
-        out.push({ path: normalizePath(path.join(dir, n)), branch: m?.[1]?.trim(), bare: false, detached: !m, main: false, prunable: false });
+        out.push({ path: placeKey(path.join(dir, n)) ?? path.join(dir, n), branch: m?.[1]?.trim(), bare: false, detached: !m, main: false, prunable: false });
       } catch {
         // Not a clone.
       }

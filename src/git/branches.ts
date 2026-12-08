@@ -2,7 +2,7 @@ import { spawnGit } from "./daemon-git.js";
 import { spawnSync } from "node:child_process";
 import type { PullRequests } from "../forge/pulls.js";
 import type { Ledger } from "../ledger/ledger.js";
-import { GitWorktreeSource, gitState, normalizePath } from "./worktrees.js";
+import { GitWorktreeSource, gitState, placeKey } from "./worktrees.js";
 
 /**
  * Branch upkeep (owner, 2026-12-04: merged branches piled up). A branch whose work is on the
@@ -107,7 +107,7 @@ export function cleanupMerged(p: BranchPlace, branch: string, record?: RecordRem
     report.removed.push(b);
   };
   const wt = local ? worktreeOf(p.root, branch) : undefined;
-  if (wt && (wt.main || normalizePath(wt.path) === normalizePath(p.root))) {
+  if (wt && (wt.main || (placeKey(wt.path) ?? wt.path) === placeKey(p.root))) {
     report.left.push(`${branch}: kept the local branch, because the main checkout has it checked out.`);
   } else if (wt && gitState(wt.path).clean === false) {
     report.left.push(`${branch}: kept its worktree ${wt.path} and the local branch, because the worktree has uncommitted changes. Commit or move them, then remove it.`);
