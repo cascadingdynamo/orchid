@@ -1,6 +1,11 @@
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/app.js";
+import { loadConfig } from "../../src/config.js";
+import { projectView } from "../../src/dashboard-view.js";
 import Database, { type Statement } from "../../src/db/sqlite.js";
+import { SELECTION_SQL } from "../../src/ledger/context.js";
+import { Ledger } from "../../src/ledger/ledger.js";
 import { FakeSessionProbe, tempRepo, testProject } from "../helpers.js";
 import { buildHistory } from "../orchestrator/history-ledger.js";
 
@@ -12,12 +17,16 @@ import { buildHistory } from "../orchestrator/history-ledger.js";
  */
 
 let rows = 0;
+/** The command running now, and a check run on each SQL text it prepares (while the database is open). */
+let running = "";
+let onPrepare: ((sql: string, db: Database, by: string) => void) | undefined;
 afterEach(() => vi.restoreAllMocks());
 
 function countRows(): void {
   const prepare = Database.prototype.prepare;
   vi.spyOn(Database.prototype, "prepare").mockImplementation(function (this: Database, sql: string): Statement {
     const st = prepare.call(this, sql);
+    onPrepare?.(sql, this, running);
     return {
       run: (...p: unknown[]) => st.run(...p),
       get: (...p: unknown[]) => {
@@ -29,12 +38,6 @@ function countRows(): void {
         const r = st.all(...p);
         rows += r.length;
         return r;
-      },
-      iterate: function* (...p: unknown[]) {
-        for (const r of st.iterate(...p)) {
-          rows++;
-          yield r;
-        }
       },
     };
   });
@@ -50,6 +53,17 @@ const COMMANDS = [
   ["agent", "register", "--role", "worker"],
 ];
 
+/** The dashboard's view of the project (its streams, waiting rows and health), as the page builds it. */
+function dashboard(repo: string): number {
+  const ledger = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+  try {
+    projectView({ name: "repo", ledger, config: loadConfig(repo) }, Date.parse("2026-01-02T00:00:00Z"));
+    return 0;
+  } finally {
+    ledger.close();
+  }
+}
+
 async function rowsPerCommand(history: number): Promise<Record<string, number>> {
   const repo = tempRepo();
   const clock = { t: Date.parse("2026-01-01T00:00:00Z") };
@@ -57,15 +71,22 @@ async function rowsPerCommand(history: number): Promise<Record<string, number>> 
   buildHistory(project, repo, history, clock);
   project.close();
   const out: Record<string, number> = {};
-  for (const argv of COMMANDS) {
-    const err: string[] = [];
-    const run = () => runCli(argv, { cwd: repo, env: { PATH: process.env.PATH }, out: () => {}, err: (t) => err.push(t) });
+  const runs: [string, () => Promise<number> | number][] = [
+    ...COMMANDS.map((argv): [string, () => Promise<number>] => {
+      const err: string[] = [];
+      return [argv.join(" "), () => runCli(argv, { cwd: repo, env: { PATH: process.env.PATH }, out: () => {}, err: (t) => err.push(t) })];
+    }),
+    ["dashboard", () => dashboard(repo)],
+  ];
+  for (const [name, run] of runs) {
     // Once to settle first-run work (reconcile's records, STATE.md), then counted.
     await run();
     rows = 0;
+    running = name;
     const code = await run();
-    expect(code, `${argv.join(" ")}: ${err.join("\n")}`).toBe(0);
-    out[argv.join(" ")] = rows;
+    running = "";
+    expect(code, name).toBe(0);
+    out[name] = rows;
   }
   return out;
 }
@@ -78,4 +99,54 @@ describe("status and list commands are linear in history (#248)", () => {
     const ratios = Object.fromEntries(Object.keys(small).map((k) => [k, Math.round((large[k]! / Math.max(1, small[k]!)) * 100) / 100]));
     for (const [k, r] of Object.entries(ratios)) expect(r, `${k}: ${small[k]} -> ${large[k]} rows`).toBeLessThan(2.5);
   }, 600_000);
+});
+
+/**
+ * What the plan check allows: the context selection walks tasks_updated newest first and stops at
+ * its LIMIT (src/ledger/context.ts), so that SCAN reads a bounded number of rows.
+ */
+const BOUNDED_SCANS: { sql: string; detail: RegExp }[] = [{ sql: SELECTION_SQL, detail: /^SCAN tasks USING INDEX tasks_updated$/ }];
+
+/** The plan lines of `sql` that read a whole table of history (tasks, events or agents). */
+function fullScans(db: Database, sql: string): string[] {
+  if (!/^\s*(WITH|SELECT)\b/i.test(sql)) return [];
+  const details = (db.raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((r) => r.detail);
+  return details.filter((d) => /^SCAN (tasks|events|agents)\b/.test(d) && !BOUNDED_SCANS.some((b) => b.sql === sql && b.detail.test(d)));
+}
+
+describe("status, stream list and the dashboard read no table of history in full (#248)", () => {
+  it("every query they run searches an index, by its query plan", async () => {
+    countRows();
+    const bad = new Set<string>();
+    onPrepare = (sql, db, by) => {
+      if (!/^(status|stream list|dashboard)/.test(by)) return;
+      for (const d of fullScans(db, sql)) bad.add(`[${by}] ${d}: ${sql.replace(/\s+/g, " ").trim().slice(0, 160)}`);
+    };
+    try {
+      await rowsPerCommand(40);
+    } finally {
+      onPrepare = undefined;
+    }
+    expect([...bad]).toEqual([]);
+  }, 120_000);
+
+  it("one stream's agents are read through an index (the stream-agents-index migration)", () => {
+    const ledger = new Ledger(path.join(tempRepo(), ".orchid", "orchid.db"));
+    try {
+      const plan = (sql: string) => (ledger.db.raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((r) => r.detail);
+      const streamAgents = plan("SELECT * FROM agents WHERE stream_id = ? ORDER BY started_at, id");
+      expect(streamAgents.filter((d) => /^SCAN agents\b/.test(d))).toEqual([]);
+      expect(streamAgents.join("\n")).toMatch(/SEARCH agents USING INDEX agents_stream \(stream_id=\?\)/);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  it("the plan check catches a full scan", () => {
+    const db = new Database(":memory:", { busyTimeoutMs: 1000 });
+    db.exec("CREATE TABLE tasks (id TEXT PRIMARY KEY, stream_id TEXT)");
+    expect(fullScans(db, "SELECT * FROM tasks WHERE stream_id = ?")).toEqual(["SCAN tasks"]);
+    expect(fullScans(db, "SELECT * FROM tasks WHERE id = ?")).toEqual([]);
+    db.close();
+  });
 });

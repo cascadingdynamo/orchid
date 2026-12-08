@@ -31,8 +31,13 @@ export interface Statement {
   run(...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint };
   get(...params: unknown[]): unknown;
   all(...params: unknown[]): unknown[];
-  iterate(...params: unknown[]): IterableIterator<unknown>;
 }
+
+/**
+ * How many prepared statements one database keeps. Orchid's SQL texts are a few hundred fixed
+ * strings; the bound only matters for text built per call, and then the oldest goes first.
+ */
+const STATEMENT_CACHE = 256;
 
 type Mode = "deferred" | "immediate" | "exclusive";
 
@@ -45,6 +50,8 @@ export type Transaction<A extends unknown[], T> = ((...args: A) => T) & {
 export default class Database {
   readonly raw: DatabaseSyncType;
   private savepoints = 0;
+  /** Prepared statements by SQL text, oldest first (#248: preparing dominated per-row lookups). */
+  private statements = new Map<string, Statement>();
 
   /**
    * `shared` is required, so a bare open is a type error (#174): every Orchid file is one several
@@ -72,8 +79,31 @@ export default class Database {
     }
   }
 
+  /**
+   * The statement for `sql`, prepared once per database and reused. A statement only runs to
+   * completion (run, get, all; there is no iterate), so a reused one is never caught half-read.
+   */
   prepare(sql: string): Statement {
-    return this.raw.prepare(sql) as unknown as Statement;
+    const hit = this.statements.get(sql);
+    if (hit) {
+      this.statements.delete(sql);
+      this.statements.set(sql, hit);
+      return hit;
+    }
+    const st = this.raw.prepare(sql);
+    const out: Statement = {
+      run: (...p) => st.run(...(p as never[])) as ReturnType<Statement["run"]>,
+      get: (...p) => st.get(...(p as never[])),
+      all: (...p) => st.all(...(p as never[])),
+    };
+    this.statements.set(sql, out);
+    if (this.statements.size > STATEMENT_CACHE) this.statements.delete(this.statements.keys().next().value!);
+    return out;
+  }
+
+  /** How many prepared statements are kept (for tests). */
+  get cachedStatements(): number {
+    return this.statements.size;
   }
 
   exec(sql: string): void {
@@ -81,6 +111,7 @@ export default class Database {
   }
 
   close(): void {
+    this.statements.clear();
     if (this.raw.isOpen) this.raw.close();
   }
 

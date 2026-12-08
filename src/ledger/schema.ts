@@ -330,6 +330,14 @@ export const MIGRATIONS: readonly Migration[] = [
   CREATE INDEX IF NOT EXISTS agents_worktree ON agents (worktree_path);
   `,
   },
+  // One stream's agents (Ledger.streamAgents, the forum tags per stream) without reading every
+  // agent ever registered (#248). Index only, IF NOT EXISTS: no row changes, and safe to run again.
+  {
+    name: "stream-agents-index",
+    sql: `
+  CREATE INDEX IF NOT EXISTS agents_stream ON agents (stream_id, started_at);
+  `,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

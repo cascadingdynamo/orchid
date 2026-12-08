@@ -149,7 +149,7 @@ function depsDone(ledger: Ledger, t: Task): boolean {
 }
 
 function unstreamedReady(ledger: Ledger): Task[] {
-  return ledger.listTasks().filter((t) => !t.stream_id && t.status === "ready" && depsDone(ledger, t));
+  return ledger.tasksWithStatus(["ready"]).filter((t) => !t.stream_id && depsDone(ledger, t));
 }
 
 const GENERIC_DIRS = new Set(["src", "lib", "test", "tests", "app", "packages", "pkg", "internal", "cmd", "docs", "__tests__", "spec"]);

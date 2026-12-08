@@ -184,8 +184,7 @@ export function waitingRows(src: ViewSource, now: number): WaitingRow[] {
     if (!awaitingMerge(ledger, s)) continue;
     rows.push({ key: `merge:${s.id}`, kind: "question", critical: false, title: `Merge ${s.display_name}?`, from: s.display_name, minutes: minutesSince(s.updated_at, now), command: `orchid stream merge ${arg(s.id)}` });
   }
-  for (const t of ledger.listTasks()) {
-    if (t.status !== "blocked") continue;
+  for (const t of ledger.tasksWithStatus(["blocked"])) {
     rows.push({ key: `t:${t.id}`, kind: "blocked", critical: t.severity === "critical", title: `${t.id} ${t.title}`, from: streamName(t.stream_id) ?? "the task list", minutes: minutesSince(t.updated_at, now), command: `orchid task show ${arg(t.id)}` });
   }
   // Critical first, then the longest wait.

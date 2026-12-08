@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Database from "../../src/db/sqlite.js";
 
 let dir: string;
@@ -21,6 +21,23 @@ afterEach(() => {
 const count = () => (db.prepare("SELECT COUNT(*) AS n FROM t").get() as { n: number }).n;
 
 describe("sqlite wrapper", () => {
+  it("prepares each SQL text once and reuses the statement (#248)", () => {
+    const spy = vi.spyOn(db.raw, "prepare");
+    for (let i = 0; i < 5; i++) db.prepare("INSERT INTO t (v) VALUES (?)").run(String(i));
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(count()).toBe(5);
+    // A statement only ever runs to completion (no iterate), so a reused one can't be caught mid-read.
+    expect("iterate" in db.prepare("SELECT v FROM t")).toBe(false);
+    spy.mockRestore();
+  });
+
+  it("keeps the statement cache bounded, and a closed database drops it", () => {
+    for (let i = 0; i < 1000; i++) expect(db.prepare(`SELECT ${i} AS n`).get()).toEqual({ n: i });
+    expect(db.cachedStatements).toBeLessThanOrEqual(256);
+    db.close();
+    expect(db.cachedStatements).toBe(0);
+  });
+
   it("has no bare open: the shared options are a required argument (#174)", () => {
     // @ts-expect-error a bare open skips the busy timeout and WAL, so it does not compile
     expect(() => new Database(path.join(dir, "bare.db"))).toThrow();

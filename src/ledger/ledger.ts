@@ -299,6 +299,9 @@ export interface OwnerState {
   streams: { id: string; status: string }[];
 }
 
+/** The first string after every string that starts with `prefix`, for a key range (`>= prefix AND < end`). */
+const prefixEnd = (prefix: string) => prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+
 export class Ledger {
   readonly db: Database;
   private readonly now: () => Date;
@@ -508,6 +511,13 @@ export class Ledger {
   /** Every task ever. O(history): a view that must stay bounded selects in SQL (src/ledger/context.ts). */
   listTasks(): Task[] {
     return (this.db.prepare("SELECT * FROM tasks ORDER BY created_at, id").all() as TaskRow[]).map((r) => this.taskFromRow(r));
+  }
+
+  /** The tasks in any of `statuses`, oldest first, read through the tasks_status index. */
+  tasksWithStatus(statuses: readonly TaskStatus[]): Task[] {
+    if (!statuses.length) return [];
+    const marks = statuses.map(() => "?").join(", ");
+    return (this.db.prepare(`SELECT * FROM tasks WHERE status IN (${marks}) ORDER BY created_at, id`).all(...statuses) as TaskRow[]).map((r) => this.taskFromRow(r));
   }
 
   // ---- questions ----------------------------------------------------------
@@ -899,6 +909,12 @@ export class Ledger {
     return row?.value;
   }
 
+  /** The settings whose key starts with `prefix` (non-empty), as a range on the key. */
+  settingsWithPrefix(prefix: string): { key: string; value: string }[] {
+    if (!prefix) throw new Error("settingsWithPrefix needs a prefix");
+    return this.db.prepare("SELECT key, value FROM kv WHERE key >= ? AND key < ? ORDER BY key").all(prefix, prefixEnd(prefix)) as { key: string; value: string }[];
+  }
+
   setSetting(key: string, value: string | undefined): void {
     if (value === undefined) this.db.prepare("DELETE FROM kv WHERE key = ?").run(key);
     else this.db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
@@ -991,8 +1007,7 @@ export class Ledger {
   /** How many task ids start with `prefix` (case-sensitive), as a range on the primary key. */
   countTasksWithPrefix(prefix: string): number {
     if (!prefix) return Number((this.db.prepare("SELECT COUNT(*) AS n FROM tasks").get() as { n: number }).n);
-    const end = prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
-    return Number((this.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE id >= ? AND id < ?").get(prefix, end) as { n: number }).n);
+    return Number((this.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE id >= ? AND id < ?").get(prefix, prefixEnd(prefix)) as { n: number }).n);
   }
 
   /** One stream's agents, oldest first. */
