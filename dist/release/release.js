@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { localRunRefused } from "../jobs/exec.js";
+import { posixShell, shellArgs } from "../shell/posix.js";
 import { withViaOrchid } from "../attribution/attribution.js";
 import path from "node:path";
 import { protectedRejection } from "../forge/pulls.js";
@@ -278,7 +279,7 @@ function runCheck(shell, root, command) {
     const refused = localRunRefused();
     if (refused)
         throw new Error(`${refused} Release checks run in the owner's own release, or preview with orchid release next.`);
-    return process.platform === "win32" ? shell.run("cmd", ["/c", command], root) : shell.run("sh", ["-c", command], root);
+    return shell.run(posixShell(), shellArgs(command), root);
 }
 /** Write the version files and the changelog in `dir` (the checkout, or a scratch worktree); returns what changed. */
 function writeRelease(dir, config, plan) {

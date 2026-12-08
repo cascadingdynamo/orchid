@@ -1,3 +1,4 @@
+import { repoRelative } from "../git/worktrees.js";
 import { execGit } from "../git/daemon-git.js";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -80,7 +81,7 @@ export class OwnerWatch {
     ownWrite(file, text) {
         if (typeof text !== "string" || !takeProtectedWrite(file, text))
             return false;
-        this.ledger.logEvent("authority.protected_written", { file: path.relative(this.root, file) }, "supervisor");
+        this.ledger.logEvent("authority.protected_written", { file: repoRelative(this.root, file) }, "supervisor");
         return true;
     }
     start() {

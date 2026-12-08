@@ -1,3 +1,4 @@
+import { repoRelative } from "../git/worktrees.js";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { samePlace } from "../authority/real-path.js";
@@ -12,7 +13,7 @@ function walk(dir, base = dir) {
         if (statSync(full).isDirectory())
             out.push(...walk(full, base));
         else
-            out.push(path.relative(base, full));
+            out.push(repoRelative(base, full));
     }
     return out;
 }

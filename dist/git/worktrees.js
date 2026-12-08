@@ -152,3 +152,11 @@ export function gitState(cwd) {
     const status = git(["status", "--porcelain", "--", ":(top)", ":(top,exclude).orchid"]);
     return { commit, branch: branch === "HEAD" ? undefined : branch, clean: status === undefined ? undefined : status === "" };
 }
+/**
+ * `file` relative to `root`, with `/` on every OS: how a repository names its files (git
+ * pathspecs, globs, doc-map entries, PR bodies, the ledger). Never the OS separator, which on
+ * Windows is `\` and matches none of them.
+ */
+export function repoRelative(root, file) {
+    return path.relative(root, file).split(path.sep).join("/");
+}

@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
+import { posixShell, shellArgs } from "../shell/posix.js";
 function signalNumber(signal) {
     return { SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 }[signal] ?? 1;
 }
 export const exitCodeOf = (code, signal) => code ?? (signal ? 128 + signalNumber(signal) : 1);
-/** Run it in this process's shell, in its own process group so Ctrl-C reaches all of it. */
+/** Run it in this process's POSIX shell (src/shell/posix.ts), in its own process group so Ctrl-C reaches all of it. */
 export const localExec = {
     where: "here",
     run(command, o) {
@@ -12,11 +13,11 @@ export const localExec = {
         if (refused)
             return Promise.reject(new Error(refused));
         return new Promise((resolve) => {
-            const child = spawn(command, {
+            const env = { ...o.baseEnv, ...o.extraEnv };
+            const child = spawn(posixShell(env), shellArgs(command), {
                 cwd: o.cwd,
-                shell: true,
                 detached: process.platform !== "win32",
-                env: { ...o.baseEnv, ...o.extraEnv },
+                env,
                 stdio: ["ignore", "pipe", "pipe"],
             });
             if (child.pid)

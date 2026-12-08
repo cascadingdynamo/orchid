@@ -1,3 +1,4 @@
+import { repoRelative } from "../git/worktrees.js";
 import { execGit } from "../git/daemon-git.js";
 import { writeProtected } from "../authority/protected-write.js";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -276,7 +277,7 @@ export function writeAdoptDrafts(root, s) {
     const written = [];
     const put = (rel, text) => {
         writeFileSync(path.join(dir, rel), text);
-        written.push(path.relative(root, path.join(dir, rel)));
+        written.push(repoRelative(root, path.join(dir, rel)));
     };
     put("PLAN.md", adoptPlan(s));
     put(CONFIG_FILE, JSON.stringify(draftConfig(s), null, 2) + "\n");

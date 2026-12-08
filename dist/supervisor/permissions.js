@@ -2,7 +2,7 @@ import { tryReal } from "../authority/real-path.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialPath, destructiveCommand, editProblem, shellAuthorityProblem } from "../authority/index.js";
-import { expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
+import { expandPath, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
 import { gateMode } from "../config.js";
@@ -47,7 +47,7 @@ const startsWith = (words, prefix) => {
 function resolveTarget(target, cwd) {
     if (/[*?[\]{}$`]/.test(target))
         return undefined;
-    const t = target === "~" || target.startsWith("~/") ? homedir() + target.slice(1) : target;
+    const t = windowsPath(target === "~" || target.startsWith("~/") ? homedir() + target.slice(1) : target);
     if (path.isAbsolute(t))
         return t;
     return cwd ? cwd + path.sep + t : undefined;
