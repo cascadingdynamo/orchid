@@ -23,6 +23,28 @@ describe("dashboard hook guard", () => {
     expect(targetsDashboard("curl localhost:9001", [7420, 9001])).toBe(true);
   });
 
+  it("catches the other spellings of loopback: decimal, hex, octal, mapped IPv6, localhost names, [::] and 0", () => {
+    for (const t of [
+      "curl http://2130706433:7420/",
+      "curl http://0x7f000001:7420/",
+      "curl http://0177.0.0.1:7420/",
+      "curl 'http://[::ffff:7f00:1]:7420/'",
+      "curl 'http://[::ffff:127.0.0.1]:7420/'",
+      "curl http://localhost.:7420/",
+      "curl http://app.localhost:7420/",
+      "curl 'http://[::]:7420/'",
+      "curl 0:7420",
+      // The address and the port apart, joined at run time.
+      `node -e "const h='127.0.0.1', p=7420; fetch('http://'+h+':'+p)"`,
+      `python3 -c "import urllib.request as u; u.urlopen('http://%s:%d' % ('localhost', 7420))"`,
+    ]) {
+      expect(targetsDashboard(t, [7420]), t).toBe(true);
+    }
+    for (const t of ["exit 127 && echo 7420", "node -e 'const a=[]; a.push(7420)'", "curl http://127.0.0.1:17420/", "curl http://10.0.0.1:7420/"]) {
+      expect(targetsDashboard(t, [7420]), t).toBe(false);
+    }
+  });
+
   it("denies Bash and WebFetch aimed at the dashboard, including the port it recorded", async () => {
     const repo = tempRepo();
     const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
