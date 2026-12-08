@@ -504,7 +504,8 @@ describe("git writes the check judges as writes (#164)", () => {
   it("refuses each class for the orchestrator, restricted and not, without asking", () => {
     const { repo } = project();
     for (const raw of all) {
-      const command = raw.replaceAll("$R", repo);
+      // Written with forward slashes, as an agent in Git Bash must: an unquoted `\` is an escape there.
+      const command = raw.replaceAll("$R", bashPath(repo));
       for (const restricted of [false, true]) {
         const d = decidePermission("Bash", { command }, { root: repo, cwd: repo, restricted }, DEFAULT_CONFIG);
         expect(d, `${restricted ? "restricted " : ""}${command}`).toMatchObject({ allow: false });
@@ -517,7 +518,7 @@ describe("git writes the check judges as writes (#164)", () => {
   it("refuses each class for a worker, restricted and not", () => {
     const { repo, wt } = project();
     for (const raw of all) {
-      const command = raw.replaceAll("$R", repo);
+      const command = raw.replaceAll("$R", bashPath(repo));
       for (const restricted of [false, true]) {
         const d = decidePermission("Bash", { command }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt, restricted }, DEFAULT_CONFIG);
         expect(d, `${restricted ? "restricted " : ""}${command}`).toMatchObject({ allow: false });
@@ -528,7 +529,7 @@ describe("git writes the check judges as writes (#164)", () => {
 
   it("keeps ordinary git allowed", () => {
     const { repo, wt } = project();
-    const ordinary = ["git status", "git log --oneline -3", "git diff HEAD", "git commit -qm x", "git push origin HEAD", "git push -u origin HEAD", "git fetch origin", "git fetch origin main", `git -C ${wt} status`, "git --git-dir=.git log -1", "git log -1 --output=notes/log.txt", "git format-patch -o patches HEAD", "git archive -o out.tar HEAD", "git bundle create b.bundle HEAD", "git remote add up https://example.com/x.git", "git remote add up git@example.com:x.git", `git -c core.worktree=${wt} status`, "git clone https://example.com/x.git other",
+    const ordinary = ["git status", "git log --oneline -3", "git diff HEAD", "git commit -qm x", "git push origin HEAD", "git push -u origin HEAD", "git fetch origin", "git fetch origin main", `git -C ${bashPath(wt)} status`, `git -C "${wt}" status`, `git -C '${wt}' log -1`, "git --git-dir=.git log -1", "git log -1 --output=notes/log.txt", "git format-patch -o patches HEAD", "git archive -o out.tar HEAD", "git bundle create b.bundle HEAD", "git remote add up https://example.com/x.git", "git remote add up git@example.com:x.git", `git -c core.worktree=${bashPath(wt)} status`, `git -c "core.worktree=${wt}" status`, "git clone https://example.com/x.git other",
       // Spellings the review's fixes must still allow.
       "git clone --bran main --depth 1 https://example.com/x.git other", "git clone -c core.autocrlf=false https://example.com/x.git other", "git format-patch -qo patches HEAD", "git archive --format=tar --prefix=x/ -o out.tar HEAD", "git checkout-index -a --prefix=out/", "git push --force-with-lease origin HEAD", "git fetch --depth 1 origin main", "git log --stat -p -1", "git diff --output=notes/d.txt", "git config --type bool --get core.bare", "git push https://example.com/x.git HEAD",
       // Git's own options that point it nowhere new.
@@ -544,6 +545,42 @@ describe("git writes the check judges as writes (#164)", () => {
     for (const command of ["declare -x FOO=1", "typeset -r X=1", "set -euo pipefail", "set +a", "set -o pipefail"]) {
       expect(sh(command, "worker"), command).toBeUndefined();
       expect(sh(command, "orchestrator"), command).toBeUndefined();
+    }
+  });
+  // #180: Windows resolves a drive-relative path (`C:x`) against that drive's own current folder,
+  // which Orchid never sees; Git Bash turns an unquoted `C:\Users\x` into one, `C:Usersx`. A write
+  // there is refused on every OS, since the same words mean that on Windows.
+  it("refuses a git write to a drive-relative path, and an unquoted backslash path that becomes one", () => {
+    const { repo, wt } = project();
+    const unplaced = [
+      "git diff --output=C:x/.orchid/orchid.db",
+      "git diff --output=C:\\Users\\x\\.orchid\\orchid.db",
+      "git log -1 --output C:orchid.db",
+      "git archive -o C:out.tar HEAD",
+      "git format-patch -o C:patches HEAD",
+      "git format-patch --output-directory=C:\\x\\.orchid\\run HEAD",
+      "git fast-export --export-marks=C:marks HEAD",
+      "git -C C:x status",
+      "git -C C:\\Users\\x\\repo update-ref -d refs/heads/x",
+      "git --git-dir=C:x.git log -1",
+      "git --work-tree=C:x status",
+      "git --shallow-file C:shallow fetch --depth 1 origin",
+      "git init C:y",
+      "git clone . C:other",
+      "git worktree add C:w",
+      "git push C:\\x\\.orchid\\backup.git HEAD",
+      "git checkout-index -a --prefix=C:out/",
+      "git checkout HEAD -- C:x",
+      "git bundle create C:b.bundle HEAD",
+    ];
+    for (const command of unplaced) {
+      expect(shellAuthorityProblem(command, { kind: "orchestrator", root: repo, cwd: repo }), `orchestrator: ${command}`).toMatch(/drive-relative/);
+      expect(shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt }), `worker: ${command}`).toMatch(/drive-relative/);
+      expect(decidePermission("Bash", { command }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt, restricted: true }, DEFAULT_CONFIG), command).toMatchObject({ allow: false });
+    }
+    // Quoted, the backslashes stay; a commit message is no path.
+    for (const command of [`git diff --output="notes\\d.txt"`, "git commit -qm C:fix", "git log --grep=C:x -1"]) {
+      expect(shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt }), command).toBeUndefined();
     }
   });
 });
