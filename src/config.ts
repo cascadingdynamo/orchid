@@ -360,10 +360,11 @@ export const DEFAULT_CONFIG: OrchidConfig = {
     look: { pool: "test", patterns: [], maxWaitMinutes: 20 },
     test: {
       pool: "test",
-      patterns: ["npm test", "npm run test", "npx vitest", "vitest", "pnpm test", "yarn test", "pytest", "python -m pytest", "python3 -m pytest", "make test"],
+      patterns: ["npm test", "npm run test", "npx vitest", "vitest", "pnpm test", "yarn test", "pytest", "python -m pytest", "python3 -m pytest", "bun run test", "bun test", "make test", "make check"],
       maxWaitMinutes: 20,
     },
-    build: { pool: "heavy", patterns: ["npm run build", "pnpm build", "yarn build", "make build", "make"], minFreeMb: 2400, maxWaitMinutes: 20 },
+    // Known make targets only: a bare "make" prefix made `make deploy` and `make clean` builds, and evidence (#250).
+    build: { pool: "heavy", patterns: ["npm run build", "pnpm build", "yarn build", "make build"], minFreeMb: 2400, maxWaitMinutes: 20 },
   },
 };
 
@@ -628,7 +629,7 @@ export function configPaths(config: OrchidConfig): [string, string][] {
  * Gates added after the first block-mode projects, which stay in warn until a project sets them
  * itself, whatever its `enforcement` (Marc: "keep warn mode as the default for new gates").
  */
-export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments", "attribution"]);
+export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments", "attribution", "evidence_command"]);
 
 /**
  * Gates that block unless a project turns them down itself: deleting files needs the owner (Marc,

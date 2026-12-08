@@ -16,6 +16,7 @@ import { docAreas, touchedWithoutDocs } from "../docs/docs.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { regressionTestCheck } from "../bugs/bugs.js";
+import { evidenceCommandGate } from "./evidence-command.js";
 import type { Enforcement, OrchidConfig } from "../config.js";
 import { gitState, type GitState } from "../git/worktrees.js";
 import type { Ledger, Task } from "./ledger.js";
@@ -274,6 +275,8 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
           if (r) findings.push(r);
         };
         add(ratchetGate(ctx.ledger, config, task, state.commit));
+        // The evidence ran the project's test command, not just any command that passed.
+        add(evidenceCommandGate(ctx.ledger, config, task, state.commit, cwd));
         // Acceptance criteria in the spec map to tests this branch changed.
         add(acceptanceGate(ctx.ledger, task, task.plan_path ?? planPath(ctx.orchidDir, task.id), cwd));
         // Modularity and comment hygiene on what the branch adds.

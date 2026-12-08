@@ -11,9 +11,9 @@ import { modeText } from "../streams/usage-hold.js";
 import type { Shell } from "../update/update.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
-import { lockfileIn } from "./lockfile.js";
+import { lockfileConflict, lockfileIn, lockfileList } from "./lockfile.js";
 import { emptyDir } from "./empty-dir.js";
-import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
+import { defaultDomains, installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
 
@@ -266,7 +266,7 @@ export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
     out.push(naming ? { name: "Forge", level: "warn", blocking: false, detail: `${naming}. Until then Orchid won't land, merge, sync, release or start streams`, fix: `Set "forge": {"kind": ..., "host": ...} in ${CONFIG_FILE}.` } : { name: "Forge", level: "ok", detail: "named in the config" });
   }
   out.push(...githubLoginCheck(o, config));
-  out.push(...worktreeSetupCheck(root, config));
+  out.push(...worktreeSetupCheck(root, config), ...lockfileConflictCheck(root), ...networkCheck(root, config));
 
   const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings.includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
   out.push(
@@ -318,6 +318,19 @@ function worktreeSetupCheck(root: string, config: OrchidConfig): Check[] {
   const raw = JSON.parse(readFileSync(path.join(root, CONFIG_FILE), "utf8")) as Record<string, unknown>;
   if (!lock || "worktreeSetup" in raw) return [];
   return [{ name: "Worktree setup", level: "warn", detail: `${lock.file} is here but worktreeSetup is not set, so new stream worktrees start without packages`, fix: `Add "worktreeSetup": ["${lock.command}"] to ${CONFIG_FILE}.` }];
+}
+
+/** Two lockfiles that install differently: the first wins silently unless someone says so (#250). */
+function lockfileConflictCheck(root: string): Check[] {
+  const both = lockfileConflict(root);
+  if (!both) return [];
+  return [{ name: "Lockfiles", level: "warn", detail: `${lockfileList(both)} are both here and install differently; Orchid's default setup uses ${both[0]}`, fix: `Delete the lockfile you don't use, or set "worktreeSetup" in ${CONFIG_FILE} to the install you want.` }];
+}
+
+/** No registry the sandbox can name: agents get no network until the owner lists what they need (#250). */
+function networkCheck(root: string, config: OrchidConfig): Check[] {
+  if (config.agentSandbox.allowedDomains !== undefined || defaultDomains(root).length) return [];
+  return [{ name: "Network", level: "warn", detail: "no package registry Orchid recognises is here, so sandboxed agents can reach no host", fix: `List the hosts your builds download from in ${CONFIG_FILE}: "agentSandbox": { "allowedDomains": ["<host>"] }.` }];
 }
 
 export function runDoctor(o: DoctorOptions): Check[] {
