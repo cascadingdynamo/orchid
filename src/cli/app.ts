@@ -2207,7 +2207,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // The owner's own terminal or app menu only: an agent never gets the link, nor asks for one.
         if (isAgentEnv(deps.env)) throw new Error("Only the owner opens the dashboard signed in; agents cannot run `orchid dashboard --open`.");
         const { dashboardLinkFile, openDashboard, openInBrowser } = await import("../dashboard-link.js");
-        const opened = await openDashboard({ file: dashboardLinkFile(deps.env), openUrl: deps.openUrl ?? openInBrowser, waitMs: deps.dashboardWaitMs });
+        const file = dashboardLinkFile(deps.env);
+        // The link goes to the browser through a private page, never on a command line; the page goes once the link is used.
+        const openUrl = deps.openUrl ?? ((url: string) => openInBrowser(url, path.dirname(file), { until: () => !existsSync(file) }));
+        const opened = await openDashboard({ file, openUrl, waitMs: deps.dashboardWaitMs });
         if (!opened) throw new Error("No dashboard answered. Start Orchid with `orchid supervise --dashboard 7420`, then open it again.");
         deps.out("Opening the dashboard in your browser.");
         return;

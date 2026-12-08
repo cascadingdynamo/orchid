@@ -58,7 +58,11 @@ service whose output goes to the system journal, and agents can read the journal
   `orchid dashboard --open`, which you can also run yourself.
 - `orchid dashboard --open` reads the link from `~/.config/orchid/dashboard-link`; when there is
   no live link it asks the running dashboard for a new one, then opens your browser. It prints
-  nothing secret, and it refuses to run for an agent.
+  nothing secret, and it refuses to run for an agent. The link never goes on a command line,
+  where any program could read it: Orchid writes a small page only you can read into the same
+  folder, opens that file with `xdg-open`, `open` or `start`, and the page forwards your browser
+  to the link (it also shows a plain link, should a browser not forward). The page is deleted as
+  soon as the link is used, or after 30 seconds.
 - The link file is readable only by you and holds one line. It sits in Orchid's own folder:
   `~/.config/orchid` (`$XDG_CONFIG_HOME/orchid` when that is set; `%APPDATA%\orchid` on Windows).
   On Linux and macOS the folder is 0700 and the file 0600; on Windows Orchid sets both to your

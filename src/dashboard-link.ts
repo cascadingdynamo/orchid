@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ORCHID_ICON_SVG } from "./dashboard-icon.js";
@@ -56,8 +57,8 @@ export function readLiveLink(file: string, now = Date.now()): string | undefined
 export interface OpenOptions {
   /** The link file (default ~/.config/orchid/dashboard-link). */
   file: string;
-  /** Opens a URL in the browser. */
-  openUrl: (url: string) => void;
+  /** Opens a URL in the browser (openInBrowser). */
+  openUrl: (url: string) => void | Promise<void>;
   /** How long to wait for the running dashboard to write a new link. */
   waitMs?: number;
   pollMs?: number;
@@ -82,17 +83,86 @@ export async function openDashboard(o: OpenOptions): Promise<boolean> {
     if (!link) removeFile(linkRequestFile(o.file));
   }
   if (!link) return false;
-  o.openUrl(link);
+  await o.openUrl(link);
   return true;
 }
 
-/** Open a URL in the default browser: xdg-open, open, or start. The process is left to run on its own. */
-export function openInBrowser(url: string): void {
-  const [cmd, args] =
-    process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
-  const child = spawn(cmd, args as string[], { detached: true, stdio: "ignore", windowsHide: true });
+/** The program that opens a file in the default browser, and its arguments: xdg-open, open, or start. */
+export function browserCommand(target: string, platform: NodeJS.Platform = process.platform): [string, string[]] {
+  return platform === "darwin" ? ["open", [target]] : platform === "win32" ? ["cmd", ["/c", "start", "", target]] : ["xdg-open", [target]];
+}
+
+/** The page `--open` hands the browser: it forwards to the link at once, by meta refresh and by script, with a plain link if a browser blocks both. */
+export function redirectPage(url: string): string {
+  const attr = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  return [
+    "<!DOCTYPE html>",
+    '<meta charset="utf-8">',
+    '<meta name="referrer" content="no-referrer">',
+    `<meta http-equiv="refresh" content="0;url=${attr}">`,
+    "<title>Orchid dashboard</title>",
+    `<script>location.replace(${JSON.stringify(url).replace(/</g, "\\u003c")})</script>`,
+    `<p><a href="${attr}">Open the Orchid dashboard</a></p>`,
+    "",
+  ].join("\n");
+}
+
+export interface BrowserOptions {
+  /** Starts the browser on the page (default: browserCommand, detached). */
+  launch?: (target: string) => void;
+  /** True once the page has done its work (the link was used), so it can go early. */
+  until?: () => boolean;
+  /** How long the page stays at most. */
+  maxMs?: number;
+  pollMs?: number;
+}
+
+/** How long a forwarding page may stay before a later run sweeps it (a run that was killed). */
+const PAGE_MS = 2 * 60_000;
+
+/**
+ * Open a URL in the default browser without putting it on a command line, where any program on
+ * the machine can read it (/proc/<pid>/cmdline): write a page only you can read into `dir` (Orchid's
+ * private folder) that forwards to the URL, open that file, and delete it once `until` says the
+ * link was used, or after `maxMs`.
+ */
+export async function openInBrowser(url: string, dir: string, o: BrowserOptions = {}): Promise<void> {
+  sweepPages(dir);
+  const page = path.join(dir, `open-${randomBytes(12).toString("hex")}.html`);
+  writePrivateFile(page, redirectPage(url));
+  try {
+    (o.launch ?? launch)(page);
+    const until = Date.now() + (o.maxMs ?? 30_000);
+    while (Date.now() < until && !o.until?.()) await new Promise((r) => setTimeout(r, o.pollMs ?? 200));
+  } finally {
+    removeFile(page);
+  }
+}
+
+function launch(target: string): void {
+  const [cmd, args] = browserCommand(target);
+  const child = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true });
   child.on("error", () => {});
   child.unref();
+}
+
+/** Delete forwarding pages older than PAGE_MS. */
+function sweepPages(dir: string): void {
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const n of names) {
+    if (!/^open-[\w-]+\.html$/.test(n)) continue;
+    const f = path.join(dir, n);
+    try {
+      if (Date.now() - statSync(f).mtimeMs > PAGE_MS) removeFile(f);
+    } catch {
+      // Gone already.
+    }
+  }
 }
 
 /** Where the Linux app-menu entry goes: ~/.local/share/applications/orchid-dashboard.desktop (XDG_DATA_HOME). */
@@ -105,9 +175,10 @@ export function orchidCommand(orchidRoot: string): string[] {
   return [process.execPath, path.join(orchidRoot, "dist", "cli", "main.js")];
 }
 
-/** One argument of a desktop entry's Exec line, quoted as the freedesktop spec asks. */
+/** One argument of a desktop entry's Exec line, quoted as the freedesktop spec asks; `%` is `%%`, else it reads as a field code. */
 function execArg(a: string): string {
-  return /^[\w./:@+=-]+$/.test(a) ? a : `"${a.replace(/(["`$\\])/g, "\\$1")}"`;
+  const quoted = /^[\w./:@+=-]+$/.test(a) ? a : `"${a.replace(/(["`$\\])/g, "\\$1")}"`;
+  return quoted.replace(/%/g, "%%");
 }
 
 export interface LauncherOptions {

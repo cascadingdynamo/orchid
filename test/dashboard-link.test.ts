@@ -8,7 +8,8 @@ import { runAsOwner, startDaemon, type Daemon } from "../src/daemon.js";
 import type { Supervision } from "../src/authority/index.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
 import { tempDir, tempRepo } from "./helpers.js";
-import { installLauncher } from "../src/dashboard-link.js";
+import { browserCommand, installLauncher, launcherEntry, openInBrowser } from "../src/dashboard-link.js";
+import { readdirSync, statSync } from "node:fs";
 import { OWNER_TERMINAL_COMMANDS } from "../src/daemon/agent-call.js";
 
 const RUNNING: Supervision = { running: true, pid: 1, token: null, discord: true, at: "" };
@@ -154,5 +155,61 @@ describe("the app-menu launcher", () => {
     const icon = path.join(data, "icons", "orchid-dashboard.svg");
     expect(readFileSync(file, "utf8")).toContain(`Icon=${icon}\n`);
     expect(readFileSync(icon, "utf8")).toContain("<svg");
+  });
+});
+
+describe("opening the browser without the link on a command line", () => {
+  const link = "http://127.0.0.1:7420/?t=abc_DEF-1";
+
+  it("opens a private page that forwards to the link, then deletes it once the link is used", async () => {
+    const dir = tempDir();
+    const launched: string[] = [];
+    let seen = "";
+    let used = false;
+    const done = openInBrowser(link, dir, {
+      launch: (target) => {
+        launched.push(target);
+        seen = readFileSync(target, "utf8");
+        expect(statSync(target).mode & 0o777).toBe(process.platform === "win32" ? statSync(target).mode & 0o777 : 0o600);
+        setTimeout(() => (used = true), 30);
+      },
+      until: () => used,
+      pollMs: 10,
+    });
+    await done;
+    expect(launched).toHaveLength(1);
+    expect(launched[0]).not.toContain("?t=");
+    expect(path.dirname(launched[0]!)).toBe(dir);
+    expect(launched[0]).toMatch(/\.html$/);
+    // Forwards by meta refresh and by script, with a plain link if a browser blocks both.
+    expect(seen).toContain(`<meta http-equiv="refresh" content="0;url=${link}">`);
+    expect(seen).toContain(`location.replace(${JSON.stringify(link)})`);
+    expect(seen).toContain(`href="${link}"`);
+    expect(seen).toContain('<meta name="referrer" content="no-referrer">');
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("deletes the page after a while even when the link is never used, and sweeps pages a killed run left", async () => {
+    const dir = tempDir();
+    const old = path.join(dir, "open-stale.html");
+    await import("node:fs").then((fs) => {
+      fs.writeFileSync(old, "x");
+      const t = new Date(Date.now() - 10 * 60_000);
+      fs.utimesSync(old, t, t);
+    });
+    await openInBrowser(link, dir, { launch: () => {}, until: () => false, maxMs: 50, pollMs: 10 });
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("hands the page's path to xdg-open, open or start, never the link", () => {
+    expect(browserCommand("/c/o.html", "linux")).toEqual(["xdg-open", ["/c/o.html"]]);
+    expect(browserCommand("/c/o.html", "darwin")).toEqual(["open", ["/c/o.html"]]);
+    expect(browserCommand("C:\\o.html", "win32")).toEqual(["cmd", ["/c", "start", "", "C:\\o.html"]]);
+  });
+});
+
+describe("the launcher's Exec line", () => {
+  it("escapes % as %% so the app menu does not read it as a field code", () => {
+    expect(launcherEntry(["/opt/node", "/home/me/100%/dist/cli/main.js"], "/i.png")).toContain('Exec=/opt/node "/home/me/100%%/dist/cli/main.js" dashboard --open\n');
   });
 });
