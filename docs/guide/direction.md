@@ -32,9 +32,10 @@ A project's first plan comes from you, not from what Orchid finds in the repo
   are listed in the question as input, and the first is recommended);
 - what is out of scope (Orchid writes it under the purpose in ROADMAP.md and plans no work for it).
 
-A project that already has release goals is not asked. A project with no release goal that
-setup or adopt never asked, but whose ROADMAP.md or TODO.md has open sections, is asked once by
-the daemon instead, and never again whatever you do with those questions. From your answers the orchestrator
+A project that already has release goals is not asked. Nor is a project with no release goal
+that setup or adopt never asked: Orchid does not ask on its own. Its open ROADMAP.md or TODO.md
+sections stand for your intent, the orchestrator drafts from them, and each piece question below
+is your check. From your answers the orchestrator
 drafts the plan as pieces: release goals first, then the tasks under each
 (`orchid plan propose-goal` and `orchid plan propose-task`). Each piece is one question with
 three buttons, ⭐ **Accept**, **Change** and **Drop**, and a line saying why it recommends
@@ -58,10 +59,11 @@ refused when it is proposed; one whose question still can't be asked shows as fa
 them. `orchid plan` shows each piece and where it stands; the daemon applies your answers every
 minute (`orchid plan apply` does it now).
 
-An accepted task goes to the fix lane when it, its goal or your answer about the next release
-reads as a bug report ("Bug: ...", "fix the crash"), so a bug you asked to fix starts even when
-usage pacing opens only the fix lane. The orchestrator marks a task under such an answer that is
-not a fix with `--lane feature`. Orchid's own setup checks are never a task in front of your
+An accepted task goes to the fix lane when the orchestrator drafted it with `--lane fix`, or when
+its own wording or its goal reads as a bug report ("Bug: ...", "fix the crash on export"), so a
+bug you asked to fix starts even when usage pacing opens only the fix lane. Your answer about the
+next release does not decide the lane by itself, since one answer can ask for a fix and features:
+when it is a bug report, the orchestrator is told to pass `--lane fix` on the fix task only. Orchid's own setup checks are never a task in front of your
 request ([Bug reports go to the fix lane](../decisions/2026-12-08-bug-reports-go-to-the-fix-lane.md)).
 
 ## The roadmap view

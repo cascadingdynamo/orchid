@@ -373,7 +373,7 @@ function acceptInLedger(ledger: Ledger, p: Piece, q: Question, by: string): Piec
     ledger.logEvent("piece.skipped", { id: p.id, reason, question: q.id }, by);
     return { piece: next, outcome: "skipped", question: q.id, reason };
   }
-  const task = ledger.addTask({ id: p.task!, title: p.name, status: "planned", milestone: goal.name, lane: pieceLane(ledger, p, goal) });
+  const task = ledger.addTask({ id: p.task!, title: p.name, status: "planned", milestone: goal.name, lane: pieceLane(p, goal) });
   setFoundBy(ledger, task.id, "owner");
   recordServes(ledger, task.id, { kind: "goal", ref: goal.name }, by);
   const next = save(ledger, { ...p, status: "accepted" });
@@ -382,12 +382,13 @@ function acceptInLedger(ledger: Ledger, p: Piece, q: Question, by: string): Piec
 }
 
 /**
- * The lane of an accepted task piece (#241): the one the drafter chose, else fix when the task, its
- * goal or the owner's answer about the next release (which the first plan is drafted from) reads
- * as a bug report, else feature. A drafter marks a feature under a bug-fix answer with `--lane feature`.
+ * The lane of an accepted task piece (#241): the one the drafter chose, else fix when the task's own
+ * wording or its goal reads as a bug report, else feature. The owner's answer about the next release
+ * does not decide it: one answer can ask for a fix and features at once, so the first-plan prompt
+ * tells the drafter to pass `--lane fix` on the fix task instead (fix is opt-in).
  */
-export function pieceLane(ledger: Ledger, p: Piece, goal?: { name: string; text: string | null }): string {
-  return laneFor({ lane: p.lane, wording: [p.name, p.text, goal?.name, goal?.text, getIntent(ledger, "release")?.text] });
+export function pieceLane(p: Piece, goal?: { name: string; text: string | null }): string {
+  return laneFor({ lane: p.lane, wording: [p.name, p.text, goal?.name, goal?.text] });
 }
 
 function drop(ledger: Ledger, p: Piece, q: Question, by: string): PieceOutcome {

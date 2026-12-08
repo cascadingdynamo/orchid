@@ -187,7 +187,7 @@ describe("the plan, piece by piece (#97)", () => {
     }
   });
 
-  it("the daemon asks a goal-less project with an open roadmap the intent questions, once (#211)", async () => {
+  it("a goal-less project nobody asked is not asked by the daemon: its open roadmap sections are the owner's intent (#211, #285)", async () => {
     const { startDaemon } = await import("../../src/daemon.js");
     const repo = tempRepo();
     writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n\n## Parser\n\nParse.\n");
@@ -195,14 +195,32 @@ describe("the plan, piece by piece (#97)", () => {
     try {
       const ledger = daemon.projects[0]!.project.ledger;
       daemon.approvals();
-      const asked = ledger.listQuestions().filter((q) => q.agent_id?.startsWith("intent:"));
-      expect(asked.map((q) => q.agent_id)).toEqual(["intent:purpose", "intent:release", "intent:out-of-scope"]);
-      expect(asked[0]!.text).toMatch(/^What is app for, in one sentence\?/);
       daemon.approvals();
-      expect(ledger.listQuestions().filter((q) => q.agent_id?.startsWith("intent:"))).toHaveLength(3);
+      expect(ledger.listQuestions()).toEqual([]);
     } finally {
       await daemon.stop();
     }
+    // The orchestrator drafts pieces from those sections, waits for no answer, and each piece is the owner's check.
+    const prompt = (await orchid(repo, ["prompt"])).out;
+    expect(prompt).toContain("## The first plan");
+    expect(prompt).not.toMatch(/Wait for the owner's answers/);
+    expect(prompt).toMatch(/The open sections of ROADMAP\.md \(or TODO\.md\) stand for the owner's intent/);
+    expect(prompt).toMatch(/none is coming/);
+    expect(prompt).toMatch(/each piece question is the owner's check/);
+  });
+
+  it("the first plan waits only for intent questions that are open, never for ones cancelled or never asked (#211)", async () => {
+    const { firstPlanSection } = await import("../../src/orchestrator/prompt.js");
+    const { askIntent, foundInRepo } = await import("../../src/direction/intent.js");
+    const { paths, ledger } = project();
+    const root = paths.root;
+    expect(firstPlanSection(ledger, "orchid").join("\n")).not.toMatch(/Wait for/);
+    const asked = askIntent(ledger, "app", foundInRepo(root)).asked;
+    expect(firstPlanSection(ledger, "orchid").join("\n")).toMatch(/Wait for the owner's answers/);
+    for (const q of asked) ledger.cancelQuestion(q.id);
+    const text = firstPlanSection(ledger, "orchid").join("\n");
+    expect(text).not.toMatch(/Wait for/);
+    expect(text).toMatch(/stand for the owner's intent/);
   });
 
   it("a goal the owner dropped with goal drop frees its name: it can be proposed again as a new piece (#211)", () => {

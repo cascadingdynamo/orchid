@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
 import { setGoal } from "../../src/direction/goals.js";
-import { applyIntent, askIntent, askIntentOnce, foundInRepo, getIntent, intentTag } from "../../src/direction/intent.js";
+import { applyIntent, askIntent, foundInRepo, getIntent, intentTag } from "../../src/direction/intent.js";
 import { getPurpose } from "../../src/direction/purpose.js";
 import { tempDir, testLedger } from "../helpers.js";
 
@@ -48,38 +48,6 @@ describe("the owner's intent (#97)", () => {
     const other = project();
     other.ledger.setSetting("purpose", JSON.stringify({ sentence: "Be useful.", test: null, set_by: "owner", set_at: "2026-12-01T00:00:00Z" }));
     expect(askIntent(other.ledger, "X", foundInRepo(other.root)).asked.map((q) => q.agent_id)).toEqual(["intent:release", "intent:out-of-scope"]);
-  });
-
-  it("asks a goal-less project with open roadmap sections once, as setup would, and never again (#211)", () => {
-    const { root, ledger } = project();
-    writeFileSync(path.join(root, "ROADMAP.md"), "# Roadmap\n\n## Parser\n\nParse.\n");
-    const r = askIntentOnce(ledger, "Widgets", foundInRepo(root));
-    expect(r.asked.map((q) => q.agent_id)).toEqual(["intent:purpose", "intent:release", "intent:out-of-scope"]);
-    expect(r.asked[1]!.text).toContain('ROADMAP.md sections "Parser"');
-    // Once: even after the owner cancels the questions, the daemon does not ask again.
-    for (const q of r.asked) ledger.cancelQuestion(q.id);
-    expect(askIntentOnce(ledger, "Widgets", foundInRepo(root))).toMatchObject({ asked: [] });
-    expect(ledger.listQuestions()).toHaveLength(3);
-  });
-
-  it("does not ask once for a project with goals, one setup already asked, or one with no open roadmap section (#211)", () => {
-    const withGoal = project();
-    writeFileSync(path.join(withGoal.root, "ROADMAP.md"), "# Roadmap\n\n## Parser\n");
-    setGoal(withGoal.ledger, "M1", {}, { owner: true, actor: "owner" });
-    expect(askIntentOnce(withGoal.ledger, "X", foundInRepo(withGoal.root)).asked).toEqual([]);
-
-    const asked = project();
-    writeFileSync(path.join(asked.root, "ROADMAP.md"), "# Roadmap\n\n## Parser\n");
-    for (const q of askIntent(asked.ledger, "X", foundInRepo(asked.root)).asked) asked.ledger.cancelQuestion(q.id);
-    expect(askIntentOnce(asked.ledger, "X", foundInRepo(asked.root)).asked).toEqual([]);
-    expect(asked.ledger.listQuestions()).toHaveLength(3);
-
-    const done = project();
-    writeFileSync(path.join(done.root, "ROADMAP.md"), "# Roadmap\n\n## Parser ✅\n");
-    expect(askIntentOnce(done.ledger, "X", foundInRepo(done.root)).asked).toEqual([]);
-    // A roadmap that gains an open section later is asked then.
-    writeFileSync(path.join(done.root, "ROADMAP.md"), "# Roadmap\n\n## Parser ✅\n\n## Export\n");
-    expect(askIntentOnce(done.ledger, "X", foundInRepo(done.root)).asked).toHaveLength(3);
   });
 
   it("applies only the owner's answers: the purpose is set, the release kept, and out of scope written under the purpose", () => {

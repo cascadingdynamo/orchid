@@ -253,14 +253,24 @@ export function firstPlanSection(ledger: Ledger, cmd: string): string[] {
   // A bug-fix request is the owner's first work (#241): it goes to the fix lane, and nothing of Orchid's own comes before it.
   if (release && isBugReport(release.text)) {
     lines.push(
-      "- The owner's answer is a bug report. Draft the fix as the first goal and task: accepted, its tasks go to the fix lane, which starts even",
-      `  when usage pacing opens only the fix lane. Mark a task under it that is not a fix with \`--lane feature\`. Put nothing before the fix:`,
+      "- The owner's answer is a bug report. Draft the fix first, and pass `--lane fix` on the task that fixes it: the fix lane starts even when",
+      "  usage pacing opens only the fix lane. Pass it only on the fix: any other task the answer asks for stays in the feature lane. Put nothing before the fix:",
       "  Orchid's own setup checks (doctor, tests, docs check, health baseline) are no task and no dependency; the fix's checks cover them.",
     );
   }
   if (!release && waiting.some((q) => q.agent_id === intentTag("release"))) {
     lines.push("", `Wait for the owner's answers (questions ${waiting.map((q) => `#${q.id}`).join(", ")}) before drafting; do other work meanwhile.`);
     return lines;
+  }
+  // No answer about the next release, and none awaited (a project setup or adopt never asked, #211):
+  // Orchid does not ask (#285). The open roadmap sections are the owner's intent, and the piece
+  // questions below are where the owner checks the plan.
+  if (!release) {
+    lines.push(
+      "",
+      "The open sections of ROADMAP.md (or TODO.md) stand for the owner's intent: there is no answer about the next release, and",
+      "none is coming. Draft from those sections, keeping to what they say, and ask nothing first; each piece question is the owner's check.",
+    );
   }
   lines.push(
     "",

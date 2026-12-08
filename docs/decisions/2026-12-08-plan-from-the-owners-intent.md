@@ -53,15 +53,19 @@ owner accepts one by one? That would reverse [Roadmap tasks an agent adds start
 planned](2026-12-04-roadmap-tasks-an-agent-adds-start-planned.md), so it is not changed here:
 such tasks still start planned. It waits for the owner's call.
 
-## Amended 2026-12-08: goal-less projects are asked once; a dropped goal frees its name (#211)
+## Amended 2026-12-08: goal-less projects are not asked; a dropped goal frees its name (#211)
 
 - A project with no release goal that setup or adopt never asked (an existing one from before
-  #97) planned from its ROADMAP.md sections with no word from the owner, and nothing ever asked
-  it. The daemon's approvals pass now asks the three intent questions once for such a project
-  when ROADMAP.md or TODO.md has an open section. Once means once per project (a kv flag): a
-  project asked before, by setup, adopt or an earlier pass, is not asked again, even if the owner
-  cancelled those questions. A project with goals, or with no open section, is not asked; a
-  roadmap that gains an open section later is.
+  #97) has open ROADMAP.md or TODO.md sections and no answer from the owner. The daemon does not
+  ask it the intent questions. Under the owner-interaction principle the owner approved in #285
+  (owner authority does not require constant owner involvement: no avoidable questions, nothing
+  waits on the owner unless a boundary requires it), a fresh set of questions here would only
+  restate what the roadmap the owner wrote already says. Instead those open sections stand for
+  the owner's intent: the first-plan prompt tells the orchestrator so, to draft pieces from them
+  keeping to what they say, and to ask and wait for nothing first. The piece questions (Accept,
+  Change or Drop, one per goal and task) are the owner's check, so nothing becomes a goal or a
+  task without the owner's yes. The prompt waits only for intent questions that are open: never
+  for ones that were never asked or were cancelled. Setup and adopt still ask as before.
 - A goal piece the owner accepted kept the goal's name after the owner dropped the goal with
   `goal drop`, so the goal could not be proposed again. An accepted piece whose goal is no longer
   set now lets go of its name: proposing it again starts a new draft, in a new place in the

@@ -1,5 +1,5 @@
 ---
-description: A task whose source is a bug report (its wording, a bug or security label, a reproduced bug, or a bug-fix answer about the next release) goes to the fix lane wherever it is made, unless a lane was chosen; Orchid's own adopt checks are never a task in front of the owner's first request (#241).
+description: A task whose source is a bug report (its own wording, a bug label, a reproduced bug, or the drafter's --lane fix under a bug-fix answer) goes to the fix lane wherever it is made, unless a lane was chosen; the wording test is narrow; Orchid's own adopt checks are never a task in front of the owner's first request (#241).
 topic: lane fix feature bug report classification adopt pacing first request
 status: active
 areas: all
@@ -17,17 +17,23 @@ neither could start, and after 40 minutes no worker had run. Plain Claude Code f
 
 - **One rule for the lane** (`laneFor` in src/streams/lane.ts). A lane someone chose (`--lane`, a
   `lane:<x>` label) stands. Otherwise a task is fix work when it serves a reproduced bug
-  (`--serves bug:<proof>`), carries a `bug`, `regression` or `security` label, or its wording
-  reads as a bug report: a line starting "Bug:", "bug report", or fixing a bug, crash, regression
-  or defect. The wording test is narrow on purpose: "Debug view" or "bug tracker" stays a feature.
+  (`--serves bug:<proof>`), carries a bug label (`bug`, `type: bug`, `kind/bug`, `kind:bug`,
+  `bugfix`, `defect`, `crash`, `regression`, `security`), or its wording reads as a bug report: a
+  heading or prefix ("Bug report:", "Bug:", "Bugfix:", "Hotfix", "Regression:", "Fix:",
+  "fix(scope):", "Fixes #N", "Crash on/when ..." at the start), "is a bug report", or fixing a
+  bug, crash, regression or defect. The wording test is narrow on purpose, because a wrong fix
+  jumps usage pacing while a missed one only waits in the feature lane until a label or
+  `--lane fix` puts it right. A noun phrase that only names a bug stays a feature: "Add bug report
+  template", "Show fixed bugs in the release notes", "Add a 'fix crash' button", "Debug view",
+  "bug tracker". A table test pins 58 titles.
 - **Every place that makes a task uses it**: `orchid task add` (no longer defaulting to feature),
   an accepted plan piece, an issue the sync takes in, and work Orchid files itself
   (`addFoundTask`).
-- **Plan pieces read the owner's request too.** An accepted task piece is fix work when it, its
-  goal, or the owner's answer about the next release reads as a bug report, since the first plan
-  is drafted from that answer. A drafter marks a task under a bug-fix answer that is not a fix with
-  `orchid plan propose-task --lane feature`. When the answer is a bug report, the orchestrator's
-  prompt says so and says to put nothing before the fix.
+- **Plan pieces: fix is opt-in.** An accepted task piece is fix work when its own wording or its
+  goal reads as a bug report, or the drafter passed `orchid plan propose-task --lane fix`. The
+  owner's answer about the next release does not decide it, since one answer can ask for a fix
+  and features at once. When that answer is a bug report, the orchestrator's prompt says so, says
+  to pass `--lane fix` on the fix task only, and to put nothing before the fix.
 - **Adopt's checks are not a gate.** Since [Plan from the owner's intent](2026-12-08-plan-from-the-owners-intent.md)
   adopt drafts no "Adopt Orchid" phase, so nothing turns its checks (doctor, tests, docs check,
   health baseline) into a task the owner's request depends on. The checks stay the owner's steps
@@ -39,6 +45,10 @@ neither could start, and after 40 minutes no worker had run. Plain Claude Code f
 
 ## Consequences
 
-A request that mixes a bug fix with features ("fix the crash and add dark mode") makes every task
-of that first plan a fix unless the drafter passes `--lane feature` for the features. That errs
-toward starting the owner's work under pacing, which is the failure #241 reported.
+A request that mixes a bug fix with features ("Fix the crash on export and add dark mode and a
+plugin store") puts only the task drafted with `--lane fix` in the fix lane; "Plugin browser
+panel" and "Dark mode" stay features. If the drafter forgets `--lane fix` and the task's wording
+is not a bug report, the fix waits in the feature lane like any feature: a safe miss, put right
+with a lane label or by drafting it again. An earlier draft of this decision read the owner's
+answer for every task, which made every task of a mixed plan a fix; the review of #282 reversed
+that.

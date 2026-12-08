@@ -75,7 +75,7 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     ]);
   });
 
-  it("plan pieces: a task from a bug-report intent, goal or wording is accepted into the fix lane; --lane feature stands", () => {
+  it("plan pieces: a task is a fix by its own wording, its goal or the drafter's --lane fix, never by the owner's answer alone", () => {
     const repo = tempRepo();
     const p = testProject(repo);
     const ledger = p.ledger;
@@ -84,8 +84,9 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     ledger.answerQuestion(ledger.listQuestions().find((q) => q.agent_id === "intent:release")!.id, BUG_INTENT, OWNER);
     applyIntent(ledger, path.join(repo, "ROADMAP.md"), "approvals");
     proposeGoal(ledger, { name: "Correct counts" }, "orchestrator");
-    proposeTask(ledger, { task: "T1", title: "tally counts lines, words, characters correctly", goal: "Correct counts" }, "orchestrator");
-    proposeTask(ledger, { task: "T2", title: "A --json flag", goal: "Correct counts", lane: "feature" }, "orchestrator");
+    // The prompt tells the drafter to pass --lane fix on the fix task; the answer alone decides nothing.
+    proposeTask(ledger, { task: "T1", title: "tally counts lines, words, characters correctly", goal: "Correct counts", lane: "fix" }, "orchestrator");
+    proposeTask(ledger, { task: "T2", title: "A --json flag", goal: "Correct counts" }, "orchestrator");
     askPieces(ledger);
     answerPiece(ledger, goalPieceId("Correct counts"), "Accept");
     applyPieces(ledger, paths, "approvals");
@@ -117,6 +118,36 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     other.close();
   });
 
+  it("a mixed answer (a bug fix and features) puts only the task drafted with --lane fix in the fix lane", async () => {
+    const MIXED = "Fix the crash on export and add dark mode and a plugin store";
+    const repo = tempRepo();
+    const p = testProject(repo);
+    const ledger = p.ledger;
+    const paths = { orchidDir: p.paths.dir, root: repo, roadmap: "ROADMAP.md" };
+    askIntent(ledger, "editor", foundInRepo(repo));
+    ledger.answerQuestion(ledger.listQuestions().find((q) => q.agent_id === "intent:release")!.id, MIXED, OWNER);
+    applyIntent(ledger, path.join(repo, "ROADMAP.md"), "approvals");
+    p.close();
+    // The prompt names the bug report and says to pass --lane fix on the fix task.
+    const prompt = (await orchid(repo, ["prompt"])).out;
+    expect(prompt).toMatch(/The owner's answer is a bug report/);
+    expect(prompt).toMatch(/--lane fix/);
+    expect(prompt).not.toMatch(/--lane feature/);
+    const q = testProject(repo);
+    proposeGoal(q.ledger, { name: "v0.2", servesPurpose: "x" }, "orchestrator");
+    proposeTask(q.ledger, { task: "X1", title: "Export no longer crashes on long clips", goal: "v0.2", lane: "fix" }, "orchestrator");
+    proposeTask(q.ledger, { task: "D1", title: "Dark mode", goal: "v0.2" }, "orchestrator");
+    proposeTask(q.ledger, { task: "P1", title: "Plugin browser panel", goal: "v0.2" }, "orchestrator");
+    askPieces(q.ledger);
+    answerPiece(q.ledger, goalPieceId("v0.2"), "Accept");
+    applyPieces(q.ledger, paths, "approvals");
+    askPieces(q.ledger);
+    for (const id of ["X1", "D1", "P1"]) answerPiece(q.ledger, taskPieceId(id), "Accept");
+    applyPieces(q.ledger, paths, "approvals");
+    expect(["X1", "D1", "P1"].map((id) => q.ledger.getTask(id)!.lane)).toEqual(["fix", "feature", "feature"]);
+    q.close();
+  });
+
   it("the #107 pilot: adopt, a bug-report intent at 88% under default pacing, starts a fix stream with nothing in front of it", async () => {
     const repo = tempRepo();
     writeFileSync(path.join(repo, "SPEC.md"), "# Bug: tally counts a trailing newline as a word\n");
@@ -137,7 +168,7 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     // When nothing can start, the orchestrator says why and promises no worker (with #232).
     expect(prompt).toMatch(/Don't promise to start a worker then/);
     await orchid(repo, ["plan", "propose-goal", "Correct counts", "--serves-purpose", "counts people trust"], AGENT);
-    await orchid(repo, ["plan", "propose-task", "T1", "tally counts lines, words, characters correctly", "--goal", "Correct counts"], AGENT);
+    await orchid(repo, ["plan", "propose-task", "T1", "tally counts lines, words, characters correctly", "--goal", "Correct counts", "--lane", "fix"], AGENT);
     p = testProject(repo);
     answerPiece(p.ledger, goalPieceId("Correct counts"), "Accept");
     p.close();

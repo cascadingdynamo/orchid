@@ -119,7 +119,7 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
     .requiredOption("--goal <name>", "the goal it serves")
     .option("--text <text>", "what it does, in a line")
     .option("--why <line>", "why you recommend accepting it, in a line")
-    .option("--lane <lane>", "fix or feature (default: fix when it, its goal or the owner's answer about the next release is a bug report)")
+    .option("--lane <lane>", "fix or feature (default: fix when its own wording or its goal is a bug report, else feature)")
     .action((id: string, title: string, opts: { goal: string; text?: string; why?: string; lane?: string }) => {
       const ledger = ctx.open().ledger;
       drafter();

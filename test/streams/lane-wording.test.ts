@@ -1,0 +1,88 @@
+import { describe, expect, it } from "vitest";
+import { hasBugLabel, isBugReport, laneFor } from "../../src/streams/lane.js";
+
+/**
+ * #241 review: the wording test reads a bug report from a heading or prefix, or from fixing a bug,
+ * crash, regression or defect. A noun phrase that only mentions bugs (a bug report template, a
+ * crash reporter, fixed bugs in the notes) is a feature. Misses are safe: a missed fix waits in the
+ * feature lane, and labels or `--lane fix` put it right; a wrong fix jumps usage pacing.
+ */
+const TITLES: [string, "fix" | "feature"][] = [
+  ["Fix the crash when opening an empty project", "fix"],
+  ["Bug: tally counts words wrong", "fix"],
+  ["Fix bug in parser", "fix"],
+  ["Fix the counting bug", "fix"],
+  ["Fixes #12: export crashes on Windows", "fix"],
+  ["Fix login redirect loop", "feature"],
+  ["Fix flaky test in merge suite", "feature"],
+  ["Fix typo in README", "feature"],
+  ["Fix memory leak in watcher", "feature"],
+  ["Fix off-by-one in timeline ruler", "feature"],
+  ["Crash on startup with no config", "fix"],
+  ["App crashes when the window is resized", "feature"],
+  ["Regression: undo no longer restores deleted clips", "fix"],
+  ["Timeline scroll jumps after zoom (regression from v0.4)", "feature"],
+  ["Null pointer when the project has no tracks", "feature"],
+  ["Exception thrown in save dialog", "feature"],
+  ["Wrong total in the usage report", "feature"],
+  ["Broken link in docs", "feature"],
+  ["Security: tokens logged in plain text", "feature"],
+  ["Patch XSS in the dashboard", "feature"],
+  ["Add a debug view for the ledger", "feature"],
+  ["Integrate with the bug tracker", "feature"],
+  ["Add bug report template", "feature"],
+  ["Write a bug report form for the app", "feature"],
+  ["Bug report button in the help menu", "feature"],
+  ["Add crash reporter", "feature"],
+  ["Add crash reporting to the updater", "feature"],
+  ["Build a fix-it wizard", "feature"],
+  ["Fix the layout of the settings page to add dark mode", "feature"],
+  ["Add dark mode", "feature"],
+  ["Refactor the stream module", "feature"],
+  ["Document the bug triage process", "feature"],
+  ["Fixed bugs list in the changelog", "feature"],
+  ["Show fixed bugs in the release notes", "feature"],
+  ["Fix: Tooltip covers the play button", "fix"],
+  ["fix(timeline): playhead drifts", "fix"],
+  ["Prevent the crash on Windows paths", "feature"],
+  ["Handle crash recovery in the editor", "feature"],
+  ["Bugfix: audio desync after seek", "fix"],
+  ["Fix regressions found in the v0.3 audit", "fix"],
+  ["Fix all lint errors", "feature"],
+  ["Debug: log the socket handshake", "feature"],
+  ["Investigate why tests are slow", "feature"],
+  ["Fix the bug that the parser drops the last line", "fix"],
+  ["Fix the CSV export so commas in fields no longer break rows", "feature"],
+  ["Make sure the release fixes the defect list", "feature"],
+  ["Hotfix for the installer", "fix"],
+  ["SPEC.md is a bug report. Fix the bug it describes, with a test, and commit your work.", "fix"],
+  ["Fix the bug it describes", "fix"],
+  ["Add regression tests for the parser", "feature"],
+  ["Write a regression test suite", "feature"],
+  ["Fix regression test flakiness", "feature"],
+  ["Fix test for crash handler", "feature"],
+  ["Fixing a typo bug", "fix"],
+  ["Implement fix for issue #44", "feature"],
+  ["Fix the bug report form layout", "feature"],
+  ["Add a 'fix crash' button", "feature"],
+  ["Crash dashboard: show crash counts per version", "feature"],
+];
+
+describe("the lane's wording test reads bug reports narrowly (#241)", () => {
+  it("classifies the reviewer's 58 titles", () => {
+    expect(TITLES).toHaveLength(58);
+    const got = TITLES.map(([t]) => [t, laneFor({ wording: [t] })]);
+    expect(got).toEqual(TITLES);
+  });
+
+  it("counts a bug report only as a heading, a prefix or 'is a bug report'", () => {
+    for (const t of ["Bug report: export drops the last frame", "## Bug report\n\nExport drops frames", "Bug: wrong count", "> Bug: wrong count", "The attached file is a bug report.", "Hotfix: installer path", "Regression: seek", "Fixes #7", "Crash when saving"]) expect(isBugReport(t), t).toBe(true);
+    for (const t of ["Add a bug report template", "Bug report button", "List fixed bugs", "Crash reporter", "Debug view", "Open the bug tracker"]) expect(isBugReport(t), t).toBe(false);
+  });
+
+  it("reads bug labels, including kind:bug, bugfix, defect and crash", () => {
+    for (const l of ["bug", "Bug", "type: bug", "type:bug", "kind/bug", "kind:bug", "bugfix", "defect", "crash", "regression", "security"]) expect(hasBugLabel([l]), l).toBe(true);
+    for (const l of ["enhancement", "debug", "bug-tracker", "crash-reporter"]) expect(hasBugLabel([l]), l).toBe(false);
+    expect(laneFor({ lane: "feature", labels: ["bug"] })).toBe("feature");
+  });
+});
