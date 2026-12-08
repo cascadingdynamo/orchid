@@ -58,6 +58,12 @@ refused when it is proposed; one whose question still can't be asked shows as fa
 them. `orchid plan` shows each piece and where it stands; the daemon applies your answers every
 minute (`orchid plan apply` does it now).
 
+An accepted task goes to the fix lane when it, its goal or your answer about the next release
+reads as a bug report ("Bug: ...", "fix the crash"), so a bug you asked to fix starts even when
+usage pacing opens only the fix lane. The orchestrator marks a task under such an answer that is
+not a fix with `--lane feature`. Orchid's own setup checks are never a task in front of your
+request ([Bug reports go to the fix lane](../decisions/2026-12-08-bug-reports-go-to-the-fix-lane.md)).
+
 ## The roadmap view
 
 `orchid roadmap` prints the direction: the purpose, each release goal with how it serves the

@@ -119,10 +119,11 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
     .requiredOption("--goal <name>", "the goal it serves")
     .option("--text <text>", "what it does, in a line")
     .option("--why <line>", "why you recommend accepting it, in a line")
-    .action((id: string, title: string, opts: { goal: string; text?: string; why?: string }) => {
+    .option("--lane <lane>", "fix or feature (default: fix when it, its goal or the owner's answer about the next release is a bug report)")
+    .action((id: string, title: string, opts: { goal: string; text?: string; why?: string; lane?: string }) => {
       const ledger = ctx.open().ledger;
       drafter();
-      const p = proposeTask(ledger, { task: id, title, goal: opts.goal, text: opts.text, why: opts.why }, who().actor);
+      const p = proposeTask(ledger, { task: id, title, goal: opts.goal, text: opts.text, why: opts.why, lane: opts.lane }, who().actor);
       const out = asked(ledger, p, `the task ${id} "${p.name}" for the goal "${p.goal}"`);
       ctx.refresh();
       deps.out(out);

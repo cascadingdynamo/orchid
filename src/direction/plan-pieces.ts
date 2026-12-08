@@ -5,6 +5,7 @@ import { draftPlan } from "../ledger/plans.js";
 import { getGoal, goalKey, NEXT_RELEASE, setGoal } from "./goals.js";
 import { getIntent } from "./intent.js";
 import { getPurpose, shortPurpose } from "./purpose.js";
+import { laneFor } from "../streams/lane.js";
 import { recordServes, setFoundBy } from "./record.js";
 
 /**
@@ -48,6 +49,8 @@ export interface Piece {
   goal?: string;
   /** A task: the id it gets once accepted. */
   task?: string;
+  /** A task: the lane the drafter chose. Unset, it is decided on accept (`pieceLane`). */
+  lane?: string;
   /** Why the drafter recommends accepting it. */
   why?: string | null;
   status: PieceStatus;
@@ -176,7 +179,7 @@ export function proposeGoal(ledger: Ledger, input: { name: string; text?: string
 }
 
 /** Propose a task piece under a goal that is proposed or set. */
-export function proposeTask(ledger: Ledger, input: { task: string; title: string; goal: string; text?: string; why?: string }, by: string): Piece {
+export function proposeTask(ledger: Ledger, input: { task: string; title: string; goal: string; text?: string; why?: string; lane?: string }, by: string): Piece {
   const task = input.task.trim();
   const title = input.title.trim();
   if (!task || !title) throw new Error("A task needs an id and a title.");
@@ -199,6 +202,7 @@ export function proposeTask(ledger: Ledger, input: { task: string; title: string
     text: clean(input.text),
     goal: goal?.name ?? goalPiece!.name,
     task,
+    ...(input.lane?.trim() ? { lane: input.lane.trim() } : {}),
     why: clean(input.why),
     status: "draft",
     by,
@@ -369,12 +373,21 @@ function acceptInLedger(ledger: Ledger, p: Piece, q: Question, by: string): Piec
     ledger.logEvent("piece.skipped", { id: p.id, reason, question: q.id }, by);
     return { piece: next, outcome: "skipped", question: q.id, reason };
   }
-  const task = ledger.addTask({ id: p.task!, title: p.name, status: "planned", milestone: goal.name });
+  const task = ledger.addTask({ id: p.task!, title: p.name, status: "planned", milestone: goal.name, lane: pieceLane(ledger, p, goal) });
   setFoundBy(ledger, task.id, "owner");
   recordServes(ledger, task.id, { kind: "goal", ref: goal.name }, by);
   const next = save(ledger, { ...p, status: "accepted" });
   ledger.logEvent("piece.accepted", { id: p.id, kind: "task", task: task.id, goal: goal.name, question: q.id, answered_at: q.answered_at }, by);
   return { piece: next, outcome: "accepted", question: q.id };
+}
+
+/**
+ * The lane of an accepted task piece (#241): the one the drafter chose, else fix when the task, its
+ * goal or the owner's answer about the next release (which the first plan is drafted from) reads
+ * as a bug report, else feature. A drafter marks a feature under a bug-fix answer with `--lane feature`.
+ */
+export function pieceLane(ledger: Ledger, p: Piece, goal?: { name: string; text: string | null }): string {
+  return laneFor({ lane: p.lane, wording: [p.name, p.text, goal?.name, goal?.text, getIntent(ledger, "release")?.text] });
 }
 
 function drop(ledger: Ledger, p: Piece, q: Question, by: string): PieceOutcome {

@@ -53,6 +53,7 @@ import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree 
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
+import { laneFor } from "../streams/lane.js";
 import { usageLines } from "../streams/usage.js";
 import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
 import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
@@ -713,7 +714,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--ref <roadmapRef>", "roadmap section this task comes from")
     .option("--depends <ids>", "comma-separated task ids", list)
     .option("--owner <agentId>")
-    .option("--lane <lane>", "fix or feature", "feature")
+    .option("--lane <lane>", "fix or feature (default: fix for a bug report, else feature)")
     .addOption(new Option("--severity <severity>").choices(SEVERITIES))
     .option("--priority <n>", "higher runs sooner within its lane", parseIntStrict)
     .option("--parent <id>", "the task this one follows up")
@@ -735,7 +736,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const agent = me().kind !== "owner";
       // An agent's task goes where admission says (inbox, or planned roadmap work); it never picks ready.
       if (agent && opts.status && opts.status !== "inbox") requireOwner(me(), "task.status");
-      const idleInbox = agent && idleHolds(open().ledger, opts.lane === "fix");
+      // With no --lane, a bug report is fix work (#241): its title, or --serves bug:<proof>.
+      const lane = laneFor({ lane: opts.lane, wording: [title], serves: typeof opts.serves === "string" && opts.serves.startsWith("bug:") ? { kind: "bug" } : undefined });
+      const idleInbox = agent && idleHolds(open().ledger, lane === "fix");
       let status = (opts.status as TaskStatus | undefined) ?? (agent ? (opts.ref ? "planned" : "inbox") : "ready");
       let stream: string | undefined = opts.stream;
       if (!stream && opts.area) {
@@ -778,7 +781,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         depends_on: opts.depends,
         owner_agent: opts.owner,
         status,
-        lane: opts.lane,
+        lane,
         severity: opts.severity as Severity | undefined,
         priority: opts.priority,
         parent,

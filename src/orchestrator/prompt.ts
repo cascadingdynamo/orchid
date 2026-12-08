@@ -9,6 +9,7 @@ import { prRequired } from "../streams/merge.js";
 import { idleState, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
 import { listGoals } from "../direction/goals.js";
 import { getIntent, intentTag } from "../direction/intent.js";
+import { isBugReport } from "../streams/lane.js";
 import { listPieces } from "../direction/plan-pieces.js";
 import { getPurpose } from "../direction/purpose.js";
 import type { Ledger } from "../ledger/ledger.js";
@@ -249,6 +250,14 @@ export function firstPlanSection(ledger: Ledger, cmd: string): string[] {
   lines.push(`- Purpose: ${purpose ? purpose.sentence : "not set yet"}.`);
   lines.push(`- The owner's answer about the next release: ${release ? release.text : "not given yet"}.`);
   if (out) lines.push(`- Out of scope (plan no work for it): ${out.text}.`);
+  // A bug-fix request is the owner's first work (#241): it goes to the fix lane, and nothing of Orchid's own comes before it.
+  if (release && isBugReport(release.text)) {
+    lines.push(
+      "- The owner's answer is a bug report. Draft the fix as the first goal and task: accepted, its tasks go to the fix lane, which starts even",
+      `  when usage pacing opens only the fix lane. Mark a task under it that is not a fix with \`--lane feature\`. Put nothing before the fix:`,
+      "  Orchid's own setup checks (doctor, tests, docs check, health baseline) are no task and no dependency; the fix's checks cover them.",
+    );
+  }
   if (!release && waiting.some((q) => q.agent_id === intentTag("release"))) {
     lines.push("", `Wait for the owner's answers (questions ${waiting.map((q) => `#${q.id}`).join(", ")}) before drafting; do other work meanwhile.`);
     return lines;

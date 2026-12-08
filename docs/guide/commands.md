@@ -196,6 +196,7 @@ orchid reconcile
 orchid agent register --role worker --task T1 --worktree ../wt-a --branch feat/a [--pid N]
 orchid agent update <id> --status done --summary "merged"
 orchid task add T1 "Build the parser" --ref "Phase 2" [--lane fix] [--severity critical] [--area src/parser]
+                           # no --lane: fix for a bug report ("Bug: ...", "fix the crash"), else feature
 orchid task promote T1     # owner: inbox -> planned (files a GitHub issue if github is set)
 orchid task ready T1       # planned -> ready: checks .orchid/plans/T1.md
 orchid task done T1        # verifying -> done: needs a passing orchid run on the head commit
