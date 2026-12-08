@@ -1,5 +1,5 @@
 import Database from "../db/sqlite.js";
-import { changeable, normalizeQuestion, noteable, planAsk, tookRecommendation } from "./questions.js";
+import { changeable, normalizeQuestion, noteable, planAsk, RepeatRefused, tookRecommendation } from "./questions.js";
 import { requireOwner } from "../authority/index.js";
 import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
@@ -60,6 +60,13 @@ export class Ledger {
         const by = noteOwnerWrite(this.file, what);
         if (by)
             this.event("authority.owner_applied", { what, interaction: by.id, via: by.via }, "supervisor");
+    }
+    /**
+     * An owner decision made outside a question, such as an inbox card's Promote or Drop: recorded
+     * the way an answer is (authority.owner_applied, with the Discord interaction that asked for it).
+     */
+    ownerApplied(what) {
+        this.ownerWrote(what);
     }
     // ---- agents -------------------------------------------------------------
     registerAgent(input) {
@@ -207,8 +214,22 @@ export class Ledger {
      */
     ask(input) {
         const q = normalizeQuestion(input, Date.parse(this.ts()));
-        return this.db.transaction(() => {
-            const plan = planAsk(q, this.listQuestions(), input.text);
+        let refused;
+        const planned = () => {
+            try {
+                return planAsk(q, this.listQuestions(), input.text);
+            }
+            catch (err) {
+                if (!(err instanceof RepeatRefused))
+                    throw err;
+                refused = err;
+                return undefined;
+            }
+        };
+        const result = this.db.transaction(() => {
+            const plan = planned();
+            if (!plan)
+                return undefined;
             if (plan.do === "same")
                 return { question: this.getQuestion(plan.id), outcome: "same" };
             const action = q.action ? JSON.stringify(q.action) : null;
@@ -228,6 +249,12 @@ export class Ledger {
             this.event("question.asked", { question });
             return { question, outcome: "new" };
         })();
+        if (result)
+            return result;
+        // A refused repeat is counted for the owner-load measure (#285 F7), then refused.
+        const r = refused;
+        this.event("question.repeat_refused", { id: r.id, how: r.how, subject: r.subject, asker: q.agent_id ?? null });
+        throw r;
     }
     /** The owner answers (src/authority): anyone else is refused here, whatever path they came by. */
     answerQuestion(id, answer, by) {

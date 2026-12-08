@@ -229,11 +229,69 @@ function asker(agentId) {
     return agentId ?? "orchestrator";
 }
 /**
+ * A question refused because the owner already answered it: it restates the answered question by
+ * number, or it asks the same decision (same subject, kind, options and much the same words) again.
+ */
+export class RepeatRefused extends Error {
+    id;
+    answer;
+    how;
+    subject;
+    constructor(id, answer, how, subject) {
+        super(how === "restates"
+            ? `Refused: question #${id} is already answered ("${answer.slice(0, 120)}"). Act on that answer. If something changed since, ask a new question that says what changed, without restating #${id}.`
+            : `Refused: #${id} already settled this (${subject}): "${answer.slice(0, 120)}". Act on that answer and cite it. If something changed since, ask again starting with "Changed since #${id}: <what changed>."`);
+        this.id = id;
+        this.answer = answer;
+        this.how = how;
+        this.subject = subject;
+        this.name = "RepeatRefused";
+    }
+}
+/**
+ * Orchid's escalation cards that the diagnoser's report replaces (#285 F3): a task's heal card
+ * ("heal:T7"). No gate reads its answer (it goes to the orchestrator), so a report asked with the
+ * same subject updates it in place instead of adding a second card for the same escalation.
+ */
+const SHARED_CARDS = ["heal:"];
+const sharedCard = (subject) => !!subject && SHARED_CARDS.some((p) => subject.startsWith(p));
+/** "Changed since #7: ...": the asker says what changed since the answered question #7. */
+function changedSince(text) {
+    return [...text.matchAll(/\bchanged since #(\d+)\b/gi)].map((m) => Number(m[1]));
+}
+const sameOptions = (a = [], b = []) => a.length === b.length && a.every((o) => b.some((x) => x.toLowerCase() === o.toLowerCase()));
+/**
+ * An answered question a new one repeats (#285 F2): only the asker's own kind of question, never
+ * Orchid's tagged ones (an approval for one command, one terminal invocation, one landing SHA,
+ * one ratchet exception) or an action question (one press runs a command once), and only when
+ * the scope and circumstances are equivalent: the same subject, kind and options, much the same
+ * words, and the owner's own answer. Across askers: a fresh worker repeating the orchestrator's
+ * answered question is the same decision.
+ */
+function answeredRepeat(q, tagged, existing) {
+    if (!q.subject || tagged || q.kind === "action")
+        return undefined;
+    const changed = changedSince(q.text);
+    return [...existing].reverse().find((x) => x.status === "answered" &&
+        x.answered_by === "owner" &&
+        x.subject === q.subject &&
+        !isTagged(x.agent_id) &&
+        x.kind === q.kind &&
+        sameOptions(x.options, q.options) &&
+        !changed.includes(x.id) &&
+        similarText(x.text, q.text));
+}
+/** Orchid's own questions ("approval:T7", "supervisor") are keyed by their tag already. */
+function isTagged(agentId) {
+    return !!agentId && (agentId.includes(":") || agentId === "supervisor");
+}
+/**
  * The rule for one question per decision, applied by the ledger to every new question:
  * 1. Restating an open question by number ("Question #7: ...") updates #7.
  * 2. Restating an answered one is refused: act on the answer instead of asking again.
  * 3. An open question with the same subject is the same decision: it is updated.
- * 4. An open question from the same asker in much the same words is kept, and no new one is made.
+ * 4. An answered question it repeats (answeredRepeat) is refused with the earlier answer.
+ * 5. An open question from the same asker in much the same words is kept, and no new one is made.
  */
 export function planAsk(q, existing, rawText = q.text) {
     // Only the asker's own questions are updated: an agent restating or reusing the subject of one
@@ -245,19 +303,21 @@ export function planAsk(q, existing, rawText = q.text) {
             continue;
         if (ref.status === "open")
             return { do: "update", id, why: `it restates #${id}` };
-        if (ref.status === "answered") {
-            throw new Error(`Refused: question #${id} is already answered ("${(ref.answer ?? "").slice(0, 120)}"). Act on that answer. If something changed since, ask a new question that says what changed, without restating #${id}.`);
-        }
+        if (ref.status === "answered")
+            throw new RepeatRefused(id, ref.answer ?? "", "restates", ref.subject);
     }
     const open = existing.filter((x) => x.status === "open");
     if (q.subject) {
-        const same = open.find((x) => x.subject === q.subject && mine(x));
+        const same = open.find((x) => x.subject === q.subject && (mine(x) || sharedCard(x.subject)));
         if (same)
             return { do: "update", id: same.id, why: `it has the same subject (${q.subject})` };
     }
     // Orchid's own questions ("approval:T7", "supervisor") are keyed by their tag already, and
     // differ only in a task id or a number; word likeness would merge different decisions.
-    const tagged = !!q.agent_id && (q.agent_id.includes(":") || q.agent_id === "supervisor");
+    const tagged = isTagged(q.agent_id);
+    const settled = answeredRepeat({ text: q.text, subject: q.subject, kind: q.kind ?? "confirm", options: q.options ?? [] }, tagged, existing);
+    if (settled)
+        throw new RepeatRefused(settled.id, settled.answer ?? "", "subject", settled.subject);
     const similar = tagged ? undefined : open.find((x) => asker(x.agent_id) === asker(q.agent_id) && similarText(x.text, q.text));
     if (similar)
         return { do: "same", id: similar.id };
@@ -297,6 +357,45 @@ export function questionTaskId(q, agentTask) {
     if (i > 0)
         return TASK_TAGS.includes(q.agent_id.slice(0, i)) ? q.agent_id.slice(i + 1) : undefined;
     return agentTask(q.agent_id) ?? undefined;
+}
+/**
+ * Orchid's questions that hold no work while they wait: an update offer, a skill proposal or
+ * retirement, an archive request, a decision merge, a maintenance poll.
+ */
+const QUIET_TAGS = ["orchid-update:", "skill-proposal:", "archive:", "decision-merge:", "maintenance-poll:"];
+/**
+ * Whether a question that waited `questionReminderMinutes` pings the owner (#285 F5): by the
+ * impact and urgency of the work it holds, from the question's own fields. A poll or a quiet tag
+ * holds nothing. A question about a task holds it, unless the task is finished or minor. Without
+ * a task, Orchid's own questions hold work by their tag (a landing, a command approval, the first
+ * plan, a release), and an agent's holds what its --unblocks says. A question that does not ping
+ * still stays in Waiting on you.
+ */
+export function reminderPings(q, held) {
+    if (q.kind === "poll")
+        return false;
+    if (q.agent_id && QUIET_TAGS.some((t) => q.agent_id.startsWith(t)))
+        return false;
+    if (held)
+        return held.status !== "done" && held.status !== "dropped" && held.severity !== "minor";
+    if (isTagged(q.agent_id))
+        return true;
+    return !!q.unblocks;
+}
+/**
+ * The tasks an open question holds (#285 F6): the question is their one notice, so a blocked
+ * task with its own open question is not listed or announced a second time.
+ */
+export function tasksWithOpenQuestion(questions, agentTask) {
+    const held = new Set();
+    for (const q of questions) {
+        if (q.status !== "open")
+            continue;
+        const id = questionTaskId(q, agentTask);
+        if (id)
+            held.add(id);
+    }
+    return held;
 }
 /** Whether an answered question is still inside its change window. */
 export function changeable(q, windowMs, now) {

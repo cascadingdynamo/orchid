@@ -90,9 +90,10 @@ export function recordCantReproduce(ledger, task, why, actor, ownerFiled) {
             agent_id: reproTag(task.id),
             kind: "choose",
             text: `The verifier could not reproduce issue #${task.issue} (${task.title}): ${why}`,
-            options: ["Work on it anyway", "Drop it", "I'll add detail to the issue"],
-            recommend: "I'll add detail to the issue",
-            why: "A fresh agent could not see the problem from the issue, so more detail is the likeliest way to a real fix.",
+            // An outcome Orchid carries out is recommended; adding detail stays the owner's option (#285 F4).
+            options: ["Re-plan from the finding", "Work on it anyway", "Drop it", "I'll add detail to the issue"],
+            recommend: "Re-plan from the finding",
+            why: "The verifier's finding says what it saw; a plan built on it either finds the problem or shows it is already fixed, without waiting on you.",
         });
         ledger.updateTask(task.id, { status: "blocked" });
         return { dropped: false, question: q.id };
