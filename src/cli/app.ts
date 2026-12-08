@@ -31,7 +31,8 @@ import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../ledger/reconcile.js";
 import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES, type AgentRole, type AgentStatus, type TaskStatus } from "../ledger/schema.js";
 import { renderStateMarkdown } from "../ledger/state.js";
-import { gateMode, loadConfig, type OrchidConfig } from "../config.js";
+import { ConfigError, gateMode, loadConfig, type OrchidConfig } from "../config.js";
+import { EXIT_CONFIG, SetupProblem } from "../setup/setup-problem.js";
 import { describeFailedSetup, describeSetupTimeout, EXIT_SETUP_FAILED, prepareWorktree, streamWorktreeFor, type PrepareOutcome } from "../streams/prepare.js";
 import { HANDLERS, type HookName } from "../hooks/handlers.js";
 import { initProject } from "../init.js";
@@ -1786,6 +1787,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     });
 
   let hookExit = 0;
+  /** Set when `orchid supervise` runs its daemon here: a setup problem then exits EXIT_CONFIG, which nothing restarts. */
+  let supervising = false;
 
   program
     .command("run [kind] [command...]")
@@ -2477,6 +2480,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         });
         return;
       }
+      supervising = true;
       const { startDaemon, loadProjects } = await import("../daemon.js");
       // The private folder this Orchid uses and its sandbox denies, for the owner's commands to use too (#188).
       const { clearRunningUserDir, recordRunningUserDir } = await import("../setup/env.js");
@@ -2497,7 +2501,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const env = withOrchidEnv(deps.env);
         const need = (k: string) => {
           const v = env[k];
-          if (!v) throw new Error(`Missing ${k}. Run orchid setup --discord, or start with --no-discord.`);
+          if (!v) throw new SetupProblem(`Missing ${k}. Run orchid setup --discord, or start with --no-discord.`);
           return v;
         };
         const { DiscordJsChatClient } = await import("../discord/discordjs.js");
@@ -2603,6 +2607,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return r.code;
     }
     deps.err(`orchid: ${(err as Error).message}`);
+    // A setup problem (a bad secrets file, a bad config, missing Discord values) stops Orchid for
+    // good: a restart would only repeat it (src/setup/setup-problem.ts).
+    if (supervising && (err instanceof SetupProblem || err instanceof ConfigError)) {
+      (await import("../setup/env.js")).clearRunningUserDir(deps.home);
+      deps.err(`Orchid stopped (exit ${EXIT_CONFIG}, a setup problem): fix the above, then start Orchid again.`);
+      return EXIT_CONFIG;
+    }
     return 1;
   } finally {
     project?.close();

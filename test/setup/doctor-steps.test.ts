@@ -97,3 +97,24 @@ describe.skipIf(process.platform === "win32")("orchid doctor with gh on PATH and
     });
   }
 });
+
+// #303 review, round 4 (N5): `orchid supervise` stops on a bad secrets file with EXIT_CONFIG, which
+// the keeper does not restart and a service unit's RestartPreventExitStatus=78 stops systemd restarting.
+describe.skipIf(process.platform === "win32")("orchid supervise on a bad secrets file", () => {
+  it("exits with EXIT_CONFIG and the secrets file's message", async () => {
+    const { EXIT_CONFIG } = await import("../../src/setup/setup-problem.js");
+    const file = path.join(tempDir(), "orchid", ".env");
+    mkdirSync(file, { recursive: true });
+    const err: string[] = [];
+    const code = await runCli(["supervise", "--no-keeper", "--no-discord"], { cwd: tempRepo(), env: { ORCHID_ENV_FILE: file, PATH: process.env.PATH }, home: tempDir(), out: () => {}, err: (s) => err.push(s), echoRuns: false });
+    expect(code).toBe(EXIT_CONFIG);
+    expect(err.join("\n")).toContain("Orchid reads its secrets only from a regular file");
+    expect(err.join("\n")).toContain("Orchid stopped");
+  });
+
+  it("a plain error still exits 1, for the keeper to restart", async () => {
+    const err: string[] = [];
+    const code = await runCli(["supervise", "--no-keeper", "--no-discord", "--projects", path.join(tempDir(), "missing.json")], { cwd: tempRepo(), env: { PATH: process.env.PATH }, home: tempDir(), out: () => {}, err: (s) => err.push(s), echoRuns: false });
+    expect(code).toBe(1);
+  });
+});

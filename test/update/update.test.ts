@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyReady, restoreLedgerBackups, runKeeper } from "../../src/update/keeper.js";
 import { applyUpdate, describePlan, planUpdate, readUpdateState, realShell, RESTART_CODE, writeUpdateState, type Shell } from "../../src/update/update.js";
+import { EXIT_CONFIG } from "../../src/setup/setup-problem.js";
 import { claudeVersionProblem, compareVersions, parseClaudeVersion } from "../../src/update/versions.js";
 import { runCli } from "../../src/cli/app.js";
 import { git, tempDir } from "../helpers.js";
@@ -118,6 +119,20 @@ describe("orchid update", () => {
 });
 
 describe("keeper", () => {
+  // #303 review, round 4 (N5): a setup problem (a bad secrets file) is not a crash to restart.
+  it("stops, without restarting, when Orchid exits on a setup problem", async () => {
+    const c = checkout();
+    const exits = [1, EXIT_CONFIG, 0];
+    const logs: string[] = [];
+    let spawned = 0;
+    const code = await runKeeper({ spawnChild: async () => (spawned++, exits.shift()!), shell: shell().s, root: c.root, env: c.env, log: (t) => logs.push(t) });
+    expect(code).toBe(EXIT_CONFIG);
+    expect(spawned).toBe(2);
+    expect(logs.join("\n")).toContain("Orchid exited with 1; restarting (1).");
+    expect(logs.join("\n")).toContain("Orchid stopped on a setup problem");
+    expect(logs.join("\n")).not.toContain("restarting (2)");
+  });
+
   it("applies a ready update on a restart exit, and rolls back a version that dies at once", async () => {
     const c = checkout();
     const from = git(c.root, "rev-parse", "HEAD");

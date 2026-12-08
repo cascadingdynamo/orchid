@@ -4,6 +4,7 @@ import path from "node:path";
 import { osProcessProbe, type ProcessProbe } from "../jobs/process-probe.js";
 import { orchidEnvFile, orchidPrivateDirs, orchidUserDir, runningUserDirRecord, secretsFolderIsOrchids, type RunningRecord } from "./user-paths.js";
 import { makePrivateFolder, readPrivateFile, writePrivateFile } from "./private-file.js";
+import { SetupProblem } from "./setup-problem.js";
 
 /** The one writer and reader of Orchid's private files: src/setup/private-file.ts. */
 export { makePrivateFolder, readPrivateFile, writePrivateFile, type CommandResult, type PrivateFileOptions, type PrivateRead } from "./private-file.js";
@@ -83,7 +84,7 @@ export function parseEnv(text: string): Record<string, string> {
 export function readEnvFile(file: string): Record<string, string> {
   const read = readPrivateFile(file);
   if (read.state === "none") return {};
-  if (read.state === "bad") throw new Error(`${read.reason}. Orchid reads its secrets only from a regular file of yours. Move it out of the way, then run \`orchid setup\` to save them again.`);
+  if (read.state === "bad") throw new SetupProblem(`${read.reason}. Orchid reads its secrets only from a regular file of yours. Move it out of the way, then run \`orchid setup\` to save them again.`);
   // Never a torn mix of two bodies: this read fails, and the next one (the next forge call, the next start) reads it again.
   if (read.state === "changing") throw new Error(`${read.reason}; Orchid did not use it. Try again in a moment.`);
   return parseEnv(read.text);

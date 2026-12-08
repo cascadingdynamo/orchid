@@ -19,6 +19,32 @@ that only touches the plugin reloads plugins in idle sessions without a restart
 Claude Code's version is logged at every launch. `claudeCode.minVersion` or
 `claudeCode.pinVersion` stop the supervisor on a version you have not tested.
 
+## Crashes and setup problems
+
+When the daemon exits with an error and no update is in flight, the keeper starts it again, up
+to five times in a row. A setup problem that only you can fix is different: a secrets file Orchid
+must not read (a symlink, a named pipe or a folder where the file should be), a config that does
+not load, or missing Discord values. The daemon prints what is wrong and exits with code 78
+(`EX_CONFIG`), and the keeper stops instead of restarting it. Fix it, then start Orchid again.
+
+### Running Orchid as a service
+
+A service manager restarts on its own rules. For a systemd unit with `Restart=on-failure`, add
+`RestartPreventExitStatus=78` under `[Service]`, so systemd doesn't restart Orchid on a setup
+problem every `RestartSec`:
+
+```ini
+[Service]
+ExecStart=/path/to/orchid supervise
+Restart=on-failure
+RestartPreventExitStatus=78
+```
+
+`systemctl --user status orchid` then shows the unit as failed with status 78, and
+`journalctl --user -u orchid` has the message. On macOS, a launchd job with
+`KeepAlive` set to `SuccessfulExit: false` restarts on every non-zero exit, 78 included, with no
+way to exclude one code; leave `KeepAlive` off, or check the log when it keeps restarting.
+
 ## Which version, and how you hear about it
 
 Updates follow release tags, not main: `orchid update` moves to the newest `v*` tag on
