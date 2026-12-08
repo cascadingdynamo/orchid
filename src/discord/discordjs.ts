@@ -47,6 +47,9 @@ import { guildAccessMessage } from "./invite.js";
 import { RETIRED_TAGS } from "./forum-tags.js";
 import { ATTACHMENT_CAP } from "./attachments.js";
 
+/** Messages Orchid posts ping no one unless a caller names who (see send's `mention`). */
+const NO_PINGS = { parse: [] as never[] };
+
 /** A message's files, for ChatMessage. */
 function attachmentsOf(message: { attachments?: Map<string, { id: string; name: string; size: number; url: string; contentType: string | null }> }): { attachments?: ChatAttachment[] } {
   const list = [...(message.attachments?.values() ?? [])].map((a) => ({ id: a.id, name: a.name, size: a.size, url: a.url, ...(a.contentType ? { contentType: a.contentType } : {}) }));
@@ -213,10 +216,13 @@ export class DiscordJsChatClient implements ChatClient {
     return channel;
   }
 
-  async send(channelId: string, content: string, options?: { replyTo?: string }): Promise<{ id: string }> {
+  async send(channelId: string, content: string, options?: { replyTo?: string; mention?: string[] }): Promise<{ id: string }> {
     const channel = await this.textChannel(channelId);
+    // Only the users named in `mention` are pinged: text that quotes a file name or an agent's
+    // words never pings @everyone, a role or a user by accident.
+    const allowedMentions = { parse: [], users: options?.mention ?? [], repliedUser: false };
     const sent = await channel.send(
-      options?.replyTo ? { content, reply: { messageReference: options.replyTo, failIfNotExists: false }, allowedMentions: { repliedUser: false } } : content,
+      options?.replyTo ? { content, reply: { messageReference: options.replyTo, failIfNotExists: false }, allowedMentions } : { content, allowedMentions },
     );
     return { id: sent.id };
   }
@@ -261,7 +267,7 @@ export class DiscordJsChatClient implements ChatClient {
   }
 
   async sendWithButtons(channelId: string, content: string, buttons: Button[]): Promise<{ id: string }> {
-    const sent = await (await this.textChannel(channelId)).send({ content, components: rows(buttons) });
+    const sent = await (await this.textChannel(channelId)).send({ content, components: rows(buttons), allowedMentions: NO_PINGS });
     return { id: sent.id };
   }
 
@@ -269,7 +275,7 @@ export class DiscordJsChatClient implements ChatClient {
     const channel = await this.textChannel(channelId);
     if (!("messages" in channel)) throw new Error(`Channel ${channelId} has no messages`);
     const message = await channel.messages.fetch(messageId);
-    await message.edit(buttons ? { content, components: rows(buttons) } : { content });
+    await message.edit(buttons ? { content, components: rows(buttons), allowedMentions: NO_PINGS } : { content, allowedMentions: NO_PINGS });
   }
 
   async pinMessage(channelId: string, messageId: string): Promise<void> {
@@ -374,7 +380,7 @@ export class DiscordJsChatClient implements ChatClient {
       .setCustomId(select.id)
       .setPlaceholder(select.placeholder)
       .addOptions(select.options.slice(0, 25).map((o) => ({ label: o.slice(0, 100), value: o.slice(0, 100) })));
-    const sent = await (await this.textChannel(channelId)).send({ content, components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)] });
+    const sent = await (await this.textChannel(channelId)).send({ content, components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)], allowedMentions: NO_PINGS });
     return { id: sent.id };
   }
 
@@ -510,7 +516,7 @@ export class DiscordJsChatClient implements ChatClient {
               if (e.footer) b.setFooter({ text: e.footer.slice(0, 2048) });
               return b;
             });
-            const body = { content: text ? text.slice(0, 2000) : undefined, embeds: pages.slice(0, 1) };
+            const body = { content: text ? text.slice(0, 2000) : undefined, embeds: pages.slice(0, 1), allowedMentions: NO_PINGS };
             if (deferred) {
               await deferred;
               await interaction.editReply(body);
@@ -657,7 +663,7 @@ export class DiscordJsChatClient implements ChatClient {
   }
 
   async postInThread(threadId: string, content: string): Promise<void> {
-    await (await this.thread(threadId)).send(content);
+    await (await this.thread(threadId)).send({ content, allowedMentions: NO_PINGS });
   }
 
   async setPostArchived(threadId: string, archived: boolean): Promise<void> {

@@ -13,6 +13,12 @@ import { Ledger, type Task } from "../../src/ledger/ledger.js";
 import { GENERATED_ROADMAP, roadmapPhase, roadmapSection } from "../../src/ledger/plans.js";
 import { git, tempRepo, testLedger } from "../helpers.js";
 import { afterMerged } from "../../src/streams/merge.js";
+import { setGoal } from "../../src/direction/goals.js";
+
+/** The owner made both phases release goals: only goals become milestones and epics (#97). */
+function phaseGoals(ledger: Ledger) {
+  for (const phase of ["Phase 1: Parser", "Phase 2: Web"]) setGoal(ledger, phase, {}, { owner: true, actor: "owner" });
+}
 
 const ROADMAP = `# Roadmap
 
@@ -46,6 +52,7 @@ function passed(ledger: Ledger, task: string, sha = "abcdef1234567890") {
 }
 
 function seed(ledger: Ledger) {
+  phaseGoals(ledger);
   ledger.addStream({ id: "parser", branch: "orchid/parser" });
   ledger.addTask({ id: "T1", title: "Tokenizer", status: "planned", roadmap_ref: "Tokenizer", stream_id: "parser" });
   ledger.addTask({ id: "T2", title: "Error messages", status: "planned", roadmap_ref: "Error messages", stream_id: "parser" });
@@ -273,6 +280,24 @@ describe("GitHub as the record", () => {
     expect(gh.posted.some((c) => c.number === n && c.body.startsWith("Seen again"))).toBe(true);
   });
 
+  it("makes no milestone or epic for a phase or milestone the owner has not made a goal (#97)", async () => {
+    const { ledger, config, gh } = setup({}, {});
+    ledger.addTask({ id: "T1", title: "Tokenizer", status: "planned", roadmap_ref: "Tokenizer" });
+    ledger.addTask({ id: "T3", title: "Login page", status: "planned", milestone: "Phase 2: Web" });
+    ledger.addTask({ id: "I1", title: "Dark mode", status: "inbox", milestone: "Next release" });
+    const r = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
+    expect(r.created.sort()).toEqual(["I1", "T1", "T3"]);
+    expect(r.milestones).toEqual([]);
+    expect(r.epics).toEqual([]);
+    expect(gh.milestones).toEqual([]);
+    expect(ledger.getTask("T1")!.milestone).toBeNull();
+    // Once the owner sets the goal, its milestone and epic follow.
+    setGoal(ledger, "Phase 2: Web", {}, { owner: true, actor: "owner" });
+    const again = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
+    expect(again.milestones).toEqual(["Phase 2: Web"]);
+    expect(again.epics).toEqual(["Phase 2: Web"]);
+  });
+
   it("mirrors tasks onto the Projects board", async () => {
     const { ledger, config, gh } = setup();
     seed(ledger);
@@ -453,6 +478,7 @@ describe("orchid github, roadmap and adr commands", () => {
   it("renders ROADMAP.md, and next stops reading it for gaps", async () => {
     const dir = repo({ github: { repo: "me/app" } });
     const gh = new FakeIssueSource();
+    await orchid(dir, ["goal", "set", "Phase 1: Parser"], gh);
     await orchid(dir, ["task", "add", "T1", "Tokenizer", "--ref", "Tokenizer", "--status", "planned"], gh);
     await orchid(dir, ["issues", "sync"], gh);
     const r = await orchid(dir, ["roadmap", "render", "--write"], gh);
@@ -467,6 +493,7 @@ describe("orchid github, roadmap and adr commands", () => {
   it("previews a sync with --dry-run or github.dryRun, changing nothing", async () => {
     const dir = repo({ github: { repo: "me/app", dryRun: true } });
     const gh = new FakeIssueSource();
+    await orchid(dir, ["goal", "set", "Phase 1: Parser"], gh);
     await orchid(dir, ["task", "add", "T1", "Tokenizer", "--ref", "Tokenizer", "--status", "planned"], gh);
     const r = await orchid(dir, ["issues", "sync"], gh);
     expect(r.out).toContain("Dry run: nothing was changed");

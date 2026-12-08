@@ -5,6 +5,8 @@ import { pipeline } from "node:stream/promises";
 import { guildAccessMessage } from "./invite.js";
 import { RETIRED_TAGS } from "./forum-tags.js";
 import { ATTACHMENT_CAP } from "./attachments.js";
+/** Messages Orchid posts ping no one unless a caller names who (see send's `mention`). */
+const NO_PINGS = { parse: [] };
 /** A message's files, for ChatMessage. */
 function attachmentsOf(message) {
     const list = [...(message.attachments?.values() ?? [])].map((a) => ({ id: a.id, name: a.name, size: a.size, url: a.url, ...(a.contentType ? { contentType: a.contentType } : {}) }));
@@ -151,7 +153,10 @@ export class DiscordJsChatClient {
     }
     async send(channelId, content, options) {
         const channel = await this.textChannel(channelId);
-        const sent = await channel.send(options?.replyTo ? { content, reply: { messageReference: options.replyTo, failIfNotExists: false }, allowedMentions: { repliedUser: false } } : content);
+        // Only the users named in `mention` are pinged: text that quotes a file name or an agent's
+        // words never pings @everyone, a role or a user by accident.
+        const allowedMentions = { parse: [], users: options?.mention ?? [], repliedUser: false };
+        const sent = await channel.send(options?.replyTo ? { content, reply: { messageReference: options.replyTo, failIfNotExists: false }, allowedMentions } : { content, allowedMentions });
         return { id: sent.id };
     }
     messageUrl(channelId, messageId) {
@@ -190,7 +195,7 @@ export class DiscordJsChatClient {
         return { id: sent.id };
     }
     async sendWithButtons(channelId, content, buttons) {
-        const sent = await (await this.textChannel(channelId)).send({ content, components: rows(buttons) });
+        const sent = await (await this.textChannel(channelId)).send({ content, components: rows(buttons), allowedMentions: NO_PINGS });
         return { id: sent.id };
     }
     async editMessage(channelId, messageId, content, buttons) {
@@ -198,7 +203,7 @@ export class DiscordJsChatClient {
         if (!("messages" in channel))
             throw new Error(`Channel ${channelId} has no messages`);
         const message = await channel.messages.fetch(messageId);
-        await message.edit(buttons ? { content, components: rows(buttons) } : { content });
+        await message.edit(buttons ? { content, components: rows(buttons), allowedMentions: NO_PINGS } : { content, allowedMentions: NO_PINGS });
     }
     async pinMessage(channelId, messageId) {
         const channel = await this.textChannel(channelId);
@@ -304,7 +309,7 @@ export class DiscordJsChatClient {
             .setCustomId(select.id)
             .setPlaceholder(select.placeholder)
             .addOptions(select.options.slice(0, 25).map((o) => ({ label: o.slice(0, 100), value: o.slice(0, 100) })));
-        const sent = await (await this.textChannel(channelId)).send({ content, components: [new ActionRowBuilder().addComponents(menu)] });
+        const sent = await (await this.textChannel(channelId)).send({ content, components: [new ActionRowBuilder().addComponents(menu)], allowedMentions: NO_PINGS });
         return { id: sent.id };
     }
     onSelect(handler) {
@@ -442,7 +447,7 @@ export class DiscordJsChatClient {
                             b.setFooter({ text: e.footer.slice(0, 2048) });
                         return b;
                     });
-                    const body = { content: text ? text.slice(0, 2000) : undefined, embeds: pages.slice(0, 1) };
+                    const body = { content: text ? text.slice(0, 2000) : undefined, embeds: pages.slice(0, 1), allowedMentions: NO_PINGS };
                     if (deferred) {
                         await deferred;
                         await interaction.editReply(body);
@@ -588,7 +593,7 @@ export class DiscordJsChatClient {
         await hook.send({ content, username: name.slice(0, 80), threadId, allowedMentions: { parse: [] } });
     }
     async postInThread(threadId, content) {
-        await (await this.thread(threadId)).send(content);
+        await (await this.thread(threadId)).send({ content, allowedMentions: NO_PINGS });
     }
     async setPostArchived(threadId, archived) {
         const thread = await this.thread(threadId);

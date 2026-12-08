@@ -77,7 +77,7 @@ import { findDuplicate } from "../ledger/inbox.js";
 import { registerUpdateCommand } from "./update.js";
 import { registerMaintenanceCommands } from "./maintain.js";
 import { registerDirectionCommands } from "./direction.js";
-import { NEXT_RELEASE } from "../direction/goals.js";
+import { listGoals, NEXT_RELEASE } from "../direction/goals.js";
 import { getPurpose, withPurposeSection } from "../direction/purpose.js";
 import { recordServes, setFoundBy, type ServesRecord } from "../direction/record.js";
 import { admitAgentTask, judgeServes, markPromoted, noteAgentFinding } from "../direction/serves.js";
@@ -1582,6 +1582,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           break;
         }
         case "roadmap":
+          // With no release goal, sections are input to the first plan's pieces, never tasks (#97).
+          if (!listGoals(p.ledger).length) {
+            deps.out(
+              [
+                `No release goals yet${next.waiting ? ` (meanwhile ${next.waiting})` : ""}. These sections of ${next.roadmap} are input to the first plan, not tasks:`,
+                ...next.sections.map((h) => `- ${h}`),
+                `Propose what fits the owner's answers as pieces: ${cmd} plan propose-goal "<name>" ..., then ${cmd} plan propose-task <id> "<title>" --goal "<name>". The owner accepts each one on its own.`,
+              ].join("\n"),
+            );
+            break;
+          }
           deps.out(
             [
               `Add the roadmap's tasks first${next.waiting ? ` (meanwhile ${next.waiting})` : ""}. These sections of ${next.roadmap} have no task:`,

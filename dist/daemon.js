@@ -33,6 +33,8 @@ import { approvedProposals, proposeReleases, settleProposal } from "./release/pr
 import { runRelease } from "./release/release.js";
 import { completeReleases, pendingReleases } from "./release/through-pr.js";
 import { applyApproved } from "./archive/archive.js";
+import { applyIntent } from "./direction/intent.js";
+import { applyPieces, askPieces } from "./direction/plan-pieces.js";
 import { applyMerges } from "./docs/decisions.js";
 import { recordJobUsage, SIZES, tick } from "./schedule/schedule.js";
 import { takeSummary } from "./schedule/summary.js";
@@ -74,6 +76,12 @@ export function prefixedChannels(name) {
  * With one project the channels keep their plain names (#inbox and so on); with
  * several, each project defaults to prefixed names (#myapp-inbox and so on).
  */
+/** The trace line for an applied intent answer. */
+const INTENT_DONE = {
+    purpose: "Set the purpose from your answer; ROADMAP.md has it at the top",
+    release: "Kept your answer about the next release for the plan",
+    "out-of-scope": "Kept your answer about what is out of scope",
+};
 export async function startDaemon(options) {
     const log = options.log ?? ((t) => console.log(t));
     const multi = options.projects.length > 1;
@@ -537,6 +545,10 @@ export async function startDaemon(options) {
                     // Logged as the approvals actor, with the owner's yes it carries out: never as "owner".
                     const by = "approvals";
                     for (const a of applyApproved(ledger, root, { after: (x) => afterRetire(ledger, root, x, by), by }, now)) {
+                        if (a.status === "blocked") {
+                            act(r, "approvals", `Did not archive ${a.paths.join(", ") || a.kind}: ${a.blocked}`, { yes: yesTo(ledger, a.question) });
+                            continue;
+                        }
                         const plugin = a.after?.disablePlugin ? ` and turned off the plugin ${a.after.disablePlugin}` : "";
                         act(r, "approvals", `Archived ${a.paths.join(", ") || a.kind} to ${a.archived_to ?? ".archive"}${plugin}`, { yes: yesTo(ledger, a.question) });
                     }
@@ -544,6 +556,22 @@ export async function startDaemon(options) {
                         act(r, "approvals", `Skill ${p.extends ?? p.name} ${p.extends ? "updated" : "added"}`, { yes: yesTo(ledger, p.question) });
                     for (const m of applyMerges(ledger, root, cfg.docs, now, by))
                         act(r, "approvals", `Decisions ${m.supersedes.join(", ")} merged into ${m.file}`, { yes: yesTo(ledger, m.question) });
+                    // The owner's intent and the plan's pieces (#97): one answer applies to one piece.
+                    for (const a of applyIntent(ledger, path.join(root, cfg.roadmap), by, now))
+                        act(r, "approvals", `${INTENT_DONE[a.kind]} (#${a.question})`);
+                    for (const o of applyPieces(ledger, { orchidDir: r.project.paths.dir, root, roadmap: cfg.roadmap }, by)) {
+                        // Drop and Change are the owner's own click (Change asks for their wording): no second notice.
+                        if (o.outcome === "dropped" || o.outcome === "change-asked")
+                            continue;
+                        const p = o.piece;
+                        if (o.outcome === "unclear")
+                            continue; // asked again, quoting their answer: that question is the notice
+                        if (o.outcome === "skipped")
+                            act(r, "approvals", `${p.kind === "goal" ? `The goal "${p.name}" was not set` : `Task ${p.task} was not added`} after your yes to #${o.question}: ${o.reason}`);
+                        else
+                            act(r, "approvals", p.kind === "goal" ? `Set the goal "${p.name}"` : `Added task ${p.task} "${p.name}" as planned work for the goal "${p.goal}"`, { yes: yesTo(ledger, o.question) });
+                    }
+                    askPieces(ledger);
                 }
                 const last = r.project.ledger.getSetting("skills.retire.checked");
                 if (actorRuns(ledger, cfg, "skillRetire") && (!last || now.getTime() - Date.parse(last) >= 86_400_000)) {
