@@ -1960,7 +1960,7 @@ export async function runCli(argv, deps) {
     const bug = program.command("bug").description("Bugs by class: the same failure seen twice is one bug with two hits.");
     bug
         .command("add [text]")
-        .description("Report an error, stack trace or failing output (from the text, --file, or stdin). Recurrences are counted, not filed again.")
+        .description("Report a bug: an error, stack trace, failing output or a plain description (from the text, --file, or stdin). Recurrences are counted, not filed again.")
         .option("--file <path>", "read the failure from a file, such as a log")
         .option("--task <id>", "the task it happened in (default: ORCHID_TASK_ID)")
         .option("--stream <id>", "the stream it happened in")
@@ -1969,9 +1969,9 @@ export async function runCli(argv, deps) {
         const config = loadConfig(p.paths.root);
         const body = opts.file ? readFileSync(agentPath(deps.env, open().paths.root, deps.cwd, opts.file), "utf8") : text && text !== "-" ? text : await (deps.stdin ?? readStdin)();
         const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || undefined);
-        const r = recordBug(p.ledger, config, { text: body, kind: "error", source: me().kind === "owner" ? "cli" : "agent", task_id: taskId, stream_id: opts.stream });
+        const r = recordBug(p.ledger, config, { text: body, kind: "error", source: me().kind === "owner" ? "cli" : "agent", task_id: taskId, stream_id: opts.stream, report: true });
         if (r.action === "ignored")
-            throw new Error("Nothing in that looks like an error. Paste the error message or stack trace.");
+            throw new Error("Nothing to report: the text is empty. Describe the bug, or paste the error message or stack trace.");
         const b = r.bug;
         const seen = bugHits(p.ledger, b.id).length;
         if (r.action === "new")
