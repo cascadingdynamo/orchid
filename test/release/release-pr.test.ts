@@ -123,6 +123,40 @@ describe("a release through a PR where main is protected", () => {
     expect(w.pulls.prs).toHaveLength(1);
   });
 
+  it("runs the checks on the bumped tree and opens no PR when they fail there (#187)", async () => {
+    const w = world();
+    // A second manifest the release config does not list, and a check that it matches package.json.
+    writeFileSync(path.join(w.repo, "plugin.json"), JSON.stringify({ name: "x", version: "0.0.0" }, null, 2) + "\n");
+    writeFileSync(path.join(w.repo, "agree.js"), `if (require("./package.json").version !== require("./plugin.json").version) { console.error("versions disagree"); process.exit(1); }\n`);
+    const config = JSON.parse(readFileSync(path.join(w.repo, "orchid.config.json"), "utf8"));
+    config.release.checks = ["node agree.js"];
+    writeFileSync(path.join(w.repo, "orchid.config.json"), JSON.stringify(config));
+    git(w.repo, "add", ".");
+    git(w.repo, "commit", "-q", "-m", "chore: plugin manifest");
+    git(w.repo, "push", "-q", "origin", "main");
+    const head = git(w.repo, "rev-parse", "HEAD");
+    w.ci.set(head, "success");
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toMatch(/`node agree.js` failed[\s\S]*versions disagree/);
+    expect(w.pulls.prs).toHaveLength(0);
+    expect(git(w.remote, "for-each-ref", "--format=%(refname)", "refs/heads")).toBe("refs/heads/main");
+    expect(git(w.repo, "status", "--porcelain")).toBe("");
+    expect(pendingReleases(w.ledger())).toEqual([]);
+
+    // Listing the manifest makes the bumped tree agree: the PR carries both files.
+    config.release.files = ["package.json", "plugin.json"];
+    writeFileSync(path.join(w.repo, "orchid.config.json"), JSON.stringify(config));
+    git(w.repo, "commit", "-q", "-am", "chore: list the plugin manifest");
+    git(w.repo, "push", "-q", "origin", "main");
+    w.ci.set(git(w.repo, "rev-parse", "HEAD"), "success");
+    const ok = await w.orchid("release");
+    expect(ok.err).toBe("");
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    expect(JSON.parse(git(w.remote, "show", `${tip}:plugin.json`)).version).toBe("0.1.0");
+    expect(JSON.parse(git(w.remote, "show", `${tip}:package.json`)).version).toBe("0.1.0");
+  });
+
   it("after a green merge, tags the release commit on main and pushes only the tag, reported once", async () => {
     const w = world();
     await w.orchid("release");

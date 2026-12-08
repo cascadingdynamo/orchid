@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { localRunRefused } from "../jobs/exec.js";
 import { posixShell, shellArgs } from "../shell/posix.js";
 import { withViaOrchid } from "../attribution/attribution.js";
@@ -45,7 +45,9 @@ function gitTry(shell: Shell, root: string, args: string[]): string | undefined 
 // ---------------------------------------------------------------------------------------------
 // Version files
 
-const AUTO_FILES = ["package.json", "pyproject.toml", "Cargo.toml"];
+/** npm's lockfile names the version too, in two places; a release that skips it leaves it behind. */
+const AUTO_FILES = ["package.json", "package-lock.json", "pyproject.toml", "Cargo.toml"];
+const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json"]);
 
 export function versionFiles(root: string, config: ReleaseConfig): VersionFile[] {
   return config.files === "auto" ? AUTO_FILES.filter((f) => existsSync(path.join(root, f))) : config.files;
@@ -59,24 +61,52 @@ function filePattern(f: VersionFile): RegExp {
   throw new Error(`${f}: Orchid reads the version from .json and .toml files; give {"path": "${f}", "pattern": "..."} with a capture group for others.`);
 }
 
-/** The top-level "version" of a JSON file, found by parsing it and then located in the text, so formatting is kept. */
-function jsonVersion(text: string): { value: string; index: number } | undefined {
-  let value: unknown;
-  try {
-    value = (JSON.parse(text) as { version?: unknown }).version;
-  } catch {
-    return undefined;
-  }
-  if (typeof value !== "string") return undefined;
-  const m = new RegExp(`"version"\\s*:\\s*"${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`).exec(text);
+interface Spot {
+  value: string;
+  index: number;
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Where `"version": "<value>"` first appears in `text` at or after `from`. */
+function versionAt(text: string, value: string, from = 0): Spot | undefined {
+  const re = new RegExp(`"version"\\s*:\\s*"${escapeRe(value)}"`, "g");
+  re.lastIndex = from;
+  const m = re.exec(text);
   return m ? { value, index: m.index + m[0].length - 1 - value.length } : undefined;
 }
 
-function locate(f: VersionFile, text: string): { value: string; index: number } | undefined {
+/** The top-level "version" of a JSON file, found by parsing it and then located in the text, so formatting is kept. */
+function jsonVersion(text: string): Spot[] | undefined {
+  let parsed: { version?: unknown };
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed.version !== "string") return undefined;
+  const top = versionAt(text, parsed.version);
+  return top && [top];
+}
+
+/** An npm lockfile: the top-level "version" and the root package's, packages[""].version. */
+function lockVersions(text: string): Spot[] | undefined {
+  const top = jsonVersion(text);
+  if (!top) return undefined;
+  const root = (JSON.parse(text) as { packages?: Record<string, { version?: unknown }> }).packages?.[""]?.version;
+  if (typeof root !== "string") return top;
+  const entry = /"packages"\s*:\s*\{\s*""\s*:\s*\{/.exec(text);
+  const spot = entry && versionAt(text, root, entry.index + entry[0].length);
+  return spot ? [...top, spot] : undefined;
+}
+
+/** Every place the file holds the version, in text order; most files hold it once. */
+function locate(f: VersionFile, text: string): Spot[] | undefined {
+  if (typeof f === "string" && LOCKFILES.has(path.basename(f))) return lockVersions(text);
   if (typeof f === "string" && f.endsWith(".json")) return jsonVersion(text);
   const m = filePattern(f).exec(text);
   if (!m || m[1] === undefined) return undefined;
-  return { value: m[1], index: m.index + m[0].lastIndexOf(m[1]) };
+  return [{ value: m[1], index: m.index + m[0].lastIndexOf(m[1]) }];
 }
 
 export function readFileVersion(root: string, f: VersionFile): { file: string; version?: string; problem?: string } {
@@ -89,7 +119,10 @@ export function readFileVersion(root: string, f: VersionFile): { file: string; v
   } catch (err) {
     return { file, problem: (err as Error).message };
   }
-  return found ? { file, version: found.value } : { file, problem: `${file} holds no version Orchid can find` };
+  if (!found) return { file, problem: `${file} holds no version Orchid can find` };
+  const values = [...new Set(found.map((s) => s.value))];
+  if (values.length > 1) return { file, problem: `${file} holds more than one version (${values.join(", ")}). Versions are set by \`orchid release\`, not by hand.` };
+  return { file, version: values[0] };
 }
 
 export function writeFileVersion(root: string, f: VersionFile, version: string): boolean {
@@ -97,7 +130,8 @@ export function writeFileVersion(root: string, f: VersionFile, version: string):
   const text = readFileSync(full, "utf8");
   const found = locate(f, text);
   if (!found) throw new Error(`${filePath(f)} holds no version Orchid can find`);
-  const next = text.slice(0, found.index) + version + text.slice(found.index + found.value.length);
+  let next = text;
+  for (const s of [...found].sort((a, b) => b.index - a.index)) next = next.slice(0, s.index) + version + next.slice(s.index + s.value.length);
   if (next === text) return false;
   writeFileSync(full, next);
   return true;
@@ -385,11 +419,37 @@ export interface ReleaseResult {
   pr?: { number: number; url: string };
 }
 
-function runCheck(shell: Shell, root: string, command: string) {
+/** Put back the files `writeRelease` changed in the checkout: the version at HEAD, or gone if HEAD has none. */
+function undoRelease(shell: Shell, root: string, changed: string[]): void {
+  for (const file of changed) {
+    if (gitTry(shell, root, ["cat-file", "-e", `HEAD:${file}`]) !== undefined) git(shell, root, ["checkout", "-q", "HEAD", "--", file]);
+    else rmSync(path.join(root, file), { force: true });
+  }
+}
+
+/**
+ * Run release.checks on the tree as the release commit will hold it (#187): the version files
+ * and changelog are written in the checkout, where the project's dependencies are installed, and
+ * put back afterwards whatever the checks say. A check that compares two version files then fails
+ * here, before any commit, tag or PR. Returns the failure, or undefined when every check passed.
+ */
+function checkBumpedTree(o: { shell: Shell; root: string; config: ReleaseConfig; plan: ReleasePlan; step: (s: string) => void }): string | undefined {
+  const { shell, root, config } = o;
+  if (!config.checks.length) return undefined;
   // Project code: never in the daemon for an agent (src/jobs/exec.ts). A dry run there stops here.
   const refused = localRunRefused();
   if (refused) throw new Error(`${refused} Release checks run in the owner's own release, or preview with orchid release next.`);
-  return shell.run(posixShell(), shellArgs(command), root);
+  const written = writeRelease(root, config, o.plan);
+  try {
+    for (const command of config.checks) {
+      const r = shell.run(posixShell(), shellArgs(command), root);
+      if (r.code !== 0) return `\`${command}\` failed on the tree with ${o.plan.version} written in, so no release:\n${(r.stderr || r.stdout).trim().split("\n").slice(-15).join("\n")}`;
+      o.step(`\`${command}\` passed.`);
+    }
+    return undefined;
+  } finally {
+    undoRelease(shell, root, written);
+  }
 }
 
 /** Write the version files and the changelog in `dir` (the checkout, or a scratch worktree); returns what changed. */
@@ -433,11 +493,8 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
     if (problems.length) throw new Error(`Docs are broken, so no release (release.requireFreshDocs):\n${problems.slice(0, 10).map((p) => `- ${p.file}: ${p.message}`).join("\n")}${problems.length > 10 ? `\n- and ${problems.length - 10} more` : ""}\nRun orchid docs check.`);
     step("Docs are correct.");
   }
-  for (const command of config.checks) {
-    const r = runCheck(shell, root, command);
-    if (r.code !== 0) throw new Error(`\`${command}\` failed, so no release:\n${(r.stderr || r.stdout).trim().split("\n").slice(-15).join("\n")}`);
-    step(`\`${command}\` passed.`);
-  }
+  const failed = checkBumpedTree({ shell, root, config, plan, step });
+  if (failed) throw new Error(failed);
   if (o.ci) {
     const head = git(shell, root, ["rev-parse", "HEAD"]).trim();
     const notGreen = await o.ci(head);

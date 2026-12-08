@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { OWNER } from "../../src/authority/index.js";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -169,6 +169,73 @@ describe("the release gates", () => {
     await runRelease({ root: r, config: releaseConfig({}), shell: realShell, now: NOW, repo: "o/n", publisher, viaOrchid: true });
     expect(publisher.created[0]!.notes).toMatch(/\n\nvia Orchid$/);
     expect(git(remote, "log", "-1", "--format=%B", "main").trim()).toBe("chore(release): v0.1.0\n\nvia Orchid");
+  });
+});
+
+describe("every version file (#187)", () => {
+  const PLUGIN = "plugin/.claude-plugin/plugin.json";
+  const read = (r: string, f: string) => JSON.parse(readFileSync(path.join(r, f), "utf8"));
+  /** A project whose plugin manifest carries the version too, with a lockfile, and a check that the two manifests agree. */
+  function project() {
+    const r = repo("0.1.0");
+    mkdirSync(path.join(r, "plugin", ".claude-plugin"), { recursive: true });
+    writeFileSync(path.join(r, PLUGIN), JSON.stringify({ name: "x", version: "0.1.0" }, null, 2) + "\n");
+    const lock = { name: "x", version: "0.1.0", lockfileVersion: 3, requires: true, packages: { "": { name: "x", version: "0.1.0" }, "node_modules/dep": { version: "0.1.0" } } };
+    writeFileSync(path.join(r, "package-lock.json"), JSON.stringify(lock, null, 2) + "\n");
+    writeFileSync(
+      path.join(r, "agree.js"),
+      `const a = require("./package.json").version, b = require("./${PLUGIN}").version;\nif (a !== b) { console.error("package.json " + a + " but plugin.json " + b); process.exit(1); }\n`,
+    );
+    git(r, "add", ".");
+    git(r, "commit", "-q", "-m", "chore: manifests");
+    git(r, "tag", "-a", "v0.1.0", "-m", "v0.1.0");
+    commit(r, "feat: a");
+    return r;
+  }
+
+  it("bumps package-lock.json's two version fields by default, and every listed file", async () => {
+    const r = project();
+    const res = await release(r, { files: ["package.json", "package-lock.json", PLUGIN] });
+    expect(res.plan.version).toBe("0.2.0");
+    expect(read(r, "package.json").version).toBe("0.2.0");
+    expect(read(r, PLUGIN).version).toBe("0.2.0");
+    const lock = read(r, "package-lock.json");
+    expect([lock.version, lock.packages[""].version, lock.packages["node_modules/dep"].version]).toEqual(["0.2.0", "0.2.0", "0.1.0"]);
+    expect(git(r, "show", "--name-only", "--format=", "HEAD").split("\n").sort()).toEqual(["CHANGELOG.md", "package-lock.json", "package.json", PLUGIN].sort());
+    expect(checkVersioning({ root: r, config: cfg({ files: ["package.json", "package-lock.json", PLUGIN] }), shell: realShell })).toEqual([]);
+
+    const d = project();
+    await release(d);
+    const auto = read(d, "package-lock.json");
+    expect([read(d, "package.json").version, auto.version, auto.packages[""].version]).toEqual(["0.2.0", "0.2.0", "0.2.0"]);
+  });
+
+  it("flags a lockfile whose two version fields disagree", () => {
+    const r = project();
+    const lock = read(r, "package-lock.json");
+    lock.packages[""].version = "0.0.9";
+    writeFileSync(path.join(r, "package-lock.json"), JSON.stringify(lock, null, 2) + "\n");
+    expect(checkVersioning({ root: r, config: cfg(), shell: realShell })).toEqual([expect.stringMatching(/package-lock.json/)]);
+  });
+
+  it("runs the checks on the tree with the bump applied, so a version file left out stops the release", async () => {
+    const r = project();
+    const head = git(r, "rev-parse", "HEAD");
+    // Only package.json and the lockfile are bumped: the bumped tree fails the check.
+    await expect(release(r, { checks: ["node agree.js"] })).rejects.toThrow(/`node agree.js` failed[\s\S]*package.json 0.2.0 but plugin.json 0.1.0/);
+    expect(git(r, "rev-parse", "HEAD")).toBe(head);
+    expect(git(r, "status", "--porcelain")).toBe("");
+    expect(git(r, "tag", "--list")).toBe("v0.1.0");
+    expect(existsSync(path.join(r, "CHANGELOG.md"))).toBe(false);
+
+    // A dry run checks the bumped tree too, and leaves it as it was.
+    const dry = await release(r, { checks: ["node -e \"process.exit(require('./package.json').version === '0.2.0' ? 0 : 1)\""] }, { dryRun: true });
+    expect(dry.steps.some((s) => s.includes("passed"))).toBe(true);
+    expect(git(r, "status", "--porcelain")).toBe("");
+
+    const ok = await release(r, { checks: ["node agree.js"], files: ["package.json", "package-lock.json", PLUGIN] });
+    expect(ok.released).toBe(true);
+    expect(read(r, PLUGIN).version).toBe("0.2.0");
   });
 });
 

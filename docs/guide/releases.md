@@ -21,7 +21,12 @@ override any key.
   1. refuses unless the checkout is on `release.branch`, the tree is clean and the branch is up to date with the remote;
   2. refuses if the version is already inconsistent;
   3. computes the version;
-  4. refuses with broken docs (`release.requireFreshDocs`; correctness findings in tracked docs only, not advice or working notes) or a failing `release.checks` command;
+  4. refuses with broken docs (`release.requireFreshDocs`; correctness findings in tracked docs only, not advice or working notes) or a failing `release.checks` command.
+     The checks run on the tree as the release commit will hold it: Orchid writes the new
+     version into the version files and the changelog in your checkout, runs the checks, then
+     puts those files back. A test that compares two version files therefore fails here, before
+     any commit, tag or PR. If the run is killed during the checks, those files stay changed and
+     the next run asks for a clean tree: undo them with `git checkout -- <files>`;
   5. where streams land through PRs, refuses unless the required CI checks all passed on the
      forge for this exact commit, naming the failed, running or unreported ones (see
      [Landing streams on main](merging.md));
@@ -83,7 +88,7 @@ instead of starting another. Why: [the decision](../decisions/2026-12-05-release
 | `tagPrefix` | `"v"` | The text before the version in a tag. |
 | `prerelease` | `{"suffix": "-{channel}.{n}", "channels": ["alpha", "beta", "rc"]}` | How `--pre` versions look, and which channels it accepts. An empty list turns prereleases off. |
 | `githubPrerelease` | `"auto"` | Mark GitHub releases as prereleases: `auto` (for a channel or 0.x), `always` or `never`. |
-| `files` | `"auto"` | The files that hold the version. Each is a path (a JSON top-level `version`, or a TOML `version = "..."`) or `{"path": "VERSION", "pattern": "(\\S+)"}` with a capture group. `[]` keeps the version in tags only. |
+| `files` | `"auto"` | The files that hold the version; the release commit writes the new version into every one. `auto` is package.json, package-lock.json, pyproject.toml and Cargo.toml, where they exist. A list replaces `auto`, so name all of them, for example `["package.json", "package-lock.json", "plugin/.claude-plugin/plugin.json"]`. Each is a path (a JSON top-level `version`, or a TOML `version = "..."`) or `{"path": "VERSION", "pattern": "(\\S+)"}` with a capture group. In package-lock.json and npm-shrinkwrap.json both the top-level `version` and `packages[""].version` are written. `[]` keeps the version in tags only. |
 | `changelog` | CHANGELOG.md, grouped | `false` turns the changelog off. Otherwise `file`, `format` (`grouped` or `flat`), `heading` (`{version}`, `{tag}`, `{date}`), `sections` (commit type to title, in order, with `breaking` for breaking changes) and `hashes`. Prereleases update no changelog. |
 | `branch`, `remote` | `main`, `origin` | Where releases are cut from and pushed to. |
 | `push`, `publish` | `true` | Push the commit and tag. Create the GitHub release (needs `github.repo` and `gh`). |
