@@ -101,8 +101,22 @@ function holdsProtected(word, dir, scope) {
         });
     });
 }
+/**
+ * Why a path word cannot be placed (#180): a drive-relative path (`C:x`, `C:`), which Windows
+ * resolves against that drive's own current folder, a place Orchid never sees. Git Bash reads an
+ * unquoted `\` as an escape, so `C:\Users\x` reaches the program as `C:Usersx`, one of these.
+ * Judged on every OS: the same words mean that on Windows, and a write there is refused.
+ */
+function unplaceable(word) {
+    if (!/^[A-Za-z]:(?![\\/])/.test(word))
+        return undefined;
+    return `\`${word}\` is a drive-relative path, so Orchid cannot tell where it lands. Git Bash reads an unquoted \\ as an escape (C:\\Users becomes C:Users): quote the path or write it with forward slashes.`;
+}
 /** Why writing `word` from `dir` is refused: the file itself, or a directory holding a protected file. */
 function writeProblem(word, dir, scope, asTree = false) {
+    const unplaced = unplaceable(word);
+    if (unplaced)
+        return unplaced;
     let file;
     try {
         file = resolve(dir, word);
@@ -216,6 +230,9 @@ function gitTargetProblem(target, scope, repository) {
 }
 /** gitTargetProblem for a word as written: a place Orchid cannot locate (`cd -` before it) is judged by its name. */
 function repoProblem(word, dir, scope, repository) {
+    const unplaced = unplaceable(word);
+    if (unplaced)
+        return unplaced;
     const p = expandPath(dir, word);
     if (p !== UNKNOWN)
         return gitTargetProblem(p, scope, repository);
@@ -242,9 +259,10 @@ function localRepo(word, dir) {
     }
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(word))
         return undefined;
-    if (!/^[A-Za-z]:[\\/]/.test(word) && /^[^/\\]*:/.test(word))
+    // Git for Windows reads a one-letter host as a drive (`C:x` is a path, not ssh), on any OS here.
+    if (!/^[A-Za-z]:/.test(word) && /^[^/\\]*:/.test(word))
         return undefined;
-    if (/[\\/]/.test(word) || word === "." || word === "..")
+    if (/[\\/]/.test(word) || /^[A-Za-z]:/.test(word) || word === "." || word === "..")
         return word;
     const p = expandPath(dir, word);
     return p !== UNKNOWN && existsSync(p) ? word : undefined;
@@ -388,6 +406,11 @@ function gitProblem(words, at, scope) {
         return `\`git ${head.unknown[0]}\` is not one of git's own options, so Orchid cannot tell what git would run after it. Run git without it.`;
     // Git changes directory at each -C as it reads it, so `--bare` takes the directory of that moment; a
     // relative --git-dir or --work-tree is read later, from the last -C (#164 review).
+    for (const o of head.options) {
+        const unplaced = ["-C", "--git-dir", "--work-tree", "--shallow-file"].includes(o.name) ? unplaceable(o.value ?? "") : undefined;
+        if (unplaced)
+            return `\`git ${o.name}\`: ${unplaced}`;
+    }
     for (const o of head.options) {
         if (o.name === "-C") {
             const out = leaves(scope, dir, o.value ?? "");
