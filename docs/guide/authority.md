@@ -114,6 +114,7 @@ These are refused before they run, for the orchestrator and workers alike:
 - Writing a protected file through `>`, `>>`, tee, cp, mv, ln, install, rsync, dd, truncate,
   rm, `sed -i`, `perl -i`, or `git checkout|restore <rev> -- <file>` (or `.`), in the main
   checkout or a worktree.
+- Making a link under `.orchid/` with ln (a link there could point a later write anywhere).
 - A worker leaving its worktree with cd, pushd, `git -C`, `--git-dir`, `--work-tree` or `env -C`.
 - Git options and subcommands that run a program: any option whose name has exec, pager, cmd,
   command, program, tool, editor, filter, template, upload-pack or receive-pack in it

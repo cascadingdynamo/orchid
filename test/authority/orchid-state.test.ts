@@ -1,11 +1,13 @@
-import { mkdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { real, shellWriteProblem, UnresolvablePath } from "../../src/authority/index.js";
+import { placeProblem, real, shellAuthorityProblem, shellWriteProblem, UnresolvablePath } from "../../src/authority/index.js";
+import { agentPlaceOf, placeEnv } from "../../src/git/daemon-git.js";
+import { restrictedTier } from "../../src/supervisor/restricted.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { isEditable } from "../../src/hooks/handlers.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
-import { addWorktree, tempRepo } from "../helpers.js";
+import { addWorktree, git, tempDir, tempRepo } from "../helpers.js";
 
 // #117: the daemon's own state under .orchid/ (backup.git, run/, staging/, mirrors, the ledger,
 // the lock) is written by no agent through the Edit tools, not only through the shell.
@@ -120,5 +122,79 @@ describe("symlinks are followed before a path is judged (#117 review)", () => {
     expect(isEditable(path.join(repo, ".orchid/plans/T1.md"), repo, allowed)).toBe(true);
     expect(isEditable("docs/a.md", repo, allowed)).toBe(true);
     expect(isEditable(path.join(repo, "src/a.ts"), repo, allowed)).toBe(false);
+  });
+});
+
+// Raw strings throughout: every caller hands real() the path as written, `..` and all (#117 re-review).
+describe("no caller normalises a path before its links are read", () => {
+  function linked() {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    mkdirSync(path.join(repo, ".claude", "x"), { recursive: true });
+    symlinkSync("../../.claude/x", path.join(repo, ".orchid", "plans", "cl"));
+    return repo;
+  }
+
+  it("the shell check: a redirect or cp through `link/..` into .claude/ is refused", () => {
+    const repo = linked();
+    const sh = (cmd: string) => shellAuthorityProblem(cmd, { kind: "orchestrator", root: repo, cwd: repo });
+    expect(sh("echo '{}' > .orchid/plans/cl/../settings.json")).toMatch(/settings/);
+    expect(sh("cp /tmp/f .orchid/plans/cl/../settings.json")).toMatch(/settings/);
+    expect(sh(`echo x > ${repo}/.orchid/plans/cl/../settings.json`)).toMatch(/settings/);
+  });
+
+  it("the shell check: no agent makes a link under .orchid/", () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    const sh = (cmd: string, kind: "orchestrator" | "worker" = "orchestrator") => shellAuthorityProblem(cmd, { kind, root: repo, cwd: repo });
+    expect(sh("ln -s ../../.claude/x .orchid/plans/cl")).toMatch(/link under \.orchid/);
+    expect(sh("ln -s ../src .orchid/plans/")).toBeDefined();
+    expect(sh(`ln -sf /etc ${repo}/.orchid/streams/s`)).toMatch(/link under \.orchid/);
+    expect(sh("ln -s a docs/b")).toBeUndefined();
+  });
+
+  it("placeProblem judges `link/..` where it really leads", () => {
+    const repo = tempRepo();
+    const outside = tempRepo();
+    mkdirSync(path.join(outside, "sub"), { recursive: true });
+    symlinkSync(path.join(outside, "sub"), path.join(repo, "out"));
+    expect(placeProblem(repo, repo, "out/../x")).toMatch(/outside the project/);
+    expect(placeProblem(repo, repo, `${repo}/out/../x`)).toMatch(/outside the project/);
+    expect(placeProblem(repo, repo, "docs/../x")).toBeUndefined();
+  });
+
+  it("the credential check on the Read tools follows `link/..`", () => {
+    const repo = tempRepo();
+    const secrets = tempRepo();
+    mkdirSync(path.join(secrets, "sub"), { recursive: true });
+    symlinkSync(path.join(secrets, "sub"), path.join(repo, "s"));
+    const config = { ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, extraDenyRead: [secrets] } } as typeof DEFAULT_CONFIG;
+    expect(decidePermission("Read", { file_path: "s/../key" }, { root: repo, cwd: repo }, config)).toMatchObject({ allow: false });
+    expect(decidePermission("Read", { file_path: "docs/a.md" }, { root: repo, cwd: repo }, config)).toEqual({ allow: true });
+  });
+
+  it("restricted mode's place check follows `link/..`", () => {
+    const repo = tempRepo();
+    const outside = tempRepo();
+    mkdirSync(path.join(outside, "sub"), { recursive: true });
+    symlinkSync(path.join(outside, "sub"), path.join(repo, "out"));
+    const tier = (cmd: string) => restrictedTier(cmd, { place: repo, cwd: repo, allow: [], hookCommand: "orchid", tmp: path.join(repo, "no-tmp") }).tier;
+    expect(tier("touch out/../x")).toBe("never");
+    expect(tier("touch docs/x")).not.toBe("never");
+  });
+
+  it("one worktree whose gitdir loops does not stop git for the others", () => {
+    const repo = tempRepo();
+    const area = `${repo}-worktrees`;
+    mkdirSync(area, { recursive: true });
+    git(repo, "worktree", "add", "-q", "-b", "orchid/s1", path.join(area, "s1"));
+    const loop = tempDir();
+    symlinkSync("b", path.join(loop, "a"));
+    symlinkSync("a", path.join(loop, "b"));
+    mkdirSync(path.join(repo, ".git", "worktrees", "aa"), { recursive: true });
+    writeFileSync(path.join(repo, ".git", "worktrees", "aa", "gitdir"), path.join(loop, "a", ".git") + "\n");
+    const place = agentPlaceOf(path.join(area, "s1"));
+    expect(place).toBeDefined();
+    expect(placeEnv(place!).GIT_DIR).toBe(path.join(repo, ".git", "worktrees", "s1"));
   });
 });

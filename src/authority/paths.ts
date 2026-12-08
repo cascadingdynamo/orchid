@@ -174,7 +174,7 @@ export function editProblem(req: EditRequest): string | undefined {
 function editProblemIn(req: EditRequest): string | undefined {
   const file = String(req.input.file_path ?? req.input.notebook_path ?? "");
   if (!file) return undefined;
-  const abs = path.isAbsolute(file) ? file : path.resolve(req.worktree ?? req.root, file);
+  const abs = path.isAbsolute(file) ? file : (req.worktree ?? req.root) + path.sep + file;
   const inTree = req.worktree ? inside(req.worktree, abs) : undefined;
   if (req.kind === "worker" && req.worktree && inTree === undefined) return `${file} is outside your worktree (${req.worktree}). Workers edit only inside their own worktree.`;
   const rel = inTree ?? inside(req.root, abs);

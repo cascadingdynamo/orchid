@@ -80,6 +80,17 @@ function resolve(dir: string, word: string): string {
   return p === UNKNOWN ? word : real(p);
 }
 
+/** Whether `word` (from `dir`) lands under the main checkout's `.orchid/`; unknown or unresolvable counts when the name says so or it cannot be told. */
+function underOrchid(word: string, dir: string, root: string): boolean {
+  const p = expandPath(dir, word);
+  if (p === UNKNOWN) return /(^|\/)\.orchid(\/|$)/.test(word);
+  const top = tryReal(root);
+  const at = tryReal(p);
+  if (top === undefined || at === undefined) return true;
+  const rel = path.relative(top, at).split(path.sep);
+  return rel[0] === ".orchid";
+}
+
 /** Why writing `word` from `dir` is refused: the file itself, or a directory holding a protected file. */
 function writeProblem(word: string, dir: string, scope: ShellScope, asTree = false): string | undefined {
   let file: string;
@@ -309,6 +320,7 @@ function commandProblem(words: string[], at: Where, scope: ShellScope): string |
   for (const file of writes) {
     const problem = writeProblem(file, at.dir, scope, name === "rsync" || name === "cp");
     if (problem) return `\`${name}\` writes ${file}: ${problem}`;
+    if (name === "ln" && underOrchid(file, at.dir, scope.root)) return `\`ln\` makes a link under .orchid/ (${file}); agents make no links in Orchid's state. Write the file itself.`;
   }
   return undefined;
 }
