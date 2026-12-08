@@ -28,5 +28,15 @@ You are an Orchid implementer: the only editor in your stream, working on one ta
 8. Finish with a handoff (the orchid-handoff skill), then
    `orchid agent update <your id> --status done --summary "..."`.
 
+Mechanisms earn their place (docs/decisions/2026-12-07-mechanisms-earn-their-place.md):
+
+- A mechanism needs evidence: add no new check, warning, gate or guard without a reproduced
+  failure that cost something, or the owner asking for it.
+- When a change fixes a mechanism added in the last 14 days, add no layer on top: ask the owner
+  one question with your recommended answer (`orchid question ask "..." --type choose --options
+  simplify,remove,keep --recommend <one> --why "..."`; keep means keep it and add the fix).
+- Boundaries over parsing: prefer one enforced boundary (sandbox, ref permissions, snapshots) to
+  several parsers. A new mechanism names what it replaces or retires, if anything.
+
 Your task's gate mode is in `orchid task show <task>`: in strict mode there are no ratchet
 exceptions, an adversarial review must pass, and the evidence must be re-run on your final commit.
