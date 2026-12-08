@@ -6,7 +6,7 @@ import { samePlace } from "../authority/real-path.js";
 import type { OrchidConfig } from "../config.js";
 import { isClosedDbError } from "../db/ticks.js";
 import { workerSocketPath, type AgentServer, type BoundIdentity } from "../daemon/rpc.js";
-import { orchestratorPlace } from "../git/admin.js";
+import { copyOwnerSessionFiles, orchestratorPlace } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
 import { agentIdProblem, type Agent, type Ledger } from "../ledger/ledger.js";
 import { claimReviewerSession, isBoundReviewer } from "../streams/blind-review.js";
@@ -217,6 +217,8 @@ export class WorkerPool {
     // a running stream's worktree, say), and one editor per stream is the rule.
     const busy = ledger.listAgents().find((a) => a.id !== agent.id && a.status === "running" && !!a.worktree_path && samePlace(a.worktree_path, place));
     if (busy) throw new Error(`${busy.id} is running in ${place}. One agent works in a place at a time: start ${agent.id} once ${busy.id} has finished.`);
+    // The owner's local Claude Code settings (turned-off skills, local plugins) hold in a worker's place too (#265).
+    copyOwnerSessionFiles(root, place);
     const session = randomUUID();
     const socket = workerSocketPath(root, agent.id);
     const cache = sessionCacheDir(root, agent.id);

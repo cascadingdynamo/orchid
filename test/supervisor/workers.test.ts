@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { sessionCacheDir, worktreesRoot } from "../../src/authority/index.js";
@@ -7,6 +8,7 @@ import { callDaemon, serveAgents, SOCKET_VAR, type CallIdentity } from "../../sr
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { agentEnded, WorkerPool, workerType, workerTypes, type WorkerEnd } from "../../src/supervisor/workers.js";
 import { handoffPath } from "../../src/streams/heal.js";
+import { setSkillOverride } from "../../src/skills/manage.js";
 import { onCleanup, tempRepo, testProject } from "../helpers.js";
 
 const PLUGIN = path.resolve("plugin");
@@ -200,6 +202,26 @@ describe("the worker pool (#106)", () => {
     t.runner.script = () => new Promise(() => {});
     expect((await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" })).sandbox).toBe("restricted");
     expect(t.ledger.listEvents({ kind: "worker.started" })[0]!.payload).toMatchObject({ agent: "wa", sandbox: "restricted" });
+  });
+
+  it("keeps a turned-off skill off in a worker's place: the owner's local settings are copied in, and git ignores them (#265)", async () => {
+    const t = setup();
+    t.runner.script = () => new Promise(() => {});
+    setSkillOverride(t.repo, "probe", "off");
+    writeFileSync(path.join(t.repo, "CLAUDE.local.md"), "Owner notes.\n");
+    execFileSync("git", ["init", "-q"], { cwd: t.a.worktree_path! });
+    await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+    const local = JSON.parse(readFileSync(path.join(t.a.worktree_path!, ".claude", "settings.local.json"), "utf8"));
+    expect(local.skillOverrides).toEqual({ probe: "off" });
+    expect(readFileSync(path.join(t.a.worktree_path!, "CLAUDE.local.md"), "utf8")).toBe("Owner notes.\n");
+    // Never part of the worker's commits.
+    expect(execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: t.a.worktree_path!, encoding: "utf8" })).toBe("");
+    // The next start brings a later change in.
+    await t.pool.stop("wa");
+    t.ledger.updateAgent("wa", { status: "queued" });
+    setSkillOverride(t.repo, "other", "off");
+    await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+    expect(JSON.parse(readFileSync(path.join(t.a.worktree_path!, ".claude", "settings.local.json"), "utf8")).skillOverrides).toEqual({ probe: "off", other: "off" });
   });
 
   it("puts the agent row back when its session cannot start", async () => {

@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { backupNow } from "../backup/snapshot.js";
 import { makePlace, PLACE_NAME } from "./daemon-git.js";
@@ -68,12 +68,36 @@ export function ensureOrchestratorPlace(root: string, base: string, remote: stri
   } catch {
     makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: "HEAD", own: true, snapshot: snapshotBeforeRemaking(root) });
   }
-  mkdirSync(path.join(dir, ".claude"), { recursive: true });
-  for (const f of [path.join(".claude", "settings.local.json"), "CLAUDE.local.md"]) if (existsSync(path.join(root, f))) copyFileSync(path.join(root, f), path.join(dir, f));
+  copyOwnerSessionFiles(root, dir);
   // Every Claude Code file the session reads exists, so the sandbox can keep each read-only (a
   // denied path that does not exist yet could be created).
   for (const [f, empty] of [["CLAUDE.md", ""], ["CLAUDE.local.md", ""], [".mcp.json", '{ "mcpServers": {} }\n']] as const) if (!existsSync(path.join(dir, f))) writeFileSync(path.join(dir, f), empty);
   return dir;
+}
+
+/** The owner's untracked Claude Code files a session in a place Orchid made reads from its cwd. */
+export const OWNER_SESSION_FILES = [path.join(".claude", "settings.local.json"), "CLAUDE.local.md"];
+
+/**
+ * Copy the owner's untracked Claude Code files into `dir`, a place Orchid made, before a session
+ * starts there: the orchestrator's place, or a worker's (#106, #265). They carry the project's
+ * turned-off skills (`skillOverrides`, `orchid skills off`) and local plugin settings, which a
+ * session would otherwise lose. The
+ * copies are excluded from git in the place, so a worker's commit never takes them.
+ */
+export function copyOwnerSessionFiles(root: string, dir: string): void {
+  mkdirSync(path.join(dir, ".claude"), { recursive: true });
+  for (const f of OWNER_SESSION_FILES) if (existsSync(path.join(root, f))) copyFileSync(path.join(root, f), path.join(dir, f));
+  // Orchid's places are clones with a .git folder of their own; anything else is left alone.
+  const info = path.join(dir, ".git", "info");
+  if (!statSync(path.join(dir, ".git"), { throwIfNoEntry: false })?.isDirectory()) return;
+  const exclude = path.join(info, "exclude");
+  const have = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
+  const lines = new Set(have.split(/\r?\n/));
+  const add = OWNER_SESSION_FILES.map((f) => "/" + f.split(path.sep).join("/")).filter((l) => !lines.has(l));
+  if (!add.length) return;
+  mkdirSync(info, { recursive: true });
+  writeFileSync(exclude, `${have}${have && !have.endsWith("\n") ? "\n" : ""}${add.join("\n")}\n`);
 }
 
 /**
