@@ -5,12 +5,13 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { actor, agentPath } from "../authority/index.js";
 import { changedSinceBase } from "../bugs/bugs.js";
+import { reachLines } from "../docs/hits.js";
 import { loadConfig } from "../config.js";
 import { gitState } from "../git/worktrees.js";
 import { taskWorktree } from "../ledger/gates.js";
 import type { Project } from "../ledger/project.js";
 import { isPromiseDoc, parseSelfCheck, recordSelfCheck, selfCheckProblems, selfCheckTemplate, taskDoneWhen } from "../ledger/selfcheck.js";
-import { blindBrief, finishBlindReview, pendingBlindReviews, recordFinding, reviewCaller } from "../streams/blind-review.js";
+import { blindBrief, finishBlindReview, reviewedFiles, pendingBlindReviews, recordFinding, reviewCaller } from "../streams/blind-review.js";
 import { baseHead, baseOf } from "../streams/landed.js";
 import { awaitingVerification, CANT_REPRODUCE_LABEL, independenceProblem, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
 import { recordVerification, statusLabel } from "../streams/work-state.js";
@@ -155,7 +156,9 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
     .action((stream: string) => {
       const p = ctx.open();
       const dir = checkWorktreePath(p.paths.root, `review-${stream}`);
-      deps.out(blindBrief(p.ledger, stream, loadConfig(p.paths.root).hookCommand, existsSync(dir) ? dir : undefined));
+      const config = loadConfig(p.paths.root);
+      const around = reachLines(p.paths.root, config.docs, reviewedFiles(p.ledger, stream, p.paths.root), "review");
+      deps.out(blindBrief(p.ledger, stream, config.hookCommand, existsSync(dir) ? dir : undefined, around));
     });
   review
     .command("finding <stream>")
