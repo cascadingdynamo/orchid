@@ -17,6 +17,8 @@ optional: without it the issue sync and PR links are off and everything else wor
 Gitea or Forgejo, doctor warns until orchid.config.json names the forge (`forge.kind` and
 `forge.host`): until then Orchid won't land, merge, sync, release or start streams, because it reads
 where main really is only from a forge the config names ([Who may do what](authority.md#where-main-really-is)).
+On GitHub, doctor warns when the login Orchid uses is an admin of the repository, and recommends
+a fine-grained token for that one repository ([A narrow GitHub token](github.md#a-narrow-github-token)).
 Doctor and setup also recommend `pools.test` from the machine's CPU threads and memory, with the reason
 ("8 CPU threads, 16 GB: 3 test slots"); it is a heuristic ([Tests and memory](quality.md#tests-and-memory)).
 

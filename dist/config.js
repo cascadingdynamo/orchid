@@ -182,6 +182,12 @@ export function loadConfig(root) {
         if (m.base !== undefined && (typeof m.base !== "string" || !m.base))
             throw new Error(`${CONFIG_FILE}: merge.base must be a branch name`);
     }
+    // Orchid hands these to git as words: one starting with "-" would be read as an option
+    // (`--upload-pack=<command>`), so it is refused here, once, for every git call that uses them.
+    for (const [key, v] of [["release.remote", config.release.remote], ["release.branch", config.release.branch], ["merge.base", config.merge?.base]]) {
+        if (v !== undefined && (typeof v !== "string" || !v || v.startsWith("-")))
+            throw new Error(`${CONFIG_FILE}: ${key} must be a name that does not start with "-"`);
+    }
     if (config.github !== undefined) {
         if (!config.github || typeof config.github.repo !== "string" || !/^[\w.-]+(\/[\w.-]+)+$/.test(config.github.repo)) {
             throw new Error(`${CONFIG_FILE}: github.repo must look like "owner/name" (or "group/subgroup/name" on GitLab)`);

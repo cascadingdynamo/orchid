@@ -6,6 +6,7 @@ import { orchestratorPlace, SESSION_FILES, worktreesRoot } from "../git/admin.js
 import { placesIn } from "../git/daemon-git.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
 import { appMenuDirs, orchidPrivateDirs } from "../setup/user-paths.js";
+import { orchidEnvFile } from "../setup/env.js";
 import { tryReal } from "./real-path.js";
 export const DEFAULT_AGENT_SANDBOX = { required: true, extraWrite: [], extraDenyRead: [], restricted: { allow: [] } };
 /** Validate the `agentSandbox` section; `file` names the config in errors. */
@@ -90,10 +91,11 @@ export function expandHome(p, home = os.homedir()) {
 /**
  * The credential paths, absolute: CREDENTIAL_PATHS plus Orchid's private user folder wherever it
  * may be ($XDG_CONFIG_HOME/orchid, %APPDATA%\orchid), from the same helper
- * the write side uses (src/setup/user-paths.ts).
+ * the write side uses (src/setup/user-paths.ts), and the secrets file itself where ORCHID_ENV_FILE
+ * puts it elsewhere (it holds the GitHub token, #80).
  */
 export function credentialPaths(env = process.env, home = os.homedir()) {
-    return [...new Set([...CREDENTIAL_PATHS.map((p) => expandHome(p, home)), ...orchidPrivateDirs(env, home)])];
+    return [...new Set([...CREDENTIAL_PATHS.map((p) => expandHome(p, home)), ...orchidPrivateDirs(env, home), path.resolve(orchidEnvFile(env))])];
 }
 /** Folders no agent writes, in the sandbox (denyWrite) and in every mode's refusals: the app menu, where an entry's Exec runs as the owner. */
 export function writeDeniedPaths(env = process.env, home = os.homedir()) {

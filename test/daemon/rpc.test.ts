@@ -255,7 +255,15 @@ describe("agents act through the daemon", () => {
 
   it("gives an agent's command an agent's markers, never the owner's, and never the daemon's own identity", () => {
     const env = agentEnv("/p", { identity: { role: "owner", session: "s" } }, { PATH: "/bin", ORCHID_ACTOR: "owner (Discord)", ORCHID_ROLE: "x", ORCHID_ROOT: "/elsewhere", GH_TOKEN: "t" });
-    expect(env).toMatchObject({ PATH: "/bin", GH_TOKEN: "t", ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "s", ORCHID_ROOT: "/p", ORCHID_SUPERVISED: "daemon" });
+    expect(env).toMatchObject({ PATH: "/bin", ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "s", ORCHID_ROOT: "/p", ORCHID_SUPERVISED: "daemon" });
+    // No GitHub login: the forge helper gives gh its login itself (#80), so an agent's command
+    // (and the tests it runs) never carries one.
+    const FAKE = "github_pat_FAKE_for_tests_only_agentenv";
+    const secrets = path.join(tempDir(), ".env");
+    writeFileSync(secrets, `ORCHID_GITHUB_TOKEN=${FAKE}\n`);
+    const logins = { ORCHID_ENV_FILE: secrets, ORCHID_GITHUB_TOKEN: FAKE, GH_TOKEN: FAKE, GITHUB_TOKEN: FAKE, GH_ENTERPRISE_TOKEN: FAKE, GITHUB_ENTERPRISE_TOKEN: FAKE };
+    const agent = agentEnv("/p", { identity: { role: "worker" } }, { PATH: "/bin", ...logins });
+    expect(Object.values(agent).some((v) => v?.includes(FAKE))).toBe(false);
     expect(env.ORCHID_ACTOR).toBeUndefined();
     expect(agentEnv("/p", { identity: { role: "worker" } }).ORCHID_ROLE).toBe("worker");
     expect(agentEnv("/p", { identity: { role: "orchestrator" } }).ORCHID_ROLE).toBe("orchestrator");

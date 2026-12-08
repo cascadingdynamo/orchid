@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { safeGitEnv } from "./safe.js";
+import { gitCredentialEnv } from "../forge/cli.js";
 import { real, tryReal } from "../authority/real-path.js";
 const AREAS = [
     ["-worktrees", "worktrees"],
@@ -329,8 +330,43 @@ function withoutLocation(args) {
     }
     return kept;
 }
-/** The args and env git aimed at `args`/`cwd` runs with. */
+/**
+ * The args and env git aimed at `args`/`cwd` runs with. Git that talks to a remote also gets the
+ * GitHub login from the forge helper (src/forge/cli.ts): Orchid's narrow token, when set.
+ */
 export function gitInvocation(args, cwd, env) {
+    const inv = placedInvocation(args, cwd, env);
+    const at = subcommandAt(inv.args);
+    if (at < 0)
+        return inv;
+    const global = inv.args.slice(0, at);
+    const creds = gitCredentialEnv(inv.args.slice(at), inv.env, (remote, push) => remoteUrl(global, remote, push, cwd, inv.env));
+    return { args: inv.args, env: { ...inv.env, ...creds } };
+}
+/** Where `subcommand` is in `args`, or -1. */
+function subcommandAt(args) {
+    for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === "-C" || a === "-c" || a === "--git-dir" || a === "--work-tree")
+            i++;
+        else if (!a.startsWith("-"))
+            return i;
+    }
+    return -1;
+}
+/**
+ * The URL git would use for `remote` (a remote's name or a URL), asked of git itself so url.insteadOf
+ * and, for a push, the push URL and pushInsteadOf apply. No network: `remote get-url` and
+ * `ls-remote --get-url` only read config. Undefined when git cannot say.
+ */
+function remoteUrl(global, remote, push, cwd, env) {
+    const ask = (args) => {
+        const r = spawnSync("git", [...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+        return r.status === 0 ? r.stdout.trim() || undefined : undefined;
+    };
+    return (push ? ask(["remote", "get-url", "--push", "--", remote]) : undefined) ?? ask(["ls-remote", "--get-url", "--", remote]);
+}
+function placedInvocation(args, cwd, env) {
     const at = cwd ?? process.cwd();
     // Commands that use no repository of where they run (they name their own folder, or none).
     const sub = subcommand(args);
