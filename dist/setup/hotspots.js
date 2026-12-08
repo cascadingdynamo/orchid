@@ -41,6 +41,7 @@ export function hotspots(root, max = 5) {
         if (set.size > 1)
             for (const f of set)
                 shared.set(f, (shared.get(f) ?? 0) + 1);
+    const imported = importedByTests(root, tests, new Set(files));
     const out = [];
     for (const [file, lines] of texts) {
         const n = lines.length;
@@ -49,13 +50,48 @@ export function hotspots(root, max = 5) {
         if (n < 400 && s < 3)
             continue;
         const stem = path.basename(file).replace(/\.[^.]+$/, "").toLowerCase();
-        const tested = tests.some((t) => path.basename(t).toLowerCase().includes(stem));
+        // Imports are the evidence; a test named after the file is the fallback where they can't be read.
+        const tested = imported.has(file) || tests.some((t) => path.basename(t).toLowerCase().includes(stem));
         const why = [n >= 400 ? `${n} lines` : "", s >= 3 ? `${s} runs of lines also found in other files` : "", c >= 5 ? `changed in ${c} recent commits` : "", tested ? "" : "no tests found"].filter(Boolean);
         // Big, often-changed and copied code blocks the most future work; untested code is riskier to change.
         const score = (n / 400) * (1 + c / 10) + s / 3 + (tested ? 0 : 0.5);
         out.push({ file, lines: n, churn: c, shared: s, tested, score, why });
     }
     return out.sort((a, b) => b.score - a.score).slice(0, max);
+}
+const SPECIFIER = /\b(?:from|import|require)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g;
+const RE_EXPORT = /\bexport\s+(?:\*|\{[^}]*\})(?:\s+as\s+\w+)?\s+from\s+["'](\.{1,2}\/[^"']+)["']/g;
+/** The repo file a relative JS/TS import names: `./x.js` may be `x.ts`, and a folder means its index. */
+function resolveImport(from, spec, files) {
+    const base = path.posix.normalize(path.posix.join(path.posix.dirname(from), spec));
+    const stem = base.replace(/\.[cm]?[jt]sx?$/, "");
+    const exts = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs", ".vue", ".svelte"];
+    return [base, ...exts.map((e) => stem + e), ...exts.map((e) => `${base}/index${e}`)].find((c) => files.has(c));
+}
+/** Source files a test imports, directly or through modules that re-export them. */
+function importedByTests(root, tests, files) {
+    const read = (f) => {
+        const full = path.join(root, f);
+        return existsSync(full) && statSync(full).size <= 600_000 ? readFileSync(full, "utf8") : "";
+    };
+    const out = new Set();
+    const queue = [];
+    for (const t of tests) {
+        for (const m of read(t).matchAll(SPECIFIER)) {
+            const hit = resolveImport(t, m[1], files);
+            if (hit && !out.has(hit))
+                (out.add(hit), queue.push(hit));
+        }
+    }
+    while (queue.length) {
+        const f = queue.pop();
+        for (const m of read(f).matchAll(RE_EXPORT)) {
+            const hit = resolveImport(f, m[1], files);
+            if (hit && !out.has(hit))
+                (out.add(hit), queue.push(hit));
+        }
+    }
+    return out;
 }
 /** Roadmap sections for the foundation tasks, characterization tests first where untested. */
 export function foundationSections(spots) {
