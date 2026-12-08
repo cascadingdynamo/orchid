@@ -1,7 +1,9 @@
-import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { execGit } from "../git/daemon-git.js";
 import { guardedFile } from "./paths.js";
+import { replaceFile } from "./protected-write.js";
 /**
  * The check after an edit lands (#317, class 1: Orchid predicts another program's behaviour). The
  * PreToolUse check (editProblem) predicts what Claude Code's Edit will do to a protected file, and a
@@ -56,32 +58,6 @@ function read(file) {
     }
     catch {
         return null;
-    }
-}
-/**
- * Write `text` to `file` without following a link there (O_NOFOLLOW, where the OS has it). A link
- * put in the file's place is replaced by the file, never written through. With `create`, the file
- * must be new (O_EXCL): an existing file or link there fails.
- */
-export function writeNoFollow(file, text, opts = {}) {
-    const flags = constants.O_WRONLY | constants.O_CREAT | (opts.create ? constants.O_EXCL : constants.O_TRUNC) | (constants.O_NOFOLLOW ?? 0);
-    let fd;
-    try {
-        fd = openSync(file, flags, 0o644);
-    }
-    catch (err) {
-        const code = err.code;
-        if (opts.create || (code !== "ELOOP" && code !== "EMLINK"))
-            throw err;
-        // A link where the file was: take the link away (not what it points at) and write a new file.
-        unlinkSync(file);
-        fd = openSync(file, flags | constants.O_EXCL, 0o644);
-    }
-    try {
-        writeFileSync(fd, text);
-    }
-    finally {
-        closeSync(fd);
     }
 }
 /** The file at the checkout's HEAD; null when HEAD has no such file, undefined when git cannot tell. */
@@ -152,7 +128,7 @@ export function checkAfterEdit(ledger, req, toolUseId, opts) {
             if (reference === null || reference === undefined)
                 rmSync(g.file, { force: true });
             else
-                writeNoFollow(g.file, reference);
+                replaceFile(g.file, reference);
         }
         catch (err) {
             restoreError = err.message;
@@ -164,8 +140,10 @@ export function checkAfterEdit(ledger, req, toolUseId, opts) {
         try {
             const dir = path.join(opts.orchidDir, "restored");
             mkdirSync(dir, { recursive: true });
-            const file = path.join(dir, `${stamp}-${g.rel.replace(/[^\w.-]+/g, "_")}`);
-            writeNoFollow(file, now, { create: true });
+            // The tool call's id keeps two saves in the same second apart.
+            const id = (toolUseId ?? randomBytes(4).toString("hex")).replace(/[^\w-]+/g, "_").slice(-24);
+            const file = path.join(dir, `${stamp}-${id}-${g.rel.replace(/[^\w.-]+/g, "_")}`);
+            replaceFile(file, now);
             saved = file;
         }
         catch {

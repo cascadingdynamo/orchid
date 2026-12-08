@@ -1,5 +1,8 @@
 import { Worker } from "node:worker_threads";
 import { SCAN_POLL_MS, scanEntry } from "./artifact-scan.js";
+// The daemon went away (killed, crashed, or done with this check): stop at once, worker and all,
+// rather than finish a check nobody will read.
+process.on("disconnect", () => process.exit(1));
 process.once("message", (job) => {
     let done = false;
     const send = (m) => process.send(m);

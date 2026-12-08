@@ -30,28 +30,6 @@ export function pluginFingerprint(dir) {
 /** Orchid's plugin as Claude Code installs it: name@marketplace. */
 export const ORCHID_PLUGIN = "orchid@orchid";
 const same = samePlace;
-/** Whether a project's settings files already run Orchid's `hook <name>` (the older, settings-based install). */
-export function settingsRunHook(root, name) {
-    const pattern = new RegExp(`\\shook ${name}(\\s|$)`);
-    for (const file of ["settings.json", "settings.local.json"]) {
-        const full = path.join(root, ".claude", file);
-        if (!existsSync(full))
-            continue;
-        try {
-            const hooks = JSON.parse(readFileSync(full, "utf8")).hooks ?? {};
-            for (const groups of Object.values(hooks)) {
-                for (const g of groups ?? [])
-                    for (const h of g.hooks ?? [])
-                        if (typeof h.command === "string" && pattern.test(h.command) && !h.command.includes("--via plugin"))
-                            return true;
-            }
-        }
-        catch {
-            // An unreadable settings file runs no hooks either.
-        }
-    }
-    return false;
-}
 /**
  * A hook from the plugin is a duplicate, and does nothing, when the project's settings already
  * carry the group that fired for this call (the same event and matcher, src/hooks/hook-set.ts: for

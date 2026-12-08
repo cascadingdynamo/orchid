@@ -1,5 +1,21 @@
 import { gunzipSync, inflateRawSync, inflateSync } from "node:zlib";
 export const SCAN_LIMITS = { bytes: 200 * 1024 * 1024, work: 128 * 1024 * 1024 };
+/**
+ * About how much a file may unpack to under `limits`, in MB, for the refusal: each unpacked byte is
+ * charged about three times (zlib's pieces, the joined output, the text read from it), so the
+ * 200 MB of bytes is about 60 MB unpacked. Rounded down to ten MB from ten up.
+ */
+export function unpackedLimitMb(limits) {
+    const mb = limits.bytes / 3 / 1048576;
+    return mb >= 10 ? Math.floor(mb / 10) * 10 : +mb.toFixed(2);
+}
+/**
+ * About what V8 holds for one small piece beside its bytes: a Buffer or a view of one, a parsed
+ * token, a chunk or entry record. Charged for each Buffer the budget makes and each piece a decoder
+ * keeps (piece()), so millions of tiny pieces (13 million one-byte PDF strings, 3 million empty PNG
+ * chunks: #288 review, round 5) run out of budget well before the child's memory bound.
+ */
+export const PIECE_BYTES = 256;
 const zlib = (raw, o) => {
     const r = inflateSync(raw, { ...o, info: true });
     return { buffer: r.buffer, used: r.engine.bytesWritten };
@@ -29,7 +45,7 @@ export class ScanBudget {
         this.workLeft = limits.work;
     }
     overBytes() {
-        return new OverBudget(`${this.label} unpacks to more than ${+(this.limits.bytes / 1048576).toFixed(3)} MB, which Orchid will not check.`);
+        return new OverBudget(`${this.label} is too large to check (over about ${unpackedLimitMb(this.limits)} MB unpacked), so it isn't shared. Share a smaller file.`);
     }
     overWork() {
         return new OverBudget(`${this.label} takes more work to check than Orchid allows (a picture or document that decodes to far more than it holds), so it isn't shared. Share a smaller file.`);
@@ -42,15 +58,20 @@ export class ScanBudget {
         if (this.bytesLeft < 0)
             throw this.overBytes();
     }
-    /** A zeroed buffer of `n` bytes, charged first. */
+    /** A zeroed buffer of `n` bytes, charged first (with what the Buffer holds beside them). */
     buffer(n) {
-        this.alloc(n);
+        this.alloc(n + PIECE_BYTES);
         return Buffer.alloc(n);
     }
     /** A copy of `data`, charged first. */
     copy(data) {
-        this.alloc(data.length);
+        this.alloc(data.length + PIECE_BYTES);
         return Buffer.from(data);
+    }
+    /** Charge `n` small pieces a decoder keeps or makes (tokens, chunks, entries): memory and work, before it does. */
+    piece(n = 1) {
+        this.work(n);
+        this.alloc(n * PIECE_BYTES);
     }
     /** Bytes grown one at a time (a decoder's output), into a Buffer charged as it grows: never a `number[]`. */
     sink() {

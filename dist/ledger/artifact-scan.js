@@ -41,17 +41,50 @@ function childEnv() {
 }
 /** The checks waiting or running: one at a time per process. */
 let queue = Promise.resolve();
+/** How many checks are waiting for their turn (not counting the one running). */
+let waiting = 0;
+/**
+ * The most checks that wait for their turn; past it a share is refused as busy. A waiting check
+ * holds no file bytes (readArtifact reads the file when its turn comes), so this bounds the
+ * waiting callers, not memory.
+ */
+export const SCAN_QUEUE_MAX = 8;
+/** Too many checks already wait: the share is refused, to be tried again. */
+export class ScanBusy extends Error {
+    name = "ScanBusy";
+    constructor(label) {
+        super(`Orchid is busy checking other shared files, so ${label} isn't shared. Try again in a minute.`);
+    }
+}
+/**
+ * Run `fn` when this check's turn comes, one at a time per process, with `check` to run the check
+ * itself. Anything `fn` needs to read (the file's bytes) it reads then, so a check that waits holds
+ * nothing. Refused with ScanBusy when SCAN_QUEUE_MAX checks already wait.
+ */
+export function inScanTurn(label, fn) {
+    if (waiting >= SCAN_QUEUE_MAX)
+        return Promise.reject(new ScanBusy(path.basename(label)));
+    waiting++;
+    const run = queue.then(() => {
+        waiting--;
+        return fn(runChild);
+    });
+    queue = run.catch(() => undefined);
+    return run;
+}
 /** Why `bytes` (a file called `name`) must not leave this machine, or undefined; checked in a bounded child, one at a time. */
 export function scanArtifact(name, bytes, options = {}) {
     return scanArtifactMeasured(name, bytes, options).then((r) => r.problem);
 }
 /** scanArtifact, with the child's peak memory and time as the daemon measured them. */
 export function scanArtifactMeasured(name, bytes, options = {}) {
-    const run = queue.then(() => runChild(name, bytes, options));
-    queue = run.catch(() => undefined);
-    return run;
+    return inScanTurn(name, (check) => check(name, bytes, options)).catch((err) => {
+        if (err instanceof ScanBusy)
+            return { problem: err.message, peakRssMb: 0, startedAt: Date.now(), ms: 0 };
+        throw err;
+    });
 }
-function runChild(name, bytes, options) {
+function runChild(name, bytes, options = {}) {
     const label = path.basename(name);
     const timeoutMs = options.timeoutMs ?? SCAN_TIMEOUT_MS;
     const cap = (options.rssMb ?? SCAN_RSS_MB) * 1048576;

@@ -1,4 +1,5 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { closeSync, constants, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 /**
  * The one writer for the files the daemon's watch guards whole or in part: Claude Code's
@@ -28,4 +29,41 @@ export function takeProtectedWrite(file, text) {
         return false;
     notes.delete(k);
     return true;
+}
+/**
+ * Put `text` at `file` as a new file: written to a temporary file in the same folder (O_EXCL, never
+ * through a link), flushed to disk, then renamed over the name. Nothing is ever written into the
+ * file that was there, so a symlink or a hard link put in its place (sharing its inode with a file
+ * outside the project) only loses its name; what it pointed at is untouched. The new file keeps the
+ * old one's permissions when the old one was a plain file, and is 0644 otherwise.
+ */
+export function replaceFile(file, text) {
+    const dir = path.dirname(file);
+    let mode = 0o644;
+    try {
+        const st = lstatSync(file);
+        if (st.isFile())
+            mode = st.mode & 0o777;
+    }
+    catch {
+        // No file there yet: a new one.
+    }
+    const tmp = path.join(dir, `.${path.basename(file)}.orchid-${process.pid}-${randomBytes(6).toString("hex")}`);
+    const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), mode);
+    try {
+        try {
+            // The mode given to open is cut by the umask: set it as it was.
+            fchmodSync(fd, mode);
+            writeFileSync(fd, text);
+            fsyncSync(fd);
+        }
+        finally {
+            closeSync(fd);
+        }
+        renameSync(tmp, file);
+    }
+    catch (err) {
+        rmSync(tmp, { force: true });
+        throw err;
+    }
 }

@@ -5,7 +5,7 @@ import { credentialPath } from "./agent-images.js";
 import { readInsideOnce } from "./images.js";
 import { embeddedStreams } from "./embedded.js";
 import { SCAN_LIMITS, ScanBudget } from "./scan-budget.js";
-import { scanArtifact } from "./artifact-scan.js";
+import { inScanTurn } from "./artifact-scan.js";
 /**
  * Spike artifacts (#136): `orchid share` posts a file a spike made (an HTML prototype, a zip, a
  * diagram, a report, data) to the spike's Discord thread with a note on what to evaluate. It reuses
@@ -344,6 +344,8 @@ function zipEntriesAt(zip, eocd, label, budget, layers, spans) {
         const offset = zip.readUInt32LE(at + 42);
         if (packed === 0xffffffff || size === 0xffffffff || offset === 0xffffffff)
             throw zip64(label);
+        // Each entry is a record with its names, kept: charged as a piece.
+        budget.piece();
         listed.push({ name: nameRaw.toString("utf8"), names: [nameRaw.toString("utf8"), ...extras.paths], nameRaw, flags: zip.readUInt16LE(at + 8), method: zip.readUInt16LE(at + 10), crc: zip.readUInt32LE(at + 16), packed, size, local: offset + shift, start: 0 });
         at = next;
     }
@@ -671,17 +673,21 @@ export class TooBigToCheck extends Error {
 }
 /**
  * Read `file` once inside `roots` and check it may be shared, the check in a worker (artifact-scan.ts).
- * Returns its real path and bytes; throws the refusal, or TooBigToCheck for a file over ARTIFACT_READ_MAX.
+ * Returns its real path and bytes; throws the refusal, TooBigToCheck for a file over ARTIFACT_READ_MAX,
+ * or ScanBusy when too many shares already wait for their check.
  */
-export async function readArtifact(file, roots, rel, scan = {}) {
-    const r = readInsideOnce(file, roots, ARTIFACT_READ_MAX, (n) => new TooBigToCheck(file, n), "Save the file inside the worktree you are working in.");
-    const relative = rel(r.real);
-    if (secretFile(relative))
-        throw new Error(`${relative} looks like it holds secrets (its name or folder), so it is not shared.`);
-    const problem = await scanArtifact(path.basename(r.real), r.bytes, scan);
-    if (problem)
-        throw new Error(problem);
-    return r;
+export function readArtifact(file, roots, rel, scan = {}) {
+    // The file is read when the check's turn comes, so a share waiting in the queue holds none of it.
+    return inScanTurn(file, async (check) => {
+        const r = readInsideOnce(file, roots, ARTIFACT_READ_MAX, (n) => new TooBigToCheck(file, n), "Save the file inside the worktree you are working in.");
+        const relative = rel(r.real);
+        if (secretFile(relative))
+            throw new Error(`${relative} looks like it holds secrets (its name or folder), so it is not shared.`);
+        const { problem } = await check(path.basename(r.real), r.bytes, scan);
+        if (problem)
+            throw new Error(problem);
+        return r;
+    });
 }
 /** The next artifact number, taken before writing so two processes never write the same file. */
 function nextId(ledger) {
