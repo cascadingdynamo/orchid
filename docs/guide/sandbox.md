@@ -83,6 +83,9 @@ Orchid makes every clone:
 - It builds each one in `.orchid/staging`, where agents cannot write, and moves it into place.
 - `orchid stream open <name> --branch <b> --worktree <name>` makes a stream's clone at
   `<project>-worktrees/<name>`. Agents give only the name; the full path is accepted too.
+  A name may not start with `-`. `stream open` and `stream update --worktree` refuse a worktree
+  that is, or lies inside, the main checkout, the orchestrator's place or another live stream's
+  place, naming whose it is. A merged or dropped stream's place can be used again.
 - Before Orchid makes a place again (a check's clone, the orchestrator's place each session), it
   snapshots the old one. If the snapshot fails, the old place stays as it is.
 - A check's clone is made afresh each time.
@@ -118,6 +121,12 @@ name a filter, a textconv or an fsmonitor program, and its `.git` can point anyw
 | Linux without them | Agents do not start. Orchid sends one alert and `orchid doctor` fails with the fix: `sudo pacman -S bubblewrap socat` (Arch-based), `sudo apt install bubblewrap socat` (Ubuntu-based). On Ubuntu 24.04 and later, AppArmor may also block bubblewrap; doctor prints the fix. |
 | macOS | Sandboxed (Seatbelt). |
 | Windows | No sandbox (Claude Code sandboxes only under WSL2). Agents do not start unless you set `agentSandbox.required` to `false`; then they run in restricted mode. |
+| WSL2 | Sandboxed, as Linux. `wsl -l -v` must show VERSION 2. Keep the project on WSL's own disk (not under /mnt/<drive>, e.g. /mnt/c or /mnt/d) and install Claude Code inside WSL. |
+
+A refused start prints its reason and both ways forward in the terminal on every `orchid supervise`
+(#alerts gets it once per reason), and the last line says nothing runs until you fix it and
+restart (with Discord: `/orchid resume`, which answers with the reason again while the cause still
+holds).
 
 ### Restricted mode (no operating system sandbox)
 

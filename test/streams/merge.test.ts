@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
-import { checksState, FakePullRequests } from "../../src/forge/pulls.js";
+import { checksState, FakePullRequests, OPEN_THREADS } from "../../src/forge/pulls.js";
 import type { CheckRun, CiSource } from "../../src/github/ci.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { landedProblem, missingLinks, prBody, prRequired } from "../../src/streams/merge.js";
@@ -501,6 +501,19 @@ describe("Orchid lands its own work", () => {
     expect(w.pulls.prs[0]!.merged).toBe(false);
     w.pulls.reviews.set(100, []);
     expect((await landReady(env))[0]!.action).toBe("merged");
+  });
+
+  it("holds a PR with open review threads the project requires resolved", async () => {
+    const w = await world();
+    const env = landEnv(w);
+    finish(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    w.pulls.reviews.set(100, ["marc", OPEN_THREADS]);
+    const lines = (await landReady(env))[0]!.lines;
+    expect(lines).toContain("Changes requested on PR #100 by marc.");
+    expect(lines).toContain("PR #100 has open review threads the project requires resolved.");
+    expect(w.pulls.prs[0]!.merged).toBe(false);
   });
 
   it("asks the owner once before landing high-risk work, and merges on their yes", async () => {

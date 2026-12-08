@@ -62,6 +62,15 @@ describe("the sandbox options", () => {
     expect(restricted.settings).toBeUndefined();
   });
 
+  it("names both ways forward on native Windows: WSL2 with the sandbox, or restricted mode (#111)", () => {
+    const root = tempRepo();
+    const fix = sandboxPlan({ root, platform: "win32", config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", support: sandboxSupport("win32", () => true) }).fix.join("\n");
+    expect(fix).toContain("WSL2");
+    expect(fix).toContain("wsl -l -v");
+    expect(fix).toContain("install Claude Code inside WSL");
+    expect(fix).toContain('"agentSandbox": { "required": false }');
+  });
+
   it("knows which platforms have a sandbox and how to install the missing parts", () => {
     expect(sandboxSupport("darwin", () => false).supported).toBe(true);
     expect(sandboxSupport("win32", () => true).supported).toBe(false);

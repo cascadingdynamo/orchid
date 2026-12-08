@@ -4,6 +4,8 @@ Orchid now develops itself: this file is the orchestrator's work list. Each `##`
 
 **Built so far (PRs #1 to #8, #15).** Discord control, the ledger and CLI, hooks and `orchid init`, the supervisor with clears and checkpoints, scheduling with streams and usage limits, GitHub as the record, live updates with rollback, the plugin and skills, maintenance budgets, doc checks, `orchid setup` and `doctor`, releases, Discord channels by id, one account across projects, `orchid adopt`, and GitLab and Gitea beside GitHub. CI runs on Ubuntu and Windows. Everything is tested offline against fakes.
 
+**After the roadmap** (owner, 2026-12-07; see [the decision](docs/decisions/2026-12-07-after-the-roadmap.md)). Bug and security fixes are always welcome. Reliability and maintainability improvements need evidence. New features are deferred by default. Architectural changes are driven by research or a measured shortcoming.
+
 **Later, not scheduled.** These are not tasks: agents don't pick them up, and each becomes one only when the owner schedules it.
 
 - [#107](https://github.com/cascadingdynamo/orchid/issues/107) Measure Orchid as a harness: suggest a small first version after phase D.
@@ -89,6 +91,11 @@ Done when: a self-work share over the limit blocks new self-work tasks, a mechan
 
 Areas marked `"review": "before-merge"` in `docs/doc-map.json` (permissions, migrations, release, supervisor and daemon) need a passing blind review of the PR diff before it merges. The post-merge blind review stays for all.
 Done when: tests show a diff touching a `before-merge` area is held until a passing pre-merge review, an ordinary diff isn't, and both still get the post-merge review.
+
+### Orchid stops by itself when the roadmap is done (#130)
+
+When every roadmap task's issue is closed and nothing is open, Orchid goes idle marked "roadmap done" and tells the owner once. Reproduced bug and security fixes still run; planning, features and upkeep for its own sake stop. A new roadmap task or the owner's resume starts it again.
+Done when: an empty roadmap stops Orchid and tells the owner once, a bug report still becomes a fix, a feature task is refused, and a new roadmap task resumes work.
 
 ## E. Trust
 

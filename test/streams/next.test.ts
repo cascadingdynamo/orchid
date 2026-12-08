@@ -177,6 +177,13 @@ describe("orchid next and the stream cap", () => {
     expect((await orchid(repo, ["task", "add", "T1", "Fix the login form", "--area", "web/login/form.tsx"])).out).toBe("T1 (routed to stream web)");
     const note = await orchid(repo, ["stream", "note", "web", "Forms use the shared validator in web/lib."]);
     expect(readFileSync(note.out, "utf8")).toMatch(/- \d{4}-\d{2}-\d{2}: Forms use the shared validator in web\/lib\.\n$/);
+    // Reviewers read the notes with one command, not by finding the file.
+    const notes = await orchid(repo, ["stream", "notes", "web"]);
+    expect(notes.out).toBe(readFileSync(note.out, "utf8").trimEnd());
+    expect(notes.out).toContain("# Stream web notes");
+    const missing = await orchid(repo, ["stream", "notes", "nope"]);
+    expect(missing.code).toBe(1);
+    expect(missing.err).toContain("No stream nope");
   });
 
   it("never routes new work by area into a stream that is done and waiting to merge", async () => {

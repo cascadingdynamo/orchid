@@ -156,6 +156,8 @@ export class FakePullRequests {
         return { ...pr, headSha: pr.state === "open" ? (this.headOf(pr.head) ?? pr.headSha) : pr.headSha };
     }
 }
+/** In `changesRequested`: review threads the project requires resolved are still open (GitLab). */
+export const OPEN_THREADS = "open review threads";
 /**
  * The reviewers whose latest say is `blocking`. Only a review that decides (approve, request
  * changes, dismiss) replaces an earlier one; a comment does not.

@@ -359,7 +359,7 @@ export class ControlBot {
         this.client.onReaction?.((r) => asOwner(r.userId, `reaction:${r.messageId}:${r.emoji}`, "reaction", () => this.onReaction(r)));
         this.client.onCommand((c) => asOwner(c.userId, c.interactionId ?? `command:${c.name}`, "command", () => this.routeCommand(c)));
         this.options.supervisor?.on({
-            alert: (t) => void this.post("alerts", t),
+            alert: (t, o) => void (o?.told ? undefined : this.post("alerts", t)),
             cleared: (c) => void this.post("alerts", `Context reset (${c.reason.replace("_", " ")}). Checkpoint: ${c.checkpoint === "agent" ? "written by the orchestrator" : "automatic"}. The fresh orchestrator is running.`),
         });
         await this.restoreQueue();
@@ -1743,6 +1743,9 @@ export class ControlBot {
                 {
                     const limited = sup.state === "limited";
                     await sup.resume();
+                    // The cause still holds: the reason and fix are the answer (#111).
+                    if (sup.state === "halted")
+                        return reply(sup.haltReason ?? "Still halted; the reason is in #alerts.");
                     return reply(limited ? "Trying now. If the usage limit has not reset, Orchid will pause again and say when." : "Resumed.");
                 }
             case "clear":

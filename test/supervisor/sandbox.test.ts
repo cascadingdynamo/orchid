@@ -47,6 +47,49 @@ describe("the agent sandbox in the supervisor", () => {
     await t.supervisor.stop();
   });
 
+  it("tells a refused sandbox once per run, and again on a fresh start (#111)", async () => {
+    const t = setup({}, false);
+    await t.supervisor.start();
+    await t.supervisor.resume();
+    expect(t.alerts.filter((a) => a.startsWith("Not starting agents"))).toHaveLength(1);
+    expect(t.alerts[0]).toContain("Then send /orchid resume.");
+    await t.supervisor.stop();
+    const again = new Supervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner, idleCheckMs: 50, terminal: true });
+    const alerts: string[] = [];
+    again.on({ alert: (a) => alerts.push(a) });
+    await again.start();
+    expect(alerts.join("\n")).toContain("Not starting agents: the sandbox needs bwrap");
+    expect(alerts.join("\n")).toContain("Then restart orchid supervise.");
+    await again.stop();
+  });
+
+  it("posts each halt reason to chat once across fresh starts; the terminal still gets it; a new reason posts again (#111)", async () => {
+    const t = setup();
+    const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
+    const start = async (version: string, supported = true) => {
+      t.runner.support = supported ? { supported: true, missing: [] } : { supported: false, missing: ["bwrap"], reason: "the sandbox needs bwrap, which is not installed" };
+      const sup = new Supervisor({ project: t.project, config, runner: t.runner, idleCheckMs: 50, claudeVersion: () => version });
+      const chat: string[] = [];
+      const terminal: string[] = [];
+      sup.on({ alert: (a, o) => (terminal.push(a), o?.told ? undefined : chat.push(a)) });
+      await sup.start();
+      await sup.stop();
+      return { chat, terminal, state: sup.state };
+    };
+    const first = await start("1.0.0");
+    const second = await start("1.0.0");
+    expect(first.chat.filter((a) => a.startsWith("Not starting the orchestrator"))).toHaveLength(1);
+    expect(second.chat.filter((a) => a.startsWith("Not starting the orchestrator"))).toHaveLength(0);
+    expect(second.terminal.filter((a) => a.startsWith("Not starting the orchestrator"))).toHaveLength(1);
+    // A different reason is a new event: it posts.
+    const third = await start("2.0.0", false);
+    expect(third.chat.filter((a) => a.startsWith("Not starting agents"))).toHaveLength(1);
+    // Running normally clears it, so the same reason later posts again.
+    await start("2.0.0");
+    const fifth = await start("1.0.0");
+    expect(fifth.chat.filter((a) => a.startsWith("Not starting the orchestrator"))).toHaveLength(1);
+  });
+
   it("runs unsandboxed in restricted mode only when the owner turned the requirement off", async () => {
     const t = setup({ agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false, restricted: { allow: ["npm test"] } } }, false);
     await t.supervisor.start();

@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { bugFingerprint, bugHits, bugReport, getBug, listBugs } from "../../src/bugs/bugs.js";
+import { bugFingerprint, bugHits, bugReport, getBug, listBugs, recordBug, reportFingerprint } from "../../src/bugs/bugs.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { JobQueue } from "../../src/jobs/queue.js";
@@ -50,6 +50,26 @@ function repoWithFailure(config: Record<string, unknown> = {}) {
 }
 
 describe("bug fingerprints", () => {
+  it("leave a failed run whose output has no error lines unrecorded; only a deliberate report takes plain text", () => {
+    const l = new Ledger(path.join(tempDir(), "orchid.db"));
+    expect(recordBug(l, DEFAULT_CONFIG, { text: "build done\n3 files", kind: "test", source: "orchid-run" })).toEqual({ action: "ignored" });
+    expect(recordBug(l, DEFAULT_CONFIG, { text: "build done\n3 files", kind: "error", source: "cli", report: true })).toMatchObject({ action: "new", bug: { title: "build done" } });
+    expect(recordBug(l, DEFAULT_CONFIG, { text: " \n", kind: "error", source: "cli", report: true })).toEqual({ action: "ignored" });
+    l.close();
+  });
+
+  it("keep plain reports that use an error word apart, titled by their first lines; real errors in a report still dedupe", () => {
+    const a = reportFingerprint("Dropped clip jumps back to the start\nExpected it to stay where dropped.");
+    const b = reportFingerprint("Volume slider resets after export\nExpected it to stay where dropped.");
+    expect(a).toMatchObject({ title: "Dropped clip jumps back to the start" });
+    expect(b).toMatchObject({ title: "Volume slider resets after export" });
+    expect(a!.fingerprint).not.toBe(b!.fingerprint);
+    const trace = "TypeError: x is not iterable\n    at f (/w/a/src/a.js:2:9)";
+    const c = reportFingerprint(`first try\n${trace}`);
+    expect(c).toMatchObject({ title: "TypeError: x is not iterable" });
+    expect(reportFingerprint(`second try, other words\n${trace.replace("/w/a", "/home/b")}`)!.fingerprint).toBe(c!.fingerprint);
+  });
+
   it("ignore paths, line numbers, ids and timings, but not the error", () => {
     const a = bugFingerprint("FAIL /home/a/app/test/x.test.ts:12:3\nAssertionError: expected 1 to be 2\n    at run (/home/a/app/src/x.ts:40:9)\nDuration 1.2s");
     const b = bugFingerprint("FAIL C:\\\\work\\\\app\\\\test\\\\x.test.ts:99:1\nAssertionError: expected 1 to be 2\n    at run (C:\\\\work\\\\app\\\\src\\\\x.ts:41:2)\nDuration 9s");
@@ -130,7 +150,19 @@ describe("bugs by class", () => {
     const again = await orchid(repo, ["bug", "add", trace.replace(/\/w\/a/g, "/home/b/other").replace("44:12", "51:2")]);
     expect(again.out).toContain("Bug #1 again (2 hits)");
     expect(again.out).toContain("Lesson from its fix: List items can be undefined while loading.");
-    expect((await orchid(repo, ["bug", "add", "all fine"])).err).toContain("Nothing in that looks like an error");
+    expect((await orchid(repo, ["bug", "add", "-"], {}, "  \n")).err).toContain("Nothing to report");
+  });
+
+  it("take plain-text reports of bugs that are not crashes, counted on recurrence like errors (#39)", async () => {
+    const repo = tempRepo();
+    const report = "The timeline scrolls back to the start when you drop a clip\nDrag any clip onto track 2 at 00:41; the view jumps to 00:00.";
+    expect((await orchid(repo, ["bug", "add", report])).out).toBe("Bug #1: The timeline scrolls back to the start when you drop a clip");
+    // The same report with other numbers is the same bug.
+    expect((await orchid(repo, ["bug", "add", report.replace("00:41", "01:17")])).out).toContain("Bug #1 again (2 hits)");
+    // Error-shaped reports still fingerprint by their error lines only.
+    const trace = "TypeError: x is not iterable\n    at f (/w/a/src/a.js:2:9)";
+    expect((await orchid(repo, ["bug", "add", `first try\n${trace}`])).out).toBe("Bug #2: TypeError: x is not iterable");
+    expect((await orchid(repo, ["bug", "add", `second try, other words\n${trace}`])).out).toContain("Bug #2 again (2 hits)");
   });
 });
 

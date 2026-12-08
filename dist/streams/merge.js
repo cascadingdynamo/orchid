@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import path from "node:path";
 import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/attribution.js";
 import { effectiveMode } from "../ledger/modes.js";
-import { checksState, describeChecks } from "../forge/pulls.js";
+import { checksState, describeChecks, OPEN_THREADS } from "../forge/pulls.js";
 import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
 import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
@@ -321,8 +321,11 @@ export async function mergeStreamPr(env, stream, beforeMerge) {
     if (warned.length)
         out.problems.push(`Review warnings with no fix or reason yet: ${warned.join(", ")}.`);
     const changes = pr.state === "open" ? await pulls.changesRequested(pr.number) : [];
-    if (changes.length)
-        out.problems.push(`Changes requested on PR #${pr.number} by ${changes.join(", ")}.`);
+    const reviewers = changes.filter((c) => c !== OPEN_THREADS);
+    if (reviewers.length)
+        out.problems.push(`Changes requested on PR #${pr.number} by ${reviewers.join(", ")}.`);
+    if (changes.includes(OPEN_THREADS))
+        out.problems.push(`PR #${pr.number} has open review threads the project requires resolved.`);
     const links = prLinksVerdict(env, stream, pr);
     if (links.block)
         out.problems.push(links.block);

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { CODE_FILE, commentText, TEST_FILE } from "../maintenance/diff.js";
+import { importSpecifiers, reExportSpecifiers, resolveImport } from "../maintenance/imports.js";
 
 /**
  * The worst spots of a codebase Orchid adopts: giant files, logic copied between files, and
@@ -59,6 +60,7 @@ export function hotspots(root: string, max = 5): Hotspot[] {
   const shared = new Map<string, number>();
   for (const set of owners.values()) if (set.size > 1) for (const f of set) shared.set(f, (shared.get(f) ?? 0) + 1);
 
+  const imported = importedByTests(root, tests, new Set(files));
   const out: Hotspot[] = [];
   for (const [file, lines] of texts) {
     const n = lines.length;
@@ -66,13 +68,39 @@ export function hotspots(root: string, max = 5): Hotspot[] {
     const s = shared.get(file) ?? 0;
     if (n < 400 && s < 3) continue;
     const stem = path.basename(file).replace(/\.[^.]+$/, "").toLowerCase();
-    const tested = tests.some((t) => path.basename(t).toLowerCase().includes(stem));
+    // Imports are the evidence; a test named after the file is the fallback where they can't be read.
+    const tested = imported.has(file) || tests.some((t) => path.basename(t).toLowerCase().includes(stem));
     const why = [n >= 400 ? `${n} lines` : "", s >= 3 ? `${s} runs of lines also found in other files` : "", c >= 5 ? `changed in ${c} recent commits` : "", tested ? "" : "no tests found"].filter(Boolean);
     // Big, often-changed and copied code blocks the most future work; untested code is riskier to change.
     const score = (n / 400) * (1 + c / 10) + s / 3 + (tested ? 0 : 0.5);
     out.push({ file, lines: n, churn: c, shared: s, tested, score, why });
   }
   return out.sort((a, b) => b.score - a.score).slice(0, max);
+}
+
+/** Source files a test imports, directly or through modules that re-export them. */
+function importedByTests(root: string, tests: string[], files: Set<string>): Set<string> {
+  const read = (f: string) => {
+    const full = path.join(root, f);
+    return existsSync(full) && statSync(full).size <= 600_000 ? readFileSync(full, "utf8") : "";
+  };
+  const has = (f: string) => files.has(f);
+  const out = new Set<string>();
+  const queue: string[] = [];
+  for (const t of tests) {
+    for (const spec of importSpecifiers(read(t))) {
+      const hit = resolveImport(t, spec, has);
+      if (hit && !out.has(hit)) (out.add(hit), queue.push(hit));
+    }
+  }
+  while (queue.length) {
+    const f = queue.pop()!;
+    for (const spec of reExportSpecifiers(read(f))) {
+      const hit = resolveImport(f, spec, has);
+      if (hit && !out.has(hit)) (out.add(hit), queue.push(hit));
+    }
+  }
+  return out;
 }
 
 /** Roadmap sections for the foundation tasks, characterization tests first where untested. */

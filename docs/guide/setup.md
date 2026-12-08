@@ -4,13 +4,15 @@
 
 ## A new project
 
-`orchid setup` in the project's folder checks the machine and writes `orchid.config.json` from
+`orchid setup` in the project's folder checks the machine (it stops on a missing or broken Node.js, git, Claude Code, Claude login
+or config, and only reports the rest) and writes `orchid.config.json` from
 a preset. Git is required: Orchid keeps branches, worktrees and evidence in it. If the folder
 is not a repository yet, setup offers to run `git init` and make a first commit, and `--yes`
 accepts. It never sets your git name or email; if git has none, it tells you the command to run.
 `orchid doctor` links the git installer for your platform when git is missing, and checks
 the Claude login with `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` removed, so it reports the
-subscription login Orchid's sessions use, not an API key. GitHub is
+subscription login Orchid's sessions use, not an API key. When the project has a lockfile but
+no `worktreeSetup`, doctor warns and names the line to add ([Fresh stream worktrees](worktrees.md)). GitHub is
 optional: without it the issue sync and PR links are off and everything else works. On GitLab,
 Gitea or Forgejo, doctor warns until orchid.config.json names the forge (`forge.kind` and
 `forge.host`): until then Orchid won't land, merge, sync, release or start streams, because it reads
@@ -45,7 +47,8 @@ It writes `.orchid/adopt/`:
 - `orchid.config.json`: warn mode (gates log and warn, nothing is refused), as few streams
   as the lanes' guaranteed slots allow (3 with the default lanes), the issue sync on dry run,
   and versioning off. Every draft passes the same validation `orchid.config.json` gets at load;
-- `ROADMAP.md`: a first phase that adopts Orchid, then one phase per open milestone;
+- `ROADMAP.md`: a first phase that adopts Orchid, foundation tasks for the worst spots in the
+  code (docs/guide/building-well.md), then one phase per open milestone;
 - `docs/doc-map.json`: areas whose docs match them by name (docs/parser.md for a src/parser folder).
 
 Versioning starts off for an adopted project, since it already releases its own way: Orchid
