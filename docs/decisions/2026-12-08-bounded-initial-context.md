@@ -107,7 +107,17 @@ count and every task row before and after the prompt, `status` and `task list`.
 
 ## Consequences
 
-The prompt at 50,000 historical tasks is within a few tokens of the prompt at 50
+After the change, on the same fixture (the fastest of three builds; the machine was shared, load
+about 19):
+
+| history tasks | prompt tokens | `buildOrchestratorPrompt` | `snapshot()` |
+|---|---|---|---|
+| 50 | 3,888 | 126 ms | 72 ms |
+| 10,000 | 3,881 | 117 ms | 59 ms |
+| 50,000 | 3,893 | 69 ms | 50 ms |
+
+Most of what is left is `git worktree list`, the same at every size. The prompt at 50,000
+historical tasks is within a few tokens of the prompt at 50
 (test/orchestrator/prompt-size.test.ts builds 5,000 and checks both the size and the time bound).
 An orchestrator that needs older work asks for it by id, topic or page, as it already does for
 decisions, answers and closed streams.
