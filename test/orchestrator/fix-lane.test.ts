@@ -196,4 +196,20 @@ describe("the fix-lane guard keeps to the first plan, and goes once it is settle
     askPieces(ledger);
     expect(guardLines(ledger)).toEqual([]);
   });
+
+  it("the bug-report lines show before any acceptance, and are gone with the guard in a later round (B3)", () => {
+    const t = bugProject();
+    const { ledger } = t;
+    proposeTask(ledger, { task: "t1", title: "Repair export", goal: "v0.2", lane: "fix" }, "orchestrator");
+    expect(section(ledger)).toMatch(/The owner's answer is a bug report\. Draft the fix first/);
+    askPieces(ledger);
+    expect(section(ledger)).toMatch(/The owner's answer is a bug report\. Draft the fix first/);
+    accept(t, "t1");
+    ledger.updateTask("t1", { status: "done" });
+    proposeGoal(ledger, { name: "v0.3", text: "y", servesPurpose: "it does" }, "orchestrator");
+    proposeTask(ledger, { task: "n1", title: "Add PDF export", goal: "v0.3" }, "orchestrator");
+    expect(section(ledger)).not.toMatch(/bug report\. Draft the fix first/);
+    expect(guardLines(ledger)).toEqual([]);
+    expect(section(ledger)).not.toMatch(FALLBACK);
+  });
 });

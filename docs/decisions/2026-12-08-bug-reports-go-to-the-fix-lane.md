@@ -101,3 +101,9 @@ is not a bug report, the fix waits in the feature lane like any feature: a safe 
 with a lane label or by drafting it again. An earlier draft of this decision read the owner's
 answer for every task, which made every task of a mixed plan a fix; the review of #282 reversed
 that.
+
+The "owner's answer is a bug report" reminder keeps to the first plan, like the fix-lane guard: it
+shows while no task piece is accepted, or while a first-plan piece is still draft, asked or failed,
+and never in a later planning round. The trade-off: when the owner accepts a feature first and the
+fix is drafted afterwards, the reminder is gone too, so the fix may land in the feature lane. #310
+is the owner-visible answer to that.
