@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { DISCORD_OWNER_LABEL, watching } from "../../src/authority/applied.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { MemoryNotifier, NtfyNotifier } from "../../src/discord/notify.js";
@@ -506,6 +507,44 @@ describe("ControlBot", () => {
     expect(cards[1]!.content).toMatch(/✅ Promoted$/);
     // Only the stranger got a reply; the owner's presses are confirmed by the cards' badges.
     expect(t.client.replies.map((r) => r.text)).toEqual(["Orchid only takes answers from its owner."]);
+  });
+
+  it("records an inbox click like a question answer: the owner's event, tied to the Discord interaction (#285 F7)", async () => {
+    const t = await setup();
+    watching(t.ledger.file, true);
+    try {
+      t.ledger.addTask({ id: "T3", title: "Rename a variable", status: "inbox" });
+      t.ledger.addTask({ id: "T4", title: "Fix a typo", status: "inbox" });
+      await t.bot.sync();
+      const cards = t.client.inChannel("inbox").filter((m) => m.content.startsWith("**Inbox"));
+      await t.client.press(cards[0]!.id, "t:T3:promote", OWNER);
+      await t.client.press(cards[1]!.id, "t:T4:drop", OWNER);
+      expect(t.ledger.listEvents({ kind: "task.promoted" })[0]).toMatchObject({ actor: DISCORD_OWNER_LABEL, payload: { task: "T3", via: "discord" } });
+      expect(t.ledger.listEvents({ kind: "task.dropped" })[0]).toMatchObject({ actor: DISCORD_OWNER_LABEL });
+      const applied = t.ledger.listEvents({ kind: "authority.owner_applied" }).map((e) => e.payload);
+      expect(applied).toEqual(expect.arrayContaining([expect.objectContaining({ what: "inbox:T3:promote", via: "button" }), expect.objectContaining({ what: "inbox:T4:drop", via: "button" })]));
+    } finally {
+      watching(t.ledger.file, false);
+    }
+  });
+
+  it("records one event per Discord post and per push (#285 F7)", async () => {
+    const t = await setup();
+    const posted = () => t.ledger.listEvents({ kind: "discord.posted", limit: 10_000 }).length;
+    const before = posted();
+    const sentBefore = t.client.sent.length;
+    t.ledger.askQuestion({ text: "Ship it?", recommend: "approve", why: "Test reason." });
+    await t.bot.sync();
+    expect(t.client.sent.length).toBeGreaterThan(sentBefore);
+    expect(posted() - before).toBe(t.client.sent.length - sentBefore);
+    expect(t.ledger.listEvents({ kind: "discord.posted", limit: 10_000 }).at(-1)!.payload).toMatchObject({ via: expect.any(String) });
+    // Discord is down: urgent posts go out as pushes, one event each.
+    t.client.failSends = true;
+    t.ledger.registerAgent({ role: "worker", id: "w1" });
+    t.ledger.updateAgent("w1", { status: "failed", last_summary: "boom" });
+    await t.bot.sync();
+    expect(t.notifier.pushed.length).toBeGreaterThan(0);
+    expect(t.ledger.listEvents({ kind: "push.sent" })).toHaveLength(t.notifier.pushed.length);
   });
 
   it("links a stream's PR and issues in its forum thread when GitHub sync finds them", async () => {

@@ -346,6 +346,14 @@ export class Ledger {
     if (by) this.event("authority.owner_applied", { what, interaction: by.id, via: by.via }, "supervisor");
   }
 
+  /**
+   * An owner decision made outside a question, such as an inbox card's Promote or Drop: recorded
+   * the way an answer is (authority.owner_applied, with the Discord interaction that asked for it).
+   */
+  ownerApplied(what: string): void {
+    this.ownerWrote(what);
+  }
+
   // ---- agents -------------------------------------------------------------
 
   registerAgent(input: RegisterAgentInput): Agent {

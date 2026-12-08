@@ -13,7 +13,7 @@ import { isSpikeStream, isSpikeTask, SPIKE_BUDGET_REACHED } from "../streams/spi
 import { ARTIFACT_POSTED, COMPRESSED, gzipCopy, type ArtifactPost } from "../ledger/artifacts.js";
 import { proveClaims } from "../streams/claims.js";
 import { discordActor, OWNER, ownerOnlyProblem } from "../authority/index.js";
-import { withOwnerInteraction } from "../authority/applied.js";
+import { DISCORD_OWNER_LABEL, withOwnerInteraction } from "../authority/applied.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
@@ -32,6 +32,7 @@ import { orchidRoot } from "../update/update.js";
 import { isFromOwner } from "./hello.js";
 import type { PushNotifier } from "./notify.js";
 import { Links, linkingClient } from "./links.js";
+import { recordingClient, recordingNotifier } from "./record.js";
 import { archiveOldAttachments, attachmentLines, saveAttachments, tooBigReply, withAttachments, type SavedAttachment } from "./attachments.js";
 import { OUTSIDE_REPLY, ProjectScope, scopedClient, type DiscordProjects } from "./projects.js";
 import { prRequired } from "../streams/merge.js";
@@ -406,12 +407,17 @@ export class ControlBot {
   private archivedAt = 0;
   /** This project's claims among the projects on the server, when several Orchids may share it. */
   private readonly scope?: ProjectScope;
+  /** The push fallback, counted (recordingNotifier). */
+  private readonly notifier?: PushNotifier;
 
   constructor(
     client: ChatClient,
     private readonly options: ControlBotOptions,
   ) {
     if (!options.ownerId) throw new Error("ownerId is required");
+    // One event per post and per push, for the owner-load measure (#285 F7).
+    client = recordingClient(client, (via) => this.recordSent("discord.posted", { via }));
+    this.notifier = options.notifier && recordingNotifier(options.notifier, () => this.recordSent("push.sent", {}));
     const web = options.links ?? projectLinks(options.project.paths.root);
     this.scope = options.projects ? new ProjectScope(options.projects, client, options.project.paths.root, this.projectName) : undefined;
     const events = this.scope ? scopedClient(client, this.scope) : client;
@@ -429,6 +435,15 @@ export class ControlBot {
       },
       options.agentImages,
     );
+  }
+
+  /** A record of something sent to the owner; a closed ledger (a late timer after stop) records nothing. */
+  private recordSent(kind: string, payload: Record<string, unknown>): void {
+    try {
+      this.ledger.logEvent(kind, payload, "discord");
+    } catch {
+      // Counting never fails a post.
+    }
   }
 
   private showAgentImages(): boolean {
@@ -584,9 +599,9 @@ export class ControlBot {
       for (const chunk of splitMessage(this.links.refs(text))) await this.client.send(this.ids[channel], chunk, mention ? { mention } : undefined);
       return true;
     } catch (err) {
-      if (fallback && this.options.notifier) {
+      if (fallback && this.notifier) {
         try {
-          await this.options.notifier.push(`Orchid${this.label}: #${this.names[channel]}`, text.slice(0, 3000));
+          await this.notifier.push(`Orchid${this.label}: #${this.names[channel]}`, text.slice(0, 3000));
           console.error(`Discord send to #${this.names[channel]} failed; sent by push instead:`, (err as Error).message);
           return true;
         } catch (pushErr) {
@@ -1459,8 +1474,8 @@ export class ControlBot {
       } catch (err) {
         // Mark it so the push goes out once, not on every poll.
         this.ledger.setQuestionMessage(q.id, "push-fallback");
-        if (this.options.notifier) {
-          await this.options.notifier.push(`Orchid${this.label}: question #${q.id}`, q.text).catch(() => {});
+        if (this.notifier) {
+          await this.notifier.push(`Orchid${this.label}: question #${q.id}`, q.text).catch(() => {});
         }
         console.error("posting question failed:", (err as Error).message);
       }
@@ -2156,20 +2171,22 @@ export class ControlBot {
     if (task.status !== "inbox") return reply(`${id} is already ${task.status}; nothing changed.`);
     const card = JSON.parse(this.ledger.getSetting(`inbox:${id}`) ?? "{}") as { message?: string; like?: string | null; text?: string };
     let badge: string;
+    // The owner's click, recorded like a question answer: their event, tied to the interaction (#285 F7).
     if (action === "promote") {
       this.ledger.updateTask(id, { status: "planned" });
-      this.ledger.logEvent("task.promoted", { task: id, via: "discord" }, "discord");
+      this.ledger.logEvent("task.promoted", { task: id, via: "discord" }, DISCORD_OWNER_LABEL);
       markPromoted(this.ledger, id, "discord");
       badge = "✅ Promoted";
     } else if (action === "merge" && card.like) {
       this.ledger.updateTask(id, { status: "dropped" });
-      this.ledger.logEvent("task.merged", { task: id, into: card.like }, "discord");
+      this.ledger.logEvent("task.merged", { task: id, into: card.like, via: "discord" }, DISCORD_OWNER_LABEL);
       badge = `↪️ Merged into ${card.like}`;
     } else {
       this.ledger.updateTask(id, { status: "dropped" });
-      this.ledger.logEvent("task.dropped", { task: id, reason: "owner pressed Drop" }, "discord");
+      this.ledger.logEvent("task.dropped", { task: id, reason: "owner pressed Drop", via: "discord" }, DISCORD_OWNER_LABEL);
       badge = "❌ Dropped";
     }
+    this.ledger.ownerApplied(`inbox:${id}:${action === "merge" && card.like ? "merge" : action === "promote" ? "promote" : "drop"}`);
     this.options.project.snapshot();
     // The card's badge is the confirmation; a reply would only repeat it.
     if (card.message) {
