@@ -122,12 +122,22 @@ export class Supervisor {
         return this._state === "halted" ? this.haltText : undefined;
     }
     /** Stop with a reason; alert it unless it was told already or answers the owner's resume. */
-    halt(text, alert = true) {
+    halt(text, alert = true, told = false) {
         this.session = undefined;
         this.haltText = text;
         this.setState("halted");
         if (alert && !this.answering)
-            this.emit("alert", text);
+            this.emit("alert", text, { told });
+    }
+    /** Run as the answer to the owner's resume: a halt goes in the reply, not #alerts. */
+    answer(run) {
+        this.answering = true;
+        try {
+            run();
+        }
+        finally {
+            this.answering = false;
+        }
     }
     orchestratorCwd() {
         const root = this.options.project.paths.root;
@@ -285,11 +295,17 @@ export class Supervisor {
         this.sandboxPlan = plan;
         this.rootEntries = new Set(readdirSync(project.paths.root));
         if (plan.mode === "refused") {
-            this.halt(`Not starting agents: ${plan.reason}\n${plan.fix.join("\n")}\nThen ${this.resumeHow}.`, this.sandboxTold !== plan.reason);
+            // Every fresh start prints it; #alerts gets it once per reason (sandbox.alerted), not on every restart.
+            const told = !this.options.terminal && this.ledger.getSetting("sandbox.alerted") === plan.reason;
+            this.halt(`Not starting agents: ${plan.reason}\n${plan.fix.join("\n")}\nThen ${this.resumeHow}.`, this.sandboxTold !== plan.reason, told);
             this.sandboxTold = plan.reason;
+            if (!this.options.terminal)
+                this.ledger.setSetting("sandbox.alerted", plan.reason);
             return;
         }
         this.sandboxTold = undefined;
+        if (!this.options.terminal)
+            this.ledger.setSetting("sandbox.alerted", undefined);
         const pluginDir = this.pluginDir();
         this.pluginPrint = pluginDir ? pluginFingerprint(pluginDir) : undefined;
         this.pluginHeldNoted = false;
@@ -851,18 +867,12 @@ export class Supervisor {
     async resume() {
         this.ledger.setSetting("paused", undefined);
         if (this.limit) {
-            this.resumeFromLimit("manual");
+            this.answer(() => this.resumeFromLimit("manual"));
             return;
         }
         if (this._state === "halted" || !this.session) {
             this.crashTimes = [];
-            this.answering = true;
-            try {
-                this.launch("startup");
-            }
-            finally {
-                this.answering = false;
-            }
+            this.answer(() => this.launch("startup"));
             return;
         }
         this.setState("running");
@@ -989,6 +999,9 @@ export class Supervisor {
             ? `Orchid resumed you after a usage limit. These tasks were interrupted and come first: ${limit.pausedTasks.join(", ")}. Their worktrees may hold uncommitted work; check them before you dispatch again. Your state is in the system prompt.`
             : "Orchid resumed you after a usage limit. Your state is in the system prompt; continue from the last checkpoint's next steps.";
         this.launch("limit", first);
+        // A halt (claude version, no sandbox) said why instead.
+        if (this._state === "halted")
+            return;
         this.emit("alert", `Resumed after the usage limit${why === "manual" ? " (asked to resume now)" : ""}: ${limit.pausedTasks.length} paused task(s) first.`);
     }
     /**

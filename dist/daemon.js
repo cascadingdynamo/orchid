@@ -211,6 +211,8 @@ export async function startDaemon(options) {
         // A halt at start runs nothing: say so, after the alert with its reason and fix (#111).
         if (supervisor?.state === "halted")
             log(`[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
+        else if (supervisor?.state === "paused")
+            log(`[${entry.name}] paused: nothing runs until you send /orchid resume in Discord.`);
         else
             log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
     }

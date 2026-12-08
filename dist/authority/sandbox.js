@@ -164,7 +164,7 @@ export function sandboxSupport(platform = process.platform, has = (n) => onPath(
 }
 /** The two ways forward on native Windows (#111): WSL2 with the sandbox, or restricted mode. */
 const WINDOWS_FIX = [
-    "Either run Orchid under WSL2, where the sandbox works: `wsl -l -v` must show VERSION 2; keep the project on WSL's own disk (not /mnt/c) and install Claude Code inside WSL.",
+    "Either run Orchid under WSL2, where the sandbox works: `wsl -l -v` must show VERSION 2; keep the project on WSL's own disk (not under /mnt/<drive>, e.g. /mnt/c or /mnt/d) and install Claude Code inside WSL.",
     'Or set "agentSandbox": { "required": false } in orchid.config.json to run agents unsandboxed in restricted mode, where every command past reading asks you first.',
 ];
 /** The install commands doctor and the alert give for missing Linux programs. */
