@@ -15,7 +15,7 @@ import { loadConfig } from "../config.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { sessionEnv } from "./session-env.js";
-import { supervisedSpawnProblem, WorkerPool } from "./workers.js";
+import { refuseWorker, supervisedSpawnProblem, WorkerPool } from "./workers.js";
 import { SOCKET_VAR } from "../daemon/rpc.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
@@ -249,7 +249,7 @@ export class Supervisor {
      */
     async startWorker(req) {
         if (this._state !== "running" && this._state !== "clearing")
-            throw new Error(`Orchid is ${this._state}, so no worker starts now.`);
+            throw refuseWorker(this.options.project.ledger, req, `Orchid is ${this._state}, so no worker starts now.`);
         return this.workers.start(req);
     }
     /** A worker's session ended by itself. Its result goes to the orchestrator; a failure reaches it through healStreams. */
