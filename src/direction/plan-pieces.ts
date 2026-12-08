@@ -10,7 +10,7 @@ import { recordServes, setFoundBy } from "./record.js";
  * The plan, approved piece by piece (#97). The orchestrator drafts the first plan from the
  * owner's intent (intent.ts) as pieces: release goals, then the tasks under each, each task naming
  * its goal. Each piece is one question with Accept, Change and Drop, recommending Accept with a
- * reason. No answer covers more than one piece, and there is no accept-all: nothing becomes a
+ * reason. No answer covers more than one piece or takes them all at once. Nothing becomes a
  * goal, a milestone or a task until the owner accepted that piece.
  *
  * - A goal piece the owner accepts becomes a release goal (setGoal, as the owner's).
