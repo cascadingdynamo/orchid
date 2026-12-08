@@ -10,7 +10,7 @@ import { awaitedIntents, getIntent, intentTag, openSections } from "../direction
 import { ownerAnswered } from "../authority/index.js";
 import { isBugReport } from "../streams/lane.js";
 import { listPieces } from "../direction/plan-pieces.js";
-import { firstPlanTasks, fixLaneAdvice } from "./fix-lane.js";
+import { firstPlanOpen, fixLaneAdvice } from "./fix-lane.js";
 import { getPurpose } from "../direction/purpose.js";
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 /** The task of the registered agent an Agent or Task spawn names with `[orchid:<id>]` in its description or prompt. */
@@ -141,9 +141,7 @@ export function firstPlanSection(ledger, cmd, openSections) {
     }
     // A bug-fix request is the owner's first work (#241): it goes to the fix lane, and nothing of Orchid's own comes before it.
     // The reminder keeps to the first plan, like the guard: once a task piece is accepted, only a first-plan piece still open brings it back.
-    const firstPlanOpen = firstPlanTasks(ledger, pieces).some((p) => p.status === "draft" || p.status === "asked" || p.status === "failed");
-    const noTaskAccepted = !pieces.some((p) => p.kind === "task" && p.status === "accepted");
-    if (bugReport && (noTaskAccepted || firstPlanOpen)) {
+    if (bugReport && firstPlanOpen(ledger, pieces)) {
         lines.push(...BUG_REPORT_LINES);
         // Which piece of the first plan is the fix, and what to do about it: one decision from piece state and lane (fix-lane.ts).
         lines.push(...fixLaneAdvice(ledger, pieces));

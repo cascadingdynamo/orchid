@@ -23,6 +23,15 @@ export function firstPlanTasks(ledger, pieces) {
     const before = new Set(ledger.eventsSince(0, "piece.proposed").filter((e) => e.id < end.id).map((e) => e.payload.id));
     return tasks.filter((p) => before.has(p.id));
 }
+/**
+ * Whether the first plan is still being settled: no task piece accepted yet, or a first-plan piece
+ * still draft, asked or failed. The one rule for when the bug-report lines and the guard belong in the prompt.
+ */
+export function firstPlanOpen(ledger, pieces) {
+    if (!pieces.some((p) => p.kind === "task" && p.status === "accepted"))
+        return true;
+    return firstPlanTasks(ledger, pieces).some((p) => p.status === "draft" || p.status === "asked" || p.status === "failed");
+}
 /** The guard's line for the prompt, or nothing. */
 export function fixLaneAdvice(ledger, pieces) {
     const rows = firstPlanTasks(ledger, pieces)
