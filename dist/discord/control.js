@@ -234,6 +234,8 @@ const URGENT = new Set(["inbox", "alerts"]);
  * and the tasks forum, puts questions in #inbox with buttons, runs slash commands,
  * and relays #orchestrator chat to and from the supervisor.
  */
+/** How long stop() waits for an alert still being sent. */
+export const ALERT_STOP_WAIT_MS = 5_000;
 export class ControlBot {
     options;
     ids = {};
@@ -393,7 +395,9 @@ export class ControlBot {
             clearInterval(this.timer);
         // Let a sync that is under way finish before the daemon closes the ledger (round 3 crash).
         await this.inFlight?.catch(() => { });
-        await Promise.all(this.alertPosts);
+        // Give an alert under way a few seconds to land, never longer: a slow network must not stall
+        // shutdown. A confirmation that comes later is caught, and the halt is sent once more next start.
+        await Promise.race([Promise.all(this.alertPosts), new Promise((r) => setTimeout(r, this.options.alertStopWaitMs ?? ALERT_STOP_WAIT_MS).unref())]);
         await this.traces.flush(true);
         await this.agentImages.flush(true);
         this.scope?.leave();
