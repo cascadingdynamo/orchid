@@ -55,7 +55,7 @@ import { usageLines } from "../streams/usage.js";
 import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
 import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
 import { clearLanding, landingProof, progressLine, statusLabel } from "../streams/work-state.js";
-import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
+import { refreshRework } from "../streams/rework.js";
 import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { actor, agentPath, askerTag, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
@@ -1506,8 +1506,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       for (const x of streams) {
         const editor = activeEditor(p.ledger, x.id);
         const tasks = p.ledger.listTasks().filter((t) => t.stream_id === x.id);
-        const rework = reworkLine(reworkRatio(p.ledger, x.id));
-        deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? " (built, waiting to merge; holds no slot)" : ""}  ${x.lane}  ${progressLine(p.ledger, tasks)} tasks${rework ? `  ${rework}` : ""}${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
+        deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? " (built, waiting to merge; holds no slot)" : ""}  ${x.lane}  ${progressLine(p.ledger, tasks)} tasks${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
       }
     });
 
