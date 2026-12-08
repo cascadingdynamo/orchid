@@ -1,4 +1,4 @@
-import { appendFileSync, chmodSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fchmodSync, mkdirSync, openSync, renameSync, statSync, writeSync } from "node:fs";
 import path from "node:path";
 /**
  * The error codes of a write to a pipe whose reader has gone. EPIPE everywhere; on Windows libuv
@@ -38,18 +38,40 @@ export function runsDaemon(argv) {
 }
 /** The size past which the daemon's log is rotated: the old one is kept as `<file>.1`, replacing an older one. */
 export const LOG_MAX_BYTES = 4 * 1024 * 1024;
+/** Log files this process has opened and set to 0o600; a rotated one is set again when made anew. */
+const secured = new Set();
+/** Append, create 0o600, and never through a symbolic link (O_NOFOLLOW, where the OS has it). */
+const APPEND = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0);
 /**
  * Append a line to the daemon's log (supervise.log), made readable by its owner only (0o600, it may
  * name projects and paths), and rotated once it passes `max` bytes so it never fills the disk.
- * Never throws: with nowhere left to write, the daemon keeps running regardless.
+ * The rotation is on its own: when the rename fails (the old log held open, say) the line is still
+ * appended. The file is opened without following a link, and its mode set once per file and
+ * process, not on every line. Never throws: with nowhere left to write, the daemon keeps running.
  */
 export function appendLog(file, text, max = LOG_MAX_BYTES) {
     try {
         mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-        if (existsSync(file) && statSync(file).size >= max)
+        if (existsSync(file) && statSync(file).size >= max) {
             renameSync(file, `${file}.1`);
-        appendFileSync(file, text.endsWith("\n") ? text : `${text}\n`, { mode: 0o600 });
-        chmodSync(file, 0o600);
+            secured.delete(file);
+        }
+    }
+    catch {
+        // No rotation this time: the line is appended to the log as it is.
+    }
+    try {
+        const fd = openSync(file, APPEND, 0o600);
+        try {
+            if (!secured.has(file)) {
+                fchmodSync(fd, 0o600);
+                secured.add(file);
+            }
+            writeSync(fd, text.endsWith("\n") ? text : `${text}\n`);
+        }
+        finally {
+            closeSync(fd);
+        }
     }
     catch {
         // Nowhere left to write.

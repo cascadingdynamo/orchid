@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultJobsDbPath } from "../jobs/queue.js";
 import { outsideProjects } from "../setup/empty-dir.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
+import { GIT_LINE } from "../text/lines.js";
 export const realShell = {
     run(cmd, args, cwd, env) {
         const options = { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15 * 60_000 };
@@ -47,7 +47,7 @@ export function writeUpdateState(state, env = process.env) {
 function must(shell, cmd, args, cwd, what) {
     const r = shell.run(cmd, args, cwd);
     if (r.code !== 0)
-        throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().split(LINE_BREAK).slice(-5).join("\n")}`);
+        throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().split(GIT_LINE).slice(-5).join("\n")}`);
     return r.stdout.trim();
 }
 /** Files that need neither a build nor a restart when they change. */

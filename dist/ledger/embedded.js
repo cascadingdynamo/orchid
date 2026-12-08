@@ -1,4 +1,4 @@
-import { crc32, inflateSync } from "node:zlib";
+import { crc32 } from "node:zlib";
 /**
  * Compressed and encoded text inside a plain file (#229). A PDF's Flate streams and a PNG's zTXt,
  * iTXt, iCCP and pixel chunks are deflated, and a PDF string may be written in hex or with escapes,
@@ -7,37 +7,31 @@ import { crc32, inflateSync } from "node:zlib";
  *
  * The check exists to stop secrets leaving, so it fails closed: a stream Orchid cannot read with
  * certainty is refused with a plain reason, never skipped, and nothing is skipped on a claim the file
- * makes about itself (an image subtype, an IEND chunk, where a header sits). Unpacking goes through
- * the caller's `inflate`, which counts against the artifact's unpack limit (against bombs) and must
- * read each stream whole: a stream that unpacks only in part, or has data after its end, is refused.
+ * makes about itself (an image subtype, an IEND chunk, where a header sits). Every decoder here takes
+ * the artifact's ScanBudget (scan-budget.ts) and charges it before it allocates or loops: unpacking
+ * reads each stream whole (a stream that unpacks only in part, or has data after its end, is refused),
+ * and sizes come from the data, never from a header's claim.
  *
  * Left out on purpose: unpacking the picture codecs DCT (JPEG), JPX, JBIG2 and CCITT, whose bytes
  * are compressed pictures (their strings are still read, and an object hidden in them is refused). Not covered: text a PDF draws as glyph IDs (subset or CID fonts), where
  * what the reader sees depends on the font's own tables (#297). See docs/guide/building-well.md.
  */
-/** PDF white space, the only bytes allowed after a Flate stream's end. */
+/** PDF white space. */
 const isWs = (c) => c === 0 || c === 9 || c === 10 || c === 12 || c === 13 || c === 32;
-/** Zlib inflate of a whole stream: throws when the stream is cut short or has data after its end. */
-export function inflateWhole(raw, o) {
-    const r = inflateSync(raw, { ...o, info: true });
-    if (raw.subarray(r.engine.bytesWritten).some((c) => !isWs(c)))
-        throw new Error("it has data after the end of a compressed stream");
-    return r.buffer;
-}
 /**
  * What the file's compressed streams and encoded strings hold; none for a file that is neither a PNG
  * nor holds a PDF. `spans` are the ranges of the files an archive holds, when `data` is the archive's
  * own bytes: each is a document of its own, and the bytes around them one more.
  */
-export function embeddedStreams(data, label, inflate, spans = []) {
+export function embeddedStreams(data, label, budget, spans = []) {
     const out = [];
     if (isPng(data))
-        out.push(...pngStreams(data, label, inflate).map((d) => ({ data: d })));
+        out.push(...pngStreams(data, label, budget).map((d) => ({ data: d })));
     // A reader finds a PDF wherever its header sits, and rebuilds one from its objects without a header
     // or an endstream: an object header (`N G obj`) anywhere runs the pass. A bare `stream`, `endstream`
     // or `%PDF-` is no PDF to a reader (notes, code and logs that talk about PDFs are not read as one).
     if (new RegExp(OBJ_HEADER.source).test(data.toString("latin1")))
-        out.push(...pdfStreams(data, label, inflate, spans));
+        out.push(...pdfStreams(data, label, budget, spans));
     return out;
 }
 // ---------------------------------------------------------------------------------------------
@@ -49,9 +43,11 @@ const PNG_CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
 /**
  * The PNG's compressed text (zTXt, compressed iTXt, iCCP) and its pixels (IDAT, and each APNG frame's
  * fdAT), unpacked. Chunks are read past IEND to the end of their structure, and a text chunk with a
- * good checksum is found wherever it sits (after bytes that are not chunks, too).
+ * good checksum is found wherever it sits (after bytes that are not chunks, too). At most
+ * PNG_FRAMES_MAX frames are read; more is refused.
  */
-function pngStreams(data, label, inflate) {
+function pngStreams(data, label, budget) {
+    const inflate = (raw) => budget.inflate(raw);
     const out = [];
     const seen = new Set();
     const text = (type, body) => {
@@ -83,8 +79,11 @@ function pngStreams(data, label, inflate) {
             ihdr = body;
         else if (type === "IDAT")
             idat.push(body);
-        else if (type === "fcTL")
+        else if (type === "fcTL") {
+            if (frames.length >= PNG_FRAMES_MAX)
+                throw new Error(`${label} is an animated PNG with more than ${PNG_FRAMES_MAX} frames, which Orchid does not check.`);
             frames.push([]);
+        }
         else if (type === "fdAT") {
             if (!frames.length)
                 frames.push([]);
@@ -103,6 +102,7 @@ function pngStreams(data, label, inflate) {
             const len = data.readUInt32BE(i - 4);
             if (i + 4 + len + 4 > data.length)
                 continue;
+            budget.work(len);
             if (crc32(data.subarray(i, i + 4 + len)) >>> 0 !== data.readUInt32BE(i + 4 + len))
                 continue;
             text(type, data.subarray(i + 4, i + 4 + len));
@@ -119,15 +119,17 @@ function pngStreams(data, label, inflate) {
             continue;
         // The pixels as they are drawn: rows unfiltered (each Adam7 pass on its own, then put in place),
         // and palette indices looked up in PLTE, so text drawn in any of those forms is scanned in order.
-        const drawn = drawnPixels(pixels, ihdr, bad);
+        const drawn = drawnPixels(pixels, ihdr, budget, bad);
         if (!drawn)
             continue;
         out.push(drawn);
         if (ihdr[9] === 3 && plte)
-            out.push(throughPalette(drawn, ihdr[8], ihdr.readUInt32BE(0), plte));
+            out.push(throughPalette(drawn, ihdr[8], ihdr.readUInt32BE(0), plte, budget));
     }
     return out;
 }
+/** APNG frames read at most: each is unpacked and drawn on its own. */
+export const PNG_FRAMES_MAX = 256;
 /** The PNG's PLTE chunk body, when it has one. */
 function paletteOf(data) {
     for (let at = 8; at + 12 <= data.length;) {
@@ -154,9 +156,11 @@ const ADAM7 = [
 /**
  * The image's rows unfiltered, packed as a non-interlaced PNG packs them (no filter bytes). An
  * interlaced image's seven passes are unfiltered each with its own width, then every pixel is put
- * where it is drawn. Undefined for a colour type or depth PNG does not define.
+ * where it is drawn. Undefined for a colour type or depth PNG does not define. Sizes come from the
+ * unpacked data: rows are unfiltered as far as the data goes (a row it cuts short is refused), and
+ * an interlaced image is drawn only when its passes hold it.
  */
-function drawnPixels(pixels, ihdr, bad) {
+function drawnPixels(pixels, ihdr, budget, bad) {
     const channels = PNG_CHANNELS[ihdr[9]];
     const bits = ihdr[8];
     const width = ihdr.readUInt32BE(0);
@@ -164,7 +168,7 @@ function drawnPixels(pixels, ihdr, bad) {
     if (!channels || ![1, 2, 4, 8, 16].includes(bits) || width === 0)
         return undefined;
     if (ihdr[12] === 0)
-        return unfilterRows(pixels, channels, bits, width, bad);
+        return unfilterRows(pixels, channels, bits, width, budget, bad);
     if (ihdr[12] !== 1)
         throw bad();
     const pixelBits = channels * bits;
@@ -172,7 +176,9 @@ function drawnPixels(pixels, ihdr, bad) {
     // Every pixel is in some pass, so the passes hold at least the image (less a byte a row of rounding).
     if (rowLen * height > pixels.length + height)
         throw bad();
-    const image = Buffer.alloc(rowLen * height);
+    // Every pixel is copied once, bit by bit at small depths.
+    budget.work(width * height);
+    const image = budget.buffer(rowLen * height);
     let at = 0;
     for (const [x0, y0, dx, dy] of ADAM7) {
         const w = width > x0 ? Math.ceil((width - x0) / dx) : 0;
@@ -181,7 +187,7 @@ function drawnPixels(pixels, ihdr, bad) {
             continue;
         const passRow = Math.ceil((pixelBits * w) / 8);
         const size = (passRow + 1) * h;
-        const pass = unfilterRows(pixels.subarray(at, at + size), channels, bits, w, bad);
+        const pass = unfilterRows(pixels.subarray(at, at + size), channels, bits, w, budget, bad);
         at += size;
         for (let py = 0; py < h; py++) {
             for (let px = 0; px < w; px++) {
@@ -206,18 +212,24 @@ function copyBits(src, from, dst, to, n) {
             dst[i] = dst[i] | (0x80 >> ((to + k) & 7));
     }
 }
-/** Palette indices looked up in PLTE: the RGB a viewer draws, three bytes a pixel. */
-function throughPalette(image, bits, width, plte) {
+/** Palette indices looked up in PLTE: the RGB a viewer draws, three bytes a pixel, for the whole rows `image` holds. */
+function throughPalette(image, bits, width, plte, budget) {
     const rowLen = Math.ceil((bits * width) / 8);
-    const out = [];
-    for (let row = 0; row + rowLen <= image.length; row += rowLen) {
+    const rows = rowLen > 0 ? Math.floor(image.length / rowLen) : 0;
+    const pixels = rows * width;
+    budget.work(3 * pixels);
+    const out = budget.buffer(3 * pixels);
+    let o = 0;
+    for (let row = 0; row < rows * rowLen; row += rowLen) {
         for (let x = 0; x < width; x++) {
             const bit = x * bits;
             const idx = (image[row + (bit >> 3)] >> (8 - bits - (bit & 7))) & ((1 << bits) - 1);
-            out.push(plte[idx * 3] ?? 0, plte[idx * 3 + 1] ?? 0, plte[idx * 3 + 2] ?? 0);
+            out[o++] = plte[idx * 3] ?? 0;
+            out[o++] = plte[idx * 3 + 1] ?? 0;
+            out[o++] = plte[idx * 3 + 2] ?? 0;
         }
     }
-    return Buffer.from(out);
+    return out;
 }
 // ---------------------------------------------------------------------------------------------
 // PDF
@@ -293,6 +305,7 @@ function hexAt(b, at) {
         if (c === 0x3e) {
             if (digits.length % 2)
                 digits.push(0);
+            // budget-exempt: half the hex digits read, which are bytes of the input already in memory.
             const out = Buffer.alloc(digits.length / 2);
             for (let k = 0; k < out.length; k++)
                 out[k] = digits[2 * k] * 16 + digits[2 * k + 1];
@@ -421,7 +434,8 @@ const decodeNames = (text) => text.replace(/#([0-9A-Fa-f]{2})/g, (_, h) => Strin
  * its /Length (resolved when indirect), and every `stream` and `endstream` keyword in the file must
  * belong to a stream that was parsed, or the file is refused: a reader could take one Orchid did not.
  */
-function pdfStreams(data, label, inflate, spans) {
+function pdfStreams(data, label, budget, spans) {
+    const inflate = (raw) => budget.inflate(raw);
     const text = data.toString("latin1");
     if (/\/Encrypt\b/.test(decodeNames(text)))
         throw new Error(`${label} is an encrypted PDF, which Orchid cannot check. Save it without a password or permissions, then share it again.`);
@@ -437,20 +451,16 @@ function pdfStreams(data, label, inflate, spans) {
             ints.set(key, new Set());
         ints.get(key).add(Number(m[3]));
     }
+    // Every definition of an object is kept: an incremental update (an editor's or a signer's) defines
+    // objects again, and every stream and string in the file is read whichever definition counts. Only
+    // where Orchid follows a reference to decode (a /Filter, /DecodeParms, /Type, an object stream's
+    // keys) must the definitions agree (resolve), and an indirect /Length must end at the endstream.
     const objects = new Map();
     const define = (region, key, value, raw) => {
         const id = `${region}:${key}`;
         if (!objects.has(id))
             objects.set(id, []);
         objects.get(id).push({ value, raw: raw.trim() });
-    };
-    // Two different definitions of one object (number and generation): readers differ on which one
-    // counts (the last, the one the xref names, the first they find), so the file is refused, whether or
-    // not anything Orchid reads points at it. Saving the PDF again writes each object once.
-    const assertDefinedOnce = () => {
-        for (const [id, defs] of objects)
-            if (new Set(defs.map((d) => d.raw)).size > 1)
-                throw uncertainPdf(label, `the file defines object ${id.slice(id.indexOf(":") + 1)} more than once, differently`);
     };
     const streams = [];
     const streamStarts = new Set();
@@ -481,18 +491,26 @@ function pdfStreams(data, label, inflate, spans) {
             else
                 throw uncertainPdf(label, `object ${key}'s stream keyword is not followed by an end of line`);
             const lengthValue = value.v.get("Length");
-            const length = streamLength(lengthValue, `${region}:`, ints, label, key);
+            const lengths = streamLength(lengthValue, `${region}:`, ints, label, key);
             let end;
             let after;
-            if (length !== undefined) {
-                end = at + length;
-                if (end > data.length)
-                    throw uncertainPdf(label, `object ${key}'s /Length runs past the end of the file`);
-                after = end;
-                while (after < data.length && isWs(data[after]))
-                    after++;
-                if (text.slice(after, after + 9) !== "endstream")
-                    throw uncertainPdf(label, `object ${key}'s /Length does not end where its endstream is`);
+            if (lengths !== undefined) {
+                // Each length a definition gives, kept when its data ends at an endstream: one endstream for all.
+                const fits = lengths.flatMap((length) => {
+                    const e = at + length;
+                    if (e > data.length)
+                        return [];
+                    let a = e;
+                    while (a < data.length && isWs(data[a]))
+                        a++;
+                    return text.slice(a, a + 9) === "endstream" ? [{ end: e, after: a }] : [];
+                });
+                if (!fits.length)
+                    throw uncertainPdf(label, lengths.length === 1 && at + lengths[0] > data.length ? `object ${key}'s /Length runs past the end of the file` : `object ${key}'s /Length does not end where its endstream is`);
+                if (new Set(fits.map((f) => f.after)).size > 1)
+                    throw uncertainPdf(label, `object ${key}'s /Length is defined more than once, ending its data at different endstreams`);
+                // The longest: the bytes between the lengths are white space, read as the stream's.
+                ({ end, after } = fits.reduce((x, y) => (y.end > x.end ? y : x)));
             }
             else {
                 // A /Length held in an object stream (Ghostscript writes them so): the data is taken to the
@@ -504,7 +522,7 @@ function pdfStreams(data, label, inflate, spans) {
             }
             streamStarts.add(kwAt);
             streamEnds.add(after);
-            streams.push({ key, region, dict: value.v, start: at, end, pending: length === undefined ? lengthValue : undefined, endstream: after });
+            streams.push({ key, region, dict: value.v, start: at, end, pending: lengths === undefined ? lengthValue : undefined, endstream: after });
             lex.pos = after + "endstream".length;
         }
         else
@@ -516,23 +534,38 @@ function pdfStreams(data, label, inflate, spans) {
     }
     // Every stream keyword a reader could act on must be one Orchid parsed: one inside a string, a
     // comment, another stream's data or bytes outside any object would start or end a stream it never read.
-    // A keyword is any `stream` with no regular character on either side (`stream%` too).
+    // An endstream is any `endstream`; a `stream` starts one only right after a dictionary's `>>`
+    // (white space and comments between), so the word in text ("Live stream notes" in Ghostscript's
+    // XMP) is no keyword. A `stream` is one when it has no regular character on either side (`stream%` too).
     for (let i = text.indexOf("endstream"); i >= 0; i = text.indexOf("endstream", i + 1))
         if (!streamEnds.has(i))
             throw uncertainPdf(label, `an endstream at byte ${i} that ends no stream Orchid read`);
     for (const m of text.matchAll(new RegExp(`(?<!${REGULAR})stream(?!${REGULAR})`, "g")))
-        if (!streamStarts.has(m.index))
+        if (!streamStarts.has(m.index) && afterDictEnd(text, m.index, budget))
             throw uncertainPdf(label, `a stream keyword at byte ${m.index} that starts no stream Orchid read`);
     // An object header inside a stream's data is an object to a reader that the xref sends there (or
     // that rebuilds the xref), but Orchid reads that data only as the stream's: a picture's bytes it
     // leaves packed, or a stream packed inside another. Refused whatever the stream's filter.
+    // Streams' data never overlap (each is walked past before the next object), so the one a header
+    // could be in is the last that starts at or before it: found by halving, not by a walk per header.
     const byStart = [...streams].sort((a, b) => a.start - b.start);
     for (const m of text.matchAll(new RegExp(OBJ_HEADER.source, "g"))) {
-        const inside = byStart.find((s) => m.index >= s.start && m.index < s.endstream);
+        let lo = 0;
+        let hi = byStart.length - 1;
+        let last = -1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (byStart[mid].start <= m.index) {
+                last = mid;
+                lo = mid + 1;
+            }
+            else
+                hi = mid - 1;
+        }
+        const inside = last >= 0 && m.index < byStart[last].endstream ? byStart[last] : undefined;
         if (inside)
             throw uncertainPdf(label, `an object header at byte ${m.index} inside the data of object ${inside.key}`);
     }
-    assertDefinedOnce();
     const resolve = (v, region, what, hops = 0) => {
         if (v?.t !== "ref")
             return v;
@@ -567,9 +600,9 @@ function pdfStreams(data, label, inflate, spans) {
             if (PDF_PICTURES.has(name) && i === names.length - 1 && typeOf(s) !== "EmbeddedFile")
                 bytes = undefined;
             else if (PDF_ASCII_HEX.has(name))
-                bytes = asciiHex(bytes, () => unreadablePdf(label, `${name} data that is not hex`));
+                bytes = asciiHex(bytes, budget, () => unreadablePdf(label, `${name} data that is not hex`));
             else if (PDF_ASCII_85.has(name))
-                bytes = ascii85(bytes, () => unreadablePdf(label, `${name} data that is not base-85`));
+                bytes = ascii85(bytes, budget, () => unreadablePdf(label, `${name} data that is not base-85`));
             else if (PDF_FLATE.has(name)) {
                 const parms = parmsList[i];
                 if (parms !== undefined && parms.t !== "dict" && !(parms.t === "kw" && parms.v === "null"))
@@ -582,7 +615,7 @@ function pdfStreams(data, label, inflate, spans) {
                         throw uncertainPdf(label, `${what(k)} is not a whole number`);
                     return v.v;
                 };
-                bytes = unpredict(inflate(bytes), param("Predictor", 1), param("Colors", 1), param("BitsPerComponent", 8), param("Columns", 1), label);
+                bytes = unpredict(inflate(bytes), param("Predictor", 1), param("Colors", 1), param("BitsPerComponent", 8), param("Columns", 1), budget, label);
             }
             else
                 throw unreadablePdf(label, names.join(" "));
@@ -599,18 +632,25 @@ function pdfStreams(data, label, inflate, spans) {
             for (const o of objStmObjects(body, (k) => resolve(s.dict.get(k), s.region, `object ${s.key}'s /${k}`), label, s.key))
                 define(s.region, `${o.n} 0`, o.value, o.raw);
     }
-    assertDefinedOnce();
-    // A /Length that was waiting on an object stream must end the data where the endstream is.
+    // A /Length that was waiting on an object stream must end the data where the endstream is: of its
+    // definitions, those that do are taken (the longest), and none is refused.
     for (const s of streams) {
         if (!s.pending)
             continue;
-        const length = resolve(s.pending, s.region, `object ${s.key}'s /Length`);
-        if (length?.t !== "num" || !Number.isInteger(length.v) || length.v < 0)
-            throw uncertainPdf(label, `object ${s.key}'s /Length is not a whole number`);
-        const end = s.start + length.v;
-        if (end > s.endstream || data.subarray(end, s.endstream).some((c) => !isWs(c)))
-            throw uncertainPdf(label, `object ${s.key}'s /Length does not end where its endstream is`);
-        s.end = end;
+        const what = `object ${s.key}'s /Length`;
+        const defs = s.pending.t === "ref" ? (objects.get(`${s.region}:${s.pending.n} ${s.pending.g}`) ?? []) : [];
+        if (!defs.length)
+            throw uncertainPdf(label, `${what} points at an object Orchid cannot find`);
+        const ends = defs.flatMap((d) => {
+            const length = resolve(d.value, s.region, what);
+            if (length?.t !== "num" || !Number.isInteger(length.v) || length.v < 0)
+                return [];
+            const end = s.start + length.v;
+            return end > s.endstream || data.subarray(end, s.endstream).some((c) => !isWs(c)) ? [] : [end];
+        });
+        if (!ends.length)
+            throw uncertainPdf(label, `${what} does not end where its endstream is`);
+        s.end = Math.max(...ends);
         s.pending = undefined;
     }
     const out = [];
@@ -646,7 +686,7 @@ function pdfStreams(data, label, inflate, spans) {
     }
     around.push(data.subarray(from));
     for (const src of [...around, ...decoded, ...pictures]) {
-        const strings = pdfStrings(src);
+        const strings = pdfStrings(src, budget);
         if (strings.length)
             out.push({ data: Buffer.from(strings.join("\n"), "latin1") }, { data: Buffer.from(strings.join(""), "latin1") });
     }
@@ -719,7 +759,10 @@ function objStmObjects(body, get, label, key) {
     });
 }
 /** ASCIIHexDecode: hex digit pairs, white space ignored, ended by `>`. */
-function asciiHex(b, bad) {
+function asciiHex(b, budget, bad) {
+    // Half the bytes at most, and a copy with the brackets to read it.
+    budget.alloc(b.length + Math.ceil(b.length / 2) + 2);
+    budget.work(b.length);
     const end = b.indexOf(0x3e);
     const s = hexAt(Buffer.concat([Buffer.from("<"), end >= 0 ? b.subarray(0, end + 1) : Buffer.concat([b, Buffer.from(">")])]), 0);
     if (!s || (end >= 0 && b.subarray(end + 1).some((c) => !isWs(c))))
@@ -727,7 +770,10 @@ function asciiHex(b, bad) {
     return s.bytes;
 }
 /** ASCII85Decode: groups of five characters `!` to `u` for four bytes, `z` for four zeros, ended by `~>`. */
-function ascii85(b, bad) {
+function ascii85(b, budget, bad) {
+    // Four bytes for each `z` and each character at most: charged before the output grows.
+    budget.alloc(4 * b.length);
+    budget.work(b.length);
     const out = [];
     let group = [];
     let i = 0;
@@ -780,26 +826,61 @@ function filterNames(v, resolve, label) {
         throw unreadablePdf(label, "a /Filter that is not a name");
     return list.map((f) => f.v);
 }
-/** A direct or indirect /Length; undefined for one in no plain object (it may be in an object stream). */
+/**
+ * A direct /Length, or every value an indirect one's definitions give (an incremental update may
+ * define it again); undefined for one in no plain object (it may be in an object stream).
+ */
 function streamLength(v, region, ints, label, key) {
     if (v?.t === "num" && Number.isInteger(v.v) && v.v >= 0)
-        return v.v;
+        return [v.v];
     if (v?.t === "ref") {
         const found = ints.get(`${region}${v.n} ${v.g}`);
-        if (found?.size === 1)
-            return [...found][0];
-        if (found?.size)
-            throw uncertainPdf(label, `object ${key}'s /Length points at an object defined more than once`);
-        return undefined;
+        return found?.size ? [...found] : undefined;
     }
     throw uncertainPdf(label, `object ${key} has no /Length Orchid can read`);
+}
+/**
+ * Whether `>>` comes right before `at` (a `stream`), skipping white space and comments: only there
+ * does a reader start a stream. Where a `%` on a line may start a comment, every reading counts, so
+ * a doubt reads as a keyword (and the stream must be one Orchid read).
+ */
+function afterDictEnd(text, at, budget) {
+    const ws = (i) => isWs(text.charCodeAt(i));
+    const dictEndBefore = (i) => i >= 2 && text[i - 1] === ">" && text[i - 2] === ">";
+    let end = at;
+    for (let lines = 0; lines < 4096; lines++) {
+        let j = end;
+        while (j > 0 && ws(j - 1))
+            j--;
+        budget.work(end - j + 1);
+        if (dictEndBefore(j))
+            return true;
+        // The line `j` ends: a `%` on it may start a comment that hides the rest of the line.
+        const lineStart = Math.max(text.lastIndexOf("\n", j - 1), text.lastIndexOf("\r", j - 1)) + 1;
+        budget.work(j - lineStart);
+        let onlyComment = false;
+        for (let p = text.indexOf("%", lineStart); p >= 0 && p < j; p = text.indexOf("%", p + 1)) {
+            let k = p;
+            while (k > lineStart && ws(k - 1))
+                k--;
+            if (dictEndBefore(k))
+                return true;
+            if (k === lineStart)
+                onlyComment = true;
+        }
+        if (!onlyComment || lineStart === 0)
+            return false;
+        end = lineStart;
+    }
+    return true;
 }
 /**
  * Every literal and hex string in the bytes, decoded; UTF-16 text turned into plain characters. A
  * literal string's own text is read for strings too: an object a reader is sent to inside a string
  * holds its hex strings there as plain characters.
  */
-function pdfStrings(b, depth = 0) {
+function pdfStrings(b, budget, depth = 0) {
+    budget.work(b.length);
     const out = [];
     for (let i = 0; i < b.length; i++) {
         const c = b[i];
@@ -823,13 +904,13 @@ function pdfStrings(b, depth = 0) {
         else
             out.push(bytes.toString("latin1"));
         if (c === 0x28 && depth < 4 && (bytes.includes(0x28) || bytes.includes(0x3c)))
-            out.push(...pdfStrings(bytes, depth + 1));
+            out.push(...pdfStrings(bytes, budget, depth + 1));
         i = s.end - 1;
     }
     return out;
 }
 /** Undo a Flate stream's predictor: PNG row filters (10 to 15) or TIFF 2 at 8 bits. */
-function unpredict(data, predictor, colors, bits, columns, label) {
+function unpredict(data, predictor, colors, bits, columns, budget, label) {
     if (predictor === 1)
         return data;
     if (columns < 1 || colors < 1 || ![1, 2, 4, 8, 16].includes(bits))
@@ -838,7 +919,8 @@ function unpredict(data, predictor, colors, bits, columns, label) {
         if (bits !== 8)
             throw unreadablePdf(label, `TIFF predictor at ${bits} bits`);
         const rowLen = colors * columns;
-        const out = Buffer.from(data);
+        budget.work(data.length);
+        const out = budget.copy(data);
         for (let row = 0; row < out.length; row += rowLen)
             for (let i = row + colors; i < Math.min(row + rowLen, out.length); i++)
                 out[i] = (out[i] + out[i - colors]) & 0xff;
@@ -846,33 +928,40 @@ function unpredict(data, predictor, colors, bits, columns, label) {
     }
     if (predictor < 10 || predictor > 15)
         throw unreadablePdf(label, `predictor ${predictor}`);
-    return unfilterRows(data, colors, bits, columns, () => unreadablePdf(label, "a PNG predictor row of an unknown type"));
+    return unfilterRows(data, colors, bits, columns, budget, () => unreadablePdf(label, "a PNG predictor row of an unknown type, or a row cut short"));
 }
-/** PNG row filters undone: each row is a filter type byte, then the row. */
-function unfilterRows(data, colors, bits, columns, bad) {
+/**
+ * PNG row filters undone: each row is a filter type byte, then the row. Sized by the data, never by
+ * the width it claims: only the rows the data holds are unfiltered, into one buffer of that size,
+ * and data that ends inside a row is refused (what a reader draws for the missing bytes is its own).
+ */
+function unfilterRows(data, colors, bits, columns, budget, bad) {
     const bpp = Math.max(1, Math.ceil((colors * bits) / 8));
     const rowLen = Math.ceil((colors * bits * columns) / 8);
-    if (rowLen <= 0)
+    if (!(rowLen > 0))
         throw bad();
-    const rows = [];
-    let prior = Buffer.alloc(rowLen);
-    for (let at = 0; at < data.length; at += rowLen + 1) {
+    if (data.length % (rowLen + 1) !== 0)
+        throw bad();
+    const rows = data.length / (rowLen + 1);
+    budget.work(rows * rowLen);
+    const out = budget.buffer(rows * rowLen);
+    for (let r = 0; r < rows; r++) {
+        const at = r * (rowLen + 1);
         const type = data[at];
         if (type > 4)
             throw bad();
-        const row = Buffer.alloc(rowLen);
-        data.copy(row, 0, at + 1, Math.min(at + 1 + rowLen, data.length));
+        const row = r * rowLen;
+        const prior = row - rowLen;
+        data.copy(out, row, at + 1, at + 1 + rowLen);
         for (let i = 0; i < rowLen; i++) {
-            const a = i >= bpp ? row[i - bpp] : 0;
-            const b = prior[i];
-            const c = i >= bpp ? prior[i - bpp] : 0;
+            const a = i >= bpp ? out[row + i - bpp] : 0;
+            const b = r > 0 ? out[prior + i] : 0;
+            const c = r > 0 && i >= bpp ? out[prior + i - bpp] : 0;
             const add = type === 1 ? a : type === 2 ? b : type === 3 ? (a + b) >> 1 : type === 4 ? paeth(a, b, c) : 0;
-            row[i] = (row[i] + add) & 0xff;
+            out[row + i] = (out[row + i] + add) & 0xff;
         }
-        rows.push(row);
-        prior = row;
     }
-    return Buffer.concat(rows);
+    return out;
 }
 function paeth(a, b, c) {
     const p = a + b - c;

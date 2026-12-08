@@ -2060,7 +2060,7 @@ export async function runCli(argv, deps) {
         .requiredOption("--note <text>", "what to look at or try, and any limits, in a sentence or two")
         .option("--task <id>", "the spike it belongs to (default: ORCHID_TASK_ID)")
         .option("--preview <file>", "a smaller preview or subset, posted when the file is too large for Discord")
-        .action((file, opts) => {
+        .action(async (file, opts) => {
         const p = open();
         ownTaskOnly(opts.task, "share");
         const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
@@ -2091,7 +2091,7 @@ export async function runCli(argv, deps) {
             return path.basename(real);
         };
         const agent = p.ledger.listAgents().find((a) => a.task_id === taskId && a.status === "running")?.id;
-        const post = shareArtifact(p.ledger, p.paths.dir, roots, rel, { file: path.resolve(deps.cwd, file), note: opts.note, stream: task.stream_id, task: taskId, agent, preview: opts.preview ? path.resolve(deps.cwd, opts.preview) : undefined }, me().kind === "owner" ? "cli" : "agent");
+        const post = await shareArtifact(p.ledger, p.paths.dir, roots, rel, { file: path.resolve(deps.cwd, file), note: opts.note, stream: task.stream_id, task: taskId, agent, preview: opts.preview ? path.resolve(deps.cwd, opts.preview) : undefined }, me().kind === "owner" ? "cli" : "agent");
         // The record is the stream notes, not the Discord message.
         const notes = streamNotesPath(p.paths.dir, task.stream_id);
         mkdirSync(path.dirname(notes), { recursive: true });
