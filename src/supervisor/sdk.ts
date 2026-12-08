@@ -115,7 +115,6 @@ export function loadedFromInit(message: { skills?: unknown; plugins?: unknown; m
   };
 }
 
-/** A Bash result's text: its stdout and stderr when it has them (Claude Code's shape), else the value as JSON. */
 /** Whether a Bash result that reached PostToolUse still reports a non-zero exit code. */
 function exitedNonZero(response: unknown): boolean {
   const r = response as { exitCode?: unknown; exit_code?: unknown; returnCode?: unknown } | undefined;
@@ -123,6 +122,7 @@ function exitedNonZero(response: unknown): boolean {
   return typeof code === "number" && code !== 0;
 }
 
+/** A Bash result's text: its stdout and stderr when it has them (Claude Code's shape), else the value as JSON. */
 function bashOutput(response: unknown): string {
   if (typeof response === "string") return response;
   const r = response as { stdout?: unknown; stderr?: unknown } | undefined;

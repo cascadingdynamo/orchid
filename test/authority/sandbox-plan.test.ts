@@ -465,6 +465,17 @@ describe("a read the sandbox hid (#264)", () => {
     expect(hiddenRead("grep -r x /home", "grep: /home/u/.ssh/x: No such file or directory", fs, h)).toMatchObject({ named: false });
     // The named hit wins over an unnamed one in the same output.
     expect(hiddenRead("cat ~/.ssh/b", "x: /home/u/.ssh/a: not found\ncat: /home/u/.ssh/b: No such file or directory", fs, h)).toMatchObject({ path: "/home/u/.ssh/b", named: true });
+    // A quoted ~ is never expanded: the command names the text ~/.ssh, not the folder.
+    const found = "test/a.ts:3: cat: /home/u/.ssh/id_rsa: No such file or directory";
+    expect(hiddenRead("grep -rn '~/.ssh' test && npm test", found, fs, h)).toMatchObject({ named: false });
+    expect(hiddenRead('grep -rn "~/.ssh" test && npm test', found, fs, h)).toMatchObject({ named: false });
+    expect(hiddenRead('echo "see ~/.ssh/id_rsa" && cat \\~/.ssh/id_rsa', found, fs, h)).toMatchObject({ named: false });
+    expect(hiddenRead("grep -rn '$HOME/.ssh' test", found, fs, h)).toMatchObject({ named: false });
+    // $HOME and ${HOME} expand inside double quotes, and quotes around a path from / do not hide it.
+    expect(hiddenRead('cat "$HOME/.ssh/id_rsa"', found, fs, h)).toMatchObject({ named: true });
+    expect(hiddenRead('cat "${HOME}/.ssh/id_rsa"', found, fs, h)).toMatchObject({ named: true });
+    expect(hiddenRead("cat '/home/u/.ssh/id_rsa'", found, fs, h)).toMatchObject({ named: true });
+    expect(hiddenRead('echo x > "$HOME/.ssh/id_rsa"', "bash: /home/u/.ssh/id_rsa: No such file or directory", fs, h)).toMatchObject({ named: true, access: "write" });
     // Found only from the command, not an error line.
     expect(hiddenRead("cd ~/.ssh && cat ~/.ssh/id_rsa", "cat: No such file or directory", fs, h)).toMatchObject({ named: true, inError: false });
   });
