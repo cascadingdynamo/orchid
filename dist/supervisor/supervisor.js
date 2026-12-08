@@ -137,10 +137,10 @@ export class Supervisor {
         const repeat = this.haltTold === text;
         this.haltTold = text;
         const told = !this.options.terminal && this.ledger.getSetting(HALT_KEY) === text;
-        if (!this.options.terminal)
-            this.ledger.setSetting(HALT_KEY, text);
+        // Stored only once chat has it, so a failed send posts again on the next start.
+        const delivered = () => this.ledger.setSetting(HALT_KEY, text);
         if (!repeat && !this.answering)
-            this.emit("alert", text, { told });
+            this.emit("alert", text, { told, delivered });
     }
     /** Run as the answer to the owner's resume: a halt goes in the reply, not #alerts. */
     answer(run) {
@@ -336,8 +336,7 @@ export class Supervisor {
         }
         // Running normally again: the next halt is news, whatever it says.
         this.haltTold = undefined;
-        if (!this.options.terminal)
-            this.ledger.setSetting(HALT_KEY, undefined);
+        this.ledger.setSetting(HALT_KEY, undefined);
         const pluginDir = this.pluginDir();
         this.pluginPrint = pluginDir ? pluginFingerprint(pluginDir) : undefined;
         this.pluginHeldNoted = false;
