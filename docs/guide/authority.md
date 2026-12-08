@@ -120,7 +120,14 @@ These are refused before they run, for the orchestrator and workers alike:
   `declare +x`, `VAR=value`.
 - Writing a protected file through `>`, `>>`, tee, cp, mv, ln, install, rsync, dd, truncate,
   rm, `sed -i`, `perl -i`, or `git checkout|restore <rev> -- <file>` (or `.`), in the main
-  checkout or a worktree.
+  checkout or a worktree. `git checkout-index --all` and `--stdin` count as `.`.
+- `git apply` and `git am` of a patch that names a protected file (#164). Orchid reads the patch
+  file first and judges every path in it, with any `-p<n>` and `--directory`; a patch from standard
+  input, which it cannot read first, is refused (save it to a file). Merge, reset, stash pop,
+  cherry-pick, rebase and pull write what commits hold, so they are not judged here: a protected
+  change on a branch waits for you before it lands, the main checkout's protected files are watched
+  (below), and the OS sandbox keeps an agent's writes in its worktree. Native Windows has no
+  sandbox; there restricted mode asks you before each of these commands runs.
 - Making a link under `.orchid/` with ln (a link there could point a later write anywhere).
 - A hard link (`ln` without `-s`, `cp -l` or `cp --link`) of a protected file, anything under
   `.orchid/`, or a folder holding them (`cp -al .`, `cp -rl .claude`): it would be the same file
@@ -149,14 +156,21 @@ These are refused before they run, for the orchestrator and workers alike:
   command, program, tool, editor, filter, template, upload-pack or receive-pack in it
   (`--open-files-in-pager`, `rebase --exec`, `--upload-pack`, `difftool --extcmd` ...), `rebase -x`,
   `grep -O`, `clone -u`, `ext::` remotes, `bisect run`, `submodule foreach`, `filter-branch`,
-  `difftool`, `mergetool`, `daemon`, `instaweb`. `--no-pager`, `--filter` and `--diff-filter` are
-  fine.
+  `difftool`, `mergetool`, `daemon`, `instaweb`, `remote-ext`. `--no-pager`, `--filter` and
+  `--diff-filter` are fine.
+- A word after `git` that is not a git command (`git co ...`): an alias or a `git-<name>` program
+  on PATH runs what Orchid cannot see. Run the git command it stands for.
 - Git's arguments are read the way git reads them (one reader, src/authority/git-args.ts): a long
   option's unique prefix (`init --sepa=<dir>`, `clone --upload-p=...`), bundled short flags
   (`format-patch -qo <dir>`), attached values (`clone -ccore.fsmonitor=...`), `--x=v` and `--x v`,
   `--` and `--end-of-options`, and which options take a value in which subcommand (`--track` takes
   one in `remote add`, none in `worktree add`). A prefix that could be a watched option is read as
   it, and an option the reader does not know takes no value, so the next word is still judged.
+  Git's own options (before the subcommand) are read by exact name, as git reads them:
+  `--attr-source <tree>` takes a value, and an option git does not know is refused, since Orchid
+  could no longer tell where the subcommand starts. Git applies every `-C` first and reads a
+  relative `--git-dir` or `--work-tree` from the last one, and `--bare` makes the directory of that
+  moment the repository; the check resolves them the same way.
 - The orchestrator's git writing the main checkout's files at all: checkout, switch, restore,
   reset, merge, rebase, cherry-pick, revert, read-tree, stash, am, apply, pull, clean, rm, mv,
   update-index and checkout-index (their read-only forms, like `stash list` and `apply --check`,

@@ -1,9 +1,9 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { expandPath, UNKNOWN, walkCommands, type Where } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
-import { parseGitArgs } from "./git-args.js";
+import { execOption, GIT_COMMANDS, gitSubcommand, parseGitArgs } from "./git-args.js";
 import { shellWriteProblem } from "./paths.js";
 import { real, tryReal, UnresolvablePath } from "./real-path.js";
 
@@ -145,16 +145,9 @@ function writeProblem(word: string, dir: string, scope: ShellScope, asTree = fal
 
 const positional = (args: string[]) => args.filter((a) => !a.startsWith("-"));
 
-/**
- * Git option names that hand git a program to run (`--exec`, `--open-files-in-pager`,
- * `--upload-pack`, `--extcmd`, `--tool`, `--template` with its hooks ...). Matched by name, so a
- * new option of the same kind is refused too. `--filter` (partial clone) and `--diff-filter` only
- * select objects. Names are the full ones git-args.ts reads (`-x` is rebase's `--exec`).
- */
-const EXEC_OPTION = /exec|pager|cmd|command|program|tool|editor|filter|upload-pack|receive-pack|template/;
-const execOption = (name: string) => name !== "--no-pager" && name !== "--filter" && name !== "--diff-filter" && EXEC_OPTION.test(name.toLowerCase());
 /** Subcommands that exist to run programs or serve the repository. */
-const EXEC_SUBS = new Set(["filter-branch", "difftool", "mergetool", "daemon", "instaweb", "web--browse", "send-email", "http-backend", "shell", "upload-pack", "receive-pack"]);
+// `git remote-ext <remote> <command>` runs the command (an ext:: remote by another name).
+const EXEC_SUBS = new Set(["filter-branch", "difftool", "mergetool", "daemon", "instaweb", "web--browse", "send-email", "http-backend", "shell", "upload-pack", "receive-pack", "remote-ext"]);
 const EXEC_SUB_ACTIONS: Record<string, string> = { bisect: "run", submodule: "foreach" };
 
 /**
@@ -274,11 +267,57 @@ function remoteOfConfig(key: string, value: string): string | undefined {
  * (fast-export, fast-import), `--config-file` (maintenance); and folders it writes in:
  * `--output-directory` (format-patch, bugreport, diagnose, mailsplit), `--separate-git-dir`
  * (init, clone), `--object-dir` (commit-graph, multi-pack-index). `--prefix` is a folder only
- * for checkout-index (archive's is a name inside the archive).
+ * for checkout-index (archive's is a name inside the archive). `apply --build-fake-ancestor` writes
+ * an index file.
  */
-const OUTPUT_FILE = new Set(["--output", "--export-marks", "--config-file"]);
+const OUTPUT_FILE = new Set(["--output", "--export-marks", "--config-file", "--build-fake-ancestor"]);
 const OUTPUT_DIR = new Set(["--output-directory", "--separate-git-dir", "--object-dir"]);
 const CHECKOUT_FAMILY = new Set(["checkout", "restore", "rm", "mv", "checkout-index"]);
+
+/**
+ * The paths a patch names (#164 review): `diff --git`, `---`/`+++`, and rename and copy lines, read
+ * fail closed. A name may hold spaces and `-p<n>` strips any number of leading folders, so each
+ * word of each name, and every tail of its folders, is a path git may write.
+ */
+function patchPaths(text: string): string[] {
+  const out = new Set<string>();
+  for (const m of text.matchAll(/^(?:diff --git |--- |\+\+\+ |(?:rename|copy) (?:from|to) )(.*)$/gm)) {
+    for (const word of m[1]!.replace(/\t.*$/, "").split(" ")) {
+      const parts = word.replace(/^"|"$/g, "").split("/").filter(Boolean);
+      for (let i = 0; i < parts.length; i++) out.add(parts.slice(i).join("/"));
+    }
+  }
+  return [...out];
+}
+
+/** `git am` actions that go on with a series already read, and take no new patch. */
+const AM_RESUMES = new Set(["--continue", "-r", "--resolved", "--skip", "--abort", "--quit", "--retry", "--show-current-patch"]);
+
+/** Why `git apply`/`git am` may not write what its patches name, read from the files; a patch Orchid cannot read is refused. */
+function patchProblem(sub: string, plain: string[], directory: string, dir: string, scope: ShellScope): string | undefined {
+  const files = plain.filter((w) => w !== "-");
+  if (files.length === 0 || files.length < plain.length) return `\`git ${sub}\` from standard input applies a patch Orchid cannot read first. Save it to a file and name the file.`;
+  // Patch paths are read from the top of the work tree: judged from there and from where git runs.
+  const tops = [...new Set([dir, scope.worktree ?? scope.root])];
+  for (const file of files) {
+    const p = expandPath(dir, file);
+    let text: string;
+    try {
+      if (p === UNKNOWN || !statSync(p).isFile()) throw new Error("not a file");
+      text = readFileSync(p, "latin1");
+    } catch {
+      return `\`git ${sub} ${file}\`: Orchid reads a patch before git applies it, and cannot read ${file} as a file. Name the patch file.`;
+    }
+    for (const rel of patchPaths(text)) {
+      const target = directory ? path.posix.join(directory, rel) : rel;
+      for (const top of tops) {
+        const problem = writeProblem(target, top, scope);
+        if (problem) return `\`git ${sub} ${file}\` writes ${target}: ${problem}`;
+      }
+    }
+  }
+  return undefined;
+}
 
 /** What a subcommand's positionals name for git to write: files, folders, and local repositories it works in. */
 function positionalWrites(sub: string, plain: string[], stdout: boolean): { files: string[]; dirs: string[]; repos: string[] } {
@@ -360,6 +399,19 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
   const pair = (kv: string) => [kv.split("=")[0]!, kv.slice(kv.split("=")[0]!.length + 1)] as const;
 
   const head = parseGitArgs(words.slice(1));
+  // Git refuses an option it does not know; the check cannot tell where the subcommand starts after one.
+  if (head.unknown.length) return `\`git ${head.unknown[0]}\` is not one of git's own options, so Orchid cannot tell what git would run after it. Run git without it.`;
+  // Git changes directory at each -C as it reads it, so `--bare` takes the directory of that moment; a
+  // relative --git-dir or --work-tree is read later, from the last -C (#164 review).
+  for (const o of head.options) {
+    if (o.name === "-C") {
+      const out = leaves(scope, dir, o.value ?? "");
+      if (out) return out;
+      dir = expandPath(dir, o.value ?? "");
+    } else if (o.name === "--bare") {
+      targets.push({ at: dir, repository: true });
+    }
+  }
   for (const o of head.options) {
     const v = o.value ?? "";
     if (o.name === "--exec-path") {
@@ -367,17 +419,15 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
     } else if (o.name === "-c" || o.name === "--config-env") {
       const problem = setting(o.name, ...pair(v));
       if (problem) return problem;
-    } else if (o.name === "-C") {
-      const out = leaves(scope, dir, v);
-      if (out) return out;
-      dir = expandPath(dir, v);
     } else if (o.name === "--git-dir" || o.name === "--work-tree") {
       const out = leaves(scope, dir, v);
       if (out) return out;
       const p = expandPath(dir, v);
       trees.push(o.name === "--git-dir" && p !== UNKNOWN ? path.dirname(p) : p);
       targets.push({ at: p, repository: o.name === "--git-dir" });
-    } else if (o.name !== "--namespace" && o.name !== "--super-prefix" && execOption(o.name)) {
+    } else if (o.name === "--shallow-file") {
+      outputs.push({ word: v, folder: false });
+    } else if (o.name !== "--list-cmds" && execOption(o.name)) {
       return `\`git ${o.name}\` runs a program Orchid never saw. Run git without it.`;
     }
   }
@@ -385,8 +435,10 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
     const problem = gitTargetProblem(t.at, scope, t.repository);
     if (problem) return problem;
   }
-  const sub = words[1 + head.end];
+  const sub = gitSubcommand(words[1 + head.end]);
   if (sub === undefined) return undefined;
+  // An alias, or a git-<name> program on PATH, runs what Orchid cannot read.
+  if (!GIT_COMMANDS.has(sub)) return `\`git ${sub}\` is not a git command Orchid knows: an alias or a program named git-${sub} would run what Orchid cannot see. Run the git command it stands for.`;
   const words2 = words.slice(2 + head.end);
   const runs = `\`git ${sub}\` runs a program Orchid never saw. Run git without it.`;
   const ext = words2.find((a) => /(^|[^a-z])ext::/i.test(a));
@@ -455,6 +507,21 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
   }
   if (scope.kind === "orchestrator" && TREE_WRITERS.has(sub) && !readsOnly(sub, args) && !fastForwardToBase(sub, args, scope) && [dir, ...trees].some((d) => inMainCheckout(scope.root, d))) {
     return `\`git ${sub}\` rewrites files in the main checkout, which is the owner's. Do the work in a stream's worktree; it lands through a PR (orchid stream pr). To bring the checkout up to date: \`git fetch ${scope.remote ?? "origin"} ${scope.base ?? "main"}\` then \`git merge --ff-only ${scope.remote ?? "origin"}/${scope.base ?? "main"}\`.`;
+  }
+  // A patch is files an agent wrote, applied by name: judged by the paths it names. Merge, reset,
+  // stash pop, cherry-pick and the like write what commits hold: a protected change on a branch waits
+  // for the owner before it lands, the main checkout's protected files are watched (watch.ts), and
+  // the OS sandbox keeps writes in the worktree. Without a sandbox (native Windows), restricted mode
+  // asks the owner for each of those commands.
+  if ((sub === "apply" || sub === "am") && !readsOnly(sub, args) && !(sub === "am" && read.options.some((o) => AM_RESUMES.has(o.name)))) {
+    const directory = read.options.filter((o) => o.name === "--directory").at(-1)?.value ?? "";
+    const problem = patchProblem(sub, plain, directory, dir, scope);
+    if (problem) return problem;
+  }
+  // checkout-index --all and --stdin write every tracked file (or the ones stdin names), as `git restore .` does.
+  if (sub === "checkout-index" && has("--all", "--stdin")) {
+    const problem = writeProblem(`${prefix}.`, dir, scope, true);
+    if (problem) return `\`git checkout-index ${has("--all") ? "--all" : "--stdin"}\` rewrites every tracked file, the protected ones too: ${problem}`;
   }
   return undefined;
 }

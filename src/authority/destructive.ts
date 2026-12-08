@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
+import { gitSubcommand, parseGitArgs } from "./git-args.js";
 
 /**
  * Commands that lose work for good (owner: "I've seen agents go 'sorry but I can't continue
@@ -159,13 +160,11 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope):
 /** History edits and discards, by git subcommand. */
 function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope): DestructiveVerdict[] {
   let dir = dir0;
-  let i = 0;
-  for (; i < all.length && all[i]!.startsWith("-"); i++) {
-    if (all[i] === "-C") dir = resolvePath(dir, all[++i] ?? "") ?? UNKNOWN;
-    else if (["-c", "--git-dir", "--work-tree", "--namespace"].includes(all[i]!)) i++;
-  }
-  const sub = all[i];
-  const args = all.slice(i + 1);
+  // Git's own options read as git reads them (git-args.ts): `--attr-source HEAD` takes HEAD.
+  const head = parseGitArgs(all);
+  for (const o of head.options) if (o.name === "-C") dir = resolvePath(dir, o.value ?? "") ?? UNKNOWN;
+  const sub = gitSubcommand(all[head.end]);
+  const args = all.slice(head.end + 1);
   const has = (...flags: string[]) => args.some((a) => flags.includes(a) || flags.some((f) => f.startsWith("--") && a.startsWith(`${f}=`)));
   const short = (letters: RegExp) => args.some((a) => /^-[a-zA-Z]+$/.test(a) && letters.test(a.slice(1)));
   const st = scope.state;

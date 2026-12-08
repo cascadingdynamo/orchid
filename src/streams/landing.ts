@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseShell, type Command } from "../shell/shell.js";
 import { expandPath, LIMIT, ORCHID, UNKNOWN, walkCommands, type Unsure, type Where } from "../shell/walk.js";
+import { globalTakesNext, parseGitArgs } from "../authority/git-args.js";
 
 /**
  * Reads a shell command for git calls that would land work on main without a PR: merging,
@@ -160,24 +161,32 @@ function gitLanding(words: string[], where: Where, base: string, remote: string,
   const g: GitAt = { dir: where.dir, options: [], env: Object.fromEntries(Object.entries(where.env).filter(([k]) => k.startsWith("GIT_"))), unknown: false };
   if (Object.values(g.env).some((v) => expandPath(g.dir, v) === UNKNOWN)) g.unknown = true;
   const aliases = new Map<string, string>();
+  // Git's own options, read as git reads them (git-args.ts): one that takes a value takes the next
+  // word (`--attr-source HEAD`), and git applies every -C before it reads a relative --git-dir or
+  // --work-tree, from the last directory (#164 review).
+  const end = parseGitArgs(words).end;
+  const places: [string, string][] = [];
   let i = 0;
-  for (; i < words.length && words[i]!.startsWith("-"); i++) {
+  for (; i < end; i++) {
     const a = words[i]!;
-    const eq = a.indexOf("=");
+    const eq = a.startsWith("--") ? a.indexOf("=") : -1;
     const [flag, inline] = eq > 0 ? [a.slice(0, eq), a.slice(eq + 1)] : [a, undefined];
-    if (flag === "-C") g.dir = expandPath(g.dir, words[++i] ?? "");
+    const value = inline ?? (globalTakesNext(flag) ? words[++i] : undefined);
+    if (flag === "-C") g.dir = expandPath(g.dir, value ?? "");
     else if (flag === "-c") {
-      if (dynamic[i + 1]) g.unknown = true;
-      const kv = words[++i] ?? "";
+      if (dynamic[i]) g.unknown = true;
+      const kv = value ?? "";
       const m = /^alias\.([^=]+)=(.*)$/s.exec(kv);
       if (m) aliases.set(m[1]!, m[2]!);
       g.options.push("-c", kv);
-    } else if (flag === "--git-dir" || flag === "--work-tree") {
-      const p = expandPath(g.dir, inline ?? words[++i] ?? "");
-      if (p === UNKNOWN) g.unknown = true;
-      else g.options.push(`${flag}=${p}`);
-    } else if (flag === "--namespace") i += inline === undefined ? 1 : 0;
-    else g.options.push(a);
+    } else if (flag === "--git-dir" || flag === "--work-tree") places.push([flag, value ?? ""]);
+    else if (flag === "--namespace") continue;
+    else g.options.push(...(inline !== undefined || value === undefined ? [a] : [a, value]));
+  }
+  for (const [flag, value] of places) {
+    const p = expandPath(g.dir, value);
+    if (p === UNKNOWN) g.unknown = true;
+    else g.options.push(`${flag}=${p}`);
   }
   const sub = words[i];
   if (!sub) return false;
