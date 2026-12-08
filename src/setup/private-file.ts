@@ -270,6 +270,29 @@ function readAll(fd: number): string {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/** An error that passes: the read failed for a reason that may not last, so the caller (and the keeper) tries again. */
+export class TransientReadError extends Error {}
+
+/** Errors that last until the owner acts: the file is a link, a socket, a folder, or not allowed. */
+const LASTING_ERRNOS = new Set(["EACCES", "EPERM", "ELOOP", "EMLINK", "ENOTDIR", "EISDIR", "ENXIO"]);
+
+/**
+ * The one place a failed open, stat or read of a private file is classified: nothing there (ENOENT,
+ * and ENOTDIR for a missing folder in the path); a lasting cause the owner must fix ("bad": a link,
+ * a socket, a folder, no permission); or anything else (EMFILE, ENFILE, EIO, EAGAIN, EINTR, EBUSY,
+ * ENOMEM, unknown), which throws a plain Error so the process exits 1 and the keeper restarts it,
+ * never exit 78, which stops Orchid for good.
+ */
+export function readFailure(file: string, e: unknown): PrivateRead {
+  const code = (e as NodeJS.ErrnoException).code;
+  if (code === "ENOENT" || code === "ENOTDIR") return { state: "none" };
+  if (code === "ELOOP" || code === "EMLINK") return { state: "bad", reason: `${file} is a symlink` };
+  if (code === "ENXIO") return { state: "bad", reason: `${file} is a socket, not a regular file` };
+  if (code === "EISDIR") return { state: "bad", reason: `${file} is a folder, not a regular file` };
+  if (code && LASTING_ERRNOS.has(code)) return { state: "bad", reason: `${file} cannot be read (${code})` };
+  throw new TransientReadError(`${file} could not be read for now (${code ?? (e as Error).message}); Orchid will try again`, { cause: e });
+}
+
 /**
  * Read one of Orchid's private files: the file that is there, never through a link (O_NOFOLLOW;
  * Windows checks with lstat first), never waiting on a named pipe (O_NONBLOCK), and only a
@@ -278,9 +301,9 @@ function readAll(fd: number): string {
  * (writePrivateFile), so a read during a write can see part of each body: it reads again until two
  * reads in a row agree, up to READ_TRIES more, and else says "changing". Every caller treats that
  * as unreadable for now and reads again later; a caller whose text does not parse keeps what it had.
- * `readAll` stands in for reading the open file (tests).
+ * `readAll` and `openFile` stand in for reading and opening the file (tests).
  */
-export function readPrivateFile(file: string, o: { check?: (st: Stats) => string | undefined; readAll?: (fd: number) => string } = {}): PrivateRead {
+export function readPrivateFile(file: string, o: { check?: (st: Stats) => string | undefined; readAll?: (fd: number) => string; openFile?: typeof openSync } = {}): PrivateRead {
   if (!NOFOLLOW) {
     try {
       if (lstatSync(file).isSymbolicLink()) return { state: "bad", reason: `${file} is a symlink` };
@@ -290,13 +313,9 @@ export function readPrivateFile(file: string, o: { check?: (st: Stats) => string
   }
   let fd: number;
   try {
-    fd = openSync(file, constants.O_RDONLY | NOFOLLOW | NONBLOCK);
+    fd = (o.openFile ?? openSync)(file, constants.O_RDONLY | NOFOLLOW | NONBLOCK);
   } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return { state: "none" };
-    if (code === "ELOOP" || code === "EMLINK") return { state: "bad", reason: `${file} is a symlink` };
-    if (code === "ENXIO") return { state: "bad", reason: `${file} is a socket, not a regular file` };
-    return { state: "bad", reason: `${file} cannot be read (${code ?? (e as Error).message})` };
+    return readFailure(file, e);
   }
   try {
     const st = fstatSync(fd);
@@ -312,7 +331,7 @@ export function readPrivateFile(file: string, o: { check?: (st: Stats) => string
     }
     return { state: "changing", reason: `${file} is being rewritten: ${READ_TRIES + 1} reads in a row differed` };
   } catch (e) {
-    return { state: "bad", reason: `${file} cannot be read (${(e as NodeJS.ErrnoException).code ?? (e as Error).message})` };
+    return readFailure(file, e);
   } finally {
     closeSync(fd);
   }

@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, realpathSync, type Stats } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { osProcessProbe, type ProcessProbe } from "../jobs/process-probe.js";
-import { readPrivateFile } from "./private-file.js";
+import { readPrivateFile, TransientReadError } from "./private-file.js";
 
 /**
  * Orchid's places in the owner's home, defined once for both sides: the side that writes there
@@ -92,7 +92,14 @@ function notYoursAlone(p: string, st: Stats, kind: "file" | "folder", uid: numbe
  * between a check and the read is never the one trusted.
  */
 function readRecordFile(file: string, uid: number | undefined): { state: "read"; text: string } | { state: "none" } | { state: "changing" } | { state: "untrusted"; reason: string } {
-  const read = readPrivateFile(file, { check: (st) => notYoursAlone(file, st, "file", uid) });
+  let read: ReturnType<typeof readPrivateFile>;
+  try {
+    read = readPrivateFile(file, { check: (st) => notYoursAlone(file, st, "file", uid) });
+  } catch (e) {
+    // A read that failed for now (too many files open, a busy disk): read again, as for a file being rewritten.
+    if (e instanceof TransientReadError) return { state: "changing" };
+    throw e;
+  }
   if (read.state === "ok") return { state: "read", text: read.text };
   if (read.state === "none") return read;
   if (read.state === "changing") return { state: "changing" };

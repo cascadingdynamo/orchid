@@ -2,6 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import type { StoredKey } from "./dashboard-access.js";
 import { orchidUserDir, readPrivateFile, writePrivateFile } from "./setup/env.js";
+import { TransientReadError } from "./setup/private-file.js";
 
 /**
  * The dashboard setting (docs/guide/dashboard.md#the-dashboard-setting): whether `orchid
@@ -44,7 +45,14 @@ export function dashboardSettingsFile(env: NodeJS.ProcessEnv = process.env, dir:
 export type SettingsRead = { state: "missing" } | { state: "unreadable"; reason: string } | { state: "ok"; settings: DashboardSettings };
 
 export function loadDashboardSettings(file: string): SettingsRead {
-  const read = readPrivateFile(file);
+  let read: ReturnType<typeof readPrivateFile>;
+  try {
+    read = readPrivateFile(file);
+  } catch (e) {
+    // Failed for now: the running Orchid keeps what it had and reads again at its next look.
+    if (e instanceof TransientReadError) return { state: "unreadable", reason: e.message };
+    throw e;
+  }
   if (read.state === "none") return { state: "missing" };
   // Bad, or changing (rewritten as it was read): unreadable for now; the running Orchid reads it again at its next look.
   if (read.state !== "ok") return { state: "unreadable", reason: read.reason };

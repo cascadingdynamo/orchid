@@ -160,6 +160,21 @@ describe("keeper", () => {
     expect(logs.join("\n")).toContain("rolling back");
   });
 
+  it("a setup problem right after an update stops the keeper and does not roll the update back", async () => {
+    const c = checkout();
+    const from = git(c.root, "rev-parse", "HEAD");
+    const to = c.commit("src/a.ts", "x\n", "feature");
+    git(c.root, "fetch", "-q", "origin");
+    const { s, calls } = shell();
+    writeUpdateState({ status: "applied", from, to, allowMigration: false, pluginOnly: false, requestedAt: "", appliedAt: new Date().toISOString(), projects: [] }, c.env);
+    const logs: string[] = [];
+    const code = await runKeeper({ spawnChild: async () => EXIT_CONFIG, shell: s, root: c.root, env: c.env, log: (t) => logs.push(t) });
+    expect(code).toBe(EXIT_CONFIG);
+    expect(readUpdateState(c.env)).toMatchObject({ status: "applied" });
+    expect(logs.join("\n")).not.toContain("rolling back");
+    expect(calls).toEqual([]);
+  });
+
   it("restores a ledger backup taken after the update", () => {
     const root = tempDir();
     const dir = path.join(root, ".orchid", "backups");
