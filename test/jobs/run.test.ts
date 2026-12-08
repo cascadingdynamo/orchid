@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { joinCommand, runJob } from "../../src/jobs/run.js";
-import { unwrappedKind } from "../../src/jobs/kinds.js";
+import { hasShellControl, shellParts, unwrappedKind } from "../../src/jobs/kinds.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 
 import { git, selfChecked, tempDir, tempRepo, testLedger, testQueue } from "../helpers.js";
@@ -157,6 +157,13 @@ describe("unwrapped test commands", () => {
     expect(unwrappedKind("git log | head", config)).toBeUndefined();
     expect(unwrappedKind('echo "a && npm test"', config)).toBeUndefined();
     expect(unwrappedKind("orchid run test -- npm test", config)).toBeUndefined();
+  });
+
+  it("split at unquoted operators only, by one shared reading of the shell line (#250)", () => {
+    expect(shellParts("a && b || c; d | e & f\ng")).toEqual(["a", "b", "c", "d", "e", "f", "g"]);
+    expect(shellParts("npm test -- --grep 'a|b' \"c && d\" e\\;f")).toHaveLength(1);
+    for (const t of [" || true", " && true", "; true", " | cat", " &", "\ntrue", " (x)", " `x`", ' "$(x)"', " &> out.log", " |& cat"]) expect(hasShellControl(t), t).toBe(true);
+    for (const t of [" -- --grep 'a|b'", ' -- "x && y"', " -- 'a (b)'", " -- a\\;b", " 2>&1", " >&2", " >| out.log"]) expect(hasShellControl(t), t).toBe(false);
   });
 });
 

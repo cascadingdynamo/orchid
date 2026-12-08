@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
-import { unwrappedKind } from "../jobs/kinds.js";
+import { hasShellControl, unwrappedKind } from "../jobs/kinds.js";
 import { LOCKFILES } from "../setup/lockfile.js";
 import type { GateResult } from "./gates.js";
 import type { Ledger, Task } from "./ledger.js";
@@ -18,7 +18,8 @@ export function configuredTestCommands(config: Pick<OrchidConfig, "release" | "j
   return config.release.checks.filter((c) => unwrappedKind(c, config) === "test");
 }
 
-const squash = (s: string) => s.trim().replace(/\s+/g, " ");
+// Runs of spaces are one; a newline is kept, since to the shell it ends a command.
+const squash = (s: string) => s.trim().replace(/[^\S\n]+/g, " ");
 
 /**
  * `npm test` and the like run package.json's test script, as do `npm run test` and the script
@@ -53,6 +54,15 @@ function accepted(configured: string[], cwd: string): string[] {
   return out;
 }
 
+/**
+ * `command` is one of `accepted`, alone or with arguments. Arguments that hold a shell operator do
+ * not count: `npm test || true` passes whatever the tests do, as `orchid run` runs it in a shell.
+ */
+function ranTest(command: string, accepted: string[]): boolean {
+  const ran = squash(command);
+  return accepted.some((a) => ran === a || (ran.startsWith(`${a} `) && !hasShellControl(ran.slice(a.length))));
+}
+
 /** The finding when no passing run on `commit` ran the configured test command, else undefined. */
 export function evidenceCommandGate(ledger: Ledger, config: OrchidConfig, task: Task, commit: string, cwd: string): GateResult | undefined {
   const configured = configuredTestCommands(config);
@@ -60,7 +70,7 @@ export function evidenceCommandGate(ledger: Ledger, config: OrchidConfig, task: 
   const runs = ledger.listRuns({ task_id: task.id, limit: 500 }).filter((r) => r.commit_sha === commit && r.clean === 1 && r.exit_code === 0 && r.kind !== "check");
   if (!runs.length) return undefined;
   const ok = accepted(configured, cwd);
-  if (runs.some((r) => ok.some((a) => squash(r.command) === a || squash(r.command).startsWith(`${a} `)))) return undefined;
+  if (runs.some((r) => ranTest(r.command, ok))) return undefined;
   const ran = [...new Set(runs.map((r) => `\`${r.command}\``))].join(", ");
   const want = configured.map((c) => `\`${c}\``).join(" or ");
   return {

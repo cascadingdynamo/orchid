@@ -360,7 +360,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
     look: { pool: "test", patterns: [], maxWaitMinutes: 20 },
     test: {
       pool: "test",
-      patterns: ["npm test", "npm run test", "npx vitest", "vitest", "pnpm test", "yarn test", "pytest", "python -m pytest", "python3 -m pytest", "bun run test", "bun test", "make test", "make check"],
+      patterns: ["npm test", "npm run test", "npx vitest", "vitest", "pnpm test", "pnpm run test", "yarn test", "yarn run test", "pytest", "python -m pytest", "python3 -m pytest", "bun run test", "bun test", "make test", "make check"],
       maxWaitMinutes: 20,
     },
     // Known make targets only: a bare "make" prefix made `make deploy` and `make clean` builds, and evidence (#250).

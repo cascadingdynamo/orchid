@@ -67,7 +67,7 @@ The settings are built in `src/authority/sandbox.ts`:
 - **Network:**
   - Only the project's package registry is reachable. It is found from the lockfile, for example
     `registry.npmjs.org` for package-lock.json. A package.json with no lockfile gets npm's; a
-    project with neither gets no host at all, and `orchid doctor` says so.
+    project with neither gets no host at all, and `orchid doctor` says so where the sandbox runs.
   - Set allowedDomains under `agentSandbox` to change the list.
   - Forge hosts (GitHub, GitLab) are never on it by default. Pushes and PRs go through the daemon,
     which holds your login ([Agents act through the daemon](authority.md#agents-act-through-the-daemon)).

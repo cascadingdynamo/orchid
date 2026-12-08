@@ -1,6 +1,29 @@
 import type { OrchidConfig } from "../config.js";
 
 /**
+ * `command` with the shell's control characters inside quotes, escaped, or in a redirection (`2>&1`)
+ * blanked out: there they are no operator, as in `npm test -- --grep 'a|b'`. Backticks and `$(`
+ * are left, since double quotes do not stop them.
+ */
+function maskQuoted(command: string): string {
+  return command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[<>]&|>\|/g, (q) => q.replace(/[;&|()\n]/g, " "));
+}
+
+/** The simple commands a shell line runs, split at its unquoted `&&`, `||`, `;`, `|`, `&` and newlines. */
+export function shellParts(command: string): string[] {
+  return maskQuoted(command).split(/&&|\|\||[;|&\n]/).map((p) => p.trim()).filter(Boolean);
+}
+
+/**
+ * True when `text` makes the shell do more than run one command with these arguments: an unquoted
+ * control operator, a subshell, or a command substitution (backticks and `$(`, even quoted).
+ * `npm test || true` always exits 0, so it is not a run of `npm test` (#250).
+ */
+export function hasShellControl(text: string): boolean {
+  return /[;&|()\n]/.test(maskQuoted(text)) || /`|\$\(/.test(text);
+}
+
+/**
  * If `command` is a test, build or check that should go through `orchid run`, return its
  * kind. Commands already wrapped in `orchid run` (or the configured Orchid command) are not.
  */
@@ -8,10 +31,8 @@ export function unwrappedKind(command: string, config: Pick<OrchidConfig, "jobKi
   const whole = command.trim();
   if (whole.startsWith("orchid ") || whole.startsWith(`${config.hookCommand} `)) return undefined;
   // Each part of a compound command counts: `cd app && npm run check:fast` runs the checks too
-  // (a large project's setup: only the first word was looked at). Quoted text is left out of the split.
-  const unquoted = whole.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, (q) => q.replace(/[;&|]/g, " "));
-  const parts = unquoted.split(/&&|\|\||[;|&\n]/).map((p) => p.trim()).filter(Boolean);
-  for (const raw of parts) {
+  // (a large project's setup: only the first word was looked at).
+  for (const raw of shellParts(whole)) {
     // Skip leading VAR=value assignments, as in `CI=1 npm test`, and a subshell's parenthesis.
     const cmd = raw.replace(/^\(+\s*/, "").replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, "").replace(/\)+$/, "").trim();
     if (cmd.startsWith("orchid ") || cmd.startsWith(`${config.hookCommand} `)) return undefined;
