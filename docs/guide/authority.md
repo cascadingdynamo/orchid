@@ -27,7 +27,9 @@ of these. On Windows, macOS or without /proc, the variables and the lock decide.
 Otherwise it is an agent. A worker is named by its own session: Claude Code runs a subagent's
 tools in the orchestrator's process, so Orchid puts `ORCHID_ROLE=worker`, the worker's session and
 its ledger agent id in front of every command a worker runs (the PreToolUse hook does it, and the
-supervisor's permission callback when the hook is not installed). Only an agent whose
+supervisor's permission callback when the hook is not installed). The hook also holds an Agent
+spawn while Orchid is idle; in the roadmap-done Idle it lets one through when the worker its
+`[orchid:<id>]` tag names has a fix task ([When the roadmap is done](actors.md#when-the-roadmap-is-done)). Only an agent whose
 `ORCHID_ROLE` is exactly `orchestrator` is the orchestrator; an agent with no role or any other
 role is a worker, never more. Independence checks (a verifier
 never verified its own work) use that agent, never the folder it runs in alone, and refuse a
