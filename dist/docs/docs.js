@@ -5,6 +5,7 @@ import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { checkHits, mappedAreas } from "./hits.js";
 import { checkStructure } from "./lean.js";
+import { checkWalk } from "./walk.js";
 export { DEFAULT_DOCS, docsConfig } from "./docs-config.js";
 /**
  * Only correctness fails: broken references, out-of-date generated sections, decision frontmatter
@@ -446,6 +447,7 @@ export function checkDocs(root, config, ctx = {}) {
         ...(ctx.generators ? checkGenerated(root, config, ctx.generators) : []),
         ...checkOrphans(root, config, areas),
         ...checkHits(root, config, new Set(areas.map((a) => a.name))),
+        ...checkWalk(root, config),
         ...checkSizes(root, config, ctx.base),
         ...checkStructure(root, config),
     ]);
