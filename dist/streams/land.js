@@ -1,7 +1,8 @@
 import { execGit } from "../git/daemon-git.js";
 import { modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { createHash } from "node:crypto";
-import { protectedChange } from "../authority/index.js";
+import { isProtectedPath, protectedChange } from "../authority/index.js";
+import { blobAt } from "../git/gate-read.js";
 import { actorRuns, trace } from "../actors/index.js";
 import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
@@ -71,35 +72,41 @@ export function protectedFilesChanged(root, config, headSha, baseSha) {
     if (!from)
         return { files: [], stat: "", digest: "" };
     // A change git can't show is never read as empty: that would digest nothing, and one yes would
-    // then cover a different later change (#308). Missing blobs and files over maxBuffer land here.
+    // then cover a different later change (#308). Only protected paths are read (#308): an
+    // unprotected submodule bump or large file never holds the PR.
     const cantShow = (paths) => ({ files: [], stat: "", digest: "", problem: `git could not show what ${headSha.slice(0, 7)} changes in ${paths.join(", ")}`, fix: REFETCH });
     const files = [];
-    for (const p of names) {
-        const before = fileAt(root, from, p);
-        const after = fileAt(root, headSha, p);
-        if (before === null || after === null)
-            return cantShow([p]);
-        const why = protectedChange(p, before, after);
+    for (const p of names.filter(isProtectedPath)) {
+        const before = blobAt(root, from, p);
+        if (!before.ok)
+            return { files: [], stat: "", digest: "", problem: before.why, fix: before.fix };
+        const after = blobAt(root, headSha, p);
+        if (!after.ok)
+            return { files: [], stat: "", digest: "", problem: after.why, fix: after.fix };
+        const why = notRegular(p, before.out, after.out) ?? protectedChange(p, textOf(before.out), textOf(after.out));
         if (why)
             files.push({ path: p, why });
     }
     if (!files.length)
         return { files: [], stat: "", digest: "" };
     const paths = files.map((f) => f.path);
-    const diff = gitOut(root, ["diff", "--no-renames", from, headSha, "--", ...paths]);
-    const stat = gitOut(root, ["diff", "--stat", "--no-renames", from, headSha, "--", ...paths]);
+    const diff = gitOut(root, ["--literal-pathspecs", "diff", "--no-renames", from, headSha, "--", ...paths]);
+    const stat = gitOut(root, ["--literal-pathspecs", "diff", "--stat", "--no-renames", from, headSha, "--", ...paths]);
     if (diff === undefined || stat === undefined)
         return cantShow(paths);
     return { files, stat: stat.trim(), digest: createHash("sha256").update(diff).digest("hex").slice(0, 16) };
 }
-/** A file's text at `rev`: undefined only when git confirms `rev` has no such file, null when git can't read it. */
-function fileAt(root, rev, file) {
-    const listed = gitOut(root, ["ls-tree", "--name-only", `${rev}^{commit}`, "--", file]);
-    if (listed === undefined)
-        return null;
-    if (!listed.trim())
-        return undefined;
-    return gitOut(root, ["cat-file", "blob", `${rev}:${file}`]) ?? null;
+const textOf = (e) => (e.kind === "file" ? e.text : undefined);
+/**
+ * Why a protected path that is not a regular file on either side holds: a submodule link, a folder
+ * or a symlink there is read by no rule, so it is never let through as unchanged (#308).
+ */
+function notRegular(p, before, after) {
+    if (after.kind === "other")
+        return before.kind === "file" ? `${p} is no longer a regular file: on the branch it is ${after.what}.` : `${p} is not a regular file: on the branch it is ${after.what}.`;
+    if (before.kind === "other")
+        return `${p} is not a regular file on the base: there it is ${before.what}.`;
+    return undefined;
 }
 const protectedKey = (stream) => `land.protected:${stream}`;
 /**

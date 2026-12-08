@@ -182,6 +182,13 @@ function shellWriteProblemIn(file, scope) {
     const hit = protectedHit(rel, scope.kind, mainCheckout);
     return hit ? hit.why(rel) : undefined;
 }
+/** The rule a branch's change to `rel` falls under as seen from the main checkout once merged: the one rule protectedChange() applies. */
+const landingHit = (rel) => protectedHit(rel, "orchestrator", true);
+/**
+ * Whether a branch's change to `rel` can need the owner before it lands, by its path alone: the
+ * paths protectedChange() may hold, so a reader of what a branch changes reads only these (#308).
+ */
+export const isProtectedPath = (rel) => landingHit(rel) !== undefined;
 /**
  * Why a change to `rel` (relative to the repository) on a branch must wait for the owner before it
  * lands, or undefined. The same list as for edits, as seen from the main checkout once merged: for
@@ -189,7 +196,7 @@ function shellWriteProblemIn(file, scope) {
  * `before`/`after` are the file's text on the base and the branch (undefined: absent).
  */
 export function protectedChange(rel, before, after) {
-    const hit = protectedHit(rel, "orchestrator", true);
+    const hit = landingHit(rel);
     if (!hit)
         return undefined;
     if (hit.partial === "config") {

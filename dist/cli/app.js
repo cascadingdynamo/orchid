@@ -1496,10 +1496,13 @@ export async function runCli(argv, deps) {
         // Protected files on the branch: the owner is asked now, not only when it would merge.
         const branch = env.ledger.getStream(name)?.branch;
         const head = pr.headSha ?? (branch ? `refs/heads/${branch}` : undefined);
-        // Against the forge's base when it can be read and is here: the local refs are agent-writable.
+        // Only against the forge's base, when it can be read and is here: the local refs are
+        // agent-writable. Otherwise nothing is asked now: the landing check holds it, once (#308).
         const real = head ? await realBase(env.root, env.config, env.pulls) : undefined;
         const baseSha = real && "sha" in real && !haveCommit(env.root, baseNames(env.config), real.sha) ? real.sha : undefined;
-        const guarded = head ? protectedHold(env.ledger, env.root, env.config, name, { number: pr.number, headSha: head, baseSha }) : {};
+        if (head && !baseSha)
+            deps.err(`PR #${pr.number}: protected files are checked when it merges.`);
+        const guarded = head && baseSha ? protectedHold(env.ledger, env.root, env.config, name, { number: pr.number, headSha: head, baseSha }) : {};
         if (guarded.hold)
             deps.err(`PR #${pr.number}: ${guarded.hold}`);
         deps.out(`${created ? "Opened" : "Updated"} PR #${pr.number} for ${name}: ${pr.url}`);
