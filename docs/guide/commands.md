@@ -24,6 +24,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid task done <id>`: verifying → done: needs a passing `orchid run` on the task branch's head commit, from a clean tree. A spike needs only its finding.
 - `orchid task priority <id> <n>`: Set a task's priority; higher runs sooner within its lane.
 - `orchid task show <id>`: A task: status, stream, plan, risk, its effective gate mode, and its last runs and reviews.
+- `orchid task list`: List tasks a page at a time, oldest first: the unfinished ones, or with --all every task ever. The prompt and STATE.md list only a bounded selection.
 - `orchid task review <id>`: Record a review of the task's head commit (the orchid:reviewer subagent runs this). A strict task needs a clean adversarial one to be done; gaming flagged by a review counts as a failed attempt.
 - `orchid task selfcheck <id>`: Record the done self-check: each Done when line with the test that proves it, the likely ways the change fails, in proportion to it, with their tests, and each changed doc's promises with theirs.
 - `orchid task repro <id>`: The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it.
@@ -200,6 +201,7 @@ orchid task promote T1     # owner: inbox -> planned (files a GitHub issue if gi
 orchid task ready T1       # planned -> ready: checks .orchid/plans/T1.md
 orchid task done T1        # verifying -> done: needs a passing orchid run on the head commit
 orchid task drop|merge|priority ...
+orchid task list [--all] [--status done] [--milestone M2] [--limit 100] [--offset 100]  # every task, a page at a time
 orchid run test --task T1 -- npm test    # through the machine-wide queue, recorded as evidence
 orchid run --queue
 orchid next                # what to work on: continue a stream, open one, or wait

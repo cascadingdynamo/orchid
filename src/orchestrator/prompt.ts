@@ -4,6 +4,7 @@ import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import type { Project } from "../ledger/project.js";
 import { renderStateMarkdown } from "../ledger/state.js";
+import { roadmapRefs } from "../ledger/context.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { prRequired } from "../streams/merge.js";
 import { idleState, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
@@ -183,7 +184,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
   parts.push("", "## Project files", "", `- Roadmap: ${rel(config.roadmap)}`);
   for (const rule of config.rules) parts.push(`- Rules: ${rel(rule)}`);
 
-  const streams = project.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
+  const streams = project.ledger.listStreams({ open: true });
   if (streams.length) {
     parts.push("", "## Streams", "");
     for (const x of streams) {
@@ -221,7 +222,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     roadmapText = undefined;
   }
   // With no release goal, roadmap sections are input to plan pieces (above), not tasks (#97).
-  const gaps = listGoals(project.ledger).length && roadmapText && !roadmapText.includes(GENERATED_ROADMAP) ? roadmapGaps(roadmapText, project.ledger.listTasks(), config.roadmapTasks) : [];
+  const gaps = listGoals(project.ledger).length && roadmapText && !roadmapText.includes(GENERATED_ROADMAP) ? roadmapGaps(roadmapText, roadmapRefs(project.ledger), config.roadmapTasks) : [];
   if (gaps.length) {
     parts.push(
       "",
