@@ -1,0 +1,56 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { unwrappedKind } from "../jobs/kinds.js";
+import { LOCKFILES } from "../setup/lockfile.js";
+/**
+ * The done gate's evidence is a passing run on the final commit, but any command passes:
+ * `orchid run test -- true` counted (#250). When the project names its test command (a
+ * `release.checks` entry Orchid recognises as a test), this notes evidence that ran something else.
+ * It is warn by default (WARN_BY_DEFAULT): adopt's drafted command may be wrong until #249.
+ */
+/** The configured checks that are tests, by the same patterns that classify `orchid run`. */
+export function configuredTestCommands(config) {
+    return config.release.checks.filter((c) => unwrappedKind(c, config) === "test");
+}
+const squash = (s) => s.trim().replace(/\s+/g, " ");
+/** `npm test` and the like run package.json's test script: running the script itself is the same test. */
+const SCRIPT_RUNNERS = new Set(LOCKFILES.flatMap((l) => (l.testScript ? [l.testScript, l.testScript.replace(/ test$/, " run test")] : [])));
+function testScript(cwd) {
+    const pkg = path.join(cwd, "package.json");
+    if (!existsSync(pkg))
+        return undefined;
+    try {
+        const script = JSON.parse(readFileSync(pkg, "utf8")).scripts?.test;
+        return typeof script === "string" ? squash(script) : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+/** The commands that count as the configured test: each as written, plus the script a package runner runs. */
+function accepted(configured, cwd) {
+    const out = configured.map(squash);
+    const script = configured.some((c) => SCRIPT_RUNNERS.has(squash(c))) ? testScript(cwd) : undefined;
+    if (script)
+        out.push(script, `npx ${script}`);
+    return out;
+}
+/** The finding when no passing run on `commit` ran the configured test command, else undefined. */
+export function evidenceCommandGate(ledger, config, task, commit, cwd) {
+    const configured = configuredTestCommands(config);
+    if (!configured.length)
+        return undefined;
+    const runs = ledger.listRuns({ task_id: task.id, limit: 500 }).filter((r) => r.commit_sha === commit && r.clean === 1 && r.exit_code === 0 && r.kind !== "check");
+    if (!runs.length)
+        return undefined;
+    const ok = accepted(configured, cwd);
+    if (runs.some((r) => ok.some((a) => squash(r.command) === a || squash(r.command).startsWith(`${a} `))))
+        return undefined;
+    const ran = [...new Set(runs.map((r) => `\`${r.command}\``))].join(", ");
+    const want = configured.map((c) => `\`${c}\``).join(" or ");
+    return {
+        ok: false,
+        reason: `${task.id}'s passing runs on ${commit.slice(0, 10)} ran ${ran}, not the project's test command (${want}). Run it: \`orchid run test --task ${task.id} -- ${configured[0]}\`.`,
+        gate: "evidence_command",
+    };
+}
