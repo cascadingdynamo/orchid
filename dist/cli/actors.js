@@ -1,5 +1,8 @@
-import { actor as callerOf, requireOwner } from "../authority/index.js";
-import { ACTORS, actorHeld, enterIdle, idleState, leaveIdle, switchKey } from "../actors/index.js";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { actor as callerOf, requireOwner, UNCONFIRMED_VAR } from "../authority/index.js";
+import { ACTORS, actorHeld, enterIdle, idleState, isPaused, leaveIdle, setPaused, switchKey } from "../actors/index.js";
+import { Account, defaultAccountDbPath } from "../streams/account.js";
 import { loadConfig } from "../config.js";
 /** `orchid idle` and `orchid actors`. */
 export function registerActorCommands(program, ctx) {
@@ -32,25 +35,61 @@ export function registerActorCommands(program, ctx) {
     for (const verb of ["pause", "resume"]) {
         program
             .command(verb)
-            .description(verb === "pause" ? "Pause Orchid, as /orchid pause does: the orchestrator stops and nothing starts until `orchid resume`. Owner only." : "Lift a pause, as /orchid resume does; the orchestrator starts again. Owner only.")
-            .action(() => {
+            .description(verb === "pause"
+            ? "Stop all Claude use, as /orchid pause does: the orchestrator and its workers stop, running tasks are marked paused, and Orchid's own jobs hold until `orchid resume`. Owner only."
+            : "Lift a pause, as /orchid resume does: the orchestrator starts again, interrupted tasks first. Owner only.")
+            .option("--all", "every Orchid project on this machine (each one supervised on this account)")
+            .action(async (opts) => {
+            if (opts.all)
+                return everyProject(verb);
             const p = ctx.open();
             requireOwner(callerOf(deps.env), "pause");
-            const paused = p.ledger.getSetting("paused") === "1";
             if (verb === "pause") {
-                if (paused)
+                if (isPaused(p.ledger))
                     return deps.out("Already paused.");
-                p.ledger.setSetting("paused", "1");
+                setPaused(p.ledger, true);
                 deps.out(deps.ownerGrant ? "Paused." : "Paused: the orchestrator does not start until `orchid resume`.");
             }
             else {
-                if (!paused)
+                if (!isPaused(p.ledger))
                     return deps.out("Not paused.");
-                p.ledger.setSetting("paused", undefined);
+                setPaused(p.ledger, false);
                 deps.out(deps.ownerGrant ? "Resumed." : "Pause lifted: the orchestrator starts when `orchid supervise` runs.");
             }
         });
     }
+    /**
+     * `--all`: the same command in each project the account database knows, each judged on its own
+     * (a supervised one asks in its own #inbox, or refuses without Discord). An agent is refused here.
+     */
+    const everyProject = async (verb) => {
+        // Refuse an agent here; the owner's command is checked and recorded in each project, not here.
+        const who = callerOf(deps.env);
+        if (who.kind !== "owner" && who.kind !== "unconfirmed")
+            requireOwner(who, "pause");
+        const account = new Account(defaultAccountDbPath(deps.env));
+        let roots;
+        try {
+            roots = account.projectRoots().filter((r) => existsSync(path.join(r, ".orchid", "orchid.db")));
+        }
+        finally {
+            account.close();
+        }
+        if (!roots.length)
+            throw new Error("No Orchid projects are recorded on this machine yet: each one is recorded once `orchid supervise` runs it.");
+        const here = deps.ownerGrant ? ctx.open().paths.root : undefined;
+        const { runCli } = await import("./app.js");
+        let failed = 0;
+        for (const root of roots) {
+            const { [UNCONFIRMED_VAR]: _, ...env } = deps.env;
+            // Discord's grant is for this project only: another daemon would take the write for forged.
+            const code = await runCli([verb], { ...deps, cwd: root, env, ownerGrant: root === here ? deps.ownerGrant : undefined, out: (t) => deps.out(`[${path.basename(root)}] ${t}`), err: (t) => deps.err(`[${path.basename(root)}] ${t}`) });
+            if (code)
+                failed++;
+        }
+        if (failed)
+            throw new Error(`${failed} of ${roots.length} project(s) did not ${verb}; see above.`);
+    };
     program
         .command("actors")
         .description("What acts on its own: every autonomous part, its switch in orchid.config.json, and whether it runs now.")
@@ -62,7 +101,7 @@ export function registerActorCommands(program, ctx) {
         if (opts.json)
             return ctx.json(rows);
         for (const r of rows) {
-            const state = "safety" in r && r.safety ? "always on (safety)" : r.held === "off" ? "off" : r.held === "idle" ? "held (idle)" : "on";
+            const state = "safety" in r && r.safety ? "always on (safety)" : r.held === "off" ? "off" : r.held === "idle" ? "held (idle)" : r.held === "paused" ? "held (paused)" : "on";
             deps.out(`${r.name.padEnd(16)} ${state.padEnd(18)} ${r.kind.padEnd(12)} ${r.every}: ${r.does}`);
         }
     });
