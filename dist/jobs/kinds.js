@@ -1,25 +1,38 @@
+/** A quote, an escape, or a redirection's `&` or `|`. */
+const QUOTED = String.raw `\$'(?:[^'\\]|\\.)*'|'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[<>]&|>\|`;
+/** Those, or an unquoted `#` that starts a word (after a blank or an operator), up to its line's end. */
+const WORDS = { drop: new RegExp(`${QUOTED}|(?<=^|[ \\t\\n;&|()<>])#[^\\n]*`, "g"), keep: new RegExp(QUOTED, "g") };
 /**
  * `command` with the shell's control characters inside quotes, escaped, or in a redirection (`2>&1`)
- * blanked out: there they are no operator, as in `npm test -- --grep 'a|b'`. Backticks and `$(`
- * are left, since double quotes do not stop them. An ANSI-C quote (`$'a\'b'`) is read with its
- * escapes, and an unquoted `#` at the start of a word begins a comment, dropped up to its line's
- * end: the shell runs neither, so a quote inside a comment opens nothing (#250).
+ * blanked out: there they are no operator, as in `npm test -- 'a|b'`. Backticks and `$(` are left,
+ * since double quotes do not stop them. An ANSI-C quote (`$'a\'b'`) is read with its escapes. With
+ * `comments` "drop", an unquoted `#` at the start of a word begins a comment, dropped up to its
+ * line's end, so a quote inside it opens nothing; with "keep", `#` is an ordinary character. Which
+ * reading the shell takes turns on escapes, blanks and expansions this does not follow
+ * (`x\ #; b`, `${x:-a #}; b` run `b`), so callers that must not miss a command use both (#250).
  */
-function maskQuoted(command) {
-    return command.replace(/\$'(?:[^'\\]|\\.)*'|'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[<>]&|>\||(?<=^|[\s;&|()])#[^\n]*/g, (q) => q.startsWith("#") ? "" : q.replace(/[;&|()\n]/g, " "));
+function maskQuoted(command, comments = "drop") {
+    return command.replace(WORDS[comments], (q) => (q.startsWith("#") ? "" : q.replace(/[;&|()\n]/g, " ")));
 }
-/** The simple commands a shell line runs, split at its unquoted `&&`, `||`, `;`, `|`, `&` and newlines. */
+/** True when `command` holds an unquoted `#` at the start of a word: what may begin a comment. */
+function hasComment(command) {
+    return [...command.matchAll(WORDS.drop)].some((m) => m[0].startsWith("#"));
+}
+const split = (masked) => masked.split(/&&|\|\||[;|&\n]/).map((p) => p.trim()).filter(Boolean);
+/** The simple commands a shell line runs, split at its unquoted `&&`, `||`, `;`, `|`, `&` and newlines, comments dropped. */
 export function shellParts(command) {
-    return maskQuoted(command).split(/&&|\|\||[;|&\n]/).map((p) => p.trim()).filter(Boolean);
+    return split(maskQuoted(command));
 }
 /**
  * True when `text` makes the shell do more than run one command with these arguments: an unquoted
- * control operator, a subshell, a command substitution (backticks and `$(`, even quoted), or an
- * ANSI-C quote (`$'`, whose escapes other shells read differently, so it is never trusted).
+ * control operator, a subshell, a command substitution (backticks and `$(`, even quoted), an
+ * ANSI-C quote (`$'`, whose escapes other shells read differently), a parameter expansion (`${`,
+ * whose word may hold a `#` or a quote the shell reads its own way), or an unquoted comment (the
+ * shell may not read it as one: `x\ #; evil` runs `evil`). Each is never trusted.
  * `npm test || true` always exits 0, so it is not a run of `npm test` (#250).
  */
 export function hasShellControl(text) {
-    return /[;&|()\n]/.test(maskQuoted(text)) || /`|\$\(|\$'/.test(text);
+    return /[;&|()\n]/.test(maskQuoted(text)) || /`|\$\(|\$'|\$\{/.test(text) || hasComment(text);
 }
 /**
  * If `command` is a test, build or check that should go through `orchid run`, return its
@@ -31,7 +44,9 @@ export function unwrappedKind(command, config) {
         return undefined;
     // Each part of a compound command counts: `cd app && npm run check:fast` runs the checks too
     // (a large project's setup: only the first word was looked at).
-    for (const raw of shellParts(whole)) {
+    // A `#` the shell may not read as a comment hides nothing: the parts are read both ways (#250).
+    const parts = hasComment(whole) ? [...shellParts(whole), ...split(maskQuoted(whole, "keep"))] : shellParts(whole);
+    for (const raw of parts) {
         // Skip leading VAR=value assignments, as in `CI=1 npm test`, and a subshell's parenthesis.
         const cmd = raw.replace(/^\(+\s*/, "").replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, "").replace(/\)+$/, "").trim();
         if (cmd.startsWith("orchid ") || cmd.startsWith(`${config.hookCommand} `))
