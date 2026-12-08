@@ -18,8 +18,9 @@ export function configuredTestCommands(config: Pick<OrchidConfig, "release" | "j
   return config.release.checks.filter((c) => unwrappedKind(c, config) === "test");
 }
 
-// Runs of spaces are one; a newline is kept, since to the shell it ends a command.
-const squash = (s: string) => s.trim().replace(/[^\S\n]+/g, " ");
+// Runs of spaces and tabs are one; a newline is kept, since to the shell it ends a command. Only
+// these are blanks to the shell: a no-break space, `\r`, `\v` or `\f` is part of a word (#250).
+const squash = (s: string) => s.replace(/^[ \t\n]+|[ \t\n]+$/g, "").replace(/[ \t]+/g, " ");
 
 /**
  * `npm test` and the like run package.json's test script, as do `npm run test` and the script

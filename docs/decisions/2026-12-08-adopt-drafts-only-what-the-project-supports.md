@@ -32,9 +32,13 @@ any target counted as a build, and any passing command counted as the done evide
   kind's patterns match), the gate notes passing runs that ran something else. A run counts when
   its command is the test command, or the test command followed by arguments, as in
   `npm test -- --grep x`. Arguments holding an unquoted shell control operator (`||`, `&&`, `;`,
-  `|`, `&`, a newline, a subshell's parentheses) or a command substitution (backticks or `$(`,
-  quoted or not) do not count: `orchid run` runs the line in a POSIX shell, so
-  `npm test || true` exits 0 whatever the tests do. Operators inside quotes are arguments
+  `|`, `&`, a newline, a subshell's parentheses), a command substitution (backticks or `$(`,
+  quoted or not), a parameter expansion (`${`) or an unquoted comment do not count: `orchid run`
+  runs the line in a POSIX shell, so `npm test || true` exits 0 whatever the tests do. A comment
+  is refused on purpose, `npm test # note` included: whether the shell reads a `#` as one turns on
+  escapes, blanks and expansions (`npm test x\ #; evil` and `npm test ${x:-a #}; evil` both run
+  `evil`), and a reading that guessed wrong let a second command through. Only space, tab and
+  newline separate words, as for the shell. Operators inside quotes are arguments
   (`npm test -- --grep 'a|b'` counts), and so are redirections such as `2>&1`. The splitting is
   one shared reading of the shell line (`shellParts` and `hasShellControl` in src/jobs/kinds.ts),
   the same one that finds the kind of each part of a compound command.

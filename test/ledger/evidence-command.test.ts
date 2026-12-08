@@ -92,8 +92,25 @@ describe("the done gate and the evidence command (#250)", () => {
     expect(held.err).toMatch(/\[evidence_command\]/);
   });
 
+  it("does not count a comment, or a parameter expansion, after the test command (#250)", () => {
+    // Each of these got a second command past the gate: the shell does not read the `#` as a
+    // comment, or reads a blank the gate did not. Any unquoted comment and any `${` count as control.
+    const reviewed = [
+      "npm test # comment", "npm test # ; evil", "npm test x #; evil", "npm test x\\ #; evil", "npm test x\\\t#; evil",
+      "npm test x\\  #; evil", "npm test \\\\ #; evil", "npm test x\r#; evil", "npm test x\u00a0#; evil", "npm test x\v#; evil",
+      "npm test x\f#; evil", "npm test x\\\n#; evil", "npm test ${x:-a #}; evil", "npm test ${x:- #}; evil", "npm test ${x:-a #}",
+      "npm test ${x#*}; evil", "npm test ${x?}", "npm test ${x:-$(evil)}", "npm test ${x:-`evil`}", "npm test '' #'; evil",
+      "npm test \"\\\\\" #\"; evil", "npm test a#b; evil", "npm test \\#; evil", "npm test \"x\"#; evil",
+      "npm test $'a\\'b'; evil", "npm test $'a", "npm test '$'\"'\"; evil", "npm test \"`evil`\"", "npm test \"$(evil)\"",
+      "npm test $((1))", "npm test <(evil)", "npm test |& evil", "npm test &", "npm test ;; evil", "npm test { evil; }",
+      "npm test <<EOF\nx\nEOF\nevil", "npm test\nevil", "npm test x\r\nevil",
+    ];
+    for (const command of reviewed) expect(judged(command), JSON.stringify(command)).toBe(false);
+  });
+
+  // Only space, tab and newline part words for the shell: a no-break space or `\v` is part of the word.
   it("counts operators inside quoted arguments, and redirections, as arguments", async () => {
-    for (const command of ["npm test -- 'a|b'", 'npm test -- "x && y; z"', "npm test -- 'a (b)'", "npm test 2>&1", "npm run test -- --grep 'a|b'", "npm test # comment"]) {
+    for (const command of ["npm test -- 'a|b'", 'npm test -- "x && y; z"', "npm test -- 'a (b)'", "npm test 2>&1", "npm run test -- --grep 'a|b'", "npm test > /dev/null", "npm test >| f", "npm test -- x\u00a0#y", "npm test -- x\v#y"]) {
       expect(judged(command), command).toBe(true);
     }
     const repo = project({ release: { enabled: false, checks: ["npm test"] } });
