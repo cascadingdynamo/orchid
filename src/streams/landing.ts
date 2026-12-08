@@ -42,38 +42,8 @@ const BUILTIN = new Set(
   "add am apply bisect blame branch bundle checkout cherry-pick clean clone commit config describe diff fetch format-patch grep init log ls-files ls-remote merge merge-base mv notes pull push range-diff rebase reflog remote reset restore revert rev-list rev-parse rm shortlog show show-ref stash status submodule switch symbolic-ref tag update-ref worktree".split(" "),
 );
 
-/** Flags that take the next word as their value, per subcommand, so the value isn't read as a branch. */
-const VALUE_FLAGS: Record<string, string[]> = {
-  merge: ["-m", "-F", "-s", "-X", "--strategy", "--strategy-option", "--file", "--into-name", "--message"],
-  rebase: ["--onto", "-X", "-s", "-x", "--exec", "--strategy", "--strategy-option", "--empty"],
-  "cherry-pick": ["-m", "-X", "-s", "--mainline", "--strategy", "--strategy-option"],
-  pull: ["-s", "-X", "--strategy", "--strategy-option", "--depth", "--deepen", "--shallow-since", "--shallow-exclude", "--upload-pack", "-j", "--jobs"],
-  branch: ["-u", "--set-upstream-to"],
-  push: ["--repo", "-o", "--push-option", "--receive-pack", "--exec"],
-  fetch: ["--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs", "--upload-pack", "--refmap"],
-  "update-ref": ["-m"],
-  checkout: ["-b", "--orphan"],
-  switch: ["-c", "--orphan"],
-};
-
-/** The positional words: flags dropped, with the values of the flags that take one. */
-function positional(sub: string, args: string[]): string[] {
-  const takes = new Set(VALUE_FLAGS[sub] ?? []);
-  const out: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (a === "--") {
-      out.push(...args.slice(i + 1));
-      break;
-    }
-    if (a.startsWith("-")) {
-      if (takes.has(a)) i++;
-      continue;
-    }
-    out.push(a);
-  }
-  return out;
-}
+/** The positional words, read as git reads the subcommand's options (git-args.ts): a value is not read as a branch. */
+const positional = (sub: string, args: string[]) => parseGitArgs(args, sub).plain;
 
 const isBase = (ref: string | undefined, base: string) => ref === base || ref === `refs/heads/${base}`;
 
