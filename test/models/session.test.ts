@@ -239,3 +239,16 @@ describe("modelLabel", () => {
     expect(modelLabel("some-very-long-local-model-name")).toBe("some-very-long-lo…");
   });
 });
+
+describe("worker session rows are not the orchestrator's (#256 review)", () => {
+  it("openSessions lists only orchestrator sessions, so a /clear or a restart never ends a worker's", () => {
+    const { project, config, ledger } = setup({});
+    ledger.startSession("o1", "startup");
+    worker(ledger);
+    sessionModel(project, config, { session: "w-s1", agent: "w1", workerType: "orchid:implementer" });
+    ledger.startSession("w-s1", "startup");
+    sessionModel(project, config, { session: "o2", role: "orchestrator" });
+    ledger.startSession("o2", "startup");
+    expect(ledger.openSessions().map((s) => s.id).sort()).toEqual(["o1", "o2"]);
+  });
+});

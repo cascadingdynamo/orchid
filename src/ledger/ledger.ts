@@ -763,8 +763,9 @@ export class Ledger {
   }
 
   /** Sessions with no end recorded, newest first. */
+  /** The orchestrator's open sessions. A worker's session row (role set, #256) is its pool's to end, not a /clear's or a restart's. */
   openSessions(): SessionRow[] {
-    return this.db.prepare("SELECT * FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC").all() as SessionRow[];
+    return this.db.prepare("SELECT * FROM sessions WHERE ended_at IS NULL AND (role IS NULL OR role = 'orchestrator') ORDER BY started_at DESC").all() as SessionRow[];
   }
 
   // ---- streams ------------------------------------------------------------
