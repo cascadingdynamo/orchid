@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { enterIdle, setPaused } from "../src/actors/index.js";
 import { DEFAULT_CONFIG } from "../src/config.js";
+import { DEFAULT_MODELS } from "../src/models/config.js";
+import { recordSelection } from "../src/models/record.js";
 import { healthBadges, projectView, queueLine, type HealthInput, type SupervisorLike } from "../src/dashboard-view.js";
 import type { JobRow } from "../src/jobs/queue.js";
 import { raiseWarning } from "../src/ledger/warnings.js";
@@ -58,6 +60,23 @@ describe("dashboard project view", () => {
     const halted: SupervisorLike = { state: "halted", haltReason: "Claude Code has no sandbox here.\nFix it.", status: () => ({ context: null, limit: null }) };
     const v = projectView({ name: "app", ledger: ledgerFor(), config: DEFAULT_CONFIG, supervisor: halted }, NOW);
     expect(v.waiting[0]).toMatchObject({ kind: "blocked", critical: true, title: "Claude Code has no sandbox here.", from: "Orchid" });
+  });
+
+  it("gives a stream the model its editor runs on, and none while nothing works in it (#256)", () => {
+    const ledger = ledgerFor();
+    ledger.addStream({ id: "brand", display_name: "Dashboard brand", lane: "ui" });
+    ledger.addTask({ id: "T1", title: "Favicon", stream_id: "brand", status: "running" });
+    expect(projectView({ name: "app", ledger, config: DEFAULT_CONFIG }, NOW).streams[0]!.model).toBeNull();
+    ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", stream_id: "brand", status: "running" });
+    recordSelection(ledger, { session: "s1", role: "implementer", agent: "w1", task: "T1", stream: "brand" }, { model: "claude-sonnet-5", tier: "standard", reason: "role default (implementer: standard)" });
+    expect(projectView({ name: "app", ledger, config: DEFAULT_CONFIG }, NOW).streams[0]!.model).toEqual({ text: "Sonnet 5", title: "claude-sonnet-5: role default (implementer: standard)" });
+  });
+
+  it("says when the top tier is on, and nothing while it is off (#256)", () => {
+    const ledger = ledgerFor();
+    const texts = (allowTop: boolean) => projectView({ name: "app", ledger, config: { ...DEFAULT_CONFIG, models: { ...DEFAULT_MODELS, allowTop } }, login: "subscription", env: {} }, NOW).health.map((b) => b.text);
+    expect(texts(true)).toContain("Fable on");
+    expect(texts(false).some((t) => /Fable/.test(t))).toBe(false);
   });
 
   it("gives each stream its current task and that task's stage", () => {

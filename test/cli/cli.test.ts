@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
+import { recordSelection } from "../../src/models/record.js";
 import { addWorktree, tempRepo, testProject } from "../helpers.js";
 
 async function orchid(cwd: string, ...argv: string[]) {
@@ -48,6 +49,24 @@ describe("orchid CLI", () => {
     const status = await orchid(repo, "status", "--json");
     const parsed = JSON.parse(status.out);
     expect(parsed.agents[0]).toMatchObject({ id: "from-worktree", worktree_path: wt });
+  });
+
+  it("status shows the orchestrator's model and each working stream's (#256)", async () => {
+    const repo = tempRepo();
+    expect((await orchid(repo, "status")).out).not.toContain("Models:");
+    const p = testProject(repo);
+    p.ledger.addStream({ id: "parser", display_name: "Parser" });
+    p.ledger.addTask({ id: "T1", title: "Lex", status: "running", stream_id: "parser" });
+    p.ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", stream_id: "parser", status: "running" });
+    recordSelection(p.ledger, { session: "o1", role: "orchestrator" }, { model: "claude-opus-5-5", tier: "strong", reason: "role default (orchestrator: strong)" });
+    recordSelection(p.ledger, { session: "w-s1", role: "implementer", agent: "w1", task: "T1", stream: "parser" }, { model: "claude-sonnet-5", tier: "standard", reason: "role default (implementer: standard)" });
+    const out = (await orchid(repo, "status", "--no-reconcile")).out;
+    expect(out).toContain("Models: orchestrator Opus 5.5, Parser Sonnet 5.");
+    const json = JSON.parse((await orchid(repo, "status", "--json", "--no-reconcile")).out);
+    expect(json.models).toEqual({
+      orchestrator: { model: "claude-opus-5-5", reason: "role default (orchestrator: strong)" },
+      streams: [{ id: "parser", name: "Parser", model: { model: "claude-sonnet-5", reason: "role default (implementer: standard)" } }],
+    });
   });
 
   it("rejects bad input with a clear error and a non-zero exit", async () => {

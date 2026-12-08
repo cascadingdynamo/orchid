@@ -136,7 +136,7 @@ describe("the optional top tier falls back with the work's state kept (#256)", (
     expect(ledger.getSession("w-s1")!.model_reason).toBe("owner override (implementer: top); fable declined (cyber); continued on claude-opus-4-8");
     expect(ledger.getAgent("w1")).toMatchObject({ status: "running", task_id: "T1", stream_id: "s1" });
     expect(ledger.getTask("T1")).toMatchObject({ status: "running", model: "claude-opus-4-8" });
-    expect(ledger.listEvents({ kind: "model.fallback" }).map((e) => e.payload)).toEqual([{ session: "w-s1", role: "implementer", agent: "w1", task: "T1", stream: "s1", from: "fable", to: "claude-opus-4-8", category: "cyber" }]);
+    expect(ledger.listEvents({ kind: "model.fallback" }).map((e) => e.payload)).toEqual([{ session: "w-s1", role: "implementer", agent: "w1", task: "T1", stream: "s1", from: "fable", to: "claude-opus-4-8", category: "cyber", tier: "top" }]);
     s.close();
     // The next session for the task starts on the next tier, without a retry or a question.
     const next = sessionModel(project, config, { session: "w-s2", agent: "w1", workerType: "orchid:implementer" });

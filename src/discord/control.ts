@@ -1,4 +1,6 @@
 import { apiLine } from "../streams/spend.js";
+import { modelLabel } from "../models/label.js";
+import { streamModel } from "../models/record.js";
 import { modeBadge } from "../authority/sandbox.js";
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
@@ -952,6 +954,14 @@ export class ControlBot {
         await this.streamLine(String(p.stream), `On GitHub: ${parts.join(" · ")}.`);
         break;
       }
+      case "model.changed":
+        // Once per change: the ledger logs it only when the stream's model really changed (src/models/record.ts).
+        await this.streamLine(String(p.stream), `Now on ${modelLabel(String(p.to))}, was ${modelLabel(String(p.from))}: ${String(p.reason)}.`);
+        break;
+      case "model.fallback":
+        // A decline that went on with another model is a model.changed; this one ended the turn.
+        if (p.to === null && p.stream) await this.streamLine(String(p.stream), `${modelLabel(String(p.from))} declined this work${p.category ? ` (${String(p.category)})` : ""}, so its turn ended.${p.tier === "top" ? ` ${p.task ? `${String(p.task)} starts` : "The work starts"} on the next tier from now on.` : ""}`);
+        break;
       case "stream.pr_merged":
         await this.streamLine(String(p.stream), `Merged PR #${String(p.pr)} into ${String(p.base ?? "main")}.`);
         break;
@@ -1287,7 +1297,9 @@ export class ControlBot {
           : activeEditor(this.ledger, x.id)
             ? "working"
             : "idle";
-      lines.push(`- **${x.display_name}**: ${state}. ${progressLine(this.ledger, mine)}.`);
+      // The model as a badge (#256), only while something works in the stream.
+      const model = streamModel(this.ledger, x.id);
+      lines.push(`- **${x.display_name}**${model ? ` \`${modelLabel(model.model)}\`` : ""}: ${state}. ${progressLine(this.ledger, mine)}.`);
     }
     if (!streams.length) lines.push("- No streams open.");
     const loose = tasks.filter((t) => !t.stream_id);

@@ -11,3 +11,9 @@ export function modelLabel(model: string): string {
   if (m) return `${family(m[1]!)} ${m[2]}${m[3] ? `.${m[3]}` : ""}`;
   return model.length > 18 ? `${model.slice(0, 17)}…` : model;
 }
+
+/** `orchid status`'s line: "Models: orchestrator Opus 5.5, Parser Sonnet 5." Undefined with nothing to say. */
+export function modelsLine(inUse: { orchestrator?: { model: string }; streams: { name: string; model: { model: string } }[] }): string | undefined {
+  const parts = [...(inUse.orchestrator ? [`orchestrator ${modelLabel(inUse.orchestrator.model)}`] : []), ...inUse.streams.map((s) => `${s.name} ${modelLabel(s.model.model)}`)];
+  return parts.length ? `Models: ${parts.join(", ")}.` : undefined;
+}

@@ -103,7 +103,7 @@ export function recordDecline(ledger: Ledger, session: string, d: { from: string
       setTaskModel(ledger, work, d.to, `${work.reason ? `${work.reason}; ` : ""}${reason}`);
     }
     if (tier === "top") ledger.setSetting(declinedKey(work), new Date().toISOString());
-    ledger.logEvent("model.fallback", { session, role: work.role, agent: work.agent ?? null, task: work.task ?? null, stream: work.stream ?? null, from: d.from, to: d.to ?? null, category: d.category ?? null }, "supervisor");
+    ledger.logEvent("model.fallback", { session, role: work.role, agent: work.agent ?? null, task: work.task ?? null, stream: work.stream ?? null, from: d.from, to: d.to ?? null, category: d.category ?? null, tier: tier ?? null }, "supervisor");
     if (d.to) noteStream(ledger, work, d.to, reason);
   })();
 }
@@ -135,4 +135,16 @@ export function streamModel(ledger: Ledger, stream: string): ModelShown | undefi
   if (row) return { model: row.model, reason: row.model_reason };
   const orch = orchestratorModel(ledger);
   return orch ? { model: orch.model, reason: "runs as the orchestrator's subagent, on its model" } : undefined;
+}
+
+/** The orchestrator's model and each open stream's that has work running, for `orchid status`. */
+export function modelsInUse(ledger: Ledger): { orchestrator?: ModelShown; streams: { id: string; name: string; model: ModelShown }[] } {
+  const streams = ledger
+    .listStreams()
+    .filter((s) => s.status !== "merged" && s.status !== "dropped")
+    .flatMap((s) => {
+      const model = streamModel(ledger, s.id);
+      return model ? [{ id: s.id, name: s.display_name || s.id, model }] : [];
+    });
+  return { orchestrator: orchestratorModel(ledger), streams };
 }

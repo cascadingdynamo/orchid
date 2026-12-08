@@ -23,6 +23,7 @@ const project = (over: Partial<ProjectView> = {}): ProjectView => ({
         { label: "ready", tasks: [{ id: "T2", title: "Palette", critical: true, blocked: false }] },
         { label: "running", tasks: [{ id: "T1", title: "Favicon", critical: false, blocked: false }] },
       ],
+      model: { text: "Sonnet 5", title: "claude-sonnet-5: role default (implementer: standard)" },
     },
   ],
   ...over,
@@ -53,6 +54,13 @@ describe("dashboard page", () => {
     const html = renderPage(view(project({ waiting: [] })), { access: "act", canStop: true });
     expect(html).toContain("Nothing needs you.");
     expect(html).toContain("<title>orchid</title>");
+  });
+
+  it("shows a stream's model as a badge in a cell that is there with or without one (#256)", () => {
+    const html = renderRegions(view()).projects[0]!.streams;
+    expect(html).toContain('<span class="mdl"><span class="b" title="claude-sonnet-5: role default (implementer: standard)" aria-label="Model Sonnet 5">Sonnet 5</span></span>');
+    const none = renderRegions(view(project({ streams: [{ ...project().streams[0]!, model: null }] }))).projects[0]!.streams;
+    expect(none).toContain('<span class="mdl"></span>');
   });
 
   it("makes each stream a button that opens its tasks in place", () => {

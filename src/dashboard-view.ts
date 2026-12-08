@@ -11,6 +11,8 @@ import { staleReading, usageReadings } from "./streams/usage.js";
 import { holdReason, modeBadge } from "./streams/usage-hold.js";
 import { billingKind, type LoginKind } from "./supervisor/auth.js";
 import { monthOf } from "./streams/spend.js";
+import { modelLabel } from "./models/label.js";
+import { streamModel } from "./models/record.js";
 
 /**
  * What the dashboard shows, as plain data (docs/decisions/2026-12-07-dashboard-redesign.md): per
@@ -62,6 +64,8 @@ export interface StreamRow {
   stage: number;
   stageLabel: string;
   stages: { label: string; tasks: StreamTask[] }[];
+  /** The model its work runs on now (#256), as a badge; null while nothing works in it. */
+  model: { text: string; title: string } | null;
 }
 
 export interface ProjectView {
@@ -110,6 +114,8 @@ export interface HealthInput {
   limitResetAt?: number;
   softLimit: number;
   hardLimit: number;
+  /** The top tier's model, when models.allowTop is on (#256). */
+  topTier?: string;
 }
 
 /** Health as badges: context, stream slots, and only the limits this account really has. */
@@ -129,6 +135,7 @@ export function healthBadges(h: HealthInput): Badge[] {
     else if (!budget) out.push({ text: "API budget not set", tone: "warn", title: "API use has no spending limit: nothing pauses Orchid before a large bill" });
     else out.push({ text: `API $${spent.toFixed(2)} of $${budget % 1 ? budget.toFixed(2) : budget}`, tone: spent >= budget ? "crit" : spent >= budget * h.softLimit ? "warn" : "plain", title: "Spent this month" });
   }
+  if (h.topTier) out.push({ text: `${h.topTier} on`, tone: "plain", title: `models.allowTop is on: work you set to the top tier runs on ${h.topTier}, and goes on one tier lower when it declines` });
   // Last, so its text changing (Paced, Spending freely) moves no other badge.
   if (h.mode) out.push({ text: h.mode.text, tone: h.mode.free ? "warn" : "plain", title: h.mode.title, kind: "mode" });
   return out;
@@ -207,6 +214,7 @@ export function streamRows(rows: BoardRow[], ledger: Ledger): StreamRow[] {
       const current = editing ?? NOW_FIRST.map((s) => all.find((c) => c.status === s)).find(Boolean) ?? all.at(-1);
       const stage = current ? stageOf(current) : -1;
       const stream = ledger.getStream(r.stream);
+      const model = streamModel(ledger, r.stream);
       return {
         key: r.stream,
         name: r.display,
@@ -215,6 +223,7 @@ export function streamRows(rows: BoardRow[], ledger: Ledger): StreamRow[] {
         stage,
         stageLabel: current ? (blocked(current) ? "blocked" : STAGE_LABELS[BOARD_STAGES[stage]!]) : (stream?.status ?? r.status),
         stages: BOARD_STAGES.map((st) => ({ label: STAGE_LABELS[st], tasks: r.stages[st].map(toTask) })),
+        model: model ? { text: modelLabel(model.model), title: `${model.model}${model.reason ? `: ${model.reason}` : ""}` } : null,
       };
     });
 }
@@ -242,6 +251,7 @@ export function projectView(src: ViewSource, now: number): ProjectView {
     limitResetAt: status?.limit && status.limit.kind !== "budget" ? Date.parse(status.limit.resumeAt) : undefined,
     softLimit: config.usage.softLimit ?? 0.75,
     hardLimit: config.usage.hardLimit,
+    topTier: config.models?.allowTop ? modelLabel(config.models.tiers.top) : undefined,
   });
   const control: ControlState = !src.supervisor ? null : isPaused(ledger) || src.supervisor.state === "paused" ? "paused" : isIdle(ledger) ? "idle" : "active";
   return { key: src.name, name: src.name, control, health, waiting: waitingRows(src, now), streams: streamRows(board.rows, ledger) };
