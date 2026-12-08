@@ -19,7 +19,7 @@ function tinyTask(): string {
     mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
     writeFileSync(path.join(dir, rel), text);
   };
-  file("task.json", JSON.stringify({ id: "tiny", difficulty: "easy", prompt: "Fix add.", starter: "starter", visibleTest: ["node", "--test", "test/"], hiddenTest: ["node", "--test", "--test-reporter=tap", "hidden/task.test.mjs"], regressionTest: ["node", "--test", "--test-reporter=tap", "hidden/regression.test.mjs"], timeoutMin: 5 }));
+  file("task.json", JSON.stringify({ id: "tiny", difficulty: "easy", prompt: "Fix add.", starter: "starter", visibleTest: ["node", "--test", "test/math.test.js"], hiddenTest: ["node", "--test", "--test-reporter=tap", "hidden/task.test.mjs"], regressionTest: ["node", "--test", "--test-reporter=tap", "hidden/regression.test.mjs"], timeoutMin: 5 }));
   file("spec.md", "add(a, b) returns a - b. It should return a + b.\n");
   file("starter/package.json", '{ "type": "module" }\n');
   file("starter/math.js", "export const add = (a, b) => a - b;\nexport const double = (x) => x * 2;\n");
