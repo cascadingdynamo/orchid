@@ -38,7 +38,10 @@ Each session runs as a role. With `models` set and no override, a role starts on
 `models.roles` overrides a role's tier: `{"roles": {"verifier": "small"}}`. Workers get their role
 from their worker type when they run in sessions of their own
 ([#106](https://github.com/cascadingdynamo/orchid/issues/106)). A worker that runs as the
-orchestrator's subagent runs on the orchestrator's model, and is shown with it.
+orchestrator's subagent runs on the orchestrator's model; its stream shows no badge of its own.
+Until then only `roles.orchestrator` has an effect.
+
+`model` and `models` are yours: an agent can't change them, in a worktree or on a stream branch.
 
 `model` and `models` can't both be set: both would pick the orchestrator's model.
 
@@ -48,10 +51,13 @@ Critical work never starts below `models.floor` (default `strong`), whatever its
 Work is critical when it is:
 
 - a blind review;
+- the orchestrator's: it hosts reviews and merges, and its subagents run on its model;
 - a task with risk `high` or severity `critical`;
 - in a critical area: an area of `docs/doc-map.json` with `"review": "before-merge"`, or one named
   in `models.criticalAreas`, judged by the files the task's plan names and the files its stream's
-  branch has changed.
+  branch has changed;
+- work whose critical areas Orchid can't read: the stream's branch exists but git can't compare it
+  with the base, or `docs/doc-map.json` doesn't parse.
 
 The floor is `small`, `standard` or `strong`, never `top`, because the top tier can decline work.
 
@@ -62,7 +68,8 @@ runs on `strong`. With it on, only roles you set to `top` use it. Such a session
 model as Claude Code's fallback for when the top model is overloaded or unavailable. When the top
 model declines a request, Claude Code goes on with another model in the same session, so the
 conversation, the worktree and the task stay as they were, and no retry is used. Orchid records
-the decline, and later sessions for that task start on `strong`. A decline that ends the turn
+the decline, and later sessions for that task start on `strong` for the next 7 days. Claude Code
+picks the model it goes on with itself, and only when your `switchModelsOnFlag` setting is on. A decline that ends the turn
 instead (Claude Code had no fallback for it) is recorded the same way. The dashboard header
 shows "Fable on" (the top tier's model) while it is on.
 
@@ -70,9 +77,11 @@ shows "Fable on" (the top tier's model) while it is on.
 
 - `orchid status` prints `Models: orchestrator Opus 5.5, Parser Sonnet 5.`, and `--json` has a
   `models` object with each model and why it was picked.
-- The dashboard shows a badge on each stream that has work running, and the reason in its tooltip.
+- The dashboard shows a badge on each stream whose work runs in a session of its own, and the
+  reason in its tooltip.
 - The Discord board shows the badge after the stream's name.
-- A stream's thread gets one line when its model changes ("Now on Opus 5.5, was Sonnet 5: …").
+- A stream's thread gets one line when its implementer's model changes ("Now on Opus 5.5, was
+  Sonnet 5: high-risk work.").
 
 ## What the ledger keeps
 

@@ -54,8 +54,9 @@ The design and its reasons are in
   from and how long it has waited, and the `orchid` command that answers it. Answering from the
   page is [#167](https://github.com/cascadingdynamo/orchid/issues/167).
 - **Streams**: one line per stream that is not merged, with its current task, the model its work
-  runs on while something runs in it ([Models per role](models.md); the reason is in its tooltip),
-  a six-step track (ready, running, in review, built, landed, verified) and the stage. Click a line, or press Enter
+  runs on while it runs in a session of its own ([Models per role](models.md); the reason is in its
+  tooltip), a six-step track (ready, running, in review, built, landed, verified) and the stage.
+  Below 900px wide, a line stacks: name, task, model and track one under another. Click a line, or press Enter
   or Space on it, to see its tasks by stage.
 - **The footer** has the test queue, a link to the raw status as JSON (`/api/status`, for tools;
   the full state stays in `orchid status`) and when the page last updated.

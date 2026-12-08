@@ -10,7 +10,7 @@ Issue #256, stage A of #242. Today one model runs everything: `config.model` or 
 default, and workers inherit it. The owner approved building stage A and made all of #242 v1.
 Stage B (#257: choosing by complexity and risk, escalation, usage routing) is not part of this.
 
-Decisions:
+## Decisions
 
 - **Tiers, not model names.** Config names models by capability tier: `small`, `standard`,
   `strong`, and an optional `top`. `models.tiers` maps each tier to a model name, defaulting to
@@ -28,14 +28,30 @@ Decisions:
   names and the files the stream's branch already changed. The floor can't be `top`, because the
   top tier can decline work and the floor must still hold after a fallback. The branch check reads
   local refs, so it is best effort; the plan and the risk tier are the main signals, and none of
-  this is a merge gate.
+  this is a merge gate. It fails closed: when the stream's branch exists but git can't read its
+  base, where it left the base, or the diff, or when the doc map doesn't parse, the work counts as
+  critical ("critical areas unknown"); a branch that doesn't exist yet is not critical. Any error
+  while judging counts as critical too, so a bad plan or map never stops a session from starting.
+- **The orchestrator is always at the floor or above (review).** `roles.orchestrator: "small"` is
+  valid config, but orchestration counts as critical work: the orchestrator hosts blind reviews and
+  merges, and its subagents inherit its model. Raising it, and recording why, keeps the config
+  valid and the reason visible, where refusing the config would only move the question. The plugin's
+  agent files (plugin/agents/*.md) set no `model:`, and stay that way: a pinned alias there would
+  bypass `models.tiers` and change unset projects, which today run every subagent on one model. With
+  the orchestrator at the floor, a blind reviewer that runs as its subagent is at the floor too; in
+  sessions of its own (#106) it gets the floor from its role.
+- **Only the owner changes the models config (review).** `model` and `models` are in
+  OWNER_CONFIG_KEYS: an agent lowering the floor, remapping a tier or turning on `allowTop`, in a
+  worktree edit or on a stream branch, is refused or held for the owner like the spending keys.
 - **The top tier is opt-in and falls back in place.** `models.allowTop` is off by default; off, a
   role set to `top` runs on `strong`. On, only roles the owner sets to `top` use it, so plain
   strong work does not move up. The session gets `fallbackModel` set to the `strong` model, and
   Claude Code's own refusal fallback goes on with another model in the same session, so the
   conversation, worktree and task are kept, with no retry spent and no question asked. Orchid
-  records the decline, and the task's later sessions start on `strong`; a decline that ended the
-  turn is recorded the same way, and that session's end goes through the usual retry path. Recording refusals per
+  records the decline, and the task's later sessions start on `strong` for 7 days (about one
+  weekly usage window), after which a changed task or a newer top model gets another try with
+  nothing for the owner to clear; a decline that ended the turn is recorded the same way, and
+  that session's end goes through the usual retry path. Recording refusals per
   task kind, and starting security work below the top tier on purpose, is left to stage B.
 - **Recorded per session, joined to outcome and spend.** Migration 9 adds `model`,
   `model_reason`, `role`, `agent_id` and `task_id` to `sessions`, and `model` and `model_reason`
@@ -44,22 +60,28 @@ Decisions:
   recorded per session) and the task's status, that is the measurement row #107 compares. Events:
   `model.selected` per start, `model.fallback` per decline, `model.changed` per change of a
   stream's model.
-- **Shown per stream, as a badge.** A stream's model is its running editor's session's; an editor
-  that runs as the orchestrator's subagent (before #106 lands, workers are subagents) shows the
-  orchestrator's model, which is what it inherits. The dashboard puts it in a fixed-width cell of
+- **Shown per stream, as a badge.** A stream's model is its running editor's session's. An editor
+  that runs as the orchestrator's subagent (before #106 lands, workers are subagents) shows no
+  badge: it runs on the orchestrator's model, which `orchid status` names once, and repeating it on
+  every row would say the same thing in many places. The dashboard puts it in a fixed-width cell of
   the stream row, present when empty, so a badge coming or going moves nothing; the reason is the
   tooltip. The Discord board puts the badge after the stream's name. `orchid status` prints one
   line, and `--json` has the reasons. The header says "Fable on" (the top tier's model) only while
   the top tier is on.
 - **A change is noted once.** `model.changed` is logged only when the model Claude Code reports for
-  a stream differs from the last one, so an alias and the model it stands for are no change, and the
-  first model is none. The Discord bot posts each event once in the stream's thread. A decline that
-  went on with another model is that change; a decline that ended the turn gets its own line.
+  a stream's editor (its running implementer, whose model the badge shows) differs from the last
+  one, so an alias and the model it stands for are no change, the first model is none, and a
+  verifier or reviewer on another tier taking turns with it is none either. The Discord bot posts
+  each event once in the stream's thread, with display names and a short reason ("Now on Opus 4.8,
+  was Fable: Fable declined (cyber)."; "Now on Opus 5.5, was Sonnet 5: high-risk work."). A decline
+  that went on with another model is that change; a decline that ended the turn gets its own line.
 - **One call at session start, no routing subsystem.** `sessionModel()` (src/models/session.ts)
   picks, records and returns `model`, `fallbackModel` and an `onModel` callback that the SDK
   adapter calls with what Claude Code reports. The orchestrator's start spreads it in. Worker
   sessions (#106, PR #234) take the same one call in place of `model: config.model`, with their
   worker type and agent; until then workers are subagents and inherit the orchestrator's model.
+
+## What was checked
 
 Checked against the Claude Agent SDK 0.3.336 types (sdk.d.ts) and the current docs on
 2026-12-08 (code.claude.com/docs/en/agent-sdk/typescript and /model-config):
@@ -68,10 +90,19 @@ Checked against the Claude Agent SDK 0.3.336 types (sdk.d.ts) and the current do
 - `Options.fallbackModel` takes a model, or a comma-separated chain, used when the primary model is
   overloaded or unavailable. It applies for one turn, and the next turn tries the primary again.
 - The init system message carries `model`.
-- A refusal fallback re-runs a flagged request on a fallback model and the session continues there.
-  It arrives as a `model_refusal_fallback` system message (`original_model`, `fallback_model`,
-  `scope`, `direction`, `api_refusal_category`); `scope: "local"` is a subagent's and leaves the
-  session's model alone. With no fallback, it arrives as `model_refusal_no_fallback`.
+- A refusal fallback re-runs a flagged request once on a model Claude Code picks itself (an Opus
+  model, by its own per-category routing), not on `fallbackModel`, and the session continues there.
+  It depends on the user setting `switchModelsOnFlag` ("when safeguards flag a message, switch to a
+  different model"; off, the session pauses instead), and the environment variable
+  `CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK` turns it off. So Orchid's `fallbackModel` covers only an
+  overloaded or unavailable top model, and Orchid records whatever model Claude Code reports.
+- The retry arrives as a `model_refusal_fallback` system message (`original_model`,
+  `fallback_model`, `scope`, `direction`, `api_refusal_category`); `scope: "session"`, or absent on
+  older CLIs, moves the session's model, and `scope: "local"` is a subagent's and leaves it alone.
+  `direction` is `retry`; `revert` and `sticky` are kept in the type but no longer sent (Orchid
+  reads `revert` as back on the original). With no retry, it arrives as `model_refusal_no_fallback`,
+  which has no `scope` and ends the turn. `modelEventOf` (src/supervisor/sdk.ts) maps these and is
+  tested without a login.
 - `AgentDefinition.model` and the Agent tool's `model` input can set a subagent's model, but the
   tool takes aliases only. Orchid doesn't rewrite subagent spawns: workers move to sessions of
   their own in #106.
