@@ -169,6 +169,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid undo <id>`: Put back what an approved destructive command changed: the files of its agent's place and the branches and tags it moved. The id is the approval question's number.
 - `orchid restore`: Put a worktree's files back as they were in the latest snapshot at or before a time; with --ref, a branch or tag too.
 - `orchid skills`: Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.
+- `orchid dashboard`: The status page `orchid supervise --dashboard <port>` serves. `--link` prints a new one-time link, in the terminal where orchid supervise runs, that lets this machine's browser use its state button. Owner only.
 - `orchid supervise`: Run the supervisor and the Discord bot until stopped (Ctrl+C).
 <!-- /orchid:generated -->
 

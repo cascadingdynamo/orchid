@@ -72,8 +72,8 @@ running; agents can't act." Your terminal, without the variable, works as before
 
 Answer questions; `--force` past a gate or the stream cap; promote inbox work; record a stream as
 merged by hand; Not now; Idle on or off; pause or resume Orchid; cut a release; apply adoption drafts; close a bug as
-won't fix; archive now; choose a sandbox; turn skills on or off; and change the owner keys of
-orchid.config.json. An agent asks for these with an action question, whose button runs the
+won't fix; archive now; choose a sandbox; turn skills on or off; get a one-time dashboard link
+(`orchid dashboard --link`); and change the owner keys of orchid.config.json. An agent asks for these with an action question, whose button runs the
 command as you.
 
 ## Questions
@@ -108,6 +108,12 @@ files are refused whole: use the Edit tool for the rest of a config or roadmap.
 These are refused before they run, for the orchestrator and workers alike:
 
 - Answering, forcing, promoting and every other owner-only action, from any agent.
+- A Bash command or WebFetch aimed at the dashboard's port on `127.0.0.1` (or another `127.x`
+  address), `localhost`, `0.0.0.0` or `[::1]`: the default 7420 and the port a running dashboard
+  recorded. This is defence in depth only: an interpreter (node, python) can build the address at
+  run time and still connect. The real barrier is the dashboard itself: the page carries no
+  secret, and its state button acts only for a browser holding the cookie from a one-time link
+  printed in your terminal ([the dashboard](dashboard.md#opening-it)).
 - Commands that make git run a program: `git -c` or `git config` with `alias.*`, `core.pager`,
   `core.sshCommand`, `core.hooksPath`, `core.fsmonitor`, `core.editor`, `diff.external`,
   `*.textconv`, `filter.*`, `credential.helper`, `sequence.editor`, `gpg.program` and similar

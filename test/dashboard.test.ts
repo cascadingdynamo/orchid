@@ -3,7 +3,7 @@ import type { Server } from "node:http";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { isIdle } from "../src/actors/index.js";
-import { startDashboard, type DashboardOptions } from "../src/dashboard.js";
+import { printDashboardLink, startDashboard, type DashboardOptions } from "../src/dashboard.js";
 import { ORCHID_ICON_SVG } from "../src/dashboard-icon.js";
 import { startDaemon, type Daemon } from "../src/daemon.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
@@ -15,21 +15,49 @@ afterEach(async () => {
   cleanup = [];
 });
 
-async function serve(opts: DashboardOptions = {}, supervise = true): Promise<{ daemon: Daemon; base: string; port: number; server: Server }> {
+async function serve(opts: DashboardOptions = {}, supervise = true): Promise<{ daemon: Daemon; base: string; port: number; server: Server; log: string[] }> {
   const daemon = await startDaemon({ projects: [{ name: "app", root: tempRepo(), supervise }], runner: new FakeSessionRunner(), log: () => {}, watchMs: 0 });
-  const server = await startDashboard(daemon.projects, 0, "127.0.0.1", undefined, opts);
+  const log: string[] = [];
+  const server = await startDashboard(daemon.projects, 0, "127.0.0.1", undefined, { log: (l) => log.push(l), ...opts });
   cleanup.push(async () => {
     server.close();
     await daemon.stop();
   });
   const port = (server.address() as { port: number }).port;
-  return { daemon, server, port, base: `http://127.0.0.1:${port}` };
+  return { daemon, server, port, base: `http://127.0.0.1:${port}`, log };
 }
 
-const tokenOf = (html: string) => /<meta name="orchid-token" content="([^"]*)">/.exec(html)![1]!;
+/** The one-time link the dashboard printed last, as the owner's terminal shows it. */
+const lastLink = (log: string[]) => /(http:\/\/127\.0\.0\.1:\d+\/\?t=[\w-]+)/.exec(log.filter((l) => l.includes("?t=")).at(-1) ?? "")?.[1];
+
+/** Open a one-time link as the browser does: the cookie it sets ("name=value"), or undefined. */
+async function exchange(link: string): Promise<{ status: number; location: string | null; setCookie: string | null; cookie?: string }> {
+  const res = await fetch(link, { redirect: "manual" });
+  const setCookie = res.headers.get("set-cookie");
+  return { status: res.status, location: res.headers.get("location"), setCookie, cookie: setCookie?.split(";")[0] };
+}
+
+async function signIn(log: string[]): Promise<string> {
+  const { cookie } = await exchange(lastLink(log)!);
+  return cookie!;
+}
 
 async function action(base: string, body: unknown, headers: Record<string, string>) {
   return fetch(`${base}/api/action`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+}
+
+/** A raw request, for headers fetch will not let us set (Host). */
+async function raw(port: number, opts: { path?: string; method?: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; body: string; headers: import("node:http").IncomingHttpHeaders }> {
+  const { request } = await import("node:http");
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path: opts.path ?? "/", method: opts.method ?? "GET", headers: opts.headers }, (res) => {
+      let body = "";
+      res.on("data", (c) => (body += c));
+      res.on("end", () => resolve({ status: res.statusCode!, body, headers: res.headers }));
+    });
+    req.on("error", reject);
+    req.end(opts.body);
+  });
 }
 
 describe("dashboard server", () => {
@@ -55,11 +83,58 @@ describe("dashboard server", () => {
     expect((await (await fetch(`${base}/api/view`)).json()).title).toBe("app");
   });
 
+  it("prints a one-time link at start; opening it sets a session cookie and drops the code from the address", async () => {
+    const { base, log } = await serve();
+    const link = lastLink(log)!;
+    expect(link).toMatch(new RegExp(`^${base}/\\?t=`));
+    const first = await exchange(link);
+    expect(first.status).toBe(303);
+    expect(first.location).toBe("/");
+    expect(first.setCookie).toMatch(/HttpOnly/);
+    expect(first.setCookie).toMatch(/SameSite=Strict/);
+    expect(first.setCookie).toMatch(/Path=\//);
+    // With the cookie the state button works; the page itself carries no secret.
+    const html = await (await fetch(`${base}/`, { headers: { cookie: first.cookie! } })).text();
+    expect(html).not.toContain('class="state" type="button" data-state="active" disabled');
+    expect(html).not.toContain("orchid-token");
+    expect(html).not.toContain(first.cookie!.split("=")[1]!);
+    // The code works once.
+    const again = await exchange(link);
+    expect(again.status).toBe(303);
+    expect(again.setCookie).toBeNull();
+  });
+
+  it("lets a one-time link expire", async () => {
+    let now = Date.parse("2026-12-07T12:00:00Z");
+    const { log } = await serve({ now: () => now });
+    now += 11 * 60_000;
+    expect((await exchange(lastLink(log)!)).setCookie).toBeNull();
+  });
+
+  it("mints a fresh link on request, printed where the dashboard prints, never returned", async () => {
+    const { base, log } = await serve();
+    const before = lastLink(log);
+    expect(printDashboardLink()).toBe(true);
+    const fresh = lastLink(log)!;
+    expect(fresh).not.toBe(before);
+    expect((await exchange(fresh)).cookie).toBeDefined();
+    expect(base).toBeTruthy();
+  });
+
+  it("without the cookie the page is read-only and says to open the link from the terminal", async () => {
+    const { base } = await serve({ onStop: () => {} });
+    const html = await (await fetch(`${base}/`)).text();
+    expect(html).toContain('data-state="active" disabled');
+    expect(html).toContain("open the dashboard link printed in the terminal");
+    expect(html).not.toContain("Stop Orchid…");
+    expect(html).not.toContain("orchid-token");
+  });
+
   it("turns Idle on and off from the state button, as the owner, through the shared layer", async () => {
-    const { daemon, base } = await serve({ cacheMs: 60_000 });
-    const token = tokenOf(await (await fetch(`${base}/`)).text());
+    const { daemon, base, log } = await serve({ cacheMs: 60_000 });
+    const cookie = await signIn(log);
     const ledger = daemon.projects[0]!.project.ledger;
-    const res = await action(base, { project: "app", action: "idle" }, { "x-orchid-token": token, origin: base });
+    const res = await action(base, { project: "app", action: "idle" }, { cookie, origin: base });
     expect(res.status).toBe(200);
     expect(isIdle(ledger)).toBe(true);
     // The answer is the fresh view, so the page shows the change at once.
@@ -71,55 +146,120 @@ describe("dashboard server", () => {
     daemon.checkOwners();
     expect(ledger.listEvents({ kind: "authority.forgery_detected" })).toEqual([]);
     expect(ledger.listEvents({ kind: "authority.owner_applied" }).at(-1)!.payload).toMatchObject({ via: "dashboard" });
-    expect((await action(base, { project: "app", action: "active" }, { "x-orchid-token": token })).status).toBe(200);
+    // A browser's same-origin fetch, as the page sends it.
+    expect((await action(base, { project: "app", action: "active" }, { cookie, origin: base, "sec-fetch-site": "same-origin" })).status).toBe(200);
     expect(isIdle(ledger)).toBe(false);
   });
 
-  it("refuses an action without the session secret, from another origin or another host name", async () => {
-    const { daemon, base, port } = await serve();
-    const token = tokenOf(await (await fetch(`${base}/`)).text());
+  it("refuses a local agent that reads the page and posts as the owner", async () => {
+    const { daemon, base } = await serve({ onStop: () => {} });
+    const ledger = daemon.projects[0]!.project.ledger;
+    // node -e "fetch('http://127.0.0.1:7420/')": the page has no secret to take.
+    const html = await (await fetch(`${base}/`)).text();
+    const meta = /<meta name="orchid-token" content="([^"]*)">/.exec(html)?.[1] ?? "";
+    expect(meta).toBe("");
+    for (const act of ["idle", "stop"]) {
+      const res = await action(base, { project: "app", action: act }, { "x-orchid-token": meta });
+      expect(res.status, act).toBe(403);
+    }
+    expect(isIdle(ledger)).toBe(false);
+    daemon.checkOwners();
+    expect(ledger.listEvents({ kind: "authority.owner_applied" })).toEqual([]);
+  });
+
+  it("refuses an action without the cookie, from another origin, another host name or through a proxy", async () => {
+    const { daemon, base, port, log } = await serve();
+    const cookie = await signIn(log);
     const ledger = daemon.projects[0]!.project.ledger;
     expect((await action(base, { project: "app", action: "idle" }, {})).status).toBe(403);
-    expect((await action(base, { project: "app", action: "idle" }, { "x-orchid-token": "wrong" })).status).toBe(403);
-    expect((await action(base, { project: "app", action: "idle" }, { "x-orchid-token": token, origin: "https://evil.example" })).status).toBe(403);
-    expect((await action(base, { project: "app", action: "idle" }, { "x-orchid-token": token, "sec-fetch-site": "cross-site" })).status).toBe(403);
+    expect((await action(base, { project: "app", action: "idle" }, { cookie: `${cookie.split("=")[0]}=wrong` })).status).toBe(403);
+    expect((await action(base, { project: "app", action: "idle" }, { cookie, origin: "https://evil.example" })).status).toBe(403);
+    expect((await action(base, { project: "app", action: "idle" }, { cookie, "sec-fetch-site": "cross-site" })).status).toBe(403);
     // A cross-site form can only send text/plain: refused.
-    const form = await fetch(`${base}/api/action`, { method: "POST", headers: { "content-type": "text/plain", "x-orchid-token": token }, body: JSON.stringify({ project: "app", action: "idle" }) });
+    const form = await fetch(`${base}/api/action`, { method: "POST", headers: { "content-type": "text/plain", cookie }, body: JSON.stringify({ project: "app", action: "idle" }) });
     expect(form.status).toBe(403);
-    // A name that only points here (DNS rebinding) gets a read-only page with no secret.
-    const { request } = await import("node:http");
-    const rebound = await new Promise<string>((resolve) => {
-      request({ host: "127.0.0.1", port, path: "/", headers: { host: `evil.example:${port}` } }, (res) => {
-        let body = "";
-        res.on("data", (c) => (body += c));
-        res.on("end", () => resolve(body));
-      }).end();
-    });
-    expect(tokenOf(rebound)).toBe("");
-    expect(rebound).toContain("disabled");
+    const body = JSON.stringify({ project: "app", action: "idle" });
+    // A name that only points here (DNS rebinding) is refused outright.
+    expect((await raw(port, { path: "/api/action", method: "POST", headers: { host: `evil.example:${port}`, "content-type": "application/json", cookie }, body })).status).toBe(403);
+    // A proxy in front (Tailscale serve, or one rewriting Host) is never this machine's own browser.
+    for (const h of ["x-forwarded-for", "x-forwarded-host"]) {
+      const res = await raw(port, { path: "/api/action", method: "POST", headers: { host: `127.0.0.1:${port}`, [h]: "100.64.0.2", "content-type": "application/json", cookie }, body });
+      expect(res.status, h).toBe(403);
+      const page = await raw(port, { headers: { host: `127.0.0.1:${port}`, [h]: "100.64.0.2", cookie } });
+      expect(page.body, h).toContain('data-state="active" disabled');
+    }
     expect(isIdle(ledger)).toBe(false);
+  });
+
+  it("answers only loopback names and the allowed ones, so a rebinding site cannot read the page", async () => {
+    const { port } = await serve({ allowHosts: ["box.tail1234.ts.net"] });
+    for (const path of ["/", "/api/view", "/api/status"]) {
+      expect((await raw(port, { path, headers: { host: `evil.example:${port}` } })).status, path).toBe(403);
+      expect((await raw(port, { path, headers: { host: "box.tail1234.ts.net", "x-forwarded-for": "100.64.0.2" } })).status, path).toBe(200);
+      expect((await raw(port, { path, headers: { host: `localhost:${port}` } })).status, path).toBe(200);
+    }
+    // Reached by its allowed name the page is read-only.
+    const page = await raw(port, { headers: { host: "box.tail1234.ts.net" } });
+    expect(page.body).toContain('data-state="active" disabled');
+  });
+
+  it("never puts the cookie or a code in the view or the raw status", async () => {
+    const { base, log } = await serve();
+    const link = lastLink(log)!;
+    const code = new URL(link).searchParams.get("t")!;
+    const cookie = await signIn(log);
+    const value = cookie.split("=")[1]!;
+    for (const path of ["/api/view", "/api/status", "/"]) {
+      const text = await (await fetch(`${base}${path}`, { headers: { cookie } })).text();
+      expect(text, path).not.toContain(value);
+      expect(text, path).not.toContain(code);
+    }
+  });
+
+  it("sends the page with a strict CSP and no framing", async () => {
+    const { base } = await serve();
+    const res = await fetch(`${base}/`);
+    expect(res.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    expect(res.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+  });
+
+  it("refuses OPTIONS and an oversized body", async () => {
+    const { base, log } = await serve();
+    const cookie = await signIn(log);
+    expect((await fetch(`${base}/api/action`, { method: "OPTIONS" })).status).toBe(405);
+    expect((await fetch(`${base}/`, { method: "OPTIONS" })).status).toBe(405);
+    const big = await fetch(`${base}/api/action`, { method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify({ project: "app", action: "idle", pad: "x".repeat(10_000) }) });
+    expect(big.status).toBe(413);
+  });
+
+  it("records its port for the agents' hook guard", async () => {
+    const { daemon, port } = await serve();
+    expect(daemon.projects[0]!.project.ledger.getSetting("dashboard.port")).toBe(String(port));
   });
 
   it("stops Orchid through the handler it was given, and refuses Stop without one", async () => {
     let stops = 0;
     const withStop = await serve({ onStop: () => stops++ });
-    const token = tokenOf(await (await fetch(`${withStop.base}/`)).text());
-    expect((await action(withStop.base, { project: "app", action: "stop" }, { "x-orchid-token": token })).status).toBe(202);
+    const cookie = await signIn(withStop.log);
+    expect((await action(withStop.base, { project: "app", action: "stop" }, { cookie })).status).toBe(202);
     await new Promise((r) => setTimeout(r, 10));
     expect(stops).toBe(1);
 
     const without = await serve();
-    const html = await (await fetch(`${without.base}/`)).text();
+    const other = await signIn(without.log);
+    const html = await (await fetch(`${without.base}/`, { headers: { cookie: other } })).text();
     expect(html).not.toContain("Stop Orchid…");
-    expect((await action(without.base, { project: "app", action: "stop" }, { "x-orchid-token": tokenOf(html) })).status).toBe(409);
+    expect((await action(without.base, { project: "app", action: "stop" }, { cookie: other })).status).toBe(409);
   });
 
   it("refuses unknown projects and actions, and Idle where no orchestrator runs", async () => {
-    const { base } = await serve({}, false);
-    const token = tokenOf(await (await fetch(`${base}/`)).text());
-    expect((await action(base, { project: "nope", action: "idle" }, { "x-orchid-token": token })).status).toBe(404);
-    expect((await action(base, { project: "app", action: "explode" }, { "x-orchid-token": token })).status).toBe(400);
-    expect((await action(base, { project: "app", action: "idle" }, { "x-orchid-token": token })).status).toBe(409);
+    const { base, log } = await serve({}, false);
+    const cookie = await signIn(log);
+    expect((await action(base, { project: "nope", action: "idle" }, { cookie })).status).toBe(404);
+    expect((await action(base, { project: "app", action: "explode" }, { cookie })).status).toBe(400);
+    expect((await action(base, { project: "app", action: "idle" }, { cookie })).status).toBe(409);
   });
 
   it("serves the brand icon as its favicon and shows it in the header at a fixed size (#23)", async () => {

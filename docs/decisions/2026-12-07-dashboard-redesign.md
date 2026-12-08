@@ -65,10 +65,10 @@ closed across updates. There is no separate board grid: each task appears once.
 
 **Tab title** carries the waiting count, e.g. "(2) orchid".
 
-**Updates.** No page reload. The page fetches `/api/status` every 15 seconds while visible,
-pauses when the tab is hidden, and patches in place. Rows have fixed heights so updates never
-shift the page. The server builds the status at most once per interval and shares it between
-viewers.
+**Updates.** No page reload. The page fetches `/api/view` (the regions, already drawn) every 15
+seconds while visible, pauses when the tab is hidden, and patches in place. Rows have fixed
+heights so updates never shift the page. The server builds that view at most once per 10 seconds
+and shares it between viewers; `/api/status`, the raw status for tools, is built fresh each time.
 
 ## Decided by the owner
 
@@ -80,9 +80,13 @@ viewers.
 
 ## Left to the builder
 
-- Security for the state button and Stop: a per-session secret embedded in the page and required
-  on every action, plus an origin check, so another website open in the browser can't trigger
-  them. Actions go through the same layer Discord's buttons use, not a second copy. This is the
-  first slice of #167's protection.
+- Security for the state button and Stop. Agents run as the owner's user and can reach
+  127.0.0.1, so the page carries no secret: an action needs the session cookie (HttpOnly,
+  SameSite=Strict) that a one-time link sets, printed in the owner's terminal at start or by the
+  owner-only `orchid dashboard --link`. It also needs a JSON body, the page's own origin, a
+  loopback Host and no proxy headers, so another website open in the browser can't trigger it;
+  other Host names are refused unless allowed with `--dashboard-host`, and read-only there. A hook
+  guard denies agents' commands aimed at the port, as defence in depth. Actions go through the same
+  layer Discord's buttons use, not a second copy. This is the first slice of #167's protection.
 - Exact spacing, the stage badge widths, and the JSON shape the page reads, within the above.
 - Contrast stays at WCAG AA or above in both themes; reduced motion honoured.
