@@ -42,12 +42,26 @@ class FakeCi implements CiSource {
   }
 }
 
+/** The fake forge, whose branches are the bare remote's (main's real head comes from here, #89). */
+function forgeOf(r: string): FakePullRequests {
+  const pulls = new FakePullRequests();
+  const remote = git(r, "remote", "get-url", "origin");
+  pulls.headOf = (branch) => {
+    try {
+      return git(remote, "rev-parse", `refs/heads/${branch}`);
+    } catch {
+      return undefined;
+    }
+  };
+  return pulls;
+}
+
 async function release(r: string, ci: FakeCi, ...argv: string[]) {
   const out: string[] = [];
   const err: string[] = [];
   let code: number;
   try {
-    code = await runCli(["release", ...argv], { cwd: r, env: {}, out: (t) => out.push(t), err: (t) => err.push(t), now: () => NOW, releases: new FakeReleasePublisher(), ci, pulls: new FakePullRequests() });
+    code = await runCli(["release", ...argv], { cwd: r, env: {}, out: (t) => out.push(t), err: (t) => err.push(t), now: () => NOW, releases: new FakeReleasePublisher(), ci, pulls: forgeOf(r) });
   } catch (e) {
     code = 1;
     err.push((e as Error).message);
@@ -164,7 +178,7 @@ describe("milestone releases from the daemon", () => {
     git(r, "commit", "-q", "-am", "chore: no sync in tests");
     git(r, "push", "-q", "origin", "main");
     const lines: string[] = [];
-    const pulls = new FakePullRequests();
+    const pulls = forgeOf(r);
     const forge = { pulls: () => pulls, ci: () => ci };
     const daemon = await startDaemon({ projects: [{ name: "app", root: r, supervise: false }], runner: new FakeSessionRunner(), log: (l) => lines.push(l), forge: () => forge, releases: () => new FakeReleasePublisher() });
     try {

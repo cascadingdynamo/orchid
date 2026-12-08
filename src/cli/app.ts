@@ -1,5 +1,6 @@
 import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, baseStart, streamPlaceName } from "../git/admin.js";
+import { verifiedBase } from "../authority/real-base.js";
 import { worktreesRoot } from "../authority/sandbox.js";
 import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
 import { streamSandbox } from "../sandbox/sandbox.js";
@@ -1106,7 +1107,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   stream
     .command("open <name>")
-    .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode.")
+    .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode. With --worktree, its place starts from main's head on the forge, and opening is refused while main here is past it.")
     .option("--lane <lane>", "fix or feature", "feature")
     .option("--display <name>", "name shown in Discord and the board")
     .option("--branch <branch>")
@@ -1155,7 +1156,20 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           taskExit = 1;
           return;
         }
-        addStreamWorktree(p.paths.root, at.name, opts.branch, baseStart(p.paths.root, baseOf(config), remoteOf(config)));
+        // A stream starts from main as the forge has it (#89), never from refs here an agent could
+        // have moved. Without a forge there is no remote truth: it starts from main here, as before.
+        const pulls = deps.pulls ?? projectForge(p.paths.root, config)?.pulls();
+        let from = baseStart(p.paths.root, baseOf(config), remoteOf(config));
+        if (pulls) {
+          const real = await verifiedBase(p.paths.root, config, pulls, p.ledger);
+          if ("problem" in real) {
+            deps.err(`Refused: ${real.problem}`);
+            taskExit = 1;
+            return;
+          }
+          from = real.sha;
+        }
+        addStreamWorktree(p.paths.root, at.name, opts.branch, from);
       }
       const created = p.ledger.addStream({
         id: name,

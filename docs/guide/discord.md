@@ -83,6 +83,8 @@ When a stream's agent opens a picture with the Read tool to check its work (a sc
 look-test image), Orchid posts it in the stream's thread without a notification, so you can see
 what it is working on. Each post has one line: the agent, the picture's file name and the task,
 such as "a7 looked at `settings-1280.png` while working on **Settings panel** (T3)."
+The same after-the-tool hook also runs after agents' Bash commands, for one check that has nothing
+to do with Discord ([Where main really is](authority.md#where-main-really-is)).
 
 - Pictures one agent opens within a minute share one post, up to 10 files.
 - The same picture (by content) is posted once per stream.

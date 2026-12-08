@@ -56,7 +56,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid adr amend <ref>`: Add to an open decision record instead of filing a new one: a comment on ADR issue <ref>, or a dated line in decision file <ref> (by name) without GitHub.
 - `orchid adr list`: Decision records on GitHub.
 - `orchid stream`: Streams: one branch in one worktree, one editing agent at a time.
-- `orchid stream open <name>`: Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode.
+- `orchid stream open <name>`: Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode. With --worktree, its place starts from main's head on the forge, and opening is refused while main here is past it.
 - `orchid stream setup <name>`: Run the project's worktreeSetup commands (such as npm ci) in the stream's worktree again, after a failure or a change.
 - `orchid stream update <name>`: Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream.
 - `orchid stream pr <name>`: Push the stream's branch (never forced) and open its PR, or update it: Closes, Plan and Decision lines for its tasks.

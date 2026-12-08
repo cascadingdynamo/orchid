@@ -22,7 +22,9 @@ match (see [Credit lines](attribution.md)).
 Setup (and `orchid init`) adds Orchid's Claude Code hooks to `.claude/settings.json`: session
 start and end, compaction, subagent start and stop, every tool call before it runs, and Read of
 a picture file after it runs, which shows the owner the pictures agents open
-([Pictures agents look at](discord.md#pictures-agents-look-at)). Your own hooks are kept, and
+([Pictures agents look at](discord.md#pictures-agents-look-at)), and every Bash command after it
+runs, which tells an Orchid agent when main moved past what the forge last said
+([Where main really is](authority.md#where-main-really-is)). Your own hooks are kept, and
 running it again replaces only Orchid's.
 
 ## A project that already exists

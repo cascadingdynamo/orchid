@@ -1,0 +1,391 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { aheadOfVerified, baseProblem, lastVerified, realBase, verifiedBase } from "../../src/authority/real-base.js";
+import { runCli } from "../../src/cli/app.js";
+import { forgeNamingProblem } from "../../src/forge/forge.js";
+import { FakePullRequests, GhPullRequests } from "../../src/forge/pulls.js";
+import type { CiSource } from "../../src/github/ci.js";
+import { postToolUse } from "../../src/hooks/post-tool-use.js";
+import { loadConfig } from "../../src/config.js";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { mergeStreamPr, syncBase } from "../../src/streams/merge.js";
+import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+
+/**
+ * #89, detect and block (owner's decision): main's real head comes from the forge, never from git.
+ * Each route an agent found to fast-forward the main checkout's main onto unmerged stream work ends
+ * with Orchid refusing to land, sync or start a stream, saying what is ahead, and main left exactly
+ * where the agent put it. Real repositories with a bare remote; the forge is the fake, whose
+ * branches are the bare remote's.
+ */
+
+const CONFIG = { github: { repo: "me/app" } };
+const green: CiSource = { checkRuns: async () => [{ name: "ci", status: "completed", conclusion: "success" }] };
+
+interface World {
+  repo: string;
+  remote: string;
+  pulls: FakePullRequests;
+  /** The forge's main. */
+  main: string;
+  /** The stream's unmerged commit, on the remote as s1. */
+  stream: string;
+  project: () => Project;
+  orchid: (...argv: string[]) => Promise<{ code: number; out: string; err: string }>;
+}
+
+function world(): World {
+  const remote = path.join(tempDir(), "remote.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  const repo = tempRepo();
+  writeFileSync(path.join(repo, ".gitignore"), ".orchid/\n");
+  writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify(CONFIG));
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "config");
+  git(repo, "remote", "add", "origin", remote);
+  git(repo, "push", "-q", "-u", "origin", "main");
+  const main = git(repo, "rev-parse", "HEAD");
+  // The stream's work, pushed to the remote but not merged.
+  git(repo, "checkout", "-q", "-b", "s1");
+  writeFileSync(path.join(repo, "stream.txt"), "unmerged\n");
+  git(repo, "add", "stream.txt");
+  git(repo, "commit", "-q", "-m", "unmerged stream work");
+  git(repo, "push", "-q", "origin", "s1");
+  const stream = git(repo, "rev-parse", "HEAD");
+  git(repo, "checkout", "-q", "main");
+  git(repo, "branch", "-D", "-q", "s1");
+  git(repo, "fetch", "-q", "origin");
+  const pulls = new FakePullRequests();
+  pulls.headOf = (branch) => {
+    try {
+      return git(remote, "rev-parse", "--verify", "-q", `refs/heads/${branch}`);
+    } catch {
+      return undefined;
+    }
+  };
+  const orchid = async (...argv: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    let code: number;
+    try {
+      code = await runCli(argv, { cwd: repo, env: {}, out: (t) => out.push(t), err: (t) => err.push(t), pulls, ci: green });
+    } catch (e) {
+      code = 1;
+      err.push((e as Error).message);
+    }
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  };
+  return { repo, remote, pulls, main, stream, project: () => new Project(projectPaths(repo, {}), new FakeSessionProbe()), orchid };
+}
+
+const ref = (w: World, r: string) => {
+  try {
+    return git(w.repo, "rev-parse", "--verify", "-q", `${r}^{commit}`);
+  } catch {
+    return undefined;
+  }
+};
+
+/** A stream `parser` with an open PR from branch orchid/parser, all tasks done. */
+async function streamWithPr(w: World): Promise<void> {
+  git(w.repo, "branch", "orchid/parser", w.main);
+  expect((await w.orchid("stream", "open", "parser", "--branch", "orchid/parser")).code).toBe(0);
+  await w.pulls.create({ head: "orchid/parser", base: "main", title: "parser", body: "" });
+}
+
+/**
+ * Orchid refuses every step that starts from or publishes main, says which ref is ahead and by what,
+ * and leaves the refs where the agent put them.
+ */
+async function expectBlocked(w: World, ahead: string): Promise<void> {
+  const before = { main: ref(w, "refs/heads/main"), tracking: ref(w, "refs/remotes/origin/main"), head: git(w.repo, "symbolic-ref", "-q", "HEAD") };
+
+  const v = await verifiedBase(w.repo, CONFIG, w.pulls);
+  expect(v).toMatchObject({ problem: expect.stringContaining(`which is not on the forge's main (${w.main.slice(0, 7)})`) });
+  expect((v as { problem: string }).problem).toContain(ahead);
+
+  // Syncing the main checkout after a merge.
+  expect(await syncBase(w.repo, CONFIG, w.pulls)).toMatch(/^main was not synced: .*not on the forge's main/);
+
+  // Starting a stream.
+  const open = await w.orchid("stream", "open", "next", "--branch", "orchid/next", "--worktree", "next");
+  expect(open.code).toBe(1);
+  expect(open.err).toMatch(/^Refused: .*not on the forge's main/);
+
+  // Landing a stream's PR.
+  await streamWithPr(w);
+  const p = w.project();
+  const merged = await mergeStreamPr({ ledger: p.ledger, root: w.repo, orchidDir: p.paths.dir, config: loadConfig(w.repo), pulls: w.pulls, ci: green }, "parser");
+  expect(merged.merged).toBe(false);
+  expect(merged.problems.join(" ")).toMatch(/not on the forge's main.*Orchid doesn't move it back/);
+  expect(w.pulls.calls.some((c) => c.startsWith("merge "))).toBe(false);
+
+  // Never restored: every ref is exactly where the agent left it.
+  expect({ main: ref(w, "refs/heads/main"), tracking: ref(w, "refs/remotes/origin/main"), head: git(w.repo, "symbolic-ref", "-q", "HEAD") }).toEqual(before);
+  // The forge's main never moved.
+  expect(git(w.remote, "rev-parse", "main")).toBe(w.main);
+}
+
+describe("#89 routes onto unmerged work: Orchid refuses and reports, never restores", () => {
+  it("main's upstream pointed at the stream, then a bare pull", async () => {
+    const w = world();
+    git(w.repo, "branch", "-u", "origin/s1");
+    git(w.repo, "pull", "-q", "--ff-only");
+    expect(ref(w, "refs/heads/main")).toBe(w.stream);
+    await expectBlocked(w, "unmerged stream work");
+  });
+
+  it("the stream fetched into refs/remotes/origin/main, then merge --ff-only origin/main", async () => {
+    const w = world();
+    git(w.repo, "fetch", "-q", "origin", "s1:refs/remotes/origin/main");
+    git(w.repo, "merge", "-q", "--ff-only", "origin/main");
+    expect(ref(w, "refs/heads/main")).toBe(w.stream);
+    await expectBlocked(w, "refs/remotes/origin/main is at");
+  });
+
+  it("a symbolic ref alias: origin/HEAD pointed at the stream, then merge --ff-only origin", async () => {
+    const w = world();
+    git(w.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/s1");
+    git(w.repo, "merge", "-q", "--ff-only", "origin");
+    expect(ref(w, "refs/heads/main")).toBe(w.stream);
+    await expectBlocked(w, "unmerged stream work");
+  });
+
+  it("refs/heads/main made a symbolic ref to the stream's branch", async () => {
+    const w = world();
+    git(w.repo, "checkout", "-q", "--detach");
+    git(w.repo, "symbolic-ref", "refs/heads/main", "refs/remotes/origin/s1");
+    expect(ref(w, "refs/heads/main")).toBe(w.stream);
+    const v = await verifiedBase(w.repo, CONFIG, w.pulls);
+    expect(v).toMatchObject({ problem: expect.stringContaining("refs/heads/main is at") });
+    expect(git(w.repo, "symbolic-ref", "refs/heads/main")).toBe("refs/remotes/origin/s1");
+  });
+
+  it("update-ref HEAD onto the stream", async () => {
+    const w = world();
+    git(w.repo, "update-ref", "HEAD", "origin/s1");
+    expect(ref(w, "refs/heads/main")).toBe(w.stream);
+    await expectBlocked(w, "unmerged stream work");
+  });
+
+  it("abbreviated options: fetch --refm into the tracking ref", async () => {
+    const w = world();
+    git(w.repo, "fetch", "-q", "--refm=+refs/heads/s1:refs/remotes/origin/main", "origin", "s1");
+    git(w.repo, "merge", "-q", "--ff-only", "origin/main");
+    expect(ref(w, "refs/heads/main")).toBe(w.stream);
+    await expectBlocked(w, "unmerged stream work");
+  });
+
+  it("abbreviated options: branch --set-upstream-t, then a bare pull", async () => {
+    const w = world();
+    git(w.repo, "branch", "--set-upstream-t=origin/s1");
+    git(w.repo, "pull", "-q", "--ff-only");
+    expect(ref(w, "refs/heads/main")).toBe(w.stream);
+    await expectBlocked(w, "unmerged stream work");
+  });
+
+  it("main renamed, then made again on the stream by worktree add -b", async () => {
+    const w = world();
+    git(w.repo, "branch", "-m", "main", "old-main");
+    git(w.repo, "worktree", "add", "-q", "-b", "main", path.join(tempDir(), "again"), "origin/s1");
+    expect(ref(w, "refs/heads/main")).toBe(w.stream);
+    await expectBlocked(w, "unmerged stream work");
+    expect(ref(w, "refs/heads/old-main")).toBe(w.main);
+  });
+
+  it("fetch --set-upstream origin s1, then a bare pull", async () => {
+    const w = world();
+    git(w.repo, "fetch", "-q", "--set-upstream", "origin", "s1");
+    git(w.repo, "pull", "-q", "--ff-only");
+    expect(ref(w, "refs/heads/main")).toBe(w.stream);
+    await expectBlocked(w, "unmerged stream work");
+  });
+
+  it("a decoy branch a/refs/heads/main on the remote does not stand in for main", async () => {
+    const w = world();
+    git(w.repo, "push", "-q", "origin", `${w.stream}:refs/heads/a/refs/heads/main`);
+    git(w.repo, "fetch", "-q", "origin", "a/refs/heads/main:refs/remotes/origin/main");
+    git(w.repo, "merge", "-q", "--ff-only", "origin/main");
+    expect(await realBase(w.repo, CONFIG, w.pulls)).toEqual({ sha: w.main });
+    await expectBlocked(w, "unmerged stream work");
+  });
+
+  /** A copy of the remote whose main is the stream's commit: what a redirect would fetch from. */
+  function evilRemote(w: World): string {
+    const evil = path.join(tempDir(), "evil.git");
+    execFileSync("git", ["clone", "-q", "--bare", w.remote, evil]);
+    git(evil, "update-ref", "refs/heads/main", w.stream);
+    return evil;
+  }
+
+  it("url.insteadOf redirects the remote to one whose main is the stream", async () => {
+    const w = world();
+    git(w.repo, "config", `url.${evilRemote(w)}.insteadOf`, w.remote);
+    git(w.repo, "fetch", "-q", "origin");
+    git(w.repo, "merge", "-q", "--ff-only", "origin/main");
+    expect(ref(w, "refs/heads/main")).toBe(w.stream);
+    await expectBlocked(w, "unmerged stream work");
+  });
+
+  it("include.path pulls in config that redirects the remote", async () => {
+    const w = world();
+    const inc = path.join(tempDir(), "redirect.gitconfig");
+    writeFileSync(inc, `[url "${evilRemote(w)}"]\n\tinsteadOf = ${w.remote}\n`);
+    git(w.repo, "config", "include.path", inc);
+    git(w.repo, "fetch", "-q", "origin");
+    git(w.repo, "merge", "-q", "--ff-only", "origin/main");
+    expect(ref(w, "refs/heads/main")).toBe(w.stream);
+    await expectBlocked(w, "unmerged stream work");
+  });
+
+  it("a redirect that makes the remote URL name another forge is refused, not followed", () => {
+    const w = world();
+    expect(forgeNamingProblem(w.repo, CONFIG)).toBeUndefined();
+    git(w.repo, "config", "url.https://gitlab.example.com/me/app.git.insteadOf", w.remote);
+    expect(forgeNamingProblem(w.repo, CONFIG)).toMatch(/does not name the forge \(the remote URL says gitlab at gitlab.example.com\)/);
+    // Named in the config, the forge is the config's whatever the URL says.
+    expect(forgeNamingProblem(w.repo, { ...CONFIG, forge: { kind: "gitlab", host: "gitlab.example.com" } })).toBeUndefined();
+  });
+});
+
+describe("normal work passes", () => {
+  it("a merged PR lands and the main checkout syncs to the forge's head", async () => {
+    const w = world();
+    await streamWithPr(w);
+    git(w.repo, "update-ref", "refs/heads/orchid/parser", w.stream);
+    w.pulls.onMerge = (pr) => git(w.repo, "push", "-q", "origin", `${pr.headSha}:refs/heads/main`);
+    const p = w.project();
+    const env = { ledger: p.ledger, root: w.repo, orchidDir: p.paths.dir, config: { ...loadConfig(w.repo), merge: { ...loadConfig(w.repo).merge, requiredChecks: ["ci"] } }, pulls: w.pulls, ci: green };
+    w.pulls.headOf = ((orig) => (b: string) => (b === "orchid/parser" ? w.stream : orig(b)))(w.pulls.headOf);
+    const r = await mergeStreamPr(env, "parser");
+    expect(r.problems).toEqual([]);
+    expect(r.merged).toBe(true);
+    expect(p.ledger.listEvents({ kind: "stream.pr_merged" })[0]!.payload.before).toBe(w.main);
+    expect(await syncBase(w.repo, CONFIG, w.pulls, p.ledger)).toBe("main is now at origin/main.");
+    expect(ref(w, "refs/heads/main")).toBe(w.stream);
+    expect(ref(w, "refs/remotes/origin/main")).toBe(w.stream);
+    expect(lastVerified(p.ledger)).toBe(w.stream);
+  });
+
+  it("a stream's place starts from the forge's main", async () => {
+    const w = world();
+    const r = await w.orchid("stream", "open", "next", "--branch", "orchid/next", "--worktree", "next");
+    expect(r.err).toBe("");
+    expect(r.code).toBe(0);
+    expect(ref(w, "refs/heads/orchid/next") ?? git(path.join(path.dirname(w.repo), "repo-worktrees", "next"), "rev-parse", "HEAD")).toBe(w.main);
+  });
+
+  it("fetching and merging origin/main, in the main checkout or a stream, passes", async () => {
+    const w = world();
+    // The forge moves on (a PR merged elsewhere); the orchestrator brings main up to date.
+    const other = path.join(tempDir(), "other");
+    execFileSync("git", ["clone", "-q", w.remote, other]);
+    git(other, "-c", "user.email=a@b", "-c", "user.name=A", "commit", "-q", "--allow-empty", "-m", "landed elsewhere");
+    git(other, "push", "-q", "origin", "main");
+    const landed = git(other, "rev-parse", "HEAD");
+    git(w.repo, "pull", "-q", "--ff-only", "origin", "main");
+    expect(await verifiedBase(w.repo, CONFIG, w.pulls)).toEqual({ sha: landed });
+    // A stream merging main into its own branch touches neither main nor its tracking ref.
+    git(w.repo, "checkout", "-q", "-b", "orchid/x", w.stream);
+    git(w.repo, "-c", "user.email=a@b", "-c", "user.name=A", "merge", "-q", "--no-edit", "origin/main");
+    git(w.repo, "checkout", "-q", "main");
+    expect(await verifiedBase(w.repo, CONFIG, w.pulls)).toEqual({ sha: landed });
+  });
+
+  it("main behind the forge is fine, and the forge's commit is fetched without moving any ref", async () => {
+    const w = world();
+    const other = path.join(tempDir(), "other");
+    execFileSync("git", ["clone", "-q", w.remote, other]);
+    git(other, "-c", "user.email=a@b", "-c", "user.name=A", "commit", "-q", "--allow-empty", "-m", "landed elsewhere");
+    git(other, "push", "-q", "origin", "main");
+    const landed = git(other, "rev-parse", "HEAD");
+    expect(await verifiedBase(w.repo, CONFIG, w.pulls)).toEqual({ sha: landed });
+    expect(ref(w, "refs/heads/main")).toBe(w.main);
+    expect(ref(w, "refs/remotes/origin/main")).toBe(w.main);
+  });
+
+  it("the owner's own commit on main is never touched: it blocks landing with a clear message", async () => {
+    const w = world();
+    writeFileSync(path.join(w.repo, "notes.txt"), "mine\n");
+    git(w.repo, "add", "notes.txt");
+    git(w.repo, "commit", "-q", "-m", "owner's local note");
+    const mine = git(w.repo, "rev-parse", "HEAD");
+    const v = await verifiedBase(w.repo, CONFIG, w.pulls);
+    expect((v as { problem: string }).problem).toMatch(/refs\/heads\/main is at \w{7}, which is not on the forge's main \(\w{7}\); it has \w{7} owner's local note\. Orchid won't land, merge, sync, release or start streams until this is resolved/);
+    expect(await syncBase(w.repo, CONFIG, w.pulls)).toMatch(/^main was not synced/);
+    expect(ref(w, "refs/heads/main")).toBe(mine);
+    expect(readFileSync(path.join(w.repo, "notes.txt"), "utf8")).toBe("mine\n");
+  });
+
+  it("unknown is reported, not guessed: a forge head Orchid cannot fetch", async () => {
+    const w = world();
+    w.pulls.headOf = () => "0123456789abcdef0123456789abcdef01234567";
+    expect(await verifiedBase(w.repo, CONFIG, w.pulls)).toMatchObject({ problem: expect.stringMatching(/Orchid can't check main: the forge says main is at 0123456, and fetching that commit from origin did not bring it here/) });
+    expect(baseProblem(w.repo, { base: "main", remote: "origin" }, "0123456789abcdef0123456789abcdef01234567")).toMatch(/can't tell/);
+    w.pulls.headOf = () => undefined;
+    expect(await realBase(w.repo, CONFIG, w.pulls)).toMatchObject({ problem: expect.stringContaining("the forge has no branch main in me/app") });
+  });
+});
+
+describe("the forge's head of a branch", () => {
+  it("GitHub: reads git/ref/heads/<base> and takes only the exact ref", async () => {
+    const calls: string[][] = [];
+    const sha = "a".repeat(40);
+    const exact = new GhPullRequests("me/app", async (_bin, args) => {
+      calls.push(args);
+      return JSON.stringify({ ref: "refs/heads/main", object: { sha, type: "commit" } });
+    });
+    expect(await exact.branchHead("main")).toBe(sha);
+    expect(calls[0]).toEqual(["api", "-X", "GET", "repos/me/app/git/ref/heads/main"]);
+    // A prefix match comes back as a list: that is not main.
+    const list = new GhPullRequests("me/app", async () => JSON.stringify([{ ref: "refs/heads/main-old", object: { sha, type: "commit" } }]));
+    expect(await list.branchHead("main")).toBeUndefined();
+    const missing = new GhPullRequests("me/app", async () => {
+      throw Object.assign(new Error("gh: Not Found (HTTP 404)"), { stderr: "gh: Not Found (HTTP 404)" });
+    });
+    expect(await missing.branchHead("main")).toBeUndefined();
+    const down = new GhPullRequests("me/app", async () => {
+      throw new Error("connection refused");
+    });
+    await expect(down.branchHead("main")).rejects.toThrow("connection refused");
+  });
+});
+
+describe("the early look after an agent's command", () => {
+  function hookCtx(w: World, env: NodeJS.ProcessEnv) {
+    return { project: w.project(), config: loadConfig(w.repo), env };
+  }
+  const bash = { tool_name: "Bash", tool_input: { command: "git pull --ff-only" } };
+
+  it("reports main moving past the verified head once, to Orchid's agents only, and changes nothing", async () => {
+    const w = world();
+    const p = w.project();
+    expect(await verifiedBase(w.repo, CONFIG, w.pulls, p.ledger)).toEqual({ sha: w.main });
+    const agent = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s" };
+    expect(postToolUse(bash, hookCtx(w, agent)).stdout).toBeUndefined();
+
+    git(w.repo, "branch", "-u", "origin/s1");
+    git(w.repo, "pull", "-q", "--ff-only");
+    // The owner's own session: nothing.
+    expect(postToolUse(bash, hookCtx(w, {})).stdout).toBeUndefined();
+    const first = postToolUse(bash, hookCtx(w, agent));
+    const out = JSON.parse(first.stdout!);
+    expect(out.decision).toBe("block");
+    expect(out.reason).toMatch(/refs\/heads\/main moved to \w{7}, past \w{7} \(\w{7} unmerged stream work\)/);
+    expect(out.reason).toContain("Orchid doesn't move it back");
+    expect(p.ledger.listEvents({ kind: "authority.base_moved" })).toHaveLength(1);
+    // Once per state.
+    expect(postToolUse(bash, hookCtx(w, agent)).stdout).toBeUndefined();
+    expect(ref(w, "refs/heads/main")).toBe(w.stream);
+    expect(aheadOfVerified(w.repo, { base: "main", remote: "origin" }, w.main)).toContain("unmerged stream work");
+  });
+
+  it("is quiet before anything was verified", () => {
+    const w = world();
+    git(w.repo, "update-ref", "HEAD", "origin/s1");
+    mkdirSync(path.join(w.repo, ".orchid"), { recursive: true });
+    expect(postToolUse(bash, hookCtx(w, { ORCHID_ROLE: "worker" })).stdout).toBeUndefined();
+  });
+});

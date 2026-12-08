@@ -1,6 +1,6 @@
 # Who may do what
 
-<!-- orchid:description Who is calling (you, the orchestrator or a worker), owner authority through Discord while agents run, what only you may do, the files no agent edits, what is enforced, what is detected and put back, and the same-user limit (#80). -->
+<!-- orchid:description Who is calling (you, the orchestrator or a worker), owner authority through Discord while agents run, what only you may do, the files no agent edits, what is enforced, where main really is (the forge, checked before Orchid uses main), what is detected and put back, and the same-user limit (#80). -->
 
 An independent review found that an agent could approve its own work: a worker asked a question
 under one of Orchid's tags and answered it itself. Since then one module, `src/authority`, decides
@@ -131,11 +131,45 @@ These are refused before they run, for the orchestrator and workers alike:
   push, `update-ref`, `symbolic-ref`, `branch`, `tag`, `checkout -b` or `worktree add -b`;
   `git replace`, `fast-import` and `replay`; and checking main out a second time. `origin/<base>`
   that a branch or tag of that name stands in front of is refused for the fast-forward (#89).
+  This list is an early warning, not the guarantee: commands can be phrased in ways it misses.
+  The guarantee is [Where main really is](#where-main-really-is).
 - A PR that changes a protected file landing without you: auto-land, `orchid stream merge` and
   `orchid stream pr` look at the branch's diff, and a change to `.claude/settings*.json`, the owner
   keys of orchid.config.json, the purpose, git's config or the ledger asks you once per PR (again
   only if those changes differ), with the diff summary and Reject recommended. It lands only on
   your yes.
+
+## Where main really is
+
+Agents can move the main repository's main, or its tracking ref `origin/main`, onto work that
+never landed, and every git-side source of truth (main's upstream, the remote's URL, ls-remote,
+refs/remotes) is something they can change ([#89](https://github.com/cascadingdynamo/orchid/issues/89)).
+So Orchid asks the forge. It reads main's head from the forge's API, for the repository
+orchid.config.json names. Off GitHub, the config must name the forge (`forge.kind`, `forge.host`);
+one chosen by the remote URL is refused.
+
+Before each of its own uses of main, Orchid checks that main and `origin/main` in the main
+repository are each that head or behind it. Its uses of main are: starting a stream's place,
+merging a stream's PR, bringing the main checkout up to date after a merge, cutting and tagging a
+release. If the forge's commit is missing here it is fetched without writing any ref.
+A commit Orchid can't get is reported as unknown, never guessed. When either ref holds commits the
+forge's main doesn't:
+
+- Orchid refuses that step and names the ref and the commits ahead.
+- It won't land, merge, sync, release or start streams until the ref is reset to the forge's main,
+  by you or by the orchestrator for its own state.
+- It never moves refs back, and it changes no files or config. Your own local commit on main
+  blocks landing the same way and is never touched.
+
+The steps that pass use only the forge's commit: a new stream's place starts from it, the main
+checkout fast-forwards to it, and a release is tagged only on a commit on it.
+
+After an Orchid agent's Bash command (not in your own sessions), the PostToolUse hook compares main
+and `origin/main` with the head Orchid last verified with the forge, kept in the ledger. The
+comparison is local, with no network. When a ref moved past that head, the agent is told once,
+and the ledger records `authority.base_moved`. The forge may simply have moved on, so this only
+reports. The check before each step decides. Without a forge there is nothing to ask, and a stream
+starts from main here as before ([the decision](../decisions/2026-12-07-what-main-fast-forwards-from-stays-put.md)).
 
 ## What is detected and put back
 

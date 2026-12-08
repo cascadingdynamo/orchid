@@ -6,6 +6,7 @@ import type { Shell } from "../update/update.js";
 import type { ChangelogConfig, ReleaseConfig, VersionFile } from "./config.js";
 import type { ReleasePublisher } from "./publisher.js";
 import { protectedRejection, type PullRequests } from "../forge/pulls.js";
+import type { ForgeSetting } from "../forge/forge.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { inFlightProblem, openReleasePr } from "./through-pr.js";
 import {
@@ -353,6 +354,8 @@ export interface RunReleaseOptions {
   viaOrchid?: boolean;
   /** The forge's PRs, for a release that lands its version commit through a PR (issue #55). */
   pulls?: () => PullRequests;
+  /** The forge orchid.config.json names, where main's real head is read (src/authority/real-base.ts). */
+  forgeConfig?: { github?: { repo: string }; forge?: ForgeSetting };
   /** Where a release waiting on its PR is recorded, so the land loop can finish it. */
   ledger?: Ledger;
   /** The milestone whose approved proposal this release is, settled when its PR finishes. */
@@ -445,7 +448,7 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
 
   const message = withViaOrchid(fill(config.commitMessage, { version: plan.version, tag: plan.tag }), { orchid: !!o.viaOrchid });
   if (viaPr) {
-    const pr = await openReleasePr({ root, shell, config, plan, pulls: o.pulls!(), ledger: o.ledger!, milestone: o.milestone, write: (dir) => writeRelease(dir, config, plan), commitMessage: message, viaOrchid: !!o.viaOrchid, now: o.now });
+    const pr = await openReleasePr({ root, shell, config, plan, pulls: o.pulls!(), ledger: o.ledger!, milestone: o.milestone, write: (dir) => writeRelease(dir, config, plan), commitMessage: message, viaOrchid: !!o.viaOrchid, now: o.now, github: o.forgeConfig?.github, forge: o.forgeConfig?.forge });
     step(`Opened PR #${pr.number} for ${plan.tag}; it is tagged and published once CI is green and it merges.`);
     return { plan, released: false, steps, pr: { number: pr.number, url: pr.url } };
   }
