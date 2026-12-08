@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { execGit } from "../git/daemon-git.js";
 import { guardedFile } from "./paths.js";
-import { replaceFile } from "./protected-write.js";
+import { replaceFile, restoreFile } from "./protected-write.js";
 /**
  * The check after an edit lands (#317, class 1: Orchid predicts another program's behaviour). The
  * PreToolUse check (editProblem) predicts what Claude Code's Edit will do to a protected file, and a
@@ -128,7 +128,7 @@ export function checkAfterEdit(ledger, req, toolUseId, opts) {
             if (reference === null || reference === undefined)
                 rmSync(g.file, { force: true });
             else
-                replaceFile(g.file, reference);
+                restoreFile(g.file, reference);
         }
         catch (err) {
             restoreError = err.message;
