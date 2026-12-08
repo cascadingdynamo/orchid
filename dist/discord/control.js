@@ -1746,6 +1746,10 @@ export class ControlBot {
                     // The cause still holds: the reason and fix are the answer (#111).
                     if (sup.state === "halted")
                         return reply(sup.haltReason ?? "Still halted; the reason is in #alerts.");
+                    // A pause lifted during a usage limit that still holds: back to waiting for the reset (#120).
+                    const after = sup.state;
+                    if (!limited && after === "limited")
+                        return reply("Pause lifted. Still waiting for the usage limit to reset; #alerts says when.");
                     return reply(limited ? "Trying now. If the usage limit has not reset, Orchid will pause again and say when." : "Resumed.");
                 }
             case "clear":
