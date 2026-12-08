@@ -7,6 +7,7 @@ import { ensureOrchestratorPlace } from "../git/admin.js";
 import { lastVerified } from "../authority/real-base.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { orchidRoot } from "../update/update.js";
+import { readLoaded } from "../skills/skills.js";
 /**
  * The supervisor's side of the agent sandbox, the snapshots and the owner's per-command yes:
  * what it sets up before a session starts, and what it does around each tool call.
@@ -14,7 +15,9 @@ import { orchidRoot } from "../update/update.js";
 export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 /** Set the project up for a sandboxed session and say how agents will run. */
 export function prepareSandbox(root, config, support, ledger, env = process.env) {
-    const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
+    // The plugin folders the last session reported loading are shown to commands too (#264, #266).
+    const plugins = ledger ? readLoaded(ledger)?.plugins.map((p) => p.path) : undefined;
+    const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, plugins });
     if (plan.mode !== "sandboxed")
         return plan;
     for (const d of plan.mkdirs)
@@ -24,7 +27,7 @@ export function prepareSandbox(root, config, support, ledger, env = process.env)
     const verified = ledger && (config.github?.repo || config.forge) ? lastVerified(ledger) : undefined;
     ensureOrchestratorPlace(root, baseOf(config), remoteOf(config), verified);
     // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
-    return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
+    return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, plugins });
 }
 /** Snapshot an agent's place before its command and say what is uncommitted there. Fails closed. */
 /** Tools that can change files: before each, every agent place is snapshotted. */

@@ -2317,7 +2317,7 @@ export async function runCli(argv, deps) {
     registerUndoCommands(program, { deps, open });
     program
         .command("skills")
-        .description("Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.")
+        .description("Skills Orchid's agents can use, as the last supervised session loaded them (else read from disk, as a guess), and the plugins, flagging missing required ones.")
         .option("--filter <name>", "only skills whose name contains this")
         .option("--usage", "how often agents used each skill, and when last (from the hook)")
         .option("--json", "print JSON")
@@ -2325,12 +2325,16 @@ export async function runCli(argv, deps) {
         const { listSkills, formatSkills } = await import("../skills/skills.js");
         const { orchidRoot } = await import("../update/update.js");
         const root = projectPaths(deps.cwd, deps.env).root;
+        const { lastLoaded } = await import("../skills/last-loaded.js");
         const report = listSkills({
             root,
             orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin"),
             home: deps.env.HOME,
+            env: deps.env,
             required: loadConfig(root).requiredPlugins,
             filter: opts.filter,
+            // The last session's own list when there is one (#266); --usage counts every skill on disk.
+            loaded: opts.usage ? undefined : lastLoaded(deps.cwd, deps.env),
         });
         if (opts.usage) {
             const { usageLines, markSeen } = await import("../skills/manage.js");

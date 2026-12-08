@@ -9,6 +9,7 @@ import { destructiveCommand, requestApproval, saveUndoPoint, waitingMessage, den
 import { before, WRITING_TOOLS } from "../supervisor/sandboxing.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
 import { DRAFTS, recordSkillUse, recordSkillWrite } from "../skills/manage.js";
+import { skillNameOf } from "../skills/skills.js";
 import { CODE_FILE } from "../maintenance/diff.js";
 import { raiseWarning } from "../ledger/warnings.js";
 import { areaGuidance, readAdvice } from "../docs/lean.js";
@@ -447,7 +448,7 @@ export function preToolUse(payload, ctx) {
     }
     // Every role: which skills get used (for retiring unused ones), and what they write (their residue).
     if (tool === "Skill") {
-        const name = String(input.skill ?? input.name ?? input.command ?? "").replace(/^\//, "").split(/\s/)[0];
+        const name = skillNameOf(input);
         if (name)
             recordSkillUse(ctx.project.ledger, name, payload.agent_id ?? payload.session_id);
     }

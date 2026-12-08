@@ -1,7 +1,7 @@
 import { everyTick, isClosedDbError } from "../db/ticks.js";
 import { orchestratorPlace } from "../git/admin.js";
 import { readdirSync } from "node:fs";
-import { sandboxPlan } from "../authority/sandbox.js";
+import { hiddenRead, sandboxPlan } from "../authority/sandbox.js";
 import { baseOf as baseOfCfg, remoteOf as remoteOfCfg } from "../streams/landed.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import { agentGitEnv } from "../git/safe.js";
@@ -27,6 +27,7 @@ import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
 import { actorRuns, idleHolds, idleRefusal, idleState, isFixWork, isIdle, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace } from "../actors/index.js";
+import { loadProblems, readLoaded, saveLoaded, skillNameOf } from "../skills/skills.js";
 import { approve, backupTick, before, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 export function checkpointInstruction(cmd) {
@@ -40,7 +41,10 @@ export function checkpointInstruction(cmd) {
         "stop as soon as the checkpoint is saved.",
     ].join("\n");
 }
-/** Bash calls within this long after a Skill call count as the skill's. */
+/**
+ * Bash calls within this long after a Skill call count as the skill's. The orchestrator's skill also
+ * ends with its turn; a worker's lasts the window, since a worker can outlive the turn that started it.
+ */
 const SKILL_WINDOW_MS = 10 * 60_000;
 const FORCED = new Set(["compaction", "manual", "update"]);
 /** When Claude Code gives no reset time, wait 15, then 30, then 60 minutes between tries. */
@@ -51,6 +55,8 @@ export const WAIT_FOR_RESET = "Wait for the reset";
 const LIMIT_KEY = "usage.limit";
 /** The last halt chat was told, so a restart does not post it again. Replaces sandbox.alerted (#111). */
 const HALT_KEY = "halt.alerted";
+/** The MCP and plugin problems last told, so the next session with the same ones says nothing (#266). */
+const LOAD_PROBLEMS_KEY = "session.loaded.told";
 /** The API budget stop chat was told, so a restart does not post it again (#142). */
 const BUDGET_KEY = "budget.alerted";
 /** A time for Discord: each reader sees it in their own time zone. Also the UTC time for logs and push. */
@@ -196,7 +202,7 @@ export class Supervisor {
             this.ledger.logEvent("sandbox.new_top_level", { paths: added }, "supervisor");
             this.emit("alert", `Something made ${added.join(", ")} at the top of the main checkout while agents ran. Agents cannot write there; check it with git status in ${root}.`);
         }
-        const next = sandboxPlan({ root, config: this.options.config.agentSandbox, base: baseOfCfg(this.options.config), remote: remoteOfCfg(this.options.config), support: { supported: true, missing: [] }, orchidRoot: orchidRoot(), env: this.ownEnv() });
+        const next = sandboxPlan({ root, config: this.options.config.agentSandbox, base: baseOfCfg(this.options.config), remote: remoteOfCfg(this.options.config), support: { supported: true, missing: [] }, orchidRoot: orchidRoot(), env: this.ownEnv(), plugins: readLoaded(this.ledger)?.plugins.map((p) => p.path) });
         if (!session?.updateSandbox || JSON.stringify(next.settings) === JSON.stringify(this.sandboxPlan.settings))
             return;
         this.sandboxPlan = next;
@@ -546,6 +552,8 @@ export class Supervisor {
             plugins: pluginDir ? [pluginDir] : undefined,
             settingSources: ["user", "project", "local"],
             canUseTool: this.sessionPermissions({ role: "orchestrator" }),
+            onSkill: (name, ctx) => this.skillStarted(ctx.agentId ?? "orchestrator", name),
+            afterBash: (command, output, ctx) => this.sandboxHid(command, output, ctx.agentId),
         });
         this.session = session;
         this.sessionId = id;
@@ -579,9 +587,10 @@ export class Supervisor {
                 this.ledger.logEvent("idle.refused", { tool, agent: who }, "supervisor");
                 return { allow: false, message: reason };
             }
-            // Remember which skill a session is using, so the commands it runs get skillBash and a refusal names the skill.
+            // Which skill a session is using comes from its Skill PreToolUse hook (onSkill): Claude Code does
+            // not ask canUseTool about the Skill tool today. Kept here too, in case a release starts asking.
             if (tool === "Skill")
-                this.activeSkills.set(who, { name: String(input.skill ?? input.command ?? "?"), at: this.now() });
+                this.skillStarted(who, skillNameOf(input) || "?");
             const active = this.activeSkills.get(who);
             const skill = active && this.now() - active.at < SKILL_WINDOW_MS ? active.name : undefined;
             // A worker may write with redirects inside its own worktree, so the policy needs to know where that is.
@@ -611,8 +620,42 @@ export class Supervisor {
                 this.deniedKeys.add(key);
                 this.emit("alert", skill ? `While running the ${skill} skill: ${d.reason} If the skill needs it, add the program to skillBash in orchid.config.json.` : `${d.reason}`);
             }
-            return { allow: false, message: d.reason };
+            return { allow: false, message: skill ? `While running the ${skill} skill: ${d.reason}` : d.reason };
         };
+    }
+    /**
+     * What the session loaded (#266): saved for \`orchid skills\`, the sandbox's plugin folders and doctor;
+     * MCP servers that failed and plugins that did not load cleanly are told once per change, not per session.
+     */
+    noteLoaded(loaded) {
+        if (!this.sessionId)
+            return;
+        saveLoaded(this.ledger, { session: this.sessionId, at: new Date(this.now()).toISOString(), ...loaded });
+        const problems = loadProblems(loaded);
+        const key = JSON.stringify(problems);
+        if (this.ledger.getSetting(LOAD_PROBLEMS_KEY) === key)
+            return;
+        this.ledger.setSetting(LOAD_PROBLEMS_KEY, key);
+        if (problems.length)
+            this.emit("alert", `The session loaded with problems: ${problems.join("; ")}. Skills that use them will not work fully; \`orchid doctor\` lists them.`);
+    }
+    /**
+     * A command failed on a path the sandbox hides (#264): the agent hears that the file may exist, and
+     * the owner's log records it, with one alert per hidden folder. Without this a skill's hidden script
+     * reads as "not installed".
+     */
+    sandboxHid(command, output, agentId) {
+        const fs = this.sandboxPlan?.mode === "sandboxed" ? this.sandboxPlan.settings?.filesystem : undefined;
+        const hit = fs ? hiddenRead(command, output, fs) : undefined;
+        if (!hit)
+            return undefined;
+        this.ledger.logEvent("sandbox.hidden_read", { path: hit.path, folder: hit.folder, agent: agentId ?? "orchestrator" }, "supervisor");
+        this.alertOnce(`hidden:${hit.folder}`, `An agent's command could not read ${hit.path}: the agent sandbox hides ${hit.folder} from commands, so it looked missing. The agent was told.`);
+        return `Orchid: ${hit.path} may exist. The agent sandbox hides ${hit.folder} from commands, so it reads as missing. Do not report it as missing or not installed; tell the owner if your task needs it.`;
+    }
+    /** A session (or one of its subagents) started a skill: its commands get skillBash, and a refusal names the skill. */
+    skillStarted(who, name) {
+        this.activeSkills.set(who, { name, at: this.now() });
     }
     async consume(session) {
         for await (const event of session.events) {
@@ -635,6 +678,8 @@ export class Supervisor {
             case "init":
                 if (event.claudeVersion)
                     this.noteClaudeVersion(event.claudeVersion);
+                if (event.loaded)
+                    this.noteLoaded(event.loaded);
                 break;
             case "text":
                 this.lastText = event.text;
@@ -685,6 +730,8 @@ export class Supervisor {
                 break;
             case "turn_end":
                 this.turnActive = false;
+                // The orchestrator's skill was for this turn; its workers' skills run out with the window.
+                this.activeSkills.delete("orchestrator");
                 this.turnEnded(event);
                 break;
             case "exit":

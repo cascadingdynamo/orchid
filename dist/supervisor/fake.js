@@ -14,13 +14,15 @@ export class FakeSession {
     reloads = [];
     /** The Claude Code version the init event reports. */
     static claudeVersion;
+    /** What the init event says the session loaded (#266). */
+    static loaded;
     inbox = [];
     busy = false;
     turnEnded = false;
     constructor(options, script) {
         this.options = options;
         this.script = script;
-        this.queue.push({ type: "init", sessionId: options.sessionId, ...(FakeSession.claudeVersion ? { claudeVersion: FakeSession.claudeVersion } : {}) });
+        this.queue.push({ type: "init", sessionId: options.sessionId, ...(FakeSession.claudeVersion ? { claudeVersion: FakeSession.claudeVersion } : {}), ...(FakeSession.loaded ? { loaded: FakeSession.loaded } : {}) });
         this.inbox.push(options.firstMessage);
         queueMicrotask(() => void this.pump());
     }
@@ -43,6 +45,14 @@ export class FakeSession {
     endTurn(ok = true, error) {
         this.turnEnded = true;
         this.emit({ type: "turn_end", ok, error, ...this.costField() });
+    }
+    /** Claude Code running the Skill tool: its PreToolUse hook fires, canUseTool is not asked (#263). */
+    useSkill(name, agentId) {
+        this.options.onSkill?.(name, agentId ? { agentId } : {});
+    }
+    /** A Bash call finished with this output: what Orchid's PostToolUse hook adds to the agent's context. */
+    bashResult(command, output, agentId) {
+        return this.options.afterBash?.(command, output, agentId ? { agentId } : {});
     }
     /** Simulate the process dying. */
     crash(error = "process exited with code 1") {
