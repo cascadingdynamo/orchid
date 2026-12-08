@@ -53,3 +53,12 @@ export type GateEventKind = "gate.would_block" | "gate.blocked" | "gate.forced";
 
 /** A gate event's payload: `gate` (when given) is a known gate. */
 export type GateEventPayload = { gate?: GateName | null } & Record<string, unknown>;
+
+/**
+ * The payload an event of kind `K` takes. When `K` is or might be a gate event (a gate kind, a union
+ * with one, a plain string, a template like `gate.${string}`), its `gate` must be a GateName; only a
+ * kind that can't be a gate event takes any payload. Unions are not distributed, so one gate kind in
+ * a union is enough.
+ */
+export type EventPayload<K extends string> = [Extract<K, GateEventKind> | Extract<GateEventKind, K>] extends [never] ? Record<string, unknown> : GateEventPayload;
+

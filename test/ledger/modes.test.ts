@@ -123,6 +123,16 @@ describe("gate modes per project, stream and task", () => {
       const loose: string = "editor";
       // @ts-expect-error a plain string is not known to be a gate
       l.logEvent("gate.would_block", { gate: loose });
+      // A kind held in a plain string, a template or a union might be a gate event, so its gate is checked too.
+      const k: string = "gate.blocked";
+      // @ts-expect-error a non-literal kind could be a gate event
+      l.logEvent(k, { gate: "tpyo" });
+      // @ts-expect-error a template kind could be a gate event
+      l.logEvent(`gate.${k}` as `gate.${string}`, { gate: "tpyo" });
+      // @ts-expect-error one member of the union is a gate event
+      l.logEvent(k as "gate.blocked" | "note.any", { gate: "tpyo" });
+      l.logEvent(k, { gate: "editor", task: "T1" });
+      l.logEvent(k, { task: "T1" });
       // A known one, and other events, are fine.
       l.logEvent("gate.forced", { gate: "editor" });
       l.logEvent("note.any", { gate: loose });
