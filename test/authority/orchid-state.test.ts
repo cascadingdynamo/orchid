@@ -662,6 +662,8 @@ describe("git URL rewriting and the fd:: transport (#180)", () => {
       "git config set url./.pushInsteadOf https://x/",
       "git config --replace-all url./.insteadOf https://x/",
       "git config --rename-section foo url./",
+      "git config --copy-section foo url./",
+      "git config copy-section foo URL./",
       "git clone -c url./.insteadOf=https://x/ https://x/r other",
       "git clone --config url./.insteadOf=https://x/ https://x/r other",
       "git clone --conf=url./.insteadOf=https://x/ https://x/r other",

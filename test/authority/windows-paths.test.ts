@@ -319,6 +319,21 @@ describe("a drive-relative path in a file tool (#183 review)", () => {
     }
     expect(decidePermission("Glob", { pattern: "C:..\\..\\.ssh\\*" }, { agentId: "sub-1", worktree: wt, root, cwd: wt }, DEFAULT_CONFIG)).toMatchObject({ allow: false });
   });
+  it("leaves Grep's pattern alone: it is a regex, not a path", () => {
+    for (const pattern of ["s: string", "a:b", "C:x"]) {
+      expect(decidePermission("Grep", { pattern }, { agentId: "sub-1", worktree: wt, root, cwd: wt }, DEFAULT_CONFIG), pattern).toEqual({ allow: true });
+    }
+    expect(decidePermission("Grep", { pattern: "x", path: "C:x" }, { agentId: "sub-1", worktree: wt, root, cwd: wt }, DEFAULT_CONFIG)).toMatchObject({ allow: false });
+  });
+  it("counts a drive-relative word in a command as a credential read, with or without a separator", () => {
+    for (const command of ["cat C:id_rsa", "cat 'C:.ssh'", "cat c:x", "cat C:"]) {
+      expect(pathInCommand(command, wt, (p) => credentialPath(p, [], home)), command).toBeDefined();
+      for (const restricted of [false, true]) {
+        expect(decidePermission("Bash", { command }, { agentId: "sub-1", worktree: wt, root, cwd: wt, restricted }, DEFAULT_CONFIG), `worker ${command}`).toMatchObject({ allow: false });
+        expect(decidePermission("Bash", { command }, { root, cwd: root, restricted }, DEFAULT_CONFIG), `orchestrator ${command}`).toMatchObject({ allow: false });
+      }
+    }
+  });
   it("takes a stream only from the last part of a path", () => {
     expect(credentialPath(`${wt}\\C:..\\..\\.ssh\\id_rsa`, [], home)).toBeDefined();
     expect(credentialPath(`${home}\\.ssh\\id_rsa:x`, [], home)).toBeDefined();

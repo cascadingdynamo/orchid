@@ -229,9 +229,9 @@ export function pathInCommand(command: string, cwd: string, judge: (p: string) =
         if (!pathLike(v)) continue;
         const named = win ? windowsWord(v) : v;
         if (named === undefined) continue;
-        // Drive-relative: no place Orchid can name, so judged as written, which a credential check counts as a hit.
+        // Drive-relative: no place Orchid can name, so a hit outright, as the file tools refuse one.
         if (win && driveRelativeWord(named)) {
-          hit ??= judge(named) ? named : undefined;
+          hit ??= named;
           continue;
         }
         const p = expandPath(at.dir, named);
@@ -266,7 +266,8 @@ export function decidePermission(tool: string, input: Record<string, unknown>, c
   // A drive-relative path (`C:..\..\.ssh\id_rsa`) is relative to drive C's own current folder,
   // which Orchid never sees (#183 review): no file tool takes one, on any OS.
   if (READERS.has(tool) || EDIT.has(tool)) {
-    const named = [input.file_path, input.path, input.notebook_path, input.pattern].filter((v): v is string => typeof v === "string");
+    // Glob's pattern is a path pattern; Grep's is a regex (`s: string`), so only its path is one.
+    const named = [input.file_path, input.path, input.notebook_path, tool === "Glob" ? input.pattern : undefined].filter((v): v is string => typeof v === "string");
     const relative = named.find(driveRelativeWord);
     if (relative) return { allow: false, reason: `Orchid denied this: ${relative} is a drive-relative path, resolved from a drive's own current folder, which Orchid cannot see. Give the full path (C:\\...) or one relative to the working folder.` };
   }
