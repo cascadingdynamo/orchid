@@ -525,7 +525,9 @@ export class Supervisor {
                 // Only the daemon that serves this session's commands names its socket (options.env).
                 ORCHID_DAEMON_SOCKET: undefined,
                 // CDPATH would send a bare `cd src` to any folder it lists, where Orchid's checks cannot follow
-                // (#226 round 9, src/shell/walk.ts Where.cdpath). Workers are this session's subagents and inherit it.
+                // (#226 rounds 9 and 10, src/shell/walk.ts Where.cdpath). Every session, restricted ones too, starts
+                // without it; workers are this session's subagents and inherit it. Any other place that starts a
+                // session must remove it as well: test/supervisor/session-env-cdpath.test.ts checks each one.
                 CDPATH: undefined,
                 ...this.options.env,
                 ORCHID_ROLE: "orchestrator",

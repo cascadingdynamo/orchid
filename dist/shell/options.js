@@ -129,6 +129,8 @@ const BSDTAR = {
     follows: ["-L", "-h", "--dereference"],
     namesFrom: ["-T", "-I", "--files-from"],
     readsArchives: true,
+    // libarchive's bsdtar stops at the first operand (`bsdtar -cf o.tar src -X @a.md` reads `@a.md`).
+    positions: "both",
     // Not: --use-compress-program, --options, --passphrase (opaque or run a command); -P/--insecure,
     // --chroot (write anywhere on extract); -T/-I/--files-from (names from a list); --lrzip, --grzip.
     allowed: [
@@ -158,8 +160,13 @@ const MAKE = {
         "--no-keep-going", "--touch", "--trace", "--version", "--print-directory", "--no-print-directory", "--warn-undefined-variables",
     ],
     abbreviate: true,
+    positions: "both",
 };
-/** GNU cp 9. */
+/**
+ * GNU cp 9, and BSD cp (macOS, FreeBSD) for -r: Apple's and FreeBSD's cp read `-r` as `-RL`, which
+ * follows every link (round 10); `-R`, `-a` (`-RpP` there, `-dR --preserve=all` in GNU) and `-RP`
+ * copy a link as a link in both.
+ */
 const CP = {
     valued: ["S", "t"],
     longValued: ["--sparse", "--suffix", "--target-directory", "--no-preserve"],
@@ -170,6 +177,8 @@ const CP = {
         "--verbose", "--keep-directory-symlink", "--one-file-system", "--help", "--version",
     ],
     abbreviate: true,
+    positions: "both",
+    follows: ["-L", "--dereference", "-r"],
     // Not: --copy-contents (reads devices and pipes as files), -Z/--context.
     allowed: [
         "-a", "-b", "-d", "-f", "-H", "-i", "-l", "-L", "-n", "-P", "-p", "-R", "-r", "-s", "-S", "-t", "-T", "-u", "-v", "-x",
@@ -215,6 +224,7 @@ const RSYNC = {
         "--blocking-io", "--ipv4", "--ipv6", "--daemon", "--no-detach", "--trust-sender",
     ],
     abbreviate: false,
+    positions: "both",
     namesFrom: ["--files-from"],
     allowed: [
         ..."vqarlLkKHpEXAogDtUNOJSnWxzucbdRihPmys80I".split("").map((c) => `-${c}`), "-f", "-T", "-B", "-@",
@@ -325,16 +335,31 @@ function longCandidates(given, table) {
 export function readOptions(program, rawArgs) {
     return readings(program, rawArgs)[0];
 }
-/** A command's options read by each table its program may be read by (optionTables): two for `tar`, one for the rest, none without a table. */
+/**
+ * A command's options read every way its program may read them: by each table it may be read by
+ * (optionTables: two for `tar`), and, for a table that may stop at the first operand (positions),
+ * stopping there, every later word an operand, as well as reading on (round 10). None without a table.
+ */
 export function readings(program, rawArgs) {
-    return optionTables(program).map((table) => ({ table, ...readBy(table, rawArgs) }));
+    return optionTables(program).flatMap((table) => {
+        const stops = table.positions === "both" ? [false, true] : [false];
+        return stops.map((stop) => ({ table, ...readBy(table, rawArgs, stop) }));
+    });
 }
-function readBy(table, rawArgs) {
-    const args = normalizeArgs(table, rawArgs);
+function readBy(table, rawArgs, stop) {
     const options = [];
     const operands = [];
     // Once an option could not be placed, nothing after it is sure: it may have taken a value.
     let doubt = false;
+    // tar's old-style first word is a bundle of letters; anything else there (`czfh:o.tgz`) is not
+    // placed, and is refused (round 10).
+    const first = rawArgs[0];
+    const irregular = table.oldStyle === true && first !== undefined && first !== "" && !first.startsWith("-") && !/^[A-Za-z]+$/.test(first);
+    if (irregular) {
+        doubt = true;
+        options.push({ could: [first], sure: false });
+    }
+    const args = irregular ? rawArgs.slice(1) : normalizeArgs(table, rawArgs);
     let i = 0;
     const shortKnown = (o) => table.valued.includes(o) || (table.optional ?? []).includes(o) || (table.list ?? []).includes(o) || (table.flags ? table.flags.includes(o) : true);
     /** A long option, `--name` or `--name=value`: its value attached, or the next word when it takes one. */
@@ -419,6 +444,10 @@ function readBy(table, rawArgs) {
             }
             continue;
         }
+        if (stop) {
+            operands.push(...args.slice(i));
+            break;
+        }
         operands.push(a);
     }
     return { options, operands };
@@ -437,22 +466,32 @@ const ARCHIVE_READS = ["-x", "-t", "-r", "-u", "--extract", "--list", "--append"
  * How a command may read the names of what it reads from a list Orchid does not see, by any reading
  * (round 9): an option in its table's namesFrom (tar -T, zip -@), or, for bsdtar's reading, any archive
  * it reads (an x, t, r or u mode, or an `@archive` operand), since an archive may be an mtree spec
- * whose entries name files to read (`contents=~/.netrc`). The option or operand, and which program
- * reads it so, for the refusal; undefined when none does.
+ * whose entries name files to read (`contents=~/.netrc`). The option or word, and which kind of list
+ * it is, for the refusal; undefined when none does:
+ * - `list`: an option that reads names from a list (tar -T, zip -@, rsync --files-from);
+ * - `at`: a word that starts with `@` anywhere in a tar or bsdtar command (round 10). bsdtar reads
+ *   one as an archive whenever it stands where bsdtar reads operands, and where that is depends on
+ *   the grammar (it stops at the first operand), so every such word counts;
+ * - `archive`: an x, t, r or u mode, where bsdtar reads the archive it is given.
  */
 export function namesFromList(program, args) {
-    for (const read of readings(program, args)) {
+    const all = readings(program, args);
+    for (const read of all) {
         const named = read.options.find((o) => o.could.some((c) => (read.table.namesFrom ?? []).includes(c)));
         if (named)
-            return { what: named.could.find((c) => (read.table.namesFrom ?? []).includes(c)), archive: false };
+            return { what: named.could.find((c) => (read.table.namesFrom ?? []).includes(c)), kind: "list" };
+    }
+    if (all.some((read) => read.table.readsArchives)) {
+        const at = args.find((w) => w.length > 1 && w.startsWith("@"));
+        if (at !== undefined)
+            return { what: at, kind: "at" };
+    }
+    for (const read of all) {
         if (!read.table.readsArchives)
             continue;
         const mode = read.options.find((o) => o.could.some((c) => ARCHIVE_READS.includes(c)));
         if (mode)
-            return { what: mode.could.find((c) => ARCHIVE_READS.includes(c)), archive: true };
-        const at = read.operands.find((w) => w.length > 1 && w.startsWith("@"));
-        if (at !== undefined)
-            return { what: at, archive: true };
+            return { what: mode.could.find((c) => ARCHIVE_READS.includes(c)), kind: "archive" };
     }
     return undefined;
 }

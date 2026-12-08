@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CONFIG_FILE, ConfigError, loadConfig } from "../config.js";
@@ -164,6 +164,7 @@ export function machineChecks(o) {
             out.push(apiBudgetCheck(config));
     }
     out.push(...sandboxCheck(o, config));
+    out.push(agentPathCheck(o.env, o.home));
     out.push(testSlotsCheck(o, config));
     const gh = which(o.shell, "gh", o.env);
     if (!gh)
@@ -185,6 +186,57 @@ export function machineChecks(o) {
         out.push({ name: "Discord", level: "ok", detail: `token, owner and server set (${o.env.DISCORD_TOKEN ? "from the environment" : file})` });
     out.push(dashboardCheck(o.env));
     return out;
+}
+/**
+ * Relative PATH entries in the shell Claude Code gives agents (#226 round 10). Claude Code runs an
+ * agent's commands in a snapshot of the owner's shell (`<config>/shell-snapshots/snapshot-*.sh`),
+ * which re-exports the PATH the owner's startup files build, over the PATH Orchid starts the session
+ * with. An entry such as `.` or `./node_modules/.bin`, or an empty one, makes a program an agent
+ * writes into its folder run in place of the real one: the gzip tar starts for -z, say. Reads the
+ * newest snapshot only; ok when there is none yet.
+ */
+export function agentPathCheck(env, home = os.homedir()) {
+    const name = "Agents' PATH";
+    const dir = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "shell-snapshots");
+    let newest;
+    try {
+        let at = -1;
+        for (const f of readdirSync(dir)) {
+            if (!/^snapshot-.*\.sh$/.test(f))
+                continue;
+            const t = statSync(path.join(dir, f)).mtimeMs;
+            if (t > at)
+                [at, newest] = [t, path.join(dir, f)];
+        }
+    }
+    catch {
+        newest = undefined;
+    }
+    if (!newest)
+        return { name, level: "ok", detail: "no Claude Code shell snapshot yet" };
+    let value;
+    try {
+        for (const line of readFileSync(newest, "utf8").split("\n")) {
+            const m = /^export PATH=(.*)$/.exec(line.trim());
+            if (m)
+                value = m[1].replace(/^'(.*)'$|^"(.*)"$/, "$1$2");
+        }
+    }
+    catch {
+        value = undefined;
+    }
+    if (value === undefined)
+        return { name, level: "ok", detail: "the shell snapshot sets no PATH" };
+    const relative = [...new Set(value.split(":").filter((e) => !e.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(e)))];
+    if (!relative.length)
+        return { name, level: "ok", detail: "only absolute folders" };
+    const shown = relative.map((e) => (e === "" ? "an empty entry" : e)).join(", ");
+    return {
+        name,
+        level: "warn",
+        detail: `the shell Claude Code gives agents has ${shown} on PATH, from your shell's startup files: a program an agent writes into its folder under a name it runs (gzip, say, which tar runs for -z) would run in place of the real one`,
+        fix: "Remove the relative entries from PATH in your shell's startup files (~/.bashrc, ~/.zshrc, ~/.profile), or add them only in interactive shells.",
+    };
 }
 /** Who can see the dashboard, in plain words (src/dashboard-settings.ts); a warning when sharing is asked for but has no key. */
 export function dashboardCheck(env) {

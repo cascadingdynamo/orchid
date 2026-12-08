@@ -328,13 +328,65 @@ function walkScript(command, at, w, depth) {
         return w.unsure("unreadable");
     return walkList(parsed.script.list, at, w, depth);
 }
-function walkList(list, at, w, depth) {
-    // Where the current `&&` chain started. A `cd` that fails leaves the shell where it was, and only
-    // the commands joined to it by `&&` are skipped then: what follows a `;`, `||` or newline runs
-    // either way, so after a chain that moved, the folder is unknown (round 9: `cd nonexist; cat
-    // ../../.netrc` reads from where it started). `cd x && cmd` keeps x.
-    let start = at.dir;
+/** Reserved words before which a pipeline runs only on some paths, or more than once (round 10). */
+const CONDITIONAL_WORDS = new Set(["!", "if", "elif", "then", "else", "while", "until", "for", "select", "do", "time"]);
+/** Reserved words that start a loop, whose body may run again from wherever the last run left it. */
+const LOOP_WORDS = new Set(["while", "until", "for", "select"]);
+const samePlace = (a, b) => a === b || (a !== UNKNOWN && b !== UNKNOWN && path.resolve(a) === path.resolve(b));
+/**
+ * THE RULE for where a list's commands run after a `cd` (#226 round 10), written once: the place is
+ * known only when every path to a command ran the same cds. Every walk (walkList) and judgeBash's
+ * redirect targets (src/supervisor/permissions.ts) step through it.
+ *
+ * - A cd that fails leaves the shell where it was, and only the commands joined to it by `&&` are
+ *   skipped: after `;`, `||`, `&` or a newline, what follows runs either way, so a place that
+ *   differs from where the chain started is unknown (round 9: `cd nonexist; cat ../../.netrc`).
+ * - A pipeline that moves the place but runs only on some paths makes it unknown: one after `||`
+ *   (`true || cd x && cat y` skips the cd), one negated by `!`, one in an if, elif, while or until
+ *   condition or a then, else or do body, and anything in a loop, which may run it again from where
+ *   the last run left it. `a && cd x && cmd` and `(a || b) && cd x && cmd` keep x: every path to
+ *   cmd ran the cd.
+ * - eval and source run unseen commands in this shell: after one, the place is unknown (walkCommand).
+ */
+export class PlaceRule {
+    start;
+    prev;
+    /** In a loop: set by a loop word in this list, or by the list this one is the body of. */
+    loop;
+    constructor(start, loop = false) {
+        this.start = start;
+        this.loop = loop;
+    }
+    /** Before `pl` runs: notes a loop it starts. */
+    enter(pl) {
+        if (LOOP_WORDS.has(leadWord(pl) ?? ""))
+            this.loop = true;
+    }
+    /** After `pl`, which moved the place from `before` to `after`: where what follows it runs. */
+    leave(pl, before, after) {
+        const lead = leadWord(pl);
+        let place = after;
+        if (!samePlace(before, after) && (this.prev === "||" || this.loop || CONDITIONAL_WORDS.has(lead ?? "")))
+            place = UNKNOWN;
+        if (pl.then !== "&&") {
+            if (!samePlace(place, this.start))
+                place = UNKNOWN;
+            this.start = place;
+        }
+        this.prev = pl.then;
+        return place;
+    }
+}
+/** The word a pipeline starts with, as written (a reserved word such as `!` or `if` included). */
+function leadWord(pl) {
+    const first = pl.items[0];
+    return first?.kind === "command" ? first.words[0]?.text : undefined;
+}
+function walkList(list, at, w, depth, loop = false) {
+    const rule = new PlaceRule(at.dir, loop);
     for (const pl of list.pipelines) {
+        rule.enter(pl);
+        const before = at.dir;
         // Each part of a pipeline, and a background job, runs in a subshell: a cd there moves nothing after it.
         const own = pl.items.length > 1 || pl.background;
         for (const item of pl.items) {
@@ -349,26 +401,26 @@ function walkList(list, at, w, depth) {
             if (arith)
                 return arith;
             if (item.kind === "case") {
-                const found = walkCase(item, here, w, depth);
+                const found = walkCase(item, here, w, depth, rule.loop);
                 if (found)
                     return found;
                 continue;
             }
             // Its text is not commands, but the substitutions in it run.
-            const found = item.kind === "subshell" && item.arith !== undefined ? substitutionsIn(item.body, here, w, depth) : item.kind === "command" ? walkCommand(item, here, w, depth) : walkList(item.body, item.kind === "subshell" ? clone(here) : here, w, depth);
+            const found = item.kind === "subshell" && item.arith !== undefined
+                ? substitutionsIn(item.body, here, w, depth)
+                : item.kind === "command"
+                    ? walkCommand(item, here, w, depth)
+                    : walkList(item.body, item.kind === "subshell" ? clone(here) : here, w, depth, rule.loop);
             if (found)
                 return found;
         }
-        if (pl.then !== "&&") {
-            if (at.dir !== start && (at.dir === UNKNOWN || start === UNKNOWN || path.resolve(at.dir) !== path.resolve(start)))
-                at.dir = UNKNOWN;
-            start = at.dir;
-        }
+        at.dir = rule.leave(pl, before, at.dir);
     }
     return undefined;
 }
 /** A `case`: its words' substitutions, then each arm from where the case starts; after an arm that moves, where it ends is unknown. */
-function walkCase(item, at, w, depth) {
+function walkCase(item, at, w, depth, loop = false) {
     for (const word of [item.subject, ...item.patterns]) {
         const found = walkSubstitutions(word, at, w, depth);
         if (found)
@@ -377,7 +429,7 @@ function walkCase(item, at, w, depth) {
     let moved = false;
     for (const arm of item.arms) {
         const here = clone(at);
-        const found = walkList(arm, here, w, depth);
+        const found = walkList(arm, here, w, depth, loop);
         if (found)
             return found;
         moved ||= here.dir !== at.dir;
@@ -616,6 +668,10 @@ function walkCommand(cmd, at, w, depth) {
             words = words.slice(i);
             continue;
         }
+        // eval and source run commands in this shell that may move it (`eval cd src`, a sourced file):
+        // after one, the place is unknown (round 10). `local` still holds where they start.
+        if (name === "eval" || name === "source" || name === ".")
+            at.dir = UNKNOWN;
         if (SHELLS.has(name) || name === "eval") {
             const c = words.findIndex((x, i) => i > 0 && /^-[a-z]*c[a-z]*$/.test(x.text));
             const after = c > 0 && words[c + 1]?.text === "--" ? c + 2 : c + 1;
