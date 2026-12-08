@@ -58,7 +58,9 @@ describe("dashboard page", () => {
 
   it("shows a stream's model as a badge in a cell that is there with or without one (#256)", () => {
     const html = renderRegions(view()).projects[0]!.streams;
-    expect(html).toContain('<span class="mdl"><span class="b" title="claude-sonnet-5: role default (implementer: standard)" aria-label="Model Sonnet 5">Sonnet 5</span></span>');
+    expect(html).toContain('<span class="mdl"><span class="b" title="claude-sonnet-5: role default (implementer: standard)" aria-label="Model Sonnet 5"><span>Sonnet 5</span></span></span>');
+    // The badge is inline-flex, so the ellipsis sits on the label's own span (#256 review).
+    expect(renderPage(view(), { access: "act", canStop: true })).toContain(".mdl .b>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}");
     const none = renderRegions(view(project({ streams: [{ ...project().streams[0]!, model: null }] }))).projects[0]!.streams;
     expect(none).toContain('<span class="mdl"></span>');
   });

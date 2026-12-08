@@ -55,7 +55,7 @@ function streamRow(s: StreamRow, id: string): string {
     `<span class="sn">${CHEVRON}<span title="${escape(`${s.name} (${s.lane})`)}">${escape(s.name)}<small>${escape(s.lane)}</small></span></span>` +
     `<span class="task"${s.task ? ` title="${escape(`${s.task.id} ${s.task.title}`)}"` : ""}>${task}</span>${crit ? `<span class="tc">${crit}</span>` : '<span class="tc"></span>'}` +
     // The model's cell is always there, so a badge coming or going moves nothing (#256).
-    `<span class="mdl">${s.model ? `<span class="b" title="${escape(s.model.title)}" aria-label="${escape(`Model ${s.model.text}`)}">${escape(s.model.text)}</span>` : ""}</span>` +
+    `<span class="mdl">${s.model ? `<span class="b" title="${escape(s.model.title)}" aria-label="${escape(`Model ${s.model.text}`)}"><span>${escape(s.model.text)}</span></span>` : ""}</span>` +
     `<span class="trk" aria-label="Stage ${s.stage + 1} of ${BOARD_STAGES.length}">${track}<span class="b sb-stage${stageTone}">${escape(s.stageLabel)}</span></span></div>`;
   const cells = s.stages
     .map((st) => `<div><div class="h">${escape(st.label)} <span class="b">${st.tasks.length}</span></div>${st.tasks.map((t) => `<span class="c" title="${escape(`${t.id} ${t.title}`)}"><b>${escape(t.id)}</b> ${escape(t.title)}${critBadge(t)}</span>`).join("")}</div>`)
@@ -186,7 +186,7 @@ h2{font-size:13px;font-weight:650;margin:16px 0 8px;display:flex;align-items:cen
 .sn{display:flex;align-items:center;gap:6px;font-weight:600}.sn>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sn small{font-weight:400;color:var(--mut);font-size:12px;margin-left:6px}
 .chev{width:16px;height:16px;flex:none;color:var(--mut);transition:transform .15s}.st[aria-expanded=true] .chev{transform:rotate(90deg)}
 .task{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.task b{font-weight:600;font-variant-numeric:tabular-nums;margin-right:6px}.none{color:var(--mut)}
-.mdl{display:flex;min-height:24px;min-width:0}.mdl .b{width:100%;justify-content:center;overflow:hidden;text-overflow:ellipsis}
+.mdl{display:flex;min-height:24px;min-width:0}.mdl .b{width:100%;max-width:100%;min-width:0;justify-content:center}.mdl .b>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .trk{display:grid;grid-template-columns:repeat(6,1fr) 84px;gap:3px;align-items:center}
 .trk i{height:6px;border-radius:3px;background:var(--track)}.trk i.on{background:var(--acc)}
 .trk .b{margin-left:8px;justify-content:center}
