@@ -81,8 +81,12 @@ export interface EditRequest {
   worktree?: string;
 }
 
-/** What an edit does to a text: the text after it, or why it does not apply (`missing`: an old_string is not there; `ambiguous`: one is there more than once and replace_all is off). */
-type Applied = { after: string } | { missing: true } | { ambiguous: true };
+/**
+ * What an edit does to a text: the text after it, or why it does not apply (`missing`: an old_string
+ * is not there; `ambiguous`: one is there more than once and replace_all is off; `breaks`: a
+ * replace_all deletion whose matches are followed by a line break in some places and not in others).
+ */
+type Applied = { after: string } | { missing: true } | { ambiguous: true } | { breaks: true };
 
 function applyEdit(tool: string, input: Record<string, unknown>, current: string): Applied {
   if (tool === "Write") return typeof input.content === "string" ? { after: input.content } : { missing: true };
@@ -94,9 +98,20 @@ function applyEdit(tool: string, input: Record<string, unknown>, current: string
     if (!from) return { after: to + text };
     const count = text.split(from).length - 1;
     if (count === 0) return { missing: true };
-    if (e.replace_all) return { after: text.split(from).join(to) };
     // Claude Code's Edit refuses an old_string that is not unique; Orchid cannot tell which one lands.
-    if (count > 1) return { ambiguous: true };
+    if (count > 1 && !e.replace_all) return { ambiguous: true };
+    // With an empty new_string and an old_string that does not end in a line break, Claude Code's Edit
+    // removes the line break after the match too, when the file has `old_string + "\n"` (seen on
+    // 2.1.339): deleting `QZQ` from `purpQZQ\nose` joins the two lines. With replace_all it removes
+    // every `old_string + "\n"` and leaves the matches with no line break after them; Orchid refuses
+    // that mix rather than rely on the detail (the after-edit check in after-edit.ts backs this up).
+    const eatsBreak = to === "" && !from.endsWith("\n") && text.includes(from + "\n");
+    if (eatsBreak) {
+      if (e.replace_all && text.split(from + "\n").length - 1 !== count) return { breaks: true };
+      const withBreak = from + "\n";
+      return { after: e.replace_all ? text.split(withBreak).join("") : text.replace(withBreak, () => "") };
+    }
+    if (e.replace_all) return { after: text.split(from).join(to) };
     return { after: text.replace(from, () => to) };
   };
   if (tool === "Edit") return apply({ after: current }, input);
@@ -132,21 +147,24 @@ function inputThrough(input: Record<string, unknown>, eol: (t: string) => string
  * agree on the result (`disagree`): a lone CR can make one old_string match a different place in
  * each reading, and Orchid would check one place while Claude edits another.
  */
-function readingsOf(tool: string, input: Record<string, unknown>, current: string): { before: string; after: string }[] | "missing" | "ambiguous" | "disagree" {
+function readingsOf(tool: string, input: Record<string, unknown>, current: string): { before: string; after: string }[] | CannotTell {
   if (tool === "Write") {
     const a = applyEdit(tool, input, current);
     return "after" in a ? [{ before: current, after: a.after }] : "missing";
   }
   const views = [(t: string) => t, crlfToLf, toLf].map((eol) => ({ before: eol(current), applied: applyEdit(tool, inputThrough(input, eol), eol(current)) }));
   if (views.some((v) => "ambiguous" in v.applied)) return "ambiguous";
+  if (views.some((v) => "breaks" in v.applied)) return "breaks";
   if (!("after" in views[1]!.applied)) return "missing";
   const out = views.flatMap((v) => ("after" in v.applied ? [{ before: v.before, after: v.applied.after }] : []));
   return new Set(out.map((r) => toLf(r.after))).size === 1 ? out : "disagree";
 }
 
-const cannotTell: Record<"missing" | "ambiguous" | "disagree", (rel: string) => string> = {
+type CannotTell = "missing" | "ambiguous" | "disagree" | "breaks";
+const cannotTell: Record<CannotTell, (rel: string) => string> = {
   missing: (rel) => `Orchid can't find this edit's old_string in ${rel} as the Edit tool reads it (CRLF as LF, a lone CR kept), so it can't tell what the edit changes. Read the file again and edit text that is in it.`,
-  ambiguous: (rel) => `This edit's old_string is in ${rel} more than once (as the file is, or with its line endings read as LF), so Orchid can't tell which one the edit changes. Include more of the surrounding text so it matches once.`,
+  ambiguous: (rel) => `This edit's old_string is in ${rel} more than once (as the file is, with CRLF read as LF, or with every line ending read as LF), so Orchid can't tell which one the edit changes. Include more of the surrounding text so it matches once.`,
+  breaks: (rel) => `This edit deletes every match of its old_string in ${rel}, and some matches are followed by a line break and some are not; the Edit tool then removes some line breaks too, so Orchid can't tell exactly what changes. Put the line break in old_string, or delete the matches one at a time.`,
   disagree: (rel) => `This edit's old_string matches different text in ${rel} depending on how a lone CR in it is read, so Orchid can't tell which text the edit changes. Include more of the surrounding text so it matches the same place either way.`,
 };
 
@@ -293,6 +311,45 @@ export function protectedChange(rel: string, before: string | undefined, after: 
     return purposeOf(before ?? "") === purposeOf(after ?? "") ? undefined : "The purpose section of ROADMAP.md is the owner's.";
   }
   return hit.why(rel);
+}
+
+/**
+ * What of the file an edit names is protected, for checking the file after the edit lands
+ * (after-edit.ts): the whole file, or for the checkout's orchid.config.json and ROADMAP.md the part
+ * that is the owner's, read from a text (undefined: the file is absent). Undefined when the file is
+ * not on the protected list for this agent, or Orchid cannot tell where it is. The same reading of the
+ * path as editProblem, so the two never disagree on which file is meant.
+ */
+export interface GuardedFile {
+  /** The file, absolute. */
+  file: string;
+  /** Relative to `checkout`, with `/`. */
+  rel: string;
+  /** The checkout it is in: the main one or the worktree. */
+  checkout: string;
+  kind: "whole" | "config" | "purpose";
+  part: (text: string | undefined) => string | undefined;
+}
+
+export function guardedFile(req: EditRequest): GuardedFile | undefined {
+  try {
+    const file = String(req.input.file_path ?? req.input.notebook_path ?? "");
+    if (!file) return undefined;
+    const abs = path.resolve(path.isAbsolute(file) ? file : (req.worktree ?? req.root) + path.sep + file);
+    const inTree = req.worktree ? inside(req.worktree, abs) : undefined;
+    const rel = inTree ?? inside(req.root, abs);
+    if (rel === undefined) return undefined;
+    const checkout = inTree !== undefined ? req.worktree! : req.root;
+    const hit = protectedHit(rel, req.kind, inTree === undefined);
+    if (!hit) return undefined;
+    if (hit.partial === "config" && isTop(rel, "orchid.config.json")) return { file: real(abs), rel, checkout, kind: "config", part: (t) => ownerKeys(t ?? "{}") };
+    if (hit.partial === "purpose" && isTop(rel, "ROADMAP.md")) return { file: real(abs), rel, checkout, kind: "purpose", part: (t) => purposeOf(t ?? "") };
+    if (hit.partial) return undefined;
+    return { file: real(abs), rel, checkout, kind: "whole", part: (t) => t };
+  } catch (e) {
+    if (e instanceof UnresolvablePath) return undefined;
+    throw e;
+  }
 }
 
 /** Why an agent may not make this edit, or undefined when it may. */

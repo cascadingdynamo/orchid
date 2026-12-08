@@ -12,7 +12,7 @@ import { progressLine, statusLabel } from "../streams/work-state.js";
 import { isSpikeStream, isSpikeTask, SPIKE_BUDGET_REACHED } from "../streams/spike.js";
 import { ARTIFACT_POSTED, COMPRESSED, gzipCopy, type ArtifactPost } from "../ledger/artifacts.js";
 import { proveClaims } from "../streams/claims.js";
-import { discordActor, OWNER, ownerOnlyProblem } from "../authority/index.js";
+import { discordActor, EDIT_RESTORED, OWNER, ownerOnlyProblem } from "../authority/index.js";
 import { withOwnerInteraction } from "../authority/applied.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
@@ -1003,6 +1003,18 @@ export class ControlBot {
       case "worktree.orphan":
         await this.post("alerts", `Orphan worktree: ${p.path}${p.branch ? ` (${p.branch})` : ""}. No agent owns it. Orchid will not delete it; decide what to do.`);
         break;
+      case EDIT_RESTORED: {
+        // The check after an edit (src/authority/after-edit.ts) caught a change to the owner's part of a file.
+        const what = p.kind === "purpose" ? "the purpose in ROADMAP.md" : p.kind === "config" ? "your keys in orchid.config.json" : String(p.rel);
+        const by = p.agent ? ` (${String(p.agent)})` : "";
+        await this.post(
+          "alerts",
+          p.restored
+            ? `An agent's ${String(p.tool)}${by} changed ${what} at ${String(p.file)}. Orchid put the file back as it was ${String(p.restored)}${p.saved ? `; the agent's version is in ${String(p.saved)}` : ""}.`
+            : `An agent's ${String(p.tool)}${by} changed ${what} at ${String(p.file)}, and Orchid has no earlier version to put back. Check the file${p.saved ? `; the agent's version is also in ${String(p.saved)}` : ""}.`,
+        );
+        break;
+      }
       case "checkpoint":
         await this.post("activity", `Checkpoint ${p.id} saved (${p.source === "auto" ? "automatic" : "by the orchestrator"}).`);
         break;

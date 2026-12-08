@@ -304,6 +304,7 @@ describe("ControlBot", () => {
     t.ledger.updateAgent("w1", { status: "stalled" });
     t.ledger.updateAgent("w1", { status: "failed", last_summary: "tests red" });
     t.ledger.logEvent("worktree.orphan", { path: "/r/wt-x", branch: "feat/x" }, "reconcile");
+    t.ledger.logEvent("authority.edit_restored", { file: "/r/ROADMAP.md", rel: "ROADMAP.md", kind: "purpose", tool: "Edit", agent: "w1", restored: "before the edit", saved: "/r/.orchid/restored/x-ROADMAP.md" }, "hook");
     await t.bot.sync();
     const text = (c: string) => t.client.inChannel(c).map((m) => m.content).join("\n");
     expect(text("activity")).toContain("w1 (worker) registered");
@@ -312,6 +313,7 @@ describe("ControlBot", () => {
     expect(text("inbox")).toContain("w1 is stalled");
     expect(text("alerts")).toContain("w1 failed: tests red");
     expect(text("alerts")).toContain("Orphan worktree: /r/wt-x (feat/x)");
+    expect(text("alerts")).toContain("An agent's Edit (w1) changed the purpose in ROADMAP.md at /r/ROADMAP.md. Orchid put the file back as it was before the edit");
   });
 
   it("does not repost old events after a restart", async () => {

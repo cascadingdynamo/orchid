@@ -63,9 +63,20 @@ export const ORCHID_REPO = "cascadingdynamo/orchid";
 const MATCHERS: Partial<Record<HookName, string>> = {
   // Every tool: each call is a stream agent's heartbeat, and Bash needs the `orchid run` rule.
   "pre-tool-use": "*",
-  // Read only: it is how agents open pictures (look checks save files that agents then Read). The
-  // owner's replies ride on pre-tool-use, which already runs for every tool.
+  // Read: it is how agents open pictures (look checks save files that agents then Read). The
+  // owner's replies ride on pre-tool-use, which already runs for every tool. The edit tools have
+  // their own group (MORE_GROUPS).
   "post-tool-use": "Read",
+};
+
+/**
+ * Further matcher groups, each starting its hook for every call it matches. post-tool-use for the
+ * edit tools: the check after an edit of a protected file (src/authority/after-edit.ts). No `if`
+ * rule: a path rule matches the name as written, and a link or another spelling of ROADMAP.md
+ * would slip past it.
+ */
+export const MORE_GROUPS: Partial<Record<HookName, string[]>> = {
+  "post-tool-use": ["Edit|Write|MultiEdit|NotebookEdit"],
 };
 
 /** Picture file endings the post-tool-use hook looks at (src/ledger/agent-images.ts). */
@@ -116,7 +127,8 @@ export function mergeHooks(settings: Record<string, unknown>, command: string, a
     const conditions = HOOK_CONDITIONS[name];
     const group: MatcherGroup = { hooks: conditions ? conditions.map((c) => ({ ...handler, if: c })) : [handler] };
     if (MATCHERS[name]) group.matcher = MATCHERS[name];
-    hooks[event] = [...(hooks[event] ?? []), group];
+    const more = (MORE_GROUPS[name] ?? []).map((matcher) => ({ matcher, hooks: [handler] }));
+    hooks[event] = [...(hooks[event] ?? []), group, ...more];
   }
   const out: Record<string, unknown> = { ...settings, hooks };
   if (!Object.keys(hooks).length) delete out.hooks;
