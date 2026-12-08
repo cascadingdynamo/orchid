@@ -327,7 +327,7 @@ export class Supervisor {
       this.ledger.logEvent("sandbox.new_top_level", { paths: added }, "supervisor");
       this.emit("alert", `Something made ${added.join(", ")} at the top of the main checkout while agents ran. Agents cannot write there; check it with git status in ${root}.`);
     }
-    const next = sandboxPlan({ root, config: this.options.config.agentSandbox, base: baseOfCfg(this.options.config), remote: remoteOfCfg(this.options.config), support: { supported: true, missing: [] }, orchidRoot: orchidRoot() });
+    const next = sandboxPlan({ root, config: this.options.config.agentSandbox, base: baseOfCfg(this.options.config), remote: remoteOfCfg(this.options.config), support: { supported: true, missing: [] }, orchidRoot: orchidRoot(), env: this.ownEnv() });
     if (!session?.updateSandbox || JSON.stringify(next.settings) === JSON.stringify(this.sandboxPlan.settings)) return;
     this.sandboxPlan = next;
     try {
@@ -351,6 +351,14 @@ export class Supervisor {
     this.now = options.now ?? Date.now;
     this.apiBudget = options.config.apiBudget ?? { monthlyUsd: 0 };
     this.openAccount();
+  }
+
+  /**
+   * The environment this supervisor resolves Orchid's files from, as accountFor does: the process's
+   * with options.env on top. The sandbox and the permission checks hide what it names (#221).
+   */
+  private ownEnv(): NodeJS.ProcessEnv {
+    return { ...process.env, ...this.options.env };
   }
 
   /**
@@ -602,7 +610,7 @@ export class Supervisor {
       }
     }
     // The OS sandbox (#80): set up for it, or refuse to start agents without it (fail closed).
-    const plan = prepareSandbox(project.paths.root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, this.ledger);
+    const plan = prepareSandbox(project.paths.root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, this.ledger, this.ownEnv());
     this.ledger.setSetting(MODE_SETTING, plan.mode);
     this.sandboxPlan = plan;
     this.rootEntries = new Set(readdirSync(project.paths.root));
@@ -708,7 +716,7 @@ export class Supervisor {
       if (tool === "Bash") await this.refreshSandbox();
       // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
       const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, (err) => this.alertOnce("snapshot", `Orchid could not snapshot ${cwd} before an agent's command: ${err.message}. Every delete asks you until it can.`)) : undefined;
-      const d = decidePermission(tool, asked, { ...ctx, skill, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: this.sandboxPlan?.mode === "restricted" }, config);
+      const d = decidePermission(tool, asked, { ...ctx, skill, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: this.sandboxPlan?.mode === "restricted", env: this.ownEnv() }, config);
       const allowed = (): ToolPermission => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
       if (d.allow) return allowed();
       if (d.ask) {
