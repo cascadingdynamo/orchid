@@ -122,8 +122,10 @@ approval. #inbox gets a notice that needs no answer, naming the failure ("`npm t
 1a2b3c4 (run #42)"), with a Drop button that
 works until work on it starts. Naming a parent, or calling a task a fix (`--lane fix`), is not
 enough: a follow-up without that proof, for another goal, a new feature, unrelated upkeep or
-anything that widens the scope still waits for Promote. The follow-up cap still pauses a parent that
-gathers too many.
+anything that widens the scope still waits for Promote. One red run admits one follow-up: a second
+task citing the same run waits, with "run N already admitted <task>". Nothing is admitted while
+you are reviewing a parent's follow-ups. The follow-up cap still pauses a parent that gathers too
+many. Once admitted, a task's kind, milestone and roadmap section are yours alone to change.
 
 ## The evidence rule
 
@@ -131,9 +133,8 @@ A problem Orchid finds (an agent, the sweep, a gate, a review) becomes a task on
 recorded failure attached: `bug:run:<id>` (a run that failed), `bug:bug#<n>` (a bug class with
 real hits from runs or CI, not an agent's own `orchid bug` reports), or a typed `--repro
 "<command>" --observed "<the wrong result>"`. Without any of these it is recorded as a note: it
-shows in the weekly report and nowhere else. Only a failure an agent could not have produced
-proves the bug, by the same rule as above: red CI Orchid read from the forge on the stream's own
-commits. Anything else, a typed command and output or a run in an agent's shell, is a claim: the
+shows in the weekly report and nowhere else. Only real red CI on the stream's own work proves
+the bug, by the same rule as above: CI Orchid read from the forge, on the stream's own commits. Anything else, a typed command and output or a run in an agent's shell, is a claim: the
 task waits in the inbox under Next release and you decide.
 
 ## Why this, why now, and Not now

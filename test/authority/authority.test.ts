@@ -135,16 +135,16 @@ describe("finding 4: an agent's task serves only what the owner asked for", () =
     }
   });
 
-  it("bug evidence is a failure the agent could not have made, not a claimed command and output or a run in its shell (#314)", () => {
+  it("bug evidence is real red CI on the stream's own work, not a claimed command and output or a run in its shell (#314)", () => {
     const ledger = new Ledger(":memory:");
     const ctx = { root: tempRepo(), config: DEFAULT_CONFIG };
-    const claimed = admitAgentTask(ledger, ctx, { serves: "bug:parser", repro: "npm test", observed: "it failed", wanted: "planned", followUp: false });
+    const claimed = admitAgentTask(ledger, ctx, { serves: "bug:parser", repro: "npm test", observed: "it failed", wanted: "planned", task: "T1", kind: "normal" });
     expect(claimed.status).toBe("inbox");
     // `orchid run test -- false`, or the configured `npm test` failing in the agent's shell: the agent's own doing.
     for (const command of ["false", "npm test"]) {
       const run = ledger.startRun({ command, kind: "test", cwd: "/tmp", commit_sha: "1".repeat(40), clean: true });
       ledger.finishRun(run.id, 1, 10);
-      expect(admitAgentTask(ledger, ctx, { serves: `bug:run:${run.id}`, wanted: "planned", followUp: false }), command).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
+      expect(admitAgentTask(ledger, ctx, { serves: `bug:run:${run.id}`, wanted: "planned", task: "T1", kind: "normal" }), command).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
     }
   });
 });

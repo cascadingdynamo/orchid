@@ -69,10 +69,13 @@ variable or a broken ignored file can force the failure, a hand-written socket c
 its own exit, and an old commit can be checked out first; and `orchid ci sync --sha` recorded
 any red commit the agent named.
 
-So (amended 2026-12-08 after review, #317 class 5, #314) a run proves a failure only when the
-agent could not have produced it: forge CI that Orchid fetched itself. `orchid ci sync` resolves
-the commit to a full id, asks the forge, refuses when the forge reports checks on another commit,
-and marks the run as read from the forge; only that call site sets the mark. The run's stream must
+So (amended 2026-12-08 after review, #317 class 5, #314) a run proves a failure only when it is
+real red CI on the stream's own work: forge CI that Orchid fetched itself. `orchid ci sync` takes
+only a full commit id or a branch named in full (`refs/heads/...`, `refs/remotes/...`), since a
+short name resolves through tags an agent can make; it asks the forge, refuses when the forge
+reports checks on another commit, and marks the run as read from the forge only when every check
+names the commit (GitLab and Gitea statuses name none, so their runs are kept but prove nothing);
+only that call site sets the mark. The run's stream must
 be the parent's, and its commit must be in that stream's branch and not on the default branch. It
 must not be flaky. A local run, configured or not, proves nothing: such a follow-up waits in the
 inbox, which is the safe default. A failure Orchid reproduces in a context it controls (the
@@ -82,6 +85,21 @@ bug-proof path on the one rule. The notice and the CLI line name the evidence, s
 another goal, a feature, a spike, a foundation, unrelated upkeep or a scope expansion still waits
 for Promote. An admitted follow-up logs `task.admitted` and posts a notice in #inbox that needs no
 answer and keeps a Drop button; the follow-up cap still applies.
+
+Amended again after the fourth review (#317): admission must not scale past its evidence, and what
+it read must not change after it. One red run had admitted four unrelated tasks, the fourth after
+the cap question was already open; a `--ref "Foundation: ..."` follow-up was admitted as normal
+work because its kind was worked out after admission; and `task kind` could turn an admitted fix
+into a feature. So:
+
+- one proving run admits at most one follow-up. The runs are claimed in one write transaction; a
+  later task citing the same run (or a bug class proved by it) waits in the inbox with "run N
+  already admitted <task>";
+- nothing is admitted while the parent's follow-up review (the cap question) is open;
+- `task add` works out everything admission reads (the kind included) before it asks, in one place;
+- what admission read (kind, serves, parent) and what it set or derives from (milestone, roadmap
+  section) is frozen for anyone but the owner once `task.admitted` is logged. A guard test checks
+  that every fact admission reads is in that frozen list.
 
 ## Amended 2026-12-08: a goal is accepted with its listed tasks (#286 D1)
 

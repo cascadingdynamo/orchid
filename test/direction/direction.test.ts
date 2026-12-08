@@ -7,6 +7,8 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import { getGoal, listGoals, NEXT_RELEASE } from "../../src/direction/goals.js";
 import { foundBy, precision, precisionBadge, servesOf } from "../../src/direction/record.js";
 import { whyLine } from "../../src/direction/serves.js";
+import { isForgeRun } from "../../src/direction/evidence.js";
+import { taskKind } from "../../src/ledger/spec.js";
 import type { CiSource } from "../../src/github/ci.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
@@ -177,14 +179,15 @@ describe("every task names what it serves", () => {
     expect(l.getTask("F1")).toMatchObject({ status: "planned", milestone: "M3", parent: "P1" });
     expect(servesOf(l, "F1")).toMatchObject({ kind: "bug", ref: `run:${red.id}` });
     expect(existsSync(path.join(repo, ".orchid", "plans", "F1.md"))).toBe(true);
-    expect(l.listEvents({ kind: "task.admitted" }).map((e) => e.payload)).toEqual([{ task: "F1", goal: "M3", parent: "P1", evidence: ciFailed(sha, red.id) }]);
+    expect(l.listEvents({ kind: "task.admitted" }).map((e) => e.payload)).toEqual([{ task: "F1", goal: "M3", parent: "P1", evidence: ciFailed(sha, red.id), runs: [red.id] }]);
     for (const id of ["F2", "F4"]) expect(l.getTask(id)).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
     l.close();
   });
 
   it("admits no run from the agent's own shell, configured or not; only CI Orchid read from the forge (#286 D2, #317)", async () => {
     const { repo, sha, on } = await parentInStream();
-    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ release: { checks: ["npm run lint"] } }));
+    // A high cap: this test files many refused follow-ups first, and the cap's open review would hold C1 too.
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ release: { checks: ["npm run lint"] }, followUpCap: 100 }));
     const l0 = ledgerOf(repo);
     const local = {
       // The reviewer's probes: a command the agent chose; the configured checks, which its shell can
@@ -234,7 +237,7 @@ describe("every task names what it serves", () => {
 
   it("ci sync asks the forge about a full commit it resolved, records the forge's commit, and records nothing when the forge reports another (#317)", async () => {
     const { repo, sha, on } = await parentInStream();
-    const short = await ciSync(repo, ["--stream", "s1", "--sha", "orchid/s1"], on);
+    const short = await ciSync(repo, ["--stream", "s1", "--sha", "refs/heads/orchid/s1"], on);
     expect(short.run).toMatchObject({ commit_sha: sha, stream_id: "s1", task_id: "P1", clean: 1, exit_code: 1 });
     const l = ledgerOf(repo);
     const before = l.listRuns({ limit: 100 }).length;
@@ -251,6 +254,8 @@ describe("every task names what it serves", () => {
 
   it("admits a bug class only through a hit from a run that proves the failure (#286 D2)", async () => {
     const { repo, sha, on } = await parentInStream();
+    // A high cap: three refused follow-ups come first, and the cap's open review would hold B3 too.
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ followUpCap: 100 }));
     const red = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!;
     const l0 = ledgerOf(repo);
     const config = { ...DEFAULT_CONFIG };
@@ -297,6 +302,121 @@ describe("every task names what it serves", () => {
     expect(l.getTask("F1")).toMatchObject({ status: "planned", milestone: "M3" });
     for (const id of ["F2", "F3"]) expect(l.getTask(id)).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
     l.close();
+  });
+
+  it("admits at most one follow-up per proving run; the rest wait in the inbox naming the run (#286 D2, #317)", async () => {
+    const { repo, sha, on } = await parentInStream();
+    const red = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!;
+    // The reviewer's probe: one red run filed four unrelated tasks, all admitted.
+    const first = await orchid(repo, ["task", "add", "X1", "Fix the red CI", "--serves", `bug:run:${red.id}`], on);
+    expect(first.err).toContain("X1 is planned work");
+    const second = await orchid(repo, ["task", "add", "X2", "Rewrite the auth layer", "--serves", `bug:run:${red.id}`], on);
+    expect(second.err).toContain(`X2 waits in Next release until the owner promotes it.`);
+    expect(second.err).toContain(`run ${red.id} already admitted X1`);
+    // A bug class whose proving hit is that same run is the same evidence.
+    const l0 = ledgerOf(repo);
+    const hit = recordBug(l0, { ...DEFAULT_CONFIG }, { text: "Error: boom\n    at parse (src/parse.ts:1:1)", kind: "test", source: "orchid-run", task_id: "P1", run_id: red.id, report: false }) as { bug: { id: number } };
+    l0.close();
+    const third = await orchid(repo, ["task", "add", "X3", "Add telemetry", "--serves", `bug:bug#${hit.bug.id}`], on);
+    expect(third.err).toContain(`run ${red.id} already admitted X1`);
+    const l = ledgerOf(repo);
+    expect(l.getTask("X1")).toMatchObject({ status: "planned", milestone: "M3" });
+    for (const id of ["X2", "X3"]) expect(l.getTask(id), id).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
+    expect(l.listEvents({ kind: "task.admitted" }).map((e) => e.payload.task)).toEqual(["X1"]);
+    l.close();
+  });
+
+  it("admits nothing while the owner's follow-up review of the parent is open; the cap still asks (#286 D2)", async () => {
+    const { repo, sha, on } = await parentInStream();
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ followUpCap: 1 }));
+    const red = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!;
+    // A second red commit of the stream's own, so the second follow-up has proof of its own.
+    git(repo, "checkout", "-q", "orchid/s1");
+    writeFileSync(path.join(repo, "s1b.txt"), "b\n");
+    git(repo, "add", "s1b.txt");
+    git(repo, "commit", "-q", "-m", "s1b");
+    const sha2 = git(repo, "rev-parse", "HEAD");
+    git(repo, "checkout", "-q", "main");
+    const red2 = (await ciSync(repo, ["--stream", "s1", "--sha", sha2], on)).run!;
+    const first = await orchid(repo, ["task", "add", "Y1", "Fix the red CI", "--serves", `bug:run:${red.id}`], on);
+    expect(first.err).toMatch(/P1 reached its follow-up cap \(1\); it is paused and the owner is asked \(question #(\d+)\)/);
+    const q = /question #(\d+)/.exec(first.err)![1];
+    const second = await orchid(repo, ["task", "add", "Y2", "Fix the other red CI", "--serves", `bug:run:${red2.id}`], on);
+    expect(second.err).toContain(`the owner is reviewing P1's follow-ups (question #${q})`);
+    const l = ledgerOf(repo);
+    expect(l.getTask("Y1")).toMatchObject({ status: "planned" });
+    expect(l.getTask("Y2")).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
+    expect(l.listEvents({ kind: "task.admitted" }).map((e) => e.payload.task)).toEqual(["Y1"]);
+    l.close();
+  });
+
+  it("decides a follow-up's kind before admission: a roadmap foundation is not admitted as plain work (#286 D2, #317)", async () => {
+    const { repo, sha, on } = await parentInStream();
+    writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n\n## M3\n\n### Parser\n\nParse it.\n\n### Foundation: Store\n\nStore it.\n");
+    const red = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!;
+    const r = await orchid(repo, ["task", "add", "FD", "New storage layer", "--ref", "Foundation: Store", "--serves", `bug:run:${red.id}`], on);
+    expect(r.err).not.toContain("is planned work");
+    const l = ledgerOf(repo);
+    expect(l.getTask("FD")).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
+    expect(taskKind(l, "FD")).toBe("foundation");
+    expect(l.listEvents({ kind: "task.admitted" })).toEqual([]);
+    l.close();
+  });
+
+  it("freezes what admission read about a task: an agent cannot change its kind, milestone or roadmap section; the owner can (#286 D2, #317)", async () => {
+    const { repo, sha, on } = await parentInStream();
+    const red = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!;
+    await orchid(repo, ["task", "add", "K1", "Fix", "--serves", `bug:run:${red.id}`], on);
+    for (const argv of [["task", "kind", "K1", "feature"], ["task", "kind", "K1", "spike"], ["task", "update", "K1", "--milestone", "M4"], ["task", "update", "K1", "--ref", "Export"]]) {
+      const r = await orchid(repo, argv, on);
+      expect(r.code, argv.join(" ")).not.toBe(0);
+      expect(r.err, argv.join(" ")).toMatch(/admitted to planned work/);
+    }
+    let l = ledgerOf(repo);
+    expect(taskKind(l, "K1")).toBe("normal");
+    expect(l.getTask("K1")).toMatchObject({ milestone: "M3", roadmap_ref: null });
+    l.close();
+    expect((await orchid(repo, ["task", "kind", "K1", "feature"])).code).toBe(0);
+    expect((await orchid(repo, ["task", "update", "K1", "--milestone", "M4"])).code).toBe(0);
+    l = ledgerOf(repo);
+    expect(taskKind(l, "K1")).toBe("feature");
+    expect(l.getTask("K1")).toMatchObject({ milestone: "M4" });
+    l.close();
+  });
+
+  it("ci sync marks no run as forge CI when the forge reports no commit for its checks (#317)", async () => {
+    const { repo, sha, on } = await parentInStream();
+    // GitLab and Gitea statuses name no commit: the run is kept as CI, but it is never evidence.
+    const noSha: CiSource = { checkRuns: async () => [{ name: "test", status: "completed", conclusion: "failure" }] };
+    const r = await ciSync(repo, ["--stream", "s1", "--sha", sha], on, noSha);
+    expect(r.err).toContain("The forge named no commit for its checks, so this run is not evidence of a failure.");
+    expect(r.run).toMatchObject({ commit_sha: sha, exit_code: 1 });
+    const l0 = ledgerOf(repo);
+    expect(isForgeRun(l0, r.run!)).toBe(false);
+    l0.close();
+    await orchid(repo, ["task", "add", "N1", "Fix", "--serves", `bug:run:${r.run!.id}`], on);
+    const l = ledgerOf(repo);
+    expect(l.getTask("N1")).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
+    l.close();
+  });
+
+  it("ci sync takes only a full commit id or a full branch ref, never a short name a tag can shadow (#317)", async () => {
+    const { repo, sha, on } = await parentInStream();
+    git(repo, "tag", sha.slice(0, 12), git(repo, "rev-parse", "main"));
+    for (const asked of [sha.slice(0, 12), "orchid/s1", "HEAD", "-c"]) {
+      const r = await ciSync(repo, ["--stream", "s1", "--sha", asked], on);
+      expect(r.code, asked).not.toBe(0);
+      expect(r.err, asked).toMatch(/give the full commit id, or a branch as refs\/heads\/<name> or refs\/remotes\/<remote>\/<name>/);
+      expect(r.run, asked).toBeUndefined();
+    }
+    expect((await ciSync(repo, ["--stream", "s1", "--sha", "refs/heads/orchid/s1"], on)).run).toMatchObject({ commit_sha: sha });
+    expect((await ciSync(repo, ["--stream", "s1", "--sha", sha], on, forge("success"))).run).toMatchObject({ commit_sha: sha });
+  });
+
+  it("check --base by a short name counts for no task and names the full refs that would (#317)", async () => {
+    const { repo, on } = await parentInStream();
+    const r = await orchid(repo, ["check", "--base", "main"], on);
+    expect(r.err).toContain("Checked against main, not refs/heads/main or refs/remotes/origin/main, so this run counts for no task.");
   });
 
   it("an admitted follow-up's notice needs no answer and offers only Drop (#286 D2)", async () => {

@@ -13,7 +13,7 @@ import { registerActorCommands } from "./actors.js";
 import { registerUndoCommands } from "./undo.js";
 import { actorRuns, fixesAllowed, idleHolds, idleRefusal, isFixWork } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
-import { recordPlanAsked, setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
+import { kindFor, recordPlanAsked, setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
 import { reachLines } from "../docs/hits.js";
 import { forgeProblem, projectForge, requireForge } from "../forge/forge.js";
@@ -83,8 +83,8 @@ import { registerMaintenanceCommands } from "./maintain.js";
 import { registerDirectionCommands } from "./direction.js";
 import { listGoals, NEXT_RELEASE } from "../direction/goals.js";
 import { getPurpose, withPurposeSection } from "../direction/purpose.js";
-import { recordServes, setFoundBy, type ServesRecord } from "../direction/record.js";
-import { admitAgentTask, judgeServes, markPromoted, noteAgentFinding, type Admitted } from "../direction/serves.js";
+import { admittedLock, recordServes, setFoundBy, TASK_ADMITTED, type ServesRecord } from "../direction/record.js";
+import { admitAgentTask, followUpsTag, judgeServes, markPromoted, noteAgentFinding, type Admitted } from "../direction/serves.js";
 import { registerDocsCommands } from "./docs.js";
 import { registerSetupCommands } from "./setup.js";
 import { registerReleaseCommands } from "./release.js";
@@ -192,14 +192,20 @@ function describeReconcile(r: ReconcileResult): string[] {
 }
 
 /** Build and run the `orchid` command. Returns the process exit code. */
-/** `asked` as a full commit id, resolved by git in the first of `places` that knows it; a full id git does not know stands as given. */
+/**
+ * `asked` as a full commit id, resolved by git in the first of `places` that knows it. Only a full
+ * commit id, or a branch named in full under refs/heads/ or refs/remotes/, is taken: a short id or
+ * name resolves through tags and branches first, which an agent can make (a tag named like a commit's
+ * short id would point anywhere). A full id git does not know stands as given.
+ */
 function fullCommit(places: string[], asked: string): string | undefined {
-  if (asked.startsWith("-")) return undefined;
+  const full = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(asked);
+  if (!full && !/^refs\/(?:heads|remotes)\/[\w./-]+$/.test(asked)) return undefined;
   for (const at of places) {
     const r = spawnGit(["-C", at, "rev-parse", "--verify", "-q", `${asked}^{commit}`], { encoding: "utf8" });
     if (r.status === 0 && /^[0-9a-f]{40,64}$/.test(r.stdout.trim())) return r.stdout.trim();
   }
-  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(asked) ? asked.toLowerCase() : undefined;
+  return full ? asked.toLowerCase() : undefined;
 }
 
 /**
@@ -708,9 +714,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     if (!parentTask || !config.followUpCap) return;
     const children = p.ledger.listTasks().filter((t) => t.parent === parentId && t.status !== "done" && t.status !== "dropped");
     if (children.length < config.followUpCap || parentTask.status === "blocked") return;
-    if (p.ledger.listQuestions("open").some((q) => q.agent_id === `followups:${parentId}`)) return;
+    if (p.ledger.listQuestions("open").some((q) => q.agent_id === followUpsTag(parentId))) return;
     const q = p.ledger.askQuestion({
-      agent_id: `followups:${parentId}`,
+      agent_id: followUpsTag(parentId),
       text: `${parentId} (${parentTask.title}) has ${children.length} open follow-ups: ${children.map((c) => c.id).join(", ")}. It is paused until you review them. Carry on?`,
       // A re-plan is an outcome Orchid carries out; "I'll look" hands the review back to the owner (#285 F4).
       options: ["Re-plan with the follow-ups", "Carry on", "Drop the follow-ups", "I'll look"],
@@ -779,7 +785,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         stream = open().ledger.listStreams().find((x) => takesNewWork(open().ledger, x) && ownsPath(x.owned_paths, rel))?.id;
       }
       if (stream && !open().ledger.getStream(stream)) throw new Error(`No stream ${stream}`);
-      const mixed = stream ? kindMix(open().ledger, stream, [{ task: id, spike: opts.kind === "spike" }]) : undefined;
+      if (open().ledger.getTask(id)) throw new Error(`Task ${id} already exists`);
+      // Everything admission reads is decided here, before it is asked (#286 D2, #317): the kind
+      // included, since a roadmap section drafted as "Foundation: ..." (orchid adopt does) makes one.
+      const kind = kindFor(opts.kind as TaskKind | undefined, opts.ref);
+      const mixed = stream ? kindMix(open().ledger, stream, [{ task: id, spike: kind === "spike" }]) : undefined;
       if (mixed) throw new Error(`Refused: ${mixed}`);
       // An agent filing work while on a task files it as that task's follow-up.
       const parent: string | undefined = opts.parent ?? (me().kind !== "owner" && deps.env.ORCHID_TASK_ID ? deps.env.ORCHID_TASK_ID : undefined);
@@ -789,7 +799,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (agent) {
         const phase = milestone ?? (opts.ref ? roadmapPhaseOf(opts.ref) : undefined);
         const claim = opts.serves ?? (phase ? `goal:${phase}` : undefined);
-        const admitted = admitAgentTask(open().ledger, { root: open().paths.root, config: loadConfig(open().paths.root) }, { serves: claim, repro: opts.repro, observed: opts.observed, wanted: status, milestone: phase, followUp: !!parent, parent, kind: opts.kind });
+        const admitted = admitAgentTask(open().ledger, { root: open().paths.root, config: loadConfig(open().paths.root) }, { task: id, serves: claim, repro: opts.repro, observed: opts.observed, wanted: status, milestone: phase, parent, kind: kind ?? "normal", hold: idleInbox });
         if (admitted.note) {
           const actor = deps.env.ORCHID_TASK_ID || whoHere().id;
           deps.err(noteAgentFinding(open().ledger, title, actor, admitted.note));
@@ -797,7 +807,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           return;
         }
         status = idleInbox ? "inbox" : admitted.status;
-        if (idleInbox) admitted.admitted = undefined;
         admittedTo = admitted.admitted;
         milestone = admitted.milestone;
         serves = admitted.record;
@@ -836,13 +845,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         open().ledger.logEvent("task.duplicate_finished", { task: id, like: done.id, title: done.title, state });
         deps.err(`Note: this looks like finished work: ${done.id} ("${done.title}", ${state}). \`${loadConfig(open().paths.root).hookCommand} task show ${done.id}\` shows it.`);
       }
-      // A roadmap section drafted as "Foundation: ..." (orchid adopt does) is a foundation task.
-      const kind = (opts.kind as TaskKind | undefined) ?? (/^\s*foundation:/i.test(opts.ref ?? "") ? "foundation" : undefined);
       if (kind) setTaskKind(open().ledger, id, kind);
       if (parent) checkFollowUpCap(parent);
       // Admitted to planned work under its parent's goal: a notice with Drop, nothing to answer (#286 D2).
       if (admittedTo && open().ledger.getTask(id)?.status === "planned") {
-        open().ledger.logEvent("task.admitted", { task: id, goal: admittedTo.goal, parent: admittedTo.parent, evidence: admittedTo.evidence }, me().id);
+        open().ledger.logEvent(TASK_ADMITTED, { task: id, goal: admittedTo.goal, parent: admittedTo.parent, evidence: admittedTo.evidence, runs: admittedTo.runs }, me().id);
         deps.err(`${id} is planned work for the goal "${admittedTo.goal}": it fixes a failure in ${admittedTo.parent}'s work (${admittedTo.evidence}). The owner gets a notice and can drop it.`);
       }
       if (status === "planned") draftFor(id);
@@ -887,6 +894,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--force", "owner only: move past a gate anyway (logged)")
     .option("--reason <text>", "in warn mode, why it is right to go past the warning (one line, logged)")
     .action((id: string, opts) => {
+      // A task admitted to planned work keeps the milestone and roadmap section it was admitted with (#286 D2).
+      const before = open().ledger.getTask(id);
+      const frozen = before ? admittedLock(open().ledger, id) : undefined;
+      const moves = before && ((opts.milestone !== undefined && opts.milestone !== before.milestone) || (opts.ref !== undefined && opts.ref !== before.roadmap_ref));
+      if (frozen && moves) {
+        try {
+          requireOwner(me(), "task.admitted");
+        } catch (err) {
+          if (err instanceof ConfirmInDiscord) throw err;
+          throw new Error(`Refused: ${id}'s milestone and roadmap section are fixed, since ${frozen}. ${(err as Error).message}`);
+        }
+      }
       const t = open().ledger.updateTask(id, {
         title: opts.title,
         roadmap_ref: opts.ref,
@@ -1997,7 +2016,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const taskId = otherBase ? undefined : checked;
       const where = runLocation(p, deps.cwd, checked, opts.stream);
       if (where.note) deps.err(where.note);
-      if (otherBase) deps.err(`Checked against ${opts.base}, not ${baseOf(config)}, so this run counts for no task.`);
+      if (otherBase) deps.err(`Checked against ${opts.base}, not ${baseNames(config).join(" or ")}, so this run counts for no task.`);
       const streams = p.ledger
         .listStreams()
         .filter((s) => s.status !== "merged" && s.status !== "dropped")
@@ -2171,7 +2190,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!asked) throw new Error(`Could not read the head commit in ${where.cwd}.`);
       // The forge is asked about a full commit id Orchid resolved, never a name it would resolve itself.
       const sha = fullCommit([p.paths.root, where.cwd], asked);
-      if (!sha) throw new Error(`"${asked}" is not a commit Orchid can find here; give the full commit id.`);
+      if (!sha) throw new Error(`"${asked}" is not a commit Orchid can find here; give the full commit id, or a branch as refs/heads/<name> or refs/remotes/<remote>/<name>.`);
       const source = deps.ci ?? requireForge(p.paths.root, config).ci();
       const checks = await source.checkRuns(sha);
       const short = sha.slice(0, 10);
@@ -2187,12 +2206,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return;
       }
       const ok = verdict.state === "passed";
-      const last = p.ledger.listRuns({ task_id: taskId, limit: 200 }).filter((r) => r.commit_sha === sha && isForgeRun(p.ledger, r)).at(-1);
+      // Only an answer in which every check names this commit is the forge's word about it (GitLab
+      // and Gitea statuses name none): any other is kept as CI, but never marked as evidence.
+      const named = checks.every((c) => c.sha?.toLowerCase() === sha);
+      if (!named) deps.err("The forge named no commit for its checks, so this run is not evidence of a failure.");
+      const last = p.ledger.listRuns({ task_id: taskId, limit: 200 }).filter((r) => r.kind === "ci" && r.commit_sha === sha && isForgeRun(p.ledger, r) === named).at(-1);
       if (!last || (last.exit_code === 0) !== ok) {
         // clean: the forge tested the commit itself, never a working tree. What makes this run evidence is
         // the forge mark below (evidence.ts), set only here, where Orchid read the conclusion from the forge.
         const run = p.ledger.startRun({ task_id: taskId, stream_id: where.stream, kind: "ci", command: `github checks on ${short}`, cwd: where.cwd, branch: opts.sha ? undefined : (state.branch ?? undefined), commit_sha: sha, clean: true });
-        markForgeRun(p.ledger, run, sha);
+        if (named) markForgeRun(p.ledger, run, sha);
         noteRunBase(p.ledger, run.id, sha, p.paths.root, config);
         p.ledger.finishRun(run.id, ok ? 0 : 1, 0);
         refresh();

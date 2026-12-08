@@ -5,7 +5,7 @@ import { baseHead, remoteOf, type baseOf } from "../streams/landed.js";
 
 /**
  * The one rule for what proves a failure (#286 D2, #317 class 5, #314): whether a failed run is
- * evidence the agent itself could not have produced. Every path that admits work or accepts bug
+ * real red CI on the stream's own work. Every path that admits work or accepts bug
  * proof calls `failureEvidence` here, and nothing else reads a run as proof (a guard test holds
  * this).
  *
@@ -15,8 +15,8 @@ import { baseHead, remoteOf, type baseOf } from "../streams/landed.js";
  * even of a configured check on a clean tree, proves nothing. What counts:
  *
  * - a forge CI run Orchid fetched itself: `orchid ci sync` asked the forge for the checks on a
- *   full commit id and read the conclusion from the forge's answer, and only that call site marks
- *   the run (`markForgeRun`). A `ci` run without the mark, whatever its command or log, is not one.
+ *   full commit id, every check in the forge's answer named that commit, and it read the conclusion
+ *   from that answer; only that call site marks the run (`markForgeRun`). A `ci` run without the mark, whatever its command or log, is not one.
  *
  * And always:
  *
@@ -117,7 +117,7 @@ export function describeFailure(r: Run): string {
 export type FailureProof =
   /** It proves a failure: the run(s) that show it, newest last. */
   | { proven: true; runs: Run[]; evidence: string }
-  /** A real failure was recorded, but nothing the agent could not have made: the owner decides. */
+  /** A real failure was recorded, but not real red CI on the stream's own work: the owner decides. */
   | { proven: false; failed: true; why: string; repro?: string; observed?: string }
   /** No failure at all: no such run, a run that passed, a bug class with no hits (`why`), or no run or bug named (`why` empty). */
   | { proven: false; failed: false; why: string };
