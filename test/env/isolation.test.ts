@@ -5,7 +5,9 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { orchidEnvFile } from "../../src/setup/env.js";
 import { userReleaseFile } from "../../src/release/omit.js";
-import { canonical, GIT_CONFIG, isolateEnv, isProtected, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, REAL_TMP_VAR, SANDBOX_VAR, tempSpaceProblem } from "../global-setup.js";
+import { agentSocketPath } from "../../src/daemon/rpc.js";
+import { canonical, deepestSocket, GIT_CONFIG, isolateEnv, isProtected, longestTemp, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, REAL_TMP_VAR, SANDBOX_TEMP, SANDBOX_VAR, SOCKET_TAIL, socketPathMax, suiteTemp, tempSpaceProblem } from "../global-setup.js";
+import { tempDir, tempRepo } from "../helpers.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
 const temps: string[] = [];
@@ -36,7 +38,7 @@ describe("isolateEnv and protectedPaths", () => {
     const sandbox = temp();
     const env: NodeJS.ProcessEnv = { TMPDIR: "/real-tmp", TMP: "/real-tmp", TEMP: "/real-tmp", HOME: "/home/u" };
     isolateEnv(env, sandbox);
-    for (const k of ["TMPDIR", "TMP", "TEMP"]) expect(env[k], k).toBe(path.join(sandbox, "tmp"));
+    for (const k of ["TMPDIR", "TMP", "TEMP"]) expect(env[k], k).toBe(path.join(sandbox, SANDBOX_TEMP));
     expect(existsSync(env.TMPDIR!)).toBe(true);
   });
 
@@ -56,7 +58,7 @@ describe("isolateEnv and protectedPaths", () => {
     const mb = 1024 * 1024;
     expect(tempSpaceProblem("/t", 256, { bavail: 300, bsize: mb })).toBeUndefined();
     expect(tempSpaceProblem("/t", 256, { bavail: 200, bsize: mb })).toBe(
-      `The temp folder /t has 200 MB free, and the test suite needs about 256 MB there. Free some space in it (tsx's cache, ${path.join("/t", "tsx-*")}, can go), or point TMPDIR at a folder with room.`,
+      `The temp folder /t has 200 MB free, and the test suite needs about 256 MB there. Free some space in it (tsx's cache, ${path.join("/t", "tsx-*")}, can go), or point TMPDIR at a folder with room whose path is at most ${longestTemp()} characters (a longer one is passed over for /tmp, to keep socket paths short).`,
     );
   });
 
@@ -115,7 +117,7 @@ describe("where a run makes its sandbox", () => {
     temps.push(sandbox);
     expect(path.dirname(sandbox)).toBe(realpathSync.native(real));
     // Its TMPDIR points inside the sandbox, but the next fresh run still goes beside it.
-    expect(env.TMPDIR).toBe(path.join(sandbox, "tmp"));
+    expect(env.TMPDIR).toBe(path.join(sandbox, SANDBOX_TEMP));
     expect(env[REAL_TMP_VAR]).toBe(real);
     const next = prepare(env, true);
     temps.push(next);
@@ -126,7 +128,40 @@ describe("where a run makes its sandbox", () => {
     const env: NodeJS.ProcessEnv = { HOME: "/real-home" };
     const sandbox = prepare(env, true);
     temps.push(sandbox);
-    expect(env[REAL_TMP_VAR]).toBe(os.tmpdir());
+    expect(env[REAL_TMP_VAR]).toBe(suiteTemp(os.tmpdir()));
+  });
+});
+
+describe("socket paths under the suite's temp layout", () => {
+  // macOS's TMPDIR, 49 characters: /var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/. Its real
+  // path, which the sandbox takes, has /private in front: 56. /tmp is really /private/tmp there.
+  const macTmp = "/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T";
+
+  it("fits the deepest test socket in macOS's 103 bytes, passing a long TMPDIR over for /tmp", () => {
+    expect(socketPathMax("darwin")).toBe(103);
+    expect(suiteTemp(macTmp, "darwin")).toBe("/tmp");
+    expect(Buffer.byteLength(deepestSocket("/private/tmp"))).toBeLessThanOrEqual(103);
+    // The longest TMPDIR kept: its deepest socket fits with no byte to spare, one more does not.
+    const longest = "/" + "d".repeat(longestTemp("darwin") - 1);
+    expect(suiteTemp(longest, "darwin")).toBe(longest);
+    expect(Buffer.byteLength(deepestSocket(longest))).toBe(103);
+    expect(suiteTemp(longest + "d", "darwin")).toBe("/tmp");
+  });
+
+  it("keeps a Linux TMPDIR of up to 50 characters, and Windows's always (named pipes, not files)", () => {
+    expect(longestTemp("linux")).toBe(50);
+    expect(Buffer.byteLength(deepestSocket("/" + "d".repeat(49)))).toBe(107);
+    expect(suiteTemp("C:\\Users\\" + "d".repeat(200), "win32")).toBe("C:\\Users\\" + "d".repeat(200));
+  });
+
+  it.skipIf(process.platform === "win32")("leaves every socket a test makes within SOCKET_TAIL of its temp folder", () => {
+    // tempRepo()'s project socket, and sandbox-bwrap.test.ts's session sockets.
+    const repo = tempRepo();
+    const dir = path.dirname(repo);
+    const tails = [path.relative(dir, agentSocketPath(repo)), path.join("code", "proj", ".orchid", "run", "A.sock")];
+    for (const tail of tails) expect(Buffer.byteLength(tail) + 1, tail).toBeLessThanOrEqual(SOCKET_TAIL);
+    // And in this run, a test's folder leaves that room.
+    expect(Buffer.byteLength(tempDir()) + SOCKET_TAIL).toBeLessThanOrEqual(socketPathMax());
   });
 });
 

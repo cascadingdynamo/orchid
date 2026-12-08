@@ -7,6 +7,7 @@ import { JobQueue } from "../src/jobs/queue.js";
 import { Ledger, type Agent, type LedgerOptions } from "../src/ledger/ledger.js";
 import { Project, projectPaths } from "../src/ledger/project.js";
 import { recordSelfCheck } from "../src/ledger/selfcheck.js";
+import { TEMP_PREFIX } from "./global-setup.js";
 import { closeDatabasesUnder } from "./open-databases.js";
 import type { Liveness, SessionProbe } from "../src/ledger/reconcile.js";
 
@@ -38,11 +39,13 @@ export function onCleanup(fn: () => void | Promise<void>): void {
 }
 
 /**
- * A fresh folder, removed after the test. Its path is the one spelling the OS reports
- * (`realpathSync.native`): on Windows TEMP is often an 8.3 short name (`RUNNER~1`) that git and
- * Orchid report in long form, so a test comparing against `path.join(dir, ...)` needs the long one.
+ * A fresh folder in the suite's temp folder, removed after the test. Its path is the one spelling
+ * the OS reports (`realpathSync.native`): on Windows TEMP is often an 8.3 short name (`RUNNER~1`)
+ * that git and Orchid report in long form, so a test comparing against `path.join(dir, ...)` needs
+ * the long one. The default prefix is short because a socket below it must fit in 103 bytes
+ * (SOCKET_TAIL in test/global-setup.ts).
  */
-export function tempDir(prefix = "orchid-test-"): string {
+export function tempDir(prefix = TEMP_PREFIX): string {
   const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), prefix)));
   cleanups.push(() => removeDir(dir));
   return dir;

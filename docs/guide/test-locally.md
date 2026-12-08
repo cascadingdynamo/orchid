@@ -8,9 +8,14 @@ turns items 1 to 5 into tasks, and phase 13 holds item 6's GitLab and Codeberg r
 
 `npm test` needs 256 MB free in the temp folder (`/tmp`, or `%TEMP%` on Windows) and stops
 before any test runs when there is less. A full run uses about 12 MB at its peak; the rest is
-headroom. If `/tmp` is a small tmpfs, point the suite at a folder with room:
-`mkdir -p ~/tmp-orchid && TMPDIR=~/tmp-orchid npm test` (set `TEMP` and `TMP` on Windows). Each
-run keeps its files in one `orchid-test-state-*` folder there and removes it at the end.
+headroom. If `/tmp` is a small tmpfs, point the suite at a folder with room and a short path:
+`mkdir -p ~/tmp-orchid && TMPDIR=~/tmp-orchid npm test` (set `TEMP` and `TMP` on Windows). Tests
+make Unix sockets below that folder, and a socket's path holds at most 103 bytes on macOS (107 on
+Linux), so a TMPDIR whose real path is longer than 46 characters on macOS (50 on Linux) is passed
+over for `/tmp`. macOS's own TMPDIR is longer, so there the suite uses `/tmp`. Each run keeps its files in
+one `orchid-t-*` folder and removes it at the end. A run that includes `test/env/isolation.test.ts`
+starts a second, smaller run of the suite, so a second `orchid-t-*` folder appears beside the first
+for a few seconds.
 
 1. **Discord (phases 1 and 5).** Run `orchid setup --discord` (see [Discord](discord.md)),
    then `orchid supervise`, and try every slash command, a question button, and a task post.
