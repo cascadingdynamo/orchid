@@ -696,14 +696,15 @@ describe("a tar anywhere in the file is found and read strictly (#224 fourth rev
   const data = Buffer.from("[remote]\n url = x\n");
   const unreadable = /is not a tar Orchid can read/;
 
-  it("refuses junk before the first header, aligned or not (T1, T3)", () => {
+  it("refuses junk blocks before the first header (T1); an unaligned stub no tool unpacks is a plain file, raw-scanned (T3)", () => {
     const readme = Buffer.alloc(512, 0x20);
     readme.write("hello this is a readme\n");
     expect(artifactProblem("T1.tar", Buffer.concat([readme, tar({ ".git/config": data })]))).toMatch(unreadable);
     expect(artifactProblem("T1.txt", Buffer.concat([readme, tar({ "a.txt": "fine" })]))).toMatch(unreadable);
     const stub = Buffer.alloc(100, 0x23);
     stub.write("#!/bin/sh\n");
-    expect(artifactProblem("T3.tar", Buffer.concat([stub, tar({ ".git/config": data })]))).toMatch(unreadable);
+    expect(artifactProblem("T3.tar", Buffer.concat([stub, tar({ ".git/config": data })]))).toBeUndefined();
+    expect(artifactProblem("T3.tar", Buffer.concat([stub, tar({ "a.txt": FAKE.key })]))).toMatch(/T3\.tar contains what looks like a private key/);
     expect(artifactProblem("T1.tgz", gzipSync(Buffer.concat([readme, tar({ ".git/config": data })])))).toMatch(unreadable);
   });
 
@@ -743,5 +744,36 @@ describe("a tar anywhere in the file is found and read strictly (#224 fourth rev
       ["logo.png", Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), random.subarray(0, 4000)])],
     ];
     for (const [name, bytes] of files) expect(artifactProblem(name, bytes), name).toBeUndefined();
+  });
+});
+
+
+describe("tar headers are looked for in 512-byte blocks only (#224 fifth review)", () => {
+  const data = Buffer.from("[remote]\n url = x\n");
+  const unreadable = /is not a tar Orchid can read/;
+  const v7 = (size: Buffer) => {
+    const h = tarHead(".git/config", "0", data);
+    h.fill(0, 257, 265);
+    size.copy(h, 124);
+    return tarOf(tarSum(h));
+  };
+
+  it("finds a v7 header by its checksum whatever its size field, and refuses what it cannot read (T4, T5)", () => {
+    const b256 = Buffer.alloc(12);
+    b256[0] = 0x80;
+    b256.writeUInt32BE(data.length, 8);
+    expect(artifactProblem("T4.tar", v7(b256))).toMatch(unreadable);
+    expect(artifactProblem("T5.tar", v7(Buffer.alloc(12)))).toMatch(unreadable);
+    expect(artifactProblem("T4.tgz", gzipSync(v7(b256)))).toMatch(unreadable);
+  });
+
+  it("leaves ustar text at an unaligned offset alone, plain or in a zip", () => {
+    const text = Buffer.concat([Buffer.alloc(300, 0x78), Buffer.from("the magic is ustar\0 at 257\n", "latin1")]);
+    expect(artifactProblem("notes.txt", text)).toBeUndefined();
+    expect(artifactProblem("notes.zip", zip({ "notes.txt": text }))).toBeUndefined();
+    const binary = Buffer.alloc(40_000, 0x90);
+    binary.write("ustar\0", 12_345, "latin1");
+    binary.write("ustar  \0", 30_001, "latin1");
+    expect(artifactProblem("tool.bin", binary)).toBeUndefined();
   });
 });
