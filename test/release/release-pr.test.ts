@@ -269,7 +269,7 @@ describe("a release through a PR where main is protected", () => {
     w.ci.set(git(w.repo, "rev-parse", "HEAD"), "success");
     const res = await w.orchid("release");
     expect(res.code).not.toBe(0);
-    expect(res.err).toContain(`origin already has a branch release/v0.1.0 with no PR, and Orchid won't reuse it: its head, `);
+    expect(res.err).toContain(`origin already has a branch release/v0.1.0 with no PR, and Orchid won't reuse it: the branch's head, `);
     expect(res.err).toContain(`is built on an older main (${old.slice(0, 7)})`);
     expect(res.err).toContain("Delete the branch on the forge, then rerun.");
     expect(w.pulls.prs).toHaveLength(0);
@@ -286,6 +286,25 @@ describe("a release through a PR where main is protected", () => {
     expect(res.code).not.toBe(0);
     expect(res.err).toContain("Orchid could not fetch release/v0.1.0 from origin to compare PR #100's head, 0123456, with the release commit it would make. Rerun once origin is reachable.");
     expect(res.err).not.toMatch(/delete the branch|Close the PR|0 parents/i);
+    expect(pendingReleases(w.ledger())).toEqual([]);
+  });
+
+  it("when the branch was fetched but the PR's head can't be read, says it could not read it and to rerun, not to delete anything (#195)", async () => {
+    const w = world();
+    await w.orchid("release");
+    w.ledger().setSetting("release.pending", "[]");
+    expect(git(w.remote, "rev-parse", "refs/heads/release/v0.1.0")).toMatch(/^[0-9a-f]{40}$/);
+    // The forge reports a head the fetched branch does not hold (the branch moved after the PR was read).
+    const ghost = "fedcba9876543210fedcba9876543210fedcba98";
+    const find = w.pulls.find.bind(w.pulls);
+    w.pulls.find = async (branch) => {
+      const pr = await find(branch);
+      return pr ? { ...pr, headSha: ghost } : pr;
+    };
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain("Orchid fetched release/v0.1.0 from origin but could not read PR #100's head, fedcba9, to compare it with the release commit it would make.");
+    expect(res.err).not.toMatch(/could not fetch|delete the branch|Close the PR|0 parents/i);
     expect(pendingReleases(w.ledger())).toEqual([]);
   });
 

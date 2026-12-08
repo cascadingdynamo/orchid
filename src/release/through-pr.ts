@@ -141,7 +141,7 @@ export async function openReleasePr(o: OpenReleasePr): Promise<PullRequestInfo &
   if (pr) {
     // An open PR left by a run that stopped before recording it is taken over, not opened twice.
     const differs = releaseDifference(o, branch, built, pr.headSha!, from);
-    if (differs === UNREADABLE) throw new Error(unreadable(o, branch, `PR #${pr.number}'s head, ${pr.headSha!.slice(0, 7)},`));
+    if (differs === UNFETCHED || differs === UNREAD) throw new Error(unreadable(o, branch, differs, `PR #${pr.number}'s head, ${pr.headSha!.slice(0, 7)}`));
     if (differs) throw new Error(`PR #${pr.number} from ${branch} can't be taken over: its head, ${pr.headSha!.slice(0, 7)}, ${differs}. Close the PR and delete the branch, then rerun.`);
     headSha = pr.headSha!;
   } else {
@@ -150,8 +150,8 @@ export async function openReleasePr(o: OpenReleasePr): Promise<PullRequestInfo &
       // Left by a run that pushed and stopped before opening the PR: the same release commit is
       // reused; anything else is not Orchid's to overwrite.
       const differs = releaseDifference(o, branch, built, tip, from);
-      if (differs === UNREADABLE) throw new Error(unreadable(o, branch, `its head, ${tip.slice(0, 7)},`));
-      if (differs) throw new Error(`${config.remote} already has a branch ${branch} with no PR, and Orchid won't reuse it: its head, ${tip.slice(0, 7)}, ${differs}. Delete the branch on the forge, then rerun.`);
+      if (differs === UNFETCHED || differs === UNREAD) throw new Error(unreadable(o, branch, differs, `the branch's head, ${tip.slice(0, 7)}`));
+      if (differs) throw new Error(`${config.remote} already has a branch ${branch} with no PR, and Orchid won't reuse it: the branch's head, ${tip.slice(0, 7)}, ${differs}. Delete the branch on the forge, then rerun.`);
       headSha = tip;
     } else if (!tip) {
       const pushed = run(shell, root, ["push", "-q", config.remote, `${built}:refs/heads/${branch}`]);
@@ -167,32 +167,35 @@ export async function openReleasePr(o: OpenReleasePr): Promise<PullRequestInfo &
   return { ...pr, headSha };
 }
 
-/** Orchid could not fetch the release branch, or read the commit it names, to compare it. */
-const UNREADABLE = Symbol("unreadable");
+/** Orchid could not fetch the release branch to compare it. */
+const UNFETCHED = Symbol("unfetched");
+/** Orchid fetched the release branch but could not read the commit the PR or remote names. */
+const UNREAD = Symbol("unread");
 
 /** A comparison that could not be made: nothing is wrong with the branch yet, so nothing is to be deleted. */
-function unreadable(o: OpenReleasePr, branch: string, what: string): string {
+function unreadable(o: OpenReleasePr, branch: string, why: typeof UNFETCHED | typeof UNREAD, what: string): string {
   const remote = o.config.remote;
-  return `Orchid could not fetch ${branch} from ${remote} to compare ${what} with the release commit it would make. Rerun once ${remote} is reachable.`;
+  if (why === UNFETCHED) return `Orchid could not fetch ${branch} from ${remote} to compare ${what}, with the release commit it would make. Rerun once ${remote} is reachable.`;
+  return `Orchid fetched ${branch} from ${remote} but could not read ${what}, to compare it with the release commit it would make. The branch may have moved since the head was read: rerun to compare again.`;
 }
 
 /**
  * How `candidate`, on the remote's `branch`, differs from the release commit `built` (the same
  * tree on `from` as its only parent), as a phrase that follows "its head, <sha>,"; undefined when
- * it is that commit; UNREADABLE when the branch could not be fetched or the commit read. The
+ * it is that commit; UNFETCHED when the branch could not be fetched, UNREAD when the commit could not be read. The
  * parent is checked before the tree: when main has moved on since the PR was opened, the tree
  * differs too, and the older base is the cause to name (#195).
  */
-function releaseDifference(o: OpenReleasePr, branch: string, built: string, candidate: string, from: string): string | typeof UNREADABLE | undefined {
+function releaseDifference(o: OpenReleasePr, branch: string, built: string, candidate: string, from: string): string | typeof UNFETCHED | typeof UNREAD | undefined {
   const { root, shell, config } = o;
   if (candidate === built) return undefined;
   const short = (sha: string) => sha.slice(0, 7);
   const base = config.branch;
-  if (!run(shell, root, ["fetch", "-q", config.remote, `refs/heads/${branch}`]).ok) return UNREADABLE;
+  if (!run(shell, root, ["fetch", "-q", config.remote, `refs/heads/${branch}`]).ok) return UNFETCHED;
   const listed = run(shell, root, ["rev-parse", "--verify", "--quiet", `${candidate}^{commit}`]);
-  if (!listed.ok) return UNREADABLE;
+  if (!listed.ok) return UNREAD;
   const parents = run(shell, root, ["rev-parse", `${candidate}^@`]);
-  if (!parents.ok) return UNREADABLE;
+  if (!parents.ok) return UNREAD;
   const list = parents.out.split("\n").filter(Boolean);
   if (list.length !== 1) return `is a commit with ${list.length} parents; the release commit Orchid makes has one, ${base} at ${short(from)}`;
   const parent = list[0]!;
