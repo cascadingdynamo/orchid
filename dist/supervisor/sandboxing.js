@@ -26,6 +26,20 @@ export function prepareSandbox(root, config, support, ledger, env = process.env)
     // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
     return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
 }
+/**
+ * One worker session's sandbox (#106): it writes only its own place, cache and temp folder, and of
+ * the daemon's sockets reaches only its own. The folders it writes are made first (bubblewrap
+ * ignores a missing allowWrite path).
+ */
+export function workerSandbox(root, config, support, session, env = process.env) {
+    const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, session });
+    if (plan.mode !== "refused")
+        for (const d of plan.mkdirs)
+            mkdirSync(d, { recursive: true });
+    if (plan.mode === "restricted")
+        mkdirSync(session.tmp, { recursive: true });
+    return plan;
+}
 /** Snapshot an agent's place before its command and say what is uncommitted there. Fails closed. */
 /** Tools that can change files: before each, every agent place is snapshotted. */
 export const WRITING_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"];

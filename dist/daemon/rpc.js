@@ -36,6 +36,17 @@ export function agentSocketPath(root) {
         return `\\\\.\\pipe\\orchid-agent-${createHash("sha256").update(path.resolve(root)).digest("hex").slice(0, 16)}`;
     return path.join(root, ".orchid", "run", "agent.sock");
 }
+/**
+ * Where the daemon listens for one worker session (#106): `<root>/.orchid/run/w-<agent>.sock`, bound
+ * to that worker, and the only socket its sandbox shows. On Windows a named pipe per worker, which
+ * is not a boundary: any process of the owner's user can open any pipe (docs/guide/sandbox.md).
+ */
+export function workerSocketPath(root, agent) {
+    const name = agent.replace(/[^A-Za-z0-9_.-]/g, "_");
+    if (process.platform === "win32")
+        return `${agentSocketPath(root)}-${name}`;
+    return path.join(root, ".orchid", "run", `w-${name}.sock`);
+}
 /** A worker with no name: the most an unbound socket, or a bound one whose session is unknown, grants. */
 const NAMELESS_WORKER = { role: "worker" };
 /**
