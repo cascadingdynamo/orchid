@@ -14,11 +14,14 @@ export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
  * Rules 1-3 of #103 (docs/decisions/2026-12-07-mechanisms-earn-their-place.md). The implementer
  * brief (plugin/agents/implementer.md) states the same lines; a test keeps the two in step.
  */
-export const MECHANISM_RULES = [
-  "A mechanism needs evidence: add no new check, warning, gate or guard without a reproduced failure that cost something, or the owner asking for it.",
-  "When a change fixes a mechanism added in the last 14 days, add no layer on top: ask the owner one question (simplify it, remove it, or keep it and add the fix) with your recommended answer.",
-  "Boundaries over parsing: prefer one enforced boundary (sandbox, ref permissions, snapshots) to several parsers. A new mechanism names what it replaces or retires, if anything.",
-];
+export function mechanismRules(cmd = "orchid"): string[] {
+  return [
+    "A mechanism needs evidence: add no new check, warning, gate or guard without a reproduced failure that cost something, or the owner asking for it.",
+    "When a change fixes a mechanism added in the last 14 days, add no layer on top: ask the owner one question with your recommended answer " +
+      `(\`${cmd} question ask "..." --type choose --options simplify,remove,keep --recommend <one> --why "..."\`; keep means keep it and add the fix).`,
+    "Boundaries over parsing: prefer one enforced boundary (sandbox, ref permissions, snapshots) to several parsers. A new mechanism names what it replaces or retires, if anything.",
+  ];
+}
 
 function landing(cmd: string, viaPr: boolean): string {
   if (!viaPr) return `Mark a stream merged with \`${cmd} stream update <s> --status merged\`.`;
@@ -84,7 +87,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     "  issue before it is planned and re-checks it on main before it closes, and `orchid:blind-reviewer` reviews each landed",
     `  stream from \`${cmd} review brief <stream>\` alone; \`${cmd} next\` says when. Never give them the author's notes or plan.`,
     "- Mechanisms earn their place (docs/decisions/2026-12-07-mechanisms-earn-their-place.md):",
-    ...MECHANISM_RULES.map((r) => `  - ${r}`),
+    ...mechanismRules(cmd).map((r) => `  - ${r}`),
     "- A request for a feature is a need, not a design. Add it with `--kind feature` (a large task gets the same):",
     "  its plan carries a spec (Problem, Extends, Acceptance criteria AC1..., Non-goals, Assumed reading, Easier",
     `  next time; \`${cmd} spec template\`). Search for what exists to extend first. When the request can be read two`,

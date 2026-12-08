@@ -1,10 +1,10 @@
 # Building well
 
-<!-- orchid:description Specs for features, the warn-mode standard, modularity and comment checks, and lean doc retrieval. -->
+<!-- orchid:description Specs for features, mechanisms earn their place, the warn-mode standard, modularity and comment checks, and lean doc retrieval. -->
 
 How Orchid turns feature requests into proper implementations, keeps the code easy to change,
-and keeps agents' context lean. Every rule here but one is checked in code (the exception says
-why); the gates are in [quality](quality.md).
+and keeps agents' context lean. Every rule here is checked in code, except "Mechanisms earn their
+place", which agents follow from their instructions; the gates are in [quality](quality.md).
 
 ## Specs for features
 

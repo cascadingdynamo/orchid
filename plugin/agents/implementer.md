@@ -33,7 +33,8 @@ Mechanisms earn their place (docs/decisions/2026-12-07-mechanisms-earn-their-pla
 - A mechanism needs evidence: add no new check, warning, gate or guard without a reproduced
   failure that cost something, or the owner asking for it.
 - When a change fixes a mechanism added in the last 14 days, add no layer on top: ask the owner
-  one question (simplify it, remove it, or keep it and add the fix) with your recommended answer.
+  one question with your recommended answer (`orchid question ask "..." --type choose --options
+  simplify,remove,keep --recommend <one> --why "..."`; keep means keep it and add the fix).
 - Boundaries over parsing: prefer one enforced boundary (sandbox, ref permissions, snapshots) to
   several parsers. A new mechanism names what it replaces or retires, if anything.
 
