@@ -31,7 +31,7 @@ import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
 import { actorRuns, idleHolds, idleRefusal, idleState, isFixWork, isIdle, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, type PausedWork } from "../actors/index.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, StartOptions, ToolPermission, UsageLimitInfo } from "./session.js";
-import { skillNameOf } from "../skills/skills.js";
+import { loadProblems, readLoaded, saveLoaded, skillNameOf } from "../skills/skills.js";
 import { approve, backupTick, before, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 import type { SandboxPlan } from "../authority/index.js";
@@ -149,6 +149,8 @@ export const WAIT_FOR_RESET = "Wait for the reset";
 const LIMIT_KEY = "usage.limit";
 /** The last halt chat was told, so a restart does not post it again. Replaces sandbox.alerted (#111). */
 const HALT_KEY = "halt.alerted";
+/** The MCP and plugin problems last told, so the next session with the same ones says nothing (#266). */
+const LOAD_PROBLEMS_KEY = "session.loaded.told";
 /** The API budget stop chat was told, so a restart does not post it again (#142). */
 const BUDGET_KEY = "budget.alerted";
 
@@ -332,7 +334,7 @@ export class Supervisor {
       this.ledger.logEvent("sandbox.new_top_level", { paths: added }, "supervisor");
       this.emit("alert", `Something made ${added.join(", ")} at the top of the main checkout while agents ran. Agents cannot write there; check it with git status in ${root}.`);
     }
-    const next = sandboxPlan({ root, config: this.options.config.agentSandbox, base: baseOfCfg(this.options.config), remote: remoteOfCfg(this.options.config), support: { supported: true, missing: [] }, orchidRoot: orchidRoot(), env: this.ownEnv() });
+    const next = sandboxPlan({ root, config: this.options.config.agentSandbox, base: baseOfCfg(this.options.config), remote: remoteOfCfg(this.options.config), support: { supported: true, missing: [] }, orchidRoot: orchidRoot(), env: this.ownEnv(), plugins: readLoaded(this.ledger)?.plugins.map((p) => p.path) });
     if (!session?.updateSandbox || JSON.stringify(next.settings) === JSON.stringify(this.sandboxPlan.settings)) return;
     this.sandboxPlan = next;
     try {
@@ -746,6 +748,20 @@ export class Supervisor {
   }
 
   /**
+   * What the session loaded (#266): saved for \`orchid skills\`, the sandbox's plugin folders and doctor;
+   * MCP servers that failed and plugins that did not load cleanly are told once per change, not per session.
+   */
+  private noteLoaded(loaded: NonNullable<Extract<SessionEvent, { type: "init" }>["loaded"]>): void {
+    if (!this.sessionId) return;
+    saveLoaded(this.ledger, { session: this.sessionId, at: new Date(this.now()).toISOString(), ...loaded });
+    const problems = loadProblems(loaded);
+    const key = JSON.stringify(problems);
+    if (this.ledger.getSetting(LOAD_PROBLEMS_KEY) === key) return;
+    this.ledger.setSetting(LOAD_PROBLEMS_KEY, key);
+    if (problems.length) this.emit("alert", `The session loaded with problems: ${problems.join("; ")}. Skills that use them will not work fully; \`orchid doctor\` lists them.`);
+  }
+
+  /**
    * A command failed on a path the sandbox hides (#264): the agent hears that the file may exist, and
    * the owner's log records it, with one alert per hidden folder. Without this a skill's hidden script
    * reads as "not installed".
@@ -782,6 +798,7 @@ export class Supervisor {
     switch (event.type) {
       case "init":
         if (event.claudeVersion) this.noteClaudeVersion(event.claudeVersion);
+        if (event.loaded) this.noteLoaded(event.loaded);
         break;
       case "text":
         this.lastText = event.text;

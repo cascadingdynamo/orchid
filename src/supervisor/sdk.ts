@@ -95,6 +95,25 @@ function sessionHooks(options: StartOptions): Partial<Record<HookEvent, HookCall
   return hooks;
 }
 
+/** Display text from Claude Code, made safe to store and show: no control characters, bounded. */
+const clean = (v: unknown, max = 300) => String(v ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").slice(0, max);
+
+/**
+ * What a session loaded, from its init message (#266), checked against SDK 0.3.336's SDKSystemMessage:
+ * `skills` (names as the Skill tool takes them), `plugins` (name, path), `mcp_servers` (name, status)
+ * and `plugin_errors` (plugin, type, message; absent when there are none). The issue called these
+ * plugin warnings. Only names, paths and statuses are kept: never a server's config.
+ */
+export function loadedFromInit(message: { skills?: unknown; plugins?: unknown; mcp_servers?: unknown; plugin_errors?: unknown }): NonNullable<Extract<SessionEvent, { type: "init" }>["loaded"]> {
+  const list = <T>(v: unknown) => (Array.isArray(v) ? (v as T[]) : []);
+  return {
+    skills: list<unknown>(message.skills).map((n) => clean(n, 200)).filter(Boolean),
+    plugins: list<{ name?: unknown; path?: unknown }>(message.plugins).map((p) => ({ name: clean(p?.name, 200), path: clean(p?.path, 1000) })).filter((p) => p.name),
+    mcpServers: list<{ name?: unknown; status?: unknown }>(message.mcp_servers).map((m) => ({ name: clean(m?.name, 200), status: clean(m?.status, 40) })).filter((m) => m.name),
+    pluginErrors: list<{ plugin?: unknown; type?: unknown; message?: unknown }>(message.plugin_errors).map((e) => ({ plugin: clean(e?.plugin, 200), type: clean(e?.type, 60), message: clean(e?.message) })),
+  };
+}
+
 /** A Bash result's text: its stdout and stderr when it has them (Claude Code's shape), else the value as JSON. */
 function bashOutput(response: unknown): string {
   if (typeof response === "string") return response;
@@ -143,7 +162,7 @@ class SdkSession implements OrchestratorSession {
   private translate(message: SDKMessage): void {
     switch (message.type) {
       case "system":
-        if (message.subtype === "init") this.output.push({ type: "init", sessionId: message.session_id, claudeVersion: message.claude_code_version });
+        if (message.subtype === "init") this.output.push({ type: "init", sessionId: message.session_id, claudeVersion: message.claude_code_version, loaded: loadedFromInit(message) });
         else if (message.subtype === "compact_boundary") {
           this.output.push({
             type: "compacted",

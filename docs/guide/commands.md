@@ -179,7 +179,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid actors`: What acts on its own: every autonomous part, its switch in orchid.config.json, and whether it runs now.
 - `orchid undo <id>`: Put back what an approved destructive command changed: the files of its agent's place and the branches and tags it moved. The id is the approval question's number.
 - `orchid restore`: Put a worktree's files back as they were in the latest snapshot at or before a time; with --ref, a branch or tag too.
-- `orchid skills`: Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.
+- `orchid skills`: Skills Orchid's agents can use, as the last supervised session loaded them (else read from disk, as a guess), and the plugins, flagging missing required ones.
 - `orchid dashboard`: Orchid's status page. `on` and `off` turn it on and off, `key` makes the access key other devices sign in with; `--open` opens it in your browser, signed in so its state button works (the one-time link it uses is never printed). With no option it says who can see it. Owner only.
 - `orchid dashboard on`: Serve the dashboard whenever Orchid runs (off by default). This computer only, unless --network.
 - `orchid dashboard off`: Serve no dashboard: a running Orchid closes it, open tabs included.

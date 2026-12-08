@@ -5,7 +5,8 @@ import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { startDaemon } from "../../src/daemon.js";
 import { FakeSession, FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
-import { sdkOptions } from "../../src/supervisor/sdk.js";
+import { loadedFromInit, sdkOptions } from "../../src/supervisor/sdk.js";
+import { readLoaded } from "../../src/skills/skills.js";
 import { Supervisor } from "../../src/supervisor/supervisor.js";
 import { readUpdateState, writeUpdateState } from "../../src/update/update.js";
 import { tempDir, tempRepo, testProject } from "../helpers.js";
@@ -40,6 +41,7 @@ function setup(config: Partial<OrchidConfig> = {}, extra: Partial<ConstructorPar
 
 afterEach(() => {
   FakeSession.claudeVersion = undefined;
+  FakeSession.loaded = undefined;
 });
 
 describe("live updates in the supervisor", () => {
@@ -257,5 +259,43 @@ describe("skills in supervised sessions", () => {
     const ok = await opts.hooks!.PostToolUse![0]!.hooks[0]!({ ...base, hook_event_name: "PostToolUse", tool_response: { stdout: "hi", stderr: "" } }, "u1", { signal });
     expect(ok).toEqual({ continue: true });
     expect(seen).toEqual(["python3 p.py => No such file", "python3 p.py => hi\n"]);
+  });
+});
+
+describe("what a session loads (#266)", () => {
+  const loaded = (mcp: string, error?: string) => ({
+    skills: ["release-notes", "pdf:pdf"],
+    plugins: [{ name: "pdf", path: "/home/u/.claude/plugins/cache/o/pdf/1.0.0" }],
+    mcpServers: [{ name: mcp, status: "failed" }, { name: "docs", status: "connected" }],
+    pluginErrors: error ? [{ plugin: "broken@o", type: "path-not-found", message: error }] : [],
+  });
+
+  it("saves each session's list in the ledger, and alerts failed MCP servers and plugin errors once per change", async () => {
+    FakeSession.loaded = loaded("tracker", "folder missing");
+    const t = setup({}, { pluginDir: false });
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    const first = t.runner.current!.options.sessionId;
+    expect(readLoaded(t.ledger)).toMatchObject({ session: first, skills: ["release-notes", "pdf:pdf"], mcpServers: [{ name: "tracker", status: "failed" }, { name: "docs", status: "connected" }] });
+    const told = () => t.alerts.filter((a) => a.includes("tracker") || a.includes("broken@o"));
+    expect(told()).toHaveLength(1);
+    expect(told()[0]).toContain("tracker");
+    expect(told()[0]).toContain("broken@o");
+    // A new session with the same problems says nothing new.
+    await t.supervisor.clear("manual");
+    await waitFor(() => t.runner.sessions.length === 2 && !t.supervisor.status().turnActive, "second session");
+    expect(readLoaded(t.ledger)!.session).not.toBe(first);
+    expect(told()).toHaveLength(1);
+    // A changed problem is told once.
+    FakeSession.loaded = loaded("billing");
+    await t.supervisor.clear("manual");
+    await waitFor(() => t.runner.sessions.length === 3 && !t.supervisor.status().turnActive, "third session");
+    expect(t.alerts.filter((a) => a.includes("billing"))).toHaveLength(1);
+    await t.supervisor.stop();
+  });
+
+  it("reads the init message's lists, with display text cleaned", () => {
+    const l = loadedFromInit({ skills: ["a", "p:b"], plugins: [{ name: "p", path: "/x/p", version: "1" }], mcp_servers: [{ name: "m", status: "failed", source: "user" }], plugin_errors: [{ plugin: "q@m\u001b[31m", type: "generic-error", message: "bad\u0007 thing" }] });
+    expect(l).toEqual({ skills: ["a", "p:b"], plugins: [{ name: "p", path: "/x/p" }], mcpServers: [{ name: "m", status: "failed" }], pluginErrors: [{ plugin: "q@m[31m", type: "generic-error", message: "bad thing" }] });
   });
 });

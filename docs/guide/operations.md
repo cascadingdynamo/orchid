@@ -183,6 +183,11 @@ place of an installed skill such as Superpowers.
   `.claude/skills/` directly is refused.
 - A project keeps at most `skills.cap` (default 10) of its own skills. Past that, merge
   (`orchid skill merge <from> <into>`) or retire one first.
+- `orchid skills` (and `/orchid skills`) lists the skills and plugins the last supervised session
+  loaded, as its init message reported them. With no session yet it reads the disk and says the list
+  is a guess. A skill turned off with `skillOverrides` is not listed. MCP servers that failed to start
+  and plugins that did not load cleanly get one alert when they change, and a line each in
+  `orchid doctor`.
 - `orchid skills --usage` lists every skill with its source and how often agents used it. A
   skill you type as `/name` yourself is not counted (Claude Code does not run hooks for it).
 - A project skill or plugin nobody used for `skills.retireAfterDays` (default 30) gets one

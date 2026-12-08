@@ -9,6 +9,7 @@ import { lastVerified } from "../authority/real-base.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { orchidRoot } from "../update/update.js";
+import { readLoaded } from "../skills/skills.js";
 
 /**
  * The supervisor's side of the agent sandbox, the snapshots and the owner's per-command yes:
@@ -19,7 +20,9 @@ export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox
 
 /** Set the project up for a sandboxed session and say how agents will run. */
 export function prepareSandbox(root: string, config: OrchidConfig, support: SandboxSupport, ledger?: Ledger, env: NodeJS.ProcessEnv = process.env): SandboxPlan {
-  const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
+  // The plugin folders the last session reported loading are shown to commands too (#264, #266).
+  const plugins = ledger ? readLoaded(ledger)?.plugins.map((p) => p.path) : undefined;
+  const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, plugins });
   if (plan.mode !== "sandboxed") return plan;
   for (const d of plan.mkdirs) mkdirSync(d, { recursive: true });
   // With a forge, the place starts from main as last verified with it (#89); the daemon verifies
@@ -27,7 +30,7 @@ export function prepareSandbox(root: string, config: OrchidConfig, support: Sand
   const verified = ledger && (config.github?.repo || config.forge) ? lastVerified(ledger) : undefined;
   ensureOrchestratorPlace(root, baseOf(config), remoteOf(config), verified);
   // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
-  return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
+  return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, plugins });
 }
 
 /** Snapshot an agent's place before its command and say what is uncommitted there. Fails closed. */

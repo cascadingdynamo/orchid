@@ -4,7 +4,7 @@ import path from "node:path";
 import { CONFIG_FILE, ConfigError, loadConfig, type OrchidConfig } from "../config.js";
 import { claudeAttributionProblem } from "../attribution/attribution.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
-import { listSkills } from "../skills/skills.js";
+import { listSkills, type SessionLoaded } from "../skills/skills.js";
 import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
 import { usd } from "../streams/spend.js";
 import { modeText } from "../streams/usage-hold.js";
@@ -53,6 +53,8 @@ export interface DoctorOptions {
   orchidPlugin?: string;
   /** The platform the sandbox check reads (default this one). */
   platform?: NodeJS.Platform;
+  /** What the last supervised session loaded (readLoaded): its failed MCP servers and plugin errors get a line each (#266). */
+  loaded?: SessionLoaded;
   /** CPU threads (os.cpus().length) and total memory in MB the test-slot recommendation reads (default this machine's). */
   threads?: number;
   totalMb?: number;
@@ -285,7 +287,20 @@ export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
       ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.join(", ")}`, fix: report.missing.map((p) => `claude plugin install ${p} --scope project`).join("; ") }
       : { name: "Plugins", level: "ok", detail: `${report.plugins.length} plugin(s), ${report.skills.length} skill(s)` },
   );
+  out.push(...loadedChecks(o.loaded));
   return out;
+}
+
+/** One line per MCP server that failed and per plugin that did not load cleanly in the last session (#266). */
+export function loadedChecks(loaded: SessionLoaded | undefined): Check[] {
+  if (!loaded) return [];
+  const when = `${loaded.at.slice(0, 16).replace("T", " ")} UTC`;
+  return [
+    ...loaded.mcpServers
+      .filter((m) => m.status === "failed")
+      .map((m): Check => ({ name: `MCP server ${m.name}`, level: "warn", detail: `failed to start in the last session (${when}), so skills that use it do not work fully`, fix: "Check the server with `claude mcp get " + m.name + "`, or `/mcp` in a claude session." })),
+    ...loaded.pluginErrors.map((e): Check => ({ name: `Plugin ${e.plugin}`, level: "warn", detail: `did not load cleanly in the last session (${when}): ${e.message || e.type}`, fix: "Run `claude plugin list`, then reinstall or turn off the plugin." })),
+  ];
 }
 
 /**

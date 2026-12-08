@@ -1,12 +1,13 @@
 import type { SandboxSettings, SandboxSupport } from "../authority/sandbox.js";
+import type { SessionLoaded } from "../skills/skills.js";
 /**
  * The slice of a Claude session the supervisor drives. The Agent SDK adapter and
  * the scripted fake both implement it, so the supervisor is tested offline.
  */
 
 export type SessionEvent =
-  /** The session is up. `sessionId` is Claude's id for it. */
-  | { type: "init"; sessionId: string; claudeVersion?: string }
+  /** The session is up (Claude Code says so at each turn's start). `sessionId` is Claude's id for it; `loaded`, what it loaded (#266). */
+  | { type: "init"; sessionId: string; claudeVersion?: string; loaded?: Omit<SessionLoaded, "session" | "at"> }
   /** Assistant text from the orchestrator itself (not from its subagents). */
   | { type: "text"; text: string }
   /**

@@ -29,6 +29,8 @@ export class FakeSession implements OrchestratorSession {
   readonly reloads: { refuseIfBusy?: boolean; holdOnCacheImpact?: boolean }[] = [];
   /** The Claude Code version the init event reports. */
   static claudeVersion: string | undefined;
+  /** What the init event says the session loaded (#266). */
+  static loaded: Extract<SessionEvent, { type: "init" }>["loaded"];
   private inbox: string[] = [];
   private busy = false;
   private turnEnded = false;
@@ -37,7 +39,7 @@ export class FakeSession implements OrchestratorSession {
     readonly options: StartOptions,
     private readonly script: FakeScript,
   ) {
-    this.queue.push({ type: "init", sessionId: options.sessionId, ...(FakeSession.claudeVersion ? { claudeVersion: FakeSession.claudeVersion } : {}) });
+    this.queue.push({ type: "init", sessionId: options.sessionId, ...(FakeSession.claudeVersion ? { claudeVersion: FakeSession.claudeVersion } : {}), ...(FakeSession.loaded ? { loaded: FakeSession.loaded } : {}) });
     this.inbox.push(options.firstMessage);
     queueMicrotask(() => void this.pump());
   }

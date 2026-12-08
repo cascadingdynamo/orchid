@@ -1,5 +1,5 @@
 ---
-description: Skills work in supervised sessions as in a plain claude, with no wider powers. The default program lists name no read-only program (#279), and skillBash follows the Skill tool's PreToolUse hook because Claude Code never sends the Skill tool through canUseTool (#263). The sandbox shows ~/.claude/skills and loaded plugins' code folders read-only, and says when it hid a path (#264).
+description: Skills work in supervised sessions as in a plain claude, with no wider powers. The default program lists name no read-only program (#279), and skillBash follows the Skill tool's PreToolUse hook because Claude Code never sends the Skill tool through canUseTool (#263). The sandbox shows ~/.claude/skills and loaded plugins' code folders read-only, and says when it hid a path (#264). orchid skills shows what the last session really loaded (#266).
 topic: skills skillBash workerBash read-only programs sandbox plugins compatibility
 status: active
 areas: src/config.ts, src/supervisor, src/authority/sandbox.ts, src/skills
@@ -52,3 +52,24 @@ context. It says the file may exist and the sandbox hid it. The ledger gets `san
 and #alerts gets one alert per hidden folder per run. scripts/skills-real-run.ts checks this for
 real (Claude Code 2.1.336): a project, a user and a plugin skill each run their python3 script under
 the sandbox through `skillBash`, while `~/.claude/projects` and the plugin list stay hidden.
+
+## The skills list is the session's own (#266)
+
+`orchid skills` read the disk: one level of `~/.claude/skills` and the plugins named in the
+settings' `enabledPlugins`. On the owner's machine it found 8 skills, while a session's init message
+listed 130 skills and 26 plugins. It also listed a skill that `skillOverrides` turned off, and ignored
+`CLAUDE_CONFIG_DIR`. This supersedes the "read from disk" part of the 2026-12-04 plugin decision.
+
+Each session's init message (SDK 0.3.336 `SDKSystemMessage`: `skills`, `plugins` with paths,
+`mcp_servers` with status, and `plugin_errors`, which the issue called plugin warnings) is now saved
+in the ledger (`session.loaded`). Only names, paths, statuses and cleaned error text are kept, never a
+server's config. Claude Code sends init at each turn, so the save happens only on a change.
+`orchid skills` and `/orchid skills` show that list, matched to SKILL.md files for descriptions.
+Skills Orchid finds no file for, such as Claude Code's own, go under "Other". With no session yet,
+the disk read is marked as a guess and leaves out skills that `skillOverrides` turns off.
+
+MCP servers with status `failed` and plugin errors get one #alerts line when the set changes
+(`session.loaded.told`), not one per session. `orchid doctor` gives each its own line. `needs-auth`
+is left out: claude.ai connectors sit in that state routinely. The plugin paths also feed the
+sandbox's readable plugin folders (#264). The orchestrator prompt no longer sends agents to
+`orchid skills`: their Skill tool already lists exactly what loaded.
