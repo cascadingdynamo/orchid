@@ -1,11 +1,11 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { orchidEnvFile } from "../../src/setup/env.js";
 import { userReleaseFile } from "../../src/release/omit.js";
-import { canonical, isolateEnv, isProtected, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, SANDBOX_VAR, tempSpaceProblem } from "../global-setup.js";
+import { canonical, GIT_CONFIG, isolateEnv, isProtected, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, SANDBOX_VAR, tempSpaceProblem } from "../global-setup.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
 const temps: string[] = [];
@@ -38,6 +38,17 @@ describe("isolateEnv and protectedPaths", () => {
     isolateEnv(env, sandbox);
     for (const k of ["TMPDIR", "TMP", "TEMP"]) expect(env[k], k).toBe(path.join(sandbox, "tmp"));
     expect(existsSync(env.TMPDIR!)).toBe(true);
+  });
+
+  it("turns off git's background maintenance in the suite's repositories (#218, #259)", () => {
+    const sandbox = temp();
+    const env: NodeJS.ProcessEnv = { HOME: "/home/u" };
+    isolateEnv(env, sandbox);
+    // Git sees the suite's global config through the sandbox home.
+    const read = (key: string) => execFileSync("git", ["config", "--global", "--get", key], { env: { ...env, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" }).trim();
+    expect(read("maintenance.auto")).toBe("false");
+    expect(read("gc.auto")).toBe("0");
+    expect(readFileSync(path.join(env.HOME!, ".gitconfig"), "utf8")).toBe(GIT_CONFIG);
   });
 
   it("stops the run with a plain reason when the temp folder is nearly full (#196)", () => {

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statfsSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { mainRepoRoot } from "../src/git/worktrees.js";
@@ -113,9 +113,17 @@ export function isolateEnv(env: NodeJS.ProcessEnv, sandbox: string): NodeJS.Proc
   const tmp = path.join(sandbox, "tmp");
   mkdirSync(tmp, { recursive: true });
   env.TMPDIR = env.TMP = env.TEMP = tmp;
+  // Git runs `git maintenance run --auto --detach` after commit, merge, checkout and more (607 of
+  // the 10,595 git processes of the real-base, merge and supervisor files), some still running
+  // after the test moved on, and free to pack objects a test expects loose (#218, #259).
+  const gitconfig = path.join(env.HOME, ".gitconfig");
+  if (!existsSync(gitconfig)) writeFileSync(gitconfig, GIT_CONFIG);
   env[SANDBOX_VAR] = sandbox;
   return env;
 }
+
+/** The suite's global git config: no background maintenance in fixture repositories. */
+export const GIT_CONFIG = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n";
 
 /** The real paths recorded so far, plus the ones `env` and `cwd` point at now. */
 export function guardedPaths(env: NodeJS.ProcessEnv, cwd?: string): string[] {
