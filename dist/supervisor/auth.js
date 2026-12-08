@@ -23,6 +23,18 @@ export function loginKind(status) {
         return "api";
     return status.authMethod && API_METHODS.has(status.authMethod) ? "api" : "subscription";
 }
+/**
+ * How the orchestrator's sessions bill (#142): "api" when API billing is allowed and either the
+ * login is an API one or an API key variable is in the environment (which then wins over the
+ * subscription login). The variables are checked by presence only; their values are never read.
+ */
+export function billingKind(config, login, env) {
+    if (!config.allowApiBilling)
+        return "subscription";
+    if (login === "api")
+        return "api";
+    return API_KEY_VARS.some((k) => Object.prototype.hasOwnProperty.call(env, k)) ? "api" : "subscription";
+}
 /** A problem that should stop the supervisor from starting, or undefined if the login is fine. */
 export function authProblem(status, allowApiBilling) {
     if (!status.loggedIn)

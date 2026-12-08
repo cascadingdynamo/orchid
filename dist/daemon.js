@@ -1,3 +1,4 @@
+import { billingKind } from "./supervisor/auth.js";
 import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
 import { verifiedBase } from "./authority/real-base.js";
 import { baseOf, releaseGates, remoteOf } from "./streams/merge.js";
@@ -121,7 +122,7 @@ export async function startDaemon(options) {
         }
         const supervisor = entry.supervise === false
             ? undefined
-            : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable, env: agents ? { [SOCKET_VAR]: agents.path } : undefined, terminal: !options.chat });
+            : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable, env: agents ? { [SOCKET_VAR]: agents.path } : undefined, terminal: !options.chat, billing: billingKind(config, options.login, process.env) });
         let bot;
         if (options.chat) {
             // The bot finds its channels by saved id, and creates or recreates what is missing, with

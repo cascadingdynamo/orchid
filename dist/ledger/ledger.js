@@ -376,6 +376,19 @@ export class Ledger {
             return this.getSession(id);
         })();
     }
+    /** The session's estimated spend so far, in USD (src/streams/spend.ts). */
+    setSessionCost(id, usd) {
+        if (!this.getSession(id))
+            this.db.prepare("INSERT INTO sessions (id, started_at) VALUES (?, ?)").run(id, this.ts());
+        this.db.prepare("UPDATE sessions SET cost_usd = ? WHERE id = ?").run(usd, id);
+    }
+    /** The project's estimated API spend in `month` (YYYY-MM, UTC), in USD. */
+    apiSpent(month) {
+        return Number(this.getSetting(`api.spent.${month}`) ?? 0) || 0;
+    }
+    addApiSpent(month, usd) {
+        this.setSetting(`api.spent.${month}`, String(this.apiSpent(month) + usd));
+    }
     getSession(id) {
         return this.db.prepare("SELECT * FROM sessions WHERE id = ?").get(id);
     }

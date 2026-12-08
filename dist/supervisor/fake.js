@@ -7,6 +7,8 @@ export class FakeSession {
     usage = { fraction: 0.1, totalTokens: 20_000, maxTokens: 200_000 };
     closed = false;
     interrupted = 0;
+    /** The running total each turn_end reports as costUsd, as the SDK's total_cost_usd does; unset reports none. */
+    cost;
     /** What reloadPlugins does: apply, hold for the prompt cache, or refuse as busy. */
     reloadResult = "ok";
     reloads = [];
@@ -40,13 +42,16 @@ export class FakeSession {
     /** End the current turn now (for scripts that want to fail it or end it early). */
     endTurn(ok = true, error) {
         this.turnEnded = true;
-        this.emit({ type: "turn_end", ok, error });
+        this.emit({ type: "turn_end", ok, error, ...this.costField() });
     }
     /** Simulate the process dying. */
     crash(error = "process exited with code 1") {
         this.closed = true;
         this.emit({ type: "exit", error });
         this.queue.end();
+    }
+    costField() {
+        return this.cost === undefined ? {} : { costUsd: this.cost };
     }
     send(text) {
         if (this.closed)
@@ -65,7 +70,7 @@ export class FakeSession {
                 this.turnEnded = false;
                 await this.script(message, this);
                 if (!this.turnEnded && !this.closed)
-                    this.emit({ type: "turn_end", ok: true });
+                    this.emit({ type: "turn_end", ok: true, ...this.costField() });
             }
         }
         finally {
