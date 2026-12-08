@@ -74,9 +74,11 @@ function notYoursAlone(p, st, kind, uid) {
 function readRecordFile(file, uid) {
     const read = readPrivateFile(file, { check: (st) => notYoursAlone(file, st, "file", uid) });
     if (read.state === "ok")
-        return { text: read.text };
+        return { state: "read", text: read.text };
     if (read.state === "none")
         return read;
+    if (read.state === "changing")
+        return { state: "changing" };
     return { state: "untrusted", reason: read.reason };
 }
 /** Block this thread for `ms` (a short wait between reads of a file being written). */
@@ -98,8 +100,15 @@ export function readRunningRecord(home = os.homedir(), o = {}) {
     // written, so a record that does not parse is read again a few times before it counts as not Orchid's.
     for (let tries = 0;; tries++) {
         const read = readRecordFile(file, uid);
-        if (!("text" in read))
+        if (read.state === "none" || read.state === "untrusted")
             return read;
+        // Being rewritten as it was read: read again, as for a record that does not parse.
+        if (read.state === "changing") {
+            if (tries >= 3)
+                return { state: "untrusted", reason: `${file} was being rewritten each time Orchid read it` };
+            pause(20);
+            continue;
+        }
         try {
             rec = JSON.parse(read.text);
             break;
@@ -164,27 +173,34 @@ export function holds(dir, p) {
     }));
 }
 /**
- * The folder's own checks for secretsFolderIsOrchids: not the file system's root, not your home or
- * a folder holding it, holding none of `places` or the temp folder, and, when it is there, a real
- * folder of yours (not /etc).
+ * The folder's own checks for secretsFolderIsOrchids, as why it fails, or undefined: not the file
+ * system's root, not your home or a folder holding it, holding none of `places` or the temp folder,
+ * and, when it is there, a real folder of yours (not /etc). Each reason completes "the folder ...".
  */
-function couldBeOrchids(dir, home, places, tmp) {
+function whyNotOrchids(dir, home, places, tmp) {
     if (path.parse(dir).root === dir)
-        return false;
-    if ([home, tmp, ...places].some((p) => holds(dir, p)))
-        return false;
+        return "is the root of the file system";
+    if (holds(dir, home))
+        return path.resolve(dir) === path.resolve(home) ? "is your home folder" : `holds your home folder, ${home}`;
+    if (holds(dir, tmp))
+        return `holds the temp folder, ${tmp}`;
+    const place = places.find((p) => holds(dir, p));
+    if (place)
+        return `holds ${place}, which agents reach`;
     try {
         const st = lstatSync(dir);
-        if (st.isSymbolicLink() || !st.isDirectory())
-            return false;
+        if (st.isSymbolicLink())
+            return "is a symlink";
+        if (!st.isDirectory())
+            return "is not a folder";
         const uid = process.getuid?.();
         if (process.platform !== "win32" && uid !== undefined && st.uid !== uid)
-            return false;
+            return "belongs to another user";
     }
     catch {
         // Not there yet: Orchid makes it, as yours.
     }
-    return true;
+    return undefined;
 }
 /**
  * The one rule (#303, #317) for whether the secrets file's folder holds nothing but Orchid's files:
@@ -198,19 +214,28 @@ function couldBeOrchids(dir, home, places, tmp) {
  * ask this. The writer chmods only Orchid's own folders and the folders it makes (#303 review, round 3).
  */
 export function secretsFolderIsOrchids(file, env = process.env, home = os.homedir(), places = [], tmp = os.tmpdir()) {
+    return secretsFolderProblem(file, env, home, places, tmp) === undefined;
+}
+/**
+ * secretsFolderIsOrchids' answer, as why not: undefined when the folder is Orchid's, else what is
+ * true of it, completing "the folder ..." (holds other files too, is your home folder, holds a
+ * place agents reach, ...). The doctor's warning says it (envFileCheck in src/setup/doctor.ts).
+ */
+export function secretsFolderProblem(file, env = process.env, home = os.homedir(), places = [], tmp = os.tmpdir()) {
     const dir = path.dirname(path.resolve(file));
     if (orchidPrivateDirs(env, home).some((d) => path.resolve(d) === dir))
-        return true;
-    if (!couldBeOrchids(dir, home, places, tmp))
-        return false;
+        return undefined;
+    const why = whyNotOrchids(dir, home, places, tmp);
+    if (why)
+        return why;
     let names;
     try {
         names = readdirSync(dir);
     }
     catch {
-        return true; // Not there yet: Orchid makes it, private.
+        return undefined; // Not there yet: Orchid makes it, private.
     }
-    return names.every((n) => n === path.basename(file));
+    return names.every((n) => n === path.basename(file)) ? undefined : "holds other files too";
 }
 /**
  * What the sandbox and Orchid's checks deny for the secrets file: the file and its folder when the

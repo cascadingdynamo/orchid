@@ -177,7 +177,7 @@ function notRewritable(file, fd, platform, again) {
  * lines, which every reader of these files ignores. A crash inside the one write can leave part of
  * the new body over the old, and a reader during it can see the same: the price of not renaming,
  * which would unhide the file from running sandboxes. Readers go through readPrivateFile, which
- * reads until two reads agree, and keep what they had when a file still does not parse
+ * reads until two reads agree or says "changing", and keep what they had when a file does not parse
  * (docs/decisions/2026-12-08-private-files-one-folder-for-both-sides.md).
  *
  * With `ifAbsent`, a file that is there is left untouched and nothing is written.
@@ -224,6 +224,8 @@ export function writePrivateFile(file, body, o = {}) {
         throw e;
     }
 }
+/** How many reads after the first readPrivateFile makes for two that agree. */
+const READ_TRIES = 5;
 /** All of the open file's bytes, read from the start. */
 function readAll(fd) {
     const chunks = [];
@@ -244,7 +246,9 @@ function readAll(fd) {
  * regular file (fstat on the descriptor read, so nothing swapped in is trusted); `check` may
  * refuse more (the running-dir record's owner and mode). Files are rewritten in place
  * (writePrivateFile), so a read during a write can see part of each body: it reads again until two
- * reads agree (a few tries). A caller whose text still does not parse keeps what it had.
+ * reads in a row agree, up to READ_TRIES more, and else says "changing". Every caller treats that
+ * as unreadable for now and reads again later; a caller whose text does not parse keeps what it had.
+ * `readAll` stands in for reading the open file (tests).
  */
 export function readPrivateFile(file, o = {}) {
     if (!NOFOLLOW) {
@@ -277,14 +281,15 @@ export function readPrivateFile(file, o = {}) {
         const bad = o.check?.(st);
         if (bad)
             return { state: "bad", reason: bad };
-        let text = readAll(fd);
-        for (let tries = 0; tries < 5; tries++) {
-            const again = readAll(fd);
+        const read = o.readAll ?? readAll;
+        let text = read(fd);
+        for (let tries = 0; tries < READ_TRIES; tries++) {
+            const again = read(fd);
             if (again === text)
-                break;
+                return { state: "ok", text };
             text = again;
         }
-        return { state: "ok", text };
+        return { state: "changing", reason: `${file} is being rewritten: ${READ_TRIES + 1} reads in a row differed` };
     }
     catch (e) {
         return { state: "bad", reason: `${file} cannot be read (${e.code ?? e.message})` };

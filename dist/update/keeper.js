@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
+import { EXIT_CONFIG } from "../setup/setup-problem.js";
 import { applyUpdate, readUpdateState, RESTART_CODE, rollback, writeUpdateState } from "./update.js";
 /** Copy back the newest backup of each ledger taken after `since` (a migration the old version cannot read). */
 export function restoreLedgerBackups(projects, since, log) {
@@ -56,6 +57,11 @@ export async function runKeeper(deps) {
         }
         if (code === 0 || code === null)
             return 0;
+        // A setup problem the owner must fix (src/setup/setup-problem.ts): restarting would only repeat it.
+        if (code === EXIT_CONFIG) {
+            deps.log("Orchid stopped on a setup problem, so the keeper does not restart it.");
+            return EXIT_CONFIG;
+        }
         // A crash with no update in flight: restart a few times, then give up.
         if (++crashes > (deps.maxCrashRestarts ?? 5)) {
             deps.log(`Orchid exited with ${code} ${crashes} times in a row; the keeper stops. Check the log above.`);

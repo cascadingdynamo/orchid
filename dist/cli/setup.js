@@ -4,7 +4,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import { formatChecks, GIT_INSTALL, runDoctor } from "../setup/doctor.js";
-import { withOrchidEnv } from "../setup/env.js";
+import { orchidEnvFile, readEnvFile, withOrchidEnv, writeEnvFile } from "../setup/env.js";
 import { runWizard } from "../setup/wizard.js";
 import { orchidRoot, realShell } from "../update/update.js";
 import { kindOfHost, makeForge } from "../forge/forge.js";
@@ -82,6 +82,29 @@ export function initRepository(shell, dir) {
     return { message: `Made ${dir} a git repository (branch main) with a first commit of what was here.` };
 }
 export function registerSetupCommands(program, deps, setExit) {
+    /**
+     * `orchid setup --clear`: remove values from the secrets file. It is rewritten in place
+     * (writeEnvFile), so every running sandbox keeps it hidden; deleting the file instead would leave
+     * the next one Orchid makes readable to sandboxes already running (docs/guide/sandbox.md).
+     */
+    const clearSecrets = (list) => {
+        const names = list.split(",").map((n) => n.trim()).filter(Boolean);
+        const bad = names.find((n) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
+        if (bad || !names.length) {
+            deps.err(`${bad ? `"${bad}" is not a variable name` : "No names given"}. Name the values to clear, comma-separated, such as --clear ORCHID_GITHUB_TOKEN.`);
+            setExit(1);
+            return;
+        }
+        const file = orchidEnvFile(deps.env);
+        const saved = readEnvFile(file);
+        const set = names.filter((n) => n in saved);
+        if (set.length)
+            writeEnvFile(file, Object.fromEntries(set.map((n) => [n, undefined])), deps.env);
+        if (set.length)
+            deps.out(`Cleared ${set.join(", ")} in ${file}.`);
+        for (const n of names.filter((n) => !set.includes(n)))
+            deps.out(`${n} was not set in ${file}.`);
+    };
     program
         .command("setup")
         .description("Set Orchid up for this project in a few answers: prerequisites, a preset, the Claude Code plugin, and Discord if you want it.")
@@ -90,7 +113,10 @@ export function registerSetupCommands(program, deps, setExit) {
         .option("--no-discord", "skip Discord (use the terminal)")
         .option("--no-plugin-install", "do not install Orchid's Claude Code plugin with the claude CLI")
         .option("-y, --yes", "take every default without asking")
+        .option("--clear <names>", "only remove these values from Orchid's secrets file, comma-separated (such as ORCHID_GITHUB_TOKEN); the file is rewritten in place, never deleted")
         .action(async (opts) => {
+        if (opts.clear !== undefined)
+            return clearSecrets(opts.clear);
         let root = gitRoot(deps.cwd);
         if (!root) {
             const shell = deps.shell ?? realShell;

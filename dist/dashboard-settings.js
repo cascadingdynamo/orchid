@@ -21,7 +21,8 @@ export function loadDashboardSettings(file) {
     const read = readPrivateFile(file);
     if (read.state === "none")
         return { state: "missing" };
-    if (read.state === "bad")
+    // Bad, or changing (rewritten as it was read): unreadable for now; the running Orchid reads it again at its next look.
+    if (read.state !== "ok")
         return { state: "unreadable", reason: read.reason };
     let raw;
     try {

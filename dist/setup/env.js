@@ -4,6 +4,7 @@ import path from "node:path";
 import { osProcessProbe } from "../jobs/process-probe.js";
 import { orchidEnvFile, orchidPrivateDirs, orchidUserDir, runningUserDirRecord, secretsFolderIsOrchids } from "./user-paths.js";
 import { makePrivateFolder, readPrivateFile, writePrivateFile } from "./private-file.js";
+import { SetupProblem } from "./setup-problem.js";
 /** The one writer and reader of Orchid's private files: src/setup/private-file.ts. */
 export { makePrivateFolder, readPrivateFile, writePrivateFile } from "./private-file.js";
 /**
@@ -79,7 +80,10 @@ export function readEnvFile(file) {
     if (read.state === "none")
         return {};
     if (read.state === "bad")
-        throw new Error(`${read.reason}. Orchid reads its secrets only from a regular file of yours. Move it out of the way, then run \`orchid setup\` to save them again.`);
+        throw new SetupProblem(`${read.reason}. Orchid reads its secrets only from a regular file of yours. Move it out of the way, then run \`orchid setup\` to save them again.`);
+    // Never a torn mix of two bodies: this read fails, and the next one (the next forge call, the next start) reads it again.
+    if (read.state === "changing")
+        throw new Error(`${read.reason}; Orchid did not use it. Try again in a moment.`);
     return parseEnv(read.text);
 }
 /**
@@ -94,11 +98,10 @@ function secretsFolder(file, env, home) {
 /**
  * Make the secrets file, empty, when it is not there (#303 review, B3): `orchid supervise` calls it
  * before every session and every command (prepareSandbox and the per-command refresh in
- * src/supervisor/). On Linux the sandbox hides a single file by mounting /dev/null over it, and for
- * a path that is not there it makes an empty stand-in, which it deletes when its own sandboxes end
- * (counted per Claude Code process, so another stream's session can delete it under a sandbox still
- * running); Orchid's next save would then make a new, readable file. A file that is there when the
- * sandbox starts is masked, and Orchid rewrites it in place, so it stays hidden. The file's folder is
+ * src/supervisor/). On Linux the sandbox hides a single file by mounting /dev/null over it when it
+ * starts, and for a read-deny path that is not there it mounts nothing: a file first saved there
+ * later is readable in every sandbox already running (#328 has the wider class). A file that is
+ * there when the sandbox starts is masked, and Orchid rewrites it in place, so it stays hidden. The file's folder is
  * made only when it is Orchid's (secretsFolderIsOrchids, with the project's `places`); otherwise
  * the file is left for `orchid setup` and the doctor says why. Returns whether the file is there now.
  */

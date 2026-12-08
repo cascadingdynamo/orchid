@@ -17,17 +17,18 @@ export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox
 /**
  * The sandbox plan for the project, made the one way every session and command gets it: the
  * secrets file is made first when it is not there (prepareSecretsFile, #303 review B3), so the
- * sandbox hides a real file rather than a stand-in it may delete while sandboxes still run.
+ * sandbox has a real file to mask: for a read-deny path that is not there it mounts nothing.
  * Nothing else in src/ asks for a plan: a guard in test/setup/secrets-file-ready.test.ts.
+ * `opts` go to the plan as they are, such as the plugin folders a session loads (#296).
  */
-export function planSandbox(root, config, support, env = process.env) {
+export function planSandbox(root, config, support, env = process.env, opts = {}) {
     const extraWrite = config.agentSandbox.extraWrite ?? [];
     prepareSecretsFile(env, undefined, agentReach(root, projectWritable(root, extraWrite)));
-    return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
+    return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, ...opts });
 }
 /** Set the project up for a sandboxed session and say how agents will run. */
-export function prepareSandbox(root, config, support, ledger, env = process.env) {
-    const plan = planSandbox(root, config, support, env);
+export function prepareSandbox(root, config, support, ledger, env = process.env, opts = {}) {
+    const plan = planSandbox(root, config, support, env, opts);
     if (plan.mode !== "sandboxed")
         return plan;
     for (const d of plan.mkdirs)
@@ -37,7 +38,7 @@ export function prepareSandbox(root, config, support, ledger, env = process.env)
     const verified = ledger && (config.github?.repo || config.forge) ? lastVerified(ledger) : undefined;
     ensureOrchestratorPlace(root, baseOf(config), remoteOf(config), verified);
     // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
-    return planSandbox(root, config, support, env);
+    return planSandbox(root, config, support, env, opts);
 }
 /** Snapshot an agent's place before its command and say what is uncommitted there. Fails closed. */
 /** Tools that can change files: before each, every agent place is snapshotted. */
