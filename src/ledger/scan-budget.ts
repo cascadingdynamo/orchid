@@ -24,6 +24,16 @@ export interface ScanLimits {
 
 export const SCAN_LIMITS: ScanLimits = { bytes: 200 * 1024 * 1024, work: 128 * 1024 * 1024 };
 
+/**
+ * About how much a file may unpack to under `limits`, in MB, for the refusal: each unpacked byte is
+ * charged about three times (zlib's pieces, the joined output, the text read from it), so the
+ * 200 MB of bytes is about 60 MB unpacked. Rounded down to ten MB from ten up.
+ */
+export function unpackedLimitMb(limits: ScanLimits): number {
+  const mb = limits.bytes / 3 / 1048576;
+  return mb >= 10 ? Math.floor(mb / 10) * 10 : +mb.toFixed(2);
+}
+
 /** Zlib or raw deflate with a hard output limit, read whole: throws when cut short, or with data after its end other than `trailing`. */
 type Unpack = (raw: Buffer, o: { maxOutputLength: number }) => { buffer: Buffer; used: number };
 
@@ -59,7 +69,7 @@ export class ScanBudget {
   }
 
   private overBytes(): Error {
-    return new OverBudget(`${this.label} unpacks to more than ${+(this.limits.bytes / 1048576).toFixed(3)} MB, which Orchid will not check.`);
+    return new OverBudget(`${this.label} is too large to check (over about ${unpackedLimitMb(this.limits)} MB unpacked), so it isn't shared. Share a smaller file.`);
   }
 
   private overWork(): Error {

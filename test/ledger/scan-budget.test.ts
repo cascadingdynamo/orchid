@@ -4,6 +4,7 @@ import { crc32, deflateSync, gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { scanArtifact, scanArtifactMeasured } from "../../src/ledger/artifact-scan.js";
 import { artifactProblem } from "../../src/ledger/artifacts.js";
+import { SCAN_LIMITS, ScanBudget } from "../../src/ledger/scan-budget.js";
 
 /**
  * The scan budget and the worker (#317: untrusted decoding inside the daemon with no resource
@@ -54,7 +55,7 @@ describe("the PNG bombs (#288 review, round 3) are refused fast", () => {
   for (const [name, make] of [["b1-wide.png", b1], ["b2-tall-adam7.png", b2], ["b3-palette.png", b3], ["b4-frames.png", b4]] as const) {
     it(`refuses ${name} in under a few seconds`, () => {
       const { r, ms } = timed(() => artifactProblem(name, make()));
-      expect(r).toMatch(/cannot read|more work|unpacks to more|30 million pixels/);
+      expect(r).toMatch(/cannot read|more work|too large to check|30 million pixels/);
       expect(ms).toBeLessThan(5000);
     });
   }
@@ -110,7 +111,7 @@ describe("the round-4 bombs are refused by the budget, fast (#288 review)", () =
   for (const [name, make] of Object.entries(r4)) {
     it(`refuses ${name} over a small budget`, () => {
       const { r, ms } = timed(() => artifactProblem(name, make(), { bytes: 2 * 1024 * 1024 }));
-      expect(r).toMatch(/unpacks to more than|more work/);
+      expect(r).toMatch(/too large to check|more work/);
       expect(ms).toBeLessThan(5000);
     });
   }
@@ -244,5 +245,12 @@ describe("every decoder takes the budget (guard)", () => {
     expect(lexer).toMatch(/this\.budget\.alloc\(TOKEN_BYTES\)/);
     for (const m of text.matchAll(/new Lexer\(([^;]*)\);/g)) expect(m[1], m[0]).toMatch(/,\s*budget\)?$/);
     expect(text).toMatch(/const regionOf = \(at: number\) => \{\n\s*budget\.work\(/);
+  });
+});
+
+describe("the unpack refusal names the limit a file really meets", () => {
+  it("says about 60 MB unpacked with the default budget, not the 200 MB the bytes are counted against", () => {
+    const budget = new ScanBudget("big.zip");
+    expect(() => budget.alloc(SCAN_LIMITS.bytes + 1)).toThrow("big.zip is too large to check (over about 60 MB unpacked), so it isn't shared. Share a smaller file.");
   });
 });

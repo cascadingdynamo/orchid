@@ -65,7 +65,7 @@ thrown away.
   PDF once it has an object header (`1 0 obj`); notes, code and logs that only name `stream`,
   `endstream` or `%PDF-` are shared, and inside a PDF a `stream` counts as a keyword only right
   after a dictionary's `>>`. The check has a budget: what a file unpacks and decodes to
-  (200 MB) and the work of walking it (a picture of about 30 million pixels is the most), with
+  (about 60 MB unpacked) and the work of walking it (a picture of about 30 million pixels is the most), with
   sizes taken from the data rather than the headers; over it, the file is refused. It runs in a
   worker with its own memory and time limits (60 s), and a check that runs out of either refuses
   the file. Not detected: secrets

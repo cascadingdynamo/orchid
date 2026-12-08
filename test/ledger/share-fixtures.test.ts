@@ -63,7 +63,7 @@ describe("share bypass fixtures (#229 review)", () => {
 
   for (const name of CAUGHT) it(`finds the token in ${name}`, () => expect(problem(name)).toMatch(/GitHub token/));
   for (const [name, why] of Object.entries(REFUSED)) it(`refuses ${name}`, () => expect(problem(name)).toMatch(why));
-  for (const name of OVER_LIMIT) it(`refuses ${name} by the unpack limit`, () => expect(problem(name)).toMatch(/unpacks to more than 1 MB/));
+  for (const name of OVER_LIMIT) it(`refuses ${name} by the unpack limit`, () => expect(problem(name)).toMatch(/is too large to check \(over about 0\.33 MB unpacked\)/));
   // Filed as #297: a zip with more than 64 KB after its end record. Fails once it is caught.
   for (const name of KNOWN_GAPS) it.fails(`known gap: ${name}`, () => expect(problem(name)).toBeDefined());
 });

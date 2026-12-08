@@ -176,15 +176,15 @@ describe("archives are read by what they are, within a real size limit (#136 rev
   it("counts the bytes actually unpacked: a zip that lies about its sizes, many entries, and a gzip are all capped", () => {
     const big = Buffer.alloc(300_000, 0x41);
     // The header says 10 bytes; it inflates to 300 KB, over a 100 KB limit.
-    expect(artifactProblem("bomb.zip", zip({ "a.txt": big }, { declare: 10 }), 100_000)).toMatch(/unpacks to more than/);
+    expect(artifactProblem("bomb.zip", zip({ "a.txt": big }, { declare: 10 }), 100_000)).toMatch(/too large to check/);
     // Each entry fits; together they do not.
     const parts = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`p${i}.txt`, Buffer.alloc(30_000, 0x42)]));
-    expect(artifactProblem("parts.zip", zip(parts), 100_000)).toMatch(/unpacks to more than/);
+    expect(artifactProblem("parts.zip", zip(parts), 100_000)).toMatch(/too large to check/);
     // 150 KB unpacked (twice for a moment, as zlib joins its pieces), and each file read once as text
     // to scan it (#288 review, round 4: what unpacking really holds counts, text too).
     expect(artifactProblem("parts.zip", zip(parts), 600_000)).toBeUndefined();
-    expect(artifactProblem("big.csv.gz", gzipSync(big), 100_000)).toMatch(/unpacks to more than/);
-    expect(artifactProblem("stored.zip", zip({ "a.txt": big }, { stored: true, declare: 10 }), 100_000)).toMatch(/unpacks to more than/);
+    expect(artifactProblem("big.csv.gz", gzipSync(big), 100_000)).toMatch(/too large to check/);
+    expect(artifactProblem("stored.zip", zip({ "a.txt": big }, { stored: true, declare: 10 }), 100_000)).toMatch(/too large to check/);
   });
 });
 

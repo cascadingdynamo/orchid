@@ -161,7 +161,7 @@ describe("compressed text inside plain files (#229)", () => {
 
   it("counts what a PDF's streams unpack to against the limit", () => {
     const big = deflateSync(Buffer.alloc(3 * 1024 * 1024, 0x20));
-    expect(artifactProblem("report.pdf", pdf([{ dict: "/Filter /FlateDecode", data: big }]), 1024 * 1024)).toMatch(/unpacks to more than 1 MB/);
+    expect(artifactProblem("report.pdf", pdf([{ dict: "/Filter /FlateDecode", data: big }]), 1024 * 1024)).toMatch(/is too large to check \(over about 0\.33 MB unpacked\)/);
   });
 });
 
