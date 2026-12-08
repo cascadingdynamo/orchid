@@ -65,7 +65,9 @@ worker failed); the diagnoser's root cause, asked with
 `--about heal:<task>`, is added to that card ("Finding from <agent>") instead of a second card.
 Only an agent working on that task can add it, and it cannot change what you are asked: the card
 keeps its type, runs no command, and keeps Orchid's options in their order, with any new option
-after them, so a button on the card as it looked before still means the same choice. Escalations recommend
+after them, so a button on the card as it looked before still means the same choice. The agent may
+withdraw an option it added, never one of Orchid's. The finding shows as a quote, cut at 700
+characters with "(cut)", so it cannot pass for Orchid's own lines and the card fits in one message. Escalations recommend
 an outcome Orchid carries out, never "I'll look at it": a failing task and a task with too many
 follow-ups recommend a re-plan (or the diagnoser's fix, once it has one), and an issue the
 verifier could not reproduce recommends a re-plan from the verifier's finding. Looking yourself
@@ -107,8 +109,8 @@ is out of scope, then one choose question per goal or task with Accept, Change a
 **One question per decision.** A question that restates an open one ("Question #7: ...") or has
 the same `--about` key updates that card instead of adding another. Restating an answered
 question is refused: the asker acts on your answer. So is asking an answered decision again: a
-question with the same `--about` key, kind and options and the same words (order, case and
-punctuation aside) as one you answered is refused with your earlier answer. An answer counts again
+question with the same `--about` key, kind and options and the same words in the same order
+(case and punctuation aside) as one you answered is refused with your earlier answer. An answer counts again
 only where the scope and circumstances are the same, so every amount, file, commit, version,
 package or other identifier in the text must match exactly: "$200" is not covered by a yes to
 "$20". The refusal asks the agent to check: if its question differs in scope, it asks again

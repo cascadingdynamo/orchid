@@ -83,13 +83,13 @@ describe("dedup against answered decisions (#285 F2)", () => {
   const ask = (t: ReturnType<typeof setup>, text: string, more: Record<string, unknown> = {}) =>
     t.ledger.askQuestion({ text, subject: "api-shape", options: ["REST", "RPC"], recommend: "REST", why: "Test reason.", ...more });
 
-  it("refuses a near-identical repeat of an answered question with the same subject, quoting the answer and asking for a check first", () => {
+  it("refuses a repeat of an answered question with the same subject (case and punctuation aside), quoting the answer and asking for a check first", () => {
     const t = setup();
     ask(t, "Should the API use REST or RPC for the task list?");
     t.ledger.answerQuestion(1, "REST", OWNER);
     let message = "";
     try {
-      ask(t, "For the task list, should the API use REST or RPC?");
+      ask(t, "should the API use REST, or RPC, for the task list");
     } catch (e) {
       message = (e as Error).message;
     }
@@ -141,6 +141,24 @@ describe("dedup against answered decisions (#285 F2)", () => {
     expect(() => sha("land web at 9f8e7d6 with the failing lint warning")).toThrow(/#\d+ already settled this \(land-head\): "Approved"/);
     expect(() => spend("Approve spending $20 on Anthropic API credits for the benchmark run?")).toThrow(/already settled this \(api-spend\): "Approved"/);
     expect(() => spend("Approve spending $200 on Anthropic API credits for the benchmark run?")).toThrow(/already settled this \(api-spend\): "Rejected"/);
+  });
+
+  it("a reworded repeat asks again (the safe side), and so does a mirror image of the answered question (#295 review F2)", () => {
+    const t = setup();
+    ask(t, "Should the API use REST or RPC for the task list?");
+    t.ledger.answerQuestion(1, "REST", OWNER);
+    expect(ask(t, "For the task list, should the API use REST or RPC?").status).toBe("open");
+    const pairs = [
+      ["Delete the web branch and keep the docs branch?", "Keep the web branch and delete the docs branch?"],
+      ["Allow network access for the web stream but not the api stream?", "Allow network access for the api stream but not the web stream?"],
+      ["Spend 20 dollars, not 200 dollars, on credits?", "Spend 200 dollars, not 20 dollars, on credits?"],
+      ["Rebase main onto release?", "Rebase release onto main?"],
+    ];
+    for (const [i, [a, b]] of pairs.entries()) {
+      const one = (text: string) => t.ledger.askQuestion({ text, subject: `mirror-${i}`, kind: "confirm", recommend: "approve", why: "Test reason." });
+      t.ledger.answerQuestion(one(a!).id, "Approved", OWNER);
+      expect(one(b!).status, b).toBe("open");
+    }
   });
 
   it("an open question is not taken for another that differs in an amount", () => {

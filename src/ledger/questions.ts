@@ -271,22 +271,32 @@ function words(text: string): Set<string> {
 }
 
 /**
- * The tokens that carry a question's circumstances: backticked code, and words with a digit, `/`,
- * `.`, `@`, `$`, `_` or `-`, or a capital inside (an amount, a file, a SHA, a version, a package,
- * an identifier). Two questions that differ in one of these are different questions, however
- * alike the rest reads (#295 review: "$20" is not "$200").
+ * The tokens that carry a question's circumstances, in order: backticked code, and words with a
+ * digit, `/`, `.`, `@`, `$`, `_` or `-`, or a capital inside (an amount, a file, a SHA, a version,
+ * a package, an identifier). Two questions that differ in one of these, or in their order, are
+ * different questions, however alike the rest reads (#295 review: "$20" is not "$200", and
+ * "20 dollars, not 200" is not "200 dollars, not 20").
  */
-function circumstances(text: string): Set<string> {
-  const out = new Set<string>();
-  for (const m of text.matchAll(/`([^`]+)`/g)) out.add(m[1]!.trim().toLowerCase());
-  for (const raw of text.replace(/`[^`]*`/g, " ").split(/\s+/)) {
-    const w = raw.replace(/^[("'[{]+/, "").replace(/[)"'\]},;:!?]+$/, "").replace(/\.+$/, "");
-    if (/[0-9/.@$_-]/.test(w) || /[a-z][A-Z]/.test(w)) out.add(w.toLowerCase());
+function circumstances(text: string): string[] {
+  const out: string[] = [];
+  for (const part of text.split(/(`[^`]*`)/)) {
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 1) {
+      const code = part.slice(1, -1).trim().toLowerCase();
+      if (code) out.push(code);
+      continue;
+    }
+    for (const raw of part.split(/\s+/)) {
+      const w = raw.replace(/^[("'[{]+/, "").replace(/[)"'\]},;:!?]+$/, "").replace(/\.+$/, "");
+      if (/[0-9/.@$_-]/.test(w) || /[a-z][A-Z]/.test(w)) out.push(w.toLowerCase());
+    }
   }
   return out;
 }
 
-const sameSet = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((x) => b.has(x));
+/** The words in order, lowercased, punctuation dropped. */
+const wordSequence = (text: string) => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+
+const sameSeq = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => b[i] === x);
 
 /** Most of the words in common (round 3: #3 repeated #2), and the same circumstances exactly. */
 export function similarText(a: string, b: string): boolean {
@@ -294,13 +304,16 @@ export function similarText(a: string, b: string): boolean {
   const y = words(b);
   if (!x.size || !y.size) return false;
   const common = [...x].filter((w) => y.has(w)).length;
-  return common / (x.size + y.size - common) >= 0.6 && sameSet(circumstances(a), circumstances(b));
+  return common / (x.size + y.size - common) >= 0.6 && sameSeq(circumstances(a), circumstances(b));
 }
 
-/** Every word the same (order, case and punctuation aside), and the same circumstances exactly. */
+/**
+ * The same words in the same order (case and punctuation aside), and the same circumstances in the
+ * same order. Word sets would take "Rebase main onto release?" for "Rebase release onto main?"
+ * (#295 review F2); a reworded repeat asks again, which is the safe side.
+ */
 export function nearIdentical(a: string, b: string): boolean {
-  const all = (t: string) => new Set(t.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
-  return sameSet(all(a), all(b)) && sameSet(circumstances(a), circumstances(b));
+  return sameSeq(wordSequence(a), wordSequence(b)) && sameSeq(circumstances(a), circumstances(b));
 }
 
 /**
@@ -321,6 +334,7 @@ export interface AskedQuestion {
   kind?: QuestionKind;
   options?: string[];
   answered_by?: string | null;
+  asker_options?: string[] | null;
 }
 
 export type AskPlan =
@@ -381,11 +395,38 @@ function sharedCardFinding(
   if ((q.kind ?? "confirm") !== card.kind || q.action) {
     throw new Error(`Refused: a finding on #${card.id} cannot change its type or add a command. Ask it as a ${card.kind} question without --run or --type action.`);
   }
-  const kept = card.options ?? [];
+  // Orchid's options, not ones an earlier finding added: the finder may withdraw its own.
+  const kept = card.asker_options ?? card.options ?? [];
   const opts = q.options ?? [];
   if (opts.length < kept.length || kept.some((o, i) => opts[i] !== o)) {
     throw new Error(`Refused: a finding on #${card.id} keeps Orchid's options in their order (${kept.join(" / ")}); add yours after them.`);
   }
+}
+
+const FINDING = "\n\nFinding from ";
+/**
+ * The most of a finding a card shows. Discord refuses a message over 2,000 characters; this leaves
+ * room for the header, Orchid's lead line, the reason (MAX_WHY), up to four options of MAX_OPTION
+ * and the footer.
+ */
+export const MAX_FINDING = 700;
+
+/**
+ * Orchid's shared card with an agent's finding under its lead line (#285 F3). The finding is a
+ * quote, each line marked "> " and stripped of the leading heading, subtext and "**Question"
+ * markers, so no line of it passes for Orchid's header, badge or footer; and it is cut to
+ * MAX_FINDING, saying "(cut)", so the card stays under Discord's limit with its options intact.
+ */
+export function withFinding(card: string, who: string, finding: string): string {
+  const marker = /^(?:\s+|-#\s*|#+\s*|\*\*question\b[^*\n]*\*\*|\*\*question\b)/i;
+  const clean = (line: string) => {
+    let l = line;
+    for (let next = l.replace(marker, ""); next !== l; next = l.replace(marker, "")) l = next;
+    return `> ${l.trimEnd()}`;
+  };
+  let quote = finding.trim().split("\n").map(clean).join("\n");
+  if (quote.length > MAX_FINDING) quote = `${quote.slice(0, MAX_FINDING).trimEnd()}\n(cut)`;
+  return `${card.split(FINDING)[0]}${FINDING}${who}:\n${quote}`;
 }
 
 /** "Changed since #7: ...": the asker says what changed since the answered question #7. */
@@ -400,9 +441,10 @@ const sameOptions = (a: string[] = [], b: string[] = []) => a.length === b.lengt
  * Orchid's tagged ones (an approval for one command, one terminal invocation, one landing SHA,
  * one ratchet exception) or an action question (one press runs a command once), and only when
  * the scope and circumstances are equivalent: the same subject, kind and options, the same words
- * with every amount, file, SHA and identifier exactly the same (nearIdentical), and the owner's
- * own answer. A narrow approval never becomes standing permission: anything else asks. Across askers: a fresh worker repeating the orchestrator's
- * answered question is the same decision.
+ * in the same order with every amount, file, SHA and identifier exactly the same (nearIdentical),
+ * and the owner's own answer. A narrow approval never becomes standing permission: anything else
+ * asks. Across askers: a fresh worker repeating the orchestrator's answered question is the same
+ * decision.
  */
 function answeredRepeat(q: Pick<NormalizedQuestion, "text" | "subject" | "kind" | "options">, tagged: boolean, existing: AskedQuestion[]): AskedQuestion | undefined {
   if (!q.subject || tagged || q.kind === "action") return undefined;
