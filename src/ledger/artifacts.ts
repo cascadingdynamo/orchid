@@ -26,7 +26,7 @@ import type { Ledger } from "./ledger.js";
 export const ARTIFACT_POSTED = "artifact.posted";
 /** Read and checked whole up to this size; a bigger file stays on this machine, posted by path and size. */
 export const ARTIFACT_READ_MAX = 100 * 1024 * 1024;
-/** What one archive may unpack to while it is checked, against zip bombs. */
+/** What one artifact may unpack to in all while it is checked, against zip bombs. */
 const UNPACK_MAX = 200 * 1024 * 1024;
 
 export interface ArtifactFile {
@@ -86,17 +86,59 @@ export function externalIn(page: string): string | undefined {
   return EXTERNAL.find(([re]) => re.test(page))?.[1];
 }
 
-/** Archives Orchid cannot look inside. */
-const OPAQUE = /\.(?:7z|rar|xz|bz2|zst|lz|lzma|tbz2?|txz|jar|apk|dmg|iso)$/i;
-const ARCHIVE = /\.(?:zip|gz|tgz|tar)$/i;
+/** Archive formats Orchid cannot look inside, by name. */
+const OPAQUE = /\.(?:7z|rar|xz|bz2|zst|lz|lzma|tbz2?|txz|dmg|iso)$/i;
+
+type Kind = "zip" | "gzip" | "tar" | "opaque" | "file";
+
+/** What the bytes are, by their magic numbers, not their name: a renamed archive, a .docx or an .svgz is still read. */
+function sniff(name: string, data: Buffer): Kind {
+  const at = (i: number, ...b: number[]) => b.every((x, k) => data[i + k] === x);
+  if (at(0, 0x50, 0x4b, 0x03, 0x04) || at(0, 0x50, 0x4b, 0x05, 0x06)) return "zip";
+  if (at(0, 0x1f, 0x8b)) return "gzip";
+  if (data.length >= 262 && data.subarray(257, 262).toString("latin1") === "ustar") return "tar";
+  if (at(0, 0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c) || data.subarray(0, 4).toString("latin1") === "Rar!" || at(0, 0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00) || data.subarray(0, 3).toString("latin1") === "BZh" || at(0, 0x28, 0xb5, 0x2f, 0xfd)) return "opaque";
+  return OPAQUE.test(name) ? "opaque" : "file";
+}
 
 interface Entry {
   name: string;
   data: Buffer;
 }
 
+/** What one artifact may unpack to in all, counted on the bytes actually inflated, against zip bombs. */
+class Unpacked {
+  left: number;
+  constructor(
+    readonly label: string,
+    readonly limit: number,
+  ) {
+    this.left = limit;
+  }
+  private over(): Error {
+    return new Error(`${this.label} unpacks to more than ${+(this.limit / 1048576).toFixed(3)} MB, which Orchid will not check.`);
+  }
+  /** Inflate with the room left as the hard limit; the declared sizes in headers are not trusted. */
+  inflate(fn: (b: Buffer, o: { maxOutputLength: number }) => Buffer, raw: Buffer): Buffer {
+    if (this.left <= 0) throw this.over();
+    let out: Buffer;
+    try {
+      out = fn(raw, { maxOutputLength: this.left });
+    } catch (err) {
+      if (err instanceof RangeError || /maxOutputLength|larger than/i.test((err as Error).message)) throw this.over();
+      throw new Error(`${this.label} could not be unpacked to check it: ${(err as Error).message}`);
+    }
+    return this.take(out);
+  }
+  take(data: Buffer): Buffer {
+    this.left -= data.length;
+    if (this.left < 0) throw this.over();
+    return data;
+  }
+}
+
 /** The files in a zip, unpacked; throws when one cannot be read and checked. */
-function zipEntries(zip: Buffer, label: string): Entry[] {
+function zipEntries(zip: Buffer, label: string, room: Unpacked): Entry[] {
   let eocd = -1;
   for (let i = zip.length - 22; i >= Math.max(0, zip.length - 65_557); i--) {
     if (zip.readUInt32LE(i) === 0x06054b50) {
@@ -109,7 +151,6 @@ function zipEntries(zip: Buffer, label: string): Entry[] {
   let at = zip.readUInt32LE(eocd + 16);
   if (count === 0xffff || at === 0xffffffff) throw new Error(`${label} is a zip64 archive, which Orchid cannot check. Zip it without zip64.`);
   const out: Entry[] = [];
-  let total = 0;
   for (let n = 0; n < count; n++) {
     if (at + 46 > zip.length || zip.readUInt32LE(at) !== 0x02014b50) throw new Error(`${label} is not a zip Orchid can read.`);
     const flags = zip.readUInt16LE(at + 8);
@@ -128,11 +169,9 @@ function zipEntries(zip: Buffer, label: string): Entry[] {
     if (local + 30 > zip.length || zip.readUInt32LE(local) !== 0x04034b50) throw new Error(`${label} is not a zip Orchid can read.`);
     const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
     const raw = zip.subarray(start, start + packed);
-    total += size;
-    if (total > UNPACK_MAX) throw new Error(`${label} unpacks to more than ${UNPACK_MAX / 1048576} MB, which Orchid will not check.`);
     let data: Buffer;
-    if (method === 0) data = Buffer.from(raw);
-    else if (method === 8) data = inflateRawSync(raw, { maxOutputLength: UNPACK_MAX });
+    if (method === 0) data = room.take(Buffer.from(raw));
+    else if (method === 8) data = room.inflate(inflateRawSync, raw);
     else throw new Error(`${label} stores ${name} in a way Orchid cannot read (method ${method}). Use ordinary zip compression.`);
     out.push({ name, data });
   }
@@ -148,33 +187,36 @@ function tarEntries(tar: Buffer): Entry[] {
     const field = (from: number, len: number) => head.subarray(from, from + len).toString("utf8").replace(/\0.*$/s, "");
     const name = [field(345, 155), field(0, 100)].filter(Boolean).join("/");
     const size = parseInt(field(124, 12).trim() || "0", 8) || 0;
-    out.push({ name, data: tar.subarray(at + 512, at + 512 + size) });
+    // Only regular files carry content to check (type "0" or NUL); links and folders have none.
+    if (["0", "", "7"].includes(field(156, 1))) out.push({ name, data: tar.subarray(at + 512, at + 512 + size) });
     at += 512 + Math.ceil(size / 512) * 512;
   }
   return out;
 }
 
 /** The files to check inside an archive, or the file itself. Nested archives are refused. */
-function contents(name: string, data: Buffer, label: string, depth = 0): Entry[] {
-  if (OPAQUE.test(name)) throw new Error(`${label}: Orchid cannot look inside ${path.basename(name)} to check it. Share a zip instead.`);
-  if (!ARCHIVE.test(name)) return [{ name, data }];
+function contents(name: string, data: Buffer, label: string, room: Unpacked, depth = 0): Entry[] {
+  const kind = sniff(name, data);
+  if (kind === "opaque") throw new Error(`${label}: Orchid cannot look inside ${path.basename(name)} to check it. Share a zip instead.`);
+  if (kind === "file") return [{ name, data }];
   if (depth > 0) throw new Error(`${label} holds another archive (${name}), which Orchid does not unpack to check. Put its files in the zip directly.`);
-  if (/\.zip$/i.test(name)) return zipEntries(data, label).flatMap((e) => contents(e.name, e.data, label, depth + 1));
-  if (/\.tar$/i.test(name)) return tarEntries(data).flatMap((e) => contents(e.name, e.data, label, depth + 1));
-  const inner = gunzipSync(data, { maxOutputLength: UNPACK_MAX });
-  const unzipped = name.replace(/\.tgz$/i, ".tar").replace(/\.gz$/i, "");
-  return /\.tar$/i.test(unzipped) ? tarEntries(inner).flatMap((e) => contents(e.name, e.data, label, depth + 1)) : contents(unzipped, inner, label, depth + 1);
+  if (kind === "zip") return zipEntries(data, label, room).flatMap((e) => contents(e.name, e.data, label, room, depth + 1));
+  if (kind === "tar") return tarEntries(data).flatMap((e) => contents(e.name, e.data, label, room, depth + 1));
+  const inner = room.inflate(gunzipSync, data);
+  const unzipped = name.replace(/\.svgz$/i, ".svg").replace(/\.tgz$/i, ".tar").replace(/\.gz$/i, "");
+  // A gzip holds one file; a tar inside it is read as part of the same archive.
+  return sniff(unzipped, inner) === "tar" ? tarEntries(inner).flatMap((e) => contents(e.name, e.data, label, room, depth + 1)) : contents(unzipped, inner, label, room, depth + 1);
 }
 
 /**
  * Why `bytes` (a file called `name`) must not leave this machine, or undefined. Checks the name and
  * content of the file, and of every file inside a zip, gzip or tar.
  */
-export function artifactProblem(name: string, bytes: Buffer): string | undefined {
+export function artifactProblem(name: string, bytes: Buffer, unpackLimit = UNPACK_MAX): string | undefined {
   const label = path.basename(name);
   let entries: Entry[];
   try {
-    entries = contents(name, bytes, label);
+    entries = contents(name, bytes, label, new Unpacked(label, unpackLimit));
   } catch (err) {
     return (err as Error).message;
   }

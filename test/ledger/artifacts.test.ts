@@ -19,7 +19,7 @@ const FAKE = {
 };
 
 /** A zip of `files` (deflated, or stored), with `encrypted` setting the encryption flag. */
-function zip(files: Record<string, string | Buffer>, o: { stored?: boolean; encrypted?: boolean } = {}): Buffer {
+function zip(files: Record<string, string | Buffer>, o: { stored?: boolean; encrypted?: boolean; declare?: number } = {}): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
@@ -32,14 +32,14 @@ function zip(files: Record<string, string | Buffer>, o: { stored?: boolean; encr
     local.writeUInt16LE(o.encrypted ? 1 : 0, 6);
     local.writeUInt16LE(o.stored ? 0 : 8, 8);
     local.writeUInt32LE(packed.length, 18);
-    local.writeUInt32LE(data.length, 22);
+    local.writeUInt32LE(o.declare ?? data.length, 22);
     local.writeUInt16LE(n.length, 26);
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50, 0);
     central.writeUInt16LE(o.encrypted ? 1 : 0, 8);
     central.writeUInt16LE(o.stored ? 0 : 8, 10);
     central.writeUInt32LE(packed.length, 20);
-    central.writeUInt32LE(data.length, 24);
+    central.writeUInt32LE(o.declare ?? data.length, 24);
     central.writeUInt16LE(n.length, 28);
     central.writeUInt32LE(offset, 42);
     locals.push(local, n, packed);
@@ -54,6 +54,22 @@ function zip(files: Record<string, string | Buffer>, o: { stored?: boolean; encr
   end.writeUInt32LE(cd.length, 12);
   end.writeUInt32LE(offset, 16);
   return Buffer.concat([...locals, cd, end]);
+}
+
+/** A ustar archive of `files`. */
+function tar(files: Record<string, string | Buffer>): Buffer {
+  const parts: Buffer[] = [];
+  for (const [name, content] of Object.entries(files)) {
+    const data = Buffer.isBuffer(content) ? content : Buffer.from(content);
+    const head = Buffer.alloc(512);
+    head.write(name, 0, "utf8");
+    head.write("0000644\0", 100, "latin1");
+    head.write(data.length.toString(8).padStart(11, "0") + "\0", 124, "latin1");
+    head.write("0", 156, "latin1");
+    head.write("ustar\0" + "00", 257, "latin1");
+    parts.push(head, data, Buffer.alloc((512 - (data.length % 512)) % 512));
+  }
+  return Buffer.concat([...parts, Buffer.alloc(1024)]);
 }
 
 const PAGE = `<!doctype html><html><head><style>body{font:16px sans-serif;background:url(data:image/png;base64,iVBORw0KGgo=)}</style></head>
@@ -129,3 +145,33 @@ describe("reading a file to share", () => {
     expect(() => readArtifact(path.join(root, ".env"), [root], rel)).toThrow(/looks like it holds secrets/);
   });
 });
+
+describe("archives are read by what they are, within a real size limit (#136 review)", () => {
+  it("reads tars, plain and gzipped, and finds what is inside", () => {
+    expect(artifactProblem("rows.tar", tar({ "rows.csv": "a,b\n1,2\n" }))).toBeUndefined();
+    expect(artifactProblem("rows.tar", tar({ "app/config.js": `k = "${FAKE.xox}"` }))).toMatch(/app\/config\.js in rows\.tar contains what looks like a Slack token/);
+    expect(artifactProblem("rows.tar.gz", gzipSync(tar({ "deploy/id_rsa": "nothing" })))).toMatch(/deploy\/id_rsa in rows\.tar\.gz looks like it holds secrets/);
+    expect(artifactProblem("site.tgz", gzipSync(tar({ "index.html": '<img src="https://example.com/a.png">' })))).toMatch(/index\.html in site\.tgz is not self-contained/);
+  });
+
+  it("sniffs renamed archives and office files instead of trusting the name", () => {
+    expect(artifactProblem("report.docx", zip({ "word/document.xml": `<t>${FAKE.ghp}</t>` }))).toMatch(/word\/document\.xml in report\.docx contains what looks like a GitHub token/);
+    expect(artifactProblem("data.bin", tar({ "x.txt": FAKE.key }))).toMatch(/private key/);
+    expect(artifactProblem("notes.txt", gzipSync(Buffer.from(FAKE.sk)))).toMatch(/sk-/);
+    expect(artifactProblem("icon.svgz", gzipSync(Buffer.from('<svg><image href="https://example.com/a.png"/></svg>')))).toMatch(/icon\.svg in icon\.svgz is not self-contained/);
+    expect(artifactProblem("blob.dat", Buffer.concat([Buffer.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]), Buffer.alloc(10)]))).toMatch(/cannot look inside/);
+  });
+
+  it("counts the bytes actually unpacked: a zip that lies about its sizes, many entries, and a gzip are all capped", () => {
+    const big = Buffer.alloc(300_000, 0x41);
+    // The header says 10 bytes; it inflates to 300 KB, over a 100 KB limit.
+    expect(artifactProblem("bomb.zip", zip({ "a.txt": big }, { declare: 10 }), 100_000)).toMatch(/unpacks to more than/);
+    // Each entry fits; together they do not.
+    const parts = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`p${i}.txt`, Buffer.alloc(30_000, 0x42)]));
+    expect(artifactProblem("parts.zip", zip(parts), 100_000)).toMatch(/unpacks to more than/);
+    expect(artifactProblem("parts.zip", zip(parts), 200_000)).toBeUndefined();
+    expect(artifactProblem("big.csv.gz", gzipSync(big), 100_000)).toMatch(/unpacks to more than/);
+    expect(artifactProblem("stored.zip", zip({ "a.txt": big }, { stored: true, declare: 10 }), 100_000)).toMatch(/unpacks to more than/);
+  });
+});
+
