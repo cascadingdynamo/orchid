@@ -23,11 +23,15 @@ const WHERE = {
 export class CaseCollisionError extends Error {
     collision;
     name = "CaseCollisionError";
+    /** The collision in one sentence pair, without "Refused:": for lines that say what did not happen. */
+    detail;
     constructor(collision) {
         const { target, existing, where } = collision;
-        super(`Refused: ${target} and ${existing} differ only in letter case (${WHERE[where](existing)}). ` +
-            `On macOS and Windows they are the same name, so one would overwrite the other. Rename one of them first.`);
+        const detail = `${target} and ${existing} differ only in letter case (${WHERE[where](existing)}). ` +
+            `On macOS and Windows they are the same name, so one would overwrite the other. Rename one of them first.`;
+        super(`Refused: ${detail}`);
         this.collision = collision;
+        this.detail = detail;
     }
 }
 const slash = (p) => p.split(path.sep).join("/");
@@ -95,8 +99,7 @@ export function findCaseCollision(root, target, opts = {}) {
  * case-only collision, with what is there or with another of the same batch. Nothing has moved
  * when it throws: callers check the whole batch first.
  */
-export function refuseCaseCollisions(root, moves) {
-    const index = gitIndex(root);
+export function refuseCaseCollisions(root, moves, index = gitIndex(root)) {
     const seen = new Map();
     for (const m of moves) {
         const to = parts(m.to).join("/");

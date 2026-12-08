@@ -35,12 +35,15 @@ const WHERE: Record<CaseCollision["where"], (p: string) => string> = {
 
 export class CaseCollisionError extends Error {
   override name = "CaseCollisionError";
+  /** The collision in one sentence pair, without "Refused:": for lines that say what did not happen. */
+  readonly detail: string;
   constructor(readonly collision: CaseCollision) {
     const { target, existing, where } = collision;
-    super(
-      `Refused: ${target} and ${existing} differ only in letter case (${WHERE[where](existing)}). ` +
-        `On macOS and Windows they are the same name, so one would overwrite the other. Rename one of them first.`,
-    );
+    const detail =
+      `${target} and ${existing} differ only in letter case (${WHERE[where](existing)}). ` +
+      `On macOS and Windows they are the same name, so one would overwrite the other. Rename one of them first.`;
+    super(`Refused: ${detail}`);
+    this.detail = detail;
   }
 }
 
@@ -104,8 +107,7 @@ export function findCaseCollision(root: string, target: string, opts: { source?:
  * case-only collision, with what is there or with another of the same batch. Nothing has moved
  * when it throws: callers check the whole batch first.
  */
-export function refuseCaseCollisions(root: string, moves: { to: string; from?: string }[]): void {
-  const index = gitIndex(root);
+export function refuseCaseCollisions(root: string, moves: { to: string; from?: string }[], index = gitIndex(root)): void {
   const seen = new Map<string, string>();
   for (const m of moves) {
     const to = parts(m.to).join("/");

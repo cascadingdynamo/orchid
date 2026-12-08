@@ -181,8 +181,9 @@ sight, and the card says so.
 
 A move whose target differs only in letter case from a name already in the archive folder (on
 disk or tracked by git) is refused, naming both: on macOS and Windows `Old.md` and `old.md` are
-the same file, so one would overwrite the other. An approved request that hits this is marked
-`blocked` in `orchid archive list`, with the reason, and nothing moves.
+the same file, so one would overwrite the other. If an approved request hits this, nothing
+moves: #activity says once which files were not archived and why, `orchid archive apply` prints
+the same, and `orchid archive list` shows the request as `blocked` with the reason.
 
 ## Recall
 

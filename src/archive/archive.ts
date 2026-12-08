@@ -5,7 +5,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, renameSync, statSync } f
 import path from "node:path";
 import type { Ledger } from "../ledger/ledger.js";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
-import { CaseCollisionError, refuseCaseCollisions } from "./case-collision.js";
+import { CaseCollisionError, gitIndex, refuseCaseCollisions } from "./case-collision.js";
 import { findReferrers, referrersText, type Referrers } from "./referrers.js";
 
 /**
@@ -101,13 +101,8 @@ export function requestArchive(
   return r;
 }
 
-const tracked = (root: string, rel: string) => {
-  try {
-    return execGit(["-C", root, "ls-files", "--", rel], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().length > 0;
-  } catch {
-    return false;
-  }
-};
+/** Whether git tracks `rel` (a file, or a folder with tracked files), by git's index as read once. */
+const tracked = (index: string[], rel: string) => index.some((f) => f === rel || f.startsWith(`${rel}/`));
 
 const archiveBase = (now: Date) => path.join(ARCHIVE_DIR, now.toISOString().slice(0, 10));
 
@@ -131,11 +126,12 @@ export function moveToArchive(root: string, paths: string[], note: { reason: str
   const day = now.toISOString().slice(0, 10);
   const base = archiveBase(now);
   const moves = archiveTargets(root, paths, now);
-  refuseCaseCollisions(root, moves);
+  const index = gitIndex(root);
+  refuseCaseCollisions(root, moves, index);
   for (const { from: rel, to: target } of moves) {
     const from = path.join(root, rel);
     mkdirSync(path.dirname(path.join(root, target)), { recursive: true });
-    if (tracked(root, rel)) {
+    if (tracked(index, rel)) {
       try {
         execGit(["-C", root, "mv", "-k", rel, target], { stdio: "ignore" });
       } catch {
@@ -159,7 +155,8 @@ export function moveToArchive(root: string, paths: string[], note: { reason: str
 }
 
 /**
- * Carry out the archive requests the owner approved; mark refusals. Returns what moved. `by` is
+ * Carry out the archive requests the owner approved; mark refusals. Returns what moved, and what
+ * was approved but blocked (status "blocked", with why), each once: a blocked request is not tried again. `by` is
  * who carries them out (the approvals actor, or whoever ran the command); the owner's part is
  * the question they answered, recorded with each event.
  */
@@ -179,8 +176,10 @@ export function applyApproved(ledger: Ledger, root: string, hooks: { after?: (r:
       to = moveToArchive(root, r.paths, { reason: r.reason, by: r.by }, now);
     } catch (e) {
       if (!(e instanceof CaseCollisionError)) throw e;
-      saveRequest(ledger, { ...r, status: "blocked", blocked: e.message });
-      ledger.logEvent("archive.blocked", { id: r.id, paths: r.paths, question: q.id, why: e.message }, hooks.by);
+      const blocked = { ...r, status: "blocked" as const, blocked: e.detail };
+      saveRequest(ledger, blocked);
+      ledger.logEvent("archive.blocked", { id: r.id, paths: r.paths, question: q.id, why: e.detail }, hooks.by);
+      done.push(blocked);
       continue;
     }
     const next = { ...r, status: "archived" as const, archived_to: to };
@@ -220,7 +219,8 @@ export function deletedByCommand(command: string, cwd: string, root: string): st
     },
     () => undefined,
   );
-  return [...new Set(out)]
-    .map((p) => path.relative(root, p).split(path.sep).join("/"))
-    .filter((rel) => rel && !rel.startsWith("../") && !rel.startsWith(`${ARCHIVE_DIR}/`) && tracked(root, rel));
+  const inside = [...new Set(out)].map((p) => path.relative(root, p).split(path.sep).join("/")).filter((rel) => rel && !rel.startsWith("../") && !rel.startsWith(`${ARCHIVE_DIR}/`));
+  if (!inside.length) return [];
+  const index = gitIndex(root);
+  return inside.filter((rel) => tracked(index, rel));
 }

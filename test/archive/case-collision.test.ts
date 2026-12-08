@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyApproved, moveToArchive, requestArchive } from "../../src/archive/archive.js";
@@ -6,7 +6,9 @@ import { CaseCollisionError, findCaseCollision, refuseCaseCollisions } from "../
 import { OWNER } from "../../src/authority/index.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { applyAdopt, surveyProject, writeAdoptDrafts } from "../../src/setup/adopt.js";
-import { FakeSessionProbe, git, onCleanup, tempRepo } from "../helpers.js";
+import { runCli } from "../../src/cli/app.js";
+import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { FakeSessionProbe, git, onCleanup, tempDir, tempRepo } from "../helpers.js";
 
 function put(repo: string, rel: string, text = "x\n") {
   mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
@@ -87,16 +89,72 @@ describe("case-only name collisions (#99)", () => {
     const today = new Date().toISOString().slice(0, 10);
     put(repo, `.archive/${today}/docs/OLD.md`);
     p.ledger.answerQuestion(r.question!, "yes", OWNER);
-    expect(applyApproved(p.ledger, repo)).toEqual([]);
+    const [after] = applyApproved(p.ledger, repo);
     expect(existsSync(path.join(repo, "docs/old.md"))).toBe(true);
-    const [after] = (JSON.parse(p.ledger.getSetting("archive.index")!) as string[]).map((id) => JSON.parse(p.ledger.getSetting(`archive.req:${id}`)!));
-    expect(after).toMatchObject({ status: "blocked" });
-    expect(after.blocked).toMatch(new RegExp(`\\.archive/${today}/docs/OLD\\.md`));
+    expect(after).toMatchObject({ id: r.id, status: "blocked" });
+    expect(after!.blocked).toMatch(new RegExp(`\\.archive/${today}/docs/old\\.md and \\.archive/${today}/docs/OLD\\.md differ only in letter case`));
+    // Once: a later pass does not report it again.
+    expect(applyApproved(p.ledger, repo)).toEqual([]);
 
     put(repo, "docs/new2.md");
     put(repo, `.archive/${today}/docs/New2.md`);
     expect(() => requestArchive(p.ledger, repo, { paths: ["docs/new2.md"], reason: "the plan is finished", by: "worker" })).toThrow(/docs\/new2\.md and .*docs\/New2\.md differ only in letter case/);
     expect(p.ledger.listQuestions()).toHaveLength(1);
+  });
+
+  it("tells the owner about a blocked move once: on Discord, in archive apply and in archive list", async () => {
+    const { startDaemon } = await import("../../src/daemon.js");
+    const repo = tempRepo();
+    put(repo, "docs/old.md");
+    const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner: new FakeSessionRunner(), log: () => {}, forge: () => { throw new Error("no forge"); } });
+    try {
+      const ledger = daemon.projects[0]!.project.ledger;
+      const r = requestArchive(ledger, repo, { paths: ["docs/old.md"], reason: "the plan is finished", by: "worker" });
+      const today = new Date().toISOString().slice(0, 10);
+      put(repo, `.archive/${today}/docs/OLD.md`);
+      ledger.answerQuestion(r.question!, "yes", OWNER);
+      daemon.approvals();
+      daemon.approvals();
+      const lines = ledger.listEvents({ kind: "actor.trace" }).filter((e) => e.actor === "approvals").map((e) => String(e.payload.line));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(new RegExp(`^approvals: Did not archive docs/old\\.md: \\.archive/${today}/docs/old\\.md and \\.archive/${today}/docs/OLD\\.md differ only in letter case.*, on your yes to #${r.question}`));
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it("archive apply prints why a move was blocked, and archive list shows it", async () => {
+    const repo = tempRepo();
+    put(repo, "docs/old.md");
+    const p = project(repo);
+    const r = requestArchive(p.ledger, repo, { paths: ["docs/old.md"], reason: "the plan is finished", by: "worker" });
+    const today = new Date().toISOString().slice(0, 10);
+    put(repo, `.archive/${today}/docs/OLD.md`);
+    p.ledger.answerQuestion(r.question!, "yes", OWNER);
+    const run = async (...argv: string[]) => {
+      const out: string[] = [];
+      await runCli(argv, { cwd: repo, env: { ORCHID_ROOT: repo }, out: (t) => out.push(t), err: (t) => out.push(t) });
+      return out.join("\n");
+    };
+    expect(await run("archive", "apply")).toMatch(new RegExp(`^Did not archive docs/old\\.md: \\.archive/${today}/docs/old\\.md and \\.archive/${today}/docs/OLD\\.md differ only in letter case`));
+    expect(await run("archive", "list")).toMatch(/\[blocked\] docs\/old\.md: the plan is finished \(blocked: .*differ only in letter case/);
+  });
+
+  it("treats NFC and NFD spellings of one name as the same name", () => {
+    const repo = tempRepo();
+    put(repo, "docs/Cafe\u0301.md"); // NFD, as macOS may store it
+    expect(findCaseCollision(repo, "docs/caf\u00e9.md")).toMatchObject({ existing: "docs/Cafe\u0301.md", where: "disk" });
+    expect(findCaseCollision(repo, "docs/Caf\u00e9.md")).toMatchObject({ existing: "docs/Cafe\u0301.md", where: "disk" });
+  });
+
+  it("looks through a symlinked folder on the way, and counts a symlink as a name", () => {
+    const repo = tempRepo();
+    const elsewhere = tempDir();
+    put(elsewhere, "old.md");
+    symlinkSync(elsewhere, path.join(repo, "linked"), "junction");
+    expect(findCaseCollision(repo, "linked/OLD.md")).toMatchObject({ existing: "linked/old.md", where: "disk" });
+    expect(findCaseCollision(repo, "Linked/new.md")).toMatchObject({ existing: "linked", where: "disk" });
+    expect(findCaseCollision(repo, "linked/new.md")).toBeUndefined();
   });
 
   it("still archives a normal move", () => {

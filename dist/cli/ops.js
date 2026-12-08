@@ -115,7 +115,7 @@ export function registerOpsCommands(program, ctx) {
         .description("Archive requests and what became of them.")
         .action(() => {
         const rows = listArchiveRequests(ctx.open().ledger);
-        deps.out(rows.length ? rows.map((r) => `${r.id} [${r.status}] ${r.paths.join(", ") || r.kind}: ${r.reason}${r.archived_to ? ` -> ${r.archived_to}` : ""}`).join("\n") : "No archive requests.");
+        deps.out(rows.length ? rows.map((r) => `${r.id} [${r.status}] ${r.paths.join(", ") || r.kind}: ${r.reason}${r.archived_to ? ` -> ${r.archived_to}` : ""}${r.blocked ? ` (blocked: ${r.blocked})` : ""}`).join("\n") : "No archive requests.");
     });
     archive
         .command("apply")
@@ -123,7 +123,7 @@ export function registerOpsCommands(program, ctx) {
         .action(() => {
         const p = ctx.open();
         const done = applyApproved(p.ledger, p.paths.root, { after: (x) => afterRetire(p.ledger, p.paths.root, x, actor()), by: actor() });
-        deps.out(done.length ? done.map((r) => `Archived ${r.paths.join(", ") || r.kind} to ${r.archived_to}.`).join("\n") : "Nothing approved to archive.");
+        deps.out(done.length ? done.map((r) => (r.status === "blocked" ? `Did not archive ${r.paths.join(", ") || r.kind}: ${r.blocked}` : `Archived ${r.paths.join(", ") || r.kind} to ${r.archived_to}.`)).join("\n") : "Nothing approved to archive.");
     });
     // ---- sandboxes -----------------------------------------------------------------
     const sandbox = program.command("sandbox").description("Run a stream's commands in Docker or on an SSH host (`sandboxes` in orchid.config.json).");
