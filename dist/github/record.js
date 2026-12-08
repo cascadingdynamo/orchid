@@ -17,6 +17,7 @@ import path from "node:path";
 import { bugHits, listBugs } from "../bugs/bugs.js";
 import { gateMode } from "../config.js";
 import { roadmapPhase } from "../ledger/plans.js";
+import { getGoal } from "../direction/goals.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { Ledger as LedgerClass } from "../ledger/ledger.js";
@@ -131,7 +132,8 @@ export async function syncGitHub(ledger, config, source, options = {}) {
             r.skipped.push(`${name}: ${err.message.split("\n")[0]}`);
         }
     };
-    // Milestones, one per roadmap phase.
+    // Milestones, one per release goal the owner set (#97): a roadmap phase or a task's milestone
+    // that is not a goal is never made one (the last self-run made epics the owner never chose).
     const milestoneNumbers = new Map();
     if (gh.roadmap !== false) {
         await step("milestones", async () => {
@@ -141,10 +143,10 @@ export async function syncGitHub(ledger, config, source, options = {}) {
                 if (t.milestone || !t.roadmap_ref || !options.roadmap)
                     continue;
                 const phase = roadmapPhase(options.roadmap, t.roadmap_ref);
-                if (phase)
+                if (phase && getGoal(ledger, phase))
                     ledger.updateTask(t.id, { milestone: phase });
             }
-            const phases = [...new Set(ledger.listTasks().flatMap((t) => (t.milestone && t.status !== "dropped" ? [t.milestone] : [])))];
+            const phases = [...new Set(ledger.listTasks().flatMap((t) => (t.milestone && t.status !== "dropped" && getGoal(ledger, t.milestone) ? [t.milestone] : [])))];
             for (const phase of phases) {
                 if (milestoneNumbers.has(phase))
                     continue;
@@ -417,7 +419,7 @@ export async function syncGitHub(ledger, config, source, options = {}) {
         await step("epics", async () => {
             const byPhase = new Map();
             for (const t of ledger.listTasks())
-                if (t.milestone && t.issue && t.status !== "dropped")
+                if (t.milestone && t.issue && t.status !== "dropped" && getGoal(ledger, t.milestone))
                     byPhase.set(t.milestone, [...(byPhase.get(t.milestone) ?? []), t]);
             for (const [phase, tasks] of byPhase) {
                 let epic = Number(ledger.getSetting(`github.epic:${phase}`) ?? "0");

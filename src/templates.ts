@@ -14,23 +14,23 @@ export interface Template {
   files?: Record<string, string>;
 }
 
+/**
+ * A new project's roadmap starts with no phases (#97): the first plan comes from the owner's
+ * answers to Orchid's questions, and each goal and task is accepted on its own.
+ */
 const ROADMAP_HEADER = `# Roadmap
 
-The orchestrator works through this file. Keep phases small, each with a done
-criterion, so a cleared orchestrator can pick up from the ledger and this file alone.
+The plan for this project. It starts with no phases: Orchid asks you what the
+project is for, what the next release should do and what is out of scope, drafts
+goals and tasks from your answers, and asks you to accept, change or drop each one.
+Add phases here yourself if you want them in the repo, each with a done criterion.
 `;
 
 export const TEMPLATES = {
   default: {
     description: "A blank roadmap and CLAUDE.md as the rules file.",
     config: {},
-    roadmap: `${ROADMAP_HEADER}
-## 1. First milestone
-
-What it delivers.
-
-Done when: a check anyone can run.
-`,
+    roadmap: ROADMAP_HEADER,
   },
   node: {
     description: "A Node or TypeScript project: rules in CLAUDE.md, tests must pass before a worker reports done.",
@@ -41,11 +41,7 @@ Done when: a check anyone can run.
       standards: ["risk-review", "conventional-commits", "docs-check", "versioning"],
       release: { preset: "semver", checks: ["npm test"] },
     },
-    roadmap: `${ROADMAP_HEADER}
-## 1. First milestone
-
-Done when: \`npm test\` passes and the feature is covered by a test.
-`,
+    roadmap: ROADMAP_HEADER,
     files: {
       "package.json": `{
   "name": "project",
@@ -88,11 +84,7 @@ Done when: \`npm test\` passes and the feature is covered by a test.
   python: {
     description: "A Python project: rules in CLAUDE.md, pytest must pass before a worker reports done.",
     config: { rules: ["CLAUDE.md", ".orchid-rules/worker.md"], health: HEALTH_START, standards: ["risk-review", "conventional-commits", "docs-check", "versioning"], release: { preset: "semver", checks: ["pytest"] } },
-    roadmap: `${ROADMAP_HEADER}
-## 1. First milestone
-
-Done when: \`pytest\` passes and the feature is covered by a test.
-`,
+    roadmap: ROADMAP_HEADER,
     files: {
       ".orchid-rules/worker.md": `# Worker rules
 

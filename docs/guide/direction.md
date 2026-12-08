@@ -17,9 +17,44 @@ goals that serve it ([the decision](../decisions/2026-12-05-a-purpose-above-rele
   shows it. Only you set it: an agent's attempt becomes a question with a **Set the purpose**
   button. The ledger keeps who set it, and Orchid writes it in a marked section at the top of
   ROADMAP.md, so it lives in the repo. Commit that change.
-- `orchid adopt` and `orchid setup` on an existing repo look for a purpose it already states (a
-  "Purpose" heading or a `Purpose:` line in ROADMAP.md, README.md or docs/) and ask you to
-  confirm it. They never set it on their own.
+- `orchid adopt` and `orchid setup` ask you for it (see [The first plan](#the-first-plan)). A
+  purpose the repo already states (a "Purpose" heading or a `Purpose:` line in ROADMAP.md,
+  README.md or docs/) is the recommended answer. They never set it on their own.
+
+## The first plan
+
+A project's first plan comes from you, not from what Orchid finds in the repo
+([the decision](../decisions/2026-12-08-plan-from-the-owners-intent.md)). `orchid adopt` and
+`orchid setup` ask three questions in #inbox:
+
+- what the project is for, in one sentence (it becomes the purpose);
+- what the next release should do (the open milestones and the ROADMAP.md and TODO.md sections
+  are listed in the question as input, and the first is recommended);
+- what is out of scope (Orchid writes it under the purpose in ROADMAP.md and plans no work for it).
+
+A project that already has release goals is not asked. From your answers the orchestrator
+drafts the plan as pieces: release goals first, then the tasks under each
+(`orchid plan propose-goal` and `orchid plan propose-task`). Each piece is one question with
+three buttons, ⭐ **Accept**, **Change** and **Drop**, and a line saying why it recommends
+Accept:
+
+- **Accept** on a goal makes it a release goal; its tasks are asked next, each on its own.
+  Accept on a task adds it as planned work that serves its goal.
+- **Change** asks how it should read, with the draft as the recommended answer; your wording is
+  accepted as it stands. Write a goal as "name: what it is for".
+- **Drop** discards it. A dropped goal takes its drafted tasks with it and never becomes a
+  milestone.
+
+Typing yes, y or ok counts as Accept. Any other answer that is not a button is asked again,
+quoting what you wrote.
+
+There is no accept-all. At most five piece questions are open at once, goals first; a task is
+asked only once you accepted its goal. Only the orchestrator drafts pieces (workers are
+refused), at most 30 waiting at once. A piece whose wording would ask you to run a command is
+refused when it is proposed; one whose question still can't be asked shows as failed in
+`orchid plan`, with the reason, and the others are asked. Unanswered pieces stay drafts, and nothing starts work on
+them. `orchid plan` shows each piece and where it stands; the daemon applies your answers every
+minute (`orchid plan apply` does it now).
 
 ## The roadmap view
 
@@ -40,7 +75,8 @@ A goal is a milestone or roadmap phase you have said the work is for.
   #inbox with one button, **Set goal &lt;name&gt;**: pressing it sets the goal as you. Every
   change is in the ledger with who made it. This is also how Orchid proposes the next release
   goal: a question with its recommendation and one button.
-- Roadmap work an agent adds (`--ref`) starts planned only when its phase is a goal.
+- Roadmap work an agent adds (`--ref`) starts planned only when its phase is a goal. With no
+  goal at all, roadmap sections are input to the first plan's pieces, not tasks.
 
 ## Every task names what it serves
 

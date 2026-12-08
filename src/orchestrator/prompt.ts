@@ -7,6 +7,11 @@ import { renderStateMarkdown } from "../ledger/state.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { prRequired } from "../streams/merge.js";
 import { idleState, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
+import { listGoals } from "../direction/goals.js";
+import { getIntent, intentTag } from "../direction/intent.js";
+import { listPieces } from "../direction/plan-pieces.js";
+import { getPurpose } from "../direction/purpose.js";
+import type { Ledger } from "../ledger/ledger.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 
@@ -127,7 +132,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
   if (config.github) {
     parts.push(
       "",
-      `GitHub is the record (${config.github.repo}). Orchid files each task as an issue, keeps each roadmap phase as a milestone`,
+      `GitHub is the record (${config.github.repo}). Orchid files each task as an issue, keeps each release goal as a milestone`,
       "with an epic issue, and closes each issue once its task's work is on main (its PR merged), not when the task is done.",
       "Orchid opens each stream's PR and writes its `Closes #<issue>`, `Plan: .orchid/plans/<task>.md` and decision lines itself.",
       `Record a design decision with \`${cmd} adr add "<title>" --decision "..." --context "..." --task <id>\`, not only in a`,
@@ -166,6 +171,8 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     parts.push("", `## Last checkpoint (${checkpoint.ts}, ${checkpoint.source === "auto" ? "automatic" : "written by the previous orchestrator"})`, "", checkpoint.note);
     if (checkpoint.decisions.length) parts.push("", "Decisions:", ...checkpoint.decisions.map((d) => `- ${d}`));
     if (checkpoint.next_steps.length) parts.push("", "Next steps:", ...checkpoint.next_steps.map((d) => `- ${d}`));
+  } else if (!listGoals(project.ledger).length) {
+    parts.push("", "## Last checkpoint", "", `None yet. No release goals are set, so start with the first plan below. Then ask \`${cmd} next\`.`);
   } else {
     parts.push(
       "",
@@ -176,6 +183,9 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     );
   }
 
+  const firstPlan = firstPlanSection(project.ledger, cmd);
+  if (firstPlan.length) parts.push("", ...firstPlan);
+
   // Roadmap sections with no task, listed by name every time the prompt is built, so seeding does
   // not depend on the orchestrator deciding to read the roadmap (round 4: it sat idle until woken).
   let roadmapText: string | undefined;
@@ -184,7 +194,8 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
   } catch {
     roadmapText = undefined;
   }
-  const gaps = roadmapText && !roadmapText.includes(GENERATED_ROADMAP) ? roadmapGaps(roadmapText, project.ledger.listTasks(), config.roadmapTasks) : [];
+  // With no release goal, roadmap sections are input to plan pieces (above), not tasks (#97).
+  const gaps = listGoals(project.ledger).length && roadmapText && !roadmapText.includes(GENERATED_ROADMAP) ? roadmapGaps(roadmapText, project.ledger.listTasks(), config.roadmapTasks) : [];
   if (gaps.length) {
     parts.push(
       "",
@@ -200,4 +211,37 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
   parts.push("", `## Current state (\`${cmd} status\`)`, "", state.trim());
 
   return parts.join("\n") + "\n";
+}
+
+/**
+ * The first plan (#97): while no release goal is set, or pieces are still open, the orchestrator
+ * drafts the plan as pieces from the owner's answers, and the owner accepts each on its own.
+ */
+export function firstPlanSection(ledger: Ledger, cmd: string): string[] {
+  const goals = listGoals(ledger);
+  const pieces = listPieces(ledger);
+  const open = pieces.filter((p) => p.status === "draft" || p.status === "asked");
+  if (goals.length && !open.length) return [];
+  const purpose = getPurpose(ledger);
+  const release = getIntent(ledger, "release");
+  const out = getIntent(ledger, "out-of-scope");
+  const waiting = ledger.listQuestions("open").filter((q) => q.agent_id?.startsWith("intent:"));
+  const lines = ["## The first plan", ""];
+  lines.push(`- Purpose: ${purpose ? purpose.sentence : "not set yet"}.`);
+  lines.push(`- The owner's answer about the next release: ${release ? release.text : "not given yet"}.`);
+  if (out) lines.push(`- Out of scope (plan no work for it): ${out.text}.`);
+  if (!release && waiting.some((q) => q.agent_id === intentTag("release"))) {
+    lines.push("", `Wait for the owner's answers (questions ${waiting.map((q) => `#${q.id}`).join(", ")}) before drafting; do other work meanwhile.`);
+    return lines;
+  }
+  lines.push(
+    "",
+    `Draft the plan as pieces from ${release ? "these answers" : "the owner's words and ROADMAP.md"}: each release goal first, with`,
+    `\`${cmd} plan propose-goal "<name>" --text "<what it is for>" --serves-purpose "<line>" --why "<why accept it>"\`, then the tasks under each`,
+    `with \`${cmd} plan propose-task <id> "<title>" --goal "<name>" --why "<why>"\`. Keep each piece small and plain. Orchid asks the owner`,
+    "about each piece on its own (Accept, Change or Drop) and applies their answer: an accepted goal becomes a release goal, an",
+    "accepted task a planned task. Never act on an answer to a piece question yourself, and never add the plan with task add.",
+    `\`${cmd} plan\` shows where each piece stands${pieces.length ? ` (${open.length} open of ${pieces.length})` : ""}.`,
+  );
+  return lines;
 }

@@ -14,7 +14,7 @@ import type { CliDeps } from "./app.js";
 import { kindOfHost, makeForge } from "../forge/forge.js";
 import { applyAdopt, surveyProject, writeAdoptDrafts } from "../setup/adopt.js";
 import { loadConfig } from "../config.js";
-import { findPurpose, proposeFoundPurpose } from "../direction/purpose.js";
+import { askIntent, foundInRepo, type IntentKind } from "../direction/intent.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe } from "../ledger/reconcile.js";
 
@@ -37,17 +37,21 @@ export const terminalAsk: Ask = (question, options) =>
     muted = Boolean(options?.secret);
   });
 
+const INTENT_ASKED: Record<IntentKind, string> = { purpose: "the purpose", release: "what the next release should do", "out-of-scope": "what is out of scope" };
+
 /**
- * A repo that already states its purpose (a Purpose heading or line in ROADMAP.md, README.md or
- * docs/): ask the owner to confirm it, once. Never set silently. The ledger opens only when there
- * is something to ask.
+ * A project's first plan starts from the owner (#97): ask the purpose, the next release and what is
+ * out of scope, with what the repo already says as recommendations or listed input. Never set
+ * anything on its own. A project with release goals is not asked.
  */
-function offerFoundPurpose(root: string, deps: CliDeps): string | undefined {
-  if (!findPurpose(root)) return undefined;
+function askOwnerIntent(root: string, deps: CliDeps, input: { name: string; description?: string; milestones?: string[] }): string | undefined {
   const p = new Project(projectPaths(root, deps.env), new PidSessionProbe(), { actor: "adopt" });
   try {
-    const r = proposeFoundPurpose(p.ledger, root, path.join(root, loadConfig(root).roadmap));
-    return r ? `${r.file} states a purpose: "${r.sentence}" Asked you to confirm it (question #${r.question}); nothing is set until you do.` : undefined;
+    const r = askIntent(p.ledger, input.name, foundInRepo(root, { roadmap: loadConfig(root).roadmap, description: input.description, milestones: input.milestones }));
+    if (!r.asked.length) return undefined;
+    const what = r.asked.map((q) => INTENT_ASKED[q.agent_id!.slice("intent:".length) as IntentKind]);
+    const list = what.length > 1 ? `${what.slice(0, -1).join(", ")}, and ${what.at(-1)}` : what[0];
+    return `Asked you ${r.asked.length} question${r.asked.length === 1 ? "" : "s"} (${r.asked.map((q) => `#${q.id}`).join(", ")}): ${list}. Orchid drafts the plan from your answers, and you accept, change or drop each goal and task on its own. Nothing is set until you answer.`;
   } finally {
     p.close();
   }
@@ -136,8 +140,8 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
         deps.out(`Added Orchid dashboard to your app menu (${installLauncher({ command: orchidCommand(root), orchidRoot: root, env: deps.env, home: deps.env.HOME })}).`);
       }
       if (code === 0) {
-        const offered = offerFoundPurpose(root, deps);
-        if (offered) deps.out(offered);
+        const asked = askOwnerIntent(root, deps, { name: path.basename(root) });
+        if (asked) deps.out(asked);
       }
     });
 
@@ -175,8 +179,8 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
       const r = writeAdoptDrafts(root, survey);
       deps.out(`Read ${survey.name}: ${survey.areas.length} area(s), ${survey.docs.length} doc(s), ${survey.tags.length} release tag(s)${milestones ? `, ${survey.milestones.length} open milestone(s)` : ""}.`);
       deps.out(`Drafted ${r.written.join(", ")}.`);
-      const offered = offerFoundPurpose(root, deps);
-      if (offered) deps.out(offered);
+      const asked = askOwnerIntent(root, deps, { name: survey.name, description: survey.description, milestones: survey.milestones.map((m) => m.title) });
+      if (asked) deps.out(asked);
       deps.out("Review .orchid/adopt/PLAN.md and edit the drafts, then run: orchid adopt --apply");
     });
 

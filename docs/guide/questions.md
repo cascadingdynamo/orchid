@@ -60,7 +60,10 @@ flags; a text question may add them. In #inbox the recommended button comes firs
 in that line too). It is never picked for you: `--default` stays refused, and nothing answers
 itself. The ledger records the recommendation and whether your answer took it; the board and the
 status page show the rate per kind ("⭐ Recommendations taken: confirm 95% (19/20)"). Orchid's own
-questions (a release, an update, a landing, a scheduled job...) recommend too.
+questions (a release, an update, a landing, a scheduled job...) recommend too. The first plan's
+questions use the same cards: three text questions about the purpose, the next release and what
+is out of scope, then one choose question per goal or task with Accept, Change and Drop
+([The first plan](direction.md#the-first-plan)).
 
 **One question per decision.** A question that restates an open one ("Question #7: ...") or has
 the same `--about` key updates that card instead of adding another. Restating an answered

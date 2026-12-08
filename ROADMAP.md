@@ -117,7 +117,7 @@ Done when: every forge call uses the token from the secrets file, and a test sho
 
 ### Plan from the owner's intent (#97)
 
-`orchid adopt` and a project's first roadmap start by asking the owner for the purpose, the next release and what's out of scope, then draft a plan the owner approves piece by piece.
+`orchid adopt` and `orchid setup` ask the owner for the purpose, the next release and what's out of scope; the orchestrator drafts goals, then tasks, as pieces the owner accepts, changes or drops one at a time, and no phase becomes a milestone, epic or task before that.
 Done when: tests show adopt asks first and adds no task until its piece is approved.
 
 ### Referrer search before archiving, smallest form (#98)
