@@ -4,6 +4,20 @@ Orchid now develops itself: this file is the orchestrator's work list. Each `##`
 
 **Built so far (PRs #1 to #8, #15).** Discord control, the ledger and CLI, hooks and `orchid init`, the supervisor with clears and checkpoints, scheduling with streams and usage limits, GitHub as the record, live updates with rollback, the plugin and skills, maintenance budgets, doc checks, `orchid setup` and `doctor`, releases, Discord channels by id, one account across projects, `orchid adopt`, and GitLab and Gitea beside GitHub. CI runs on Ubuntu and Windows. Everything is tested offline against fakes.
 
+**Later, not scheduled.** These are not tasks: agents don't pick them up, and each becomes one only when the owner schedules it.
+
+- [#107](https://github.com/cascadingdynamo/orchid/issues/107) Measure Orchid as a harness: suggest a small first version after phase D.
+- [#84](https://github.com/cascadingdynamo/orchid/issues/84) A recurring outside audit of Orchid's merged work, not run by Orchid.
+- [#9](https://github.com/cascadingdynamo/orchid/issues/9), [#25](https://github.com/cascadingdynamo/orchid/issues/25), [#26](https://github.com/cascadingdynamo/orchid/issues/26) Real-machine runs: phase 11 against real services, Orchid supervising its own repo, and the phase 9 and 10 checks.
+- [#28](https://github.com/cascadingdynamo/orchid/issues/28) Split the largest files. Done when: each module has one job, judged by review; 400 lines is a hint for where to look, not a limit.
+- [#29](https://github.com/cascadingdynamo/orchid/issues/29) Real GitLab and Codeberg runs.
+- [#23](https://github.com/cascadingdynamo/orchid/issues/23) The brand kit in the dashboard (favicon, header icon and palette).
+- [#14](https://github.com/cascadingdynamo/orchid/issues/14) Tune job size thresholds and the usage forecast from real runs.
+- [#13](https://github.com/cascadingdynamo/orchid/issues/13) Refine decision topics backfilled from titles.
+- [#11](https://github.com/cascadingdynamo/orchid/issues/11) Count `/name` skills the owner types.
+
+Later ideas, not tasks yet: more forges (Bitbucket, Azure DevOps, SourceHut, Gerrit-style hosts), ChatGPT and Codex as a backend, and Telegram or other chat apps. The session runner and `ChatClient` interfaces stay clean for them.
+
 ## A. Part 2 fixes
 
 Fix what the reviews of Part 2 found, by class, in shared code. No new features here.
@@ -104,17 +118,3 @@ Done when: docs check rejects unknown names and warns on areas with neither list
 
 For each doc-map area, count the reads from the entry file to that area's docs or code by following links, and warn when it takes more than three.
 Done when: a test project with a deep area gets a warning naming the area, its count and the path taken.
-
-## Later
-
-- [#107](https://github.com/cascadingdynamo/orchid/issues/107) Measure Orchid as a harness: suggest a small first version after phase D.
-- [#84](https://github.com/cascadingdynamo/orchid/issues/84) A recurring outside audit of Orchid's merged work, not run by Orchid.
-- [#9](https://github.com/cascadingdynamo/orchid/issues/9), [#25](https://github.com/cascadingdynamo/orchid/issues/25), [#26](https://github.com/cascadingdynamo/orchid/issues/26) Real-machine runs: phase 11 against real services, Orchid supervising its own repo, and the phase 9 and 10 checks.
-- [#28](https://github.com/cascadingdynamo/orchid/issues/28) Split the largest files. Done when: each module has one job, judged by review; 400 lines is a hint for where to look, not a limit.
-- [#29](https://github.com/cascadingdynamo/orchid/issues/29) Real GitLab and Codeberg runs.
-- [#23](https://github.com/cascadingdynamo/orchid/issues/23) The brand kit in the dashboard (favicon, header icon and palette).
-- [#14](https://github.com/cascadingdynamo/orchid/issues/14) Tune job size thresholds and the usage forecast from real runs.
-- [#13](https://github.com/cascadingdynamo/orchid/issues/13) Refine decision topics backfilled from titles.
-- [#11](https://github.com/cascadingdynamo/orchid/issues/11) Count `/name` skills the owner types.
-
-Nothing above is scheduled; each becomes a task only when the owner picks it. Later ideas, not tasks yet: more forges (Bitbucket, Azure DevOps, SourceHut, Gerrit-style hosts), ChatGPT and Codex as a backend, and Telegram or other chat apps. The session runner and `ChatClient` interfaces stay clean for them.
