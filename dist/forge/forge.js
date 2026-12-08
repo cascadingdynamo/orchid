@@ -77,9 +77,9 @@ export function makeForge(kind, repo, host = DEFAULT_HOST[kind], setting = {}, r
         notes: [],
         compareUrl: (from, to) => `https://${host}/${repo}/compare/${from}...${to}`,
         links: forgeLinks(kind, repo, host),
-        issues: () => new GhIssueSource(repo),
-        ci: () => new GhCiSource(repo),
-        releases: () => new GhReleasePublisher(repo),
+        issues: () => new GhIssueSource(repo, "gh", run),
+        ci: () => new GhCiSource(repo, "gh", run),
+        releases: () => new GhReleasePublisher(repo, "gh", run),
         pulls: () => new GhPullRequests(repo, run),
     };
 }
