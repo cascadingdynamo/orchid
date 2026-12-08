@@ -68,7 +68,7 @@ describe("dashboard project view", () => {
     ledger.addTask({ id: "T1", title: "Favicon", stream_id: "brand", status: "running" });
     expect(projectView({ name: "app", ledger, config: DEFAULT_CONFIG }, NOW).streams[0]!.model).toBeNull();
     ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", stream_id: "brand", status: "running" });
-    recordSelection(ledger, { session: "s1", role: "implementer", agent: "w1", task: "T1", stream: "brand" }, { model: "claude-sonnet-5", tier: "standard", reason: "role default (implementer: standard)" });
+    recordSelection(ledger, { session: "s1", role: "implementer", agent: "w1", task: "T1", stream: "brand" }, { model: "claude-sonnet-5", tier: "standard", reason: "role default (implementer: standard)", why: "the implementer default" });
     expect(projectView({ name: "app", ledger, config: DEFAULT_CONFIG }, NOW).streams[0]!.model).toEqual({ text: "Sonnet 5", title: "claude-sonnet-5: role default (implementer: standard)" });
   });
 

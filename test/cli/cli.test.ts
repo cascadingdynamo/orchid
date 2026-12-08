@@ -58,8 +58,8 @@ describe("orchid CLI", () => {
     p.ledger.addStream({ id: "parser", display_name: "Parser" });
     p.ledger.addTask({ id: "T1", title: "Lex", status: "running", stream_id: "parser" });
     p.ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", stream_id: "parser", status: "running" });
-    recordSelection(p.ledger, { session: "o1", role: "orchestrator" }, { model: "claude-opus-5-5", tier: "strong", reason: "role default (orchestrator: strong)" });
-    recordSelection(p.ledger, { session: "w-s1", role: "implementer", agent: "w1", task: "T1", stream: "parser" }, { model: "claude-sonnet-5", tier: "standard", reason: "role default (implementer: standard)" });
+    recordSelection(p.ledger, { session: "o1", role: "orchestrator" }, { model: "claude-opus-5-5", tier: "strong", reason: "role default (orchestrator: strong)", why: "the orchestrator default" });
+    recordSelection(p.ledger, { session: "w-s1", role: "implementer", agent: "w1", task: "T1", stream: "parser" }, { model: "claude-sonnet-5", tier: "standard", reason: "role default (implementer: standard)", why: "the implementer default" });
     const out = (await orchid(repo, "status", "--no-reconcile")).out;
     expect(out).toContain("Models: orchestrator Opus 5.5, Parser Sonnet 5.");
     const json = JSON.parse((await orchid(repo, "status", "--json", "--no-reconcile")).out);

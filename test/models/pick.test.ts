@@ -46,8 +46,8 @@ describe("models config (#256)", () => {
 
 describe("pickModel (#256)", () => {
   it("unset config is today's behaviour: the model setting, or Claude Code's default", () => {
-    expect(pickModel(DEFAULT_CONFIG, { role: "implementer" })).toEqual({ reason: "Claude Code's default" });
-    expect(pickModel({ ...DEFAULT_CONFIG, model: "claude-opus-5" }, { role: "orchestrator", critical: "high-risk work" })).toEqual({ model: "claude-opus-5", reason: "the model setting" });
+    expect(pickModel(DEFAULT_CONFIG, { role: "implementer" })).toEqual({ reason: "Claude Code's default", why: "Claude Code's default" });
+    expect(pickModel({ ...DEFAULT_CONFIG, model: "claude-opus-5" }, { role: "orchestrator", critical: "high-risk work" })).toEqual({ model: "claude-opus-5", reason: "the model setting", why: "the model setting" });
   });
 
   it("gives every role its default tier", () => {
@@ -62,14 +62,14 @@ describe("pickModel (#256)", () => {
 
   it("takes the owner's override for a role", () => {
     const c = load({ models: { roles: { verifier: "small", orchestrator: "standard" } } });
-    expect(pickModel(c, { role: "verifier" })).toEqual({ model: "haiku", tier: "small", reason: "owner override (verifier: small)" });
+    expect(pickModel(c, { role: "verifier" })).toEqual({ model: "haiku", tier: "small", reason: "owner override (verifier: small)", why: "your verifier setting" });
     expect(pickModel(c, { role: "orchestrator" }).model).toBe("sonnet");
     expect(pickModel(c, { role: "implementer" }).reason).toBe("role default (implementer: standard)");
   });
 
   it("raises critical work to the floor even when the config asks for less", () => {
     const c = load({ models: { roles: { implementer: "small", reviewer: "small" } } });
-    expect(pickModel(c, { role: "implementer", critical: "high-risk work" })).toEqual({ model: "opus", tier: "strong", reason: "owner override (implementer: small); raised to the floor for high-risk work (strong)" });
+    expect(pickModel(c, { role: "implementer", critical: "high-risk work" })).toEqual({ model: "opus", tier: "strong", reason: "owner override (implementer: small); raised to the floor for high-risk work (strong)", why: "high-risk work" });
     expect(pickModel(c, { role: "reviewer", critical: "release work" }).tier).toBe("strong");
     // Not critical: the override stands.
     expect(pickModel(c, { role: "implementer" }).tier).toBe("small");
@@ -77,14 +77,14 @@ describe("pickModel (#256)", () => {
 
   it("keeps a higher tier than the floor as it is", () => {
     const c = load({ models: { floor: "standard" } });
-    expect(pickModel(c, { role: "blind-reviewer", critical: "a blind review" })).toEqual({ model: "opus", tier: "strong", reason: "role default (blind-reviewer: strong)" });
+    expect(pickModel(c, { role: "blind-reviewer", critical: "a blind review" })).toEqual({ model: "opus", tier: "strong", reason: "role default (blind-reviewer: strong)", why: "the blind-reviewer default" });
   });
 
   it("uses the top tier only when it is on, with the next tier as the fallback", () => {
     const off = load({ models: { roles: { "blind-reviewer": "top" } } });
-    expect(pickModel(off, { role: "blind-reviewer" })).toEqual({ model: "opus", tier: "strong", reason: "owner override (blind-reviewer: top); top tier is off, so strong" });
+    expect(pickModel(off, { role: "blind-reviewer" })).toEqual({ model: "opus", tier: "strong", reason: "owner override (blind-reviewer: top); top tier is off, so strong", why: "the top tier is off" });
     const on = load({ models: { roles: { "blind-reviewer": "top" }, allowTop: true } });
-    expect(pickModel(on, { role: "blind-reviewer" })).toEqual({ model: "fable", fallbackModel: "opus", tier: "top", reason: "owner override (blind-reviewer: top)" });
+    expect(pickModel(on, { role: "blind-reviewer" })).toEqual({ model: "fable", fallbackModel: "opus", tier: "top", reason: "owner override (blind-reviewer: top)", why: "your blind-reviewer setting" });
     // Plain strong work does not move up when the top tier is turned on.
     expect(pickModel(on, { role: "orchestrator" }).tier).toBe("strong");
   });
@@ -92,7 +92,7 @@ describe("pickModel (#256)", () => {
   it("starts work the top tier declined on the next tier, never below the floor", () => {
     const on = load({ models: { roles: { implementer: "top" }, allowTop: true } });
     const s = pickModel(on, { role: "implementer", critical: "high-risk work", declinedTop: true });
-    expect(s).toEqual({ model: "opus", tier: "strong", reason: "owner override (implementer: top); the top tier declined this work before, so strong" });
+    expect(s).toEqual({ model: "opus", tier: "strong", reason: "owner override (implementer: top); the top tier declined this work before, so strong", why: "Fable declined this work before" });
   });
 });
 

@@ -499,17 +499,17 @@ describe("ControlBot", () => {
     const board = () => t.client.inChannel("orchestrator").filter((m) => m.content.startsWith("**Orchid board**")).at(-1)!.content;
     expect(board()).toContain("- **Parser**: working on");
     t.ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", stream_id: "parser", status: "running" });
-    recordSelection(t.ledger, { session: "s1", role: "implementer", agent: "w1", task: "T1", stream: "parser" }, { model: "sonnet", tier: "standard", reason: "role default (implementer: standard)" });
-    recordRunning(t.ledger, "s1", "claude-sonnet-5");
+    recordSelection(t.ledger, { session: "s1", role: "implementer", agent: "w1", task: "T1", stream: "parser" }, { model: "sonnet", tier: "standard", reason: "role default (implementer: standard)", why: "the implementer default" });
+    recordRunning(t.ledger, "s1", "claude-sonnet-5", "the implementer default");
     await t.bot.sync();
     expect(board()).toContain("- **Parser** `Sonnet 5`: working on");
     const before = t.client.posts[0]!.messages.length;
-    recordDecline(t.ledger, "s1", { from: "claude-sonnet-5", to: "claude-sonnet-4-8", category: "cyber" }, "standard");
-    recordRunning(t.ledger, "s1", "claude-sonnet-4-8");
+    recordDecline(t.ledger, "s1", { from: "claude-sonnet-5", to: "claude-sonnet-4-8", category: "cyber" }, { tier: "standard" });
+    recordRunning(t.ledger, "s1", "claude-sonnet-4-8", "the implementer default");
     await t.bot.sync();
     await t.bot.sync();
     const added = t.client.posts[0]!.messages.slice(before);
-    expect(added).toEqual(["Now on Sonnet 4.8, was Sonnet 5: claude-sonnet-5 declined (cyber); continued on claude-sonnet-4-8."]);
+    expect(added).toEqual(["Now on Sonnet 4.8, was Sonnet 5: Sonnet 5 declined (cyber)."]);
   });
 
   it("says once in the thread when a top-tier decline ended the turn (#256)", async () => {
@@ -518,10 +518,10 @@ describe("ControlBot", () => {
     t.ledger.addTask({ id: "T1", title: "Lex it", status: "running", stream_id: "parser" });
     t.ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", stream_id: "parser", status: "running" });
     await t.bot.sync();
-    recordSelection(t.ledger, { session: "s1", role: "implementer", agent: "w1", task: "T1", stream: "parser" }, { model: "fable", fallbackModel: "opus", tier: "top", reason: "owner override (implementer: top)" });
-    recordDecline(t.ledger, "s1", { from: "fable", category: "cyber" }, "top");
+    recordSelection(t.ledger, { session: "s1", role: "implementer", agent: "w1", task: "T1", stream: "parser" }, { model: "fable", fallbackModel: "opus", tier: "top", reason: "owner override (implementer: top)", why: "your implementer setting" });
+    recordDecline(t.ledger, "s1", { from: "fable", category: "cyber" }, { tier: "top", next: "opus" });
     await t.bot.sync();
-    expect(t.client.posts[0]!.messages.at(-1)).toBe("Fable declined this work (cyber), so its turn ended. T1 starts on the next tier from now on.");
+    expect(t.client.posts[0]!.messages.at(-1)).toBe("Fable declined this work (cyber), so its turn ended. T1 runs on Opus for the next 7 days.");
   });
 
   it("posts in a stream's thread under the stream's name, and falls back to the bot without webhooks", async () => {

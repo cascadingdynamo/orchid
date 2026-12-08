@@ -136,7 +136,7 @@ describe("the optional top tier falls back with the work's state kept (#256)", (
     expect(ledger.getSession("w-s1")!.model_reason).toBe("owner override (implementer: top); fable declined (cyber); continued on claude-opus-4-8");
     expect(ledger.getAgent("w1")).toMatchObject({ status: "running", task_id: "T1", stream_id: "s1" });
     expect(ledger.getTask("T1")).toMatchObject({ status: "running", model: "claude-opus-4-8" });
-    expect(ledger.listEvents({ kind: "model.fallback" }).map((e) => e.payload)).toEqual([{ session: "w-s1", role: "implementer", agent: "w1", task: "T1", stream: "s1", from: "fable", to: "claude-opus-4-8", category: "cyber", tier: "top" }]);
+    expect(ledger.listEvents({ kind: "model.fallback" }).map((e) => e.payload)).toEqual([{ session: "w-s1", role: "implementer", agent: "w1", task: "T1", stream: "s1", from: "fable", to: "claude-opus-4-8", category: "cyber", tier: "top", next: "opus" }]);
     s.close();
     // The next session for the task starts on the next tier, without a retry or a question.
     const next = sessionModel(project, config, { session: "w-s2", agent: "w1", workerType: "orchid:implementer" });
@@ -157,6 +157,17 @@ describe("the optional top tier falls back with the work's state kept (#256)", (
     expect(sessionModel(project, config, { session: "w-s2", agent: "w1", workerType: "orchid:implementer" }).model).toBe("opus");
   });
 
+  it("a decline is remembered for 7 days, then the work tries the top tier again", () => {
+    const { project, config, ledger } = setup({ roles: { implementer: "top" }, allowTop: true });
+    worker(ledger);
+    const s = start(new FakeSessionRunner(), sessionModel(project, config, { session: "w-s1", agent: "w1", workerType: "orchid:implementer" }), "w-s1");
+    s.decline("fable", "claude-opus-4-8");
+    s.close();
+    expect(sessionModel(project, config, { session: "w-s2", agent: "w1", workerType: "orchid:implementer" }).model).toBe("opus");
+    ledger.setSetting("models.declined:T1", new Date(Date.now() - 8 * 24 * 3600_000).toISOString());
+    expect(sessionModel(project, config, { session: "w-s3", agent: "w1", workerType: "orchid:implementer" }).model).toBe("fable");
+  });
+
   it("a decline on a tier below the top marks nothing for later", () => {
     const { project, config, ledger } = setup({ allowTop: true });
     worker(ledger);
@@ -168,12 +179,12 @@ describe("the optional top tier falls back with the work's state kept (#256)", (
 });
 
 describe("the model shown per stream, and a change noted once (#256)", () => {
-  it("shows the editor's session model; a subagent editor shows the orchestrator's", () => {
+  it("shows the editor's session model; a subagent editor shows none, so rows don't repeat the orchestrator's", () => {
     const { project, config, ledger } = setup({});
     start(new FakeSessionRunner(), sessionModel(project, config, { session: "o1", role: "orchestrator" }), "o1").close();
     expect(orchestratorModel(ledger)).toEqual({ model: "opus", reason: "role default (orchestrator: strong)" });
     worker(ledger);
-    expect(streamModel(ledger, "s1")).toEqual({ model: "opus", reason: "runs as the orchestrator's subagent, on its model" });
+    expect(streamModel(ledger, "s1")).toBeUndefined();
     start(new FakeSessionRunner(), sessionModel(project, config, { session: "w-s1", agent: "w1", workerType: "orchid:implementer" }), "w-s1").close();
     expect(streamModel(ledger, "s1")).toEqual({ model: "sonnet", reason: "role default (implementer: standard)" });
     ledger.updateAgent("w1", { status: "done" });
@@ -193,7 +204,26 @@ describe("the model shown per stream, and a change noted once (#256)", () => {
     worker(ledger, { task: "T3", id: "w3", risk: "high" });
     start(runner, sessionModel(project, config, { session: "c", agent: "w3", workerType: "orchid:implementer" }), "c").close();
     const changed = ledger.listEvents({ kind: "model.changed" });
-    expect(changed.map((e) => e.payload)).toEqual([{ stream: "s1", from: "sonnet", to: "opus", reason: "owner override (implementer: standard); raised to the floor for high-risk work (strong)", session: "c" }]);
+    expect(changed.map((e) => e.payload)).toEqual([{ stream: "s1", from: "sonnet", to: "opus", reason: "owner override (implementer: standard); raised to the floor for high-risk work (strong)", why: "high-risk work", session: "c" }]);
+  });
+
+  it("notes only the implementer's changes: other roles' sessions in the stream are not the board's model", () => {
+    const { project, config, ledger } = setup({ roles: { implementer: "standard", verifier: "small" } });
+    worker(ledger, { task: "T1", id: "w1" });
+    worker(ledger, { task: "T1", id: "v1", kind: "reviewer" });
+    const runner = new FakeSessionRunner();
+    const run = (id: string, agent: string, type: string) => start(runner, sessionModel(project, config, { session: id, agent, workerType: type }), id).close();
+    run("i1", "w1", "orchid:implementer");
+    run("v1", "v1", "orchid:verifier");
+    run("i2", "w1", "orchid:implementer");
+    run("v2", "v1", "orchid:verifier");
+    expect(ledger.listEvents({ kind: "model.changed" })).toEqual([]);
+    expect(streamModel(ledger, "s1")!.model).toBe("sonnet");
+    // The implementer's own change is still noted, once.
+    ledger.updateTask("T1", { risk: "high" });
+    run("i3", "w1", "orchid:implementer");
+    run("v3", "v1", "orchid:verifier");
+    expect(ledger.listEvents({ kind: "model.changed" }).map((e) => e.payload)).toMatchObject([{ from: "sonnet", to: "opus", why: "high-risk work" }]);
   });
 });
 

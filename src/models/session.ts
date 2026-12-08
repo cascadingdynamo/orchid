@@ -4,7 +4,7 @@ import { isBoundReviewer } from "../streams/blind-review.js";
 import type { ModelEvent, StartOptions } from "../supervisor/session.js";
 import { MODEL_ROLES, type ModelRole } from "./config.js";
 import { criticalWork } from "./critical.js";
-import { pickModel } from "./pick.js";
+import { BELOW_TOP, pickModel } from "./pick.js";
 import { recordDecline, recordRunning, recordSelection, topDeclined, type SessionWork } from "./record.js";
 
 /**
@@ -45,8 +45,8 @@ export function sessionModel(project: Project, config: OrchidConfig, input: Sess
     // A record that fails must not end the session; the next start records again.
     try {
       if (!ledger.isOpen) return;
-      if (e.type === "running") recordRunning(ledger, input.session, e.model);
-      else recordDecline(ledger, input.session, e, sel.tier);
+      if (e.type === "running") recordRunning(ledger, input.session, e.model, sel.why);
+      else recordDecline(ledger, input.session, e, { tier: sel.tier, next: config.models?.tiers[BELOW_TOP] });
     } catch (err) {
       console.error(`recording the model of session ${input.session} failed:`, (err as Error).message);
     }
