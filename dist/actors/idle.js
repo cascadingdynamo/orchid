@@ -77,6 +77,22 @@ export function idleHolds(ledger, fix = false) {
         return false;
     return !(fix && state.by === ROADMAP_DONE);
 }
+/**
+ * Whether a worker for `taskId` serves fix work: its task is in the fix lane or critical. A worker
+ * with no task, or a task the ledger does not have, does not.
+ */
+export function workerIsFixWork(ledger, taskId) {
+    const task = taskId ? ledger.getTask(taskId) : undefined;
+    return !!task && isFixWork(task);
+}
+/**
+ * Whether Idle holds starting a worker for `taskId` (#170). The one rule for every place a worker
+ * starts: `agent register --role worker`, the supervisor's canUseTool and the PreToolUse hook. In
+ * the roadmap-done variant a worker starts only for fix work; in the owner's Idle, none starts.
+ */
+export function workerStartHeld(ledger, taskId) {
+    return idleHolds(ledger, workerIsFixWork(ledger, taskId));
+}
 /** What the orchestrator is told in the roadmap-done variant: its prompt and the live notice say the same. */
 export function roadmapDoneBrief(cmd = "orchid") {
     return ("The roadmap is done: every ROADMAP task's issue is closed. Keep answering the owner. Reproduced bug and security fixes still run " +

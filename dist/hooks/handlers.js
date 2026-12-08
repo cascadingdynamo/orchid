@@ -1,7 +1,7 @@
 import { execGit } from "../git/daemon-git.js";
 import { DASHBOARD_PORT_SETTING, dashboardPorts, targetsDashboard } from "./dashboard-guard.js";
 import { isMainPlace } from "../git/admin.js";
-import { idleHolds, idleRefusal } from "../actors/index.js";
+import { fixesAllowed, idleRefusal, workerStartHeld } from "../actors/index.js";
 import { actor, editProblem, isAgentEnv, shellAuthorityProblem, tagWorkerCommand, tryReal } from "../authority/index.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
@@ -28,7 +28,7 @@ import { baseOf, prRequired, remoteOf } from "../streams/merge.js";
 import { gateMode } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
-import { AGENT_TAG_PATTERN, buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { AGENT_TAG_PATTERN, buildOrchestratorPrompt, spawnTaskId } from "../orchestrator/prompt.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
 export const HOOK_EVENTS = {
     "session-start": "SessionStart",
@@ -635,10 +635,10 @@ export function preToolUse(payload, ctx) {
         return OK;
     }
     // Idle: no new workers. canUseTool refuses this too; the hook holds it where that is not in the path.
-    // When the roadmap is done, workers still run: only fix tasks can start then.
-    if (SPAWN_TOOLS.has(tool) && idleHolds(ctx.project.ledger, true)) {
+    // When the roadmap is done, only a worker on fix work starts (the task its [orchid:<id>] tag names).
+    if (SPAWN_TOOLS.has(tool) && workerStartHeld(ctx.project.ledger, spawnTaskId(ctx.project.ledger, input))) {
         ctx.project.ledger.logEvent("idle.refused", { tool, via: "hook" }, "hook");
-        return deny(idleRefusal("starting a worker", ctx.config.hookCommand));
+        return deny(idleRefusal("starting a worker", ctx.config.hookCommand, fixesAllowed(ctx.project.ledger)));
     }
     if (SPAWN_TOOLS.has(tool) && ctx.config.requireLedgerEntryForAgents) {
         const text = `${input.description ?? ""}\n${input.prompt ?? ""}`;

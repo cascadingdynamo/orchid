@@ -17,7 +17,7 @@ import { apiLine, BILLING_KEY, foldPendingSpend, monthOf, nextMonthStart, pendin
 import { spentKey } from "../ledger/ledger.js";
 import { loadConfig } from "../config.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
-import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { buildOrchestratorPrompt, spawnTaskId } from "../orchestrator/prompt.js";
 import { API_KEY_VARS } from "./auth.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
@@ -26,7 +26,7 @@ import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
-import { actorRuns, idleHolds, idleRefusal, idleState, isFixWork, isIdle, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace } from "../actors/index.js";
+import { actorRuns, fixesAllowed, idleRefusal, idleState, isIdle, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld } from "../actors/index.js";
 import { approve, backupTick, before, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 export function checkpointInstruction(cmd) {
@@ -573,9 +573,10 @@ export class Supervisor {
         const { project, config } = this.options;
         return async (tool, input, ctx) => {
             const who = ctx.agentId ?? identity.role;
-            // Idle is enforced here, not left to the orchestrator's restraint: no new workers.
-            if ((tool === "Agent" || tool === "Task") && idleHolds(this.ledger, true)) {
-                const reason = idleRefusal("starting a worker", config.hookCommand);
+            // Idle is enforced here, not left to the orchestrator's restraint: no new workers, and when
+            // the roadmap is done, only workers on fix work (the task their [orchid:<id>] tag names).
+            if ((tool === "Agent" || tool === "Task") && workerStartHeld(this.ledger, spawnTaskId(this.ledger, input))) {
+                const reason = idleRefusal("starting a worker", config.hookCommand, fixesAllowed(this.ledger));
                 this.ledger.logEvent("idle.refused", { tool, agent: who }, "supervisor");
                 return { allow: false, message: reason };
             }
@@ -1537,8 +1538,7 @@ export class Supervisor {
                     continue;
                 // A fresh agent is new development: in Idle the task waits, and resuming picks it up.
                 // When the roadmap is done, a fix task still gets one.
-                const failedTask = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
-                if (idleHolds(ledger, !!failedTask && isFixWork(failedTask))) {
+                if (workerStartHeld(ledger, agent.task_id)) {
                     trace(ledger, "supervisorTimer", `${agent.id} ${to.status}${agent.task_id ? ` on ${agent.task_id}` : ""}; no fresh agent while Orchid is idle`);
                     continue;
                 }

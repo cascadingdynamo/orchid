@@ -34,7 +34,7 @@ import { approvedProposals, proposeReleases, settleProposal } from "./release/pr
 import { runRelease } from "./release/release.js";
 import { completeReleases, pendingReleases } from "./release/through-pr.js";
 import { applyApproved } from "./archive/archive.js";
-import { applyIntent } from "./direction/intent.js";
+import { applyIntent, askIntentOnce, foundInRepo } from "./direction/intent.js";
 import { applyPieces, askPieces } from "./direction/plan-pieces.js";
 import { applyMerges } from "./docs/decisions.js";
 import { recordJobUsage, SIZES, tick } from "./schedule/schedule.js";
@@ -563,6 +563,8 @@ export async function startDaemon(options) {
                     // The owner's intent and the plan's pieces (#97): one answer applies to one piece.
                     for (const a of applyIntent(ledger, path.join(root, cfg.roadmap), by, now))
                         act(r, "approvals", `${INTENT_DONE[a.kind]} (#${a.question})`);
+                    // A goal-less project setup or adopt never asked is asked once here (#211).
+                    askIntentOnce(ledger, r.entry.name, foundInRepo(root, { roadmap: cfg.roadmap }), now);
                     for (const o of applyPieces(ledger, { orchidDir: r.project.paths.dir, root, roadmap: cfg.roadmap }, by)) {
                         // Drop and Change are the owner's own click (Change asks for their wording): no second notice.
                         if (o.outcome === "dropped" || o.outcome === "change-asked")

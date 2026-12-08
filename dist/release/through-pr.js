@@ -77,8 +77,9 @@ export async function openReleasePr(o) {
     let headSha = built;
     if (pr) {
         // An open PR left by a run that stopped before recording it is taken over, not opened twice.
-        if (!sameRelease(o, branch, built, pr.headSha, from))
-            throw new Error(`${branch} holds a commit Orchid didn't make; close the PR and delete the branch, then rerun.`);
+        const differs = releaseDifference(o, branch, built, pr.headSha, from);
+        if (differs)
+            throw new Error(`PR #${pr.number} from ${branch} ${differs}, so Orchid won't take it over. Close the PR and delete the branch, then rerun.`);
         headSha = pr.headSha;
     }
     else {
@@ -86,8 +87,9 @@ export async function openReleasePr(o) {
         if (tip && tip !== built) {
             // Left by a run that pushed and stopped before opening the PR: the same release commit is
             // reused; anything else is not Orchid's to overwrite.
-            if (!sameRelease(o, branch, built, tip, from))
-                throw new Error(`${config.remote} already has a branch ${branch} with other commits. Delete it on the forge, then rerun.`);
+            const differs = releaseDifference(o, branch, built, tip, from);
+            if (differs)
+                throw new Error(`${config.remote} already has a branch ${branch} with no PR whose commit ${differs}, so Orchid won't reuse it. Delete the branch on the forge, then rerun.`);
             headSha = tip;
         }
         else if (!tip) {
@@ -104,12 +106,32 @@ export async function openReleasePr(o) {
     ledger.logEvent("release.pr_opened", { tag: plan.tag, pr: pr.number, url: pr.url, sha: headSha, milestone: o.milestone ?? null }, "supervisor");
     return { ...pr, headSha };
 }
-/** Whether `candidate`, on the remote's `branch`, is the release commit `built`: the same tree on `from` as its only parent. */
-function sameRelease(o, branch, built, candidate, from) {
+/**
+ * How `candidate`, on the remote's `branch`, differs from the release commit `built` (the same
+ * tree on `from` as its only parent), as a phrase that follows the branch or PR it names; or
+ * undefined when it is that commit. The parent is checked before the tree: when main has moved
+ * on since the PR was opened, the tree differs too, and the older base is the cause to name (#195).
+ */
+function releaseDifference(o, branch, built, candidate, from) {
     const { root, shell, config } = o;
     if (candidate === built)
-        return true;
-    return run(shell, root, ["fetch", "-q", config.remote, `refs/heads/${branch}`]).ok && run(shell, root, ["diff", "--quiet", built, candidate]).ok && run(shell, root, ["rev-parse", `${candidate}^@`]).out === from;
+        return undefined;
+    const short = (sha) => sha.slice(0, 7);
+    const base = config.branch;
+    if (!run(shell, root, ["fetch", "-q", config.remote, `refs/heads/${branch}`]).ok)
+        return `holds ${short(candidate)}, which Orchid could not fetch to compare with the release commit it would make`;
+    const parents = run(shell, root, ["rev-parse", `${candidate}^@`]).out.split("\n").filter(Boolean);
+    if (parents.length !== 1)
+        return `holds ${short(candidate)}, a commit with ${parents.length} parents; the release commit Orchid makes has one, ${base} at ${short(from)}`;
+    const parent = parents[0];
+    if (parent !== from) {
+        if (run(shell, root, ["merge-base", "--is-ancestor", parent, from]).ok)
+            return `holds ${short(candidate)}, built on an older ${base} (${short(parent)}); ${base} has moved on to ${short(from)} since`;
+        return `holds ${short(candidate)}, built on ${short(parent)}, which is not on ${base} (${short(from)})`;
+    }
+    if (!run(shell, root, ["diff", "--quiet", built, candidate]).ok)
+        return `holds ${short(candidate)}, which changes other files than the release commit Orchid would make now on ${base} (${short(from)})`;
+    return undefined;
 }
 function commitOnScratch(o, from) {
     const { root, shell } = o;

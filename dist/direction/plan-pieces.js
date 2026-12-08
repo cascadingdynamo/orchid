@@ -4,6 +4,7 @@ import { draftPlan } from "../ledger/plans.js";
 import { getGoal, goalKey, NEXT_RELEASE, setGoal } from "./goals.js";
 import { getIntent } from "./intent.js";
 import { getPurpose, shortPurpose } from "./purpose.js";
+import { laneFor } from "../streams/lane.js";
 import { recordServes, setFoundBy } from "./record.js";
 /** Open piece questions at once: few enough to answer in one sitting. */
 export const PIECE_BATCH = 5;
@@ -61,6 +62,14 @@ function refuseCommandWording(p) {
             throw new Error(`Refused: the piece's wording asks the owner to run a command (${command.slice(0, 80)}). The owner runs none; reword it without the command.`);
     }
 }
+/**
+ * A goal piece as it holds its name: one the owner accepted lets go of it once the owner dropped
+ * that goal (`goal drop`), so the goal can be proposed again as a new piece (#211).
+ */
+function goalPieceHolding(ledger, name) {
+    const p = getPiece(ledger, goalPieceId(name));
+    return p?.status === "accepted" && !getGoal(ledger, p.name) ? undefined : p;
+}
 function refuseTaken(p, what) {
     if (!p)
         return;
@@ -84,7 +93,7 @@ export function proposeGoal(ledger, input, by) {
     if (purpose && !input.servesPurpose?.trim())
         throw new Error(`Say how ${name} serves the purpose ("${shortPurpose(purpose)}"): --serves-purpose "<one line>".`);
     const id = goalPieceId(name);
-    const before = getPiece(ledger, id);
+    const before = goalPieceHolding(ledger, name);
     refuseTaken(before, `the goal "${name}"`);
     refuseCap(ledger, before);
     const draft = {
@@ -117,7 +126,8 @@ export function proposeTask(ledger, input, by) {
     if (!goal) {
         if (!goalPiece)
             throw new Error(`No goal "${input.goal}" is proposed or set. Propose it first: orchid plan propose-goal "${input.goal}".`);
-        if (goalPiece.status === "dropped")
+        // Dropped as a piece, or accepted and later dropped with `goal drop`: no task goes under it.
+        if (goalPiece.status === "dropped" || goalPiece.status === "accepted")
             throw new Error(`The owner dropped the goal "${goalPiece.name}"; no task goes under it.`);
     }
     const id = taskPieceId(task);
@@ -131,6 +141,7 @@ export function proposeTask(ledger, input, by) {
         text: clean(input.text),
         goal: goal?.name ?? goalPiece.name,
         task,
+        ...(input.lane?.trim() ? { lane: input.lane.trim() } : {}),
         why: clean(input.why),
         status: "draft",
         by,
@@ -292,12 +303,20 @@ function acceptInLedger(ledger, p, q, by) {
         ledger.logEvent("piece.skipped", { id: p.id, reason, question: q.id }, by);
         return { piece: next, outcome: "skipped", question: q.id, reason };
     }
-    const task = ledger.addTask({ id: p.task, title: p.name, status: "planned", milestone: goal.name });
+    const task = ledger.addTask({ id: p.task, title: p.name, status: "planned", milestone: goal.name, lane: pieceLane(ledger, p, goal) });
     setFoundBy(ledger, task.id, "owner");
     recordServes(ledger, task.id, { kind: "goal", ref: goal.name }, by);
     const next = save(ledger, { ...p, status: "accepted" });
     ledger.logEvent("piece.accepted", { id: p.id, kind: "task", task: task.id, goal: goal.name, question: q.id, answered_at: q.answered_at }, by);
     return { piece: next, outcome: "accepted", question: q.id };
+}
+/**
+ * The lane of an accepted task piece (#241): the one the drafter chose, else fix when the task, its
+ * goal or the owner's answer about the next release (which the first plan is drafted from) reads
+ * as a bug report, else feature. A drafter marks a feature under a bug-fix answer with `--lane feature`.
+ */
+export function pieceLane(ledger, p, goal) {
+    return laneFor({ lane: p.lane, wording: [p.name, p.text, goal?.name, goal?.text, getIntent(ledger, "release")?.text] });
 }
 function drop(ledger, p, q, by) {
     const next = save(ledger, { ...p, status: "dropped" });
