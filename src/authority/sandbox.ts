@@ -171,6 +171,16 @@ export function sessionCacheDir(root: string, agent: string): string {
   return path.join(agentCacheDir(root), agent);
 }
 
+/** The other agents' caches beside `own` in agentCacheDir. */
+function otherCaches(root: string, own: string): string[] {
+  const dir = agentCacheDir(root);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
+    .map((e) => path.join(dir, e.name))
+    .filter((p) => p !== own);
+}
+
 /**
  * Unix sockets that reach past the sandbox: the session and system buses (`systemd-run --user`
  * starts a process outside it), Docker, the SSH and GPG agents. On Linux the sandbox's seccomp
@@ -357,13 +367,17 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   // Each place Orchid made, never the areas themselves: only Orchid creates places (a folder an
   // agent made at an area's top, or its .git, would be somewhere Orchid's git might run). The plan
   // is made again before every command, so a place made mid-session is writable from then on.
-  const places = session ? [session.place] : (input.places ?? [...placesIn(root, "worktrees"), ...placesIn(root, "checks")]);
+  const allPlaces = input.places ?? [...placesIn(root, "worktrees"), ...placesIn(root, "checks")];
+  const places = session ? [session.place] : allPlaces;
+  // A session's own place and cache only, whatever extraWrite covers: every other place and agent
+  // cache stays read-only to it (denyWrite wins over allowWrite).
+  const others = session ? [...allPlaces.filter((p) => p !== session.place), ...otherCaches(root, session.cache)] : [];
   const allowWrite = [...places, cache, tmp, ...input.config.extraWrite.map(expand)];
   // The whole main checkout (and its .git, .orchid with the ledger, mirrors and backup.git), and the
   // Claude Code files the orchestrator's session reads from its cwd.
   const place = orchestratorPlace(root);
   const planEnv = input.env ?? process.env;
-  const denyWrite = [root, ...SESSION_FILES.map((f) => path.join(place, f)), ...writeDeniedPaths(planEnv, home)];
+  const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...writeDeniedPaths(planEnv, home)];
   // Other projects next to this one stay unread; this project, its worktrees and checks do not.
   const parent = path.dirname(root);
   // Only a folder of projects inside the home directory (~/Projects): never home itself, /tmp or /.

@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { agentSandboxConfig, ALLOW, credentialPath, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, sandboxPlan, sandboxSupport, sessionCacheDir, worktreesRoot } from "../../src/authority/index.js";
+import { agentSandboxConfig, ALLOW, credentialPath, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, checksRoot, sandboxPlan, sandboxSupport, sessionCacheDir, worktreesRoot } from "../../src/authority/index.js";
 import { addStreamWorktree, ensureOrchestratorPlace, isMainPlace } from "../../src/git/admin.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { restrictedTier } from "../../src/supervisor/restricted.js";
@@ -234,6 +234,20 @@ describe("one session's sandbox (#106)", () => {
     // Its caches and temp files go to its own folders, which exist before it starts.
     expect(plan.env).toMatchObject({ npm_config_cache: path.join(a.cache, "npm"), XDG_CACHE_HOME: a.cache, TMPDIR: a.tmp });
     expect(plan.mkdirs).toEqual(expect.arrayContaining([a.cache, a.tmp]));
+  });
+
+  it("keeps other workers' places and caches read-only even when the owner's extra writes cover them", () => {
+    const t = layout();
+    const a = t.session("A");
+    const b = t.session("B");
+    const check = path.join(checksRoot(t.root), "c1");
+    for (const d of [check, a.cache, b.cache]) mkdirSync(d, { recursive: true });
+    const config = { ...DEFAULT_AGENT_SANDBOX, extraWrite: [path.dirname(t.root)] };
+    const s = sandboxPlan({ root: t.root, config, base: "main", remote: "origin", home: t.home, tmp: "/tmp", platform: "linux", support: supported, env: {}, session: a }).settings!;
+    expect(s.filesystem.allowWrite).toContain(path.dirname(t.root));
+    expect(s.filesystem.denyWrite).toEqual(expect.arrayContaining([b.place, check, b.cache]));
+    expect(s.filesystem.denyWrite).not.toContain(a.place);
+    expect(s.filesystem.denyWrite).not.toContain(a.cache);
   });
 
   it("hides every daemon socket but the session's own", () => {
