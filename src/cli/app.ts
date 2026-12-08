@@ -87,6 +87,7 @@ import type { ReleasePublisher } from "../release/publisher.js";
 import { withOrchidEnv } from "../setup/env.js";
 import type { Ask } from "../setup/wizard.js";
 import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
+import { shareArtifact } from "../ledger/artifacts.js";
 import { finishSpikeStream, findingLine, isSpikeTask, kindMix, SPIKE_FINDING, spikeNeverLands } from "../streams/spike.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
 import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
@@ -1959,6 +1960,45 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const post = postImage(p.ledger, p.paths.dir, roots, path.resolve(deps.cwd, file), { caption: opts.caption, stream, task: taskId, question: opts.question, agent }, me().kind === "owner" ? "cli" : "agent");
       const where = post.question ? `#inbox with question #${post.question}` : post.stream ? `stream ${post.stream}'s thread` : "#orchestrator";
       deps.out(`Image ${post.id} (${post.name}) will appear in ${where}.`);
+    });
+
+  program
+    .command("share <file>")
+    .description("Spikes: share a file the spike made (an HTML prototype, a zip, a diagram, a report, data) in the spike's Discord thread, with a note on what to evaluate. Refused: files that hold or look like secrets, and HTML that loads anything from another host.")
+    .requiredOption("--note <text>", "what to look at or try, and any limits, in a sentence or two")
+    .option("--task <id>", "the spike it belongs to (default: ORCHID_TASK_ID)")
+    .option("--preview <file>", "a smaller preview or subset, posted when the file is too large for Discord")
+    .action((file: string, opts: { note: string; task?: string; preview?: string }) => {
+      const p = open();
+      const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
+      if (!taskId) throw new Error("Which spike? Pass --task <id>.");
+      const task = p.ledger.getTask(taskId);
+      if (!task) throw new Error(`No task ${taskId}.`);
+      if (!isSpikeTask(p.ledger, taskId)) throw new Error(`${taskId} is not a spike; orchid share is for spikes. Share a picture with orchid image.`);
+      if (!task.stream_id) throw new Error(`${taskId} has no stream, so it has no thread to share in. Open one: orchid stream open <name> --task ${taskId}.`);
+      // The same places a picture may come from (orchid image).
+      const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root };
+      const roots = [
+        p.paths.root,
+        ...p.ledger.listStreams().flatMap((x) => (x.worktree ? [x.worktree] : [])),
+        ...p.ledger.listAgents().flatMap((a) => (a.worktree_path ? [a.worktree_path] : [])),
+        taskWorktree(ctx, task),
+      ];
+      const rel = (real: string) => {
+        for (const r of [...roots].sort((a, b) => b.length - a.length)) {
+          const base = tryReal(r) ?? r;
+          const x = path.relative(base, real);
+          if (x && !x.startsWith("..") && !path.isAbsolute(x)) return x.split(path.sep).join("/");
+        }
+        return path.basename(real);
+      };
+      const agent = p.ledger.listAgents().find((a) => a.task_id === taskId && a.status === "running")?.id;
+      const post = shareArtifact(p.ledger, p.paths.dir, roots, rel, { file: path.resolve(deps.cwd, file), note: opts.note, stream: task.stream_id, task: taskId, agent, preview: opts.preview ? path.resolve(deps.cwd, opts.preview) : undefined }, me().kind === "owner" ? "cli" : "agent");
+      // The record is the stream notes, not the Discord message.
+      const notes = streamNotesPath(p.paths.dir, task.stream_id);
+      mkdirSync(path.dirname(notes), { recursive: true });
+      appendFileSync(notes, `- ${new Date().toISOString().slice(0, 10)}: artifact: ${post.file} — posted ${post.name}${post.revision > 1 ? ` (revision ${post.revision})` : ""}${post.kept ? " (too large to check or upload; kept here)" : ""}: ${post.note}\n`);
+      deps.out(post.kept ? `${post.name} is too large to check, so it stays here (${post.file}); its path and size go to stream ${task.stream_id}'s thread.` : `${post.name} (artifact ${post.id}) will appear in stream ${task.stream_id}'s thread.`);
     });
 
   const gates = program.command("gates").description("The task and code gates.");

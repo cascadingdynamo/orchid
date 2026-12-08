@@ -81,6 +81,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid catalog`: What the project already has (components, icons, images, style tokens, utilities), so you reuse it instead of making your own.
 - `orchid check`: Check what this branch adds: project pattern rules, module boundaries, and code copied from elsewhere. Records a "check" run as evidence.
 - `orchid image <file>`: Share a picture (PNG, JPEG, GIF or WebP, up to 8 MB), such as a UI screenshot, in Discord: the stream's thread, #inbox with a question, or #orchestrator.
+- `orchid share <file>`: Spikes: share a file the spike made (an HTML prototype, a zip, a diagram, a report, data) in the spike's Discord thread, with a note on what to evaluate. Refused: files that hold or look like secrets, and HTML that loads anything from another host.
 - `orchid gates`: The task and code gates.
 - `orchid gates report`: Per gate: how often block mode would have refused, which gates are quiet enough to move to block, and which streams could.
 - `orchid gates set <gate> <mode>`: Set a gate's mode ("all" for every gate) for a stream (off, warn, block) or a task (block, strict). Tightening applies at once; loosening a stream needs the owner, and a task never loosens.

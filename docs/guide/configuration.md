@@ -50,6 +50,7 @@ Code's lines) and `orchid` (a "via Orchid" line); see [Credit lines](attribution
 - `retryBudget`: 2
 - `repeatFailureLimit`: 3
 - `followUpCap`: 3
+- `spikes`: {"budget":{"minutes":45,"toolCalls":60}}
 - `bugs`: {"rootCauseAt":2,"testPattern":"(^|/)(test|tests|__tests__|spec)/|\...
 - `orchestratorEditable`: [".orchid/plans/",".orchid/streams/",".orchid/skills/drafts/",".orc...
 - `requireLedgerEntryForAgents`: true
