@@ -190,7 +190,7 @@ export function proposeTask(ledger: Ledger, input: { task: string; title: string
     if (!goalPiece) throw new Error(`No goal "${input.goal}" is proposed or set. Propose it first: orchid plan propose-goal "${input.goal}".`);
     // Dropped as a piece, or accepted and later dropped with `goal drop`: no task goes under it.
     if (goalPiece.status === "dropped") throw new Error(`The owner dropped the goal "${goalPiece.name}"; no task goes under it.`);
-    if (goalPiece.status === "accepted") throw new Error(`The owner dropped the goal "${goalPiece.name}" after accepting it; no task goes under it until it is accepted again. To plan for it, propose the goal again: orchid plan propose-goal "${goalPiece.name}".`);
+    if (goalPiece.status === "accepted") throw new Error(`The owner dropped the goal "${goalPiece.name}" after accepting it; no task goes under it until it is accepted again: propose it again only if the owner asks for it.`);
   }
   const id = taskPieceId(task);
   const before = getPiece(ledger, id);
