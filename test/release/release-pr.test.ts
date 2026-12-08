@@ -29,7 +29,7 @@ class FakeCi implements CiSource {
   }
 }
 
-function world() {
+function world(env: NodeJS.ProcessEnv = {}) {
   const remote = path.join(tempDir(), "remote.git");
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
   const repo = tempRepo();
@@ -63,7 +63,7 @@ function world() {
     const err: string[] = [];
     let code: number;
     try {
-      code = await runCli(argv, { cwd: repo, env: {}, out: (t) => out.push(t), err: (t) => err.push(t), now: () => NOW, releases: publisher, ci, pulls });
+      code = await runCli(argv, { cwd: repo, env, out: (t) => out.push(t), err: (t) => err.push(t), now: () => NOW, releases: publisher, ci, pulls });
     } catch (e) {
       code = 1;
       err.push((e as Error).message);
@@ -78,6 +78,23 @@ function world() {
 }
 
 describe("a release through a PR where main is protected", () => {
+  it("leaves the user-level omitted names out of the PR body and the notes", async () => {
+    const env = { XDG_CONFIG_HOME: tempDir() };
+    mkdirSync(path.join(env.XDG_CONFIG_HOME, "orchid"));
+    writeFileSync(path.join(env.XDG_CONFIG_HOME, "orchid", "release.json"), JSON.stringify({ changelog: { omit: ["zorbl[a]x"] } }));
+    const w = world(env);
+    git(w.repo, "commit", "-q", "--allow-empty", "-m", "fix: crash after Zorblax");
+    git(w.repo, "push", "-q", "origin", "main");
+    w.ci.set(git(w.repo, "rev-parse", "HEAD"), "success");
+    const res = await w.orchid("release");
+    expect(res.err).toBe("");
+    expect(res.code).toBe(0);
+    const pr = w.pulls.prs[0]!;
+    expect(pr.body).toContain("- Crash after another project (");
+    expect(pr.body.toLowerCase()).not.toContain("zorblax");
+    expect(pendingReleases(w.ledger())[0]!.notes.toLowerCase()).not.toContain("zorblax");
+  });
+
   it("opens a PR with the version bump on release/<tag> and pushes nothing to main", async () => {
     const w = world();
     const head = git(w.repo, "rev-parse", "HEAD");

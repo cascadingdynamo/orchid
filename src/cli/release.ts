@@ -15,6 +15,7 @@ import { loadCatalog } from "../reuse/catalog.js";
 import { realShell, type Shell } from "../update/update.js";
 import type { CliDeps } from "./app.js";
 import { commandPaths, configKeys, generators } from "./docs.js";
+import { userOmitList } from "../release/omit.js";
 
 interface Ctx {
   deps: CliDeps;
@@ -101,7 +102,7 @@ export function registerReleaseCommands(program: Command, ctx: Ctx): void {
         await completeReleases({ ledger, root, shell, config, pulls: deps.pulls ?? forge!.pulls(), ci: deps.ci ?? forge!.ci(), publisher: deps.releases ?? projectForge(root, config)?.releases() });
         return deps.out(pendingReleases(ledger).find((p) => p.tag === waiting.tag)?.said ?? `Release ${waiting.tag} waits on PR #${waiting.pr}.`);
       }
-      const prev = planRelease({ root, config: rc, shell, override: override(opts) }).previous;
+      const prev = planRelease({ root, config: rc, shell, override: override(opts), omit: [] }).previous;
       const r = await runRelease({
         root,
         config: rc,
@@ -111,6 +112,7 @@ export function registerReleaseCommands(program: Command, ctx: Ctx): void {
         issues: finishedIssues(ctx, shell, root, prev?.tag),
         viaOrchid: config.attribution.orchid,
         compare: projectForge(root, config)?.compareUrl,
+        omit: userOmitList(deps.env),
         publisher: deps.releases ?? projectForge(root, config)?.releases(),
         docs: () => releaseDocProblems(program, root, config),
         ...releaseGates(root, config, () => {
@@ -138,7 +140,7 @@ export function registerReleaseCommands(program: Command, ctx: Ctx): void {
     .action((opts: { version?: string; bump?: string; pre?: string; json?: boolean }) => {
       const root = gitRoot(deps.cwd);
       const config = loadConfig(root);
-      const plan = planRelease({ root, config: config.release, shell, override: override(opts), repo: config.github?.repo, now: deps.now?.() });
+      const plan = planRelease({ root, config: config.release, shell, override: override(opts), repo: config.github?.repo, now: deps.now?.(), omit: userOmitList(deps.env) });
       if (opts.json) return ctx.json(plan);
       if (plan.version === "none") return deps.out(`none: ${plan.reason}`);
       deps.out(`${plan.tag} (${plan.bump}${plan.previous ? ` from ${plan.previous.tag}` : ", first release"}${plan.prerelease ? ", prerelease" : ""})`);
