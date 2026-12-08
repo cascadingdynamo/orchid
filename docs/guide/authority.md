@@ -71,7 +71,7 @@ running; agents can't act." Your terminal, without the variable, works as before
 ## What only you do
 
 Answer questions; `--force` past a gate or the stream cap; promote inbox work; record a stream as
-merged by hand; Not now; Idle on or off; cut a release; apply adoption drafts; close a bug as
+merged by hand; Not now; Idle on or off; pause or resume Orchid; cut a release; apply adoption drafts; close a bug as
 won't fix; archive now; choose a sandbox; turn skills on or off; and change the owner keys of
 orchid.config.json. An agent asks for these with an action question, whose button runs the
 command as you.

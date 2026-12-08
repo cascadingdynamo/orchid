@@ -120,7 +120,12 @@ export async function startDaemon(options) {
                 shared: multi ? { registerCommands: i === 0 } : undefined,
                 category: entry.category,
                 peers: multi ? () => running.flatMap((r) => (r.bot ? [r.bot] : [])) : undefined,
-                runOwnerCommand: (argv) => runAsOwner(project.paths.root, argv),
+                // A confirmed `orchid pause|resume` changed the stored pause: the supervisor follows now (#120).
+                runOwnerCommand: async (argv) => {
+                    const result = await runAsOwner(project.paths.root, argv);
+                    await supervisor?.noticePause();
+                    return result;
+                },
                 projects: discordProjects,
             });
             await bot.start();
@@ -212,7 +217,7 @@ export async function startDaemon(options) {
         if (supervisor?.state === "halted")
             log(`[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
         else if (supervisor?.state === "paused")
-            log(`[${entry.name}] paused: nothing runs until you send /orchid resume in Discord.`);
+            log(`[${entry.name}] paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`);
         else
             log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
     }

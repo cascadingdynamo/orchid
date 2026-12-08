@@ -7,6 +7,9 @@ import { FakeSessionRunner, type FakeScript } from "../../src/supervisor/fake.js
 import { toUsageLimit } from "../../src/supervisor/sdk.js";
 import type { UsageLimitInfo } from "../../src/supervisor/session.js";
 import { RESUME_NOW, Supervisor } from "../../src/supervisor/supervisor.js";
+import { setPaused } from "../../src/actors/index.js";
+import { ControlBot } from "../../src/discord/control.js";
+import { FakeChatClient } from "../../src/discord/fake.js";
 import { FakeSessionProbe, tempRepo } from "../helpers.js";
 
 async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
@@ -196,7 +199,7 @@ describe("usage limit", () => {
     c.ledger.setSetting("paused", "1");
     await c.supervisor.start();
     expect(c.supervisor.state).toBe("paused");
-    expect(c.alerts[0]).toBe("Orchid is paused from a previous run, and only /orchid resume in Discord lifts a pause: nothing runs until then.");
+    expect(c.alerts[0]).toBe("Orchid is paused from a previous run: nothing runs until you resume. Stop Orchid, run `orchid resume`, and start it again.");
     await c.supervisor.stop();
 
     const d = setup(() => {}, tempRepo());
@@ -204,6 +207,88 @@ describe("usage limit", () => {
     await d.supervisor.start();
     expect(d.alerts[0]).toBe("Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
     await d.supervisor.stop();
+  });
+
+  it("a pause during a usage limit keeps the limit across a restart; lifting it before the reset waits for the reset (#120)", async () => {
+    const resetsAt = T0 + 2 * HOUR;
+    const a = setup(hitsLimit({ status: "rejected", resetsAt, window: "five_hour" }));
+    a.ledger.addTask({ id: "T1", title: "Parser", status: "running" });
+    await a.supervisor.start();
+    await waitFor(() => a.supervisor.state === "limited", "limited");
+    await a.supervisor.pause();
+    expect(a.supervisor.state).toBe("paused");
+    await a.supervisor.stop();
+
+    const b = setup(() => {}, a.repo);
+    await b.supervisor.start();
+    expect(b.supervisor.state).toBe("paused");
+    // The limit is kept under the pause, but paused wins on every surface.
+    expect(JSON.parse(b.ledger.getSetting("usage.limit")!)).toMatchObject({ pausedTasks: ["T1"] });
+    expect(b.supervisor.status().limit).toBeNull();
+    // Paused: the limit's timer is off, so the reset passing starts nothing.
+    b.clock.now = resetsAt + HOUR;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(b.runner.sessions).toHaveLength(0);
+    b.clock.now = T0;
+
+    // Lifted before the reset: back to waiting, said once; no session burns into the limit.
+    await b.supervisor.resume();
+    expect(b.supervisor.state).toBe("limited");
+    expect(b.runner.sessions).toHaveLength(0);
+    expect(b.alerts.filter((x) => x.startsWith("Pause lifted. The usage limit still holds"))).toHaveLength(1);
+    // After the reset, the limit's own resume picks the interrupted task up first.
+    b.clock.now = resetsAt + 121_000;
+    await waitFor(() => b.supervisor.state === "running" && b.runner.sessions.length === 1, "resumed");
+    expect(b.runner.current!.options.firstMessage).toContain("come first: T1");
+    expect(b.ledger.getTask("T1")!.status).toBe("ready");
+    expect(b.ledger.getSetting("usage.limit")).toBeUndefined();
+    await b.supervisor.stop();
+  });
+
+  it("Discord shows paused over a held usage limit, and lifting the pause before the reset only acks: the alert is the notice (#120)", async () => {
+    const resetsAt = T0 + 2 * HOUR;
+    const t = setup(hitsLimit({ status: "rejected", resetsAt, window: "five_hour" }));
+    const client = new FakeChatClient({ inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-act" });
+    const bot = new ControlBot(client, { ownerId: "owner-1", project: t.project, supervisor: t.supervisor, pollMs: 0 });
+    await bot.start();
+    await t.supervisor.start();
+    await waitFor(() => t.supervisor.state === "limited", "limited");
+    await client.command("pause", "owner-1");
+    const [status] = await client.command("status", "owner-1");
+    expect(status).toMatch(/Orchestrator: \*\*paused\*\*/);
+    expect(status).not.toContain("waiting for the usage limit");
+    expect(bot.summaryLine()).not.toContain("waiting for the usage limit");
+
+    const before = client.replies.length;
+    await client.command("resume", "owner-1");
+    expect(client.replies.slice(before)).toEqual([{ text: "✅ Pause lifted", ephemeral: true }]);
+    expect(t.supervisor.state).toBe("limited");
+    expect(t.alerts.filter((x) => x.startsWith("Pause lifted. The usage limit still holds"))).toHaveLength(1);
+    await bot.stop();
+    await t.supervisor.stop();
+  });
+
+  it("a terminal pause the timer has not seen wins over Resume now on the weekly limit (#120)", async () => {
+    const t = setup(hitsLimit({ status: "rejected", resetsAt: T0 + 48 * HOUR, window: "seven_day" }));
+    t.ledger.addTask({ id: "T1", title: "Parser", status: "running" });
+    await t.supervisor.start();
+    await waitFor(() => t.supervisor.state === "limited", "limited");
+    const q = t.ledger.listQuestions("open")[0]!;
+    setPaused(t.ledger, true);
+    t.ledger.answerQuestion(q.id, RESUME_NOW, OWNER);
+    await waitFor(() => t.supervisor.state === "paused", "paused");
+    expect(t.runner.sessions).toHaveLength(1);
+    expect(t.alerts.join("\n")).not.toContain("Resumed after the usage limit");
+    expect(t.alerts.at(-1)).toBe("The usage limit is over, but Orchid is paused: nothing runs until you resume, and the interrupted tasks come first then.");
+    expect(t.ledger.getTask("T1")!.status).toBe("paused");
+    expect(JSON.parse(t.ledger.getSetting("paused.work")!)).toMatchObject({ pausedTasks: ["T1"] });
+    expect(t.ledger.getSetting("usage.limit")).toBeUndefined();
+
+    await t.supervisor.resume();
+    expect(t.runner.sessions).toHaveLength(2);
+    expect(t.runner.current!.options.firstMessage).toContain("come first: T1");
+    expect(t.ledger.getTask("T1")!.status).toBe("ready");
+    await t.supervisor.stop();
   });
 
   it("warns once per window when usage is close to the limit", async () => {
