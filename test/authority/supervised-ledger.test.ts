@@ -98,8 +98,36 @@ describe("#174: the supervisor lock's ledger copy goes through the shared opener
   });
 });
 
+/**
+ * The files that may open a SQLite file. Every other file reaches a ledger through `openLedgerDb`
+ * (src/ledger/open.ts), so it gets foreign keys on and the newer-schema refusal as well as the shared
+ * options. The shared options themselves are a required constructor argument (src/db/sqlite.ts), so a
+ * bare open is a type error, not something this scan has to spot.
+ */
+const MAY_OPEN_SQLITE = ["db/sqlite.ts", "ledger/open.ts", "streams/account.ts", "discord/projects.ts", "jobs/queue.ts"];
+
+/** Why `text` (a src file) opens SQLite itself: a value import of the wrapper, node:sqlite, or a constructor call. */
+function opensSqlite(text: string): string[] {
+  const found: string[] = [];
+  for (const m of text.matchAll(/import\s+(type\s+)?[^;]*?from\s+["'][^"']*db\/sqlite(\.js)?["']/g)) {
+    if (!m[1]) found.push(m[0]);
+  }
+  for (const m of text.matchAll(/import\(\s*["'][^"']*db\/sqlite(\.js)?["']\s*\)/g)) found.push(m[0]);
+  for (const m of text.matchAll(/["']node:sqlite["']|\bDatabaseSync\b|\bnew\s+Database\s*\(/g)) found.push(m[0]);
+  return found;
+}
+
 describe("one way to open a shared SQLite file", () => {
-  it("every Database opened in src/ passes the shared options (busy timeout and WAL)", () => {
+  it("the scan spots each way a file could open SQLite", () => {
+    expect(opensSqlite(`import Database from "../db/sqlite.js";`)).toHaveLength(1);
+    expect(opensSqlite(`import Db, { type Statement } from "../db/sqlite.js";`)).toHaveLength(1);
+    expect(opensSqlite(`const m = await import("../db/sqlite.js");`)).toHaveLength(1);
+    expect(opensSqlite(`x = new Database(path.join(dir, "x.db"));`)).toHaveLength(1);
+    expect(opensSqlite(`const { DatabaseSync } = require("node:sqlite");`).length).toBeGreaterThan(0);
+    expect(opensSqlite(`import type Database from "../db/sqlite.js";`)).toEqual([]);
+  });
+
+  it("only the allowlisted files open SQLite; the rest go through openLedgerDb", () => {
     const root = path.join(import.meta.dirname, "../../src");
     const files: string[] = [];
     const walk = (d: string) => {
@@ -110,13 +138,12 @@ describe("one way to open a shared SQLite file", () => {
       }
     };
     walk(root);
-    const bare: string[] = [];
+    const offenders: string[] = [];
     for (const f of files) {
-      const text = readFileSync(f, "utf8");
-      for (const m of text.matchAll(/new Database\(([^)]*)\)/g)) {
-        if (!m[1]!.includes(",")) bare.push(`${path.relative(root, f)}: ${m[0]}`);
-      }
+      const rel = path.relative(root, f).split(path.sep).join("/");
+      if (MAY_OPEN_SQLITE.includes(rel)) continue;
+      for (const hit of opensSqlite(readFileSync(f, "utf8"))) offenders.push(`${rel}: ${hit}`);
     }
-    expect(bare).toEqual([]);
+    expect(offenders).toEqual([]);
   });
 });

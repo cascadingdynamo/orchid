@@ -9,7 +9,7 @@ let db: Database;
 
 beforeEach(() => {
   dir = mkdtempSync(path.join(os.tmpdir(), "orchid-sqlite-"));
-  db = new Database(path.join(dir, "t.db"));
+  db = new Database(path.join(dir, "t.db"), { busyTimeoutMs: 5000 });
   db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
 });
 
@@ -21,6 +21,11 @@ afterEach(() => {
 const count = () => (db.prepare("SELECT COUNT(*) AS n FROM t").get() as { n: number }).n;
 
 describe("sqlite wrapper", () => {
+  it("has no bare open: the shared options are a required argument (#174)", () => {
+    // @ts-expect-error a bare open skips the busy timeout and WAL, so it does not compile
+    expect(() => new Database(path.join(dir, "bare.db"))).toThrow();
+  });
+
   it("binds positional and bare named parameters", () => {
     db.prepare("INSERT INTO t (v) VALUES (?)").run("a");
     db.prepare("INSERT INTO t (v) VALUES (@v)").run({ v: "b" });
@@ -88,7 +93,7 @@ describe("sqlite wrapper", () => {
   });
 
   it("immediate takes the write lock up front", () => {
-    const other = new Database(path.join(dir, "t.db"));
+    const other = new Database(path.join(dir, "t.db"), { busyTimeoutMs: 5000 });
     other.pragma("busy_timeout = 0");
     try {
       db.transaction(() => {

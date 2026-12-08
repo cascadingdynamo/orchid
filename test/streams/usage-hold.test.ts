@@ -299,7 +299,7 @@ describe("only the owner changes what Orchid may spend (#232 review)", () => {
     watch.start();
     try {
       // An agent's own process writes the ledger directly, past the CLI's check.
-      const db = new Database(file);
+      const db = new Database(file, { busyTimeoutMs: 5000 });
       db.prepare("INSERT INTO kv (key, value) VALUES (?, ?)").run("usage.free", JSON.stringify({ until: Date.now() + DAY, since: "", by: "owner" }));
       db.prepare("INSERT INTO kv (key, value) VALUES (?, ?)").run("paused", "1");
       db.close();
