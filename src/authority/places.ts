@@ -16,7 +16,7 @@ export function projectPlaces(root: string): string[] {
   if (hit && Date.now() - hit.at < 2_000) return hit.places;
   const places = [root];
   try {
-    const out = execGit(["-C", root, "worktree", "list", "--porcelain"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const out = execGit(["-C", root, "worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     for (const line of out.split("\n")) if (line.startsWith("worktree ")) places.push(line.slice("worktree ".length));
   } catch {
     // Not a git repository: only the root.

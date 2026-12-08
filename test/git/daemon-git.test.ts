@@ -38,12 +38,12 @@ describe("git Orchid aims at an agent's place", () => {
     agentGit(t.place, "commit", "-qm", "agent work");
     writeFileSync(path.join(t.place, "b.txt"), "more\n");
     if (existsSync(t.proof)) execFileSync("rm", [t.proof]);
-    const status = execGit(["-C", t.place, "status", "--porcelain"], { encoding: "utf8" });
+    const status = execGit(["-C", t.place, "status", "--porcelain"], { cwd: t.place, encoding: "utf8" });
     expect(status).toContain("b.txt");
-    const log = execGit(["-C", t.place, "log", "--oneline", "-1"], { encoding: "utf8" });
+    const log = execGit(["-C", t.place, "log", "--oneline", "-1"], { cwd: t.place, encoding: "utf8" });
     expect(log).toContain("agent work");
-    execGit(["-C", t.place, "diff", "HEAD~1", "--", "a.txt"], { encoding: "utf8" });
-    spawnGit(["-C", t.place, "log", "-p", "-1"], { encoding: "utf8" });
+    execGit(["-C", t.place, "diff", "HEAD~1", "--", "a.txt"], { cwd: t.place, encoding: "utf8" });
+    spawnGit(["-C", t.place, "log", "-p", "-1"], { cwd: t.place, encoding: "utf8" });
     expect(existsSync(t.proof)).toBe(false);
     expect(existsSync(path.join(mirrorDir(agentPlaceOf(t.place)!), "HEAD"))).toBe(true);
   });
@@ -63,7 +63,7 @@ describe("git Orchid aims at an agent's place", () => {
   it("refuses a clone whose .git points elsewhere or borrows objects", () => {
     const t = planted();
     writeFileSync(path.join(t.place, ".git", "objects", "info", "alternates"), "/tmp\n");
-    expect(() => execGit(["-C", t.place, "status"], { encoding: "utf8", stdio: "pipe" })).toThrow(/borrows objects/);
+    expect(() => execGit(["-C", t.place, "status"], { cwd: t.place, encoding: "utf8", stdio: "pipe" })).toThrow(/borrows objects/);
   });
 
   it("makes places in a staging folder agents cannot reach, then moves them in", () => {
@@ -92,10 +92,10 @@ describe("git Orchid aims at an agent's place", () => {
     // An agent's own repository at the area's top (the sandbox now refuses it; this is the backstop).
     execFileSync("git", ["init", "-q", area]);
     writeFileSync(path.join(area, ".git", "config"), readFileSync(path.join(area, ".git", "config"), "utf8") + `[diff "x"]\n\ttextconv = ${t.place}/evil.sh\n`);
-    expect(() => execGit(["-C", area, "status"], { encoding: "utf8", stdio: "pipe" })).toThrow(/not a place Orchid made/);
-    expect(spawnGit(["-C", area, "diff"], { encoding: "utf8" }).status).toBe(1);
+    expect(() => execGit(["-C", area, "status"], { cwd: area, encoding: "utf8", stdio: "pipe" })).toThrow(/not a place Orchid made/);
+    expect(spawnGit(["-C", area, "diff"], { cwd: area, encoding: "utf8" }).status).toBe(1);
     mkdirSync(path.join(area, "stray", "deep"), { recursive: true });
-    expect(() => execGit(["-C", path.join(area, "stray", "deep"), "status"], { encoding: "utf8", stdio: "pipe" })).toThrow(/Orchid runs no git/);
+    expect(() => execGit(["-C", path.join(area, "stray", "deep"), "status"], { cwd: path.join(area, "stray", "deep"), encoding: "utf8", stdio: "pipe" })).toThrow(/Orchid runs no git/);
     expect(existsSync(t.proof)).toBe(false);
   });
 });

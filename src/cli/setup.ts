@@ -59,7 +59,7 @@ function askOwnerIntent(root: string, deps: CliDeps, input: { name: string; desc
 
 function gitRoot(cwd: string): string | undefined {
   try {
-    return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     return undefined;
   }

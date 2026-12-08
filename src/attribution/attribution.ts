@@ -123,7 +123,7 @@ export function branchCreditLines(cwd: string, a: AttributionConfig, base?: stri
   if (a.claude && a.orchid) return [];
   const git = (...args: string[]) => {
     try {
-      return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+      return execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
     } catch {
       return "";
     }

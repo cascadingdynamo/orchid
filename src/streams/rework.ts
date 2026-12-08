@@ -28,7 +28,7 @@ const SUBJECT = /^(fixup!|squash!|amend!)/i;
 const REVIEW_FIX = /\b(fix(es|ed|ing)?|address(es|ed|ing)?)\b[^\n]*\breview(er)?(['’]s)? (comments?|feedback|findings?)\b/i;
 
 function git(cwd: string, args: string[]): string | undefined {
-  const r = spawnGit(["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
+  const r = spawnGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
   return r.status === 0 ? r.stdout : undefined;
 }
 

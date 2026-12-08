@@ -72,7 +72,7 @@ const TRAILER = /^Docs: unaffected[ \t]*[—–-][ \t]*\S/m;
 
 function git(root: string, ...args: string[]): string {
   try {
-    return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+    return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
   } catch {
     return "";
   }

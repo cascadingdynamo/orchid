@@ -41,7 +41,7 @@ export type RecordRemoval = (b: RemovedBranch) => void;
 const short = (tip: string) => tip.slice(0, 7);
 
 function git(root: string, args: string[]): { ok: boolean; out: string; status: number | null } {
-  const r = spawnGit(["-C", root, ...args], { encoding: "utf8", timeout: 120_000 });
+  const r = spawnGit(["-C", root, ...args], { cwd: root, encoding: "utf8", timeout: 120_000 });
   return { ok: r.status === 0, out: (r.stdout ?? "").trim(), status: r.status };
 }
 

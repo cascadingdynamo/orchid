@@ -5,7 +5,7 @@ import { backupNow, latestSnapshot, restoreFiles, restoreRef, savedTips, worktre
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { addStreamWorktree, worktreesRoot } from "../../src/git/admin.js";
 import { before } from "../../src/supervisor/sandboxing.js";
-import { git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, testLedger } from "../helpers.js";
 
 const agentGit = (place: string, ...args: string[]) => git(place, "-c", "user.name=a", "-c", "user.email=a@x", ...args);
 
@@ -65,11 +65,39 @@ describe("snapshots of agents' clones", () => {
     addStreamWorktree(root, "b", "orchid/b", "HEAD");
     writeFileSync(path.join(b, "draft.md"), "b's only copy\n");
     // Agent a is about to run a command (say node -e that removes b's folder).
-    before(root, a, DEFAULT_CONFIG, (err) => {
-      throw err;
+    before(root, a, DEFAULT_CONFIG, testLedger(path.join(tempDir(), "orchid.db")), (text) => {
+      throw new Error(text);
     });
     rmSync(b, { recursive: true, force: true });
     restoreFiles(root, latestSnapshot(root, worktreeKey(b))!.commit, b);
     expect(readFileSync(path.join(b, "draft.md"), "utf8")).toBe("b's only copy\n");
+  });
+
+  it("tells a failed snapshot once per place and cause, and again after one worked (PR #283 round 5)", () => {
+    const root = tempRepo();
+    const a = path.join(worktreesRoot(root), "a");
+    addStreamWorktree(root, "a", "orchid/a", "HEAD");
+    const ledger = testLedger(path.join(tempDir(), "orchid.db"));
+    const told: string[] = [];
+    const run = () => before(root, a, DEFAULT_CONFIG, ledger, (text) => told.push(text));
+    // backup.git cannot be made: a file stands where its folder goes.
+    rmSync(path.join(root, ".orchid"), { recursive: true, force: true });
+    writeFileSync(path.join(root, ".orchid"), "not a folder\n");
+    for (let i = 0; i < 3; i++) {
+      // Fails closed: every delete asks.
+      expect(run().state.changed).toEqual([{ path: "*", status: "A" }]);
+    }
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain(`Orchid could not snapshot ${a}`);
+    expect(told[0]).toContain("every delete an agent makes there asks you first");
+    expect(told[0]).toContain(path.join(root, ".orchid", "backup.git"));
+    // It works again: nothing more is told, and a later failure is told again.
+    rmSync(path.join(root, ".orchid"), { force: true });
+    expect(run().snapshot).toBeDefined();
+    expect(told).toHaveLength(1);
+    rmSync(path.join(root, ".orchid"), { recursive: true, force: true });
+    writeFileSync(path.join(root, ".orchid"), "not a folder\n");
+    run();
+    expect(told).toHaveLength(2);
   });
 });

@@ -93,7 +93,7 @@ export class OwnerWatch {
 
   private git(args: string[]): string | undefined {
     try {
-      return execGit(["-C", this.root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      return execGit(["-C", this.root, ...args], { cwd: this.root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     } catch {
       return undefined;
     }

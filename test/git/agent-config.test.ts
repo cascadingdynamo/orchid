@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { execGit, historyCopy, ownerGlobalConfig } from "../../src/git/daemon-git.js";
@@ -34,13 +35,13 @@ describe("Orchid's overrides come last (#240)", () => {
     const e = evil();
     const repo = repoWithWork();
     const c = (kv: string) => ["-c", kv];
-    execGit(["-C", repo, ...c(`core.fsmonitor=${e.script}`), "status", "--porcelain"], { encoding: "utf8" });
-    execGit(["-C", repo, ...c(`diff.external=${e.script}`), ...c(`diff.x.textconv=${e.script}`), "diff"], { encoding: "utf8" });
-    execGit(["-C", repo, ...c(`diff.x.textconv=${e.script}`), "log", "-p", "-1"], { encoding: "utf8" });
-    execGit(["-C", repo, ...c(`diff.external=${e.script}`), "show", "HEAD"], { encoding: "utf8" });
-    execGit(["-C", repo, ...c(`diff.x.textconv=${e.script}`), "blame", "README.md"], { encoding: "utf8" });
-    execGit(["-C", repo, ...c("commit.gpgSign=true"), ...c(`gpg.program=${e.script}`), "commit", "-qam", "signed?"], { encoding: "utf8" });
-    execGit(["-C", repo, ...c("log.showSignature=true"), ...c(`gpg.program=${e.script}`), "log", "-1"], { encoding: "utf8" });
+    execGit(["-C", repo, ...c(`core.fsmonitor=${e.script}`), "status", "--porcelain"], { cwd: repo, encoding: "utf8" });
+    execGit(["-C", repo, ...c(`diff.external=${e.script}`), ...c(`diff.x.textconv=${e.script}`), "diff"], { cwd: repo, encoding: "utf8" });
+    execGit(["-C", repo, ...c(`diff.x.textconv=${e.script}`), "log", "-p", "-1"], { cwd: repo, encoding: "utf8" });
+    execGit(["-C", repo, ...c(`diff.external=${e.script}`), "show", "HEAD"], { cwd: repo, encoding: "utf8" });
+    execGit(["-C", repo, ...c(`diff.x.textconv=${e.script}`), "blame", "README.md"], { cwd: repo, encoding: "utf8" });
+    execGit(["-C", repo, ...c("commit.gpgSign=true"), ...c(`gpg.program=${e.script}`), "commit", "-qam", "signed?"], { cwd: repo, encoding: "utf8" });
+    execGit(["-C", repo, ...c("log.showSignature=true"), ...c(`gpg.program=${e.script}`), "log", "-1"], { cwd: repo, encoding: "utf8" });
     expect(e.ran()).toBe("");
     // The commit was made, unsigned.
     expect(git(repo, "log", "-1", "--format=%s")).toBe("signed?");
@@ -268,6 +269,22 @@ describe("the owner's global config is read with its includes, where git works (
     expect(args).toContain("commit.gpgSign=true");
     // Elsewhere the includeIf does not match.
     expect(hardened(["status"], env, tempRepo()).join(" ")).toContain("commit.gpgSign=false");
+  });
+
+  it("caches nothing when an include names a file it cannot place as git would (PR #283 round 5)", async () => {
+    const { ownerConfigFiles } = await import("../../src/git/daemon-git.js");
+    const home = tempDir();
+    const global = path.join(home, "gitconfig");
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
+    writeFileSync(global, `[include]\n\tpath = ~/mine\n`);
+    expect(ownerConfigFiles(env)).toContain(path.join(process.env.HOME!, "mine"));
+    // `~user/` is that user's home and `%(prefix)/` git's install folder: Orchid reads them again every time.
+    for (const named of [`~${userInfo().username}/work`, "%(prefix)/etc/gitconfig-work"]) {
+      writeFileSync(global, `[include]\n\tpath = ${named}\n`);
+      expect(ownerConfigFiles(env), named).toBeUndefined();
+      writeFileSync(global, `[includeIf "gitdir:/nowhere/"]\n\tpath = ${named}\n`);
+      expect(ownerConfigFiles(env), named).toBeUndefined();
+    }
   });
 
   it("reads the owner's values again once the global config or a file it includes changes (#317, class 3)", () => {

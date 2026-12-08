@@ -120,7 +120,7 @@ export function agentGitOut(w: AgentGitWhere, args: string[]): string | undefine
   if (w.unknown || w.dir === undefined) return undefined;
   try {
     // The repository may be one the agent made: through the one hardened entry (#317).
-    return agentRepoGit([...w.args, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return agentRepoGit([...w.args, ...args], { cwd: w.dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     return undefined;
   }

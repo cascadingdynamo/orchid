@@ -65,7 +65,7 @@ interface Touched {
   deletedOnly: Set<string>;
 }
 
-const gitIn = (cwd: string) => (...args: string[]) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+const gitIn = (cwd: string) => (...args: string[]) => execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
 
 /** Where the branch at `cwd` left `base` (main or master by default). */
 export function branchPoint(cwd: string, base?: string): string | undefined {
@@ -285,7 +285,7 @@ export function runHealthCheck(input: HealthCheckInput): HealthCheckResult {
   if (input.task) {
     let commit: string | null = null;
     try {
-      commit = execGit(["-C", input.cwd, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      commit = execGit(["-C", input.cwd, "rev-parse", "HEAD"], { cwd: input.cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     } catch {
       commit = null;
     }

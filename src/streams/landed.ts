@@ -23,13 +23,13 @@ export interface WorkProbe {
 }
 
 function isAncestor(root: string, sha: string, ref: string): boolean | undefined {
-  const r = spawnGit(["-C", root, "merge-base", "--is-ancestor", sha, ref], { stdio: "ignore" });
+  const r = spawnGit(["-C", root, "merge-base", "--is-ancestor", sha, ref], { cwd: root, stdio: "ignore" });
   // 0 yes, 1 no; anything else means a commit or ref this checkout doesn't have.
   return r.status === 0 ? true : r.status === 1 ? false : undefined;
 }
 
 function refExists(root: string, ref: string): boolean {
-  return spawnGit(["-C", root, "rev-parse", "--verify", "-q", ref], { stdio: "ignore" }).status === 0;
+  return spawnGit(["-C", root, "rev-parse", "--verify", "-q", ref], { cwd: root, stdio: "ignore" }).status === 0;
 }
 
 /**
@@ -41,7 +41,7 @@ export function gitWorkProbe(root: string, remote: string, base: string): WorkPr
   const resolveBase = () => {
     if (baseRef !== undefined) return baseRef;
     try {
-      execGit(["-C", root, "fetch", "-q", remote, base], { stdio: "ignore", timeout: 60_000 });
+      execGit(["-C", root, "fetch", "-q", remote, base], { cwd: root, stdio: "ignore", timeout: 60_000 });
     } catch {
       // Offline or no such remote: the last fetched copy, else the local branch, stands in.
     }
@@ -58,7 +58,7 @@ export function gitWorkProbe(root: string, remote: string, base: string): WorkPr
     forkPoint: (branch) => {
       const ref = resolveBase();
       if (!ref || !refExists(root, `refs/heads/${branch}`)) return undefined;
-      const r = spawnGit(["-C", root, "merge-base", ref, `refs/heads/${branch}`], { encoding: "utf8" });
+      const r = spawnGit(["-C", root, "merge-base", ref, `refs/heads/${branch}`], { cwd: root, encoding: "utf8" });
       return r.status === 0 ? r.stdout.trim() || undefined : undefined;
     },
     ahead: (sha, start) => {
@@ -86,7 +86,7 @@ export const baseOf = (config: { merge?: { base?: string }; release?: { branch?:
 export function baseHead(root: string, config: Parameters<typeof baseOf>[0] & Parameters<typeof remoteOf>[0]): string | undefined {
   const base = baseOf(config);
   for (const ref of [`refs/remotes/${remoteOf(config)}/${base}`, `refs/heads/${base}`]) {
-    const r = spawnGit(["-C", root, "rev-parse", "--verify", "-q", ref], { encoding: "utf8" });
+    const r = spawnGit(["-C", root, "rev-parse", "--verify", "-q", ref], { cwd: root, encoding: "utf8" });
     if (r.status === 0 && r.stdout.trim()) return r.stdout.trim();
   }
   return undefined;

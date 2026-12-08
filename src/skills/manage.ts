@@ -188,7 +188,7 @@ export interface Residue {
 
 function tracked(root: string): string[] {
   try {
-    return execGit(["-C", root, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\n").filter(Boolean);
+    return execGit(["-C", root, "ls-files"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\n").filter(Boolean);
   } catch {
     return [];
   }

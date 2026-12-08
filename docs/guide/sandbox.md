@@ -341,6 +341,10 @@ They are kept in `<project>/.orchid/backup.git`:
 Agents cannot write there: the OS sandbox keeps their shell out of it, and the Edit tools refuse it
 (it is the daemon's state under `.orchid/`; see [authority.md](authority.md#files-no-agent-edits)).
 
+If a snapshot fails, you get one alert in #alerts (or the terminal) for that place and cause. It
+names the cause and says that every delete an agent makes there asks you until a snapshot works
+again. Orchid tries again before each command; a later, different failure is told again.
+
 `orchid restore --worktree <name> --at <time> [--ref <branch>]` puts a worktree's files back as
 they were at a time. `<time>` is an ISO time or an age such as `30m`. With `--ref`, it also moves a
 branch back to a saved tip.

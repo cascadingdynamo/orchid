@@ -1,12 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { agentRepoGit, execGit, spawnGit } from "../../src/git/daemon-git.js";
 import { IN_PLACE } from "../../src/git/safe.js";
-import { addStreamWorktree, worktreesRoot } from "../../src/git/admin.js";
-import { latestSnapshot, restoreFiles, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
-import { bashPath, git, tempDir, tempRepo } from "../helpers.js";
+import { historyCopy } from "../../src/git/daemon-git.js";
+import { addStreamWorktree, ensureOrchestratorPlace, worktreesRoot } from "../../src/git/admin.js";
+import { checkWorktree } from "../../src/git/check-worktree.js";
+import { latestSnapshot, pruneBackups, restoreFiles, saveTips, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { before } from "../../src/supervisor/sandboxing.js";
+import { bashPath, git, tempDir, tempRepo, testLedger } from "../helpers.js";
 
 /**
  * PR #283 round 4 (Part of #317, class 2): git with an agent's place as its work tree must never
@@ -175,7 +179,7 @@ describe("git in an agent's place starts no git in a nested repository (PR #283 
       let refused = false;
       try {
         if (via === "execGit") execGit(args, { cwd: place, stdio: "pipe", timeout: 60_000 });
-        else if (via === "agentRepoGit") agentRepoGit(["-C", place, ...args], { stdio: "pipe", timeout: 60_000 });
+        else if (via === "agentRepoGit") agentRepoGit(["-C", place, ...args], { cwd: place, stdio: "pipe", timeout: 60_000 });
         else {
           const r = spawnGit(args, { cwd: place, encoding: "utf8", timeout: 60_000 });
           refused = /Orchid runs no git/.test(String(r.stderr));
@@ -234,5 +238,139 @@ describe("git in an agent's place starts no git in a nested repository (PR #283 
     const out = execGit(["add", "-A", "--dry-run"], { cwd: place, encoding: "utf8" });
     expect(out).toContain("add 'new.txt'");
     expect(out).not.toMatch(/nested|sub/);
+  });
+
+  it("judges only the folder git works in: Orchid's library runs from inside a place (PR #283 round 5)", { timeout: 120_000 }, () => {
+    const { root, place, stir, hits } = hostileFixture();
+    const orchestrator = ensureOrchestratorPlace(root, "main", "origin");
+    const ledger = testLedger(path.join(tempDir(), "orchid.db"));
+    const was = process.cwd();
+    const report: string[] = [];
+    try {
+      for (const at of [place, orchestrator]) {
+        // As a hook (its process in the worker's place) or the orchestrator's own process runs it.
+        process.chdir(at);
+        const told: string[] = [];
+        stir();
+        writeFileSync(path.join(place, `edit-${path.basename(at)}.txt`), "x\n");
+        const r = before(root, place, DEFAULT_CONFIG, ledger, (text) => told.push(text));
+        expect(told, at).toEqual([]);
+        expect(r.snapshot, at).toBeDefined();
+        git(root, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--allow-empty", "-m", `moved from ${path.basename(at)}`);
+        expect(saveTips(root)).toBeGreaterThan(0);
+        expect(pruneBackups(root, 1, new Date(Date.now() + 10 * 86_400_000))).toBeGreaterThan(0);
+        historyCopy(root, [["refs/heads/main", "refs/heads/main"]]).drop();
+        expect(checkWorktree(root, "review-s1", "HEAD")).toContain("review-s1");
+        expect(checkWorktree(root, "review-s1", "HEAD")).toContain("review-s1");
+        if (hits().length) report.push(`${at}: ${hits().join(",")}`);
+      }
+    } finally {
+      process.chdir(was);
+    }
+    expect(report).toEqual([]);
+  });
+
+  it("works on a named bare repository from a place, never on the place it runs from", () => {
+    const { root, place, hits } = hostileFixture();
+    const bare = path.join(tempDir(), "b.git");
+    git(tempDir(), "init", "-q", "--bare", bare);
+    // backup.git's way: a bare repository named, git run from a place. It has no work tree there.
+    expect(() => execGit(["--git-dir", bare, "for-each-ref"], { cwd: place, encoding: "utf8" })).not.toThrow();
+    expect(spawnGit(["gc", "-q"], { cwd: place, env: { ...process.env, GIT_DIR: bare }, encoding: "utf8" }).status).toBe(0);
+    // A named repository with a work tree takes the folder git runs in as its work tree: judged.
+    expect(() => execGit(["--git-dir", path.join(root, ".git"), "gc", "-q"], { cwd: place, encoding: "utf8" })).toThrow(/Orchid runs no git gc in an agent's place/);
+    // A work tree named outside the area is all that counts.
+    expect(() => execGit(["--git-dir", path.join(root, ".git"), "--work-tree", root, "status"], { cwd: place, encoding: "utf8" })).not.toThrow();
+    expect(hits()).toEqual([]);
+  });
+
+  it("refuses git that names no folder to run in, or not by its full path", () => {
+    const repo = tempRepo();
+    const unnamed = {} as { cwd: string };
+    expect(() => execGit(["-C", repo, "status"], unnamed)).toThrow(/names the folder it runs in/);
+    expect(() => execGit(["-C", repo, "status"], { cwd: "relative" })).toThrow(/names the folder it runs in/);
+    expect(() => agentRepoGit(["-C", repo, "status"], unnamed)).toThrow(/names the folder it runs in/);
+    expect(spawnGit(["-C", repo, "status"], unnamed).stderr).toMatch(/names the folder it runs in/);
+  });
+
+  it("refuses abbreviations of the options it checks there (PR #283 round 5)", () => {
+    const { place, stir, hits } = hostileFixture();
+    for (const args of [["status", "--ignore-sub=none"], ["status", "--ignore-submod=dirty"], ["describe", "--dirt"], ["describe", "--brok", "--always"], ["diff", "--submod=diff", "HEAD"], ["ls-files", "--recurse"], ["add", "--pat"], ["add", "--al", "--dry-run"], ["add", "--upd", "--dry-run"], ["add", "--no-ignore-rem", "--dry-run"], ["add", "--pathspec-from=list"]]) {
+      stir();
+      expect(() => execGit(args, { cwd: place, stdio: "pipe" }), args.join(" ")).toThrow(/abbreviates --/);
+    }
+    // The full names Orchid uses still run.
+    for (const args of [["status", "--porcelain"], ["describe", "--always"], ["add", "--all", "--dry-run"]]) {
+      stir();
+      expect(() => execGit(args, { cwd: place, stdio: "pipe" }), args.join(" ")).not.toThrow();
+    }
+    expect(hits()).toEqual([]);
+  });
+});
+
+describe("a snapshot index holds no gitlink (PR #283 round 5)", () => {
+  /** A place with a nested repository in an ignored folder, and a plain one, both with a hostile clean filter. */
+  function places() {
+    const root = tempRepo();
+    addStreamWorktree(root, "s1", "orchid/s1", "HEAD");
+    const place = path.join(worktreesRoot(root), "s1");
+    const marks = tempDir();
+    const clean = path.join(tempDir(), "clean");
+    writeFileSync(clean, `#!/bin/sh\ntouch ${bashPath(path.join(marks, "HIT"))}\ncat\n`, { mode: 0o755 });
+    const nested = (rel: string) => {
+      const d = path.join(place, rel);
+      mkdirSync(d, { recursive: true });
+      git(d, "init", "-q");
+      writeFileSync(path.join(d, "x"), "x\n");
+      writeFileSync(path.join(d, ".gitattributes"), "x filter=ev\n");
+      git(d, "add", "-A");
+      git(d, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "n");
+      git(d, "config", "filter.ev.clean", bashPath(clean));
+      git(d, "config", "filter.ev.required", "true");
+      return d;
+    };
+    writeFileSync(path.join(place, ".gitignore"), "ign/\n");
+    const ignored = nested("ign/n");
+    const plain = nested("plain");
+    const backup = path.join(root, ".orchid", "backup.git");
+    const index = { ...process.env, GIT_DIR: backup, GIT_INDEX_FILE: path.join(backup, "orchid-index", worktreeKey(place)) };
+    const gitlink = (rel: string, dir: string) => execFileSync("git", ["update-index", "--add", "--cacheinfo", `160000,${git(dir, "rev-parse", "HEAD")},${rel}`], { env: index });
+    const tree = (commit: string) => git(root, "--git-dir", backup, "ls-tree", "-r", "--name-only", commit).split("\n");
+    const hits = () => readdirSync(marks);
+    return { root, place, ignored, plain, gitlink, tree, hits, index };
+  }
+
+  it("snapshots a place whose old index holds a gitlink in an ignored folder", () => {
+    const { root, place, ignored, gitlink, hits } = places();
+    snapshotWorktree(root, place, { force: true });
+    gitlink("ign/n", ignored);
+    writeFileSync(path.join(place, "work.txt"), "w\n");
+    const snap = snapshotWorktree(root, place, { force: true })!;
+    expect(snap.stored).toBe(true);
+    expect(hits()).toEqual([]);
+  });
+
+  it("drops a gitlink every snapshot, so a nested repository replaced by plain files is kept again", () => {
+    const { root, place, plain, gitlink, tree, hits, index } = places();
+    snapshotWorktree(root, place, { force: true });
+    gitlink("plain", plain);
+    snapshotWorktree(root, place, { force: true });
+    expect(execFileSync("git", ["ls-files", "--stage"], { env: index, encoding: "utf8" })).not.toMatch(/^160000 /m);
+    // The nested repository goes; plain files of the same name take its place.
+    rmSync(path.join(plain, ".git"), { recursive: true, force: true });
+    const snap = snapshotWorktree(root, place, { force: true })!;
+    expect(tree(snap.commit)).toEqual(expect.arrayContaining(["plain/x", "plain/.gitattributes"]));
+    expect(hits()).toEqual([]);
+  });
+
+  it("names its latest snapshot when several fall in the same second", () => {
+    const { root, place } = places();
+    const now = new Date("2026-12-08T12:00:00Z");
+    const refs = [1, 2, 3].map((i) => {
+      writeFileSync(path.join(place, "n.txt"), `${i}\n`);
+      return snapshotWorktree(root, place, { now })!.ref;
+    });
+    expect(refs[2]).toMatch(/-3$/);
+    expect(latestSnapshot(root, worktreeKey(place))!.ref).toBe(refs[2]);
   });
 });

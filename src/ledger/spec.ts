@@ -145,7 +145,7 @@ export function specGate(ledger: Ledger, config: OrchidConfig, task: Task, planF
 
 /** Test files the branch added or changed since it left main. */
 export function changedTests(cwd: string, base?: string): string[] | undefined {
-  const git = (...args: string[]) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+  const git = (...args: string[]) => execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
   let mergeBase: string | undefined;
   for (const b of baseRefs(base)) {
     try {

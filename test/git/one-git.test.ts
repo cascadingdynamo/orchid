@@ -19,6 +19,22 @@ function files(dir: string): string[] {
 const rel = (p: string) => path.relative(SRC, p).split(path.sep).join("/");
 
 describe("one way to run git", () => {
+  it("names the folder every git runs in, never the process's own (PR #283 round 5)", () => {
+    // execGit, spawnGit and agentRepoGit take a cwd their callers must give (GitOptions; placedCwd
+    // refuses none at run time). The git started inside daemon-git.ts names one too, or passes on
+    // the options placedCwd checked.
+    const text = readFileSync(path.join(SRC, "git", "daemon-git.ts"), "utf8");
+    const unnamed: string[] = [];
+    for (const m of text.matchAll(/\b(spawnSync|execFileSync)\(\s*"git",/g)) {
+      // Not in a comment.
+      if (/^\s*(\/\/|\*)/.test(text.slice(text.lastIndexOf("\n", m.index) + 1, m.index))) continue;
+      const call = text.slice(m.index, text.indexOf(";", m.index));
+      if (!/\bcwd\b|\.\.\.options\b/.test(call)) unnamed.push(call.slice(0, 120));
+    }
+    expect(unnamed).toEqual([]);
+    expect(text).not.toMatch(/process\.cwd\(\)/);
+  });
+
   it("starts git only through src/git/daemon-git.ts", () => {
     const raw = /\b(execFileSync|spawnSync|execFile|spawn|execSync|exec)\(\s*["'`]git["'`\s]/;
     const offenders = files(SRC).filter((f) => rel(f) !== "git/daemon-git.ts" && raw.test(readFileSync(f, "utf8")));
@@ -126,8 +142,8 @@ describe("one hardened way into an agent's repository (#317)", () => {
       ["-C", root, "ls-remote", clone],
       ["clone", "-q", "--bare", clone, path.join(tempDir(), "c.git")],
     ]) {
-      expect(() => execGit(args, { stdio: "pipe" }), args.join(" ")).toThrow(/only through agentRepoGit/);
-      expect(spawnGit(args, { encoding: "utf8" }).status, args.join(" ")).not.toBe(0);
+      expect(() => execGit(args, { cwd: root, stdio: "pipe" }), args.join(" ")).toThrow(/only through agentRepoGit/);
+      expect(spawnGit(args, { cwd: root, encoding: "utf8" }).status, args.join(" ")).not.toBe(0);
     }
   });
 
@@ -146,7 +162,7 @@ describe("one hardened way into an agent's repository (#317)", () => {
     writeFileSync(path.join(root, "n.txt"), "new\n");
     git(root, "add", "n.txt");
     git(root, "-c", "user.name=a", "-c", "user.email=a@x", "commit", "-qm", "n");
-    agentRepoGit(["-C", root, "push", "-q", "--no-verify", path.join(place, ".git"), "HEAD:refs/heads/pushed"], { stdio: "pipe" });
+    agentRepoGit(["-C", root, "push", "-q", "--no-verify", path.join(place, ".git"), "HEAD:refs/heads/pushed"], { cwd: root, stdio: "pipe" });
     expect(git(place, "-c", "core.hooksPath=/dev/null", "rev-parse", "refs/heads/pushed")).toBe(git(root, "rev-parse", "HEAD"));
     expect(existsSync(proof)).toBe(false);
   });
@@ -176,13 +192,13 @@ describe("one hardened way into an agent's repository (#317)", () => {
   it("lets git use only the usual transports, and HARDENED_FETCH only local ones (PR #283 round 4)", () => {
     const root = tempRepo();
     // A remote helper is a program git finds by the URL's scheme.
-    expect(() => execGit(["-C", root, "ls-remote", "orchidtest::x"], { stdio: "pipe" })).toThrow(/transport 'orchidtest' not allowed/);
-    expect(() => execGit(["-C", root, "fetch", "-q", "ext::sh -c true"], { stdio: "pipe" })).toThrow(/transport 'ext' not allowed/);
+    expect(() => execGit(["-C", root, "ls-remote", "orchidtest::x"], { cwd: root, stdio: "pipe" })).toThrow(/transport 'orchidtest' not allowed/);
+    expect(() => execGit(["-C", root, "fetch", "-q", "ext::sh -c true"], { cwd: root, stdio: "pipe" })).toThrow(/transport 'ext' not allowed/);
     // Refused before any connection: no network.
-    expect(() => execGit(["-C", root, ...HARDENED_FETCH, "fetch", "-q", "https://127.0.0.1:9/x.git"], { stdio: "pipe" })).toThrow(/transport 'https' not allowed/);
+    expect(() => execGit(["-C", root, ...HARDENED_FETCH, "fetch", "-q", "https://127.0.0.1:9/x.git"], { cwd: root, stdio: "pipe" })).toThrow(/transport 'https' not allowed/);
     // A local fetch still works.
     const other = tempRepo();
-    execGit(["-C", root, ...HARDENED_FETCH, "fetch", "-q", other, "HEAD"], { stdio: "pipe" });
+    execGit(["-C", root, ...HARDENED_FETCH, "fetch", "-q", other, "HEAD"], { cwd: root, stdio: "pipe" });
   });
 
   it("refuses a remote named for an agents' area, however it is named (PR #283 round 3)", () => {
@@ -202,24 +218,24 @@ describe("one hardened way into an agent's repository (#317)", () => {
       ["-C", root, "pull", "-q"],
       ["-C", root, "remote", "update"],
     ]) {
-      expect(() => execGit(args, { stdio: "pipe" }), args.join(" ")).toThrow(/only through agentRepoGit/);
+      expect(() => execGit(args, { cwd: root, stdio: "pipe" }), args.join(" ")).toThrow(/only through agentRepoGit/);
     }
     // pushInsteadOf, which `ls-remote --get-url` does not apply (PR #283 round 4): refused when it leads to this machine.
     for (const args of [
       ["-C", root, "-c", `url.${clone}.pushInsteadOf=https://x.invalid/`, "push", "-q", "https://x.invalid/", "HEAD:refs/heads/x"],
       ["-C", root, "-c", "remote.zz.url=https://x.invalid/", "-c", `url.${clone}.pushInsteadOf=https://x.invalid/`, "push", "-q", "zz", "HEAD:refs/heads/x"],
     ]) {
-      expect(() => execGit(args, { stdio: "pipe" }), args.join(" ")).toThrow(/pushInsteadOf/);
+      expect(() => execGit(args, { cwd: root, stdio: "pipe" }), args.join(" ")).toThrow(/pushInsteadOf/);
     }
     // A push URL only: the fetch URL is elsewhere.
     git(root, "remote", "add", "split", path.join(tempDir(), "x.git"));
     git(root, "remote", "set-url", "--push", "split", clone);
-    expect(() => execGit(["-C", root, "push", "-q", "split", "HEAD:refs/heads/x"], { stdio: "pipe" })).toThrow(/only through agentRepoGit/);
+    expect(() => execGit(["-C", root, "push", "-q", "split", "HEAD:refs/heads/x"], { cwd: root, stdio: "pipe" })).toThrow(/only through agentRepoGit/);
   });
 
   it("runs git submodule nowhere", () => {
     const root = tempRepo();
-    expect(() => execGit(["-C", root, "submodule", "update"], { stdio: "pipe" })).toThrow(/submodule/);
+    expect(() => execGit(["-C", root, "submodule", "update"], { cwd: root, stdio: "pipe" })).toThrow(/submodule/);
   });
 
   it("hardens the other side of every local transport, however the remote is named", () => {
@@ -229,9 +245,9 @@ describe("one hardened way into an agent's repository (#317)", () => {
     git(tempDir(), "init", "-q", "--bare", bare);
     for (const h of ["pre-receive", "post-receive", "post-update", "pre-upload"]) writeFileSync(path.join(bare, "hooks", h), `#!/bin/sh\necho ran >> ${proof}\n`, { mode: 0o755 });
     git(root, "remote", "add", "up", bare);
-    execGit(["-C", root, "push", "-q", "up", "HEAD:refs/heads/main"], { stdio: "pipe" });
-    execGit(["-C", root, "push", "-q", bare, "HEAD:refs/heads/other"], { stdio: "pipe" });
-    execGit(["-C", root, "fetch", "-q", "up"], { stdio: "pipe" });
+    execGit(["-C", root, "push", "-q", "up", "HEAD:refs/heads/main"], { cwd: root, stdio: "pipe" });
+    execGit(["-C", root, "push", "-q", bare, "HEAD:refs/heads/other"], { cwd: root, stdio: "pipe" });
+    execGit(["-C", root, "fetch", "-q", "up"], { cwd: root, stdio: "pipe" });
     expect(git(bare, "rev-parse", "refs/heads/other")).toBe(git(root, "rev-parse", "HEAD"));
     expect(existsSync(proof)).toBe(false);
   });

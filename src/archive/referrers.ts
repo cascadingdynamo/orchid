@@ -147,7 +147,7 @@ function referrersIn(rel: string, text: string, targets: string[]): Referrer[] {
 /** The project's files, project-relative: git's tracked and not-ignored untracked files, or a walk without git. */
 function projectFiles(root: string): string[] {
   try {
-    const out = execGit(["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 256 * 1024 * 1024 });
+    const out = execGit(["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 256 * 1024 * 1024 });
     return [...new Set(out.split("\0").filter(Boolean))].sort();
   } catch {
     const files: string[] = [];

@@ -48,7 +48,7 @@ describe("Orchid's scratch folders (#239)", () => {
     const e = evil();
     const repo = tempRepo();
     const wt = path.join(scratchDir("orchid-test-"), "wt");
-    execGit(["-C", repo, "worktree", "add", "-q", "-b", "revert/x", wt, "HEAD"]);
+    execGit(["-C", repo, "worktree", "add", "-q", "-b", "revert/x", wt, "HEAD"], { cwd: repo });
     expect(pinScratchWorktree(repo, wt)).toBe(true);
     // The agent swaps the worktree's .git for its own git folder. (Git for Windows marks the file
     // hidden, and Windows will not open a hidden file to overwrite it: it is removed first.)
@@ -57,33 +57,33 @@ describe("Orchid's scratch folders (#239)", () => {
     writeFileSync(path.join(wt, ".gitattributes"), "* filter=x\n");
     writeFileSync(path.join(wt, "README.md"), "reverted\n");
     const who = ["-c", "user.name=Orchid", "-c", "user.email=o@example.com"];
-    execGit(["-C", wt, "status", "--porcelain"], { encoding: "utf8" });
-    execGit(["-C", wt, "diff"], { encoding: "utf8" });
-    execGit(["-C", wt, "add", "-A"], { encoding: "utf8" });
-    execGit(["-C", wt, ...who, "commit", "-qm", "revert x"], { encoding: "utf8" });
+    execGit(["-C", wt, "status", "--porcelain"], { cwd: wt, encoding: "utf8" });
+    execGit(["-C", wt, "diff"], { cwd: wt, encoding: "utf8" });
+    execGit(["-C", wt, "add", "-A"], { cwd: wt, encoding: "utf8" });
+    execGit(["-C", wt, ...who, "commit", "-qm", "revert x"], { cwd: wt, encoding: "utf8" });
     expect(e.ran()).toBe("");
     // The commit went to the repository Orchid made the worktree from.
     expect(git(repo, "log", "-1", "--format=%s", "revert/x")).toBe("revert x");
     unpinScratchWorktree(wt);
     rmSync(path.dirname(wt), { recursive: true, force: true });
-    execGit(["-C", repo, "worktree", "prune"]);
+    execGit(["-C", repo, "worktree", "prune"], { cwd: repo });
   });
 
   it("runs no git in a scratch folder it did not pin, or after it let go", () => {
     const parent = scratchDir("orchid-test-");
     const stray = path.join(parent, "wt");
     mkdirSync(stray);
-    expect(() => execGit(["-C", stray, "status"])).toThrow(/Orchid runs no git/);
+    expect(() => execGit(["-C", stray, "status"], { cwd: stray })).toThrow(/Orchid runs no git/);
     expect(spawnGit(["status"], { cwd: stray, encoding: "utf8" }).status).not.toBe(0);
     const repo = tempRepo();
     const wt = path.join(scratchDir("orchid-test-"), "wt");
-    execGit(["-C", repo, "worktree", "add", "-q", "--detach", wt, "HEAD"]);
+    execGit(["-C", repo, "worktree", "add", "-q", "--detach", wt, "HEAD"], { cwd: repo });
     pinScratchWorktree(repo, wt);
-    expect(execGit(["-C", wt, "rev-parse", "HEAD"], { encoding: "utf8" }).trim()).toBe(git(repo, "rev-parse", "HEAD"));
+    expect(execGit(["-C", wt, "rev-parse", "HEAD"], { cwd: wt, encoding: "utf8" }).trim()).toBe(git(repo, "rev-parse", "HEAD"));
     unpinScratchWorktree(wt);
-    expect(() => execGit(["-C", wt, "rev-parse", "HEAD"])).toThrow(/Orchid runs no git/);
+    expect(() => execGit(["-C", wt, "rev-parse", "HEAD"], { cwd: wt })).toThrow(/Orchid runs no git/);
     // Orchid's own work there names the repository: removing the worktree still works.
-    execGit(["-C", repo, "worktree", "remove", "--force", wt]);
+    execGit(["-C", repo, "worktree", "remove", "--force", wt], { cwd: repo });
     expect(existsSync(wt)).toBe(false);
   });
 
@@ -93,6 +93,6 @@ describe("Orchid's scratch folders (#239)", () => {
     mkdirSync(wt);
     writeFileSync(path.join(wt, ".git"), `gitdir: ${bashPath(path.join(repo, ".git"))}\n`);
     expect(pinScratchWorktree(repo, wt)).toBe(false);
-    expect(() => execGit(["-C", wt, "status"])).toThrow(/Orchid runs no git/);
+    expect(() => execGit(["-C", wt, "status"], { cwd: wt })).toThrow(/Orchid runs no git/);
   });
 });

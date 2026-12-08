@@ -1,6 +1,6 @@
 ---
 description: Git config an agent controls never reaches git Orchid runs - overrides come last as -c, scratch worktrees live in the state folder pinned to their repository, probes of agents' commands carry only location - and agents may not name a repository that is not a .git folder (#228, #239, #240).
-topic: git config agent control daemon overrides nested repository submodule gitlink IN_PLACE pushInsteadOf protocol.allow agentRepoGit gc maintenance recentObjectsHook -c GIT_CONFIG scratch worktree pin insteadOf fsmonitor gpg filter git-dir bare separate-git-dir gitfile promisor lazy fetch
+topic: git config agent control daemon overrides cwd process.cwd work tree snapshot failure alert nested repository submodule gitlink IN_PLACE pushInsteadOf protocol.allow agentRepoGit gc maintenance recentObjectsHook -c GIT_CONFIG scratch worktree pin insteadOf fsmonitor gpg filter git-dir bare separate-git-dir gitfile promisor lazy fetch
 status: active
 areas: src/git, src/streams, src/release, src/authority, src/measure
 ---
@@ -193,6 +193,46 @@ So, decided:
   every file it includes or names to include, and the place's HEAD (for `onbranch:`) are unchanged.
   #312's stamp-validated cache helper is not on main yet; the cache moves to it when it lands.
 
+### 7. Round 5 of the PR #283 review (Part of #317, class 2)
+
+**The gate judged the process's own folder.** `worksInArea` counted the folder git runs in, and a
+call with no `cwd` ran in `process.cwd()`. A hook runs in the worker's place and the orchestrator
+in its own, so every snapshot's git (backup.git by GIT_DIR, no work tree but the place it names),
+`ensureBackup`'s and `historyCopy`'s init, `saveTips`' fetch, `pruneBackups`' gc and
+`checkWorktree` were refused there: backups stopped for good, and the hook told no one. Decided:
+
+- **Only the folder git works in is judged.** That is the named work tree (`--work-tree`,
+  GIT_WORK_TREE); else, with a repository named (`--git-dir`, GIT_DIR, `--bare`), the work tree git
+  says it has (`rev-parse --is-bare-repository --show-toplevel`, asked only when git runs from an
+  area): none for a bare one, so it is not gated; else the folder holding the repository git finds
+  from where it runs, which is in an area only if that folder is. (A repository outside the areas
+  whose own `core.worktree` names a place is not judged: only the owner or Orchid writes those.)
+- **Every git call names its folder.** `cwd` is required by GitOptions and execGit, spawnGit and
+  agentRepoGit refuse a call with none or a relative one, so nothing Orchid runs depends on where
+  its process is. Snapshots run from the project root; their pathspecs are explicit and
+  top-relative (`:(top)`, `:(top,exclude,literal)`, `ls-files --full-name`), and so are the gate's
+  gitlink exclusions, read from the whole index. test/git/one-git.test.ts fails on a git in
+  daemon-git.ts that names no folder or reads `process.cwd()`.
+- **A snapshot that fails is told once.** The cause (git's own last line) is kept in the ledger per
+  place (`backup.failing:<place>`), so the supervisor and every hook process share it: the owner
+  gets one alert per place and cause (the supervisor's alert, or the hook's `backup.failed` event,
+  which chat posts in #alerts), naming the cause and that every delete there asks until a
+  snapshot works. One that works clears it. The fallback, every delete asks, stays.
+- **No gitlink in a snapshot index.** Before each snapshot, Orchid drops every gitlink from its own
+  index of the place (`ls-files --stage`, `update-index --index-info` with mode 0, no work tree:
+  nothing is compared). The exclusion of an ignored gitlink made `add` fail; and a gitlink kept
+  from an earlier snapshot left a path out for good, even once plain files replaced the nested
+  repository. A snapshot whose index names objects a prune removed is made again from the files
+  (the index is only a stat cache), and a prune drops the index of a place with no snapshot left.
+- **Abbreviations.** Git takes any unambiguous prefix of a long option (`--ignore-sub=none`,
+  `describe --dirt`), so in a place a word that is a shorter prefix of an option the checks name
+  (the submodule options, `--dirty`, `--broken`, add's `--patch`, `--interactive`, `--edit`,
+  `--pathspec-from-file`, `--all`, `--update`, `--no-ignore-removal`) is refused.
+- **The owner's cache** reads values again every time, caching nothing, when an include names a
+  file Orchid cannot place as git does (`~user/`, `%(prefix)/`).
+- A second snapshot in one second (`<stamp>-<n>`) is now the latest; before, `latestSnapshot`
+  skipped it.
+
 ## Not decided here
 
 A local push into a bare repository an agent made (`git push ./plant`) still runs that
@@ -206,7 +246,9 @@ files, or the place's HEAD, changes: a few `stat` calls per git Orchid runs, and
 `git config` read when they change. A file changed twice within the clock's resolution with the
 same size can be missed until the next change. Orchid's status and diffs show a submodule only as its recorded
 commit, never its work tree's changes. Snapshots leave nested repositories out. Git in a place
-runs only the checked subcommands; `add` there costs one more `ls-files --stage`.
+runs only the checked subcommands; `add` there costs one more `ls-files --stage`, and a snapshot
+one more `ls-files --stage` of its own index. Git that names a repository and runs from a place
+costs one `rev-parse`.
 Textconv and external diffs never show in Orchid's diffs. The owner's global `core.askPass` is not
 used (`GIT_ASKPASS` is).
 

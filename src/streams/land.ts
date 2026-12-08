@@ -72,7 +72,7 @@ export function ownerHold(ledger: Ledger, stream: string, pr: { number: number; 
 
 function gitOut(root: string, args: string[]): string | undefined {
   try {
-    return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+    return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
   } catch {
     return undefined;
   }

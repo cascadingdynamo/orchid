@@ -47,7 +47,7 @@ export interface CheckResult {
 
 /** Added lines per file between the merge base and the working tree. */
 export function addedLines(cwd: string, base?: string): { base?: string; added: Map<string, { line: number; text: string }[]> } {
-  const git = (...args: string[]) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+  const git = (...args: string[]) => execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
   let mergeBase: string | undefined;
   for (const b of baseRefs(base)) {
     try {
