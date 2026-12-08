@@ -176,8 +176,12 @@ function protectedForms(list: string[], home: string): { name: string; forms: st
 function pathUnder(file: string, list: string[], home: string, allowed: string[], unresolved: "hit" | "pass" = "hit"): string | undefined {
   const raw = expandHome(file, home);
   const abs = path.isAbsolute(raw) ? raw : process.cwd() + path.sep + raw;
-  const places = protectedForms(list, home);
-  const free = allowed.map((a) => path.resolve(expandHome(a, home)));
+  // The protected places are resolved once per call, for the path and a pattern's folder alike.
+  return judgeUnder(file, abs, protectedForms(list, home), allowed.map((a) => path.resolve(expandHome(a, home))), unresolved);
+}
+
+/** pathUnder for an absolute path or pattern, with the protected places and allowed folders already resolved. */
+function judgeUnder(file: string, abs: string, places: { name: string; forms: string[] }[], free: string[], unresolved: "hit" | "pass"): string | undefined {
   const glob = globStart(abs);
   if (glob < 0) {
     const forms = bothForms(abs);
@@ -195,7 +199,7 @@ function pathUnder(file: string, list: string[], home: string, allowed: string[]
   const cut = Math.max(literal.lastIndexOf("/"), process.platform === "win32" ? literal.lastIndexOf("\\") : -1);
   const dir = literal.slice(0, cut + 1);
   const partial = pathKey(literal.slice(cut + 1));
-  const inside = pathUnder(dir, list, home, allowed, unresolved);
+  const inside = judgeUnder(file, dir, places, free, unresolved);
   if (inside !== undefined) return inside;
   const forms = bothForms(dir);
   if (forms === undefined) return unresolved === "hit" ? file : undefined;

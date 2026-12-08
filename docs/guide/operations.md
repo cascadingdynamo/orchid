@@ -124,8 +124,9 @@ groups, loops and background jobs, writes elsewhere, `rm` (use `orchid archive`)
 tools (use WebFetch), and gh, glab or tea (use `orchid issues show <n>`, `orchid pr show <n>`
 and `orchid stream pr`). The shared shell reader (src/shell) reads every command; anything it
 cannot read is refused. A command that names your logins or Orchid's state is refused in every
-mode, a wildcard word too when what comes before the wildcard may lead there (`cat ~/.ssh/id_*`;
-[Who may do what](authority.md)).
+mode, a wildcard or brace word too when what comes before the wildcard may lead there
+(`cat ~/.ssh/id_*`, `cat {,~/.ssh/}id_rsa`), and a recursive reader over a folder that holds them
+(`grep -r token ~`; [Who may do what](authority.md)).
 
 An agent's `orchid` command is carried out by the daemon, over the socket named in
 `ORCHID_DAEMON_SOCKET`, and only the project code it runs (`orchid run`, worktree setup, health

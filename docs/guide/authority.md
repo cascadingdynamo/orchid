@@ -162,6 +162,13 @@ and `env cd` are programs that move nothing (#180).
   - A wildcard word in a command is judged the same way: `cat ~/.ssh/id_*`,
     `cat ~/.git-credential?` and `cat ~/.*` are refused. `cat *.md` in the worktree and
     `ls ~/notes*` are not, since no protected name starts with what comes before the wildcard.
+  - Braces are expanded as bash does, before `~`, and each alternative is judged:
+    `cat {,~/.ssh/}id_rsa` is refused. So is a word with more than 64 alternatives, and a Glob
+    pattern is judged the same way. `~name` is that user's home folder; when Orchid cannot look
+    it up, the word is refused.
+  - A program that reads whole folders (grep -r, rg, find, du, ls -R, tar, cp -r, rsync -r,
+    zip -r) has each folder it is given, and the folder it runs in, judged like a Grep search
+    folder: `grep -r token ~` and `rg token ~/.config` are refused, `grep -rn foo src` is not.
   - A long or device path in a command (`\\?\C:\Users\me\.ssh\id_rsa`) is judged as its drive path;
     its `?` is not a wildcard.
 - Writing the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`),

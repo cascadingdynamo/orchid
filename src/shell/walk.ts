@@ -1,4 +1,5 @@
-import { homedir } from "node:os";
+import { readFileSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
 import path from "node:path";
 import { globStart } from "../authority/real-path.js";
 import { commandName, isOrchid } from "./command-name.js";
@@ -36,14 +37,46 @@ export interface Arg {
 /** Why the walk could not be sure: nesting past the limit, shell it cannot read, or a value it cannot know. */
 export type Unsure = "deep" | "unreadable" | "unknown";
 
-/** `~`, `~/x`, `$HOME` and `${HOME}` expanded. */
+/**
+ * The home folder `~name` names (#226): `~` and the current user's name are this user's home; on
+ * Linux another user's is read from /etc/passwd (world-readable, no secrets). Undefined when it
+ * cannot be known (`~+`, `~-`, a user Orchid cannot look up): a check must then refuse the word.
+ */
+function userHome(name: string): string | undefined {
+  if (name === "") return homedir();
+  let me: string | undefined;
+  try {
+    me = userInfo().username;
+  } catch {
+    me = undefined;
+  }
+  if (name === me) return homedir();
+  if (process.platform !== "linux" || !/^[A-Za-z_][\w.-]*\$?$/.test(name)) return undefined;
+  try {
+    const line = readFileSync("/etc/passwd", "utf8").split("\n").find((l) => l.startsWith(name + ":"));
+    const home = line?.split(":")[5];
+    return home && path.isAbsolute(home) ? home : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A leading `~` or `~name` (up to the first separator). */
+const TILDE = /^~([^/\\]*)(?=[/\\]|$)/;
+
+/** `~`, `~name`, `~/x`, `$HOME` and `${HOME}` expanded; a `~name` whose home is unknown is left as written. */
 const homeWords = (p: string) => {
   const home = homedir();
-  return p.replace(/^~(?=\/|$)/, home).replace(/\$\{HOME\}|\$HOME\b/g, home);
+  const t = TILDE.exec(p);
+  const at = t ? userHome(t[1]!) : undefined;
+  const q = t && at !== undefined ? at + p.slice(t[0].length) : p;
+  return q.replace(/\$\{HOME\}|\$HOME\b/g, home);
 };
 
 /** Made absolute from `from` (`..` kept: `link/..` is the link target's parent, which only real() can tell). */
 function placed(from: string, q: string): string {
+  // A `~name` left as written names a home Orchid cannot know: never a folder under `from`.
+  if (TILDE.test(q)) return UNKNOWN;
   if (driveRelative(q)) return UNKNOWN;
   const w = windowsPath(q);
   if (path.isAbsolute(w)) return w;
@@ -51,9 +84,9 @@ function placed(from: string, q: string): string {
 }
 
 /**
- * `~`, `~/x`, `$HOME` and `${HOME}` expanded and made absolute (`..` kept for real()); a path with
- * any other variable, a glob or braces is UNKNOWN (expandPattern places those). On Windows the `?`
- * of a device prefix (`\\?\C:\x`) is no glob (#226).
+ * `~`, `~name`, `~/x`, `$HOME` and `${HOME}` expanded and made absolute (`..` kept for real()); a
+ * path with any other variable, a glob or braces is UNKNOWN (expandWord places those). On Windows
+ * the `?` of a device prefix (`\\?\C:\x`) is no glob (#226).
  */
 export function expandPath(from: string, p: string): string {
   const q = homeWords(p);
@@ -62,13 +95,71 @@ export function expandPath(from: string, p: string): string {
   return placed(from, q);
 }
 
+/** The most words one brace expression may expand to before a check refuses it rather than judge each. */
+export const BRACE_CAP = 64;
+
 /**
- * A word that may be a pattern (a glob, braces, a variable), placed as expandPath places a path
- * but with its pattern characters kept, for a check that judges what it may match by its literal
- * part (src/authority/sandbox.ts, #226). UNKNOWN when it cannot be placed.
+ * The first brace expression in `w` that bash expands: [start, end, alternatives]. A sequence
+ * (`{1..9}`, `{a..z}`) is the glob `*`, since what it makes never holds a separator; a brace with
+ * neither is literal text, as in bash. `${` is a variable, not a brace.
  */
-export function expandPattern(from: string, p: string): string {
-  return placed(from, homeWords(p));
+function firstBrace(w: string): [number, number, string[]] | undefined {
+  for (let i = w.indexOf("{"); i >= 0; i = w.indexOf("{", i + 1)) {
+    if (i > 0 && w[i - 1] === "$") continue;
+    let depth = 0;
+    const cuts: number[] = [];
+    for (let j = i; j < w.length; j++) {
+      const c = w[j];
+      if (c === "{") depth++;
+      else if (c === "}" && --depth === 0) {
+        const body = w.slice(i + 1, j);
+        if (cuts.length) {
+          const edges = [i, ...cuts, j];
+          return [i, j, edges.slice(1).map((e, k) => w.slice(edges[k]! + 1, e))];
+        }
+        if (/^(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(\.\.-?\d+)?$/.test(body)) return [i, j, ["*"]];
+        break;
+      } else if (c === "," && depth === 1) cuts.push(j);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Bash's brace expansion of a word (#226): `{,~/.ssh/}id_rsa` is `id_rsa` and `~/.ssh/id_rsa`.
+ * Undefined past BRACE_CAP words, for the caller to refuse.
+ */
+export function braceWords(word: string, cap = BRACE_CAP): string[] | undefined {
+  const out: string[] = [];
+  const todo = [word];
+  while (todo.length) {
+    const w = todo.pop()!;
+    const b = firstBrace(w);
+    if (!b) out.push(w);
+    else for (const alt of b[2]) todo.push(w.slice(0, b[0]) + alt + w.slice(b[1] + 1));
+    if (out.length + todo.length > cap) return undefined;
+  }
+  return out;
+}
+
+/**
+ * Every path a word may name, as bash makes them (#226): braces expanded first, then `~` and
+ * `~name` in each alternative, each placed from `from` with its glob characters kept, for a check
+ * that judges a pattern by its literal part (src/authority/sandbox.ts). An alternative that cannot
+ * be placed because `from` is unknown is left out. Undefined when the word cannot be judged at all
+ * (too many alternatives, a `~name` whose home is unknown): the caller refuses it.
+ */
+export function expandWord(from: string, word: string): string[] | undefined {
+  const alts = braceWords(word);
+  if (alts === undefined) return undefined;
+  const out: string[] = [];
+  for (const alt of alts) {
+    const q = homeWords(alt);
+    if (TILDE.test(q)) return undefined;
+    const p = placed(from, q);
+    if (p !== UNKNOWN) out.push(p);
+  }
+  return out;
 }
 
 /**

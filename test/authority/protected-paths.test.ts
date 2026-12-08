@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { credentialPath, DEFAULT_AGENT_SANDBOX, sandboxPlan } from "../../src/authority/index.js";
 import { credentialPaths } from "../../src/authority/sandbox.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
-import { decidePermission, pathInCommand, type PermissionContext } from "../../src/supervisor/permissions.js";
+import { decidePermission, pathInCommand, recursiveReader, type PermissionContext } from "../../src/supervisor/permissions.js";
+import { braceWords, expandPath, UNKNOWN } from "../../src/shell/walk.js";
 import { tempDir } from "../helpers.js";
 
 /**
@@ -182,5 +183,100 @@ describe("glob words in a command are judged by their literal part (#226)", () =
       expect(pathInCommand(command, place, judge), command).toBeUndefined();
     }
     for (const [who, ctx] of contexts(place)) expect(decidePermission("Bash", { command: "cat *.md" }, ctx, DEFAULT_CONFIG), `${who} cat *.md`).toEqual({ allow: true });
+  });
+});
+
+describe("braces, ~name and recursive readers (#226 review)", () => {
+  const judge = (p: string) => credentialPath(p, [], home);
+  /** A worktree inside the home folder, as on the owner's machine (~/Projects/<proj>-worktrees/w1). */
+  function worktreeInHome(): string {
+    const wt = path.join(home, "Projects", `p${Math.random().toString(36).slice(2, 8)}-worktrees`, "w1");
+    mkdirSync(path.join(wt, "src"), { recursive: true });
+    writeFileSync(path.join(wt, "a.md"), "");
+    return wt;
+  }
+
+  it("expands braces before ~, and judges every alternative, in both roles and both modes", () => {
+    const place = worktreeInHome();
+    const up = path.relative(path.join(place, "a"), home);
+    expect(braceWords("{,~/.ssh/}id_rsa")).toEqual(expect.arrayContaining(["id_rsa", "~/.ssh/id_rsa"]));
+    expect(braceWords("x{1..3}")).toEqual(["x*"]);
+    expect(braceWords("${HOME}")).toEqual(["${HOME}"]);
+    for (const command of [
+      "cat {,~/.ssh/}id_rsa",
+      "cat {~/.ssh/id_rsa,a.md}",
+      "cat ~/{.ssh,x}/id_rsa",
+      `cat a{.md,/${up}/.ssh/id_rsa}`,
+      `cat /{x,${home.slice(1)}}/.ssh/id_rsa`,
+      "cat < {~/.ssh/id_rsa,}",
+      "cat {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}/x",
+    ]) {
+      expect(pathInCommand(command, place, judge), command).toBeDefined();
+      expectRefused("Bash", { command }, place);
+    }
+    for (const pattern of [`{src,${path.relative(place, home)}/.ssh}/*`, `{a,${home}/.ssh}/*`, "{a,~/.ssh}/*"]) expectRefused("Glob", { pattern }, place);
+    expectAllowed("Glob", { pattern: "{src,docs}/**/*.{ts,md}" }, place);
+    expect(pathInCommand("cat {a,b}.md src/{x,y}.ts", place, judge)).toBeUndefined();
+  });
+
+  it("expands ~name to that user's home, and refuses a ~name whose home it cannot find", () => {
+    const place = worktreeInHome();
+    const me = os.userInfo().username;
+    expect(expandPath(place, `~${me}/.ssh`)).toBe(path.join(home, ".ssh"));
+    expect(expandPath(place, "~no-such-user-226/x")).toBe(UNKNOWN);
+    for (const command of [`cat ~${me}/.ssh/id_rsa`, "cat ~no-such-user-226/.ssh/id_rsa", "cat ~+/x", "cat {a,~no-such-user-226}/x"]) {
+      expect(pathInCommand(command, place, judge), command).toBeDefined();
+      expectRefused("Bash", { command }, place);
+    }
+  });
+
+  it("judges the folders a recursive reader is given as search roots", () => {
+    const place = worktreeInHome();
+    for (const command of [
+      "grep -r token ~",
+      "grep -R token ~/.config",
+      "grep --recursive token ~/.local",
+      "grep -rn token ~/.config",
+      "rg token ~/.config",
+      "rg token ~",
+      "find ~ -name hosts.yml",
+      "du -sh ~/.config",
+      "ls -R ~",
+      `ls -laR ${home}`,
+    ]) {
+      expect(pathInCommand(command, place, judge), command).toBeDefined();
+      expectRefused("Bash", { command }, place);
+    }
+    // Where a recursive reader runs with no folder: the folder it is in.
+    expect(pathInCommand(`cd ${home} && rg token`, place, judge)).toBeDefined();
+    expect((decidePermission("Bash", { command: `cd ${home} && grep -r token` }, { root: place, cwd: place }, DEFAULT_CONFIG) as { reason?: string }).reason).toContain("credentials");
+    // tar, cp, rsync and zip read folders whole too (not allowed by default, but a configured list may allow them).
+    for (const words of [["tar", "czf", "x.tgz", "~"], ["cp", "-r", "~/.config", "x"], ["cp", "-a", "a", "b"], ["rsync", "-av", "a", "b"], ["zip", "-r", "x.zip", "a"], ["grep", "-d", "recurse", "x"]]) expect(recursiveReader(words), words.join(" ")).toBe(true);
+    for (const words of [["grep", "-n", "x", "a"], ["ls", "-la"], ["cp", "a", "b"], ["cat", "-r"]]) expect(recursiveReader(words), words.join(" ")).toBe(false);
+    expect(pathInCommand("cp -r ~/.config x", place, judge)).toBeDefined();
+  });
+
+  it("keeps what a worker does in its worktree inside the home folder allowed", () => {
+    const place = worktreeInHome();
+    expectAllowed("Grep", { pattern: "x" }, place);
+    expectAllowed("Grep", { pattern: "x", path: "src" }, place);
+    expectAllowed("Grep", { pattern: "x", path: "~/Projects" }, place);
+    expectAllowed("Glob", { pattern: "**/*.ts" }, place);
+    for (const command of ["cat *.md", "ls src/*", "rg foo", "rg foo src", "ls ~/Projects/*", "grep 'foo.*' a.md", "git log -- '*.ts'", "grep -rn foo src", "grep -r foo .", "find src -name '*.ts'", "du -sh src"]) {
+      expect(pathInCommand(command, place, judge), command).toBeUndefined();
+    }
+    for (const command of ["cat *.md", "ls src/*", "grep 'foo.*' a.md", "git log -- '*.ts'", "grep -rn foo src"]) expectAllowed("Bash", { command }, place);
+  });
+
+  it.skipIf(!posix)("refuses a read through a symlink the agent made in its worktree", () => {
+    const place = worktreeInHome();
+    symlinkSync(path.join(home, ".ssh"), path.join(place, "sshlink"));
+    symlinkSync(path.join(place, "sshlink"), path.join(place, "chain"));
+    symlinkSync(home, path.join(place, "homelink"));
+    expectRefused("Read", { file_path: "sshlink/id_rsa" }, place);
+    expectRefused("Read", { file_path: path.join(place, "chain", "id_rsa") }, place);
+    expectRefused("Grep", { pattern: "x", path: "homelink" }, place);
+    expectRefused("Glob", { pattern: "homelink/.*/*" }, place);
+    for (const command of ["cat sshlink/id_rsa", "cat chain/id_rsa", "cat homelink/.ssh/id_rsa", "rg token homelink", "cat sshlink/*"]) expectRefused("Bash", { command }, place);
   });
 });

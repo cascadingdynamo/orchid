@@ -103,4 +103,13 @@ describe("Grep, Glob and glob words on Windows (#226)", () => {
       refusedEverywhere("Read", { file_path: p });
     }
   });
+
+  it("expands braces before judging, and judges a recursive reader's folders as search roots", () => {
+    for (const command of ["cat {,C:/Users/me/.ssh/}id_rsa", "cat {a.md,~/.ssh/id_rsa}", "rg token C:/Users/me", "grep -r token ~", "cat ~no-such-user-226/x"]) {
+      expect(pathInCommand(command, wt, judge), command).toBeDefined();
+      refusedEverywhere("Bash", { command });
+    }
+    refusedEverywhere("Glob", { pattern: "{src,C:/Users/me/.ssh}/*" });
+    for (const command of ["cat {a,b}.md", "rg token src", "grep -r token ."]) expect(pathInCommand(command, wt, judge), command).toBeUndefined();
+  });
 });
