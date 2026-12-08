@@ -88,7 +88,7 @@ import { withOrchidEnv } from "../setup/env.js";
 import type { Ask } from "../setup/wizard.js";
 import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
 import { shareArtifact } from "../ledger/artifacts.js";
-import { finishSpikeStream, findingLine, isSpikeTask, kindMix, requireKindChange, SPIKE_FINDING, spikeNeverLands, spikeStreamEver } from "../streams/spike.js";
+import { finishSpikeStream, findingLine, isSpikeTask, kindMix, requireKindChange, spikeBranches, SPIKE_FINDING, spikeNeverLands, spikeStreamEver } from "../streams/spike.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
 import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
 import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
@@ -1489,7 +1489,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       const r = tidyBranches(
         { root: p.paths.root, remote: remoteOf(config), base: baseOf(config) },
-        { days: opts.days ?? config.branches.archiveAfterDays, owned, openPr, keep: liveBranches(p.ledger), dryRun: opts.dryRun, record: ledgerRecorder(p.ledger, me().id) },
+        { days: opts.days ?? config.branches.archiveAfterDays, owned, openPr, keep: liveBranches(p.ledger), localOnly: spikeBranches(p.ledger), dryRun: opts.dryRun, record: ledgerRecorder(p.ledger, me().id) },
       );
       if (!r.done.length && !r.left.length) return deps.out("Nothing to tidy.");
       for (const l of r.done) deps.out(l);

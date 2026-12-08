@@ -167,3 +167,8 @@ export function requireKindChange(ledger: Ledger, who: Actor, task: Task, from: 
 export function spikeStreamEver(ledger: Ledger, stream: string): boolean {
   return isSpikeStream(ledger, stream) || ledger.eventsSince(0, SPIKE_FINISHED).some((e) => e.payload.stream === stream);
 }
+
+/** The branches of spike streams, live or finished: archived here only, never pushed (tidyBranches' localOnly). */
+export function spikeBranches(ledger: Ledger): Set<string> {
+  return new Set(ledger.listStreams().flatMap((s) => (s.branch && spikeStreamEver(ledger, s.id) ? [s.branch] : [])));
+}

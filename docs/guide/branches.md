@@ -20,9 +20,9 @@ undoing ([the decision](../decisions/2026-12-05-merged-branches-are-cleaned-up-u
   `orchid branch tidy --dry-run` shows what it would do.
 - **Not now.** Pressing Not now on a stream archives its branch as `refs/archive/<name>` at
   once, here and on the remote, and keeps the branch ([what the work serves](direction.md)).
-- **A finished spike.** When every task of a spike stream is done or dropped, its branch is
-  archived as `refs/archive/<name>` here only, never pushed, and kept
-  ([spikes](building-well.md#spikes)).
+- **A spike's branch** is archived as `refs/archive/<name>` here only, never pushed: when every
+  task of its stream is done or dropped (the branch is kept), and again when tidying archives it
+  after `archiveAfterDays` ([spikes](building-well.md#spikes)).
 - **Undo.** Before a name is removed, its tip commit goes in the ledger and in the report.
   `orchid branch restore <name>` recreates the branch at that commit (or from
   `refs/archive/<name>`, fetched from the remote if need be) and pushes it.

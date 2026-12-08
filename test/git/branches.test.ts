@@ -152,3 +152,15 @@ describe("branch upkeep", () => {
     expect(() => loadConfig(root)).toThrow("branches.archiveAfterDays must be a whole number of days, 1 or more");
   });
 });
+
+describe("spike branches (#136)", () => {
+  it("an idle spike branch is archived here only, never pushed", () => {
+    const w = world();
+    w.branch("orchid/try-ui", 20);
+    const tip = git(w.root, "rev-parse", "refs/heads/orchid/try-ui");
+    const r = tidyBranches(w.place, { days: 14, owned: new Map([["orchid/try-ui", { merged: false }]]), localOnly: new Set(["orchid/try-ui"]) });
+    expect(r.done[0]).toBe("archived orchid/try-ui (no commits for 20 days) as refs/archive/orchid/try-ui here only");
+    expect(git(w.root, "rev-parse", "refs/archive/orchid/try-ui")).toBe(tip);
+    expect(() => git(w.remote, "rev-parse", "--verify", "-q", "refs/archive/orchid/try-ui")).toThrow();
+  });
+});
