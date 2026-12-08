@@ -93,3 +93,43 @@ describe("orchid doctor's login check", () => {
     expect(seen[0]).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
   });
 });
+
+describe("orchid doctor and worktreeSetup (#44)", () => {
+  const setupCheck = (config: object, lockfile?: string) => {
+    const repo = repoWithConfig(config);
+    if (lockfile) writeFileSync(path.join(repo, lockfile), "{}\n");
+    return runDoctor({ root: repo, env: env(), shell: fakeShell(), home: tempDir() }).find((c) => c.name === "Worktree setup");
+  };
+
+  it("suggests the lockfile's install when the key is unset", () => {
+    expect(setupCheck({}, "package-lock.json")).toMatchObject({ level: "warn", detail: expect.stringContaining("package-lock.json"), fix: expect.stringContaining('"worktreeSetup": ["npm ci"]') });
+    expect(setupCheck({}, "pnpm-lock.yaml")?.fix).toContain('"worktreeSetup": ["pnpm install --frozen-lockfile"]');
+  });
+
+  it("stays quiet without a lockfile, and when the owner set the key, even to []", () => {
+    expect(setupCheck({})).toBeUndefined();
+    expect(setupCheck({ worktreeSetup: [] }, "package-lock.json")).toBeUndefined();
+    expect(setupCheck({ worktreeSetup: ["npm ci"] }, "package-lock.json")).toMatchObject({ level: "ok", detail: expect.stringContaining("npm ci") });
+  });
+});
+
+describe("which failed checks stop orchid setup (#40)", () => {
+  it("is a flag on each Check: prerequisites block, optional or later-fixable items do not", () => {
+    const missing = { code: 1, stdout: "" };
+    const shell = fakeShell({ "which orchid": missing, "which bwrap": missing, "which socat": missing, "git --version": missing, "claude auth status": { code: 0, stdout: "not json" } });
+    const checks = machineChecks({ root: repoWithConfig({ maxStreams: -1 }), env: { ...env(), DISCORD_TOKEN: "x" }, shell, nodeVersion: "v20.0.0", platform: "linux" });
+    const blocking = (name: string) => checks.find((c) => c.name === name)?.blocking;
+    for (const name of ["Config", "Node.js", "git", "Claude login"]) expect(blocking(name), name).toBe(true);
+    for (const name of ["orchid on PATH", "Agent sandbox", "Discord"]) expect(blocking(name), name).toBeFalsy();
+    const noClaude = machineChecks({ env: env(), shell: fakeShell({ "which claude": missing }) });
+    expect(noClaude.find((c) => c.name === "Claude Code")).toMatchObject({ level: "fail", blocking: true });
+  });
+
+  it("blocks on a Claude Code older than claudeCode.minVersion, and on a login problem", () => {
+    const old = machineChecks({ root: repoWithConfig({ claudeCode: { minVersion: "9.0.0" } }), env: env(), shell: fakeShell() });
+    expect(old.find((c) => c.name === "Claude Code")).toMatchObject({ level: "fail", blocking: true, detail: expect.stringContaining("older than the minimum 9.0.0") });
+    const apiKey = fakeShell({ "claude auth status": { code: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: "api_key" }) } });
+    const login = machineChecks({ root: repoWithConfig({}), env: env(), shell: apiKey });
+    expect(login.find((c) => c.name === "Claude login")).toMatchObject({ level: "fail", blocking: true, detail: expect.stringContaining("API key") });
+  });
+});
