@@ -24,41 +24,75 @@ export function changedAgainstBase(root, config, headSha) {
     const names = from ? (gitOut(root, ["diff", "--name-only", "--no-renames", from, headSha]) ?? "").split("\n").filter(Boolean) : [];
     return { base, from, names };
 }
-/**
- * The before-merge areas, read from the doc map as the base branch has it now (so a branch cannot
- * drop the field for its own PR). The doc map is the only place the field is read (#110).
- */
-export function beforeMergeAreas(root, base) {
-    let mapped = [];
-    const text = base ? gitOut(root, ["show", `${base}:docs/doc-map.json`]) : undefined;
+const MAP = "docs/doc-map.json";
+/** The doc map's areas at `rev`: none when it has no map, a problem when the map won't parse. */
+function mapAt(root, rev) {
+    const text = gitOut(root, ["show", `${rev}:${MAP}`]);
+    if (text === undefined)
+        return { areas: [] };
     try {
-        mapped = text ? (JSON.parse(text).areas ?? []) : [];
+        const areas = JSON.parse(text).areas ?? [];
+        if (!Array.isArray(areas))
+            return { areas: [], problem: `${MAP} at ${rev.slice(0, 10)} has no list of areas` };
+        return { areas: areas };
     }
-    catch {
-        mapped = [];
+    catch (err) {
+        return { areas: [], problem: `${MAP} at ${rev.slice(0, 10)} does not parse (${err.message})` };
     }
-    return mapped.filter((a) => a.review === "before-merge");
 }
-/** The before-merge areas the PR at `headSha` touches, by name, with where it left the base. */
+/** The review fields (and the code of before-merge areas) of a map: a change to them is critical. */
+const reviewShape = (areas) => JSON.stringify(areas.filter((a) => a.review !== undefined).map((a) => [a.name, a.review, a.review === "before-merge" ? a.code : null]));
+/**
+ * The before-merge areas the PR at `headSha` touches, by name, with where it left the base. The
+ * areas are read from the doc map as the base branch has it now (so a branch cannot drop the field
+ * for its own PR); the doc map is the only place the field is read (#110). A branch that changes a
+ * `review` field (or a before-merge area's code globs) touches a critical area itself. It fails
+ * closed: when the base, the branch point or the base's map can't be read, `problem` says why.
+ */
 export function criticalAreasTouched(root, config, headSha) {
     const { base, from, names } = changedAgainstBase(root, config, headSha);
-    const areas = beforeMergeAreas(root, base).filter((a) => names.some((f) => ownsPath(a.code, f)));
-    return { from, areas: [...new Set(areas.map((a) => a.name))] };
+    if (!base)
+        return { areas: [], problem: `there is no ${remoteOf(config)}/${baseOf(config)} or ${baseOf(config)} here to compare it with` };
+    if (!from)
+        return { areas: [], problem: `where ${headSha.slice(0, 7)} left ${baseOf(config)} can't be found` };
+    const map = mapAt(root, base);
+    if (map.problem)
+        return { from, areas: [], problem: map.problem };
+    const areas = map.areas.filter((a) => a.review === "before-merge" && names.some((f) => ownsPath(a.code ?? [], f))).map((a) => a.name);
+    if (names.includes(MAP)) {
+        const before = mapAt(root, from);
+        const after = mapAt(root, headSha);
+        if (after.problem || before.problem || reviewShape(before.areas) !== reviewShape(after.areas))
+            areas.push(`the review fields of ${MAP}`);
+    }
+    return { from, areas: [...new Set(areas)] };
 }
+/** After this many pre-merge reviews of one stream, the owner is told once (the reviews go on). */
+export const ROUNDS_TO_TELL = 3;
 /**
  * Why the PR waits for its pre-merge review, or undefined when it touches no before-merge area or
  * a review of its head passed. A head with no review gets one asked for.
  */
 export function preMergeHold(ledger, root, config, stream, pr) {
     const touched = criticalAreasTouched(root, config, pr.headSha);
+    if (touched.problem)
+        return `PR #${pr.number} waits: Orchid can't tell whether it changes a critical area, because ${touched.problem}.`;
     if (!touched.areas.length)
         return undefined;
     const list = touched.areas.join(", ");
     const known = preMergeReview(ledger, stream);
     const r = known?.head === pr.headSha ? known : requestPreMergeReview(ledger, stream, { start: touched.from, head: pr.headSha, areas: touched.areas });
+    const rounds = r.round ?? 1;
+    // Told once, on the first round past the limit: the land pass reports a line only when it changes.
+    const toldKey = `review.premerge.told:${stream}`;
+    if (rounds > ROUNDS_TO_TELL && !ledger.getSetting(toldKey)) {
+        ledger.setSetting(toldKey, String(rounds));
+        ledger.logEvent("stream.premerge_rounds", { stream, rounds, pr: pr.number }, "supervisor");
+    }
+    const tell = ledger.getSetting(toldKey) === String(rounds) ? ` Owner: this is pre-merge review round ${rounds} for ${stream}; the reviews go on, but you may want to look.` : "";
     if (r.status === "pending")
-        return `It changes critical areas (${list}), so PR #${pr.number} waits for a blind review of ${pr.headSha.slice(0, 7)} before it merges.`;
+        return `It changes critical areas (${list}), so PR #${pr.number} waits for a blind review of ${pr.headSha.slice(0, 7)} before it merges.${tell}`;
     if (r.verdict === "issues")
-        return `The blind review of PR #${pr.number} before merge found ${r.findings.length} problem(s) for the stream to fix: ${r.findings.join(", ")}.`;
+        return `The blind review of PR #${pr.number} before merge found ${r.findings.length} problem(s) for the stream to fix: ${r.findings.join(", ")}.${tell}`;
     return undefined;
 }

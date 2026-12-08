@@ -31,6 +31,41 @@ export function activeReview(ledger, stream) {
     const pre = preMergeReview(ledger, stream);
     return pre?.status === "pending" && preMergeLive(ledger, pre) ? pre : blindReview(ledger, stream);
 }
+const bindKey = (agent) => `review.agent:${agent}`;
+/** A reviewer registered with `--review <stream>`: bound to that stream and the head under review now. */
+export function bindReviewer(ledger, agent, stream) {
+    const r = activeReview(ledger, stream);
+    ledger.setSetting(bindKey(agent), JSON.stringify({ stream, head: r?.head ?? null }));
+}
+/**
+ * Who may record a finding or end the review of `stream`: an agent registered as its reviewer
+ * (`orchid agent register --role worker --kind reviewer --review <stream>`), bound to the head it
+ * was registered for, or the owner (recorded as theirs). The stream's worker and the orchestrator
+ * cannot pass their own PR.
+ */
+export function reviewCaller(ledger, stream, who) {
+    if (who.kind === "owner")
+        return { byOwner: true };
+    let bound;
+    try {
+        bound = who.agent ? (JSON.parse(ledger.getSetting(bindKey(who.agent)) ?? "null") ?? undefined) : undefined;
+    }
+    catch {
+        bound = undefined;
+    }
+    const agent = who.agent ? ledger.listAgents().find((a) => a.id === who.agent) : undefined;
+    if (!bound || bound.stream !== stream || agent?.kind !== "reviewer")
+        throw new Error(`Only a reviewer registered for ${stream} (orchid agent register --role worker --kind reviewer --review ${stream}) or the owner records its blind review; ${who.id} is not one.`);
+    return { head: bound.head ?? undefined };
+}
+/** Refuse a reviewer of one head acting on the review of another (a push replaced it). */
+function checkHead(r, by) {
+    if (!by || by.byOwner)
+        return;
+    const stale = r.when === "before-merge" ? by.head !== r.head : !!by.head && !!r.head && by.head !== r.head;
+    if (stale)
+        throw new Error(`This reviewer was registered for ${by.head?.slice(0, 10) ?? "no head"}, but the review of ${r.stream} is now of ${r.head?.slice(0, 10) ?? "another commit"} (a new push). A fresh reviewer registered for it records this review.`);
+}
 function save(ledger, r) {
     ledger.setSetting(r.when === "before-merge" ? preKey(r.stream) : key(r.stream), JSON.stringify(r));
 }
@@ -42,9 +77,9 @@ export function requestPreMergeReview(ledger, stream, diff) {
     const existing = preMergeReview(ledger, stream);
     if (existing?.head === diff.head)
         return existing;
-    const r = { stream, when: "before-merge", start: diff.start, head: diff.head, status: "pending", findings: [] };
+    const r = { stream, when: "before-merge", start: diff.start, head: diff.head, status: "pending", findings: [], round: (existing?.round ?? 0) + 1 };
     save(ledger, r);
-    ledger.logEvent("stream.blind_review_requested", { stream, before_merge: true, areas: diff.areas, start: r.start ?? null, head: r.head });
+    ledger.logEvent("stream.blind_review_requested", { stream, before_merge: true, round: r.round, areas: diff.areas, start: r.start ?? null, head: r.head });
     return r;
 }
 /** A stream landed: ask for its blind review, pinning the diff before the branch can be deleted. */
@@ -105,8 +140,9 @@ export function blindBrief(ledger, stream, cmd = "orchid", dir) {
  * issue by the record. Before merging: a fix task in the stream itself, so the stream works again
  * and its PR waits; it is not filed as an issue.
  */
-export function recordFinding(ledger, stream, f, actor) {
+export function recordFinding(ledger, stream, f, actor, by) {
     const r = activeReview(ledger, stream) ?? requestBlindReview(ledger, stream);
+    checkHead(r, by);
     if (!f.scenario.trim() || !f.evidence.trim())
         throw new Error("A finding needs the failure scenario and the command and output that show it.");
     const pre = r.when === "before-merge";
@@ -118,7 +154,7 @@ export function recordFinding(ledger, stream, f, actor) {
         : ledger.addTask({ id: `${prefix}${n}`, title: f.title, status: "inbox", lane: "fix", ...(parent ? { parent: parent.id } : {}) });
     ledger.setSetting(evidenceKey(task.id), JSON.stringify({ scenario: f.scenario, evidence: f.evidence, stream, head: r.head ?? null, ...(pre ? { when: "before-merge" } : {}) }));
     save(ledger, { ...r, findings: [...r.findings, task.id] });
-    ledger.logEvent("stream.blind_finding", { stream, task: task.id, title: f.title, ...(pre ? { before_merge: true } : {}) }, actor);
+    ledger.logEvent("stream.blind_finding", { stream, task: task.id, title: f.title, ...(pre ? { before_merge: true } : {}), ...(by?.byOwner ? { by_owner: true } : {}) }, actor);
     return task;
 }
 /** A fix the pre-merge review sent back to its stream: worked there, never filed as an issue. */
@@ -134,15 +170,16 @@ export function isPreMergeFix(ledger, taskId) {
  * End the review the reviewer works on. `flagged` is what it noticed but did not report as a
  * finding; flagged with no findings is recorded as approved anyway (#107).
  */
-export function finishBlindReview(ledger, stream, actor, flagged = []) {
+export function finishBlindReview(ledger, stream, actor, flagged = [], by) {
     const r = activeReview(ledger, stream);
     if (!r)
         throw new Error(`Stream ${stream} has no blind review to finish.`);
+    checkHead(r, by);
     const notes = flagged.map((x) => x.trim()).filter(Boolean);
     const verdict = r.findings.length ? "issues" : "clean";
-    const done = { ...r, status: "done", verdict, flagged: notes, flaggedApproved: verdict === "clean" && notes.length > 0 };
+    const done = { ...r, status: "done", verdict, flagged: notes, flaggedApproved: verdict === "clean" && notes.length > 0, ...(by?.byOwner ? { byOwner: true } : {}) };
     save(ledger, done);
-    ledger.logEvent("stream.reviewed", { stream, blind: true, adversarial: true, verdict, findings: done.findings, commit: r.head ?? null, before_merge: r.when === "before-merge", flagged: notes, flagged_approved: done.flaggedApproved }, actor);
+    ledger.logEvent("stream.reviewed", { stream, blind: true, adversarial: true, verdict, findings: done.findings, commit: r.head ?? null, before_merge: r.when === "before-merge", flagged: notes, flagged_approved: done.flaggedApproved, by_owner: !!by?.byOwner }, actor);
     return done;
 }
 /** The evidence a finding carries, as lines for its issue body. */
