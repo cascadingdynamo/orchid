@@ -13,7 +13,7 @@ import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { LIMIT_RETRY_MS, readingBudget, type SavedReading, type UsageReading } from "../streams/usage.js";
 import { accountFor, type Account } from "../streams/account.js";
-import { apiLine, BILLING_KEY, monthOf, nextMonthStart, recordSpend } from "../streams/spend.js";
+import { apiLine, BILLING_KEY, foldPendingSpend, monthOf, nextMonthStart, pendingSpendFile, pendingSpent, recordSpend } from "../streams/spend.js";
 import { spentKey } from "../ledger/ledger.js";
 import { loadConfig, type ApiBudget } from "../config.js";
 import type { Project } from "../ledger/project.js";
@@ -342,6 +342,10 @@ export class Supervisor {
   private account: Account | undefined;
   /** Why the account database is out of use, when it is configured but failed to open. */
   private accountProblem?: string;
+  /** When the account database was last tried, for the retry's backoff. */
+  private accountTriedAt = 0;
+  /** How often API work retries an account database that failed to open. */
+  private static readonly ACCOUNT_RETRY_MS = 30_000;
 
   constructor(private readonly options: SupervisorOptions) {
     this.now = options.now ?? Date.now;
@@ -354,6 +358,7 @@ export class Supervisor {
    * accountProblem, which stops API work (overBudget) and is alerted once otherwise (start).
    */
   private openAccount(): void {
+    this.accountTriedAt = this.now();
     try {
       this.account = accountFor(this.options);
       this.accountProblem = undefined;
@@ -367,15 +372,24 @@ export class Supervisor {
   private overBudget(): BudgetOver | undefined {
     if (this.options.billing !== "api") return undefined;
     const period = monthOf(this.now());
-    const spent = this.ledger.apiSpent(period);
     const b = this.apiBudget;
     const stop = (cause: string): BudgetOver => ({ scope: "project", spent: Number.NaN, budget: b.monthlyUsd, period, cause });
-    // Fail closed: spend that cannot be counted is treated as over the budget.
-    if (Number.isNaN(spent)) return stop(`the ledger setting ${spentKey(period, "api")} is not a number`);
     if (this.accountProblem) {
-      this.openAccount();
+      if (this.now() - this.accountTriedAt >= Supervisor.ACCOUNT_RETRY_MS) this.openAccount();
       if (this.accountProblem) return stop(this.accountProblem);
     }
+    // A turn the ledger refused waits in the pending file: fold it in now if the ledger takes it, and count it either way.
+    try {
+      foldPendingSpend({ ledger: this.ledger, account: this.account, root: this.options.project.paths.root, pending: this.pendingSpend });
+    } catch {
+      // Still pending: counted below.
+    }
+    const pending = pendingSpent(this.pendingSpend, period, "api");
+    // Fail closed: spend that cannot be counted is treated as over the budget.
+    if (Number.isNaN(pending)) return stop(`the pending spend file ${this.pendingSpend} cannot be read`);
+    const ledgerSpent = this.ledger.apiSpent(period);
+    if (Number.isNaN(ledgerSpent)) return stop(`the ledger setting ${spentKey(period, "api")} is not a number`);
+    const spent = ledgerSpent + pending;
     if (spent >= b.monthlyUsd) return { scope: "project", spent, budget: b.monthlyUsd, period };
     if (b.accountMonthlyUsd !== undefined) {
       let total: number;
@@ -387,6 +401,17 @@ export class Supervisor {
       if (total >= b.accountMonthlyUsd) return { scope: "account", spent: total, budget: b.accountMonthlyUsd, period };
     }
     return undefined;
+  }
+
+  /** Where spend the ledger refused waits to be counted (#142). */
+  private get pendingSpend(): string {
+    return pendingSpendFile(this.options.project.paths.dir);
+  }
+
+  /** Take `over` as the budget stop's reason, replacing the last one whole (a cleared cause goes too). */
+  private setBudgetOver(over: BudgetOver): void {
+    const { scope: _scope, spent: _spent, budget: _budget, period: _period, cause: _cause, ...rest } = this.limit!;
+    this.limit = { ...rest, ...over };
   }
 
   /** The config key that sets a budget stop's budget. */
@@ -463,7 +488,7 @@ export class Supervisor {
     // For `orchid status`, which runs apart from the supervisor (#142).
     this.ledger.setSetting(BILLING_KEY, this.options.billing ?? "subscription");
     // API billing stops on it at launch (overBudget); otherwise Orchid goes on without the account, and says so once.
-    if (this.accountProblem && this.options.billing !== "api") this.alertOnce("account-open", `Orchid runs without the shared account database: ${this.accountProblem}. Usage pacing and stream slots see only this project until it opens.`);
+    if (this.accountProblem && this.options.billing !== "api") this.alertOnce("account-open", `${this.accountProblem[0]!.toUpperCase()}${this.accountProblem.slice(1)}, so until Orchid restarts, usage pacing and stream slots see only this project.`);
     // A second start replaces the timers, never leaves the first ones running.
     this.stopTimers();
     // Every timer stops itself once the ledger is closed, whoever closed it (src/db/ticks.ts, #178).
@@ -514,7 +539,7 @@ export class Supervisor {
         this.resumeFromLimit("manual");
         return;
       }
-      Object.assign(this.limit, over);
+      this.setBudgetOver(over);
       this.saveLimit(false);
       // Chat has it from the run that stopped; the terminal prints it again.
       this.emit("alert", this.budgetText(this.limit), { told: true });
@@ -706,7 +731,7 @@ export class Supervisor {
         this.handle(session, event);
       } catch (err) {
         if (isClosedDbError(err)) continue;
-        this.failClosed(`handling the orchestrator's ${event.type} event failed (${(err as Error).message})`);
+        this.eventFailed(event.type, err as Error);
       }
     }
   }
@@ -760,13 +785,7 @@ export class Supervisor {
         break;
       case "turn_end":
         this.turnActive = false;
-        // Fail closed (#142): whatever throws while a turn ends stops API work; the next turn never starts unchecked.
-        try {
-          this.turnEnded(event);
-        } catch (err) {
-          if (isClosedDbError(err)) throw err;
-          this.failClosed(`ending a turn failed (${(err as Error).message})`);
-        }
+        this.turnEnded(event);
         break;
       case "exit":
         this.turnActive = false;
@@ -786,7 +805,7 @@ export class Supervisor {
     // Spend is recorded whatever the billing; only API billing checks it against a budget.
     if (event.costUsd !== undefined && this.sessionId) {
       const billing = this.options.billing ?? "subscription";
-      const r = recordSpend({ ledger: this.ledger, account: this.account, root: this.options.project.paths.root, sessionId: this.sessionId, cost: event.costUsd, last: this.spendSeen, now: this.now(), billing });
+      const r = recordSpend({ ledger: this.ledger, account: this.account, root: this.options.project.paths.root, sessionId: this.sessionId, cost: event.costUsd, last: this.spendSeen, now: this.now(), billing, pending: this.pendingSpend });
       if (r.accountError && billing === "api") {
         // With an account budget the total is now wrong: stop. Without one, only the record misses this turn.
         if (this.apiBudget.accountMonthlyUsd !== undefined) throw new Error(`the account total could not be updated: ${r.accountError.message}`);
@@ -825,18 +844,26 @@ export class Supervisor {
   }
 
   /**
-   * Something failed where spend is counted or a turn is ended (#142). On API billing, stop: a
-   * budget stop that names the cause, never a next turn unchecked. Otherwise alert once per cause.
+   * Handling an orchestrator event threw (#142). On API billing, fail closed: a budget stop that
+   * names the cause, so no next turn starts unchecked. On a subscription, alert once per kind of
+   * failure and carry on; only a failed turn end settles the turn (its owner's message, its waiters).
    */
-  private failClosed(cause: string): void {
-    for (const w of this.turnWaiters.splice(0)) w(false);
-    this.current?.done({ ok: false });
-    this.current = undefined;
+  private eventFailed(type: SessionEvent["type"], err: Error): void {
+    const settle = () => {
+      for (const w of this.turnWaiters.splice(0)) w(false);
+      this.current?.done({ ok: false });
+      this.current = undefined;
+    };
     if (this.options.billing === "api") {
+      settle();
+      const cause = type === "turn_end" ? `ending a turn failed (${err.message})` : `handling the orchestrator's ${type} event failed (${err.message})`;
       this.stopForBudget({ scope: "project", spent: Number.NaN, budget: this.apiBudget.monthlyUsd, period: monthOf(this.now()), cause });
       return;
     }
-    this.alertOnce(`failed:${cause}`, `Orchid failed: ${cause}.`);
+    // Keyed by the kind of failure, not its numbers, so the keys stay few.
+    this.alertOnce(`event-${type}:${err.message.replace(/\d+/g, "#").slice(0, 200)}`, `Orchid failed while handling the orchestrator's ${type} event: ${err.message}`);
+    if (type !== "turn_end") return;
+    settle();
     void this.decide();
   }
 
@@ -1273,7 +1300,7 @@ export class Supervisor {
       }
       const over = this.overBudget();
       if (over) {
-        Object.assign(this.limit, over);
+        this.setBudgetOver(over);
         this.saveLimit(false);
         this.setState("limited");
         if (wasPaused) {

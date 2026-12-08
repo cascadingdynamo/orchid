@@ -43,6 +43,16 @@ export class Account {
   constructor(file: string) {
     mkdirSync(path.dirname(file), { recursive: true });
     this.db = new Database(file, { busyTimeoutMs: 5000 });
+    try {
+      this.prepare();
+    } catch (err) {
+      // No half-open handle: a failed open leaves no connection behind.
+      this.db.close();
+      throw err;
+    }
+  }
+
+  private prepare(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS readings (window TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -50,16 +60,27 @@ export class Account {
       CREATE TABLE IF NOT EXISTS spend (root TEXT NOT NULL, month TEXT NOT NULL, billing TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month, billing));
     `);
     // A spend table from before the billing column (#142's first version): its rows were API spend.
-    const columns = (this.db.prepare("PRAGMA table_info(spend)").all() as { name: string }[]).map((c) => c.name);
-    if (!columns.includes("billing")) {
-      this.db.exec(`
-        BEGIN;
-        CREATE TABLE spend_new (root TEXT NOT NULL, month TEXT NOT NULL, billing TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month, billing));
-        INSERT INTO spend_new (root, month, billing, usd) SELECT root, month, 'api', usd FROM spend;
-        DROP TABLE spend;
-        ALTER TABLE spend_new RENAME TO spend;
-        COMMIT;
-      `);
+    const hasBilling = () => (this.db.prepare("PRAGMA table_info(spend)").all() as { name: string }[]).some((c) => c.name === "billing");
+    if (hasBilling()) return;
+    // Another project may migrate it at the same moment: take the write lock, then look again.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!hasBilling()) {
+        this.db.exec(`
+          CREATE TABLE spend_new (root TEXT NOT NULL, month TEXT NOT NULL, billing TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month, billing));
+          INSERT INTO spend_new (root, month, billing, usd) SELECT root, month, 'api', usd FROM spend;
+          DROP TABLE spend;
+          ALTER TABLE spend_new RENAME TO spend;
+        `);
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Nothing to roll back: the error ended the transaction.
+      }
+      throw err;
     }
   }
 

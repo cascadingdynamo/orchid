@@ -1,8 +1,9 @@
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import Database from "../../src/db/sqlite.js";
 import { Account } from "../../src/streams/account.js";
-import { monthOf, nextMonthStart, recordSpend } from "../../src/streams/spend.js";
+import { foldPendingSpend, monthOf, nextMonthStart, pendingSpent, recordSpend } from "../../src/streams/spend.js";
 import { onCleanup, tempDir, tempRepo, testProject } from "../helpers.js";
 
 function openAccount(): Account {
@@ -103,6 +104,39 @@ describe("API spend (#142)", () => {
     // The failed turn's $2 is not lost: the next total counts from the last one recorded.
     expect(rec(3.5)).toBe(2.5);
     expect(ledger.apiSpent("2026-12")).toBe(3.5);
+  });
+
+  it("holds a turn the ledger refused in a pending file, counts it, and folds it in once the ledger takes writes", () => {
+    const { ledger, paths } = testProject(tempRepo());
+    const pending = path.join(tempDir(), "spend-pending.json");
+    const now = Date.parse("2026-12-08T10:00:00Z");
+    const rec = (sessionId: string, cost: number) => recordSpend({ ledger, root: paths.root, sessionId, cost, last: new Map(), now, billing: "api", pending });
+    rec("s1", 5);
+    vi.spyOn(ledger, "transaction").mockImplementationOnce(() => {
+      throw new Error("SQLITE_BUSY: database is locked");
+    });
+    expect(() => rec("s1", 8)).toThrow(/SQLITE_BUSY/);
+    expect(ledger.apiSpent("2026-12")).toBe(5);
+    expect(pendingSpent(pending, "2026-12", "api")).toBe(8);
+    expect(pendingSpent(pending, "2026-12", "subscription")).toBe(0);
+    // A later session (a resume) folds it in with its own first turn.
+    rec("s2", 1);
+    expect(ledger.apiSpent("2026-12")).toBe(14);
+    expect(existsSync(pending)).toBe(false);
+    expect(pendingSpent(pending, "2026-12", "api")).toBe(0);
+  });
+
+  it("folds pending spend on its own, and reads a pending file it cannot parse as unreadable", () => {
+    const { ledger, paths } = testProject(tempRepo());
+    const pending = path.join(tempDir(), "spend-pending.json");
+    writeFileSync(pending, JSON.stringify([{ sessionId: "s1", month: "2026-12", billing: "api", usd: 3 }]));
+    foldPendingSpend({ ledger, root: paths.root, pending });
+    expect(ledger.apiSpent("2026-12")).toBe(3);
+    expect(existsSync(pending)).toBe(false);
+    writeFileSync(pending, "{not json");
+    expect(pendingSpent(pending, "2026-12", "api")).toBeNaN();
+    writeFileSync(pending, JSON.stringify([{ month: "2026-12", billing: "api", usd: "x" }]));
+    expect(pendingSpent(pending, "2026-12", "api")).toBeNaN();
   });
 
   it("an account database from before the billing column keeps its rows as API spend", () => {

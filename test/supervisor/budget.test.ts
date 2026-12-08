@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ownerResume } from "../../src/actors/index.js";
@@ -215,11 +215,11 @@ describe("API budget (#142)", () => {
     const sub = setup({ env, billing: "subscription" });
     await sub.supervisor.start();
     expect(sub.supervisor.state).toBe("running");
-    expect(sub.alerts.filter((a) => a.includes("account database"))).toHaveLength(1);
+    expect(sub.alerts.filter((a) => a.includes("account database"))).toEqual([expect.stringContaining("until Orchid restarts")]);
   });
 
   it("stops API work when ending a turn throws, records nothing twice, and resumes once it is fixed", async () => {
-    const t = setup();
+    const t = setup({ budget: { monthlyUsd: 20 } });
     const failing = vi.spyOn(t.ledger, "setSessionCost").mockImplementationOnce(() => {
       throw new Error("disk I/O error");
     });
@@ -231,6 +231,99 @@ describe("API budget (#142)", () => {
     failing.mockRestore();
     expect(await ownerResume(t.ledger, t.supervisor, "owner")).toBe("resumed");
     expect(t.supervisor.state).toBe("running");
+    // Every dollar the first session reported, the refused turn included, is counted once.
+    const first = t.runner.sessions[0]!;
+    expect(t.ledger.getSession(first.options.sessionId)!.cost_usd).toBe(first.cost);
+  });
+
+  it("counts a turn the ledger refused after the resume, across the new session: $5 recorded, the $8 turn refused, still over", async () => {
+    const totals = [5, 13];
+    const t = setup({ script: (_m, s) => void (s.cost = totals.shift() ?? s.cost) });
+    let calls = 0;
+    const real = t.ledger.setSessionCost.bind(t.ledger);
+    const failing = vi.spyOn(t.ledger, "setSessionCost").mockImplementation((id, usd) => {
+      if (++calls === 2) throw new Error("disk I/O error");
+      real(id, usd);
+    });
+    await t.supervisor.start();
+    await waitFor(() => t.ledger.apiSpent("2026-12") === 5 && !t.supervisor.status().turnActive, "the first turn");
+    t.supervisor.sendFromHuman("go");
+    await stopped(t);
+    expect(t.supervisor.budgetReason).toContain("disk I/O error");
+    failing.mockRestore();
+    expect(await ownerResume(t.ledger, t.supervisor, "owner")).toBe("over-budget");
+    expect(t.ledger.apiSpent("2026-12")).toBe(13);
+    expect(t.supervisor.budgetReason).toBe("Still $13.00 of $10 this month. Raise apiBudget.monthlyUsd in orchid.config.json, then send /orchid resume.");
+    expect(t.runner.sessions).toHaveLength(1);
+  });
+
+  it("on a subscription, a failure handling a mid-turn event alerts once and the turn carries on", async () => {
+    const t = setup({
+      billing: "subscription",
+      script: async (_m, s) => {
+        s.emit({ type: "compacted", trigger: "auto", preTokens: 1000 });
+        await new Promise((r) => setTimeout(r, 10));
+      },
+    });
+    vi.spyOn(t.ledger, "recordCompaction").mockImplementation(() => {
+      throw new Error(`index ${Math.floor(Math.random() * 1000)} out of range at position ${Math.floor(Math.random() * 1000)}`);
+    });
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive && t.runner.sessions[0]!.received.length === 1, "the first turn");
+    expect(await t.supervisor.sendFromHuman("go").done).toMatchObject({ ok: true });
+    expect(await t.supervisor.sendFromHuman("again").done).toMatchObject({ ok: true });
+    expect(t.supervisor.state).toBe("running");
+    expect(t.alerts.filter((a) => a.includes("compacted"))).toHaveLength(1);
+  });
+
+  it("a checkpoint turn checks the budget first", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    await waitFor(() => t.ledger.apiSpent("2026-12") === 6 && !t.supervisor.status().turnActive, "the first turn");
+    t.ledger.addApiSpent("2026-12", 5);
+    expect(await t.supervisor.clear("manual")).toBe(false);
+    await stopped(t);
+    expect(t.runner.sessions[0]!.received).toHaveLength(1);
+    expect(t.alerts.filter((a) => a.includes("API budget"))).toEqual([expect.stringContaining("API budget reached: $11.00 of $10")]);
+  });
+
+  it("starts API work again once the account database opens, trying at most every 30 seconds", async () => {
+    const dir = tempDir();
+    writeFileSync(path.join(dir, "acct"), "");
+    const env = { ORCHID_ACCOUNT_DB: path.join(dir, "acct", "account.db") };
+    const t = setup({ env });
+    await t.supervisor.start();
+    await stopped(t);
+    rmSync(path.join(dir, "acct"));
+    onCleanup(() => accountFromEnv(env)?.close());
+    expect(await ownerResume(t.ledger, t.supervisor, "owner")).toBe("over-budget");
+    t.clock.now += 31_000;
+    expect(await ownerResume(t.ledger, t.supervisor, "owner")).toBe("resumed");
+    expect(t.supervisor.state).toBe("running");
+  });
+
+  it("stops API work when the account's API total cannot be read", async () => {
+    const env = { ORCHID_ACCOUNT_DB: path.join(tempDir(), "account.db") };
+    onCleanup(() => accountFromEnv(env)?.close());
+    vi.spyOn(accountFromEnv(env)!, "spent").mockImplementation(() => {
+      throw new Error("database disk image is malformed");
+    });
+    const t = setup({ env, budget: { monthlyUsd: 100, accountMonthlyUsd: 50 } });
+    await t.supervisor.start();
+    await stopped(t);
+    expect(t.runner.sessions).toHaveLength(0);
+    expect(t.alerts).toEqual([expect.stringContaining("the account's API total could not be read (database disk image is malformed)")]);
+  });
+
+  it("states the current cause when a stop's reason changes", async () => {
+    const t = setup();
+    t.ledger.setSetting("api.spent.2026-12", "oops");
+    await t.supervisor.start();
+    await stopped(t);
+    expect(t.supervisor.budgetReason).toContain("api.spent.2026-12");
+    t.ledger.setSetting("api.spent.2026-12", "12");
+    expect(await ownerResume(t.ledger, t.supervisor, "owner")).toBe("over-budget");
+    expect(t.supervisor.budgetReason).toBe("Still $12.00 of $10 this month. Raise apiBudget.monthlyUsd in orchid.config.json, then send /orchid resume.");
   });
 
   it("refuses to start a turn once the month's spend is over the budget, whoever added it", async () => {
