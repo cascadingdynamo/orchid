@@ -6,7 +6,7 @@ import type { Project } from "../ledger/project.js";
 import { renderStateMarkdown } from "../ledger/state.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { prRequired } from "../streams/merge.js";
-import { idleState } from "../actors/index.js";
+import { idleState, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 
@@ -136,7 +136,8 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
   }
   if (config.roleNote) parts.push("", config.roleNote);
   const idle = idleState(project.ledger);
-  if (idle) {
+  if (idle?.by === ROADMAP_DONE) parts.push("", "## Orchid is idle: the roadmap is done", "", `Since ${idle.since}. ${roadmapDoneBrief(cmd)}`);
+  else if (idle) {
     parts.push(
       "",
       "## Orchid is idle",

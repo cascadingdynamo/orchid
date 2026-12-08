@@ -1,7 +1,7 @@
 import { execGit } from "../git/daemon-git.js";
 import { DASHBOARD_PORT_SETTING, dashboardPorts, targetsDashboard } from "./dashboard-guard.js";
 import { isMainPlace } from "../git/admin.js";
-import { idleRefusal, isIdle } from "../actors/index.js";
+import { idleHolds, idleRefusal } from "../actors/index.js";
 import { editProblem, isAgentEnv, shellAuthorityProblem, tagWorkerCommand, tryReal } from "../authority/index.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
@@ -598,7 +598,8 @@ export function preToolUse(payload, ctx) {
         return OK;
     }
     // Idle: no new workers. canUseTool refuses this too; the hook holds it where that is not in the path.
-    if (SPAWN_TOOLS.has(tool) && isIdle(ctx.project.ledger)) {
+    // When the roadmap is done, workers still run: only fix tasks can start then.
+    if (SPAWN_TOOLS.has(tool) && idleHolds(ctx.project.ledger, true)) {
         ctx.project.ledger.logEvent("idle.refused", { tool, via: "hook" }, "hook");
         return deny(idleRefusal("starting a worker", ctx.config.hookCommand));
     }

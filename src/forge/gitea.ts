@@ -1,5 +1,5 @@
 import type { CheckRun, CiSource } from "../github/ci.js";
-import { fromRawComment, type GitHubAccess, type Issue, type IssueComment, type IssueSource, type Milestone, type PullRequest, type RawComment } from "../github/issues.js";
+import { fromRawComment, getIssue, isNotFound, type GitHubAccess, type Issue, type IssueComment, type IssueSource, type Milestone, type PullRequest, type RawComment } from "../github/issues.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { execRunner, firstLine, type CliRunner } from "./cli.js";
 import { latestReviewers, type PullRequestInfo, type PullRequests } from "./pulls.js";
@@ -145,12 +145,8 @@ export class TeaIssueSource implements IssueSource {
     return teaIssue((await this.t.api("POST", this.t.r("/issues"), { title, body, labels: await this.t.labels(labels, true), milestone })) as RawTeaIssue);
   }
 
-  async get(number: number): Promise<Issue | undefined> {
-    try {
-      return teaIssue((await this.t.api("GET", this.t.r(`/issues/${number}`))) as RawTeaIssue);
-    } catch {
-      return undefined;
-    }
+  async get(number: number, opts: { strict?: boolean } = {}): Promise<Issue | undefined> {
+    return getIssue(async () => teaIssue((await this.t.api("GET", this.t.r(`/issues/${number}`))) as RawTeaIssue), opts.strict);
   }
 
   async update(number: number, patch: { state?: "open" | "closed"; stateReason?: "completed" | "not_planned"; title?: string; body?: string; milestone?: number | null }): Promise<void> {
@@ -318,7 +314,7 @@ export class TeaPullRequests implements PullRequests {
     try {
       r = (await this.t.api("GET", this.t.r(`/branches/${encodeURIComponent(branch)}`))) as typeof r;
     } catch (err) {
-      if (/404|Not Found/i.test(String((err as { stderr?: string }).stderr ?? (err as Error).message))) return undefined;
+      if (isNotFound(err)) return undefined;
       throw err;
     }
     return r?.name === branch ? r.commit?.id : undefined;

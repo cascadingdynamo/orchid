@@ -63,6 +63,21 @@ export interface GitHubAccess {
   problems: string[];
 }
 
+/** Whether a forge CLI's failure (gh, glab, tea) means the thing does not exist (HTTP 404), not that the forge can't be reached. */
+export function isNotFound(err: unknown): boolean {
+  return /\b404\b|Not Found/i.test(String((err as { stderr?: string })?.stderr ?? (err as Error)?.message ?? err));
+}
+
+/** IssueSource.get for every forge: not found is undefined; another failure throws when `strict`, else is undefined. */
+export async function getIssue(fetch: () => Promise<Issue>, strict = false): Promise<Issue | undefined> {
+  try {
+    return await fetch();
+  } catch (err) {
+    if (strict && !isNotFound(err)) throw err;
+    return undefined;
+  }
+}
+
 export interface IssueSource {
   /** Issues carrying `label`, open and recently closed. */
   list(label: string): Promise<Issue[]>;
@@ -70,7 +85,11 @@ export interface IssueSource {
   removeLabel(number: number, label: string): Promise<void>;
   comment(number: number, body: string): Promise<void>;
   create(title: string, body: string, labels: string[], milestone?: number): Promise<Issue>;
-  get(number: number): Promise<Issue | undefined>;
+  /**
+   * One issue, or undefined when it does not exist. Any other failure is undefined too, unless
+   * `strict`: then it throws, so a caller can tell "can't reach the forge" from "no such issue".
+   */
+  get(number: number, opts?: { strict?: boolean }): Promise<Issue | undefined>;
   /** Change an issue: close (with a reason) or reopen, retitle, rewrite the body, move it to a milestone. */
   update(number: number, patch: { state?: "open" | "closed"; stateReason?: "completed" | "not_planned"; title?: string; body?: string; milestone?: number | null }): Promise<void>;
   listMilestones(): Promise<Milestone[]>;
@@ -178,13 +197,8 @@ export class GhIssueSource implements IssueSource {
     return { number: r.number, id: r.id, nodeId: r.node_id, title: r.title, state: "open", labels, url: r.html_url, body };
   }
 
-  async get(number: number): Promise<Issue | undefined> {
-    try {
-      const r = JSON.parse(await this.api(["-X", "GET", `repos/${this.repo}/issues/${number}`])) as RawIssue;
-      return fromRaw(r);
-    } catch {
-      return undefined;
-    }
+  async get(number: number, opts: { strict?: boolean } = {}): Promise<Issue | undefined> {
+    return getIssue(async () => fromRaw(JSON.parse(await this.api(["-X", "GET", `repos/${this.repo}/issues/${number}`])) as RawIssue), opts.strict);
   }
 
   async update(number: number, patch: { state?: "open" | "closed"; stateReason?: "completed" | "not_planned"; title?: string; body?: string; milestone?: number | null }): Promise<void> {

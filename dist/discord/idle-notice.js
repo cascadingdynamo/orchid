@@ -1,3 +1,4 @@
+import { ROADMAP_DONE } from "../actors/index.js";
 /** The custom id of the notice's one button. */
 export const IDLE_RESUME = "idle:resume";
 const KEY = "discord.idleMessage";
@@ -7,6 +8,8 @@ export function whoText(by) {
         return "you";
     if (by === "owner (Discord)")
         return "you, on Discord";
+    if (by === ROADMAP_DONE)
+        return "Orchid, because the roadmap is done";
     const after = /^idle\.after \((.+)\)$/.exec(by);
     if (after)
         return `idle.after, once ${after[1]} existed`;
@@ -21,8 +24,11 @@ export async function idleNotice(client, ledger, channelId, e) {
     const by = String(e.payload.by ?? e.actor ?? "unknown");
     try {
         if (e.kind === "idle.entered") {
-            const text = `**Idle** since ${at(e.ts)}, turned on by ${whoText(by)}. The orchestrator keeps its context and answers chat. ` +
-                "No new streams, workers, task starts or releases; what you ask for goes to the inbox. Running work finishes.";
+            const text = by === ROADMAP_DONE
+                ? `**Idle** since ${at(e.ts)}: the roadmap is done, and every ROADMAP task's issue is closed. Bug and security fixes still run, open PRs still land, ` +
+                    "and the orchestrator answers chat. New features, planning and upkeep wait; what you ask for goes to the inbox. A new ROADMAP task resumes work."
+                : `**Idle** since ${at(e.ts)}, turned on by ${whoText(by)}. The orchestrator keeps its context and answers chat. ` +
+                    "No new streams, workers, task starts or releases; what you ask for goes to the inbox. Running work finishes.";
             const { id } = await client.sendWithButtons(channelId, text, [{ id: IDLE_RESUME, label: "Resume work", style: "primary" }]);
             ledger.setSetting(KEY, JSON.stringify({ id, text }));
             return;
