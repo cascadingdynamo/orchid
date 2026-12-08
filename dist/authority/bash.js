@@ -327,6 +327,17 @@ function commandProblem(words, at, scope) {
         if (name === "ln" && underOrchid(file, at.dir, scope.root))
             return `\`ln\` makes a link under .orchid/ (${file}); agents make no links in Orchid's state. Write the file itself.`;
     }
+    // A hard link to a protected file is the file itself under another name, which no path check sees.
+    const symbolic = args.some((a) => a === "--symbolic" || /^-[a-zA-Z]*s/.test(a));
+    const hardLinks = (name === "ln" && !symbolic) || (name === "cp" && args.some((a) => a === "--link" || /^-[a-zA-Z]*l/.test(a)));
+    if (hardLinks) {
+        const ops = positional(args);
+        const toDir = args.some((a) => a === "-t" || a.startsWith("--target-directory"));
+        for (const source of toDir || ops.length === 1 ? ops : ops.slice(0, -1)) {
+            if (underOrchid(source, at.dir, scope.root) || writeProblem(source, at.dir, scope))
+                return `\`${name}\` hard-links ${source}, a file agents may not write; a hard link would let them. Copy its content instead.`;
+        }
+    }
     return undefined;
 }
 const WRITE_OPS = new Set([">", ">>", ">|", "&>", "&>>"]);

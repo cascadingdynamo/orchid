@@ -1,16 +1,17 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { agentPlaceOf, execGit } from "./daemon-git.js";
-import { realpathSync } from "node:fs";
 import path from "node:path";
-/** Resolve symlinks when the path exists, so /var and /private/var compare equal. */
+import { tryReal } from "../authority/real-path.js";
+/**
+ * `p` (from `base`) where it really leads, links followed as the OS walks them (src/authority/
+ * real-path.ts), so /var and /private/var compare equal and what is stored is what was checked:
+ * `link/..` is never folded as text. Throws for a path that cannot be resolved (a symlink loop).
+ */
 export function normalizePath(p, base = process.cwd()) {
-    const abs = path.resolve(base, p);
-    try {
-        return realpathSync(abs);
-    }
-    catch {
-        return abs;
-    }
+    const r = tryReal(path.isAbsolute(p) ? p : base + path.sep + p);
+    if (r === undefined)
+        throw new Error(`${p} cannot be resolved: it goes through a symlink loop.`);
+    return r;
 }
 /** Parse `git worktree list --porcelain` output. */
 export function parseWorktreePorcelain(output) {
