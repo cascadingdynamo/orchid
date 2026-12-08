@@ -16,10 +16,9 @@ export const ORCHID_REPO = "cascadingdynamo/orchid";
 const MATCHERS = {
     // Every tool: each call is a stream agent's heartbeat, and Bash needs the `orchid run` rule.
     "pre-tool-use": "*",
-    // Read: it is how agents open pictures (look checks save files that agents then Read). The
-    // owner's replies ride on pre-tool-use, which already runs for every tool. Bash: the early look
-    // at main after agents' commands (#89, src/authority/real-base.ts).
-    "post-tool-use": "Read|Bash",
+    // Read only: it is how agents open pictures (look checks save files that agents then Read). The
+    // owner's replies ride on pre-tool-use, which already runs for every tool.
+    "post-tool-use": "Read",
 };
 /** Picture file endings the post-tool-use hook looks at (src/ledger/agent-images.ts). */
 // Lower case only: Claude Code matches `if` rules without regard to case, so PNG matches too, and a second rule would start a second hook.
@@ -31,7 +30,7 @@ const PICTURES = ["png", "jpg", "jpeg", "gif", "webp"];
  * and Claude Code matches Windows paths in the same POSIX form. Exported for the plugin's copy.
  */
 export const HOOK_CONDITIONS = {
-    "post-tool-use": [...PICTURES.map((e) => `Read(//**/*.${e})`), "Bash"],
+    "post-tool-use": PICTURES.map((e) => `Read(//**/*.${e})`),
 };
 function isOrchidHandler(h) {
     return h.type === "command" && typeof h.command === "string" && / hook (session-start|session-end|pre-compact|post-compact|subagent-start|subagent-stop|pre-tool-use|post-tool-use)\b/.test(h.command);

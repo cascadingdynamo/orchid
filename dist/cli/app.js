@@ -12,7 +12,7 @@ import { actorRuns, idleRefusal, isIdle } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
-import { projectForge, requireForge } from "../forge/forge.js";
+import { forgeProblem, projectForge, requireForge } from "../forge/forge.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { checkWorktree } from "../git/check-worktree.js";
@@ -1142,6 +1142,12 @@ export async function runCli(argv, deps) {
             // A stream starts from main as the forge has it (#89), never from refs here an agent could
             // have moved. Without a forge there is no remote truth: it starts from main here, as before.
             const pulls = deps.pulls ?? projectForge(p.paths.root, config)?.pulls();
+            if (!pulls && (config.github?.repo || config.forge)) {
+                // The config names a forge Orchid can't reach: no truth, so no guess from refs here.
+                deps.err(`Refused: Orchid can't read where ${baseOf(config)} really is: ${forgeProblem(p.paths.root, config) ?? "the forge in orchid.config.json could not be set up"}.`);
+                taskExit = 1;
+                return;
+            }
             let from = baseStart(p.paths.root, baseOf(config), remoteOf(config));
             if (pulls) {
                 const real = await verifiedBase(p.paths.root, config, pulls, p.ledger);

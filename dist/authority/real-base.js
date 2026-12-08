@@ -3,6 +3,7 @@ import { execGit } from "../git/daemon-git.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 export const baseNames = (config) => ({ base: baseOf(config), remote: remoteOf(config) });
 const VERIFIED = "base.verified";
+const PROBLEM = "base.problem";
 function git(root, args, timeout) {
     try {
         return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).trim();
@@ -68,7 +69,7 @@ export function baseProblem(root, names, real) {
     }
     if (!out.length)
         return undefined;
-    return `${out.join(". ")}. Orchid won't land, merge, sync, release or start streams until this is resolved: reset it to the forge's ${names.base} (git fetch ${names.remote} ${names.base}, then move the ref to ${real.slice(0, 7)}), or land that work through a PR. Orchid doesn't move it back itself`;
+    return `${out.join(". ")}. Orchid won't land, merge, sync, release or start streams until this is resolved: reset it to the forge's ${names.base} (git fetch ${names.remote} ${names.base}, then move the ref to ${real.slice(0, 7)}), or land that work through a PR. Orchid never moves local main or your work back itself`;
 }
 /**
  * The base's real head, fetched and checked against the main repository, before Orchid starts from
@@ -77,14 +78,24 @@ export function baseProblem(root, names, real) {
 export async function verifiedBase(root, config, pulls, ledger) {
     const names = baseNames(config);
     const real = await realBase(root, config, pulls);
+    let problem;
     if ("problem" in real)
-        return real;
-    const missing = haveCommit(root, names, real.sha);
-    const problem = missing ? `Orchid can't check ${names.base}: ${missing}` : baseProblem(root, names, real.sha);
-    if (problem) {
-        ledger?.logEvent("authority.base_ahead", { base: names.base, real: real.sha, problem }, "supervisor");
-        return { problem: problem.endsWith(".") ? problem : `${problem}.` };
+        problem = real.problem;
+    else {
+        const missing = haveCommit(root, names, real.sha);
+        problem = missing ? `Orchid can't check ${names.base}: ${missing}` : baseProblem(root, names, real.sha);
     }
+    if (problem) {
+        problem = problem.endsWith(".") ? problem : `${problem}.`;
+        // One event per problem, not one per check (the land pass checks every few minutes).
+        if (ledger && ledger.getSetting(PROBLEM) !== problem) {
+            ledger.setSetting(PROBLEM, problem);
+            ledger.logEvent("authority.base_ahead", { base: names.base, real: "sha" in real ? real.sha : null, problem }, "supervisor");
+        }
+        return { problem };
+    }
+    if (ledger?.getSetting(PROBLEM))
+        ledger.setSetting(PROBLEM, "");
     ledger?.setSetting(VERIFIED, real.sha);
     return real;
 }
@@ -92,23 +103,4 @@ export async function verifiedBase(root, config, pulls, ledger) {
 export function lastVerified(ledger) {
     const sha = ledger.getSetting(VERIFIED);
     return sha && /^[0-9a-f]{40,64}$/.test(sha) ? sha : undefined;
-}
-/**
- * The cheap check after an agent's command: local only, no forge and no network. Whether a base
- * ref is past the head Orchid last verified (or off it), with what is ahead; undefined when each is
- * that head or behind it, or when nothing is known yet. A ref past it may be the forge moving on
- * (someone merged since), so this only reports; the forge decides before Orchid uses main.
- */
-export function aheadOfVerified(root, names, verified) {
-    if (!hasCommit(root, verified))
-        return undefined;
-    const out = [];
-    for (const ref of [`refs/heads/${names.base}`, `refs/remotes/${names.remote}/${names.base}`]) {
-        const at = refCommit(root, ref);
-        if (!at || at === verified || git(root, ["merge-base", "--is-ancestor", at, verified]) !== undefined)
-            continue;
-        const ahead = commitsBetween(root, verified, at);
-        out.push(`${ref} moved to ${at.slice(0, 7)}, past ${verified.slice(0, 7)}${ahead.length ? ` (${ahead.join("; ")})` : ""}`);
-    }
-    return out.length ? out.join(". ") : undefined;
 }
