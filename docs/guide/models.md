@@ -39,7 +39,9 @@ Each session runs as a role. With `models` set and no override, a role starts on
 from their worker type when they run in sessions of their own
 ([#106](https://github.com/cascadingdynamo/orchid/issues/106)). A worker that runs as the
 orchestrator's subagent runs on the orchestrator's model; its stream shows no badge of its own.
-Until then only `roles.orchestrator` has an effect.
+Until then only `roles.orchestrator` has an effect. While `models` is set, Orchid refuses an Agent
+call that names its own `model` ("Orchid picks the model per role; leave `model` out."), so a
+subagent can't run below the floor.
 
 `model` and `models` are yours: an agent can't change them, in a worktree or on a stream branch.
 
@@ -57,7 +59,8 @@ Work is critical when it is:
   in `models.criticalAreas`, judged by the files the task's plan names and the files its stream's
   branch has changed;
 - work whose critical areas Orchid can't read: the stream's branch exists but git can't compare it
-  with the base, or `docs/doc-map.json` doesn't parse.
+  with the base, git can't read the project folder as a repository, or `docs/doc-map.json` doesn't
+  parse.
 
 The floor is `small`, `standard` or `strong`, never `top`, because the top tier can decline work.
 

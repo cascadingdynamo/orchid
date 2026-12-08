@@ -12,6 +12,7 @@ import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { READ_ONLY_NAMES, readOnlyProblem } from "./readonly.js";
 import { parseShell, type Command, type Redirect } from "../shell/shell.js";
 import { orchidStateDirs } from "../setup/user-paths.js";
+import { spawnModelRefusal } from "../models/pick.js";
 
 /**
  * Orchid's own permission policy for supervised sessions. Claude Code ignores a
@@ -344,7 +345,9 @@ export function decidePermission(tool: string, input: Record<string, unknown>, c
 
   // Only the orchestrator spawns workers; the PreToolUse hook checks the ledger entry.
   if (tool === "Agent" || tool === "Task") {
-    return worker ? { allow: false, reason: "Workers do not spawn their own subagents." } : { allow: true };
+    if (worker) return { allow: false, reason: "Workers do not spawn their own subagents." };
+    const refusal = spawnModelRefusal(config, tool, input);
+    return refusal ? { allow: false, reason: refusal } : { allow: true };
   }
 
   if (tool === "Bash") {

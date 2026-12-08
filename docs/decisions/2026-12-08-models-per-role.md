@@ -32,14 +32,23 @@ Stage B (#257: choosing by complexity and risk, escalation, usage routing) is no
   base, where it left the base, or the diff, or when the doc map doesn't parse, the work counts as
   critical ("critical areas unknown"); a branch that doesn't exist yet is not critical. Any error
   while judging counts as critical too, so a bad plan or map never stops a session from starting.
+  A root git can't read (not a repository) is unknown too, not a branch that doesn't exist yet.
+- **A spawn doesn't pick its own model (review).** The Agent tool's `model` input overrides the
+  agent file and the default, so an orchestrator could spawn `orchid:blind-reviewer` with
+  `model: "haiku"` and run it below the floor. While `models` is set, Orchid refuses any Agent or
+  Task call that sets `model`, with "Orchid picks the model per role; leave `model` out." One rule
+  (`spawnModelRefusal`, src/models/pick.ts) is enforced in both places a spawn is judged: the
+  session's permission check (src/supervisor/permissions.ts) and the PreToolUse hook
+  (src/hooks/handlers.ts), which also covers a spawn that `allowedTools` lets past the first.
+  Without `models` a spawn's `model` passes as before.
 - **The orchestrator is always at the floor or above (review).** `roles.orchestrator: "small"` is
   valid config, but orchestration counts as critical work: the orchestrator hosts blind reviews and
   merges, and its subagents inherit its model. Raising it, and recording why, keeps the config
   valid and the reason visible, where refusing the config would only move the question. The plugin's
   agent files (plugin/agents/*.md) set no `model:`, and stay that way: a pinned alias there would
   bypass `models.tiers` and change unset projects, which today run every subagent on one model. With
-  the orchestrator at the floor, a blind reviewer that runs as its subagent is at the floor too; in
-  sessions of its own (#106) it gets the floor from its role.
+  the orchestrator at the floor and a spawn's own `model` refused, a blind reviewer that runs as its
+  subagent is at the floor too; in sessions of its own (#106) it gets the floor from its role.
 - **Only the owner changes the models config (review).** `model` and `models` are in
   OWNER_CONFIG_KEYS: an agent lowering the floor, remapping a tier or turning on `allowTop`, in a
   worktree edit or on a stream branch, is refused or held for the owner like the spending keys.
@@ -73,8 +82,9 @@ Stage B (#257: choosing by complexity and risk, escalation, usage routing) is no
   one, so an alias and the model it stands for are no change, the first model is none, and a
   verifier or reviewer on another tier taking turns with it is none either. The Discord bot posts
   each event once in the stream's thread, with display names and a short reason ("Now on Opus 4.8,
-  was Fable: Fable declined (cyber)."; "Now on Opus 5.5, was Sonnet 5: high-risk work."). A decline
-  that went on with another model is that change; a decline that ended the turn gets its own line.
+  was Fable: Fable declined (cyber). T1 runs on Opus for the next 7 days."; "Now on Opus 5.5, was
+  Sonnet 5: high-risk work."). A decline that went on with another model is that change; a decline
+  that ended the turn gets its own line. Both say how long a top-tier decline holds the work below.
 - **One call at session start, no routing subsystem.** `sessionModel()` (src/models/session.ts)
   picks, records and returns `model`, `fallbackModel` and an `onModel` callback that the SDK
   adapter calls with what Claude Code reports. The orchestrator's start spreads it in. Worker
@@ -104,5 +114,7 @@ Checked against the Claude Agent SDK 0.3.336 types (sdk.d.ts) and the current do
   which has no `scope` and ends the turn. `modelEventOf` (src/supervisor/sdk.ts) maps these and is
   tested without a login.
 - `AgentDefinition.model` and the Agent tool's `model` input can set a subagent's model, but the
-  tool takes aliases only. Orchid doesn't rewrite subagent spawns: workers move to sessions of
-  their own in #106.
+  tool takes aliases only (sdk-tools.d.ts: `"sonnet" | "opus" | "haiku" | "fable"`), and the input
+  takes precedence over the agent file's `model` and the default subagent model. So while `models`
+  is set Orchid refuses a spawn that sets it, and the subagent inherits the orchestrator's model;
+  Orchid doesn't rewrite the input to a tier, since workers move to sessions of their own in #106.

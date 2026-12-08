@@ -32,6 +32,7 @@ import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { AGENT_TAG_PATTERN, buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
+import { spawnModelRefusal } from "../models/pick.js";
 
 /**
  * Claude Code hook handlers. Payload shapes follow code.claude.com/docs/en/hooks as
@@ -688,6 +689,13 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
       ctx.project.ledger.logEvent("guard.denied", { tool, rule: "protected_path", file: String(input.file_path ?? input.notebook_path ?? "") }, "hook");
       return deny(`Orchid: ${problem}`);
     }
+  }
+
+  // Every role: while Orchid picks models per role, a spawn doesn't name its own (#256).
+  const modelRefusal = spawnModelRefusal(ctx.config, tool, input as Record<string, unknown>);
+  if (modelRefusal) {
+    ctx.project.ledger.logEvent("guard.denied", { tool, rule: "spawn_model", model: String((input as Record<string, unknown>).model) }, "hook");
+    return deny(modelRefusal);
   }
 
   if (hookRole(payload, ctx) !== "orchestrator") return tagged(OK);

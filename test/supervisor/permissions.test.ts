@@ -117,6 +117,16 @@ describe("decidePermission", () => {
     expect(worker("Agent").allow).toBe(false);
   });
 
+  it("#256: while models are set, refuses a spawn that names its own model; without them, a spawn keeps today's behaviour", () => {
+    const models = { ...config, models: { tiers: { small: "haiku", standard: "sonnet", strong: "opus", top: "fable" }, roles: {}, floor: "strong" as const, criticalAreas: [], allowTop: false } };
+    for (const tool of ["Agent", "Task"]) {
+      const r = decidePermission(tool, { subagent_type: "orchid:blind-reviewer", prompt: "x", model: "haiku" }, {}, models);
+      expect(r).toEqual({ allow: false, reason: "Orchid picks the model per role; leave `model` out." });
+      expect(decidePermission(tool, { subagent_type: "orchid:blind-reviewer", prompt: "x" }, {}, models)).toEqual({ allow: true });
+      expect(orch(tool, { prompt: "x", model: "haiku" })).toEqual({ allow: true });
+    }
+  });
+
   it("names the allowed alternative in every refusal", () => {
     const reason = (d: ReturnType<typeof orch>) => (d.allow ? "" : d.reason);
     expect(reason(orch("Bash", { command: "gh issue view 17 --repo o/r" }))).toContain("orchid issues show <n>");

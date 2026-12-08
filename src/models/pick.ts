@@ -55,3 +55,18 @@ export function pickModel(config: Pick<OrchidConfig, "model" | "models">, input:
   }
   return { model: m.tiers[tier], ...(tier === "top" ? { fallbackModel: m.tiers[BELOW_TOP] } : {}), tier, reason: steps.join("; "), why };
 }
+
+/** What a spawn that names its own model is told while Orchid picks models per role. */
+export const SPAWN_MODEL_REFUSAL = "Orchid picks the model per role; leave `model` out.";
+
+/**
+ * Why an Agent/Task call is refused for its `model` input, or undefined (#256 review). The SDK lets
+ * a spawn's `model` override the agent's frontmatter and the default, so while `models` is set a
+ * spawn that names one could run a role, a blind reviewer among them, below its floor. One rule for
+ * both places a spawn is judged: canUseTool (decidePermission) and the PreToolUse hook. Without
+ * `models` a spawn keeps today's behaviour.
+ */
+export function spawnModelRefusal(config: Pick<OrchidConfig, "models">, tool: string, input: Record<string, unknown>): string | undefined {
+  if (!config.models || (tool !== "Agent" && tool !== "Task")) return undefined;
+  return input.model === undefined ? undefined : SPAWN_MODEL_REFUSAL;
+}

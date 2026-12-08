@@ -214,6 +214,23 @@ describe("PreToolUse hook", () => {
     check.close();
   });
 
+  it("#256: while models are set, refuses a registered spawn that names its own model; without them, it passes", async () => {
+    for (const models of [{}, undefined]) {
+      const repo = tempRepo();
+      writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify(models ? { models } : {}));
+      const id = (await orchid(repo, ["agent", "register", "--role", "worker", "--kind", "reviewer", "--task", "T1"])).out;
+      const r = await hook(repo, "pre-tool-use", { tool_name: "Agent", tool_input: { subagent_type: "orchid:blind-reviewer", model: "haiku", prompt: `[orchid:${id}] Review T1.` } });
+      if (models) {
+        expect(decision(r.out)).toBe("deny");
+        expect(JSON.parse(r.out).hookSpecificOutput.permissionDecisionReason).toBe("Orchid picks the model per role; leave `model` out.");
+        const without = await hook(repo, "pre-tool-use", { tool_name: "Agent", tool_input: { subagent_type: "orchid:blind-reviewer", prompt: `[orchid:${id}] Review T1.` } });
+        expect(decision(without.out)).toBeUndefined();
+      } else {
+        expect(decision(r.out)).toBeUndefined();
+      }
+    }
+  });
+
   it("can be switched off in orchid.config.json", async () => {
     const repo = tempRepo();
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ requireLedgerEntryForAgents: false }));
