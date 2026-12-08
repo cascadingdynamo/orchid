@@ -242,30 +242,42 @@ function repoProblem(word, dir, scope, repository) {
 /**
  * The repository a remote word names when it is a local one (#164): a `file://` URL, a path, or a
  * bare word naming an existing folder; undefined for a URL with another scheme, `host:path` (ssh)
- * and a remote's name. Pushing to it, or fetching with it, runs git inside that repository. Git
- * reads a `file://` URL's path percent-decoded and ignores its host (`file://localhost/...`).
+ * and a remote's name. Pushing to it, or fetching with it, runs git inside that repository.
+ *
+ * A `file://` URL is read as git reads it (#180, #183 review), whole URL percent-decoded first
+ * (`file://C%3a.orchid` is `file://C:.orchid`). With no host, the path (`file:///C:/x` is C:/x).
+ * Git for Windows (connect.c) takes a host that starts with a drive as part of the path
+ * (`file://C:x` is C:x, `file://D:/p` is D:/p) and any other host as a network path
+ * (`\\host\...`); git elsewhere ignores the host. Judged on every OS: a drive host is judged both
+ * ways, and any other host, `localhost` too, is refused, as is a URL that does not decode.
  */
 function localRepo(word, dir) {
-    const url = /^file:\/\/[^/]*(.*)$/i.exec(word);
-    if (url) {
-        let p = url[1];
+    if (/^file:\/\//i.test(word)) {
+        let w;
         try {
-            p = decodeURIComponent(p);
+            w = decodeURIComponent(word);
         }
         catch {
-            // Not valid percent-encoding: git reads it as written.
+            return { refused: `\`${word}\` does not percent-decode cleanly, so Orchid cannot tell which repository git would open. Write the path plainly.` };
         }
-        return p.replace(/^\/(?=[A-Za-z]:)/, "") || "/";
+        const [, host, rest] = /^file:\/\/([^/]*)(.*)$/is.exec(w);
+        if (host === "")
+            return { paths: [rest.replace(/^\/(?=[A-Za-z]:)/, "") || "/"] };
+        if (/^[A-Za-z]:/.test(host))
+            return { paths: [host + rest, rest || "/"] };
+        return { refused: `\`${word}\` names the host ${host}: Git for Windows opens it as the network path \\\\${host}\\..., which Orchid cannot place. Write the local path with file:/// (three slashes).` };
     }
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(word))
         return undefined;
     // Git for Windows reads a one-letter host as a drive (`C:x` is a path, not ssh), on any OS here.
     if (!/^[A-Za-z]:/.test(word) && /^[^/\\]*:/.test(word))
         return undefined;
+    if (/^[A-Za-z]:(?![\\/])/.test(word))
+        return { refused: `\`${word}\`: Git for Windows reads a one-letter host as a drive, so this is the drive-relative path ${word}, not an ssh remote, and Orchid cannot tell where it lands. Use an ssh host of two or more letters, ssh://, or a full path.` };
     if (/[\\/]/.test(word) || /^[A-Za-z]:/.test(word) || word === "." || word === "..")
-        return word;
+        return { paths: [word] };
     const p = expandPath(dir, word);
-    return p !== UNKNOWN && existsSync(p) ? word : undefined;
+    return p !== UNKNOWN && existsSync(p) ? { paths: [word] } : undefined;
 }
 /** The repository a config key and value point a remote at: `remote.<n>.url`'s value, or `url.<base>.insteadOf`'s base. */
 function remoteOfConfig(key, value) {
@@ -530,9 +542,13 @@ function gitProblem(words, at, scope) {
     }
     for (const word of repos) {
         const local = localRepo(word, dir);
-        const problem = local === undefined ? undefined : repoProblem(local, dir, scope, true);
-        if (problem)
-            return `\`git ${sub}\` with the local repository ${word}: ${problem}`;
+        if (local && "refused" in local)
+            return `\`git ${sub}\`: ${local.refused}`;
+        for (const p of local?.paths ?? []) {
+            const problem = repoProblem(p, dir, scope, true);
+            if (problem)
+                return `\`git ${sub}\` with the local repository ${word}: ${problem}`;
+        }
     }
     if (CHECKOUT_FAMILY.has(sub)) {
         if (has("--pathspec-from-file"))

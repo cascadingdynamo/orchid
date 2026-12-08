@@ -62,6 +62,19 @@ export function pathKey(p) {
         .join("")
         .toLowerCase();
 }
+/**
+ * On Windows, `p` with each stream suffix dropped (`id_rsa::$DATA` is id_rsa, `https:` from a URL
+ * is `https`): the file a stream belongs to, for a check that reads (#180). real() refuses a stream
+ * as a write target; a read of one reads its file. Elsewhere `p` as it is.
+ */
+export function streamless(p) {
+    if (process.platform !== "win32")
+        return p;
+    return p
+        .split(/([\\/])/)
+        .map((c) => (/^[A-Za-z]:$/.test(c) ? c : c.replace(/:.*$/, "")))
+        .join("");
+}
 /** `\\?\`, `\\.\` (either slash) and `\??\`: Windows' prefixes that pass a path to the OS as it is. */
 const DEVICE = /^(?:[\\/]{2}[?.]|\\\?\?)[\\/]/;
 /** The start of a UNC path (`\\server\share`), in either slash. */
