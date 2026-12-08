@@ -5,6 +5,7 @@ import { withViaOrchid } from "../attribution/attribution.js";
 import path from "node:path";
 import { protectedRejection } from "../forge/pulls.js";
 import { inFlightProblem, openReleasePr } from "./through-pr.js";
+import { omitter, userOmitList } from "./omit.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { bumpFor, compareVersions, nextVersion, parseCommit, parsePrerelease, parseVersion, releasable, renderPrerelease, splitVersion, } from "./version.js";
 /**
@@ -125,8 +126,12 @@ export function commitsSince(shell, root, tag) {
 // ---------------------------------------------------------------------------------------------
 // Changelog and notes
 const fill = (template, v) => template.replace(/\{(\w+)\}/g, (all, k) => v[k] ?? all);
-export function changelogBody(changelog, commits) {
-    const line = (c, prefix = "") => `- ${prefix}${c.scope ? `**${c.scope}:** ` : ""}${c.subject.charAt(0).toUpperCase()}${c.subject.slice(1)}${changelog.hashes ? ` (${c.sha.slice(0, 7)})` : ""}`;
+/** `omit` takes listed names out of each commit title (the user-level omit list, see omit.ts). */
+export function changelogBody(changelog, commits, omit = (t) => t) {
+    const line = (c, prefix = "") => {
+        const subject = omit(c.subject);
+        return `- ${prefix}${c.scope ? `**${omit(c.scope)}:** ` : ""}${subject.charAt(0).toUpperCase()}${subject.slice(1)}${changelog.hashes ? ` (${c.sha.slice(0, 7)})` : ""}`;
+    };
     const groups = [];
     const used = new Set();
     for (const [key, title] of Object.entries(changelog.sections)) {
@@ -166,13 +171,15 @@ export function changelogVersion(text, config) {
     return undefined;
 }
 export function releaseNotes(o) {
+    const omit = o.omit ?? ((t) => t);
     const parts = [o.body || "Maintenance release: no user-facing changes."];
     if (o.issues.length)
-        parts.push(`### Closed issues\n\n${o.issues.map((i) => `- #${i.number}${i.title ? ` ${i.title}` : ""}`).join("\n")}`);
+        parts.push(`### Closed issues\n\n${o.issues.map((i) => `- #${i.number}${i.title ? ` ${omit(i.title)}` : ""}`).join("\n")}`);
     if (o.previous && (o.compare || o.repo))
         parts.push(`**Full changelog:** ${o.compare ? o.compare(o.previous, o.tag) : `https://github.com/${o.repo}/compare/${o.previous}...${o.tag}`}`);
     return parts.join("\n\n");
 }
+/** `omit`: names the notes never print; by default the user-level list (omit.ts). */
 export function planRelease(o) {
     const config = o.config;
     const now = o.now ?? new Date();
@@ -182,7 +189,10 @@ export function planRelease(o) {
     const rules = { types: config.types, breaking: config.breaking, zeroMajor: config.zeroMajor };
     const counted = releasable(parsed, rules);
     const ov = o.override ?? {};
-    const none = (reason) => ({ version: "none", tag: "", previous, bump: "none", commits: parsed, skipped, prerelease: false, notes: "", reason });
+    // The plan shows commits as the notes do: names on the omit list are left out of the preview too.
+    const omit = omitter(o.omit ?? userOmitList());
+    const shown = { commits: parsed.map((c) => ({ ...c, subject: omit(c.subject), ...(c.scope ? { scope: omit(c.scope) } : {}) })), skipped: skipped.map(omit) };
+    const none = (reason) => ({ version: "none", tag: "", previous, bump: "none", ...shown, prerelease: false, notes: "", reason });
     let bump = ov.bump ?? bumpFor(parsed, rules);
     let core;
     let suffix = "";
@@ -230,13 +240,13 @@ export function planRelease(o) {
         throw new Error(`The tag ${tag} already exists.`);
     const isPre = Boolean(suffix);
     const date = now.toISOString().slice(0, 10);
-    const body = config.changelog ? changelogBody(config.changelog, counted) : changelogBody({ format: "grouped", sections: { breaking: "Breaking", feat: "Added", fix: "Fixed", perf: "Performance" }, hashes: true }, counted);
+    const body = changelogBody(config.changelog || { format: "grouped", sections: { breaking: "Breaking", feat: "Added", fix: "Fixed", perf: "Performance" }, hashes: true }, counted, omit);
     const changelogSection = config.changelog && !isPre ? `${fill(config.changelog.heading, { version, tag, date })}\n\n${body || "- Maintenance release."}\n` : undefined;
     const issueNumbers = new Set(counted.flatMap((c) => c.issues));
     const issues = [...(o.issues ?? []), ...[...issueNumbers].map((n) => ({ number: n }))].filter((i, idx, all) => all.findIndex((x) => x.number === i.number) === idx).sort((a, b) => a.number - b.number);
     const major = parseVersion(config.scheme, core)?.major;
     const prerelease = config.githubPrerelease === "always" || (config.githubPrerelease === "auto" && (isPre || major === 0));
-    return { version, tag, previous, bump, commits: parsed, skipped, prerelease, changelogSection, notes: releaseNotes({ body, issues, repo: o.repo, compare: o.compare, previous: previous?.tag, tag, skipped: skipped.length }) };
+    return { version, tag, previous, bump, ...shown, prerelease, changelogSection, notes: releaseNotes({ body, issues, repo: o.repo, compare: o.compare, previous: previous?.tag, tag, skipped: skipped.length, omit }) };
 }
 // ---------------------------------------------------------------------------------------------
 // Consistency
