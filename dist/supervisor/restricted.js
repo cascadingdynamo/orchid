@@ -14,10 +14,16 @@ import { tryReal } from "../authority/real-path.js";
  * not name one.
  */
 const RUNNERS = /^(npm|pnpm|yarn|bun|npx|pnpx|bunx|corepack|make|gmake|just|cargo|go|rustc|gcc|cc|clang|g\+\+|javac|java|dotnet|pytest|py\.test|tox|nox|hatch|poetry|pipenv|uv|uvx|gradle|gradlew|mvn|mvnw|ant|rake|bundle|rails|rspec|composer|phpunit|deno|turbo|nx|lerna|vitest|jest|mocha|ava|tap|playwright|cypress|eslint|prettier|biome|tsc|tsx|ts-node|esbuild|vite|webpack|rollup|parcel|babel|ruff|mypy|pyright|flake8|pylint|black|isort|cmake|ninja|meson|bazel|bazelisk|scons|node|nodejs|python|python2|python3|ruby|perl|php|lua|Rscript|julia|bash|sh|zsh|dash|fish|ksh|pwsh|powershell|xargs|env|nohup|watch|time|timeout|nice|strace|ltrace|find)$/;
+/**
+ * A program named by a path, not found on PATH: `/` or `\` in it, or a drive (`C:\x`, `C:x`).
+ * commandName() folds such a word to its basename, so `sub\cat.exe` or `C:\x\git.exe` would
+ * otherwise read as the cat or git on PATH (#180).
+ */
+const namesPath = (prog) => /[\\/]|^[A-Za-z]:/.test(prog);
 /** Whether the command's program executes project code (see RUNNERS); `words` are one simple command. */
 export function runsProjectCode(words) {
     const prog = words[0] ?? "";
-    if (prog.includes("/"))
+    if (namesPath(prog))
         return true;
     const name = commandName(prog).replace(/\.ps1$/, "");
     if (/^python[0-9.]*$/.test(name))
@@ -100,7 +106,7 @@ const GIT_LISTS = {
     config: (a) => a.some((x) => ["--get", "--get-all", "--list", "-l", "--get-regexp"].includes(x)),
 };
 function gitReads(words) {
-    if (commandName(words[0] ?? "") !== "git")
+    if (commandName(words[0] ?? "") !== "git" || namesPath(words[0] ?? ""))
         return false;
     let i = 1;
     while (i < words.length && words[i].startsWith("-"))

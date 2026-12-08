@@ -1,7 +1,6 @@
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
-import { hostname } from "node:os";
 import path from "node:path";
-/** A path Orchid cannot resolve (a symlink loop, or too many links): every caller refuses it. */
+/** A path Orchid cannot resolve (a symlink loop, too many links, or on Windows a UNC path or data stream): every caller refuses it. */
 export class UnresolvablePath extends Error {
     file;
     name = "UnresolvablePath";
@@ -26,46 +25,41 @@ const parts = (p) => p.split(SEP).filter((s) => s !== "" && s !== ".");
  * is also the one spelling the OS reports for the folder (see longForm), whatever form it was given.
  */
 export function real(p) {
-    return longForm(walk(plainForm(p)));
+    const out = longForm(walk(plainForm(p)));
+    // A symlink can lead to a UNC path (or the OS can spell a mapped drive as one): refused as one given.
+    if (process.platform === "win32" && UNC_START.test(out))
+        throw new UnresolvablePath(p, UNC_WHY);
+    return out;
 }
 /** `\\?\`, `\\.\` (either slash) and `\??\`: Windows' prefixes that pass a path to the OS as it is. */
 const DEVICE = /^(?:[\\/]{2}[?.]|\\\?\?)[\\/]/;
-/** A UNC path's server and share: `\\server\share`. */
-const UNC = /^[\\/]{2}([^\\/]+)[\\/]([^\\/]+)/;
+/** The start of a UNC path (`\\server\share`), in either slash. */
+const UNC_START = /^[\\/]{2}/;
+const UNC_WHY = "is a network (UNC) path, which can be this machine under any name, so Orchid cannot tell where it leads";
 /**
- * On Windows, the path in its plain drive or UNC form (#180). The long-path and device prefixes
- * (`\\?\C:\x`, `\\.\C:\x`, `\??\C:\x`, `\\?\UNC\server\share`) name the same file as `C:\x` or
- * `\\server\share`, and this machine's admin share (`\\localhost\C$\x`) is the drive itself; the
- * protected-path rules compare the plain form, so every spelling is brought to it here, once.
- * A device path that names no drive (`\\?\Volume{...}`, `\\.\PhysicalDrive0`, GLOBALROOT) and
- * another share of this machine could be anything, so they are refused as unresolvable, never
- * judged as written. Elsewhere a path is returned as it is.
+ * On Windows, the path in its plain drive form (#180). The long-path and device prefixes
+ * (`\\?\C:\x`, `\\.\C:\x`, `\??\C:\x`) name the same file as `C:\x`; the protected-path rules
+ * compare the plain form, so every spelling is brought to it here, once. A UNC path
+ * (`\\server\share`, `\\?\UNC\server\share`) is refused as unresolvable: this machine answers to
+ * more names than can be listed (`\\127.1\C$`, `\\0x7f.1\C$`, its FQDN or LAN IP, any share of a
+ * project folder), so no UNC path is judged as written. So is a device path that names no drive
+ * (`\\?\Volume{...}`, `\\.\PhysicalDrive0`, GLOBALROOT). Elsewhere a path is returned as it is.
  */
-function plainForm(p, depth = 0) {
+function plainForm(p) {
     if (process.platform !== "win32")
         return p;
     const device = DEVICE.exec(p);
     if (device) {
         const rest = p.slice(device[0].length);
-        if (depth < 4 && /^UNC[\\/]/i.test(rest))
-            return plainForm("\\\\" + rest.slice(4), depth + 1);
+        if (/^UNC[\\/]/i.test(rest))
+            throw new UnresolvablePath(p, UNC_WHY);
         if (/^[A-Za-z]:([\\/]|$)/.test(rest))
             return rest.length === 2 ? rest + "\\" : rest;
         throw new UnresolvablePath(p, "is a Windows device path that names no drive");
     }
-    const unc = UNC.exec(p);
-    if (unc && thisMachine(unc[1])) {
-        const drive = /^([A-Za-z])\$$/.exec(unc[2]);
-        if (!drive)
-            throw new UnresolvablePath(p, "is a share of this machine, which can be any folder");
-        return drive[1].toUpperCase() + ":" + (p.slice(unc[0].length) || "\\");
-    }
+    if (UNC_START.test(p))
+        throw new UnresolvablePath(p, UNC_WHY);
     return p;
-}
-/** A UNC server name that is this machine. */
-function thisMachine(server) {
-    const s = server.toLowerCase();
-    return s === "localhost" || s === "." || /^127\.\d+\.\d+\.\d+$/.test(s) || s === "0--1.ipv6-literal.net" || s === hostname().toLowerCase();
 }
 /**
  * The rest of Windows' spellings (#16), past what onDiskCase settles. walk() gives each existing
@@ -79,8 +73,8 @@ function longForm(p) {
     if (process.platform !== "win32")
         return p;
     const root = path.parse(p).root;
-    // A drive letter, and a UNC path's server and share, are case-insensitive: one case for each.
-    const q = /^[a-z]:/.test(root) ? root[0].toUpperCase() + p.slice(1) : UNC.test(root) ? root.toLowerCase() + p.slice(root.length) : p;
+    // A drive letter is case-insensitive: one case for it.
+    const q = /^[a-z]:/.test(root) ? root[0].toUpperCase() + p.slice(1) : p;
     if (!q.includes("~"))
         return q;
     let head = q;
@@ -125,6 +119,10 @@ function walk(p) {
         }
         if (target === undefined) {
             done = exists ? onDiskCase(done, next) : next;
+            // A `:` in a Windows file name names an alternate data stream (`.orchid::$INDEX_ALLOCATION`
+            // is the folder, `orchid.db:x` a stream of the file): one the OS did not resolve to its file is refused.
+            if (process.platform === "win32" && path.basename(done).includes(":"))
+                throw new UnresolvablePath(p, "names an alternate data stream (a `:` in a file name)");
             continue;
         }
         if (++links > MAX_LINKS)
