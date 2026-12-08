@@ -167,6 +167,11 @@ a tracked file (read by the shared shell reader, so quoting, `cd` and `sh -c` co
 project sets it otherwise). Untracked scratch files are not affected. To restore a file, move
 it back.
 
+A move whose target differs only in letter case from a name already in the archive folder (on
+disk or tracked by git) is refused, naming both: on macOS and Windows `Old.md` and `old.md` are
+the same file, so one would overwrite the other. An approved request that hits this is marked
+`blocked` in `orchid archive list`, with the reason, and nothing moves.
+
 ## Recall
 
 `orchid recall <topic>` answers "what do we already know about this?" in a few short lines,

@@ -5,6 +5,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, renameSync, statSync } f
 import path from "node:path";
 import type { Ledger } from "../ledger/ledger.js";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
+import { CaseCollisionError, refuseCaseCollisions } from "./case-collision.js";
 
 /**
  * Orchid never deletes a project file. Whatever would be removed (a retired skill, its residue, a
@@ -27,8 +28,11 @@ export interface ArchiveRequest {
   /** Run after the files moved (a skill's settings entry, say). Kept as data: see `applyApproved`. */
   after?: { disablePlugin?: string; skill?: string };
   question?: number;
-  status: "asked" | "archived" | "refused";
+  /** blocked: approved, but the move would have overwritten a name that differs only in case (#99). */
+  status: "asked" | "archived" | "refused" | "blocked";
   archived_to?: string;
+  /** Why an approved move did not happen (status blocked). */
+  blocked?: string;
 }
 
 const key = (id: string) => `archive.req:${id}`;
@@ -72,6 +76,7 @@ export function requestArchive(
 ): ArchiveRequest {
   const paths = checkPaths(root, input.paths);
   if (input.reason.trim().length < 8) throw new Error("Give a reason (a short sentence) for archiving.");
+  refuseCaseCollisions(root, archiveTargets(root, paths, new Date()));
   const open = listArchiveRequests(ledger).find((r) => r.status === "asked" && r.paths.join("\n") === paths.join("\n"));
   if (open) return open;
   const id = `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
@@ -97,15 +102,31 @@ const tracked = (root: string, rel: string) => {
   }
 };
 
-/** Move files into `.archive/<date>/<their path>` and note why in the folder's ARCHIVED.md. */
+const archiveBase = (now: Date) => path.join(ARCHIVE_DIR, now.toISOString().slice(0, 10));
+
+/** Where each existing path would move: `.archive/<date>/<its path>`, numbered past a file already there. */
+function archiveTargets(root: string, paths: string[], now: Date): { from: string; to: string }[] {
+  const base = archiveBase(now);
+  return paths.flatMap((rel) => {
+    if (!existsSync(path.join(root, rel))) return [];
+    let to = path.join(base, rel);
+    for (let n = 2; existsSync(path.join(root, to)); n++) to = path.join(base, `${rel}.${n}`);
+    return [{ from: rel, to }];
+  });
+}
+
+/**
+ * Move files into `.archive/<date>/<their path>` and note why in the folder's ARCHIVED.md. Throws
+ * CaseCollisionError, before anything moves, when a target differs only in case from a name already
+ * there on disk or in git's index (#99).
+ */
 export function moveToArchive(root: string, paths: string[], note: { reason: string; by: string }, now = new Date()): string {
   const day = now.toISOString().slice(0, 10);
-  const base = path.join(ARCHIVE_DIR, day);
-  for (const rel of paths) {
+  const base = archiveBase(now);
+  const moves = archiveTargets(root, paths, now);
+  refuseCaseCollisions(root, moves);
+  for (const { from: rel, to: target } of moves) {
     const from = path.join(root, rel);
-    if (!existsSync(from)) continue;
-    let target = path.join(base, rel);
-    for (let n = 2; existsSync(path.join(root, target)); n++) target = path.join(base, `${rel}.${n}`);
     mkdirSync(path.dirname(path.join(root, target)), { recursive: true });
     if (tracked(root, rel)) {
       try {
@@ -146,7 +167,15 @@ export function applyApproved(ledger: Ledger, root: string, hooks: { after?: (r:
       ledger.logEvent("archive.refused", { id: r.id, paths: r.paths, question: q.id }, hooks.by);
       continue;
     }
-    const to = moveToArchive(root, r.paths, { reason: r.reason, by: r.by }, now);
+    let to: string;
+    try {
+      to = moveToArchive(root, r.paths, { reason: r.reason, by: r.by }, now);
+    } catch (e) {
+      if (!(e instanceof CaseCollisionError)) throw e;
+      saveRequest(ledger, { ...r, status: "blocked", blocked: e.message });
+      ledger.logEvent("archive.blocked", { id: r.id, paths: r.paths, question: q.id, why: e.message }, hooks.by);
+      continue;
+    }
     const next = { ...r, status: "archived" as const, archived_to: to };
     saveRequest(ledger, next);
     hooks.after?.(next);
