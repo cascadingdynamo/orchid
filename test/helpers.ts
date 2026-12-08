@@ -11,9 +11,23 @@ import { closeDatabasesUnder } from "./open-databases.js";
 import type { Liveness, SessionProbe } from "../src/ledger/reconcile.js";
 
 const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(async () => {
-  while (cleanups.length) await cleanups.pop()!();
-});
+afterEach(() => runCleanups(cleanups));
+
+/**
+ * Run and empty `list`, last registered first. Every cleanup runs even when one throws, so one
+ * failed close cannot leave the rest open; the first error is thrown once all have run.
+ */
+export async function runCleanups(list: (() => void | Promise<void>)[]): Promise<void> {
+  const errors: unknown[] = [];
+  while (list.length) {
+    try {
+      await list.pop()!();
+    } catch (err) {
+      errors.push(err);
+    }
+  }
+  if (errors.length) throw errors[0];
+}
 
 /**
  * Run `fn` after the current test, pass or fail, before the folders made before it are removed
