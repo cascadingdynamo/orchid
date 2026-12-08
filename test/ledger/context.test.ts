@@ -52,6 +52,19 @@ describe("bounded initial context (#247)", () => {
     expect(prompt()).not.toContain(`| ${shape.builtNotLanded} | built |`);
   });
 
+  it("lists built-not-landed work through the built group, not as recent history", () => {
+    const { project, shape } = fixture();
+    // With no recent group, B1 can only come from the built group.
+    const ids = () => contextTasks(project.ledger, { recent: 0 }).tasks.map((t) => t.id);
+    expect(ids()).toContain(shape.builtNotLanded);
+    // A done task on an open stream that has landed is not built work.
+    project.ledger.addTask({ id: "L1", title: "Landed work on an open stream", status: "done", stream_id: "parser" });
+    recordLanding(project.ledger, "L1", { commit: "def456" });
+    expect(ids()).not.toContain("L1");
+    recordLanding(project.ledger, shape.builtNotLanded, { commit: "abc123" });
+    expect(ids()).not.toContain(shape.builtNotLanded);
+  });
+
   it("lists the last ten finished tasks, newest first, after the active ones", () => {
     const { project, shape } = fixture();
     const { tasks } = contextTasks(project.ledger);
@@ -110,7 +123,36 @@ describe("bounded initial context (#247)", () => {
     expect(more).toBeGreaterThan(0);
     const text = prompt();
     expect(taskRows(text)).toHaveLength(CONTEXT_TASK_CAP);
-    expect(text).toContain(`${more} more tasks not shown. \`orchid task list\` lists every unfinished task.`);
+    expect(text).toContain(`${more} more tasks not shown. \`orchid task list\` pages through every unfinished task.`);
+  });
+
+  it("never hides in-flight work behind inbox items past the cap", () => {
+    const repo = tempRepo();
+    const p = testProject(repo, new FakeSessionProbe({}));
+    for (let i = 1; i <= 65; i++) p.ledger.addTask({ id: `I${i}`, title: `Inbox idea ${i}`, status: "inbox" });
+    p.ledger.addTask({ id: "R1", title: "Running work", status: "running" });
+    p.ledger.addTask({ id: "BL1", title: "Blocked work", status: "blocked" });
+    p.ledger.addTask({ id: "V1", title: "Verifying work", status: "verifying" });
+    p.ledger.addTask({ id: "P1", title: "Paused work", status: "paused" });
+    p.ledger.addTask({ id: "RD1", title: "Ready work", status: "ready" });
+    const { tasks, more } = contextTasks(p.ledger);
+    const ids = tasks.map((t) => t.id);
+    expect(ids).toHaveLength(CONTEXT_TASK_CAP);
+    expect(more).toBe(70 - CONTEXT_TASK_CAP);
+    // In flight first (paused leading, as in `orchid next`), then ready and planned, inbox last.
+    expect(ids.slice(0, 5)).toEqual(["P1", "R1", "BL1", "V1", "RD1"]);
+    expect(ids[5]).toBe("I1");
+  });
+
+  it("lists every in-flight task even when they alone pass the cap", () => {
+    const repo = tempRepo();
+    const p = testProject(repo, new FakeSessionProbe({}));
+    for (let i = 1; i <= 5; i++) p.ledger.addTask({ id: `I${i}`, title: `Inbox idea ${i}`, status: "inbox" });
+    for (let i = 1; i <= CONTEXT_TASK_CAP + 3; i++) p.ledger.addTask({ id: `R${i}`, title: `Running work ${i}`, status: "running" });
+    const { tasks, more } = contextTasks(p.ledger);
+    expect(tasks).toHaveLength(CONTEXT_TASK_CAP + 3);
+    expect(tasks.every((t) => t.status === "running")).toBe(true);
+    expect(more).toBe(5);
   });
 
   it("deletes and changes no record: row counts and task rows are the same after the prompt, status and task list", async () => {
@@ -130,7 +172,7 @@ describe("bounded initial context (#247)", () => {
   });
 });
 
-describe("the selection reads through indexes (#247, migration 9)", () => {
+describe("the selection reads through indexes (#247, the bounded-context-indexes migration)", () => {
   it("scans no table of history to pick the tasks", () => {
     const { project } = fixture(40);
     const plan = (sql: string, ...p: unknown[]) => (project.ledger.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...p) as { detail: string }[]).map((r) => r.detail);
@@ -174,6 +216,17 @@ describe("orchid task list (#247)", () => {
     expect(m2.total).toBe(15);
     expect((await orchid(repo, ["task", "list", "--all", "--milestone", "M2"])).out).toContain("H26  landed  Historic change 26 to the parser module  [M2]");
     expect((await orchid(repo, ["task", "list", "--status", "finished"])).err).toContain('Unknown task status "finished"');
+  });
+});
+
+describe("orchid task list paging hint (#247)", () => {
+  it("single-quotes the milestone in the next-page command, so a shell passes it back as one word", async () => {
+    const repo = tempRepo();
+    const p = testProject(repo, new FakeSessionProbe({}));
+    const milestone = `Bob's "M2" $HOME`;
+    for (let i = 1; i <= 3; i++) p.ledger.addTask({ id: `T${i}`, title: `Work ${i}`, milestone });
+    const r = await orchid(repo, ["task", "list", "--milestone", milestone, "--limit", "1"]);
+    expect(r.out).toContain(`Next: \`orchid task list --milestone 'Bob'\\''s "M2" $HOME' --limit 1 --offset 1\``);
   });
 });
 

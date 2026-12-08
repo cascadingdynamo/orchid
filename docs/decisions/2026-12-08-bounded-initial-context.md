@@ -1,5 +1,5 @@
 ---
-description: A fresh orchestrator and STATE.md list a bounded SQL selection of tasks (active, built-not-landed, the dependencies of active tasks, the last 10 finished; capped at 60) plus one history line of counts, so the prompt stays the same size however long the history; `orchid task list` pages through the rest, and `task add` notes a likely duplicate of finished work (#247).
+description: A fresh orchestrator and STATE.md list a bounded SQL selection of tasks (active with in-flight work first, built-not-landed, the dependencies of active tasks, the last 10 finished; capped at 60, never cutting in-flight work) plus one history line of counts, so the prompt stays the same size however long the history; `orchid task list` pages through the rest, and `task add` notes a likely duplicate of finished work (#247).
 topic: bounded initial context prompt STATE.md task table history task list duplicates
 status: active
 areas: src/ledger, src/orchestrator, src/cli
@@ -32,21 +32,30 @@ on every spawn too.
 
 ## Decision
 
+### The selection
+
 **Deterministic selection in SQL** (src/ledger/context.ts, `contextTasks`). No model calls, no
 embeddings, no new subsystem. The task table of the prompt and STATE.md lists, in this order and
 without repeats:
 
-1. **Active:** every task not done or dropped, in `orchid next`'s rank order (src/ledger/rank.ts,
-   now shared with `next`: paused first, then critical, then effective priority, then the order
-   added).
+1. **Active:** every task not done or dropped, in three bands: in flight (paused, running,
+   verifying, blocked), then ready and planned, then inbox. Inside each band, `orchid next`'s rank
+   order (src/ledger/rank.ts, now shared with `next`: paused first, then critical, then effective
+   priority, then the order added).
 2. **Built, not landed:** done tasks on a stream that is still open, with no landing recorded.
-   Bounded by the open streams.
+   Bounded by the open streams. A done task with no stream and no landing is not in this group: it
+   shows as "built" only while it is among the last 10 finished.
 3. **Dependencies:** the tasks an active task depends on directly (`json_each(depends_on)`), done
    or dropped. A dropped dependency is listed too, since it explains why the task waits.
 4. **Recent:** the last 10 finished tasks (done or dropped) by `updated_at`, newest first.
 
-Past **60 rows** the rest is counted: "N more tasks not shown. `orchid task list` lists every
-unfinished task." Labels (built, landed, verified) are computed for the listed rows only.
+Past **60 rows** the rest is counted: "N more tasks not shown. `orchid task list` pages through
+every unfinished task." **In-flight work is never hidden:** in-flight tasks sort first, and the
+list always holds all of them, past 60 if they alone are more. The cap is there to stop inbox
+ideas and queued work from growing the prompt; work under way is bounded by the agents running
+it, and an orchestrator that cannot see a running task would start it again. Labels (built, landed, verified) are computed for the listed rows only.
+
+### The history line and the rest
 
 **One history line** under the table, from SQL counts: "History: 43,995 done, 6,005 dropped
 across 2,000 milestones, 12,500 closed streams. Finished tasks not listed above are in the ledger:
@@ -68,6 +77,8 @@ finished work: T1 (..., landed). `orchid task show T1` shows it.", logged as
 task can repeat finished work too. The open-task check stays inbox-only, as before. Both select
 candidates in SQL (titles holding one of the words), so neither loads every task.
 
+### Building it stays bounded
+
 **The rest of the build stays bounded too**, since criterion 2 counts time:
 
 - Roadmap gaps (the prompt and the roadmap-done check) are judged against
@@ -81,13 +92,14 @@ candidates in SQL (titles holding one of the words), so neither loads every task
   a listed worktree (below), and resolves each distinct path once.
 - The prompt reads only open streams.
 
-**Indexes, schema migration 9.** Each part of the selection reads through an index instead of
+**Indexes, the `bounded-context-indexes` migration.** Each part of the selection reads through an index instead of
 scanning history: `tasks(status, milestone)` for unfinished tasks and the history counts,
 `tasks(updated_at)` for the newest finished ones, `streams(status)` and `tasks(stream_id)` for
 built work, `agents(worktree_path)` for the agents in listed worktrees. Without them the build
 still grew from 53 ms to 430 ms between 50 and 50,000 tasks, after the selection was already
 bounded in size. The migration adds indexes only and changes no row, but like any schema change
-`orchid update` needs `--allow-migration` for it, and the ledger is backed up first.
+`orchid update` needs `--allow-migration` for it, and the ledger is backed up first. It uses
+`CREATE INDEX IF NOT EXISTS`, so running it again changes nothing.
 
 Worktrees are matched against the active agents plus those whose stored path equals a listed
 worktree's path. Stored paths are resolved when an agent registers, as git's are, so the same
@@ -96,6 +108,17 @@ only while it is active.
 
 **Nothing is deleted or changed.** The selection only reads; a test compares every table's row
 count and every task row before and after the prompt, `status` and `task list`.
+
+### Migrations are named and locked
+
+A migration's number is only its place in the list (it sets
+`PRAGMA user_version`), so two branches that each append one would take the same number, and a
+ledger migrated by the first would never run the second. Each migration now has a short stable
+name, and test/ledger/migrations.lock lists every one (number, name, hash of its SQL); a test
+fails if an entry changes or moves, or if the list and the lock disagree. Two branches adding the
+same number then conflict on the lock file, and the second renumbers on purpose. No
+schema_migrations table: the lock catches the collision before merge, which is where it can be
+fixed.
 
 ## Not done here
 

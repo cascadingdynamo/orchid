@@ -10,11 +10,13 @@ import { taskOrder } from "./rank.js";
  * `orchid task list` pages through all of them.
  *
  * The selection, in this order, without repeats:
- * 1. active: every task not done or dropped, in `orchid next`'s rank order;
+ * 1. active: every task not done or dropped: in flight (paused, running, verifying, blocked) first,
+ *    then ready and planned, inbox last, each band in `orchid next`'s rank order;
  * 2. built, not landed: done tasks on a stream that is still open, with no landing recorded;
  * 3. dependencies: the tasks an active task depends on directly (done or dropped);
  * 4. recent: the last `recent` finished tasks, newest first.
- * Past `cap` rows the rest is counted, not listed.
+ * Past `cap` rows the rest is counted, not listed, except in-flight tasks: they are always listed,
+ * even past the cap, so work under way is never hidden.
  */
 export const CONTEXT_TASK_CAP = 60;
 export const RECENT_FINISHED = 10;
@@ -36,13 +38,17 @@ export interface ContextTasks {
   history: TaskHistory;
 }
 
+/** Bands of the active group: work under way, then queued work, then inbox ideas. */
+const IN_FLIGHT: readonly string[] = ["paused", "running", "verifying", "blocked"];
+const band = (t: Task) => (IN_FLIGHT.includes(t.status) ? 0 : t.status === "inbox" ? 2 : 1);
+
 const FINISHED = "('done', 'dropped')";
 const CLOSED_STREAM = "('merged', 'dropped')";
 /** Unfinished statuses as a list, not NOT IN, so SQLite reads them through the tasks_status index. */
 const UNFINISHED = `(${TASK_STATUSES.filter((s) => s !== "done" && s !== "dropped").map((s) => `'${s}'`).join(", ")})`;
 const OPEN_STREAM = `(${STREAM_STATUSES.filter((s) => s !== "merged" && s !== "dropped").map((s) => `'${s}'`).join(", ")})`;
 
-// Each part reads through an index (schema migration 9), so none scans all of history:
+// Each part reads through an index (schema migration bounded-context-indexes), so none scans all of history:
 // tasks_status for unfinished tasks, streams_status and tasks_stream for built work, and
 // tasks_updated for the recent ones (`+` keeps SQLite off the status index where that would scan history).
 // CROSS JOIN makes the few picked ids drive the lookup of their rows, not a walk over every task.
@@ -73,11 +79,13 @@ export function contextTasks(ledger: Ledger, options: { cap?: number; recent?: n
   const order = taskOrder(picked.filter((p) => p.grp === 1).map((p) => p.task));
   picked.sort((a, b) => {
     if (a.grp !== b.grp) return a.grp - b.grp;
-    if (a.grp === 1) return order(a.task, b.task);
+    if (a.grp === 1) return band(a.task) - band(b.task) || order(a.task, b.task);
     if (a.grp === 4) return b.task.updated_at.localeCompare(a.task.updated_at) || b.task.seq - a.task.seq;
     return a.task.seq - b.task.seq;
   });
-  return { tasks: picked.slice(0, cap).map((p) => p.task), more: Math.max(0, picked.length - cap), history: taskHistory(ledger) };
+  // In-flight tasks sort first, so listing at least all of them never cuts one.
+  const shown = Math.max(cap, picked.filter((p) => p.grp === 1 && band(p.task) === 0).length);
+  return { tasks: picked.slice(0, shown).map((p) => p.task), more: Math.max(0, picked.length - shown), history: taskHistory(ledger) };
 }
 
 /** Finished tasks, the milestones they span and the closed streams, counted in SQL. */
@@ -109,7 +117,7 @@ export function historyLine(h: TaskHistory, cmd = "orchid"): string | undefined 
 
 /** The line for selected tasks past the cap. */
 export function moreLine(more: number, cmd = "orchid"): string | undefined {
-  return more > 0 ? `${plural(more, "more task")} not shown. \`${cmd} task list\` lists every unfinished task.` : undefined;
+  return more > 0 ? `${plural(more, "more task")} not shown. \`${cmd} task list\` pages through every unfinished task.` : undefined;
 }
 
 export interface TaskListQuery {
