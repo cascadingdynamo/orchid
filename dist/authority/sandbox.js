@@ -148,9 +148,16 @@ export function checksRoot(root) {
 export function agentCacheDir(root) {
     return path.join(worktreesRoot(root), ".agent-cache");
 }
-/** One agent's own package caches, inside agentCacheDir: a session's sandbox writes only its own (#106). */
+/**
+ * One agent's own package caches, inside agentCacheDir: a session's sandbox writes only its own (#106).
+ * It goes on the write list, so an id that is not one folder name directly inside is refused.
+ */
 export function sessionCacheDir(root, agent) {
-    return path.join(agentCacheDir(root), agent);
+    const all = path.resolve(agentCacheDir(root));
+    const dir = path.resolve(all, agent);
+    if (path.dirname(dir) !== all || path.basename(dir) !== agent)
+        throw new Error(`Agent id ${JSON.stringify(agent.slice(0, 80))} does not name a folder of its own in ${all}.`);
+    return dir;
 }
 /** The other agents' caches beside `own` in agentCacheDir. */
 function otherCaches(root, own) {

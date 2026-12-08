@@ -7,9 +7,11 @@ import { isClosedDbError } from "../db/ticks.js";
 import { workerSocketPath } from "../daemon/rpc.js";
 import { orchestratorPlace } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
+import { agentIdProblem } from "../ledger/ledger.js";
 import { claimReviewerSession, isBoundReviewer } from "../streams/blind-review.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { writeHandoff } from "../streams/heal.js";
+import { AGENT_TAG_PATTERN } from "../orchestrator/prompt.js";
 import { workerSandbox } from "./sandboxing.js";
 import { sessionEnv } from "./session-env.js";
 /**
@@ -53,6 +55,25 @@ export function rowKindsFor(type) {
 export function rowKind(ledger, a) {
     return isBoundReviewer(ledger, a.id) ? "bound-reviewer" : a.kind === "reviewer" ? "reviewer" : "implementer";
 }
+/** Subagents a supervised orchestrator may still start: they read and plan, and never run as a worker (#106). */
+export const READ_ONLY_SUBAGENTS = ["Explore", "Plan"];
+/**
+ * Why a supervised session may not start this subagent (the Agent tool's input), or undefined. Under
+ * `orchid supervise` every worker runs in a session of its own, so the orchestrator starts only
+ * Explore and Plan, never one carrying an `[orchid:<id>]` tag, and a worker's session starts none.
+ * The permission callback and the PreToolUse hook both ask this.
+ */
+export function supervisedSpawnProblem(input, role, cmd) {
+    const start = `Start a worker with \`${cmd} agent start <id> --type <type> --prompt -\` and the brief on stdin; its result comes back to the orchestrator as a message.`;
+    if (role === "worker")
+        return `Workers do not start subagents or other workers. Note what needs doing with \`${cmd} stream note\`; the orchestrator starts the next worker.`;
+    const type = String(input.subagent_type ?? "");
+    const tagged = AGENT_TAG_PATTERN.test(`${input.description ?? ""}\n${input.prompt ?? ""}`);
+    if (tagged || !READ_ONLY_SUBAGENTS.includes(type)) {
+        return `Orchid's workers run in sessions of their own, not as subagents${type ? ` (this was ${type})` : ""}. ${start} Only ${READ_ONLY_SUBAGENTS.join(" and ")} subagents, without an [orchid:<id>] tag, run here, for reading and planning.`;
+    }
+    return undefined;
+}
 export class WorkerPool {
     o;
     running = new Map();
@@ -78,6 +99,10 @@ export class WorkerPool {
         const agent = ledger.getAgent(req.agent);
         if (!agent)
             throw new Error(`No agent ${req.agent}.`);
+        // A row from before ids were checked: its id becomes a folder and a socket name, so it must be a name.
+        const badId = agentIdProblem(agent.id);
+        if (badId)
+            throw new Error(`${badId} Register the worker again under a plain id.`);
         if (this.running.has(agent.id))
             throw new Error(`${agent.id} already runs in a session of its own.`);
         const pluginDir = this.o.pluginDir();
@@ -90,15 +115,25 @@ export class WorkerPool {
         const place = agent.worktree_path;
         if (!place || !isWorkerPlace(root, place))
             throw new Error(`${agent.id} has ${place ? `${place}, which is not a place Orchid made` : "no worktree"}. A worker runs in its stream's worktree or a checking place Orchid made: register it with --task, --stream, --review, --verify or --reproduce.`);
+        // One running agent per place: a second would write where the first works (a reviewer pointed at
+        // a running stream's worktree, say), and one editor per stream is the rule.
+        const busy = ledger.listAgents().find((a) => a.id !== agent.id && a.status === "running" && !!a.worktree_path && samePlace(a.worktree_path, place));
+        if (busy)
+            throw new Error(`${busy.id} is running in ${place}. One agent works in a place at a time: start ${agent.id} once ${busy.id} has finished.`);
         const session = randomUUID();
         const socket = workerSocketPath(root, agent.id);
         const cache = sessionCacheDir(root, agent.id);
         const plan = workerSandbox(root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, { place, socket, cache, tmp: path.join(cache, "tmp") }, this.o.ownEnv);
         if (plan.mode === "refused")
             throw new Error(`Not starting ${agent.id}: ${plan.reason}`);
-        const r = { info: { agent: agent.id, type: type.type, session, place, startedAt: new Date().toISOString() }, lastText: "", closing: false };
-        // Taken before the first wait, so a second start for the same agent is refused.
+        const r = { info: { agent: agent.id, type: type.type, session, place, sandbox: plan.mode === "sandboxed" ? "sandboxed" : "restricted", startedAt: new Date().toISOString() }, lastText: "", closing: false };
+        // A blind reviewer's session is frozen once, here, from the session Orchid made: never one an agent picked.
+        if (kind === "bound-reviewer" && !claimReviewerSession(ledger, agent.id, session))
+            throw new Error(`${agent.id} has run as a blind reviewer before. Register a fresh one with --review.`);
+        // Reserved before the first wait: a second start for this agent, another editor for its stream
+        // (activeEditor counts running agents) and another agent for its place are all refused meanwhile.
         this.running.set(agent.id, r);
+        ledger.updateAgent(agent.id, { session_id: session, status: "running" }, "supervisor");
         // The socket is this session's while it runs: a call on it after the session ended is a nameless worker's.
         const bound = () => {
             const row = this.running.get(agent.id) === r ? ledger.getAgent(agent.id) : undefined;
@@ -109,10 +144,6 @@ export class WorkerPool {
                 r.server = await this.o.serve(socket, bound);
                 r.info.socket = r.server.path;
             }
-            // A blind reviewer's session is frozen once, here, from the session Orchid made: never one an agent picked.
-            if (kind === "bound-reviewer" && !claimReviewerSession(ledger, agent.id, session))
-                throw new Error(`${agent.id} has run as a blind reviewer before. Register a fresh one with --review.`);
-            ledger.updateAgent(agent.id, { session_id: session, status: "running" }, "supervisor");
             r.session = runner.start({
                 cwd: place,
                 sessionId: session,
@@ -147,7 +178,7 @@ export class WorkerPool {
                 ledger.updateAgent(agent.id, { session_id: agent.session_id, status: agent.status }, "supervisor");
             throw err;
         }
-        ledger.logEvent("worker.started", { agent: agent.id, type: type.type, session, place }, "supervisor");
+        ledger.logEvent("worker.started", { agent: agent.id, type: type.type, session, place, sandbox: r.info.sandbox }, "supervisor");
         void this.consume(r, r.session);
         return r.info;
     }

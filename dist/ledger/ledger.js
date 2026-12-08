@@ -5,6 +5,18 @@ import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/appli
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { AGENT_ROLES, AGENT_STATUSES, RISKS, SEVERITIES, STREAM_STATUSES, TASK_STATUSES, migrate, } from "./schema.js";
+/**
+ * An agent id is a name, never a path: it becomes a folder (its cache), a socket's file name and a
+ * part of settings keys (#106). Letters, digits, `_`, `.` and `-`, starting with a letter or digit,
+ * no `..`, at most 64 characters.
+ */
+export const AGENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+/** Why `id` is not an agent id, or undefined. */
+export function agentIdProblem(id) {
+    if (AGENT_ID_PATTERN.test(id) && !id.includes(".."))
+        return undefined;
+    return `Agent id ${JSON.stringify(id.slice(0, 80))} is not a name: use letters, digits, _, . and -, starting with a letter or digit, no "..", at most 64 characters.`;
+}
 const AGENT_PATCH_FIELDS = ["task_id", "worktree_path", "branch", "session_id", "pid", "status", "last_summary", "stream_id", "kind"];
 function assertOneOf(value, allowed, what) {
     if (!allowed.includes(value)) {
@@ -68,6 +80,9 @@ export class Ledger {
         assertOneOf(status, AGENT_STATUSES, "agent status");
         return this.db.transaction(() => {
             const id = input.id ?? this.nextAgentId(input.role);
+            const bad = agentIdProblem(id);
+            if (bad)
+                throw new Error(bad);
             if (this.getAgent(id))
                 throw new Error(`Agent ${id} already exists`);
             const ts = this.ts();

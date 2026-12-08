@@ -15,7 +15,7 @@ import { loadConfig } from "../config.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { sessionEnv } from "./session-env.js";
-import { WORKER_TYPE_PREFIX, WorkerPool } from "./workers.js";
+import { supervisedSpawnProblem, WorkerPool } from "./workers.js";
 import { SOCKET_VAR } from "../daemon/rpc.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
@@ -24,7 +24,7 @@ import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
-import { actorRuns, idleHolds, idleRefusal, idleState, isFixWork, isIdle, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace } from "../actors/index.js";
+import { actorRuns, idleHolds, idleState, isFixWork, isIdle, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace } from "../actors/index.js";
 import { approve, backupTick, before, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 export function checkpointInstruction(cmd) {
@@ -233,7 +233,7 @@ export class Supervisor {
             ownEnv: this.ownEnv(),
             serve: options.serveWorker,
             permissions: (identity) => this.sessionPermissions(identity),
-            turnEnded: (session, event) => this.recordTurn(session, event),
+            turnEnded: (session, event) => this.workerTurnEnded(session, event),
             rateLimit: (limit) => {
                 this.noteUsage(limit);
                 if (limit.status === "rejected")
@@ -600,17 +600,13 @@ export class Supervisor {
             const who = worker?.agent ?? ctx.agentId ?? identity.role;
             if (tool === "Agent" || tool === "Task") {
                 // Orchid's workers run in sessions of their own, each with its own sandbox and socket (#106).
-                const type = String(input.subagent_type ?? "");
-                if (type.startsWith(WORKER_TYPE_PREFIX)) {
-                    this.ledger.logEvent("guard.denied", { tool, rule: "worker_subagent", type, agent: who }, "supervisor");
-                    return { allow: false, message: `Orchid's workers run in sessions of their own, not as subagents. Start it with \`${config.hookCommand} agent start <id> --type ${type} --prompt -\` and the brief on stdin; its result comes back to you as a message. Explore and Plan subagents are fine for reading.` };
+                // A subagent of the orchestrator's (ctx.agentId) is judged by decidePermission, which refuses it.
+                const problem = ctx.agentId && !worker ? undefined : supervisedSpawnProblem(input, worker ? "worker" : "orchestrator", config.hookCommand);
+                if (problem) {
+                    this.ledger.logEvent("guard.denied", { tool, rule: "supervised_spawn", type: String(input.subagent_type ?? ""), agent: who }, "supervisor");
+                    return { allow: false, message: problem };
                 }
-                // Idle is enforced here, not left to the orchestrator's restraint: no new workers.
-                if (idleHolds(this.ledger, true)) {
-                    const reason = idleRefusal("starting a worker", config.hookCommand);
-                    this.ledger.logEvent("idle.refused", { tool, agent: who }, "supervisor");
-                    return { allow: false, message: reason };
-                }
+                // Idle holds at `orchid agent start` (spawnProblem): the subagents left here only read and plan.
             }
             // Remember which skill a session is using, so the commands it runs get skillBash and a refusal names the skill.
             if (tool === "Skill")
@@ -754,6 +750,26 @@ export class Supervisor {
                 this.alertOnce("account-spend", `The account total couldn't be updated (${r.accountError.message}); Orchid will add this spend once it can. This project's budget still applies.`);
             }
         }
+    }
+    /**
+     * A worker's turn ended: record its spend and stop for the API budget as an orchestrator turn does
+     * (#142). Recording that fails stops API work too: spend that cannot be counted is over the budget.
+     */
+    workerTurnEnded(sessionId, event) {
+        try {
+            this.recordTurn(sessionId, event);
+        }
+        catch (err) {
+            const message = err.message;
+            if (this.options.billing === "api")
+                this.stopForBudget({ scope: "project", spent: Number.NaN, budget: this.apiBudget.monthlyUsd, period: monthOf(this.now()), cause: `ending a worker's turn failed (${message})` });
+            else
+                this.alertOnce(`event-worker-turn_end:${message.replace(/\d+/g, "#").slice(0, 200)}`, `Orchid failed while recording a worker's turn: ${message}`);
+            return;
+        }
+        const over = this.overBudget();
+        if (over)
+            this.stopForBudget(over);
     }
     /** A turn ended: record its spend, answer the owner, then stop for a limit or the budget, or go on. */
     turnEnded(event) {
@@ -1348,6 +1364,9 @@ export class Supervisor {
             await this.stopWork(work, `${this.budgetText(this.limit)}`, record, "limit");
         }
         else {
+            // Workers run in sessions of their own (#106): with no orchestrator session they still stop here.
+            if (this.workers.list().length)
+                await this.workers.stopAll();
             this.ledger.transaction(() => {
                 for (const id of pausedTasks)
                     this.ledger.updateTask(id, { status: "paused" });
