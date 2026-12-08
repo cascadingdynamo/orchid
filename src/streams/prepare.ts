@@ -5,6 +5,7 @@ import { placeKey } from "../git/worktrees.js";
 import { osProcessProbe, type ProcessProbe } from "../jobs/queue.js";
 import { runJob, type RunJobOptions } from "../jobs/run.js";
 import type { Ledger } from "../ledger/ledger.js";
+import { everyTick } from "../db/ticks.js";
 
 /**
  * Preparing a fresh stream worktree (bug #1). `git worktree add` leaves no node_modules, so the
@@ -188,13 +189,12 @@ export async function prepareWorktree(o: PrepareOptions): Promise<PrepareOutcome
       const beat = () => whileMine((r) => o.ledger.setSetting(key, JSON.stringify({ ...r, at: stamp() })));
       if (!beat()) return undefined;
       // And while it runs: one `npm ci` can outlast the stale age by itself.
-      const timer = setInterval(beat, o.heartbeatMs ?? 60_000);
-      timer.unref();
+      const timer = everyTick("setup heartbeat", beat, o.heartbeatMs ?? 60_000, { live: () => o.ledger.isOpen });
       let result: Awaited<ReturnType<typeof runJob>>;
       try {
         result = await runJob({ ...o, kind: SETUP_KIND, command, cwd: o.worktree });
       } finally {
-        clearInterval(timer);
+        timer.stop();
       }
       if (result.timedOut) {
         // No slot in time is not a failed install: put back what was there, so the next open or run tries again.

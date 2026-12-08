@@ -1,3 +1,4 @@
+import { everyTick, isClosedDbError, type Tick } from "../db/ticks.js";
 import { orchestratorPlace } from "../git/admin.js";
 import { readdirSync } from "node:fs";
 import { sandboxPlan } from "../authority/sandbox.js";
@@ -197,11 +198,11 @@ export class Supervisor {
   /** The latest usage-limit report from Claude Code in this session. */
   private lastLimit?: UsageLimitInfo;
   private describedWindow = false;
-  private idleTimer?: ReturnType<typeof setInterval>;
+  private idleTimer?: Tick;
   private readonly reminded = new Set<number>();
   private warnedLimitWindow?: string;
   private limit?: LimitState;
-  private limitTimer?: ReturnType<typeof setInterval>;
+  private limitTimer?: Tick;
   private pluginPrint?: string;
   private pluginHeldNoted = false;
   private reloadingPlugin = false;
@@ -212,7 +213,7 @@ export class Supervisor {
   private pauseSeen?: boolean;
   /** How the current session's agents run: sandboxed, restricted (no OS sandbox) or refused. */
   private sandboxPlan?: SandboxPlan;
-  private backupTimer?: ReturnType<typeof setInterval>;
+  private backupTimer?: Tick;
   private readonly alerted = new Set<string>();
   /** The halt already told in this run (a fresh start prints it again, #111). */
   private haltTold?: string;
@@ -353,26 +354,29 @@ export class Supervisor {
   /** Start supervising. Recovers from a previous crash, then launches the orchestrator. */
   async start(): Promise<void> {
     this.pauseSeen = isPaused(this.ledger);
-    this.idleTimer = setInterval(() => {
+    // A second start replaces the timers, never leaves the first ones running.
+    this.stopTimers();
+    // Every timer stops itself once the ledger is closed, whoever closed it (src/db/ticks.ts, #178).
+    const live = () => this.ledger.isOpen;
+    this.idleTimer = everyTick("supervisor idle", () => {
       this.noticeIdle();
-      void this.noticePause();
-      if (!actorRuns(this.ledger, this.options.config, "supervisorTimer")) return;
+      const pending: Promise<unknown>[] = [this.noticePause()];
+      if (!actorRuns(this.ledger, this.options.config, "supervisorTimer")) return pending;
       this.remindOpenQuestions();
-      void this.healStreams();
-      void this.reloadPluginIfChanged();
-    }, this.options.idleCheckMs ?? 60_000);
-    this.idleTimer.unref?.();
+      pending.push(this.healStreams(), this.reloadPluginIfChanged());
+      return pending;
+    }, this.options.idleCheckMs ?? 60_000, { live });
     // Timed snapshots of agents' worktrees, between the ones taken before each command (src/backup).
-    this.backupTimer = setInterval(() => {
+    this.backupTimer = everyTick("supervisor backup", () => {
       // Paused: nothing runs on a timer (#120).
       if (isPaused(this.ledger)) return;
       try {
         backupTick(this.ledger, this.options.project.paths.root, this.options.config);
       } catch (err) {
+        if (isClosedDbError(err)) throw err;
         this.alertOnce("backup-timer", `Orchid's timed snapshot failed: ${(err as Error).message}`);
       }
-    }, this.options.config.backups.intervalMinutes * 60_000);
-    this.backupTimer.unref?.();
+    }, this.options.config.backups.intervalMinutes * 60_000, { live });
     // Healing and answer relays look only at events from now on, not at an old ledger's history.
     if (this.ledger.getSetting("heal.lastEvent") === undefined) {
       const row = this.ledger.db.prepare("SELECT MAX(id) AS id FROM events").get() as { id: number | null };
@@ -552,7 +556,8 @@ export class Supervisor {
 
   private async consume(session: OrchestratorSession): Promise<void> {
     for await (const event of session.events) {
-      if (session !== this.session) continue;
+      // Events still arriving after stop(), or after the ledger closed, have nowhere to go (#178).
+      if (session !== this.session || this._state === "stopped" || !this.ledger.isOpen) continue;
       this.handle(session, event);
     }
   }
@@ -1199,12 +1204,13 @@ export class Supervisor {
 
   private startLimitTimer(): void {
     this.stopLimitTimer();
-    this.limitTimer = setInterval(() => this.checkLimit(), this.options.limitCheckMs ?? 60_000);
-    this.limitTimer.unref?.();
+    // A stopped supervisor starts no timer: a late event must not outlive stop() (#178).
+    if (this._state === "stopped") return;
+    this.limitTimer = everyTick("supervisor limit", () => this.checkLimit(), this.options.limitCheckMs ?? 60_000, { live: () => this.ledger.isOpen });
   }
 
   private stopLimitTimer(): void {
-    if (this.limitTimer) clearInterval(this.limitTimer);
+    this.limitTimer?.stop();
     this.limitTimer = undefined;
   }
 
@@ -1372,12 +1378,18 @@ export class Supervisor {
     for (const m of messages) this.sendFromHuman(m);
   }
 
+  /** Clear every recurring timer; stop() calls it first, before anyone closes the ledger. */
+  private stopTimers(): void {
+    this.stopLimitTimer();
+    this.idleTimer?.stop();
+    this.backupTimer?.stop();
+    this.idleTimer = undefined;
+    this.backupTimer = undefined;
+  }
+
   async stop(): Promise<void> {
     const session = this.session;
-    this.stopLimitTimer();
-    if (this.idleTimer) clearInterval(this.idleTimer);
-    if (this.backupTimer) clearInterval(this.backupTimer);
-    this.idleTimer = undefined;
+    this.stopTimers();
     this.setState("stopped");
     this.current?.done({ ok: false, stopped: true });
     this.current = undefined;
@@ -1385,7 +1397,8 @@ export class Supervisor {
       this.intentionalClose.add(session);
       session.close();
       const usage = (await session.contextUsage().catch(() => undefined)) ?? this.lastUsage;
-      this.ledger.endSession(this.sessionId, "stop", usage?.totalTokens);
+      // Closed already (a shutdown out of order, a test's teardown): nothing to record it in.
+      if (this.ledger.isOpen) this.ledger.endSession(this.sessionId, "stop", usage?.totalTokens);
     }
     this.session = undefined;
   }

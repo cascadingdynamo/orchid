@@ -40,6 +40,7 @@ import { TraceBatch } from "./trace-batch.js";
 import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
 import { AgentImagePosts, imagePostRef, type AgentImageOptions } from "./agent-images.js";
 import { IMAGE_SEEN, OWNER_NOTE_DELIVERED, pruneAgentImages, queueOwnerNote, takeOwnerNotes, type SeenImage } from "../ledger/agent-images.js";
+import { everyTick, type Tick } from "../db/ticks.js";
 
 /** The message under a stream's post that carries its Not now button (#86). */
 const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Next release and stops it. Its branch is kept.";
@@ -365,7 +366,7 @@ export class ControlBot {
   /** What the last start found, created, recreated and moved. */
   setup?: ChannelSetup;
   private forum?: Forum;
-  private timer?: NodeJS.Timeout;
+  private timer?: Tick;
   private syncing = false;
   private stopping = false;
   private inFlight?: Promise<void>;
@@ -521,12 +522,13 @@ export class ControlBot {
     await this.post("inbox", `Orchid is online${this.label}. /orchid status for a summary.`, false);
     await this.sync();
     const poll = this.options.pollMs ?? 2000;
-    if (poll > 0) this.timer = setInterval(() => void this.sync(), poll);
+    // Kept alive (the bot's poll is what the daemon waits on); stops once the ledger is closed (#178).
+    if (poll > 0) this.timer = everyTick("discord sync", () => this.sync(), poll, { keepAlive: true, live: () => !this.stopping && this.ledger.isOpen });
   }
 
   async stop(): Promise<void> {
     this.stopping = true;
-    if (this.timer) clearInterval(this.timer);
+    this.timer?.stop();
     // Let a sync that is under way finish before the daemon closes the ledger (round 3 crash).
     await this.inFlight?.catch(() => {});
     // Give an alert under way a few seconds to land, never longer: a slow network must not stall
