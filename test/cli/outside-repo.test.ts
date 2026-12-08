@@ -1,9 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { orchidSourceArgs } from "../helpers.js";
+import { orchidSourceArgs, tempDir } from "../helpers.js";
 
 /**
  * `npm install -g github:...` then `orchid --version` / `orchid --help` in any folder (the README's
@@ -11,7 +9,8 @@ import { orchidSourceArgs } from "../helpers.js";
  * leak through from the project lookup every command runs at startup.
  */
 function orchidOutsideRepo(...argv: string[]) {
-  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "orchid-norepo-")));
+  // Removed after the test (tempDir): one folder per run used to pile up in the temp folder (#178).
+  const dir = tempDir("orchid-norepo-");
   // Stop git's search at the temp folder's parent, so a repository above it cannot count.
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(dir) };
   for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"]) delete env[k];

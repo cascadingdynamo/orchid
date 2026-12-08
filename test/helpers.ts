@@ -3,15 +3,39 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach } from "vitest";
-import type { Agent, Ledger } from "../src/ledger/ledger.js";
+import { JobQueue } from "../src/jobs/queue.js";
+import { Ledger, type Agent, type LedgerOptions } from "../src/ledger/ledger.js";
+import { Project, projectPaths } from "../src/ledger/project.js";
 import { recordSelfCheck } from "../src/ledger/selfcheck.js";
 import { closeDatabasesUnder } from "./open-databases.js";
 import type { Liveness, SessionProbe } from "../src/ledger/reconcile.js";
 
-const cleanups: (() => void)[] = [];
-afterEach(() => {
-  while (cleanups.length) cleanups.pop()!();
-});
+const cleanups: (() => void | Promise<void>)[] = [];
+afterEach(() => runCleanups(cleanups));
+
+/**
+ * Run and empty `list`, last registered first. Every cleanup runs even when one throws, so one
+ * failed close cannot leave the rest open; the first error is thrown once all have run.
+ */
+export async function runCleanups(list: (() => void | Promise<void>)[]): Promise<void> {
+  const errors: unknown[] = [];
+  while (list.length) {
+    try {
+      await list.pop()!();
+    } catch (err) {
+      errors.push(err);
+    }
+  }
+  if (errors.length) throw errors[0];
+}
+
+/**
+ * Run `fn` after the current test, pass or fail, before the folders made before it are removed
+ * (last registered runs first). For what a test starts: stop the supervisor, close the project.
+ */
+export function onCleanup(fn: () => void | Promise<void>): void {
+  cleanups.push(fn);
+}
 
 /**
  * A fresh folder, removed after the test. Its path is the one spelling the OS reports
@@ -32,6 +56,31 @@ export function tempDir(prefix = "orchid-test-"): string {
 export function removeDir(dir: string): void {
   closeDatabasesUnder(dir);
   rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
+/**
+ * A Project on `repo` (its ledger in `.orchid/`), closed after the test. Tests open their ledgers
+ * through these, so none is left for the folder cleanup to close (#178; test/setup-env.ts fails a
+ * test that leaves one open).
+ */
+export function testProject(repo: string, probe: SessionProbe = new FakeSessionProbe(), options: LedgerOptions = {}): Project {
+  const project = new Project(projectPaths(repo, {}), probe, options);
+  onCleanup(() => project.close());
+  return project;
+}
+
+/** A Ledger on `file`, closed after the test. */
+export function testLedger(file: string, options?: LedgerOptions): Ledger {
+  const ledger = new Ledger(file, options);
+  onCleanup(() => ledger.close());
+  return ledger;
+}
+
+/** A JobQueue on `file`, closed after the test. */
+export function testQueue(...args: ConstructorParameters<typeof JobQueue>): JobQueue {
+  const queue = new JobQueue(...args);
+  onCleanup(() => queue.close());
+  return queue;
 }
 
 export function git(cwd: string, ...args: string[]): string {

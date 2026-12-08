@@ -4,10 +4,9 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { identityFindings, identityGate, imageSize, previewPage } from "../../src/identity/identity.js";
 import { postImage } from "../../src/ledger/images.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { buildCatalog, formatCatalog } from "../../src/reuse/catalog.js";
 import { justify } from "../../src/reuse/guard.js";
-import { FakeSessionProbe, git, tempRepo } from "../helpers.js";
+import { git, tempRepo, testProject } from "../helpers.js";
 
 /** A 1×1 PNG, then patched to the given size in its header. */
 function png(width: number, height: number): Buffer {
@@ -31,7 +30,7 @@ function setup(identity: Partial<OrchidConfig["identity"]> = {}) {
   write(repo, "src/styles/tokens.css", ":root {\n  --brand-teal: #0aa;\n}\n");
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "chore: assets");
-  const p = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const p = testProject(repo);
   const config: OrchidConfig = {
     ...DEFAULT_CONFIG,
     reuse: { ...DEFAULT_CONFIG.reuse, catalog: ["src/**"], protected: ["src/assets/", "src/styles/"] },

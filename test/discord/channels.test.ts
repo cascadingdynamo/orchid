@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { CHANNELS_SETTING, ControlBot, DEFAULT_CHANNELS, ledgerChannelStore, setupChannels, type StoredChannels } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
-import { FakeSessionProbe, tempRepo } from "../helpers.js";
+import { Project } from "../../src/ledger/project.js";
+import { tempRepo, testProject } from "../helpers.js";
 
 const OWNER = "owner-1";
 const EXISTING = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity" };
 
 function project() {
-  return new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe());
+  return testProject(tempRepo());
 }
 
 async function start(client: FakeChatClient, p: Project, opts: { label?: string; category?: string | false } = {}) {

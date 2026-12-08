@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import Database from "../../src/db/sqlite.js";
 import { defaultJobsDbPath, JobQueue, type ProcessProbe } from "../../src/jobs/queue.js";
-import { tempDir } from "../helpers.js";
+import { tempDir, testQueue } from "../helpers.js";
 
 class FakeProbe implements ProcessProbe {
   dead = new Set<number>();
@@ -25,7 +25,7 @@ class FakeProbe implements ProcessProbe {
 }
 
 function queue(probe = new FakeProbe()) {
-  return { q: new JobQueue(path.join(tempDir(), "jobs.db"), { probe }), probe };
+  return { q: testQueue(path.join(tempDir(), "jobs.db"), { probe }), probe };
 }
 
 const job = (pid: number, extra: Partial<Parameters<JobQueue["enqueue"]>[0]> = {}) => ({
@@ -175,7 +175,7 @@ describe("JobQueue", () => {
     it("adds the new columns to a jobs.db made before them", () => {
       const file = path.join(tempDir(), "jobs.db");
       oldJobsDb(file);
-      const q = new JobQueue(file, { probe: new FakeProbe() });
+      const q = testQueue(file, { probe: new FakeProbe() });
       expect(q.peakMb("test")).toBeUndefined();
       expect(q.medians()).toEqual({ test: 1000 });
       recordPeak(q, "test", 700);
@@ -198,7 +198,7 @@ describe("JobQueue", () => {
         });
       const results = await Promise.all(Array.from({ length: 8 }, one));
       expect(results).toEqual(Array(8).fill("ok"));
-      const q = new JobQueue(file, { probe: new FakeProbe() });
+      const q = testQueue(file, { probe: new FakeProbe() });
       expect(q.peakMb("test")).toBeUndefined();
       q.close();
     }, 30_000);
@@ -215,7 +215,7 @@ describe("JobQueue", () => {
 
     it("on macOS waits only for minFreeMb, since its free memory leaves out the cache", () => {
       const probe = new FakeProbe();
-      const q = new JobQueue(path.join(tempDir(), "jobs.db"), { probe, platform: "darwin" });
+      const q = testQueue(path.join(tempDir(), "jobs.db"), { probe, platform: "darwin" });
       recordPeak(q, "test", 3000);
       const a = q.enqueue(job(101, { slots: 2 }));
       expect(q.tryAcquire(a)).toBe(true);

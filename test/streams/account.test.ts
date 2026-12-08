@@ -1,12 +1,11 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
-import { JobQueue, type ProcessProbe } from "../../src/jobs/queue.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
+import { type ProcessProbe } from "../../src/jobs/queue.js";
 import { Account, accountAllows, CLAIM_TTL_MS, fairShares, type ProjectClaim } from "../../src/streams/account.js";
 import { canOpen } from "../../src/streams/next.js";
 import { usageBudget } from "../../src/streams/usage.js";
-import { FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
+import { onCleanup, tempDir, tempRepo, testProject, testQueue } from "../helpers.js";
 
 const claim = (root: string, open: number, extra: Partial<ProjectClaim> = {}): ProjectClaim => ({ root, name: root, open, wanting: false, share: 1, priority: 0, maxStreams: 4, updated: "", ...extra });
 
@@ -42,9 +41,16 @@ describe("sharing the account's slots", () => {
   });
 });
 
+/** An account database closed after the test (#178). */
+function openAccount(file: string): Account {
+  const a = new Account(file);
+  onCleanup(() => a.close());
+  return a;
+}
+
 describe("the account database", () => {
   it("keeps readings, a reached limit and fresh claims", () => {
-    const a = new Account(path.join(tempDir(), "account.db"));
+    const a = openAccount(path.join(tempDir(), "account.db"));
     a.saveReading({ window: "seven_day", utilization: 0.4 });
     a.saveReading({ window: "seven_day", utilization: 0.6 });
     expect(a.readings()).toEqual([{ window: "seven_day", utilization: 0.6 }]);
@@ -60,10 +66,10 @@ describe("the account database", () => {
 
 describe("two projects on one account", () => {
   function projects(over: Partial<OrchidConfig> = {}) {
-    const account = new Account(path.join(tempDir(), "account.db"));
+    const account = openAccount(path.join(tempDir(), "account.db"));
     const make = () => {
       const root = tempRepo();
-      return { root, p: new Project(projectPaths(root, {}), new FakeSessionProbe()) };
+      return { root, p: testProject(root) };
     };
     const config: OrchidConfig = { ...DEFAULT_CONFIG, maxStreams: 4, lanes: {}, ...over };
     return { account, a: make(), b: make(), config };
@@ -89,7 +95,7 @@ describe("two projects on one account", () => {
     account.saveReading({ window: "seven_day", utilization: 0.95, resetsAt: now + 3 * 86_400_000, at: new Date(now).toISOString() } as never);
     expect(usageBudget(a.p.ledger, config, now, account)).toMatchObject({ level: "hard", cap: 0 });
     expect(usageBudget(a.p.ledger, config, now).level).toBe("ok");
-    const b = new Account(path.join(tempDir(), "b.db"));
+    const b = openAccount(path.join(tempDir(), "b.db"));
     b.setLimit(now + 3_600_000);
     expect(usageBudget(a.p.ledger, config, now, b)).toMatchObject({ level: "limited", cap: 0 });
   });
@@ -97,8 +103,8 @@ describe("two projects on one account", () => {
   it("shares one job queue, so two projects never run heavy jobs at once", () => {
     const probe: ProcessProbe = { startToken: (p) => `t${p}`, alive: () => true, killGroup: () => undefined, freeMb: () => 8000 };
     const file = path.join(tempDir(), "jobs.db");
-    const fromA = new JobQueue(file, { probe });
-    const fromB = new JobQueue(file, { probe });
+    const fromA = testQueue(file, { probe });
+    const fromB = testQueue(file, { probe });
     const heavy = (project: string, pid: number) => ({ pool: "heavy", slots: 1, kind: "build", project, command: "npm run build", cwd: project, pid });
     const a = fromA.enqueue(heavy("/other-project", 201));
     const b = fromB.enqueue(heavy("/orchid", 202));

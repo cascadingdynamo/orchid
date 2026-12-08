@@ -7,8 +7,7 @@ import { runCli } from "../../src/cli/app.js";
 import { addStreamWorktree } from "../../src/git/admin.js";
 import { checkWorktree } from "../../src/git/check-worktree.js";
 import { makePlace } from "../../src/git/daemon-git.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
-import { FakeSessionProbe, git, tempRepo } from "../helpers.js";
+import { git, tempRepo, testProject } from "../helpers.js";
 
 /** The agent's own git in its clone. */
 const agit = (place: string, ...args: string[]) => git(place, "-c", "user.name=a", "-c", "user.email=a@x", ...args).trim();
@@ -26,7 +25,7 @@ async function orchid(cwd: string, ...argv: string[]) {
 /** An agent's clone with a committed, an uncommitted (changed, tracked) and an untracked file. */
 function place() {
   const repo = tempRepo();
-  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const project = testProject(repo);
   const wt = addStreamWorktree(repo, "s1", "orchid/s1", "HEAD");
   writeFileSync(path.join(wt, "committed.txt"), "committed\n");
   writeFileSync(path.join(wt, "tracked.txt"), "v1\n");
@@ -80,7 +79,7 @@ describe("undo and restore of an agent's clone, end to end with real git", () =>
 
   it("snapshots a place right before Orchid makes it again, and keeps it when the snapshot fails", () => {
     const repo = tempRepo();
-    new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    testProject(repo);
     const v = checkWorktree(repo, "verify-T1", "HEAD");
     writeFileSync(path.join(v, "failing.test.js"), "only copy\n");
     expect(() => makePlace(repo, "checks", "verify-T1", { from: "HEAD", snapshot: () => { throw new Error("disk full"); } })).toThrow(/left as it is/);

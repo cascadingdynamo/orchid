@@ -1,14 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { asksToRunCommand, referencedQuestions } from "../../src/ledger/questions.js";
 import { ownerAction } from "../../src/ledger/owner-actions.js";
-import { FakeSessionProbe, tempRepo } from "../helpers.js";
+import { tempRepo, testProject } from "../helpers.js";
 
 function setup() {
   const repo = tempRepo();
-  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const project = testProject(repo);
   const run = async (argv: string[], env: NodeJS.ProcessEnv = {}) => {
     const out: string[] = [];
     const err: string[] = [];

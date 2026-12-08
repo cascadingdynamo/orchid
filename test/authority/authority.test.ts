@@ -7,7 +7,7 @@ import { servesOf } from "../../src/direction/record.js";
 import { admitAgentTask } from "../../src/direction/serves.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { ownerOverride } from "../../src/ledger/override.js";
-import { addWorktree, git, tempRepo } from "../helpers.js";
+import { addWorktree, git, tempRepo, testLedger } from "../helpers.js";
 
 const AGENT = { ORCHID_ROLE: "orchestrator" };
 const WORKER = { ORCHID_ROLE: "worker" };
@@ -18,7 +18,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) 
   const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t) });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
-const ledgerOf = (repo: string) => new Ledger(path.join(repo, ".orchid", "orchid.db"));
+const ledgerOf = (repo: string) => testLedger(path.join(repo, ".orchid", "orchid.db"));
 
 describe("who is calling", () => {
   it("is the owner only with no agent marker in the environment", () => {

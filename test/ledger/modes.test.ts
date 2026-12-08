@@ -6,14 +6,13 @@ import { BLOCK_BY_DEFAULT, OFF_BY_DEFAULT, WARN_BY_DEFAULT } from "../../src/con
 import { formatGatesReport, GATES, gatesReport, reviewSlotLines, streamPromotions } from "../../src/ledger/gates-report.js";
 import { readdirSync, readFileSync } from "node:fs";
 import { effectiveMode, setStreamMode, setTaskMode, streamMode } from "../../src/ledger/modes.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { buildBoard } from "../../src/streams/board.js";
 import path from "node:path";
-import { FakeSessionProbe, selfChecked, tempDir, tempRepo } from "../helpers.js";
+import { selfChecked, tempDir, tempRepo, testProject } from "../helpers.js";
 
 function setup(config: Partial<OrchidConfig> = {}) {
   const repo = tempRepo();
-  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const project = testProject(repo);
   const ledger = project.ledger;
   ledger.addStream({ id: "parser", lane: "feature" });
   const add = (id: string, risk?: "low" | "medium" | "high") => ledger.addTask({ id, title: id, stream_id: "parser", ...(risk ? { risk } : {}) });

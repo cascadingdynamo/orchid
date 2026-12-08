@@ -3,11 +3,10 @@ import { OWNER as OWNER_ACTOR } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { normalizeQuestion, recommendationLine, recommendationRates, tookRecommendation } from "../../src/ledger/questions.js";
 import { buildBoard } from "../../src/streams/board.js";
 import { loadConfig } from "../../src/config.js";
-import { FakeSessionProbe, tempRepo } from "../helpers.js";
+import { tempRepo, testProject } from "../helpers.js";
 
 const OWNER = "owner-1";
 const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-act" };
@@ -15,7 +14,7 @@ const NOW = Date.parse("2026-12-05T00:00:00Z");
 
 function setup() {
   const repo = tempRepo();
-  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const project = testProject(repo);
   const run = async (argv: string[]) => {
     const out: string[] = [];
     const err: string[] = [];

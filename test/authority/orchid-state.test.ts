@@ -12,7 +12,7 @@ import { restrictedTier } from "../../src/supervisor/restricted.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { isEditable } from "../../src/hooks/handlers.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
-import { addWorktree, bashPath, FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+import { addWorktree, bashPath, FakeSessionProbe, git, tempDir, tempRepo, testLedger } from "../helpers.js";
 
 // #117: the daemon's own state under .orchid/ (backup.git, run/, staging/, mirrors, the ledger,
 // the lock) is written by no agent through the Edit tools, not only through the shell.
@@ -239,7 +239,7 @@ describe("a path an agent names is stored as it was checked (#117 re-review)", (
     expect((await orchid(repo, ["stream", "open", "s"])).code).toBe(0);
     const r = await orchid(repo, ["stream", "update", "s", "--worktree", "l/../.."], AGENT);
     expect(r.code, r.err).toBe(0);
-    const stored = new Ledger(path.join(repo, ".orchid", "orchid.db")).getStream("s")?.worktree;
+    const stored = testLedger(path.join(repo, ".orchid", "orchid.db")).getStream("s")?.worktree;
     expect(stored).toBe(wt);
     expect(stored).not.toBe(real(path.dirname(repo)));
   });
@@ -248,7 +248,7 @@ describe("a path an agent names is stored as it was checked (#117 re-review)", (
     const repo = linkedRepo();
     const r = await orchid(repo, ["agent", "register", "--role", "worker", "--worktree", "l/../../../outside", "--json"], AGENT);
     expect(r.code, r.err).toBe(0);
-    const agent = new Ledger(path.join(repo, ".orchid", "orchid.db")).listAgents().at(-1);
+    const agent = testLedger(path.join(repo, ".orchid", "orchid.db")).listAgents().at(-1);
     expect(agent?.worktree_path).toBe(path.join(real(repo), "outside"));
   });
 });
