@@ -2,6 +2,7 @@ import { execFileSync, spawnSync, type ExecFileSyncOptions, type SpawnSyncOption
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { safeGitEnv } from "./safe.js";
+import { gitCredentialEnv } from "../forge/cli.js";
 import { real, tryReal } from "../authority/real-path.js";
 
 /**
@@ -332,8 +333,16 @@ function withoutLocation(args: string[]): string[] {
   return kept;
 }
 
-/** The args and env git aimed at `args`/`cwd` runs with. */
+/**
+ * The args and env git aimed at `args`/`cwd` runs with. Git that talks to a remote also gets the
+ * GitHub login from the forge helper (src/forge/cli.ts): Orchid's narrow token, when set.
+ */
 export function gitInvocation(args: string[], cwd: string | undefined, env: NodeJS.ProcessEnv | undefined): { args: string[]; env: NodeJS.ProcessEnv } {
+  const inv = placedInvocation(args, cwd, env);
+  return { args: inv.args, env: { ...inv.env, ...gitCredentialEnv(subcommand(inv.args), inv.env) } };
+}
+
+function placedInvocation(args: string[], cwd: string | undefined, env: NodeJS.ProcessEnv | undefined): { args: string[]; env: NodeJS.ProcessEnv } {
   const at = cwd ?? process.cwd();
   // Commands that use no repository of where they run (they name their own folder, or none).
   const sub = subcommand(args);

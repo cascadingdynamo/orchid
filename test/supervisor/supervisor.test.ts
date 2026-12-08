@@ -1,4 +1,5 @@
 import { setPaused } from "../../src/actors/index.js";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { OWNER } from "../../src/authority/index.js";
 import { describe, expect, it } from "vitest";
@@ -82,6 +83,25 @@ describe("Supervisor", () => {
       await allowed.supervisor.stop();
     } finally {
       delete process.env.ANTHROPIC_API_KEY;
+    }
+  });
+
+  it("never gives an agent session a GitHub login: not Orchid's narrow token, not the owner's (#80)", async () => {
+    const FAKE = "github_pat_FAKE_for_tests_only_supervisor";
+    const file = path.join(tempDir(), ".env");
+    writeFileSync(file, `ORCHID_GITHUB_TOKEN=${FAKE}\n`);
+    const vars = { ORCHID_ENV_FILE: file, ORCHID_GITHUB_TOKEN: FAKE, GH_TOKEN: FAKE, GITHUB_TOKEN: FAKE, GH_ENTERPRISE_TOKEN: FAKE, GITHUB_ENTERPRISE_TOKEN: FAKE };
+    Object.assign(process.env, vars);
+    try {
+      const t = setup();
+      await t.supervisor.start();
+      const env = t.runner.current!.options.env;
+      for (const k of ["ORCHID_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]) expect(env[k], k).toBeUndefined();
+      expect(Object.values(env).some((v) => v?.includes(FAKE))).toBe(false);
+      expect(JSON.stringify(t.runner.current!.options)).not.toContain(FAKE);
+      await t.supervisor.stop();
+    } finally {
+      for (const k of Object.keys(vars)) delete process.env[k];
     }
   });
 
