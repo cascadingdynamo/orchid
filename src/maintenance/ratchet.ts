@@ -8,7 +8,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
-import type { Ledger, Task } from "../ledger/ledger.js";
+import type { Ledger, Question, Task } from "../ledger/ledger.js";
+import { ownerAnswered } from "../authority/index.js";
 import {
   areaOf,
   emptyBaseline,
@@ -140,6 +141,59 @@ export function metricBlocks(config: OrchidConfig, metric: MetricName): boolean 
   return BEHAVIOURAL.has(metric) || config.health.blockVanity;
 }
 
+const ESCALATION = (task: string) => `ratchet.escalation:${task}`;
+export const escalationTag = (task: string) => `ratchet-escalation:${task}`;
+export const GRANT = "Grant an exception";
+
+/** What a ratchet escalation's "Grant an exception" authorizes: the findings its question named. */
+interface EscalationScope {
+  question: number;
+  findings: { metric: MetricName; scope: string; value: number }[];
+}
+
+/**
+ * A task failed its ratchets `failures` times: block it and ask the owner to re-plan, grant an
+ * exception, or drop it. The question names exactly what "Grant an exception" authorizes (the
+ * open findings of the task's last health check, at no worse than their values), so that answer
+ * covers the worker's `ratchet allow` for them afterwards (#285 F3). With no open finding to
+ * name, it authorizes nothing, and each exception asks as before.
+ */
+export function escalateRatchet(ledger: Ledger, task: Task, failures: number, reason: string): Question {
+  const named = (healthRecord(ledger, task.id)?.findings ?? []).filter((f) => !f.allowedBy);
+  const covers = named.length
+    ? ` "${GRANT}" records an exception, with the worker's reason, for: ${named.map(formatFinding).join("; ")}, at no worse than these values.`
+    : "";
+  const q = ledger.askQuestion({
+    agent_id: escalationTag(task.id),
+    kind: "choose",
+    text: `${task.id} failed its code-health ratchets ${failures} times: ${reason}${covers}`,
+    // No "Make it a spike": a spike explores an open question; it is not a way past production checks (#136).
+    options: ["Re-plan the task", GRANT, "Drop it"],
+    recommend: "Re-plan the task",
+    why: `It failed the same checks ${failures} times; a new approach is likelier to pass than another try.`,
+  });
+  const scope: EscalationScope = { question: q.id, findings: named.map((f) => ({ metric: f.metric, scope: f.scope, value: f.value })) };
+  ledger.setSetting(ESCALATION(task.id), named.length ? JSON.stringify(scope) : undefined);
+  return q;
+}
+
+/**
+ * The owner's "Grant an exception" on the task's escalation, when its question named this finding
+ * at this value or better: the question that authorizes the exception, else undefined.
+ */
+function grantedByEscalation(ledger: Ledger, task: string, finding: Finding): number | undefined {
+  const raw = ledger.getSetting(ESCALATION(task));
+  if (!raw) return undefined;
+  const scope = JSON.parse(raw) as EscalationScope;
+  const q = ledger.getQuestion(scope.question);
+  if (!q || !ownerAnswered(q) || q.answer !== GRANT) return undefined;
+  const noWorse = (named: number) => (finding.metric === "coverage" ? finding.value >= named : finding.value <= named);
+  const named = scope.findings.find((f) => f.metric === finding.metric && f.scope === finding.scope);
+  if (!named || !noWorse(named.value)) return undefined;
+  consumeAnswer(ledger, q);
+  return q.id;
+}
+
 function pending(ledger: Ledger): PendingException[] {
   return JSON.parse(ledger.getSetting(EXCEPTIONS) ?? "[]") as PendingException[];
 }
@@ -169,6 +223,14 @@ export function requestException(
     ledger.setSetting(EXCEPTIONS, JSON.stringify(list));
     ledger.logEvent("ratchet.exception", { ...entry, granted: true }, who.actor);
     return { granted: true, message: `Recorded the exception for ${input.metric} ${input.scope} with its reason (a warn-only metric, so the owner is not asked).` };
+  }
+  const escalation = who.owner ? undefined : grantedByEscalation(ledger, input.task, finding);
+  if (escalation !== undefined) {
+    entry.approved = `owner, question #${escalation} (${GRANT})`;
+    list.push(entry);
+    ledger.setSetting(EXCEPTIONS, JSON.stringify(list));
+    ledger.logEvent("ratchet.exception", { ...entry, granted: true }, who.actor);
+    return { granted: true, message: `Recorded the exception for ${input.metric} ${input.scope}: the owner granted it in question #${escalation}, which named it.` };
   }
   if (!who.owner) {
     const q = ledger.askQuestion({

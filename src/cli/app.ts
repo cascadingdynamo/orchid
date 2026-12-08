@@ -88,7 +88,7 @@ import { registerReleaseCommands } from "./release.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { withOrchidEnv } from "../setup/env.js";
 import type { Ask } from "../setup/wizard.js";
-import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
+import { escalateRatchet, escalationTag, healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
 import { shareArtifact } from "../ledger/artifacts.js";
 import { finishSpikeStream, findingLine, isSpikeTask, kindMix, requireKindChange, spikeBranches, SPIKE_FINDING, spikeNeverLands, spikeStreamEver } from "../streams/spike.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
@@ -589,16 +589,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // Ratchet refusals share the task's retry budget, then go to the owner, so an agent does not loop on a metric.
         const failures = ratchetFailures(p.ledger, id);
         deps.err(`Refused: ${result.reason} ${refusalAdvice(id, mode === "strict")} (${failures} of ${config.retryBudget} tries used.)`);
-        if (failures >= config.retryBudget && !p.ledger.listQuestions().some((q) => q.agent_id === `ratchet-escalation:${id}`)) {
-          const q = p.ledger.askQuestion({
-            agent_id: `ratchet-escalation:${id}`,
-            kind: "choose",
-            text: `${id} failed its code-health ratchets ${failures} times: ${result.reason}`,
-            // No "Make it a spike": a spike explores an open question; it is not a way past production checks (#136).
-            options: ["Re-plan the task", "Grant an exception", "Drop it"],
-            recommend: "Re-plan the task",
-            why: `It failed the same checks ${failures} times; a new approach is likelier to pass than another try.`,
-          });
+        if (failures >= config.retryBudget && !p.ledger.listQuestions().some((q) => q.agent_id === escalationTag(id))) {
+          const q = escalateRatchet(p.ledger, task, failures, result.reason ?? "");
           p.ledger.updateTask(id, { status: "blocked" });
           deps.err(`${id} is blocked and the owner is asked (question #${q.id}).`);
         }

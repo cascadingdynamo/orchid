@@ -104,7 +104,12 @@ When getting worse is right:
   no push, no PR and no merge, whoever asks (see "Spikes" in building-well.md).
 
 A refused ratchet counts toward the task's retry budget, and then the task comes to you. The
-reviewer flags gaming (`orchid task review <id> --verdict gaming`), which counts the same.
+reviewer flags gaming (`orchid task review <id> --verdict gaming`), which counts the same. That
+question offers Re-plan the task, Grant an exception and Drop it, and names what Grant an
+exception covers: the open findings of the task's last health check, at no worse than their
+values. Your Grant then covers the worker's `orchid ratchet allow` for those findings, so you are
+not asked a second time for the same exception. Anything it did not name (another file, a worse
+value, an escalation with no health check to name) asks as before.
 
 ## Maintenance
 

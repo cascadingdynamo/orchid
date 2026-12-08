@@ -52,6 +52,11 @@ reading would change the design. Routine, reversible choices inside the scope yo
 settle themselves, and they write down why in the plan, a stream note or an ADR. Inbox items wait
 for your Promote on their card; agents do not ask about them.
 
+An escalation is one card. When a task fails past its retry budget, or fails the same way three
+runs in a row, Orchid asks what next on the task's card; the diagnoser's root cause, asked with
+`--about heal:<task>`, replaces that card instead of adding a second one. An answer on an
+escalation also covers the action it named, and nothing more ([ratchets](quality.md#code-health-budgets-and-ratchets)).
+
 ## How you answer questions
 
 Agents choose only the kind of question; Orchid alone decides how it looks in #inbox, the

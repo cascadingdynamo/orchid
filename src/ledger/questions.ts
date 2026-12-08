@@ -326,6 +326,14 @@ export class RepeatRefused extends Error {
   }
 }
 
+/**
+ * Orchid's escalation cards that the diagnoser's report replaces (#285 F3): a task's heal card
+ * ("heal:T7"). No gate reads its answer (it goes to the orchestrator), so a report asked with the
+ * same subject updates it in place instead of adding a second card for the same escalation.
+ */
+const SHARED_CARDS = ["heal:"];
+const sharedCard = (subject: string | null) => !!subject && SHARED_CARDS.some((p) => subject.startsWith(p));
+
 /** "Changed since #7: ...": the asker says what changed since the answered question #7. */
 function changedSince(text: string): number[] {
   return [...text.matchAll(/\bchanged since #(\d+)\b/gi)].map((m) => Number(m[1]));
@@ -382,7 +390,7 @@ export function planAsk(q: Pick<NormalizedQuestion, "text" | "agent_id" | "subje
   }
   const open = existing.filter((x) => x.status === "open");
   if (q.subject) {
-    const same = open.find((x) => x.subject === q.subject && mine(x));
+    const same = open.find((x) => x.subject === q.subject && (mine(x) || sharedCard(x.subject)));
     if (same) return { do: "update", id: same.id, why: `it has the same subject (${q.subject})` };
   }
   // Orchid's own questions ("approval:T7", "supervisor") are keyed by their tag already, and

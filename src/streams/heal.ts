@@ -57,6 +57,8 @@ export function failedAttempts(ledger: Ledger, taskId: string): Agent[] {
     .filter((a) => (a.status === "stalled" || a.status === "failed" || a.status === "abandoned") && !NOT_A_FAILURE.test(a.last_summary ?? ""));
 }
 
+const HEAL_CHOICES = { options: ["Try again", "Drop it", "I'll look at it"], recommend: "I'll look at it" };
+
 /**
  * An agent stalled or failed. Put its task back at the front of the stream for a fresh agent,
  * or, once the retry budget is spent, block the task and ask the owner.
@@ -74,9 +76,10 @@ export function healAfterFailure(ledger: Ledger, config: OrchidConfig, agent: Ag
   if (attempts > config.retryBudget) {
     const q = ledger.askQuestion({
       agent_id: `heal:${task.id}`,
+      // The diagnoser's report updates this card (the same subject) instead of adding a second one.
+      subject: `heal:${task.id}`,
       text: `${task.id} (${task.title}) has failed ${attempts} times (latest: ${agent.id} ${why}). It is paused. What next?`,
-      options: ["Try again", "Drop it", "I'll look at it"],
-      recommend: "I'll look at it",
+      ...HEAL_CHOICES,
       why: `It failed ${attempts} times; another try without a change usually fails the same way.`,
     });
     ledger.transaction(() => {
@@ -128,9 +131,9 @@ export function checkRepeatedFailure(ledger: Ledger, config: OrchidConfig, run: 
   if (!task || task.status === "blocked") return { escalated: false };
   const q = ledger.askQuestion({
     agent_id: `heal:${task.id}`,
+    subject: `heal:${task.id}`,
     text: `${task.id} (${task.title}) failed the same way ${recent.length} runs in a row (\`${run.command}\`, log ${run.log_path}). It is paused. What next?`,
-    options: ["Try again", "Drop it", "I'll look at it"],
-    recommend: "I'll look at it",
+    ...HEAL_CHOICES,
     why: `It failed the same way ${recent.length} runs in a row, so retrying alone will not fix it.`,
   });
   ledger.transaction(() => {

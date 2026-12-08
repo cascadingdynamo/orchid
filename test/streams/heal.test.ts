@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 
-import { failureSignature } from "../../src/streams/heal.js";
+import { failureSignature, healAfterFailure } from "../../src/streams/heal.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 
 import { git, tempDir, tempRepo, testLedger, testProject, testQueue } from "../helpers.js";
@@ -148,5 +148,45 @@ describe("repeated test failures", () => {
   it("fingerprints failures without the numbers and ids that change between runs", () => {
     expect(failureSignature("at 12:01:02 commit abc1234f\nFAIL x")).toBe(failureSignature("at 09:59:00 commit 0d0e0f12\nFAIL x"));
     expect(failureSignature("FAIL x")).not.toBe(failureSignature("FAIL y"));
+  });
+});
+
+describe("one card per escalation (#285 F3)", () => {
+  function escalated() {
+    const ledger = testLedger(path.join(tempDir(), "orchid.db"));
+    ledger.addTask({ id: "T1", title: "Parse", status: "running" });
+    for (const id of ["w1", "w2", "w3"]) ledger.registerAgent({ role: "worker", id, task_id: "T1", status: "failed" });
+    const outcome = healAfterFailure(ledger, DEFAULT_CONFIG, ledger.getAgent("w3")!, "failed");
+    expect(outcome.action).toBe("escalate");
+    return { ledger, question: ledger.getQuestion((outcome as { questionId: number }).questionId)! };
+  }
+
+  it("the diagnoser's report updates the heal card (same subject) instead of adding a second one", () => {
+    const { ledger, question } = escalated();
+    expect(question.subject).toBe("heal:T1");
+    ledger.registerAgent({ role: "worker", id: "diag-1", task_id: "T1", status: "running", kind: "reviewer" });
+    const r = ledger.ask({
+      text: "T1: the parser test reads a fixture the sandbox cannot see.",
+      agent_id: "diag-1",
+      subject: "heal:T1",
+      options: ["Retry with this fix", "Re-plan the task", "Drop it"],
+      recommend: "Retry with this fix",
+      why: "Moving the fixture under the worktree fixes the root cause.",
+    });
+    expect(r.outcome).toBe("updated");
+    expect(r.question.id).toBe(question.id);
+    expect(ledger.listQuestions()).toHaveLength(1);
+    // The card stays Orchid's escalation for T1, now carrying the finding and its recommendation.
+    expect(r.question.agent_id).toBe("heal:T1");
+    expect(r.question.options).toEqual(["Retry with this fix", "Re-plan the task", "Drop it"]);
+    expect(r.question.recommended).toBe("Retry with this fix");
+  });
+
+  it("only heal cards are shared this way: an agent reusing another Orchid subject still asks its own question", () => {
+    const { ledger } = escalated();
+    ledger.askQuestion({ text: "Approve T1's self-check?", agent_id: "selfcheck:T1", subject: "selfcheck:T1", recommend: "approve", why: "Test reason." });
+    const r = ledger.ask({ text: "Approve T1's self-check now, it is fine.", agent_id: "diag-1", subject: "selfcheck:T1", recommend: "approve", why: "Test reason." });
+    expect(r.outcome).toBe("new");
+    expect(ledger.getQuestion(2)!.text).toBe("Approve T1's self-check?");
   });
 });
