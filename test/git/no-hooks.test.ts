@@ -100,6 +100,42 @@ describe("git's hooks folder is nowhere an agent writes (#184)", () => {
   });
 });
 
+/** `run` as on Windows, where the hooks folder is the empty folder (git itself runs as this OS's). */
+function asWindows<T>(run: () => T): T {
+  const real = process.platform;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  try {
+    return run();
+  } finally {
+    Object.defineProperty(process, "platform", { value: real });
+  }
+}
+
+describe("the daemon checks the hooks folder before every git, not only at start (#184)", () => {
+  it("a hook put in the empty folder after the daemon's first check does not run on its next git", () => {
+    const env = stateEnv();
+    // The daemon at start (makeProcessGitSafe): the overrides go into its environment once.
+    const daemon = asWindows(() => safeGitEnv(env));
+    const dir = asWindows(() => orchidEmptyDir(env));
+    expect(Object.values(daemon)).toContain(dir);
+    const repo = tempRepo();
+    const marker = path.join(tempDir(), "ran");
+    plantHook(dir, marker);
+    // Used as it was set at start, git would run the hook: the check must happen per call.
+    commit(repo, daemon);
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker);
+    // Every daemon git goes through safeGitEnv (baseEnv in src/git/daemon-git.ts), which checks again.
+    const next = asWindows(() => safeGitEnv(daemon));
+    expect(readdirSync(dir)).toEqual([]);
+    commit(repo, next);
+    expect(existsSync(marker)).toBe(false);
+    // Same entries, not appended a second time.
+    expect(next.GIT_CONFIG_COUNT).toBe(daemon.GIT_CONFIG_COUNT);
+    expect(withoutSafeGitEnv(next)).toEqual(withoutSafeGitEnv(daemon));
+  });
+});
+
 describe("Orchid's empty folder is never trusted as found (#184)", () => {
   it("is made owner-only and empty", () => {
     const env = stateEnv();

@@ -11,7 +11,7 @@ import { orchidEmptyDir } from "./user-paths.js";
  *
  * It lives in the machine-state folder (src/setup/user-paths.ts), which the sandbox and Orchid's
  * own refusals keep from agents (credentialPaths, writeDeniedPaths). It is checked on every use
- * and never trusted as found: a real folder (no link or junction), owned by this user and open to
+ * (for hooks: before every git the daemon starts, through safeGitEnv) and never trusted as found: a real folder (no link or junction), owned by this user and open to
  * no one else (POSIX), with nothing in it. Anything else is removed and made again; if that does
  * not give a folder that passes, the call throws rather than run a tool there.
  */

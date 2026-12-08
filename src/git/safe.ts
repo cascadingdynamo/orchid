@@ -64,9 +64,24 @@ function dropConfig(env: NodeJS.ProcessEnv, marker: string, count: number): Node
   return out;
 }
 
-/** `env` with the overrides appended after any the owner set themselves. */
+/**
+ * `env` with the overrides appended after any the owner set themselves. Every git the daemon
+ * starts comes through here (baseEnv in src/git/daemon-git.ts), so the values are worked out on
+ * every call, also when `env` already carries them (the daemon's own environment, set at start by
+ * makeProcessGitSafe): on Windows that checks the empty hooks folder again before each git, so a
+ * hook put there after the last check is removed before git can run it (#184).
+ */
 export function safeGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return appendConfig(env, BASE_VAR, SAFE_GIT_CONFIG.map(([key, value]) => [key, value(env)]));
+  const pairs: [string, string][] = SAFE_GIT_CONFIG.map(([key, value]) => [key, value(env)]);
+  if (env[BASE_VAR] === undefined) return appendConfig(env, BASE_VAR, pairs);
+  const base = Number(env[BASE_VAR]) || 0;
+  const out: NodeJS.ProcessEnv = { ...env };
+  pairs.forEach(([key, value], i) => {
+    out[`GIT_CONFIG_KEY_${base + i}`] = key;
+    out[`GIT_CONFIG_VALUE_${base + i}`] = value;
+  });
+  out.GIT_CONFIG_COUNT = String(Math.max(Number(env.GIT_CONFIG_COUNT) || 0, base + pairs.length));
+  return out;
 }
 
 /** `env` as it was before `safeGitEnv`: for agent sessions, whose own git keeps its hooks. */
