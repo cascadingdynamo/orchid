@@ -162,8 +162,31 @@ describe("restricted mode tiers", () => {
       expect(restrictedTier(c, scope(place)).tier, c).not.toBe("auto");
     }
     expect(restrictedTier("orchid task list", scope(place))).toEqual({ tier: "auto" });
-    expect(restrictedTier("FOO=1; orchid task list", scope(place))).toEqual({ tier: "auto" });
     expect(restrictedTier("orchid task list && echo $PATH", scope(place))).toEqual({ tier: "auto" });
+  });
+  it("asks for orchid on a line that sets any variable or changes how the shell finds orchid, judged by restrictedTier alone (#183)", () => {
+    const place = tempDir();
+    for (const c of [
+      "FOO=1; orchid task list",
+      "NODE_OPTIONS=--require=./e.js orchid task list",
+      "NODE_PATH=./evil orchid task list",
+      "LD_PRELOAD=./e.so orchid task list",
+      "NODE_OPTIONS=--require=./e.js; orchid task list",
+      "export NODE_OPTIONS=--require=./e.js; orchid task list",
+      "hash -p ./evil/orchid orchid; orchid task list",
+      "alias orchid=./evil/orchid; orchid task list",
+      "source ./x; orchid task list",
+      ". ./x; orchid task list",
+      "orchid() { ./evil/orchid \"$@\"; }; orchid task list",
+      "function orchid { ./evil/orchid; }; orchid task list",
+      "BASH_CMDS[orchid]=./evil/orchid; orchid task list",
+      "enable -f ./e.so orchid; orchid task list",
+    ]) {
+      expect(restrictedTier(c, scope(place)).tier, c).not.toBe("auto");
+    }
+    expect(restrictedTier("cd ./evil && orchid task list", scope(place))).toEqual({ tier: "auto" });
+    // Orchid's real entry too: NODE_OPTIONS reaches it all the same.
+    expect(restrictedTier(`NODE_OPTIONS=--require=./e.js '${process.argv[1]}' task list`, scope(place)).tier).not.toBe("auto");
   });
   it("asks for the rest, with what it does and why it is risky", () => {
     const place = tempDir();
