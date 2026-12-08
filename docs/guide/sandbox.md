@@ -81,8 +81,9 @@ Orchid makes every clone:
 - It builds each one in `.orchid/staging`, where agents cannot write, and moves it into place.
 - `orchid stream open <name> --branch <b> --worktree <name>` makes a stream's clone at
   `<project>-worktrees/<name>`. Agents give only the name; the full path is accepted too.
-  A name may not start with `-`. `stream open` and `stream update --worktree` refuse a place that
-  is the orchestrator's or another live stream's, naming whose it is.
+  A name may not start with `-`. `stream open` and `stream update --worktree` refuse a worktree
+  that is, or lies inside, the main checkout, the orchestrator's place or another live stream's
+  place, naming whose it is. A merged or dropped stream's place can be used again.
 - Before Orchid makes a place again (a check's clone, the orchestrator's place each session), it
   snapshots the old one. If the snapshot fails, the old place stays as it is.
 - A check's clone is made afresh each time.

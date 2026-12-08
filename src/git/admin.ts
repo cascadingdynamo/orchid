@@ -76,16 +76,28 @@ export function ensureOrchestratorPlace(root: string, base: string, remote: stri
 }
 
 /**
- * The place name in `dir`, which must be `<project>-worktrees/<name>`, and not the orchestrator's
- * place or that of another stream in `others` (live streams); else why not.
+ * Why `dir` cannot be a stream's worktree: it is, or lies inside, the main checkout, the
+ * orchestrator's place, or the place of another stream in `others` (live streams). Links followed.
  */
+export function placeTaken(root: string, dir: string, others: { id: string; worktree: string | null }[] = []): string | undefined {
+  const d = realOr(dir);
+  const within = (p: string) => {
+    const r = realOr(p);
+    return d === r || d.startsWith(r + path.sep);
+  };
+  if (within(root)) return `${dir} is in the main checkout ${root}`;
+  if (within(orchestratorPlace(root))) return `${dir} is in the orchestrator's place`;
+  const owner = others.find((s) => s.worktree && within(s.worktree));
+  if (owner) return `${dir} is in stream ${owner.id}'s place`;
+  return undefined;
+}
+
+/** The place name in `dir`, which must be `<project>-worktrees/<name>` and not taken (placeTaken); else why not. */
 export function streamPlaceName(root: string, dir: string, others: { id: string; worktree: string | null }[] = []): { name: string } | { problem: string } {
   const name = path.basename(dir);
-  const inArea = path.resolve(path.dirname(dir)) === path.resolve(worktreesRoot(root));
-  if (inArea && name === ORCHESTRATOR_DIR) return { problem: `${dir} is the orchestrator's place` };
-  const owner = others.find((s) => s.worktree && realOr(s.worktree) === realOr(dir));
-  if (owner) return { problem: `${dir} is stream ${owner.id}'s place` };
-  if (!inArea || !PLACE_NAME.test(name)) return { problem: `a stream's worktree is ${worktreesRoot(root)}/<name>, with a name of letters, digits, ".", "-" and "_" (not starting with "-"); Orchid makes it` };
+  const taken = placeTaken(root, dir, others);
+  if (taken) return { problem: taken };
+  if (path.resolve(path.dirname(dir)) !== path.resolve(worktreesRoot(root)) || !PLACE_NAME.test(name)) return { problem: `a stream's worktree is ${worktreesRoot(root)}/<name>, with a name of letters, digits, ".", "-" and "_" (not starting with "-"); Orchid makes it` };
   return { name };
 }
 

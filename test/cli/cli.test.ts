@@ -173,4 +173,36 @@ describe("orchid CLI", () => {
     // A stream's own place is not someone else's.
     expect((await orchid(repo, "stream", "update", "s1", "--worktree", path.join(places, "s1"))).code).toBe(0);
   });
+  it("stream open and update refuse a worktree inside another stream's place, the orchestrator's, or the main checkout", async () => {
+    const repo = tempRepo();
+    const places = `${repo}-worktrees`;
+    expect((await orchid(repo, "stream", "open", "s1", "--branch", "feat1", "--worktree", "s1")).code).toBe(0);
+    mkdirSync(path.join(places, "s1", "sub"), { recursive: true });
+    mkdirSync(path.join(places, ".orchestrator", "sub"), { recursive: true });
+    mkdirSync(path.join(repo, "sub"), { recursive: true });
+    const cases: [string, RegExp][] = [
+      [path.join(places, "s1", "sub"), /stream s1's/],
+      [path.join(places, ".orchestrator", "sub"), /orchestrator's/],
+      [repo, /main checkout/],
+      [path.join(repo, "sub"), /main checkout/],
+    ];
+    for (const [dir, why] of cases) {
+      const opened = await orchid(repo, "stream", "open", "s9", "--worktree", dir);
+      expect(opened.code, dir).toBe(1);
+      expect(opened.err).toMatch(why);
+    }
+    expect((await orchid(repo, "stream", "open", "s2")).code).toBe(0);
+    for (const [dir, why] of cases) {
+      const updated = await orchid(repo, "stream", "update", "s2", "--worktree", dir);
+      expect(updated.code, dir).toBe(1);
+      expect(updated.err).toMatch(why);
+    }
+    const streams = JSON.parse((await orchid(repo, "stream", "list", "--json")).out) as { id: string; worktree: string | null }[];
+    expect(streams.map((s) => s.id).sort()).toEqual(["s1", "s2"]);
+    expect(streams.find((s) => s.id === "s2")?.worktree ?? null).toBeNull();
+    // An unrelated worktree outside the project, and a stream's own place, are fine.
+    const outside = addWorktree(repo, "wt-outside");
+    expect((await orchid(repo, "stream", "update", "s2", "--worktree", outside)).code).toBe(0);
+    expect((await orchid(repo, "stream", "update", "s1", "--worktree", path.join(places, "s1"))).code).toBe(0);
+  });
 });
