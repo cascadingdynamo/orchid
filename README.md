@@ -110,6 +110,9 @@ npm run typecheck
 orchid docs check      # these docs against the code
 ```
 
+[Measuring Orchid as a harness](docs/measurements/README.md): the task fixtures with hidden
+tests, and the protocol for comparing Orchid with a plain Claude Code session.
+
 The ledger is `.orchid/orchid.db` under the main worktree, shared by every worktree, and
 `.orchid/STATE.md` is regenerated on every write. Rules for working on Orchid are in
 [CLAUDE.md](CLAUDE.md).
