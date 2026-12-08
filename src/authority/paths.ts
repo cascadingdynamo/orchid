@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import path from "node:path";
 /** The agents the protected paths hold for. */
 type AgentKind = "orchestrator" | "worker";
@@ -29,20 +29,38 @@ export const AGENT_STATE = [".orchid/plans/", ".orchid/streams/", ".orchid/skill
 export const PURPOSE_START = "<!-- orchid:purpose";
 export const PURPOSE_END = "<!-- /orchid:purpose -->";
 
-/** `p` with `..` and every symlink resolved: the nearest existing ancestor's real path, plus the rest. */
-function real(p: string): string {
-  let dir = path.resolve(p);
-  const rest: string[] = [];
-  for (;;) {
-    try {
-      return path.join(realpathSync(dir), ...rest);
-    } catch {
-      const up = path.dirname(dir);
-      if (up === dir) return path.resolve(p);
-      rest.unshift(path.basename(dir));
-      dir = up;
+/**
+ * `p` with `..` and every symlink resolved, also where the path does not exist yet: each component
+ * that is a symlink is followed (a dangling one too, to where it points), and the components past
+ * the last existing one are kept as written. Gives up after 40 links (a loop) and returns `p`
+ * resolved as far as it got.
+ */
+export function real(p: string): string {
+  const todo = path.resolve(p).split(path.sep).filter(Boolean);
+  let done = path.parse(path.resolve(p)).root;
+  let hops = 0;
+  while (todo.length) {
+    const part = todo.shift() as string;
+    if (part === "..") {
+      done = path.dirname(done);
+      continue;
     }
+    const next = path.join(done, part);
+    let link: string | undefined;
+    try {
+      if (lstatSync(next).isSymbolicLink()) link = readlinkSync(next);
+    } catch {
+      link = undefined;
+    }
+    if (link === undefined || ++hops > 40) {
+      done = next;
+      continue;
+    }
+    const target = path.resolve(done, link);
+    todo.unshift(...target.split(path.sep).filter(Boolean));
+    done = path.parse(target).root;
   }
+  return done;
 }
 
 function inside(dir: string, file: string): string | undefined {

@@ -128,9 +128,10 @@ These are refused before they run, for the orchestrator and workers alike:
   `git pull --ff-only`.
 - A PR that changes a protected file landing without you: auto-land, `orchid stream merge` and
   `orchid stream pr` look at the branch's diff, and a change to `.claude/settings*.json`, the owner
-  keys of orchid.config.json, the purpose, git's config or the ledger asks you once per PR (again
-  only if those changes differ), with the diff summary and Reject recommended. It lands only on
-  your yes.
+  keys of orchid.config.json, the purpose, git's config, the ledger or any file under `.orchid/`
+  outside `.orchid/plans/`, `.orchid/streams/`, `.orchid/skills/drafts/` and
+  `.orchid/decisions/drafts/` asks you once per PR (again only if those changes differ), with the
+  diff summary and Reject recommended. It lands only on your yes.
 
 ## What is detected and put back
 

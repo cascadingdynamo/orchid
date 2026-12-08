@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { shellWriteProblem } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { isEditable } from "../../src/hooks/handlers.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { addWorktree, tempRepo } from "../helpers.js";
 
@@ -56,5 +57,38 @@ describe("Orchid's daemon-owned state is protected from every agent's edits", ()
   it("the default and template orchestratorEditable no longer name all of .orchid/", () => {
     expect(DEFAULT_CONFIG.orchestratorEditable).not.toContain(".orchid/");
     expect(DEFAULT_CONFIG.orchestratorEditable).toContain(".orchid/plans/");
+  });
+});
+
+describe("symlinks are followed before a path is judged (#117 review)", () => {
+  it("a dangling symlink in plans/ that points at the ledger is refused", () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    symlinkSync("../orchid.db", path.join(repo, ".orchid", "plans", "db"));
+    symlinkSync("../backup.git/new", path.join(repo, ".orchid", "plans", "gone"));
+    const asOrchestrator = (file: string) => decidePermission("Write", { file_path: path.join(repo, file), content: "x" }, { root: repo }, DEFAULT_CONFIG);
+    expect(asOrchestrator(".orchid/plans/db")).toMatchObject({ allow: false });
+    expect(asOrchestrator(".orchid/plans/gone/x")).toMatchObject({ allow: false });
+  });
+
+  it("a symlink loop does not hang and stays where it was written", () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    symlinkSync("b", path.join(repo, ".orchid", "plans", "a"));
+    symlinkSync("a", path.join(repo, ".orchid", "plans", "b"));
+    expect(decidePermission("Write", { file_path: path.join(repo, ".orchid/plans/a/x"), content: "x" }, { root: repo }, DEFAULT_CONFIG)).toBeDefined();
+  });
+
+  it("isEditable judges the resolved path: a plans/ symlink into src/ is not editable", () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    mkdirSync(path.join(repo, "src"), { recursive: true });
+    symlinkSync(path.join(repo, "src"), path.join(repo, ".orchid", "plans", "tosrc"));
+    const allowed = DEFAULT_CONFIG.orchestratorEditable;
+    expect(isEditable(path.join(repo, ".orchid/plans/tosrc/a.ts"), repo, allowed)).toBe(false);
+    expect(isEditable(".orchid/plans/tosrc/new/a.ts", repo, allowed)).toBe(false);
+    expect(isEditable(path.join(repo, ".orchid/plans/T1.md"), repo, allowed)).toBe(true);
+    expect(isEditable("docs/a.md", repo, allowed)).toBe(true);
+    expect(isEditable(path.join(repo, "src/a.ts"), repo, allowed)).toBe(false);
   });
 });
