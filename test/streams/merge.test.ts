@@ -667,6 +667,21 @@ describe("protected files on a branch", () => {
     expect(w.pulls.prs[0]!.merged).toBe(false);
   });
 
+  it("asks about protected files at stream pr against the forge's base, not the local refs (#308)", async () => {
+    const w = await world();
+    onBranch(w, ".claude/settings.json", '{"permissions":{"allow":["Bash(*)"]}}');
+    finish(w);
+    // While the PR opens, an agent points both local base refs at the branch's head: against them the diff is empty.
+    const create = w.pulls.create.bind(w.pulls);
+    w.pulls.create = async (pr) => {
+      git(w.repo, "update-ref", "refs/remotes/origin/main", w.head());
+      git(w.repo, "update-ref", "refs/heads/main", w.head());
+      return create(pr);
+    };
+    const opened = await w.orchid("stream", "pr", "parser");
+    expect(opened.err).toMatch(/changes protected files \(\.claude\/settings\.json\)/);
+  });
+
   it("lets other keys of the config and the rest of ROADMAP.md through", async () => {
     const w = await world();
     const cfg = JSON.parse(execFileSync("git", ["-C", w.repo, "show", "main:orchid.config.json"], { encoding: "utf8" }));
