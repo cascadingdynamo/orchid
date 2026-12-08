@@ -206,7 +206,7 @@ function notRewritable(file: string, fd: number, platform: NodeJS.Platform, agai
  * lines, which every reader of these files ignores. A crash inside the one write can leave part of
  * the new body over the old, and a reader during it can see the same: the price of not renaming,
  * which would unhide the file from running sandboxes. Readers go through readPrivateFile, which
- * reads until two reads agree, and keep what they had when a file still does not parse
+ * reads until two reads agree or says "changing", and keep what they had when a file does not parse
  * (docs/decisions/2026-12-08-private-files-one-folder-for-both-sides.md).
  *
  * With `ifAbsent`, a file that is there is left untouched and nothing is written.
@@ -246,8 +246,15 @@ export function writePrivateFile(file: string, body: string, o: PrivateFileOptio
   }
 }
 
-/** What readPrivateFile found: nothing there, something Orchid must not read (with why), or the text. */
-export type PrivateRead = { state: "none" } | { state: "bad"; reason: string } | { state: "ok"; text: string };
+/**
+ * What readPrivateFile found: nothing there; something Orchid must not read (with why); a file being
+ * rewritten that never read the same twice ("changing": read it again later, never use a torn mix);
+ * or the text.
+ */
+export type PrivateRead = { state: "none" } | { state: "bad"; reason: string } | { state: "changing"; reason: string } | { state: "ok"; text: string };
+
+/** How many reads after the first readPrivateFile makes for two that agree. */
+const READ_TRIES = 5;
 
 /** All of the open file's bytes, read from the start. */
 function readAll(fd: number): string {
@@ -269,9 +276,11 @@ function readAll(fd: number): string {
  * regular file (fstat on the descriptor read, so nothing swapped in is trusted); `check` may
  * refuse more (the running-dir record's owner and mode). Files are rewritten in place
  * (writePrivateFile), so a read during a write can see part of each body: it reads again until two
- * reads agree (a few tries). A caller whose text still does not parse keeps what it had.
+ * reads in a row agree, up to READ_TRIES more, and else says "changing". Every caller treats that
+ * as unreadable for now and reads again later; a caller whose text does not parse keeps what it had.
+ * `readAll` stands in for reading the open file (tests).
  */
-export function readPrivateFile(file: string, o: { check?: (st: Stats) => string | undefined } = {}): PrivateRead {
+export function readPrivateFile(file: string, o: { check?: (st: Stats) => string | undefined; readAll?: (fd: number) => string } = {}): PrivateRead {
   if (!NOFOLLOW) {
     try {
       if (lstatSync(file).isSymbolicLink()) return { state: "bad", reason: `${file} is a symlink` };
@@ -294,13 +303,14 @@ export function readPrivateFile(file: string, o: { check?: (st: Stats) => string
     if (!st.isFile()) return { state: "bad", reason: `${file} is ${kindOf(st)}, not a regular file` };
     const bad = o.check?.(st);
     if (bad) return { state: "bad", reason: bad };
-    let text = readAll(fd);
-    for (let tries = 0; tries < 5; tries++) {
-      const again = readAll(fd);
-      if (again === text) break;
+    const read = o.readAll ?? readAll;
+    let text = read(fd);
+    for (let tries = 0; tries < READ_TRIES; tries++) {
+      const again = read(fd);
+      if (again === text) return { state: "ok", text };
       text = again;
     }
-    return { state: "ok", text };
+    return { state: "changing", reason: `${file} is being rewritten: ${READ_TRIES + 1} reads in a row differed` };
   } catch (e) {
     return { state: "bad", reason: `${file} cannot be read (${(e as NodeJS.ErrnoException).code ?? (e as Error).message})` };
   } finally {

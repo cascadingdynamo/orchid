@@ -253,6 +253,16 @@ describe.runIf(posix)("writePrivateFile on Linux and macOS", () => {
     symlinkSync(file, link);
     expect(readPrivateFile(link)).toMatchObject({ state: "bad", reason: expect.stringMatching(/symlink/) });
   });
+
+  // #303 review, round 4 (N3): a file that never reads the same twice is "changing", never a torn mix.
+  it("says changing when no two reads agree, and takes the text once two do", () => {
+    const file = path.join(tempDir(), "f");
+    writePrivateFile(file, "A=1\n");
+    let n = 0;
+    expect(readPrivateFile(file, { readAll: () => `A=${n++}\n` })).toEqual({ state: "changing", reason: expect.stringContaining(file) });
+    const reads = ["A=torn", "A=2\n", "A=2\n"];
+    expect(readPrivateFile(file, { readAll: () => reads.shift() ?? "A=2\n" })).toEqual({ state: "ok", text: "A=2\n" });
+  });
 });
 
 // #303 review: ORCHID_ENV_FILE in a folder of the owner's own (home, a projects folder) must not

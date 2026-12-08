@@ -91,10 +91,11 @@ function notYoursAlone(p: string, st: Stats, kind: "file" | "folder", uid: numbe
  * without waiting on a named pipe, and checked with fstat on that descriptor, so a file swapped in
  * between a check and the read is never the one trusted.
  */
-function readRecordFile(file: string, uid: number | undefined): { text: string } | { state: "none" } | { state: "untrusted"; reason: string } {
+function readRecordFile(file: string, uid: number | undefined): { state: "read"; text: string } | { state: "none" } | { state: "changing" } | { state: "untrusted"; reason: string } {
   const read = readPrivateFile(file, { check: (st) => notYoursAlone(file, st, "file", uid) });
-  if (read.state === "ok") return { text: read.text };
+  if (read.state === "ok") return { state: "read", text: read.text };
   if (read.state === "none") return read;
+  if (read.state === "changing") return { state: "changing" };
   return { state: "untrusted", reason: read.reason };
 }
 
@@ -118,7 +119,13 @@ export function readRunningRecord(home: string = os.homedir(), o: RunningRecordO
   // written, so a record that does not parse is read again a few times before it counts as not Orchid's.
   for (let tries = 0; ; tries++) {
     const read = readRecordFile(file, uid);
-    if (!("text" in read)) return read;
+    if (read.state === "none" || read.state === "untrusted") return read;
+    // Being rewritten as it was read: read again, as for a record that does not parse.
+    if (read.state === "changing") {
+      if (tries >= 3) return { state: "untrusted", reason: `${file} was being rewritten each time Orchid read it` };
+      pause(20);
+      continue;
+    }
     try {
       rec = JSON.parse(read.text) as Partial<RunningRecord>;
       break;

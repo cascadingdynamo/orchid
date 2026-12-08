@@ -84,6 +84,8 @@ export function readEnvFile(file: string): Record<string, string> {
   const read = readPrivateFile(file);
   if (read.state === "none") return {};
   if (read.state === "bad") throw new Error(`${read.reason}. Orchid reads its secrets only from a regular file of yours. Move it out of the way, then run \`orchid setup\` to save them again.`);
+  // Never a torn mix of two bodies: this read fails, and the next one (the next forge call, the next start) reads it again.
+  if (read.state === "changing") throw new Error(`${read.reason}; Orchid did not use it. Try again in a moment.`);
   return parseEnv(read.text);
 }
 
