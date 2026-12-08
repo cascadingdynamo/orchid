@@ -21,7 +21,7 @@ afterEach(async () => {
 
 async function project() {
   const repo = tempRepo();
-  const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs: new JobQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }));
+  const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs: new JobQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }), { sharedClaims: true });
   servers.push(server);
   const agent = async (argv: string[], cwd = repo) => {
     const out: string[] = [];
