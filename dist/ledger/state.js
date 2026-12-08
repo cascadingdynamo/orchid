@@ -1,6 +1,7 @@
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { TERMINAL_AGENT_STATUSES } from "./schema.js";
+import { historyLine, moreLine } from "./context.js";
 const cell = (value) => value === null || value === undefined || value === "" ? "" : String(value).replace(/\|/g, "\\|").replace(/\n/g, " ");
 function table(headers, rows) {
     const lines = [`| ${headers.join(" | ")} |`, `|${headers.map(() => "---").join("|")}|`];
@@ -23,10 +24,10 @@ export function renderStateMarkdown(s) {
     out.push("# Orchid state", "");
     out.push(`Generated ${s.generatedAt} from .orchid/orchid.db. Do not edit; run \`orchid status\` to refresh.`, "");
     const active = s.showAll ? s.agents : s.agents.filter((a) => !TERMINAL_AGENT_STATUSES.includes(a.status));
-    const finished = s.agents.length - active.length;
+    const finished = s.showAll ? 0 : (s.finishedAgents ?? s.agents.length - active.length);
     out.push("## Agents", "");
     if (active.length === 0) {
-        out.push(s.agents.length ? "No active agents." : "No agents.");
+        out.push(s.agents.length || finished ? "No active agents." : "No agents.");
     }
     else {
         out.push(table(["id", "role", "status", "task", "branch", "worktree", "updated", "last summary"], active.map((a) => [a.id, a.role, a.status, a.task_id, a.branch, a.worktree_path, a.updated_at, a.last_summary])));
@@ -36,11 +37,15 @@ export function renderStateMarkdown(s) {
     out.push("");
     out.push("## Tasks", "");
     if (s.tasks.length === 0) {
-        out.push("No tasks.");
+        out.push(s.history && (s.history.done || s.history.dropped) ? "No unfinished tasks." : "No tasks.");
     }
     else {
         out.push(table(["id", "status", "title", "owner", "depends on", "roadmap"], s.tasks.map((t) => [t.id, s.labels?.[t.id] ?? (t.status === "done" ? "built" : t.status), t.title, t.owner_agent, t.depends_on.join(", "), t.roadmap_ref])));
     }
+    const more = s.hiddenTasks && moreLine(s.hiddenTasks);
+    const history = s.history && historyLine(s.history);
+    if (more || history)
+        out.push("", ...[more, history].filter((l) => !!l));
     out.push("");
     if (s.warnings)
         out.push(`${s.warnings} \`orchid warn list --open\` lists them.`, "");
