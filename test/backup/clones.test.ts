@@ -31,6 +31,32 @@ describe("snapshots of agents' clones", () => {
     expect(existsSync(proof)).toBe(false);
   });
 
+  it("a restore push runs no gc or maintenance program the clone's config names (PR #283 review)", () => {
+    const root = tempRepo();
+    const place = path.join(worktreesRoot(root), "g1");
+    addStreamWorktree(root, "g1", "orchid/g1", "HEAD");
+    writeFileSync(path.join(place, "a.txt"), "one\n");
+    agentGit(place, "add", "a.txt");
+    agentGit(place, "commit", "-qm", "original");
+    const original = agentGit(place, "rev-parse", "HEAD").trim();
+    backupNow(root, place);
+    agentGit(place, "reset", "-q", "--hard", "HEAD~1");
+    agentGit(place, "reflog", "expire", "--expire=now", "--all");
+    agentGit(place, "gc", "-q", "--prune=now");
+    const proof = path.join(tempDir(), "ran");
+    const hook = path.join(tempDir(), "hook");
+    writeFileSync(hook, `#!/bin/sh\necho ran >> ${proof}\n`, { mode: 0o755 });
+    // As an agent could write it: every auto gc and maintenance on, each with a program to run.
+    for (const [k, v] of [["gc.auto", "1"], ["gc.autoPackLimit", "1"], ["gc.autoDetach", "false"], ["gc.recentObjectsHook", hook], ["gc.pruneExpire", "now"], ["maintenance.auto", "true"], ["maintenance.autoDetach", "false"], ["maintenance.strategy", "gc"], ["maintenance.gc.enabled", "true"], ["maintenance.gc.auto", "1"], ["receive.autogc", "true"], ["receive.unpackLimit", "1"], ["transfer.unpackLimit", "1"], ["fetch.writeCommitGraph", "true"]]) git(place, "config", k!, v!);
+    // An unreachable object, which a gc's recent-objects hook is asked about.
+    const junk = path.join(tempDir(), "junk");
+    writeFileSync(junk, "junk\n");
+    git(place, "hash-object", "-w", junk);
+    restoreRef(root, `refs/places/${worktreeKey(place)}/heads/orchid/g1`, original);
+    expect(git(place, "-c", "core.hooksPath=/dev/null", "rev-parse", "refs/heads/orchid/g1").trim()).toBe(original);
+    expect(existsSync(proof)).toBe(false);
+  });
+
   it("one agent deleting another's place loses nothing: every place is snapshotted before each command", () => {
     const root = tempRepo();
     const a = path.join(worktreesRoot(root), "a");

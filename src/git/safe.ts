@@ -25,6 +25,13 @@ export function noHooks(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.P
   return platform === "win32" ? emptyDir(env) : "/dev/null";
 }
 
+/**
+ * core.alternateRefsCommand that reads no alternate refs and runs no program: git runs a value with
+ * a space through the shell, which runs its own `exit` (the `#` drops the repository path git
+ * appends). An empty value made git fail to start a program named "" on every read of alternates.
+ */
+export const ALTERNATE_REFS_NONE = "exit 0 #";
+
 /** A key of the owner's own global git config, read as data (ownerGlobalConfig in src/git/daemon-git.ts), or nothing. */
 export type OwnerConfig = (key: string) => string | undefined;
 
@@ -64,7 +71,7 @@ export const SAFE_GIT_CONFIG: readonly [string, (env: NodeJS.ProcessEnv, owner: 
   ["core.editor", () => ":"],
   ["sequence.editor", () => ":"],
   ["core.askPass", () => ""],
-  ["core.alternateRefsCommand", () => ""],
+  ["core.alternateRefsCommand", () => ALTERNATE_REFS_NONE],
   // Signing, and checking signatures, as the owner's own global config says: a repository's config
   // cannot turn it on, nor name the program.
   ["commit.gpgSign", (_env, owner) => owner("commit.gpgsign") ?? "false"],

@@ -69,7 +69,7 @@ export function allowEntryProblem(entry: string): string | undefined {
  * filters, textconv and diff/merge drivers, pagers, editors and the like, from the place's own
  * config (which the agent can write). The owner's global config is the owner's own.
  */
-const PROGRAM_KEYS = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy|alternaterefscommand)|filter\..+\.(clean|smudge|process)|diff\..+\.(textconv|command)|diff\.external|merge\..+\.driver|gpg(\..+)?\.program|sequence\.editor|credential(\..+)?\.helper|pager\..+|interactive\.difffilter|uploadpack\.packobjectshook|include(if\..+)?\.path|alias\..+)=/i;
+const PROGRAM_KEYS = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy|alternaterefscommand)|filter\..+\.(clean|smudge|process)|diff\..+\.(textconv|command)|diff\.external|merge\..+\.driver|gpg(\..+)?\.program|sequence\.editor|credential(\..+)?\.helper|pager\..+|interactive\.difffilter|uploadpack\.packobjectshook|gc\.recentobjectshook|include(if\..+)?\.path|alias\..+)=/i;
 
 export function gitRunsPrograms(place: string): string[] {
   const gitdir = path.join(place, ".git");

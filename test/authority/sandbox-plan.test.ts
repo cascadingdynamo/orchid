@@ -239,6 +239,10 @@ describe("restricted mode tiers", () => {
     const other = tempRepo();
     writeFileSync(path.join(other, ".git", "hooks", "pre-commit"), "#!/bin/sh\n", { mode: 0o755 });
     expect(restrictedTier("git commit -m x", scope(other))).toMatchObject({ tier: "ask", recommend: "Deny", risk: expect.stringContaining("pre-commit") });
+    // A commit may start gc, which runs gc.recentObjectsHook (PR #283 review).
+    const gc = tempRepo();
+    git(gc, "config", "gc.recentObjectsHook", "./h.sh");
+    expect(restrictedTier("git commit -m x", scope(gc))).toMatchObject({ tier: "ask", recommend: "Deny", risk: expect.stringContaining("gc.recentObjectsHook") });
   });
 
   it("recommends Deny for the network, packages and inline code, and says why", () => {

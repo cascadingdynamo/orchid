@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync, type ExecFileSyncOptions, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { NO_PROGRAMS, safeGitConfig, safeGitEnv, type OwnerConfig } from "./safe.js";
+import { ALTERNATE_REFS_NONE, NO_PROGRAMS, safeGitConfig, safeGitEnv, type OwnerConfig } from "./safe.js";
 import { adminOf, dropScratchRepo, scratchPin, scratchRepo } from "./scratch.js";
 import { outsideProjects } from "../setup/empty-dir.js";
 import { gitCredentialEnv } from "../forge/cli.js";
@@ -101,13 +101,26 @@ export function mirrorDir(p: AgentPlace): string {
 }
 
 /**
+ * Auto maintenance off, for git that runs on, or pushes into, a repository an agent could have
+ * written (PR #283 review): git's automatic gc and maintenance run with that repository's config,
+ * and gc runs the programs `gc.recentObjectsHook` names. That key is a list (no value turns it
+ * off), so gc must not start at all: receive-pack's `receive.autogc` (after a push), and `gc.auto`
+ * and `maintenance.auto` (after a fetch, commit or merge), all off.
+ */
+export const NO_AUTO_MAINTENANCE = ["receive.autogc=false", "gc.auto=0", "maintenance.auto=false"] as const;
+
+/**
  * Config for git reading an agent's clone. On the fetching side: no hooks, no fsmonitor, file
  * transport only, and every object checked. Git clears command-line config for the other side of a
  * local transport, so the upload-pack (or receive-pack) that runs in the clone gets its own on its
  * command line: it then beats the clone's config, and no program named there runs.
+ *
+ * receive-pack's connectivity check reads the clone's own objects as an alternate (its quarantine),
+ * so the alternate-refs command the clone's config names would run: the override runs only the
+ * shell's own `exit` (ALTERNATE_REFS_NONE). No gc or maintenance starts after a push (NO_AUTO_MAINTENANCE).
  */
 // (uploadpack.packObjectsHook is honoured only from protected config, never the clone's.)
-const OTHER_SIDE = ["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.alternateRefsCommand=", "core.alternateRefsPrefixes=", "uploadpack.allowAnySHA1InWant=true", "receive.denyCurrentBranch=ignore", "receive.fsckObjects=true"];
+const OTHER_SIDE = ["core.hooksPath=/dev/null", "core.fsmonitor=false", `core.alternateRefsCommand=${ALTERNATE_REFS_NONE}`, "core.alternateRefsPrefixes=", "uploadpack.allowAnySHA1InWant=true", "receive.denyCurrentBranch=ignore", "receive.fsckObjects=true", ...NO_AUTO_MAINTENANCE];
 // GIT_NO_LAZY_FETCH: a missing object in the clone is not fetched from a promisor remote its config names (that runs the remote's uploadpack).
 const otherSide = (cmd: string) => `GIT_NO_LAZY_FETCH=1 git ${OTHER_SIDE.map((c) => `-c '${c}'`).join(" ")} ${cmd}`;
 export const UPLOAD_PACK = `--upload-pack=${otherSide("upload-pack")}`;
@@ -128,8 +141,7 @@ export const HARDENED_FETCH = [
   "transfer.fsckObjects=true",
   "fetch.recurseSubmodules=false",
   "submodule.recurse=false",
-  "gc.auto=0",
-  "maintenance.auto=false",
+  ...NO_AUTO_MAINTENANCE,
 ].flatMap((c) => ["-c", c]);
 
 /**

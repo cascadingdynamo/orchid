@@ -28,8 +28,20 @@ pointed one of Orchid's worktrees at.
    `remote.<name>.uploadpack|receivepack`, `url.<base>.insteadOf`, `alias.*`,
    `credential.<url>.helper`, `include.path` and `includeIf.*` cannot be overridden by a value, and
    `diff.external` has no value meaning "none". Nor can `gc.recentObjectsHook`, a list: an empty
-   value adds a program that fails (gc stops) and the repository's hook still runs; agents may not
-   set it (the shell check's program keys). A promisor remote is one of these too: git that meets a
+   value adds a program that fails (gc stops) and the repository's hook still runs. The shell
+   check's refusal to set it is not the control: an agent can write its clone's config with any
+   program the check does not read. What holds is that gc never starts in git Orchid runs on, or
+   pushes into, a repository an agent could have written: `receive.autogc=false`, `gc.auto=0` and
+   `maintenance.auto=false` (`NO_AUTO_MAINTENANCE` in src/git/daemon-git.ts) go on the other side of
+   every local fetch or push (`UPLOAD_PACK`, `RECEIVE_PACK`), on every hardened fetch, and on the
+   probes of agents' commands. The PR #283 review showed why: `restoreRef` pushed a saved branch
+   back into a clone, and the clone's receive-pack ran `maintenance run --auto`, then `gc --auto`,
+   which ran the clone's `gc.recentObjectsHook` as the daemon. Fetches, commits and merges in
+   Orchid's own mirrors and scratch repositories read only Orchid's config. The other side's
+   `core.alternateRefsCommand` is the shell's own `exit 0 #` (it runs no program and lists nothing);
+   receive-pack's connectivity check reads the clone's objects as an alternate, so the clone's own
+   command would run there. The restricted tier (no OS sandbox) also asks before git in a
+   repository whose config names `gc.recentObjectsHook`. A promisor remote is one of these too: git that meets a
    missing object fetches it from the remote, running its `uploadpack`. So:
    - Git Orchid runs to read an agent's command (the landing check) takes only where it works:
      `-C`, `--git-dir`, `--work-tree`, `--bare`, and `GIT_DIR`/`GIT_WORK_TREE` as those options
