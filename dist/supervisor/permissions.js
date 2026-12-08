@@ -300,7 +300,9 @@ export function decidePermission(tool, input, context, config) {
     if (tool === "Agent" || tool === "Task") {
         if (worker)
             return { allow: false, reason: "Workers do not spawn their own subagents." };
-        const refusal = spawnModelRefusal(config, tool, input);
+        // Project settings come from the session's folder and the project root (src/models/subagent.ts).
+        const dirs = [context.cwd, context.root].filter((d) => Boolean(d));
+        const refusal = spawnModelRefusal(config, tool, input, { dirs, env: context.env ?? process.env });
         return refusal ? { allow: false, reason: refusal } : { allow: true };
     }
     if (tool === "Bash") {

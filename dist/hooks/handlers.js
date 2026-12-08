@@ -30,7 +30,8 @@ import { normalizePath } from "../git/worktrees.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { AGENT_TAG_PATTERN, buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
-import { spawnModelRefusal } from "../models/pick.js";
+import { settingsRefusal, spawnModelRefusal } from "../models/pick.js";
+import { envModelOverride } from "../models/subagent.js";
 export const HOOK_EVENTS = {
     "session-start": "SessionStart",
     "session-end": "SessionEnd",
@@ -624,9 +625,13 @@ export function preToolUse(payload, ctx) {
         }
     }
     // Every role: while Orchid picks models per role, a spawn doesn't name its own (#256).
-    const modelRefusal = spawnModelRefusal(ctx.config, tool, input);
+    // Settings that would move a subagent off the orchestrator's model are read from the files, and,
+    // in a session Orchid started, from the environment Claude Code gives its hooks (settings applied).
+    const spawnInput = input;
+    const envOverride = ctx.config.models && (tool === "Agent" || tool === "Task") && ctx.env.ORCHID_SUPERVISED === "1" ? envModelOverride(ctx.env) : undefined;
+    const modelRefusal = spawnModelRefusal(ctx.config, tool, spawnInput, { dirs: [payload.cwd, ctx.project.paths.root].filter((d) => Boolean(d)), env: ctx.env }) ?? (envOverride ? settingsRefusal(envOverride) : undefined);
     if (modelRefusal) {
-        ctx.project.ledger.logEvent("guard.denied", { tool, rule: "spawn_model", model: String(input.model) }, "hook");
+        ctx.project.ledger.logEvent("guard.denied", { tool, rule: "spawn_model", ...(spawnInput.model !== undefined ? { model: String(spawnInput.model) } : {}), ...(envOverride ? { variable: envOverride } : {}) }, "hook");
         return deny(modelRefusal);
     }
     if (hookRole(payload, ctx) !== "orchestrator")
