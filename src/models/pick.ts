@@ -1,0 +1,50 @@
+import type { OrchidConfig } from "../config.js";
+import { ROLE_DEFAULTS, tierRank, type ModelRole, type Tier } from "./config.js";
+
+/**
+ * Which model a session starts on, and why in one line (#256). Pure: the caller says what the
+ * work is. Stage A only: a role's tier, the owner's override, the floor for critical work and the
+ * optional top tier. Choosing by complexity and stepping up mid-task is stage B (#257).
+ */
+
+export interface PickInput {
+  role: ModelRole;
+  /** What makes the work critical ("high-risk work", "a blind review"), or undefined. */
+  critical?: string;
+  /** The top tier declined this work before: start it on the next tier. */
+  declinedTop?: boolean;
+}
+
+export interface Selection {
+  /** The model to ask for; undefined leaves Claude Code's default. */
+  model?: string;
+  /** The tier below, for a session on the top tier: Claude Code switches to it if the top tier fails. */
+  fallbackModel?: string;
+  /** Undefined while models are not configured. */
+  tier?: Tier;
+  reason: string;
+}
+
+/** The tier the top tier falls back to. */
+const BELOW_TOP: Tier = "strong";
+
+export function pickModel(config: Pick<OrchidConfig, "model" | "models">, input: PickInput): Selection {
+  const m = config.models;
+  // Unset: exactly today's behaviour, one model for every session.
+  if (!m) return config.model ? { model: config.model, reason: "the model setting" } : { reason: "Claude Code's default" };
+  const own = m.roles[input.role];
+  let tier: Tier = own ?? ROLE_DEFAULTS[input.role];
+  const why = [`${own ? "owner override" : "role default"} (${input.role}: ${tier})`];
+  if (input.critical && tierRank(tier) < tierRank(m.floor)) {
+    tier = m.floor;
+    why.push(`raised to the floor for ${input.critical} (${tier})`);
+  }
+  if (tier === "top" && !m.allowTop) {
+    tier = BELOW_TOP;
+    why.push(`top tier is off, so ${tier}`);
+  } else if (tier === "top" && input.declinedTop) {
+    tier = BELOW_TOP;
+    why.push(`the top tier declined this work before, so ${tier}`);
+  }
+  return { model: m.tiers[tier], ...(tier === "top" ? { fallbackModel: m.tiers[BELOW_TOP] } : {}), tier, reason: why.join("; ") };
+}

@@ -11,6 +11,7 @@ import { DEFAULT_REUSE, type ReuseConfig } from "./reuse/reuse-config.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS, type ChecksConfig, type PatternRule } from "./checks/rules.js";
 import { DEFAULT_USAGE, MAX_HARD_LIMIT, USAGE_MODES, type UsageConfig } from "./streams/usage-config.js";
 import type { ClaudeCodeConfig } from "./update/versions.js";
+import { modelsConfig, type ModelsConfig } from "./models/config.js";
 import type { SandboxConfig } from "./sandbox/sandbox.js";
 import { backupsConfig, DEFAULT_BACKUPS, type BackupOptions } from "./backup/index.js";
 import { agentSandboxConfig, DEFAULT_AGENT_SANDBOX, type AgentSandboxConfig } from "./authority/sandbox.js";
@@ -175,8 +176,13 @@ export interface OrchidConfig {
   boundaryMinFraction: number;
   /** Passed to the Agent SDK for the orchestrator session, for example "acceptEdits". */
   permissionMode?: string;
-  /** Model for the orchestrator session. Default: Claude Code's default. */
+  /** Model for every session (workers inherit it). Default: Claude Code's default. Not with `models`. */
   model?: string;
+  /**
+   * Models per role by capability tier, with a floor for critical work (#256, src/models/). Unset:
+   * every session runs on `model`, as before.
+   */
+  models?: ModelsConfig;
   /** Programs the supervised orchestrator may run with Bash (besides Orchid itself). */
   orchestratorBash: string[];
   /** Programs supervised workers may run with Bash (besides Orchid itself). */
@@ -397,6 +403,8 @@ export function loadConfig(root: string): OrchidConfig {
   }
   config.identity = identityConfig((raw as { identity?: Partial<IdentityConfig> }).identity);
   config.release = releaseConfig((raw as { release?: Partial<ReleaseConfig> }).release);
+  config.models = modelsConfig((raw as { models?: unknown }).models, CONFIG_FILE, (raw as { model?: unknown }).model);
+  if (config.models === undefined) delete config.models;
   config.agentSandbox = agentSandboxConfig((raw as { agentSandbox?: unknown }).agentSandbox, CONFIG_FILE);
   config.backups = backupsConfig((raw as { backups?: unknown }).backups, CONFIG_FILE);
   config.attribution = attributionConfig((raw as { attribution?: unknown }).attribution, CONFIG_FILE);
