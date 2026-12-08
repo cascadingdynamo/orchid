@@ -111,6 +111,10 @@ describe("Idle when the roadmap is done (#130)", () => {
       }).issues();
       expect(await missing.get(5, { strict: true })).toBeUndefined();
     }
+  });
+
+  // Windows runs no `#!` script as a program, so the gh stand-in runs elsewhere only.
+  it.skipIf(process.platform === "win32")("tells gh's failure to reach the forge from an issue that does not exist", async () => {
     // gh: a stand-in binary that fails as gh does.
     const bin = path.join(tempDir(), "gh");
     writeFileSync(bin, "#!/bin/sh\necho 'error connecting to api.github.com' >&2\nexit 1\n");

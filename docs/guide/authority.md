@@ -57,7 +57,10 @@ do is refused outright, and `supervise`, `update`, `init`, `setup`, `adopt` and 
 refused by name. It acts only from inside the project or one of its worktrees, and reads or
 writes only files there that an agent names, as an option, an argument or a path in
 orchid.config.json (links followed), so it never reads past the sandbox for an agent. The
-daemon's own git runs no hooks or file monitors, whatever a worktree's config says. The socket cannot tell agents apart (they share a session and your user), so
+daemon's own git runs no hooks or file monitors, whatever a worktree's config says, and never
+reads Git's system config, which a per-user Git install keeps where agents can write; on Windows
+it takes only the line-ending, long-path, TLS and credential-helper settings from it, as data
+(#180). The socket cannot tell agents apart (they share a session and your user), so
 the agent it names is a label, as the variables were.
 
 Project code never runs in the daemon: for `orchid run`, worktree setup and the health check's
@@ -100,9 +103,28 @@ Under `.orchid/` the orchestrator edits only plans, stream notes and drafts (`.o
 same file, also the default `orchestratorEditable`). Paths are judged where they really lead,
 walked as the OS walks them (every symlink followed, a dangling one too, before a `..` after it);
 a symlink loop is refused. Each part that exists is judged in the letter case it has on disk, so on
-macOS and Windows `.ORCHID/backup.git` is `.orchid/backup.git` (#131). A part that does not exist
-yet is compared as those file systems compare names: on macOS and Windows `.GIT` is `.git`, and on
-Windows so are `.git.`, `.git ` and `.git::$INDEX_ALLOCATION` (#164). A worker also edits only inside
+macOS and Windows `.ORCHID/backup.git` is `.orchid/backup.git` (#131). On Windows every spelling of
+a path is judged as its plain form: a long or device path (`\\?\C:\...`, `\\.\C:\...`) is the
+plain path, and one that names no drive (a volume GUID, a device) is refused. Every UNC path
+(`\\server\share\...`, `\\?\UNC\...`) is refused too, since this machine answers to more names
+than Orchid can list (`\\127.1\C$`, its full name or LAN address, a share of the project folder),
+and so is a file name with a `:` (an alternate data stream, such as `.orchid::$INDEX_ALLOCATION`)
+(#180). A file not made yet is judged in any case on macOS and Windows (`.claude\SETTINGS.LOCAL.JSON`
+is the settings file, `.GIT` is `.git`, and on Windows so is `.git::$INDEX_ALLOCATION`; #164), and on Windows one whose name ends in a dot or space (`settings.json.`) is
+refused, since Windows drops those or keeps them depending on the program writing it. A subst
+drive is judged as the folder it maps to, and a drive that does not exist is refused, since a
+command can map it first. A device name (`NUL`, `CON`, `COM1`, `aux.txt`) is never a write target;
+write to `/dev/null` instead. A command's write to a drive-relative path (`C:x`, which Windows
+resolves from drive C's own current folder) is refused on every OS. Git Bash reads an unquoted
+`\` as an escape, so an unquoted `C:\Users\x` reaches the program as `C:Usersx`: quote a
+backslash path, or write it with forward slashes. A `file://` URL git pushes to or fetches from
+is read as Git for Windows reads it, decoded whole: a host that starts with a drive is part of the
+path (`file://C:x` is C:x), and any other host, `localhost` too, is a network path and refused;
+write a local repository as `file:///C:/...`. No agent sets `url.<base>.insteadOf` or
+`pushInsteadOf`, wherever config is set (`-c`, `git config`, `clone --config`), since they turn a
+URL into a local path; the `fd::` transport is refused like `ext::`. The file tools (Read, Write,
+Edit, Glob, Grep, NotebookEdit) refuse a drive-relative path too. So a project on a network share is not supported for agents: opened by its UNC path, or
+on a mapped drive the OS reports as one, every edit, write and delete there is refused or asked. A worker also edits only inside
 its own worktree and never under `.orchid/`. In a worktree's orchid.config.json it may change any
 key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,
 the agent sandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks and
@@ -111,7 +133,11 @@ files are refused whole: use the Edit tool for the rest of a config or roadmap.
 
 ## What is enforced
 
-These are refused before they run, for the orchestrator and workers alike.
+These are refused before they run, for the orchestrator and workers alike. A command is known by
+the program the OS would find, on every OS: `rm.exe`, `RM` and `/usr/bin/rm` are rm, `git.exe` is
+git and `orchid.cmd` is Orchid, here and in the destructive-command guard. Only bash's own `cd`
+(also through `command` or `builtin`) moves where later commands are judged; `/usr/bin/cd`, `CD`
+and `env cd` are programs that move nothing (#180).
 
 ### Owner actions, the dashboard and secrets
 

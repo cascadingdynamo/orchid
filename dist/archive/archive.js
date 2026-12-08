@@ -2,6 +2,7 @@ import { execGit } from "../git/daemon-git.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { appendFileSync, cpSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
+import { commandName } from "../shell/command-name.js";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
 import { CaseCollisionError, existsExactly, gitIndex, refuseCaseCollisions } from "./case-collision.js";
 import { findReferrers, referrersText } from "./referrers.js";
@@ -180,7 +181,7 @@ export function applyApproved(ledger, root, hooks = {}, now = new Date()) {
 export function deletedByCommand(command, cwd, root) {
     const out = [];
     walkCommands(command, cwd, (words, at, _depth, dynamic) => {
-        const name = path.basename(words[0]);
+        const name = commandName(words[0]);
         let first = -1;
         if (name === "rm" || name === "unlink" || name === "rmdir" || name === "shred")
             first = 1;

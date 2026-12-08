@@ -8,12 +8,12 @@ import path from "node:path";
  * that is /bin/sh. On Windows it is Git for Windows' bash, the shell Claude Code's Bash tool uses
  * there; cmd.exe (what `shell: true` picks) reads quotes and `&&` chains differently.
  */
-export function posixShell(env: NodeJS.ProcessEnv = process.env): string {
+export function posixShell(): string {
   if (process.platform !== "win32") return "/bin/sh";
-  const bash = gitBash(env);
+  const bash = gitBash();
   if (!bash) {
     throw new Error(
-      "Orchid runs project commands in Git for Windows' bash and found none: no bash.exe beside a git.exe on PATH. " +
+      "Orchid runs project commands in Git for Windows' bash and found none: no bash.exe beside a git.exe on Orchid's PATH or in Program Files\\Git. " +
         "Install Git for Windows, or set CLAUDE_CODE_GIT_BASH_PATH to its bash.exe (as Claude Code needs too).",
     );
   }
@@ -25,27 +25,32 @@ export function shellArgs(command: string): string[] {
   return ["-c", command];
 }
 
-let found: string | null | undefined;
+/** The last bash found: kept while it still exists. A failed lookup is not kept (#180). */
+let found: string | undefined;
 
 /**
  * Git for Windows' bash.exe: where Claude Code is told to look (CLAUDE_CODE_GIT_BASH_PATH), else in
- * the Git install whose git.exe is on PATH. Never a bare `bash`: on PATH that can be WSL's
+ * the Git install whose git.exe is on PATH, else in Git's own install folders (Program Files\Git,
+ * the per-user %LOCALAPPDATA%\Programs\Git). All are read from Orchid's own environment only: a
+ * command's env, which an agent can set, is never looked in, so an agent cannot pick the bash
+ * Orchid runs (#180). Never a bare `bash`: on PATH that can be WSL's
  * C:\Windows\System32\bash.exe (another machine), and Windows also looks in the current folder,
  * where anyone could put one. Only the install's own layouts count (<Git>\cmd\git.exe,
  * <Git>\bin\git.exe, <Git>\mingw64\bin\git.exe, bash in <Git>\bin), so a git.exe elsewhere (a
  * scoop shim in ~\scoop\shims) never leads to a bash.exe outside the install. Relative PATH
- * entries are skipped.
+ * entries are skipped. A lookup that finds nothing is tried again on the next call, so Git
+ * installed while the daemon runs is used without a restart; one found is kept while it exists.
  */
-function gitBash(env: NodeJS.ProcessEnv): string | undefined {
-  const named = env.CLAUDE_CODE_GIT_BASH_PATH ?? process.env.CLAUDE_CODE_GIT_BASH_PATH;
+function gitBash(): string | undefined {
+  const named = process.env.CLAUDE_CODE_GIT_BASH_PATH;
   if (named && path.isAbsolute(named) && existsSync(named)) return named;
-  if (found !== undefined) return found ?? undefined;
-  found = null;
-  // The command's own PATH first, then Orchid's: a command run with a small environment still
-  // runs in the same machine's bash.
-  const dirs = [env.PATH ?? env.Path, process.env.PATH ?? process.env.Path]
-    .flatMap((p) => (p ?? "").split(path.delimiter))
-    .filter((d) => d && path.isAbsolute(d));
+  if (found !== undefined && existsSync(found)) return found;
+  found = undefined;
+  const own = process.env;
+  const installs = [own.ProgramW6432, own.ProgramFiles, own["ProgramFiles(x86)"], own.LOCALAPPDATA && path.join(own.LOCALAPPDATA, "Programs")]
+    .filter((d): d is string => !!d)
+    .map((d) => path.join(d, "Git", "cmd"));
+  const dirs = [...(own.PATH ?? own.Path ?? "").split(path.delimiter), ...installs].filter((d) => d && path.isAbsolute(d));
   for (const dir of dirs) {
     if (!existsSync(path.join(dir, "git.exe"))) continue;
     const root = installRoot(dir);

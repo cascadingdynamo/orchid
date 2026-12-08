@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseShell, type Command } from "../shell/shell.js";
-import { expandPath, LIMIT, ORCHID, UNKNOWN, walkCommands, type Unsure, type Where } from "../shell/walk.js";
+import { commandName, isOrchid } from "../shell/command-name.js";
+import { expandPath, LIMIT, UNKNOWN, walkCommands, type Unsure, type Where } from "../shell/walk.js";
 import { parseGitArgs } from "../authority/git-args.js";
 
 /**
@@ -290,7 +291,7 @@ function landing(command: string, cwd: string, base: string, remote: string, dep
     (words, at, d, dynamic) => {
       // A command whose name is only known when it runs could be git.
       if (dynamic[0]) return words.slice(1).some((x) => LANDING.has(x) || x in MOVING) ? `${words.join(" ")} ${UNKNOWN_VALUE}` : undefined;
-      if (path.basename(words[0]!) !== "git") return undefined;
+      if (commandName(words[0]!) !== "git") return undefined;
       const r = gitLanding(words.slice(1), at, base, remote, d, walk, dynamic.slice(1));
       return r === true ? words.join(" ") : r || undefined;
     },
@@ -306,7 +307,7 @@ export function runsStreamMerge(command: string, cwd: string): boolean {
     cwd,
     (words) => {
       const k = words.findIndex((x, i) => x === "stream" && words[i + 1] === "merge");
-      return k > 0 && words.slice(0, k).some((x) => ORCHID.test(x)) ? true : undefined;
+      return k > 0 && words.slice(0, k).some(isOrchid) ? true : undefined;
     },
     (why) => why === "deep" || /stream/.test(flat(command)),
   );

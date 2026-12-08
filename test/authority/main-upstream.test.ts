@@ -64,10 +64,11 @@ describe("#89: the small early refusal in the main checkout", () => {
       "git config --unset branch.main.merge",
       "git config remote.origin.url /tmp/evil",
       "git config --add remote.origin.fetch +refs/heads/s1:refs/remotes/origin/main",
-      "git config url./tmp/evil.insteadOf https://github.com/",
     ]) {
       expect(orch(c), c).toMatch(/changes what `git pull` follows in the main checkout/);
     }
+    // URL rewriting is refused for every agent and repository (#183 review), main's included.
+    expect(orch("git config url./tmp/evil.insteadOf https://github.com/")).toMatch(/insteadOf/);
     expect(orch("git pull --ff-only")).toMatch(/main checkout/);
     expect(orch("git pull --ff-only origin main")).toBeUndefined();
   });

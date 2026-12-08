@@ -2,7 +2,7 @@ import { tryReal } from "../authority/real-path.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialPath, writeDeniedPath, destructiveCommand, editProblem, shellAuthorityProblem } from "../authority/index.js";
-import { driveRelative, expandPath, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
+import { driveRelative, driveRelativeWord, expandPath, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
 import { gateMode } from "../config.js";
@@ -144,25 +144,98 @@ export function judgeBash(command, scope, worker = true) {
 export function bashAllowed(command, prefixes, scope = {}) {
     return judgeBash(command, { ...scope, prefixes }).ok;
 }
+/** The variables a private folder is named through (`$APPDATA/orchid/env`, `${XDG_CONFIG_HOME}/orchid`). */
+const DIR_VARS = new Set(["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]);
+/**
+ * `text` with those variables expanded from Orchid's own environment, for the deny-side check only
+ * (#183): expandPath leaves a `$` word unknown, which would let `cat $APPDATA/orchid/env` through
+ * unjudged. Never from the command's own assignments: bash expands a word before a prefix
+ * assignment applies (`APPDATA=x cat $APPDATA/...` reads Orchid's APPDATA), so those could show the
+ * checker a path bash does not read. Any other variable is left as it is. A second line only:
+ * judgeBash refuses any `$` word before this runs, and this relies on that for the rest.
+ */
+function expandDirs(text) {
+    const win = process.platform === "win32";
+    return text.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, braced, bare) => {
+        const k = (braced ?? bare);
+        if (!DIR_VARS.has(win ? k.toUpperCase() : k))
+            return m;
+        return process.env[k] ?? m;
+    });
+}
 /** A path a Bash command names (any word, or a redirect) that `judge` flags: credentials and the folders no agent writes, refused in every mode. */
-function pathInCommand(command, cwd, judge) {
+/**
+ * On Windows, the path a command word names for the credential check (#180): a URL other than
+ * file:// and an ssh remote (`git@host:org/x.git`) name none, since a `:` before a `\` or `/` is no
+ * file there; a file:// URL with no host names its path. Undefined for no path.
+ */
+function windowsWord(v) {
+    const file = /^file:\/\/([^/]*)(.*)$/i.exec(v);
+    if (file)
+        return file[1] === "" ? file[2].replace(/^\/(?=[A-Za-z]:)/, "") : /^[A-Za-z]:/.test(file[1]) ? file[1] + file[2] : undefined;
+    if (/^[^\\/:]{2,}:.*[\\/]/.test(v))
+        return undefined;
+    return v;
+}
+/**
+ * On Windows, the first drive-relative word or redirect target in a command (`cat C:id_rsa`,
+ * `cat 'C:.ssh'`, `< C:x`), which is relative to that drive's own current folder, a place Orchid
+ * never sees (#183 review): refused outright, as the file tools refuse one. Elsewhere undefined.
+ */
+export function unplacedInCommand(command, cwd) {
+    if (process.platform !== "win32")
+        return undefined;
     let hit;
+    const check = (word) => {
+        const named = windowsWord(expandDirs(word));
+        if (named !== undefined && driveRelativeWord(named))
+            hit ??= named;
+    };
+    walkCommands(command, cwd, (words) => {
+        for (const word of words.slice(1))
+            check(word.includes("=") && !/^[A-Za-z]:/.test(word) ? word.slice(word.indexOf("=") + 1) : word);
+        return undefined;
+    }, () => undefined, 0, (r) => {
+        check(r.target.text);
+        return undefined;
+    });
+    return hit;
+}
+export function pathInCommand(command, cwd, judge) {
+    let hit;
+    const win = process.platform === "win32";
+    // A word that may name a path: a separator, `~`, or on Windows a `\` or a drive (`C:\x`, `'C:\x'`).
+    const pathLike = (v) => /[/~]/.test(v) || (win && /\\|^[A-Za-z]:/.test(v));
     walkCommands(command, cwd, (words, at) => {
-        for (const w of words.slice(1)) {
+        for (const word of words.slice(1)) {
+            const w = expandDirs(word);
             const v = w.includes("=") && !w.startsWith("/") && !w.startsWith("~") ? w.slice(w.indexOf("=") + 1) : w;
-            if (!/[/~]/.test(v))
+            if (!pathLike(v))
                 continue;
-            const p = expandPath(at.dir, v);
+            const named = win ? windowsWord(v) : v;
+            if (named === undefined)
+                continue;
+            // Drive-relative: no place to judge; unplacedInCommand refuses it, after the checks that can name a place.
+            if (win && driveRelativeWord(named))
+                continue;
+            const p = expandPath(at.dir, named);
             if (p !== UNKNOWN)
                 hit ??= judge(p) ? p : undefined;
         }
         return undefined;
     }, () => undefined, 0, (r, at) => {
-        const p = expandPath(at.dir, r.target.text);
+        const p = expandPath(at.dir, expandDirs(r.target.text));
         if (p !== UNKNOWN)
             hit ??= judge(p) ? p : undefined;
         return undefined;
     });
+    // On Windows the walker reads an unquoted `C:\Users\x` as Git Bash does (`C:Usersx`, a drive-relative
+    // path it cannot place), yet the agent named C:\Users\x, and a program handed the text as written
+    // (cmd, PowerShell) reads that file. So each drive path in the text is judged as written too (#180).
+    // The folder variables are expanded there first (`$APPDATA\orchid\env`, which Git Bash reads as `$APPDATAorchidenv`).
+    if (win)
+        for (const m of expandDirs(command).matchAll(/(?<![^\s'"=<>|;&(])[A-Za-z]:[\\/][^\s'"|;&<>()]*/g))
+            hit ??= judge(m[0]) ? m[0] : undefined;
     return hit;
 }
 /** Why a command or edit naming the app-menu folder is refused. */
@@ -171,6 +244,15 @@ const READERS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead"]);
 export function decidePermission(tool, input, context, config) {
     const worker = Boolean(context.agentId);
     const extraDeny = config.agentSandbox?.extraDenyRead ?? [];
+    // A drive-relative path (`C:..\..\.ssh\id_rsa`) is relative to drive C's own current folder,
+    // which Orchid never sees (#183 review): no file tool takes one, on any OS.
+    if (READERS.has(tool) || EDIT.has(tool)) {
+        // Glob's pattern is a path pattern; Grep's is a regex (`s: string`), so only its path is one.
+        const named = [input.file_path, input.path, input.notebook_path, tool === "Glob" ? input.pattern : undefined].filter((v) => typeof v === "string");
+        const relative = named.find(driveRelativeWord);
+        if (relative)
+            return { allow: false, reason: `Orchid denied this: ${relative} is a drive-relative path, resolved from a drive's own current folder, which Orchid cannot see. Give the full path (C:\\...) or one relative to the working folder.` };
+    }
     // Secrets: the Read tools are not sandboxed (only Bash is), so the same list is refused here.
     if (READERS.has(tool)) {
         const target = String(input.file_path ?? input.path ?? input.notebook_path ?? "");
@@ -253,6 +335,9 @@ function beyondPolicy(command, worker, context, config) {
     const menu = pathInCommand(command, cwd, (p) => writeDeniedPath(p));
     if (menu)
         return { allow: false, reason: APP_MENU_REASON(menu) };
+    const unplaced = unplacedInCommand(command, cwd);
+    if (unplaced)
+        return { allow: false, reason: `Orchid denied this command: ${unplaced} is a drive-relative path, resolved from that drive's own current folder, which Orchid cannot see. Git Bash reads an unquoted \\ as an escape (C:\\Users becomes C:Users): quote the path or write it with forward slashes.` };
     if (context.root && context.state) {
         const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state });
         if (d?.class === "never")

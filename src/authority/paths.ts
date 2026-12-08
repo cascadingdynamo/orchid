@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { real, UnresolvablePath } from "./real-path.js";
-export { real, tryReal, UnresolvablePath } from "./real-path.js";
+import { pathKey, real, UnresolvablePath } from "./real-path.js";
+export { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
 /** The agents the protected paths hold for. */
 type AgentKind = "orchestrator" | "worker";
 
@@ -107,7 +107,10 @@ function ownerKeys(text: string): string | undefined {
 }
 
 /**
- * The one protected-paths list. `partial` marks files an edit may change in part (Orchid reads
+ * The one protected-paths list. A rule is handed the path's key (pathKey: on Windows and macOS in
+ * lower case, on Windows without trailing dots and spaces) and compares it with the key of its own
+ * names, so `.CLAUDE\Settings.json` meets the settings rule; only protectedHit() runs the rules.
+ * `partial` marks files an edit may change in part (Orchid reads
  * the result and compares the owner's part); a shell write cannot be read first, so for the
  * shell those are refused whole. Paths are relative to a checkout (the main one or a worktree).
  */
@@ -120,23 +123,14 @@ interface Protected {
 const segments = (rel: string) => rel.split("/");
 
 /**
- * A path component as the file system compares it, for matching the protected list (#164). On
- * Windows and macOS `.GIT` is `.git` to git and to the file system; on Windows `.git.`, `.git ` and
- * `.git::$INDEX_ALLOCATION` are too. real() gives existing components their on-disk case, but a
- * component that does not exist yet (or was created as `.GIT`) keeps the case written, so the
- * protected list compares folded names: this is the one place that folds. Linux names are exact.
+ * A path component as the file system compares it, for matching the protected list (#164, #180):
+ * pathKey() on one name, the one place names are folded (see real-path.ts).
  */
-export function foldName(name: string): string {
-  if (process.platform === "win32") {
-    if (name === "." || name === ".." || /^[A-Za-z]:$/.test(name)) return name;
-    return name.replace(/:.*$/, "").replace(/[. ]+$/, "").toLowerCase();
-  }
-  return process.platform === "darwin" ? name.toLowerCase() : name;
-}
+export const foldName = (name: string): string => pathKey(name);
 
-const foldPath = (rel: string) => rel.split("/").map(foldName).join("/");
+const foldPath = (rel: string) => pathKey(rel);
 
-/** The protected rule `rel` falls under, names compared as the file system compares them. */
+/** The one place a path meets the PROTECTED rules: the rule `rel` falls under, names compared as the file system compares them. */
 function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean): Protected | undefined {
   const folded = foldPath(rel);
   return PROTECTED.find((p) => p.match(folded, kind, mainCheckout));
@@ -159,12 +153,25 @@ export const PROTECTED: readonly Protected[] = [
   },
   { match: (rel, kind) => kind === "worker" && segments(rel)[0] === ".orchid", why: () => ".orchid/ is Orchid's state; workers record through `orchid` commands." },
   {
-    match: (rel) => path.posix.basename(rel) === "orchid.config.json",
+    match: (rel) => path.posix.basename(rel) === foldName("orchid.config.json"),
     why: () => `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")} and the permission lists in orchid.config.json are the owner's: change other keys only, with the Edit tool.`,
     partial: "config",
   },
   { match: (rel) => path.posix.basename(rel) === foldName("ROADMAP.md"), why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },
 ];
+
+/**
+ * On Windows, a file name that is a device whatever its folder or extension (`NUL`, `con.txt`,
+ * `COM1.log`, `CONIN$`): writing it reaches the device, not a file in the folder judged (#180).
+ */
+const DEVICE_NAME = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$)(\.[^\\/]*)?$/i;
+function deviceProblem(file: string): string | undefined {
+  if (process.platform !== "win32") return undefined;
+  const name = file.split(/[\\/]/).pop() ?? "";
+  return DEVICE_NAME.test(name.replace(/[. ]+$/, "").replace(/ +(?=\.)/, ""))
+    ? `${name} is a Windows device name (CON, NUL, COM1 ...), which reaches a device rather than a file; write to /dev/null or name the file otherwise.`
+    : undefined;
+}
 
 /** A path relative to the main checkout or the worktree, or as written when it is in neither. */
 function relativeTo(file: string, root: string, worktree?: string): { rel: string; mainCheckout: boolean } {
@@ -196,6 +203,8 @@ function refuseUnresolvable(judge: () => string | undefined): string | undefined
 }
 
 function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: string; worktree?: string }): string | undefined {
+  const device = deviceProblem(file);
+  if (device) return device;
   const { rel, mainCheckout } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false };
   const hit = protectedHit(rel, scope.kind, mainCheckout);
   return hit ? hit.why(rel) : undefined;
@@ -231,6 +240,8 @@ export function editProblem(req: EditRequest): string | undefined {
 function editProblemIn(req: EditRequest): string | undefined {
   const file = String(req.input.file_path ?? req.input.notebook_path ?? "");
   if (!file) return undefined;
+  const device = deviceProblem(file);
+  if (device) return device;
   const abs = path.isAbsolute(file) ? file : (req.worktree ?? req.root) + path.sep + file;
   const inTree = req.worktree ? inside(req.worktree, abs) : undefined;
   if (req.kind === "worker" && req.worktree && inTree === undefined) return `${file} is outside your worktree (${req.worktree}). Workers edit only inside their own worktree.`;

@@ -47,7 +47,7 @@ export const localExec: ProjectExec = {
     if (refused) return Promise.reject(new Error(refused));
     return new Promise<number>((resolve) => {
       const env = { ...o.baseEnv, ...o.extraEnv };
-      const child = spawn(posixShell(env), shellArgs(command), {
+      const child = spawn(posixShell(), shellArgs(command), {
         cwd: o.cwd,
         detached: process.platform !== "win32",
         env,

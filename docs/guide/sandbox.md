@@ -141,13 +141,17 @@ there is. So more of it needs you:
 
 - **Runs without asking:**
   - commands whose every part only reads (the read-only list), git's reading subcommands, and
-    `orchid` itself. Git's own options are read as git reads them, so in
+    `orchid` itself: the bare name `orchid`, or a path that really leads to Orchid's install. Any
+    other program named orchid (`./tools/orchid`, `C:\x\orchid.cmd`) is asked like project code,
+    and so is `orchid` on a line that sets any variable (`PATH=./tools; orchid ...`,
+    `NODE_OPTIONS=... orchid`) or changes how the shell finds it (`alias`, `hash`, `source`, a function).
+    Git's own options are read as git reads them, so in
     `git --attr-source log -c core.fsmonitor=x status` the subcommand is status, and that is asked;
   - the exact commands you list in `agentSandbox.restricted.allow`. The text must match exactly,
     apart from spaces. There are no patterns.
   - The list may not name a command that runs project code: package scripts and runners
     (`npm test`, `make`, `pytest`, `cargo`, `vitest`, `eslint`...), interpreters (`node`, `python`,
-    `bash`...), or any program given by a path (./build.sh, node_modules/.bin/...). Orchid
+    `bash`...), or any program given by a path (./build.sh, node_modules/.bin/..., `sub\cat.exe`, `C:\Git\cmd\git.exe`). Orchid
     refuses such an entry when it loads the config. An agent can change the code those commands run
     (a test file, a script, `node_modules`) just before each run, so without the sandbox each run
     is asked. This is the cost of restricted mode: tests and builds need your yes every time.

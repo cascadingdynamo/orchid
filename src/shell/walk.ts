@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import path from "node:path";
+import { commandName, isOrchid } from "./command-name.js";
 import { parseShell, type Case, type Command, type List, type Word } from "./shell.js";
 
 /**
@@ -51,7 +52,12 @@ export function expandPath(from: string, p: string): string {
  * runs it knows: such a path cannot be judged ahead. Elsewhere `C:foo` is an ordinary name.
  */
 export function driveRelative(p: string): boolean {
-  return process.platform === "win32" && /^[A-Za-z]:(?![\\/])/.test(p);
+  return process.platform === "win32" && driveRelativeWord(p);
+}
+
+/** Whether `p` is written as a drive-relative path (`C:x`, `C:`), on any OS: refused as a place to write or read (#180). */
+export function driveRelativeWord(p: string): boolean {
+  return /^[A-Za-z]:(?![\\/])/.test(p);
 }
 
 /**
@@ -69,8 +75,6 @@ export function windowsPath(p: string): string {
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "su"]);
 const KEYWORDS = new Set(["{", "!", "if", "then", "else", "elif", "do", "while", "until", "time"]);
 const WRAPPERS = new Set(["command", "exec", "nohup", "builtin", "noglob", "stdbuf", "ionice", "sudo", "doas", "nice", "timeout"]);
-/** Orchid itself: `orchid`, its source entry, or its built CLI run with node. */
-export const ORCHID = /(^|\/)orchid$|main\.[jt]s$|(^|\/)cli\.js$/;
 
 /** Arguments xargs adds from its input: unknown, so a git call under xargs is judged as one with unknown values. */
 const FROM_STDIN: Arg = { text: "<stdin>", dynamic: true };
@@ -83,10 +87,14 @@ type Visit<T> = (words: string[], at: Where, depth: number, dynamic: boolean[]) 
 /** A file a command writes or reads through a redirect, with the directory it runs in. */
 export type VisitRedirect<T> = (r: { op: string; target: Arg; fd?: string }, at: Where) => T | undefined;
 
+/** The variables a statement of bare assignments sets (`PATH=x;`): reported, never carried to later commands. */
+export type VisitAssign<T> = (names: string[], at: Where) => T | undefined;
+
 interface Walk<T> {
   visit: Visit<T>;
   unsure: (why: Unsure) => T;
   redirect?: VisitRedirect<T>;
+  assign?: VisitAssign<T>;
 }
 
 /**
@@ -95,8 +103,8 @@ interface Walk<T> {
  * `sh -c`, `eval`, `watch` and substitutions. Returns the first answer `visit` gives, or
  * `unsure(why)` where it cannot be sure.
  */
-export function walkCommands<T>(command: string, cwd: string, visit: Visit<T>, unsure: (why: Unsure) => T, depth = 0, redirect?: VisitRedirect<T>): T | undefined {
-  return walkScript(command, { dir: cwd, env: {}, stack: [] }, { visit, unsure, redirect }, depth);
+export function walkCommands<T>(command: string, cwd: string, visit: Visit<T>, unsure: (why: Unsure) => T, depth = 0, redirect?: VisitRedirect<T>, assign?: VisitAssign<T>): T | undefined {
+  return walkScript(command, { dir: cwd, env: {}, stack: [] }, { visit, unsure, redirect, assign }, depth);
 }
 
 function walkScript<T>(command: string, at: Where, w: Walk<T>, depth: number): T | undefined {
@@ -219,19 +227,28 @@ function walkCommand<T>(cmd: Command, at: Where, w: Walk<T>, depth: number): T |
   // `function f { ...`: the commands in the body are the ones that run.
   while (words.length && (KEYWORDS.has(words[0]!.text) || words[0]!.text === "function")) words = words.slice(words[0]!.text === "function" ? 2 : 1);
   const local: Where = clone(at);
+  // Whether the first word may still be a shell builtin: only as written first, or after
+  // `command`/`builtin`. After any other wrapper (`env cd`, `sudo cd`) it is a program.
+  let builtin = true;
   for (let guard = 0; words.length; guard++) {
     if (guard >= 20) return w.unsure("deep");
+    const names: string[] = [];
     for (let set = assignmentWord(words[0]?.text ?? ""); set; set = assignmentWord(words[0]?.text ?? "")) {
       const word = words.shift()!;
       const value = word.text.slice(word.text.indexOf("=") + 1);
       // `PATH[0]=x` and `PATH+=x` set PATH too; a subscript's own arithmetic (`a[HOME=1]=x`) sets
       // HOME, and so does an expansion in the value (`x=$((HOME=1))`).
-      for (const name of word.dynamic ? [...set, ...expansionAssignments(word.text)] : set) local.env[name] = value;
+      for (const name of word.dynamic ? [...set, ...expansionAssignments(word.text)] : set) {
+        local.env[name] = value;
+        names.push(name);
+      }
     }
     // A bare assignment (`PATH=x; git ...`) sets the shell's own variable: an exported one (PATH,
     // HOME) reaches every command after it, so later commands see it as theirs (#164 review).
     if (!words.length) {
       if (guard === 0) Object.assign(at.env, local.env);
+      const found = names.length ? w.assign?.(names, local) : undefined;
+      if (found) return found;
       break;
     }
     const found = w.visit(
@@ -241,8 +258,10 @@ function walkCommand<T>(cmd: Command, at: Where, w: Walk<T>, depth: number): T |
       words.map((x) => x.dynamic),
     );
     if (found) return found;
-    const name = path.basename(words[0]!.text);
-    if (moveDir(name, words.slice(1), at)) break;
+    const name = commandName(words[0]!.text);
+    // A builtin is its exact word: `/usr/bin/cd` and `CD` are programs that move nothing.
+    if (builtin && moveDir(words[0]!.text, words.slice(1), at)) break;
+    builtin &&= words[0]!.text === "command" || words[0]!.text === "builtin";
     if (name === "env") {
       let i = 1;
       for (; i < words.length; i++) {
@@ -302,7 +321,7 @@ function walkCommand<T>(cmd: Command, at: Where, w: Walk<T>, depth: number): T |
     }
     // orchid run <kind> ... -- <command>, also through npm run orchid, npx, tsx or node.
     const dashes = words.map((x) => x.text).lastIndexOf("--");
-    if (dashes > 0 && words.slice(0, dashes).some((x) => ORCHID.test(x.text))) {
+    if (dashes > 0 && words.slice(0, dashes).some((x) => isOrchid(x.text))) {
       words = words.slice(dashes + 1);
       continue;
     }

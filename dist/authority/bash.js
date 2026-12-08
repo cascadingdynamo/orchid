@@ -1,13 +1,14 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { commandName } from "../shell/command-name.js";
 import { parseShell } from "../shell/shell.js";
-import { assignedVariables, expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
+import { assignedVariables, driveRelativeWord, expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs } from "./git-args.js";
 import { gitLineProblem, isGit, mayRunGit } from "./git-line.js";
 import { shellWriteProblem } from "./paths.js";
-import { real, tryReal, UnresolvablePath } from "./real-path.js";
+import { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
 /**
  * Git config keys whose value is a program git runs, or that load more config. Matched in
  * lower case; `*` is one dotted part. `git -c` with one of these, or `git config` writing one,
@@ -80,7 +81,7 @@ function underOrchid(word, dir, root) {
     if (top === undefined || at === undefined)
         return true;
     const rel = path.relative(top, at).split(path.sep);
-    return rel[0] === ".orchid";
+    return pathKey(rel[0] ?? "") === ".orchid";
 }
 /** What a folder must not hold when it is hard-linked whole: Orchid's state and the owner's files. */
 const HELD = [".orchid", ".git", "orchid.config.json", "ROADMAP.md", ".claude/settings.json", ".claude/settings.local.json"];
@@ -100,8 +101,22 @@ function holdsProtected(word, dir, scope) {
         });
     });
 }
+/**
+ * Why a path word cannot be placed (#180): a drive-relative path (`C:x`, `C:`), which Windows
+ * resolves against that drive's own current folder, a place Orchid never sees. Git Bash reads an
+ * unquoted `\` as an escape, so `C:\Users\x` reaches the program as `C:Usersx`, one of these.
+ * Judged on every OS: the same words mean that on Windows, and a write there is refused.
+ */
+function unplaceable(word) {
+    if (!driveRelativeWord(word))
+        return undefined;
+    return `\`${word}\` is a drive-relative path, so Orchid cannot tell where it lands. Git Bash reads an unquoted \\ as an escape (C:\\Users becomes C:Users): quote the path or write it with forward slashes.`;
+}
 /** Why writing `word` from `dir` is refused: the file itself, or a directory holding a protected file. */
 function writeProblem(word, dir, scope, asTree = false) {
+    const unplaced = unplaceable(word);
+    if (unplaced)
+        return unplaced;
     let file;
     try {
         file = resolve(dir, word);
@@ -215,6 +230,9 @@ function gitTargetProblem(target, scope, repository) {
 }
 /** gitTargetProblem for a word as written: a place Orchid cannot locate (`cd -` before it) is judged by its name. */
 function repoProblem(word, dir, scope, repository) {
+    const unplaced = unplaceable(word);
+    if (unplaced)
+        return unplaced;
     const p = expandPath(dir, word);
     if (p !== UNKNOWN)
         return gitTargetProblem(p, scope, repository);
@@ -224,36 +242,54 @@ function repoProblem(word, dir, scope, repository) {
 /**
  * The repository a remote word names when it is a local one (#164): a `file://` URL, a path, or a
  * bare word naming an existing folder; undefined for a URL with another scheme, `host:path` (ssh)
- * and a remote's name. Pushing to it, or fetching with it, runs git inside that repository. Git
- * reads a `file://` URL's path percent-decoded and ignores its host (`file://localhost/...`).
+ * and a remote's name. Pushing to it, or fetching with it, runs git inside that repository.
+ *
+ * A `file://` URL is read as git reads it (#180, #183 review), whole URL percent-decoded first
+ * (`file://C%3a.orchid` is `file://C:.orchid`). With no host, the path (`file:///C:/x` is C:/x).
+ * Git for Windows (connect.c) takes a host that starts with a drive as part of the path
+ * (`file://C:x` is C:x, `file://D:/p` is D:/p) and any other host as a network path
+ * (`\\host\...`); git elsewhere ignores the host. Judged on every OS: a drive host is judged both
+ * ways, and any other host, `localhost` too, is refused, as is a URL that does not decode.
  */
 function localRepo(word, dir) {
-    const url = /^file:\/\/[^/]*(.*)$/i.exec(word);
-    if (url) {
-        let p = url[1];
+    if (/^file:\/\//i.test(word)) {
+        let w;
         try {
-            p = decodeURIComponent(p);
+            w = decodeURIComponent(word);
         }
         catch {
-            // Not valid percent-encoding: git reads it as written.
+            return { refused: `\`${word}\` does not percent-decode cleanly, so Orchid cannot tell which repository git would open. Write the path plainly.` };
         }
-        return p.replace(/^\/(?=[A-Za-z]:)/, "") || "/";
+        const [, host, rest] = /^file:\/\/([^/]*)(.*)$/is.exec(w);
+        if (host === "")
+            return { paths: [rest.replace(/^\/(?=[A-Za-z]:)/, "") || "/"] };
+        if (/^[A-Za-z]:/.test(host))
+            return { paths: [host + rest, rest || "/"] };
+        return { refused: `\`${word}\` names the host ${host}: Git for Windows opens it as the network path \\\\${host}\\..., which Orchid cannot place. Write the local path with file:/// (three slashes).` };
     }
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(word))
         return undefined;
-    if (!/^[A-Za-z]:[\\/]/.test(word) && /^[^/\\]*:/.test(word))
+    // Git for Windows reads a one-letter host as a drive (`C:x` is a path, not ssh), on any OS here.
+    if (!/^[A-Za-z]:/.test(word) && /^[^/\\]*:/.test(word))
         return undefined;
-    if (/[\\/]/.test(word) || word === "." || word === "..")
-        return word;
+    if (/^[A-Za-z]:(?![\\/])/.test(word))
+        return { refused: `\`${word}\`: Git for Windows reads a one-letter host as a drive, so this is the drive-relative path ${word}, not an ssh remote, and Orchid cannot tell where it lands. Use an ssh host of two or more letters, ssh://, or a full path.` };
+    if (/[\\/]/.test(word) || /^[A-Za-z]:/.test(word) || word === "." || word === "..")
+        return { paths: [word] };
     const p = expandPath(dir, word);
-    return p !== UNKNOWN && existsSync(p) ? word : undefined;
+    return p !== UNKNOWN && existsSync(p) ? { paths: [word] } : undefined;
 }
-/** The repository a config key and value point a remote at: `remote.<n>.url`'s value, or `url.<base>.insteadOf`'s base. */
+/** The repository a config key and value point a remote at: `remote.<n>.url`'s value. */
 function remoteOfConfig(key, value) {
-    if (/^remote\..+\.(url|pushurl)$/i.test(key))
-        return value;
-    return /^url\.(.+)\.(insteadof|pushinsteadof)$/i.exec(key)?.[1];
+    return /^remote\..+\.(url|pushurl)$/i.test(key) ? value : undefined;
 }
+/**
+ * `url.<base>.insteadOf` and `pushInsteadOf` rewrite every URL git opens that starts with another
+ * prefix (#183 review): `url./.insteadOf=https://x/` turns `https://x/<path>` into a local path,
+ * which the check read as a URL. No agent sets them, for any base, wherever config is set.
+ */
+const rewriteKey = (key) => /^url\..*\.(insteadof|pushinsteadof)$/i.test(key);
+const REWRITE_KEY = "`url.<base>.insteadOf` and `pushInsteadOf` rewrite the URLs git opens, so Orchid could not tell which repository a git command works in. Name the repository's URL in full.";
 /**
  * Options that name a path git writes (#164), by full name (git-args.ts maps `-o` to the right
  * one per subcommand): `--output` (the diff family, archive, index-pack -o), `--export-marks`
@@ -354,6 +390,8 @@ function gitProblem(words, at, scope) {
             return how === "config" ? `\`git config ${key}\` sets a program git runs. Only the owner changes it.` : `\`git ${how} ${key}=...\` makes git run a program Orchid never saw. Run git without it.`;
         if (safeKey(key))
             return SAFE_KEY;
+        if (rewriteKey(key) && !reads)
+            return REWRITE_KEY;
         const remote = remoteOfConfig(key, val);
         const worktree = key.toLowerCase() === "core.worktree";
         if (how === "--config-env" && (worktree || remote !== undefined))
@@ -387,6 +425,11 @@ function gitProblem(words, at, scope) {
         return `\`git ${head.unknown[0]}\` is not one of git's own options, so Orchid cannot tell what git would run after it. Run git without it.`;
     // Git changes directory at each -C as it reads it, so `--bare` takes the directory of that moment; a
     // relative --git-dir or --work-tree is read later, from the last -C (#164 review).
+    for (const o of head.options) {
+        const unplaced = ["-C", "--git-dir", "--work-tree", "--shallow-file"].includes(o.name) ? unplaceable(o.value ?? "") : undefined;
+        if (unplaced)
+            return `\`git ${o.name}\`: ${unplaced}`;
+    }
     for (const o of head.options) {
         if (o.name === "-C") {
             const out = leaves(scope, dir, o.value ?? "");
@@ -445,9 +488,10 @@ function gitProblem(words, at, scope) {
         return `\`git ${sub}\` is not a git command Orchid knows: an alias or a program named git-${sub} would run what Orchid cannot see. Run the git command it stands for.`;
     }
     const runs = `\`git ${sub}\` runs a program Orchid never saw. Run git without it.`;
-    const ext = words2.find((a) => /(^|[^a-z])ext::/i.test(a));
+    // ext:: runs a program; fd:: talks over a file descriptor Orchid cannot see. In any word, `-c` values too.
+    const ext = words.slice(1).find((a) => /(^|[^a-z])(ext|fd)::/i.test(a));
     if (ext)
-        return `\`${ext}\`: an ext:: remote runs a program. ${runs}`;
+        return `\`${ext}\`: an ext:: or fd:: remote runs a program or talks to one Orchid never saw. ${runs}`;
     const read = parseGitArgs(words2, sub);
     const { plain } = read;
     /** The arguments with options under their full names, for the checks that match them by name. */
@@ -496,6 +540,9 @@ function gitProblem(words, at, scope) {
             if (problem)
                 return problem;
         }
+        // `--rename-section foo url./` moves keys into a url section: an insteadOf by another road.
+        if ((has("--rename-section", "--copy-section") || ["rename-section", "copy-section"].includes(plain[0] ?? "")) && plain.some((a) => /^url\./i.test(a)))
+            return REWRITE_KEY;
         if (has("--file", "--blob") && !reads)
             return "`git config --file` writes another config file. Only the owner changes git's config.";
     }
@@ -506,9 +553,13 @@ function gitProblem(words, at, scope) {
     }
     for (const word of repos) {
         const local = localRepo(word, dir);
-        const problem = local === undefined ? undefined : repoProblem(local, dir, scope, true);
-        if (problem)
-            return `\`git ${sub}\` with the local repository ${word}: ${problem}`;
+        if (local && "refused" in local)
+            return `\`git ${sub}\`: ${local.refused}`;
+        for (const p of local?.paths ?? []) {
+            const problem = repoProblem(p, dir, scope, true);
+            if (problem)
+                return `\`git ${sub}\` with the local repository ${word}: ${problem}`;
+        }
     }
     if (CHECKOUT_FAMILY.has(sub)) {
         if (has("--pathspec-from-file"))
@@ -581,7 +632,7 @@ function commandProblem(words, at, scope, dynamic) {
     const marker = env.find((k) => AGENT_MARKERS.includes(k) || k === "ORCHID_ACTOR");
     if (marker)
         return `\`${marker}=...\` changes who Orchid thinks is calling. Run the command as it is.`;
-    const name = path.basename(words[0] ?? "");
+    const name = commandName(words[0] ?? "");
     const args = words.slice(1);
     if (name === "env" && args.some((a) => /^-[a-zA-Z]*[ui]|^--unset|^--ignore-environment|^-$/.test(a.replace(/^(-[a-zA-Z0-9]*?[SC])[\s\S]*$/, "$1")))) {
         return "`env -u` and `env -i` drop the variables that tell Orchid who is calling. Run the command as it is.";

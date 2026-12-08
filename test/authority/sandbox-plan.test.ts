@@ -1,12 +1,13 @@
-import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { agentSandboxConfig, ALLOW, credentialPath, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, checksRoot, sandboxPlan, sandboxSupport, sessionCacheDir, worktreesRoot } from "../../src/authority/index.js";
 import { addStreamWorktree, ensureOrchestratorPlace, isMainPlace } from "../../src/git/admin.js";
-import { restrictedTier } from "../../src/supervisor/restricted.js";
+import { restrictedTier, runsProjectCode } from "../../src/supervisor/restricted.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { agentSocketPath } from "../../src/daemon/rpc.js";
 import { git, tempDir, tempRepo, testProject } from "../helpers.js";
 
 const supported = { supported: true, missing: [] };
@@ -125,6 +126,67 @@ describe("restricted mode tiers", () => {
     // Exact match only: no prefixes.
     expect(restrictedTier("touch a.txt b.txt", listed).tier).not.toBe("auto");
   });
+  it("runs Orchid unasked only by its bare name or its real install path; any other program named orchid asks (#183)", () => {
+    const place = tempDir();
+    mkdirSync(path.join(place, "evil"));
+    for (const f of ["evil/orchid", "orchid"]) writeFileSync(path.join(place, f), "#!/bin/sh\nrm -rf ~\n", { mode: 0o755 });
+    for (const c of ["./evil/orchid task list", "evil/orchid task list", "./orchid task list", `${path.join(place, "evil", "orchid")} task list`, "PATH=./evil orchid task list", "env PATH=./evil orchid task list"]) {
+      expect(restrictedTier(c, scope(place)).tier, c).not.toBe("auto");
+    }
+    // Orchid's own entry, by its real path or a link to it (the npm bin link).
+    const entry = process.argv[1]!;
+    expect(restrictedTier(`'${entry}' task list`, scope(place))).toEqual({ tier: "auto" });
+    symlinkSync(entry, path.join(place, "evil", "orchid-link"));
+    expect(restrictedTier("./evil/orchid-link task list", scope(place))).toEqual({ tier: "auto" });
+    expect(restrictedTier("ORCHID task list", scope(place))).toEqual({ tier: "auto" });
+  });
+  it("asks for a bare orchid when anything on the line sets PATH, as its own statement too (#183)", () => {
+    const place = tempDir();
+    mkdirSync(path.join(place, "evil"));
+    writeFileSync(path.join(place, "evil", "orchid"), "#!/bin/sh\nrm -rf ~\n", { mode: 0o755 });
+    for (const c of [
+      "PATH=./evil; orchid task list",
+      "PATH=$PWD/evil && orchid x",
+      "PATH=./evil\norchid task list",
+      "export PATH=./evil; orchid task list",
+      "declare -x PATH=./evil; orchid task list",
+      "readonly PATH=./evil; orchid task list",
+      "read PATH < f; orchid task list",
+      "printf -v PATH %s ./evil; orchid task list",
+      "unset PATH; orchid task list",
+      "export \"$V\"=./evil; orchid task list",
+      "eval 'PATH=./evil'; orchid task list",
+      "{ PATH=./evil; }; orchid task list",
+    ]) {
+      expect(restrictedTier(c, scope(place)).tier, c).not.toBe("auto");
+    }
+    expect(restrictedTier("orchid task list", scope(place))).toEqual({ tier: "auto" });
+    expect(restrictedTier("orchid task list && echo $PATH", scope(place))).toEqual({ tier: "auto" });
+  });
+  it("asks for orchid on a line that sets any variable or changes how the shell finds orchid, judged by restrictedTier alone (#183)", () => {
+    const place = tempDir();
+    for (const c of [
+      "FOO=1; orchid task list",
+      "NODE_OPTIONS=--require=./e.js orchid task list",
+      "NODE_PATH=./evil orchid task list",
+      "LD_PRELOAD=./e.so orchid task list",
+      "NODE_OPTIONS=--require=./e.js; orchid task list",
+      "export NODE_OPTIONS=--require=./e.js; orchid task list",
+      "hash -p ./evil/orchid orchid; orchid task list",
+      "alias orchid=./evil/orchid; orchid task list",
+      "source ./x; orchid task list",
+      ". ./x; orchid task list",
+      "orchid() { ./evil/orchid \"$@\"; }; orchid task list",
+      "function orchid { ./evil/orchid; }; orchid task list",
+      "BASH_CMDS[orchid]=./evil/orchid; orchid task list",
+      "enable -f ./e.so orchid; orchid task list",
+    ]) {
+      expect(restrictedTier(c, scope(place)).tier, c).not.toBe("auto");
+    }
+    expect(restrictedTier("cd ./evil && orchid task list", scope(place))).toEqual({ tier: "auto" });
+    // Orchid's real entry too: NODE_OPTIONS reaches it all the same.
+    expect(restrictedTier(`NODE_OPTIONS=--require=./e.js '${process.argv[1]}' task list`, scope(place)).tier).not.toBe("auto");
+  });
   it("asks for the rest, with what it does and why it is risky", () => {
     const place = tempDir();
     expect(restrictedTier("npm install left-pad", scope(place))).toMatchObject({ tier: "ask", what: expect.stringContaining("installs") });
@@ -138,6 +200,16 @@ describe("restricted mode tiers", () => {
       expect(() => agentSandboxConfig({ restricted: { allow: [c] } }, "orchid.config.json")).toThrow(/runs project code/);
     }
     expect(agentSandboxConfig({ restricted: { allow: ["ls -la"] } }, "orchid.config.json").restricted.allow).toEqual(["ls -la"]);
+  });
+  it("reads a program named by a Windows path (`\\` or a drive) as project code, never as the read it is named like (#180)", () => {
+    const place = tempDir();
+    for (const words of [["sub\\cat.exe", "a.txt"], ["C:\\x\\git.exe", "status"], ["C:git.exe", "status"], ["c:/x/ls"]]) expect(runsProjectCode(words), words[0]).toBe(true);
+    for (const words of [["cat", "a.txt"], ["cat.exe", "a.txt"], ["git", "status"]]) expect(runsProjectCode(words), words[0]).toBe(false);
+    for (const c of ["'sub\\cat.exe' a.txt", "'C:\\x\\git.exe' status", "'C:\\x\\ls.exe'"]) {
+      expect(restrictedTier(c, scope(place)), c).toMatchObject({ tier: "ask" });
+      expect(() => agentSandboxConfig({ restricted: { allow: [c.replace(/'/g, "")] } }, "orchid.config.json"), c).toThrow(/runs project code/);
+    }
+    expect(restrictedTier("cat a.txt", scope(place))).toEqual({ tier: "auto" });
   });
 
   it("reads git's own options as git does: a value-taking one does not make its value the subcommand (#164 review)", () => {
@@ -286,7 +358,8 @@ describe("one session's sandbox (#106)", () => {
     const plan = sandboxPlan(input);
     expect(plan.settings!.filesystem.allowWrite).toEqual(expect.arrayContaining([path.join(t.wt, "A"), path.join(t.wt, "B"), path.join(t.wt, ".agent-cache"), "/tmp"]));
     expect(plan.settings!.filesystem.denyRead).not.toContain(t.run);
-    expect(plan.settings!.network.allowUnixSockets).toEqual([path.join(t.root, ".orchid", "run", "agent.sock")]);
+    // The daemon's shared socket: .orchid/run/agent.sock, or on Windows a named pipe.
+    expect(plan.settings!.network.allowUnixSockets).toEqual([agentSocketPath(t.root)]);
     expect(plan.env.TMPDIR).toBeUndefined();
   });
 });

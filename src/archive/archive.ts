@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Ledger } from "../ledger/ledger.js";
+import { commandName } from "../shell/command-name.js";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
 import { CaseCollisionError, existsExactly, gitIndex, refuseCaseCollisions } from "./case-collision.js";
 import { findReferrers, referrersText, type Referrers } from "./referrers.js";
@@ -206,7 +207,7 @@ export function deletedByCommand(command: string, cwd: string, root: string): st
     command,
     cwd,
     (words, at, _depth, dynamic) => {
-      const name = path.basename(words[0]!);
+      const name = commandName(words[0]!);
       let first = -1;
       if (name === "rm" || name === "unlink" || name === "rmdir" || name === "shred") first = 1;
       else if (name === "git") {

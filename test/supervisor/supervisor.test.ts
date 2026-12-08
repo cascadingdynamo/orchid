@@ -10,6 +10,7 @@ import { plainTimestamps, type ClearReason } from "../../src/supervisor/supervis
 import { runningTicks } from "../../src/db/ticks.js";
 import { bashPath, tempDir, tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
+import { sessionPath } from "../../src/shell/command-name.js";
 
 async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
   const start = Date.now();
@@ -136,7 +137,7 @@ describe("Supervisor", () => {
     const t = setup();
     await t.supervisor.start();
     const s = t.runner.current!;
-    expect(s.options.env.PATH).toBe(process.env.PATH); // plain `orchid` needs no shim
+    expect(s.options.env.PATH).toBe(sessionPath()); // plain `orchid` needs no shim
     const ask = s.options.canUseTool!;
     expect(await ask("Bash", { command: "orchid status" }, {})).toEqual({ allow: true });
     const denied = await ask("Bash", { command: "npm install left-pad" }, {});
@@ -171,6 +172,7 @@ describe("Supervisor", () => {
     await t.supervisor.start();
     const s = t.runner.current!;
     expect(s.options.env.PATH!.split(path.delimiter)[0]).toBe(path.join(t.project.paths.dir, "bin"));
+    expect(s.options.env.PATH).toBe(sessionPath(path.join(t.project.paths.dir, "bin")));
     expect(s.options.systemPromptAppend).toContain("`node /opt/orchid/main.js status`");
     await waitFor(() => !t.supervisor.status().turnActive, "first turn");
     t.supervisor.sendFromHuman("work");

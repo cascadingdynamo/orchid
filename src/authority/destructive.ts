@@ -3,6 +3,7 @@ import { worktreesRoot } from "../git/admin.js";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
+import { commandName } from "../shell/command-name.js";
 import { driveRelative, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { tryReal } from "./real-path.js";
@@ -147,7 +148,7 @@ function deleteVerdict(file: string | undefined, word: string, scope: Destructiv
 
 /** The deletes, overwrites and history edits in one simple command. */
 function commandVerdicts(words: string[], dir: string, scope: DestructiveScope): DestructiveVerdict[] {
-  const name = path.basename(words[0] ?? "");
+  const name = commandName(words[0] ?? "");
   const args = words.slice(1);
   const out: DestructiveVerdict[] = [];
   const del = (w: string, how = name) => {
@@ -156,7 +157,7 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope):
   };
   if (["rm", "rmdir", "unlink", "shred"].includes(name)) for (const w of positional(args)) del(w);
   else if (name === "truncate") for (const w of positional(args).filter((_, i, a) => a[i - 1] !== "-s")) del(w);
-  else if (name === "find" && (args.includes("-delete") || args.some((a, i) => (a === "-exec" || a === "-execdir" || a === "-ok") && /(^|\/)(rm|unlink|shred)$/.test(args[i + 1] ?? "")))) {
+  else if (name === "find" && (args.includes("-delete") || args.some((a, i) => (a === "-exec" || a === "-execdir" || a === "-ok") && ["rm", "unlink", "shred"].includes(commandName(args[i + 1] ?? ""))))) {
     for (const w of args.slice(0, Math.max(1, args.findIndex((a) => a.startsWith("-")))).filter((a) => !a.startsWith("-"))) del(w, "find -delete in");
   } else if (name === "rsync" && args.some((a) => a.startsWith("--delete") || a === "--remove-source-files")) {
     const p = positional(args);

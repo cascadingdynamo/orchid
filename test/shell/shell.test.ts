@@ -78,7 +78,8 @@ describe("walkCommands", () => {
 
   it("reads case ... esac: each arm's commands, and a cd in one makes the place after it unknown", () => {
     const seen: string[] = [];
-    const visit = (w: string[], at: { dir: string }) => void seen.push(`${w.join(" ")} @${at.dir === "/" ? "/" : at.dir.startsWith("/a") ? "/a" : "?"}`);
+    // On Windows, Git Bash's `/a` is drive A (`A:\`).
+    const visit = (w: string[], at: { dir: string }) => void seen.push(`${w.join(" ")} @${at.dir === "/" ? "/" : at.dir === windowsPath("/a") ? "/a" : "?"}`);
     walkCommands('case "$1" in\n  a|b) cd /a; ls ;;\n  (*) echo $(pwd) ;&\n  c) ;;& \n esac; git status', "/", visit, () => undefined);
     expect(seen).toEqual(["cd /a @/", "ls @/a", "pwd @/", "echo $(pwd) @/", "git status @?"]);
     expect(words(read("if true; then case x in y) git log;; esac; fi").list)).toEqual([["if", "true"], ["git", "log"], ["fi"]]);

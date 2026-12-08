@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { shellAuthorityProblem } from "../../src/authority/bash.js";
 import { execOption, GIT_COMMANDS, isWatched, parseGitArgs } from "../../src/authority/git-args.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
 
@@ -45,7 +46,8 @@ const accepted: Record<string, Case> = {
   "init --sepa <dir>": { cwd: (f) => f.tmp, argv: (_, x) => ["init", "-q", "--sepa", x, "w2"], wrote: (x) => x, says: { option: "--separate-git-dir" } },
   "init --temp=<dir>": { cwd: (f) => f.tmp, argv: (f, x) => ["init", "-q", "--temp=" + f.template, x], wrote: (x) => path.join(x, ".git", "marker"), says: { option: "--template", value: null } },
   "clone --sepa=<dir>": { cwd: (f) => f.tmp, argv: (f, x) => ["clone", "-q", "--sepa=" + x, f.repo, "c1"], wrote: (x) => x, says: { option: "--separate-git-dir" } },
-  "clone --upload-p=<program>": { cwd: (f) => f.tmp, argv: (f, x) => ["clone", "-q", `--upload-p=touch ${x}; git-upload-pack`, f.repo, "c2"], wrote: (x) => x, says: { option: "--upload-pack", value: null } },
+  // Git runs the program through sh, which reads an unquoted `\` as an escape: on Windows the path goes with forward slashes.
+  "clone --upload-p=<program>": { cwd: (f) => f.tmp, argv: (f, x) => ["clone", "-q", `--upload-p=touch ${x.replace(/\\/g, "/")}; git-upload-pack`, f.repo, "c2"], wrote: (x) => x, says: { option: "--upload-pack", value: null } },
   "clone -c<key>=<value> (attached)": { cwd: (f) => f.tmp, argv: (f, x) => ["clone", "-q", `-cinit.marker=${x}`, f.repo, x], wrote: (x) => x, says: { option: "--config", value: "init.marker=$X" } },
   "checkout-index --pre=<dir>": { cwd: (f) => f.repo, argv: (_, x) => ["checkout-index", "-a", "--pre=" + x + "/"], wrote: (x) => path.join(x, "README.md"), says: { option: "--prefix", value: "$X/" } },
   "format-patch -qo <dir> (bundled)": { cwd: (f) => f.repo, argv: (_, x) => ["format-patch", "-qo", x, "HEAD~1"], wrote: (x) => x, says: { option: "--output-directory" } },
@@ -210,10 +212,15 @@ describe.skipIf(!hasGit)("git's own options and commands match the installed git
     }
   }, 60_000);
 
-  it("knows every built-in command of the installed git", () => {
+  // Each git release (and Git for Windows: `git survey`) adds built-ins. The check fails closed on
+  // one it does not know (#210), so a new built-in is refused until it is read, not let through.
+  it("refuses a built-in command of the installed git that it does not know", () => {
     const builtins = spawnSync("git", ["--list-cmds=builtins"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
     expect(builtins.length).toBeGreaterThan(50);
-    expect(builtins.filter((c) => !GIT_COMMANDS.has(c))).toEqual([]);
+    const repo = tempRepo();
+    for (const c of [...builtins.filter((b) => !GIT_COMMANDS.has(b)), "some-new-builtin"]) {
+      expect(shellAuthorityProblem(`git ${c}`, { kind: "orchestrator", root: repo, cwd: repo }), `git ${c}`).toMatch(/not a git command Orchid knows/);
+    }
   });
 });
 

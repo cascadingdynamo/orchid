@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { credentialPath, DEFAULT_AGENT_SANDBOX, sandboxPlan, writeDeniedPath } from "../../src/authority/index.js";
 import { credentialPaths } from "../../src/authority/sandbox.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { decidePermission } from "../../src/supervisor/permissions.js";
+import { decidePermission, pathInCommand } from "../../src/supervisor/permissions.js";
 import { appMenuDirs, orchidPrivateDirs, orchidStateDirs, orchidUserDir } from "../../src/setup/user-paths.js";
 import { defaultAccountDbPath } from "../../src/streams/account.js";
 import { defaultJobsDbPath } from "../../src/jobs/queue.js";
@@ -76,6 +76,21 @@ describe("Orchid's private user folder is one place, on both the write and the d
     const { link, secrets, dir } = seed(env);
     expect(dir).toBe(path.join(xdg, "orchid"));
     expectDenied(dir, [link, secrets], "linux", env, "head -1");
+  });
+
+  it("judges a private file named through $XDG_CONFIG_HOME or ${XDG_CONFIG_HOME} too", () => {
+    const xdg = tempDir();
+    vi.stubEnv("XDG_CONFIG_HOME", xdg);
+    seed({ XDG_CONFIG_HOME: xdg });
+    const place = tempDir();
+    for (const command of ["cat $XDG_CONFIG_HOME/orchid/env", "cat ${XDG_CONFIG_HOME}/orchid/dashboard-link", "head -1 < \"$XDG_CONFIG_HOME/orchid/env\""]) {
+      // Refused before it runs (judgeBash refuses an expansion), and the credential check names it on its own too.
+      expect(decidePermission("Bash", { command }, { root: place, cwd: place, restricted: true }, DEFAULT_CONFIG), command).toMatchObject({ allow: false });
+      expect(pathInCommand(command, place, (p) => credentialPath(p)), command).toBeDefined();
+    }
+    expect(pathInCommand("cat $XDG_CONFIG_HOME/other/x", place, (p) => credentialPath(p))).toBeUndefined();
+    // Bash expands `$XDG_CONFIG_HOME` before a prefix assignment applies, so only Orchid's own value counts.
+    expect(pathInCommand(`XDG_CONFIG_HOME=${tempDir()} cat $XDG_CONFIG_HOME/orchid/env`, place, (p) => credentialPath(p))).toBeDefined();
   });
 
   it("on Windows, %APPDATA%\\orchid is denied the same way (type and cat refused, Read refused)", () => {

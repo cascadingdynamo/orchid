@@ -1,11 +1,14 @@
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
 
-/** A path Orchid cannot resolve (a symlink loop, or too many links): every caller refuses it. */
+/** A path Orchid cannot resolve (a symlink loop, too many links, or on Windows a UNC path or data stream): every caller refuses it. */
 export class UnresolvablePath extends Error {
   override name = "UnresolvablePath";
-  constructor(readonly file: string) {
-    super(`${file} goes through more than ${MAX_LINKS} symlinks (a loop?); Orchid cannot tell where it leads.`);
+  constructor(
+    readonly file: string,
+    why = `goes through more than ${MAX_LINKS} symlinks (a loop?)`,
+  ) {
+    super(`${file} ${why}; Orchid cannot tell where it leads.`);
   }
 }
 
@@ -21,12 +24,92 @@ const parts = (p: string) => p.split(SEP).filter((s) => s !== "" && s !== ".");
  * written. Throws UnresolvablePath past 40 links, so a loop is refused, never judged as written.
  *
  * Each existing component takes its on-disk letter case (#131): on a case-insensitive file system
- * (macOS, Windows) `.ORCHID/backup.git` is `.orchid/backup.git`, and every protected-path rule
- * compares names exactly, so the case is settled here, once, never per rule. On Windows the result
- * is also the one spelling the OS reports for the folder (see longForm), whatever form it was given.
+ * (macOS, Windows) `.ORCHID/backup.git` is `.orchid/backup.git`. The components not made yet keep
+ * the case they were given; pathKey() folds that for every rule, in one place (#180). On Windows
+ * a drive root is the folder it maps to (driveRoot), and the result is also the one spelling the
+ * OS reports for the folder (see longForm), whatever form it was given.
  */
 export function real(p: string): string {
-  return longForm(walk(p));
+  const out = longForm(walk(plainForm(p)));
+  if (process.platform === "win32") {
+    // A symlink can lead to a UNC path (or the OS can spell a mapped drive as one): refused as one given.
+    if (UNC_START.test(out)) throw new UnresolvablePath(p, UNC_WHY);
+    // Every component that exists now has its stored name; one that ends in a dot or space is a
+    // name not made yet. Win32 drops those (`a.json.` writes `a.json`), but Git Bash keeps them
+    // under another name and `\\?\` paths keep them as written, so which file it becomes depends
+    // on who writes it: refused, rather than judged as one of them (#180).
+    if (out.split(/[\\/]/).some((c) => /[. ]$/.test(c))) throw new UnresolvablePath(p, TRAILING_WHY);
+  }
+  return out;
+}
+
+const TRAILING_WHY = "has a name ending in a dot or space, which Windows may drop or keep depending on the program writing it";
+
+/**
+ * A path as the rules that judge it by name compare it (#180, #164): the protected-path rules
+ * (paths.ts foldName), the credential paths, the `.orchid/` check of the shell. On Windows and macOS a file
+ * system ignores case, so `.CLAUDE\Settings.json` is `.claude/settings.json`, and on Windows a
+ * name's trailing dots and spaces are dropped. real() settles both for the components that exist;
+ * this settles them for the rest and for a path judged as written. A rule compares the key of the
+ * path with the key of its own names, never the raw text.
+ */
+export function pathKey(p: string): string {
+  if (process.platform === "darwin") return p.toLowerCase();
+  if (process.platform !== "win32") return p;
+  // Per component: `.` and `..` and a drive (`C:`) as they are; a stream (`.git::$INDEX_ALLOCATION`)
+  // is its file; trailing dots and spaces dropped; case folded.
+  return p
+    .split(/([\\/])/)
+    .map((c) => (c === "." || c === ".." || c === "/" || c === "\\" || /^[A-Za-z]:$/.test(c) ? c : c.replace(/:.*$/, "").replace(/[. ]+$/, "")))
+    .join("")
+    .toLowerCase();
+}
+
+/**
+ * On Windows, `p` with a stream suffix dropped from its last part (`id_rsa::$DATA` is id_rsa): the
+ * file a stream belongs to, for a check that reads (#180). real() refuses a stream as a write
+ * target; a read of one reads its file. A `:` in any other part (past the drive, `\\?\C:` too)
+ * names no file, and a stream of `.` or `..` none Orchid reads: `p` is returned as it is, which
+ * real() refuses. Elsewhere `p` as it is.
+ */
+export function streamless(p: string): string {
+  if (process.platform !== "win32") return p;
+  const head = /^(?:[\\/]{2}[?.][\\/]|\\\?\?\\)?[A-Za-z]:(?=[\\/]|$)/.exec(p)?.[0] ?? "";
+  const parts = p.slice(head.length).split(/([\\/])/);
+  const last = parts.length - 1;
+  if (parts.some((c, i) => i < last && c.includes(":"))) return p;
+  const file = parts[last]!.replace(/:.*$/, "");
+  if (file === parts[last] || file === "" || file === "." || file === "..") return p;
+  parts[last] = file;
+  return head + parts.join("");
+}
+
+/** `\\?\`, `\\.\` (either slash) and `\??\`: Windows' prefixes that pass a path to the OS as it is. */
+const DEVICE = /^(?:[\\/]{2}[?.]|\\\?\?)[\\/]/;
+/** The start of a UNC path (`\\server\share`), in either slash. */
+const UNC_START = /^[\\/]{2}/;
+const UNC_WHY = "is a network (UNC) path, which can be this machine under any name, so Orchid cannot tell where it leads";
+
+/**
+ * On Windows, the path in its plain drive form (#180). The long-path and device prefixes
+ * (`\\?\C:\x`, `\\.\C:\x`, `\??\C:\x`) name the same file as `C:\x`; the protected-path rules
+ * compare the plain form, so every spelling is brought to it here, once. A UNC path
+ * (`\\server\share`, `\\?\UNC\server\share`) is refused as unresolvable: this machine answers to
+ * more names than can be listed (`\\127.1\C$`, `\\0x7f.1\C$`, its FQDN or LAN IP, any share of a
+ * project folder), so no UNC path is judged as written. So is a device path that names no drive
+ * (`\\?\Volume{...}`, `\\.\PhysicalDrive0`, GLOBALROOT). Elsewhere a path is returned as it is.
+ */
+function plainForm(p: string): string {
+  if (process.platform !== "win32") return p;
+  const device = DEVICE.exec(p);
+  if (device) {
+    const rest = p.slice(device[0].length);
+    if (/^UNC[\\/]/i.test(rest)) throw new UnresolvablePath(p, UNC_WHY);
+    if (/^[A-Za-z]:([\\/]|$)/.test(rest)) return rest.length === 2 ? rest + "\\" : rest;
+    throw new UnresolvablePath(p, "is a Windows device path that names no drive");
+  }
+  if (UNC_START.test(p)) throw new UnresolvablePath(p, UNC_WHY);
+  return p;
 }
 
 /**
@@ -40,6 +123,7 @@ export function real(p: string): string {
 function longForm(p: string): string {
   if (process.platform !== "win32") return p;
   const root = path.parse(p).root;
+  // A drive letter is case-insensitive: one case for it.
   const q = /^[a-z]:/.test(root) ? root[0]!.toUpperCase() + p.slice(1) : p;
   if (!q.includes("~")) return q;
   let head = q;
@@ -58,15 +142,33 @@ function longForm(p: string): string {
   return rest.length ? path.join(head, ...rest) : head;
 }
 
+/**
+ * On Windows, the folder a drive root really is (#180): `subst S: C:\proj` makes `S:\x` the file
+ * `C:\proj\x`, and realpathSync.native (GetFinalPathNameByHandle) says so, as it spells a mapped
+ * network drive as its UNC path (refused in real()). A drive that leads nowhere is refused: a
+ * command can map it (`subst Q: C:\proj && echo > Q:\.orchid\orchid.db`) before it writes.
+ */
+function driveRoot(root: string, p: string): string {
+  if (process.platform !== "win32") return root;
+  try {
+    return realpathSync.native(root);
+  } catch {
+    throw new UnresolvablePath(p, "is on a drive that does not exist, which a command could map (subst) to any folder");
+  }
+}
+
 function walk(p: string): string {
   const abs = path.isAbsolute(p) ? p : process.cwd() + path.sep + p;
-  let done = path.parse(abs).root;
-  const todo = parts(abs.slice(done.length));
+  const root = path.parse(abs).root;
+  let done = driveRoot(root, p);
+  // `..` never climbs above a root: on a subst drive `S:\..` is still `S:\`, not the parent of the folder S: maps to.
+  let floor = done;
+  const todo = parts(abs.slice(root.length));
   let links = 0;
   while (todo.length) {
     const part = todo.shift() as string;
     if (part === "..") {
-      done = path.dirname(done);
+      if (done !== floor) done = path.dirname(done);
       continue;
     }
     const next = path.join(done, part);
@@ -81,13 +183,17 @@ function walk(p: string): string {
     }
     if (target === undefined) {
       done = exists ? onDiskCase(done, next) : next;
+      // A `:` in a Windows file name names an alternate data stream (`.orchid::$INDEX_ALLOCATION`
+      // is the folder, `orchid.db:x` a stream of the file): one the OS did not resolve to its file is refused.
+      if (process.platform === "win32" && path.basename(done).includes(":")) throw new UnresolvablePath(p, "names an alternate data stream (a `:` in a file name)");
       continue;
     }
     if (++links > MAX_LINKS) throw new UnresolvablePath(p);
     // A relative target is read from the link's own folder (`done`); an absolute one from its root.
     if (path.isAbsolute(target)) {
-      done = path.parse(target).root;
-      todo.unshift(...parts(target.slice(done.length)));
+      const top = path.parse(target).root;
+      done = floor = driveRoot(top, p);
+      todo.unshift(...parts(target.slice(top.length)));
     } else {
       todo.unshift(...parts(target));
     }

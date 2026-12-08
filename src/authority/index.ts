@@ -7,7 +7,7 @@ export { actor, runsIn, discordActor, isAgentEnv, isOwner, OWNER, AGENT_MARKERS,
 export { ConfirmInDiscord, OWNER_ACTION_EVENT, OWNER_ONLY, ownerOnlyProblem, requireOwner, withOwnerActionLog, type OwnerOnlyAction } from "./owner-only.js";
 export { requireIdentityEdit, requireReviewRegistrar, sessionHolder } from "./review-gate.js";
 export { askerTag, isReservedTag, ownerAnswered, RESERVED_TAG_PREFIXES } from "./tags.js";
-export { AGENT_STATE, contentAfter, editProblem, OWNER_CONFIG_KEYS, PROTECTED, PROTECTED_FILES, protectedChange, real, shellWriteProblem, tryReal, UnresolvablePath, type EditRequest } from "./paths.js";
+export { AGENT_STATE, contentAfter, editProblem, OWNER_CONFIG_KEYS, PROTECTED_FILES, protectedChange, real, shellWriteProblem, tryReal, UnresolvablePath, type EditRequest } from "./paths.js";
 export { shellAuthorityProblem, type ShellScope } from "./bash.js";
 export { clearSupervisorLock, ensureSupervisorLock, LOCK_FILE, LOCK_SETTING, makeSupervisorLock, supervision, writeSupervisorLock, type Supervision, type SupervisorLock } from "./supervised.js";
 export { agentPath, insidePlaces, placeProblem, projectPlaces } from "./places.js";

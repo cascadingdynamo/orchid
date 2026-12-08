@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync, type ExecFileSyncOptions, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { safeGitEnv } from "./safe.js";
 import { gitCredentialEnv } from "../forge/cli.js";
@@ -130,20 +131,94 @@ export const HARDENED_FETCH = [
 export const REAL_HISTORY_ENV = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: process.platform === "win32" ? "NUL" : "/dev/null" } as const;
 
 /**
- * Orchid's git skips the system config, except on Windows. Git for Windows keeps its install's
- * settings there, among them core.autocrlf=true: a checkout made by the owner's git has CRLF files,
- * and a git without that setting reads every one of them as modified (#16). The file belongs to the
- * git install: under Program Files only an administrator can write it, but a per-user install
- * (the user-only installer, scoop) keeps it in the owner's own folders, where the owner's
- * processes can change it. Either way it is the git the owner already runs with it, and the
- * hardening overrides above (hooks, fsmonitor, protocols) still win over anything it says.
- * Snapshots (src/backup/snapshot.ts) keep skipping it: they must store a file's bytes exactly,
- * which line-ending conversion would change.
+ * Orchid's git never reads Git's system config, on any OS (#180). Under Program Files only an
+ * administrator can write it, but a per-user install (the user-only installer, scoop) keeps it in
+ * the owner's own folders, where an agent could add a filter or diff driver, an alias, an editor
+ * or a credential helper for Orchid's git to run; no protected-path rule names that file.
+ *
+ * What Orchid needed from it on Windows (#16) is read once, as data, and passed on: Git for
+ * Windows installs with core.autocrlf=true there, and a git without it reads every CRLF file in
+ * the owner's checkout as modified. So are the other line-ending settings, core.longpaths, the
+ * TLS backend (schannel uses the Windows certificate store), and the install's own credential
+ * helper by name (`manager`, never a program path or a `!` command), so pushes keep their login.
+ * A key the owner's global config sets is left to it, as the owner's git would. A repository's
+ * own config of these keys gives way to the carried value (they are passed as `-c` is); for line
+ * endings that changes only how Orchid's own checkouts are written.
+ * Snapshots (src/backup/snapshot.ts) carry nothing: they store a file's bytes exactly.
  */
-const SYSTEM_CONFIG: NodeJS.ProcessEnv = process.platform === "win32" ? {} : { GIT_CONFIG_NOSYSTEM: "1" };
+const CARRIED_KEYS = /^(core\.(autocrlf|eol|safecrlf|longpaths)|http\.sslbackend|credential\.helper)$/;
+/** Credential helpers Git for Windows ships, run by name from the install. */
+const KNOWN_HELPERS = new Set(["manager", "manager-core", "wincred"]);
 
-function baseEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  return { ...safeGitEnv({ ...process.env, ...extra }), ...SYSTEM_CONFIG, GIT_TERMINAL_PROMPT: "0", ...REAL_HISTORY_ENV };
+/**
+ * The env Orchid reads the system and global config with: no repository location, and neither
+ * GIT_CONFIG_SYSTEM nor GIT_CONFIG_NOSYSTEM, so the `--system` read is the install's own file,
+ * never one the environment points at or skips.
+ */
+export function systemReadEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env };
+  for (const k of [...LOCATION_VARS, "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"]) delete out[k];
+  return out;
+}
+
+/**
+ * The carried settings the owner's git takes from the system config: set there, not in the global
+ * config. `system` is how the system config is read (tests point it at a file).
+ */
+export function carriedSystemSettings(system: string[] = ["--system"]): [string, string][] {
+  const read = (scope: string[]): [string, string][] => {
+    try {
+      // `git config` reads the file as data: nothing it says runs here.
+      const out = execFileSync("git", ["config", ...scope, "--null", "--get-regexp", CARRIED_KEYS.source], { cwd: tmpdir(), env: systemReadEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      return out
+        .split("\0")
+        .filter(Boolean)
+        .map((e) => {
+          const nl = e.indexOf("\n");
+          // A key with no value (a bare `autocrlf`) is true, as git reads it.
+          return nl < 0 ? [e.toLowerCase(), "true"] : [e.slice(0, nl).toLowerCase(), e.slice(nl + 1)];
+        });
+    } catch {
+      return [];
+    }
+  };
+  const global = new Set(read(["--global"]).map(([k]) => k));
+  const out = new Map<string, string[]>();
+  for (const [k, v] of read(system)) {
+    if (global.has(k) || !CARRIED_KEYS.test(k)) continue;
+    // credential.helper is a list, which an empty value clears; the rest take their last value.
+    if (k !== "credential.helper") out.set(k, [v]);
+    else if (v === "") out.delete(k);
+    else if (KNOWN_HELPERS.has(v)) out.set(k, [...(out.get(k) ?? []), v]);
+  }
+  return [...out].flatMap(([k, vs]) => vs.map((v): [string, string] => [k, v]));
+}
+
+let carried: [string, string][] | undefined;
+
+/**
+ * The env that keeps the system config out (every OS) and, on Windows, adds the carried settings
+ * after the `GIT_CONFIG_*` entries `env` already has. Always: no marker in the inherited
+ * environment can say they are already there and skip them.
+ */
+export function systemConfigEnv(platform: NodeJS.Platform = process.platform, settings?: [string, string][], env: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { GIT_CONFIG_NOSYSTEM: "1" };
+  if (platform !== "win32") return out;
+  const list = settings ?? (carried ??= carriedSystemSettings());
+  if (!list.length) return out;
+  const base = Number(env.GIT_CONFIG_COUNT) || 0;
+  list.forEach(([k, v], i) => {
+    out[`GIT_CONFIG_KEY_${base + i}`] = k;
+    out[`GIT_CONFIG_VALUE_${base + i}`] = v;
+  });
+  out.GIT_CONFIG_COUNT = String(base + list.length);
+  return out;
+}
+
+/** `exact`: carry no system settings (git that must keep a file's bytes, see systemConfigEnv). */
+function baseEnv(extra: NodeJS.ProcessEnv = {}, exact = false): NodeJS.ProcessEnv {
+  const safe = safeGitEnv({ ...process.env, ...extra });
+  return { ...safe, ...systemConfigEnv(process.platform, exact ? [] : undefined, safe), GIT_TERMINAL_PROMPT: "0", ...REAL_HISTORY_ENV };
 }
 
 const LOCATION_VARS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"];
@@ -333,12 +408,18 @@ function withoutLocation(args: string[]): string[] {
   return kept;
 }
 
+/** Options of Orchid's git beyond node's own. */
+export interface GitOptions {
+  /** Keep files' bytes exactly: none of the carried system settings (line endings), as snapshots need. */
+  exact?: boolean;
+}
+
 /**
  * The args and env git aimed at `args`/`cwd` runs with. Git that talks to a remote also gets the
  * GitHub login from the forge helper (src/forge/cli.ts): Orchid's narrow token, when set.
  */
-export function gitInvocation(args: string[], cwd: string | undefined, env: NodeJS.ProcessEnv | undefined): { args: string[]; env: NodeJS.ProcessEnv } {
-  const inv = placedInvocation(args, cwd, env);
+export function gitInvocation(args: string[], cwd: string | undefined, env: NodeJS.ProcessEnv | undefined, options: GitOptions = {}): { args: string[]; env: NodeJS.ProcessEnv } {
+  const inv = placedInvocation(args, cwd, env, options);
   const at = subcommandAt(inv.args);
   if (at < 0) return inv;
   const global = inv.args.slice(0, at);
@@ -369,17 +450,17 @@ function remoteUrl(global: string[], remote: string, push: boolean, cwd: string 
   return (push ? ask(["remote", "get-url", "--push", "--", remote]) : undefined) ?? ask(["ls-remote", "--get-url", "--", remote]);
 }
 
-function placedInvocation(args: string[], cwd: string | undefined, env: NodeJS.ProcessEnv | undefined): { args: string[]; env: NodeJS.ProcessEnv } {
+function placedInvocation(args: string[], cwd: string | undefined, env: NodeJS.ProcessEnv | undefined, { exact = false }: GitOptions = {}): { args: string[]; env: NodeJS.ProcessEnv } {
   const at = cwd ?? process.cwd();
   // Commands that use no repository of where they run (they name their own folder, or none).
   const sub = subcommand(args);
   if (sub === undefined || ["init", "clone", "version", "ls-remote", "--version", "help"].includes(sub)) {
     if (!["--version", "version", "help"].includes(sub ?? "")) {
-      const env2 = baseEnv(env);
+      const env2 = baseEnv(env, exact);
       for (const k of LOCATION_VARS) if (!env?.[k]) delete env2[k];
       return { args, env: env2 };
     }
-    return { args, env: baseEnv(env) };
+    return { args, env: baseEnv(env, exact) };
   }
   const dirs = repoDirs(args, at, env);
   const places = dirs.map(agentPlaceOf);
@@ -392,9 +473,9 @@ function placedInvocation(args: string[], cwd: string | undefined, env: NodeJS.P
     return !p || path.dirname(p.place) !== real(areaDir(p.root, p.area)) || !PLACE_NAME.test(path.basename(p.place)) && path.basename(p.place) !== ".orchestrator";
   });
   if (stray) throw new Error(`Orchid runs no git in ${stray}: it is in the agents' area but not a place Orchid made.`);
-  if (!place) return { args, env: baseEnv(env) };
+  if (!place) return { args, env: baseEnv(env, exact) };
   if (places.some((p) => p && p.place !== place.place)) throw new Error("Orchid runs no git across two agents' places at once.");
-  const pinned = baseEnv(env);
+  const pinned = baseEnv(env, exact);
   for (const k of LOCATION_VARS) delete pinned[k];
   return { args: withoutLocation(args), env: { ...pinned, ...placeEnv(place) } };
 }
@@ -404,10 +485,10 @@ function placedInvocation(args: string[], cwd: string | undefined, env: NodeJS.P
  * failure carries it in the thrown error (its message and `.stderr`), so a caller that expects
  * git to fail (a lookup outside a repository) prints nothing. Pass `stdio` to choose otherwise.
  */
-export function execGit(args: string[], options: ExecFileSyncOptions & { encoding: BufferEncoding }): string;
-export function execGit(args: string[], options?: ExecFileSyncOptions): string | Buffer;
-export function execGit(args: string[], options: ExecFileSyncOptions = {}): string | Buffer {
-  const inv = gitInvocation(args, options.cwd?.toString(), options.env);
+export function execGit(args: string[], options: ExecFileSyncOptions & GitOptions & { encoding: BufferEncoding }): string;
+export function execGit(args: string[], options?: ExecFileSyncOptions & GitOptions): string | Buffer;
+export function execGit(args: string[], { exact, ...options }: ExecFileSyncOptions & GitOptions = {}): string | Buffer {
+  const inv = gitInvocation(args, options.cwd?.toString(), options.env, { exact });
   return execFileSync("git", inv.args, { stdio: "pipe", ...options, env: inv.env });
 }
 

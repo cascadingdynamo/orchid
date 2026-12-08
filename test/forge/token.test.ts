@@ -48,14 +48,31 @@ describe("the narrow GitHub token (#80)", () => {
     expect(forgeEnv("gh", secrets()).GH_TOKEN).toBeUndefined();
   });
 
-  it("runs every gh call with the token in its environment, never in its arguments", async () => {
+  // Windows runs no `#!` script as a program, so the gh stand-in runs elsewhere only (as in roadmap-done.test.ts).
+  it.skipIf(process.platform === "win32")("runs every gh call with the token in its environment, never in its arguments", async () => {
     const bin = fakeGh();
     const saved = process.env.ORCHID_ENV_FILE;
     process.env.ORCHID_ENV_FILE = secrets(FAKE).ORCHID_ENV_FILE;
     try {
       const out = JSON.parse(await execRunner(bin, ["api", "user"])) as { args: string; token: string; orchid: string };
       expect(out).toEqual({ args: "api user", token: FAKE, orchid: "" });
-      // Through the GitHub forge's own classes, which take the same runner.
+    } finally {
+      if (saved === undefined) delete process.env.ORCHID_ENV_FILE;
+      else process.env.ORCHID_ENV_FILE = saved;
+    }
+    process.env.ORCHID_ENV_FILE = secrets().ORCHID_ENV_FILE;
+    try {
+      expect(JSON.parse(await execRunner(bin, ["api", "user"]))).toMatchObject({ token: "" });
+    } finally {
+      if (saved === undefined) delete process.env.ORCHID_ENV_FILE;
+      else process.env.ORCHID_ENV_FILE = saved;
+    }
+  });
+
+  it("the GitHub forge's own classes call gh with no token in the arguments, on every OS", async () => {
+    const saved = process.env.ORCHID_ENV_FILE;
+    process.env.ORCHID_ENV_FILE = secrets(FAKE).ORCHID_ENV_FILE;
+    try {
       const seen: string[][] = [];
       const forge = makeForge("github", "o/r", undefined, {}, async (b, args) => {
         seen.push([b, ...args]);
@@ -64,13 +81,6 @@ describe("the narrow GitHub token (#80)", () => {
       await forge.ci().checkRuns("abc");
       expect(seen[0]?.slice(0, 2)).toEqual(["gh", "api"]);
       expect(seen.flat().join(" ")).not.toContain(FAKE);
-    } finally {
-      if (saved === undefined) delete process.env.ORCHID_ENV_FILE;
-      else process.env.ORCHID_ENV_FILE = saved;
-    }
-    process.env.ORCHID_ENV_FILE = secrets().ORCHID_ENV_FILE;
-    try {
-      expect(JSON.parse(await execRunner(bin, ["api", "user"]))).toMatchObject({ token: "" });
     } finally {
       if (saved === undefined) delete process.env.ORCHID_ENV_FILE;
       else process.env.ORCHID_ENV_FILE = saved;

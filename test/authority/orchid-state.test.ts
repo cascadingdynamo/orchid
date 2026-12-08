@@ -504,7 +504,8 @@ describe("git writes the check judges as writes (#164)", () => {
   it("refuses each class for the orchestrator, restricted and not, without asking", () => {
     const { repo } = project();
     for (const raw of all) {
-      const command = raw.replaceAll("$R", repo);
+      // Written with forward slashes, as an agent in Git Bash must: an unquoted `\` is an escape there.
+      const command = raw.replaceAll("$R", bashPath(repo));
       for (const restricted of [false, true]) {
         const d = decidePermission("Bash", { command }, { root: repo, cwd: repo, restricted }, DEFAULT_CONFIG);
         expect(d, `${restricted ? "restricted " : ""}${command}`).toMatchObject({ allow: false });
@@ -517,7 +518,7 @@ describe("git writes the check judges as writes (#164)", () => {
   it("refuses each class for a worker, restricted and not", () => {
     const { repo, wt } = project();
     for (const raw of all) {
-      const command = raw.replaceAll("$R", repo);
+      const command = raw.replaceAll("$R", bashPath(repo));
       for (const restricted of [false, true]) {
         const d = decidePermission("Bash", { command }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt, restricted }, DEFAULT_CONFIG);
         expect(d, `${restricted ? "restricted " : ""}${command}`).toMatchObject({ allow: false });
@@ -528,7 +529,7 @@ describe("git writes the check judges as writes (#164)", () => {
 
   it("keeps ordinary git allowed", () => {
     const { repo, wt } = project();
-    const ordinary = ["git status", "git log --oneline -3", "git diff HEAD", "git commit -qm x", "git push origin HEAD", "git push -u origin HEAD", "git fetch origin", "git fetch origin main", `git -C ${wt} status`, "git --git-dir=.git log -1", "git log -1 --output=notes/log.txt", "git format-patch -o patches HEAD", "git archive -o out.tar HEAD", "git bundle create b.bundle HEAD", "git remote add up https://example.com/x.git", "git remote add up git@example.com:x.git", `git -c core.worktree=${wt} status`, "git clone https://example.com/x.git other",
+    const ordinary = ["git status", "git log --oneline -3", "git diff HEAD", "git commit -qm x", "git push origin HEAD", "git push -u origin HEAD", "git fetch origin", "git fetch origin main", `git -C ${bashPath(wt)} status`, `git -C "${wt}" status`, `git -C '${wt}' log -1`, "git --git-dir=.git log -1", "git log -1 --output=notes/log.txt", "git format-patch -o patches HEAD", "git archive -o out.tar HEAD", "git bundle create b.bundle HEAD", "git remote add up https://example.com/x.git", "git remote add up git@example.com:x.git", `git -c core.worktree=${bashPath(wt)} status`, `git -c "core.worktree=${wt}" status`, "git clone https://example.com/x.git other",
       // Spellings the review's fixes must still allow.
       "git clone --bran main --depth 1 https://example.com/x.git other", "git clone -c core.autocrlf=false https://example.com/x.git other", "git format-patch -qo patches HEAD", "git archive --format=tar --prefix=x/ -o out.tar HEAD", "git checkout-index -a --prefix=out/", "git push --force-with-lease origin HEAD", "git fetch --depth 1 origin main", "git log --stat -p -1", "git diff --output=notes/d.txt", "git config --type bool --get core.bare", "git push https://example.com/x.git HEAD",
       // Git's own options that point it nowhere new.
@@ -544,6 +545,145 @@ describe("git writes the check judges as writes (#164)", () => {
     for (const command of ["declare -x FOO=1", "typeset -r X=1", "set -euo pipefail", "set +a", "set -o pipefail"]) {
       expect(sh(command, "worker"), command).toBeUndefined();
       expect(sh(command, "orchestrator"), command).toBeUndefined();
+    }
+  });
+  // #180: Windows resolves a drive-relative path (`C:x`) against that drive's own current folder,
+  // which Orchid never sees; Git Bash turns an unquoted `C:\Users\x` into one, `C:Usersx`. A write
+  // there is refused on every OS, since the same words mean that on Windows.
+  it("refuses a git write to a drive-relative path, and an unquoted backslash path that becomes one", () => {
+    const { repo, wt } = project();
+    const unplaced = [
+      "git diff --output=C:x/.orchid/orchid.db",
+      "git diff --output=C:\\Users\\x\\.orchid\\orchid.db",
+      "git log -1 --output C:orchid.db",
+      "git archive -o C:out.tar HEAD",
+      "git format-patch -o C:patches HEAD",
+      "git format-patch --output-directory=C:\\x\\.orchid\\run HEAD",
+      "git fast-export --export-marks=C:marks HEAD",
+      "git -C C:x status",
+      "git -C C:\\Users\\x\\repo update-ref -d refs/heads/x",
+      "git --git-dir=C:x.git log -1",
+      "git --work-tree=C:x status",
+      "git --shallow-file C:shallow fetch --depth 1 origin",
+      "git init C:y",
+      "git clone . C:other",
+      "git worktree add C:w",
+      "git push C:\\x\\.orchid\\backup.git HEAD",
+      "git checkout-index -a --prefix=C:out/",
+      "git checkout HEAD -- C:x",
+      "git bundle create C:b.bundle HEAD",
+    ];
+    for (const command of unplaced) {
+      expect(shellAuthorityProblem(command, { kind: "orchestrator", root: repo, cwd: repo }), `orchestrator: ${command}`).toMatch(/drive-relative/);
+      expect(shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt }), `worker: ${command}`).toMatch(/drive-relative/);
+      expect(decidePermission("Bash", { command }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt, restricted: true }, DEFAULT_CONFIG), command).toMatchObject({ allow: false });
+    }
+    // Redirects and writers, and a drive letter in lower case.
+    for (const command of ["echo x > C:x", "echo x > c:x", "cp a C:x", "tee C:x", "git diff --output=c:x", "git -C c:x status", "git fetch c:x.git"]) {
+      expect(shellAuthorityProblem(command, { kind: "orchestrator", root: repo, cwd: repo }), `orchestrator: ${command}`).toMatch(/drive-relative/);
+      expect(shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt }), `worker: ${command}`).toMatch(/drive-relative/);
+    }
+    // `a:b` is ssh to host a elsewhere, but Git for Windows reads drive A: refused, saying so.
+    expect(shellAuthorityProblem("git push a:b HEAD", { kind: "worker", root: repo, worktree: wt, cwd: wt })).toMatch(/one-letter host as a drive/);
+    // Quoted, the backslashes stay; a commit message is no path.
+    for (const command of [`git diff --output="notes\\d.txt"`, "git commit -qm C:fix", "git log --grep=C:x -1"]) {
+      expect(shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt }), command).toBeUndefined();
+    }
+  });
+});
+
+// #183 review: Git for Windows reads a file:// URL's host (connect.c): a host that starts with a
+// drive is part of the path (`file://C:x` is C:x), any other is a network path (`\\host\...`).
+// The whole URL is percent-decoded first. Judged on every OS, refused when unclear.
+describe("a file:// URL as Git for Windows reads its host (#180)", () => {
+  it("refuses a drive in the host, an encoded one, a network host and the same URLs from config or a remote", () => {
+    const repo = tempRepo();
+    git(repo, "init", "-q", "--bare", path.join(repo, ".orchid", "backup.git"));
+    const wt = addWorktree(repo, "wt-url");
+    // A drive as the host naming the main checkout's .orchid: on Windows the repo path has one; elsewhere git drops the host.
+    const driveHost = process.platform === "win32" ? `file://${bashPath(repo)}` : `file://D:${repo}`;
+    const commands = [
+      "git push file://C:.orchid/backup.git HEAD",
+      "git fetch file://C:.orchid/backup.git",
+      "git push file://c:.orchid/backup.git HEAD",
+      "git push file://C%3a.orchid/backup.git HEAD",
+      "git push file://C%3A%2Eorchid/backup.git HEAD",
+      `git push ${driveHost}/.orchid/backup.git HEAD`,
+      `git fetch ${driveHost}/.orchid/backup.git`,
+      "git push file://localhost/C$/Users/x/repo/.orchid/backup.git HEAD",
+      "git push file://server/share/x.git HEAD",
+      "git -c remote.o.url=file://C:.orchid/backup.git push o HEAD",
+      `git -c remote.o.url=${driveHost}/.orchid/backup.git push o HEAD`,
+      "git -c remote.o.url=file://localhost/C$/x.git push o HEAD",
+      "git remote add up file://C:.orchid/backup.git",
+      "git remote add up file://localhost/C$/x.git",
+      `git remote set-url origin ${driveHost}/.orchid/backup.git`,
+    ];
+    for (const command of commands) {
+      expect(shellAuthorityProblem(command, { kind: "orchestrator", root: repo, cwd: repo }), `orchestrator: ${command}`).toBeDefined();
+      expect(shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt }), `worker: ${command}`).toBeDefined();
+      for (const restricted of [false, true]) {
+        expect(decidePermission("Bash", { command }, { root: repo, cwd: repo, restricted }, DEFAULT_CONFIG), `orchestrator: ${command}`).toMatchObject({ allow: false });
+        expect(decidePermission("Bash", { command }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt, restricted }, DEFAULT_CONFIG), `worker: ${command}`).toMatchObject({ allow: false });
+      }
+    }
+    expect(shellAuthorityProblem("git push file://localhost/x.git HEAD", { kind: "worker", root: repo, worktree: wt, cwd: wt })).toMatch(/network path/);
+    // An ordinary local URL elsewhere, and other schemes, stay allowed.
+    const other = tempDir();
+    for (const command of [`git fetch file://${bashPath(other)}/x.git`, "git push https://example.com/x.git HEAD", "git remote add up https://example.com/x.git"]) {
+      expect(shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt }), command).toBeUndefined();
+    }
+  });
+});
+
+// #183 review: url.<base>.insteadOf and pushInsteadOf rewrite the URL git opens, so a word Orchid
+// reads as https becomes a local path git works in (`url./.insteadOf=https://x/`). No agent sets
+// them, wherever config is set; the fd:: transport is refused like ext::.
+describe("git URL rewriting and the fd:: transport (#180)", () => {
+  it("refuses insteadOf and pushInsteadOf wherever config is set, and fd::, for both roles", () => {
+    const repo = tempRepo();
+    git(repo, "init", "-q", "--bare", path.join(repo, ".orchid", "backup.git"));
+    const wt = addWorktree(repo, "wt-rewrite");
+    const R = bashPath(repo).replace(/^\//, "");
+    const commands = [
+      `git -c url.file:///.insteadOf=https://x/ push https://x/${R}/.orchid/backup.git HEAD`,
+      `git -c url./.insteadOf=https://x/ push https://x/${R}/.orchid/backup.git HEAD`,
+      `git -c url./.pushInsteadOf=https://x/ push https://x/${R}/.orchid/backup.git HEAD`,
+      `git -c url./.insteadOf=https://x/ fetch https://x/${R}/.orchid/backup.git`,
+      `git -c remote.o.url=https://x/${R}/.orchid/backup.git -c url./.insteadOf=https://x/ push o HEAD`,
+      "git -c url.file://.insteadOf=https://x/ push https://x/C:.orchid/backup.git HEAD",
+      "git -c URL./.INSTEADOF=https://x/ status",
+      "git -curl./.insteadOf=https://x/ status",
+      "git --config-env=url./.insteadOf=SOMEVAR status",
+      "git config url./.insteadOf https://x/",
+      "git config --add url./.insteadOf https://x/",
+      "git config --global url./.insteadOf https://x/",
+      "git config --system url./.pushInsteadOf https://x/",
+      "git config set url./.pushInsteadOf https://x/",
+      "git config --replace-all url./.insteadOf https://x/",
+      "git config --rename-section foo url./",
+      "git config --copy-section foo url./",
+      "git config copy-section foo URL./",
+      "git clone -c url./.insteadOf=https://x/ https://x/r other",
+      "git clone --config url./.insteadOf=https://x/ https://x/r other",
+      "git clone --conf=url./.insteadOf=https://x/ https://x/r other",
+      "git push fd::3 HEAD",
+      "git fetch fd::0,1",
+      "git -c remote.o.url=fd::3 push o HEAD",
+      "git remote add up fd::3",
+    ];
+    for (const command of commands) {
+      expect(shellAuthorityProblem(command, { kind: "orchestrator", root: repo, cwd: repo }), `orchestrator: ${command}`).toBeDefined();
+      expect(shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt }), `worker: ${command}`).toBeDefined();
+      for (const restricted of [false, true]) {
+        expect(decidePermission("Bash", { command }, { root: repo, cwd: repo, restricted }, DEFAULT_CONFIG), `orchestrator: ${command}`).toMatchObject({ allow: false });
+        expect(decidePermission("Bash", { command }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt, restricted }, DEFAULT_CONFIG), `worker: ${command}`).toMatchObject({ allow: false });
+      }
+    }
+    // Git's variables set the same config; reading it stays allowed.
+    expect(decidePermission("Bash", { command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url./.insteadOf GIT_CONFIG_VALUE_0=https://x/ git push https://x/r HEAD" }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt }, DEFAULT_CONFIG)).toMatchObject({ allow: false });
+    for (const command of ["git config --get url.x.insteadOf", "git config --get-regexp url"]) {
+      expect(shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt }), command).toBeUndefined();
     }
   });
 });
