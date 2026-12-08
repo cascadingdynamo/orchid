@@ -195,6 +195,8 @@ place of an installed skill such as Superpowers.
   skill be turned off on its own; turn its plugin off instead. Orchid copies that file (and
   `CLAUDE.local.md`) into the orchestrator's place and a worker's place each time a session starts
   there, so a turned-off skill stays off for every agent; git in those places ignores the copies.
+  A session that is already running keeps the settings it started with: a change reaches each
+  agent at its next session.
 
 ## Archive, never delete
 

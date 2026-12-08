@@ -53,6 +53,9 @@ The settings are built in `src/authority/sandbox.ts`:
   - the Claude Code files of the orchestrator's place (.claude/, .mcp.json, CLAUDE.md,
     CLAUDE.local.md), which its session reads. Orchid creates any that are missing, so none can be
     added either;
+  - in a worker's place, the two files Orchid copies there from the main checkout:
+    `.claude/settings.local.json` and `CLAUDE.local.md` (#265). Without a file of yours, Orchid
+    writes an empty one. The project's tracked Claude Code files are the worker's to change;
   - the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`), where the
     dashboard's entry lives, even when `agentSandbox.extraWrite` names it;
   - Orchid's machine state (below). It holds the empty folder git takes hooks from on Windows and

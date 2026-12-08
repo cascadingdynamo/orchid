@@ -2,7 +2,7 @@ import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { agentSocketPath } from "../daemon/rpc.js";
-import { orchestratorPlace, SESSION_FILES, worktreesRoot } from "../git/admin.js";
+import { orchestratorPlace, OWNER_SESSION_FILES, SESSION_FILES, worktreesRoot } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
 import { appMenuDirs, orchidPrivateDirs, orchidStateDirs, orchidStateFiles } from "../setup/user-paths.js";
@@ -398,7 +398,10 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   // Claude Code files the orchestrator's session reads from its cwd.
   const place = orchestratorPlace(root);
   const planEnv = input.env ?? process.env;
-  const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...writeDeniedPaths(planEnv, home)];
+  // A worker's own place: the owner's local Claude Code files Orchid copied in (#265) stay its own,
+  // while the project's tracked Claude Code files there are the worker's to change.
+  const ownerFiles = session ? OWNER_SESSION_FILES.map((f) => path.join(session.place, f)) : [];
+  const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...ownerFiles, ...writeDeniedPaths(planEnv, home)];
   // Other projects next to this one stay unread; this project, its worktrees and checks do not.
   const parent = path.dirname(root);
   // Only a folder of projects inside the home directory (~/Projects): never home itself, /tmp or /.

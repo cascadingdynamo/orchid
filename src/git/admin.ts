@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { backupNow } from "../backup/snapshot.js";
 import { makePlace, PLACE_NAME } from "./daemon-git.js";
@@ -71,33 +72,66 @@ export function ensureOrchestratorPlace(root: string, base: string, remote: stri
   copyOwnerSessionFiles(root, dir);
   // Every Claude Code file the session reads exists, so the sandbox can keep each read-only (a
   // denied path that does not exist yet could be created).
-  for (const [f, empty] of [["CLAUDE.md", ""], ["CLAUDE.local.md", ""], [".mcp.json", '{ "mcpServers": {} }\n']] as const) if (!existsSync(path.join(dir, f))) writeFileSync(path.join(dir, f), empty);
+  for (const [f, empty] of [["CLAUDE.md", ""], [".mcp.json", '{ "mcpServers": {} }\n']] as const) if (!existsSync(path.join(dir, f))) writeFileSync(path.join(dir, f), empty);
   return dir;
 }
 
 /** The owner's untracked Claude Code files a session in a place Orchid made reads from its cwd. */
 export const OWNER_SESSION_FILES = [path.join(".claude", "settings.local.json"), "CLAUDE.local.md"];
+/** What a place holds when the owner has no such file: empty, so no stale copy outlives the owner's. */
+const OWNER_FILE_EMPTY: Record<string, string> = { [OWNER_SESSION_FILES[0]!]: "{}\n", [OWNER_SESSION_FILES[1]!]: "" };
 
 /**
  * Copy the owner's untracked Claude Code files into `dir`, a place Orchid made, before a session
  * starts there: the orchestrator's place, or a worker's (#106, #265). They carry the project's
  * turned-off skills (`skillOverrides`, `orchid skills off`) and local plugin settings, which a
- * session would otherwise lose. The
- * copies are excluded from git in the place, so a worker's commit never takes them.
+ * session would otherwise lose. A file the owner does not have is written empty, so the place
+ * never keeps an older copy and the sandbox has a file to keep read-only. The copies are excluded
+ * from git in the place, so a worker's commit never takes them.
+ *
+ * An agent writes its place, so nothing there is trusted: each file is replaced (written beside it,
+ * then renamed over it), never written through a link an agent left, and a folder on the way that
+ * is a link is refused. Only these two files are copied, and their contents are never logged.
  */
 export function copyOwnerSessionFiles(root: string, dir: string): void {
-  mkdirSync(path.join(dir, ".claude"), { recursive: true });
-  for (const f of OWNER_SESSION_FILES) if (existsSync(path.join(root, f))) copyFileSync(path.join(root, f), path.join(dir, f));
+  realFolder(path.join(dir, ".claude"));
+  for (const f of OWNER_SESSION_FILES) {
+    const from = path.join(root, f);
+    replaceFile(path.join(dir, f), (tmp) => (existsSync(from) ? copyFileSync(from, tmp, fsConstants.COPYFILE_EXCL) : writeFileSync(tmp, OWNER_FILE_EMPTY[f]!, { flag: "wx" })));
+  }
   // Orchid's places are clones with a .git folder of their own; anything else is left alone.
+  const git = lstatSync(path.join(dir, ".git"), { throwIfNoEntry: false });
+  if (git?.isSymbolicLink()) throw new Error(`${path.join(dir, ".git")} is a link; Orchid writes nothing through it.`);
+  if (!git?.isDirectory()) return;
   const info = path.join(dir, ".git", "info");
-  if (!statSync(path.join(dir, ".git"), { throwIfNoEntry: false })?.isDirectory()) return;
+  realFolder(info);
   const exclude = path.join(info, "exclude");
-  const have = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
+  // Read only a plain file of the place's own: never a link's or a hard link's target.
+  const st = lstatSync(exclude, { throwIfNoEntry: false });
+  const have = st?.isFile() && st.nlink === 1 ? readFileSync(exclude, "utf8") : "";
   const lines = new Set(have.split(/\r?\n/));
   const add = OWNER_SESSION_FILES.map((f) => "/" + f.split(path.sep).join("/")).filter((l) => !lines.has(l));
-  if (!add.length) return;
-  mkdirSync(info, { recursive: true });
-  writeFileSync(exclude, `${have}${have && !have.endsWith("\n") ? "\n" : ""}${add.join("\n")}\n`);
+  if (!add.length && st?.isFile() && st.nlink === 1) return;
+  replaceFile(exclude, (tmp) => writeFileSync(tmp, `${have}${have && !have.endsWith("\n") ? "\n" : ""}${add.join("\n")}${add.length ? "\n" : ""}`, { flag: "wx" }));
+}
+
+/** Make `dir` a folder if it is missing; refuse one that is a link or a file. */
+function realFolder(dir: string): void {
+  const st = lstatSync(dir, { throwIfNoEntry: false });
+  if (st?.isSymbolicLink()) throw new Error(`${dir} is a link; Orchid writes nothing through it.`);
+  if (st && !st.isDirectory()) throw new Error(`${dir} is not a folder; Orchid writes nothing there.`);
+  if (!st) mkdirSync(dir, { recursive: true });
+}
+
+/** Replace `file` with what `write` puts in a new file beside it: a link or hard link at `file` is replaced, not followed. */
+function replaceFile(file: string, write: (tmp: string) => void): void {
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.orchid-${process.pid}-${randomBytes(4).toString("hex")}`);
+  try {
+    write(tmp);
+    renameSync(tmp, file);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
 
 /**

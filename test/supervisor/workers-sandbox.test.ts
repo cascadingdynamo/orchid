@@ -42,12 +42,13 @@ function runtimeConfig(s: SandboxSettings) {
 const PROBE = `
 const fs = require("node:fs"), net = require("node:net");
 const a = JSON.parse(process.argv[1]);
-const write = (dir) => { try { fs.writeFileSync(dir + "/probe.txt", "x"); return true; } catch { return false; } };
+const put = (f) => { try { fs.writeFileSync(f, "x"); return true; } catch { return false; } };
+const write = (dir) => put(dir + "/probe.txt");
 const read = (f) => { try { fs.readFileSync(f, "utf8"); return true; } catch { return false; } };
 const list = (d) => { try { fs.readdirSync(d); return true; } catch { return false; } };
 const connect = (p) => new Promise((r) => { const s = net.connect(p); s.once("connect", () => { s.destroy(); r(true); }); s.once("error", () => r(false)); });
 (async () => console.log(JSON.stringify({
-  own: write(a.own), tmp: write(a.tmp) && read(a.tmp + "/probe.txt"), other: write(a.other), orchestrator: write(a.orchestrator),
+  own: write(a.own), ownerFiles: put(a.own + "/.claude/settings.local.json") || put(a.own + "/CLAUDE.local.md"), tmp: write(a.tmp) && read(a.tmp + "/probe.txt"), other: write(a.other), orchestrator: write(a.orchestrator),
   main: write(a.main), orchid: write(a.orchid), otherTmp: read(a.otherSecret) || list(a.otherTmp), otherCache: list(a.otherCache),
   ownSock: await connect(a.ownSock), otherSock: await connect(a.otherSock), shared: await connect(a.shared),
 })))();
@@ -110,7 +111,7 @@ describe("a worker's sandbox, run by sandbox-runtime (#106)", () => {
       );
       expect(r.code, r.stderr).toBe(0);
       expect(JSON.parse(r.stdout.trim().split("\n").at(-1)!)).toEqual({
-        own: true, tmp: true, other: false, orchestrator: false, main: false, orchid: false, otherTmp: false, otherCache: false,
+        own: true, ownerFiles: false, tmp: true, other: false, orchestrator: false, main: false, orchid: false, otherTmp: false, otherCache: false,
         ownSock: true, otherSock: false, shared: false,
       });
       expect(existsSync(path.join(a.place, "probe.txt"))).toBe(true);
