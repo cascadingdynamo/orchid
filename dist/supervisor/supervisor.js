@@ -390,48 +390,7 @@ export class Supervisor {
             allowedTools: config.allowedTools,
             plugins: pluginDir ? [pluginDir] : undefined,
             settingSources: ["user", "project", "local"],
-            canUseTool: async (tool, input, ctx) => {
-                const who = ctx.agentId ?? "orchestrator";
-                // Idle is enforced here, not left to the orchestrator's restraint: no new workers.
-                if ((tool === "Agent" || tool === "Task") && idleHolds(this.ledger, true)) {
-                    const reason = idleRefusal("starting a worker", config.hookCommand);
-                    this.ledger.logEvent("idle.refused", { tool, agent: who }, "supervisor");
-                    return { allow: false, message: reason };
-                }
-                // Remember which skill a session is using, so the commands it runs get skillBash and a refusal names the skill.
-                if (tool === "Skill")
-                    this.activeSkills.set(who, { name: String(input.skill ?? input.command ?? "?"), at: this.now() });
-                const active = this.activeSkills.get(who);
-                const skill = active && this.now() - active.at < SKILL_WINDOW_MS ? active.name : undefined;
-                // A worker may write with redirects inside its own worktree, so the policy needs to know where that is.
-                const agent = ctx.agentId ? this.ledger.listAgents().find((a) => a.session_id === ctx.agentId) : undefined;
-                // A worker's command carries its own identity (src/authority/actor.ts); it is judged as the worker wrote it.
-                const ids = ctx.agentId ? { session: ctx.agentId, agent: agent?.id } : undefined;
-                const asked = tool === "Bash" && ids ? { ...input, command: untagWorkerCommand(String(input.command ?? ""), ids) } : input;
-                const cwd = (ctx.agentId ? agent?.worktree_path : undefined) ?? this.orchestratorCwd();
-                if (tool === "Bash")
-                    await this.refreshSandbox();
-                // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
-                const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, (err) => this.alertOnce("snapshot", `Orchid could not snapshot ${cwd} before an agent's command: ${err.message}. Every delete asks you until it can.`)) : undefined;
-                const d = decidePermission(tool, asked, { ...ctx, skill, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: this.sandboxPlan?.mode === "restricted" }, config);
-                const allowed = () => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
-                if (d.allow)
-                    return allowed();
-                if (d.ask) {
-                    await this.refreshSandbox();
-                    const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? "orchestrator", stream: agent?.stream_id ?? undefined, cwd, snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs });
-                    if (r.allow)
-                        return allowed();
-                    return { allow: false, message: r.message };
-                }
-                this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, ...(skill ? { skill } : {}) }, "supervisor");
-                const key = `${ctx.agentId ? "worker" : "orchestrator"}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
-                if (!this.deniedKeys.has(key)) {
-                    this.deniedKeys.add(key);
-                    this.emit("alert", skill ? `While running the ${skill} skill: ${d.reason} If the skill needs it, add the program to skillBash in orchid.config.json.` : `${d.reason}`);
-                }
-                return { allow: false, message: d.reason };
-            },
+            canUseTool: this.sessionPermissions({ role: "orchestrator" }),
         });
         this.session = session;
         this.sessionId = id;
@@ -449,6 +408,56 @@ export class Supervisor {
         this.turnActive = true;
         this.setState("running");
         void this.consume(session);
+    }
+    /**
+     * How a session's permission requests are answered (its `canUseTool`): idle, skills, the policy
+     * (decidePermission), the snapshot before a write and the owner's approval. `identity` is the
+     * session's own; its subagents (workers today) are told apart by the SDK's agentId.
+     */
+    sessionPermissions(identity) {
+        const { project, config } = this.options;
+        return async (tool, input, ctx) => {
+            const who = ctx.agentId ?? identity.role;
+            // Idle is enforced here, not left to the orchestrator's restraint: no new workers.
+            if ((tool === "Agent" || tool === "Task") && idleHolds(this.ledger, true)) {
+                const reason = idleRefusal("starting a worker", config.hookCommand);
+                this.ledger.logEvent("idle.refused", { tool, agent: who }, "supervisor");
+                return { allow: false, message: reason };
+            }
+            // Remember which skill a session is using, so the commands it runs get skillBash and a refusal names the skill.
+            if (tool === "Skill")
+                this.activeSkills.set(who, { name: String(input.skill ?? input.command ?? "?"), at: this.now() });
+            const active = this.activeSkills.get(who);
+            const skill = active && this.now() - active.at < SKILL_WINDOW_MS ? active.name : undefined;
+            // A worker may write with redirects inside its own worktree, so the policy needs to know where that is.
+            const agent = ctx.agentId ? this.ledger.listAgents().find((a) => a.session_id === ctx.agentId) : undefined;
+            // A worker's command carries its own identity (src/authority/actor.ts); it is judged as the worker wrote it.
+            const ids = ctx.agentId ? { session: ctx.agentId, agent: agent?.id } : undefined;
+            const asked = tool === "Bash" && ids ? { ...input, command: untagWorkerCommand(String(input.command ?? ""), ids) } : input;
+            const cwd = (ctx.agentId ? agent?.worktree_path : undefined) ?? this.orchestratorCwd();
+            if (tool === "Bash")
+                await this.refreshSandbox();
+            // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
+            const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, (err) => this.alertOnce("snapshot", `Orchid could not snapshot ${cwd} before an agent's command: ${err.message}. Every delete asks you until it can.`)) : undefined;
+            const d = decidePermission(tool, asked, { ...ctx, skill, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: this.sandboxPlan?.mode === "restricted" }, config);
+            const allowed = () => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
+            if (d.allow)
+                return allowed();
+            if (d.ask) {
+                await this.refreshSandbox();
+                const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs });
+                if (r.allow)
+                    return allowed();
+                return { allow: false, message: r.message };
+            }
+            this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, ...(skill ? { skill } : {}) }, "supervisor");
+            const key = `${ctx.agentId ? "worker" : identity.role}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
+            if (!this.deniedKeys.has(key)) {
+                this.deniedKeys.add(key);
+                this.emit("alert", skill ? `While running the ${skill} skill: ${d.reason} If the skill needs it, add the program to skillBash in orchid.config.json.` : `${d.reason}`);
+            }
+            return { allow: false, message: d.reason };
+        };
     }
     async consume(session) {
         for await (const event of session.events) {

@@ -9,7 +9,6 @@ import { agentCliHandler } from "../../src/daemon/agent-call.js";
 import { safeGitEnv, withoutSafeGitEnv } from "../../src/git/safe.js";
 import { agentSocketPath, serveAgents, type AgentServer } from "../../src/daemon/rpc.js";
 import { localExec } from "../../src/jobs/exec.js";
-
 import { addWorktree, bashPath, git, tempDir, tempRepo, testLedger, testProject, testQueue } from "../helpers.js";
 import { execFileSync } from "node:child_process";
 
@@ -20,7 +19,7 @@ afterEach(async () => {
 
 async function project() {
   const repo = tempRepo();
-  const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs: testQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }));
+  const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs: testQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }), { sharedClaims: true });
   servers.push(server);
   const agent = async (argv: string[], cwd = repo) => {
     const out: string[] = [];
