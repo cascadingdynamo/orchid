@@ -9,7 +9,7 @@ import { listGoals } from "../direction/goals.js";
 import { awaitedIntents, getIntent, intentTag, openSections } from "../direction/intent.js";
 import { ownerAnswered } from "../authority/index.js";
 import { isBugReport } from "../streams/lane.js";
-import { listPieces } from "../direction/plan-pieces.js";
+import { listPieces, pieceLane } from "../direction/plan-pieces.js";
 import { getPurpose } from "../direction/purpose.js";
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 /** The task of the registered agent an Agent or Task spawn names with `[orchid:<id>]` in its description or prompt. */
@@ -109,6 +109,7 @@ export function buildOrchestratorPrompt(project, config) {
  * The first plan (#97): while no release goal is set, or pieces are still open, the orchestrator
  * drafts the plan as pieces from the owner's answers, and the owner accepts each on its own.
  * `openSections` counts the roadmap's (and TODO.md's) open sections; undefined when not known.
+ * Required, so a caller that knows the count cannot leave it out by mistake.
  */
 export function firstPlanSection(ledger, cmd, openSections) {
     const goals = listGoals(ledger);
@@ -126,12 +127,26 @@ export function firstPlanSection(ledger, cmd, openSections) {
     lines.push(`- The owner's answer about the next release: ${release ? release.text : "not given yet"}.`);
     if (out)
         lines.push(`- Out of scope (plan no work for it): ${out.text}.`);
+    else {
+        const given = awaited.find((q) => q.agent_id === intentTag("out-of-scope") && ownerAnswered(q));
+        if (given)
+            lines.push(`- Out of scope: the owner has answered (question #${given.id}); Orchid applies it within a minute, and it shows here then.`);
+    }
     // A bug-fix request is the owner's first work (#241): it goes to the fix lane, and nothing of Orchid's own comes before it.
     if (release && isBugReport(release.text)) {
         lines.push("- The owner's answer is a bug report. Draft the fix first, and pass `--lane fix` on the task that fixes it: the fix lane starts even when", "  usage pacing opens only the fix lane. Pass it only on the fix: any other task the answer asks for stays in the feature lane. Put nothing before the fix:", "  Orchid's own setup checks (doctor, tests, docs check, health baseline) are no task and no dependency; the fix's checks cover them.");
+        // The lane each task will get: one chosen, else its own title's (a "Fix the crash ..." title is
+        // already the fix). Nudging toward another fix piece then would ask the owner twice.
         const drafted = pieces.filter((p) => p.kind === "task" && p.status !== "dropped");
-        if (drafted.length && !drafted.some((p) => p.lane === "fix")) {
-            lines.push(`- No task piece drafted so far has \`--lane fix\` (${drafted.map((p) => p.task).join(", ")}): draft the fix with it, or the owner's bug waits behind usage pacing.`);
+        if (drafted.length && !drafted.some((p) => pieceLane(p) === "fix")) {
+            const ids = (ps) => ps.map((p) => p.task).join(", ");
+            // A draft can be proposed again with the lane; an asked one is the owner's to decide.
+            const redraft = drafted.filter((p) => p.status === "draft" || p.status === "failed");
+            const asked = drafted.filter((p) => p.status === "asked");
+            lines.push(`- No task piece drafted so far goes to the fix lane (${ids(drafted)}).` +
+                (redraft.length ? ` If the fix is ${redraft.length > 1 ? "one of " : ""}${ids(redraft)}, propose it again under the same id with \`--lane fix\`.` : "") +
+                (asked.length ? ` ${ids(asked)} ${asked.length > 1 ? "are" : "is"} already asked: if the fix is among them, do not draft it again; wait for the owner's answer (Change lets them reword it).` : "") +
+                " Otherwise draft the fix with `--lane fix`, or the owner's bug waits behind usage pacing.");
         }
     }
     if (!release && awaited.some((q) => q.agent_id === intentTag("release"))) {
