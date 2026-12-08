@@ -1,4 +1,6 @@
-import { mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { GitWorktreeSource, mainRepoRoot, parseWorktreePorcelain } from "../../src/git/worktrees.js";
@@ -57,5 +59,24 @@ describe("mainRepoRoot", () => {
     mkdirSync(sub, { recursive: true });
     expect(mainRepoRoot(repo)).toBe(repo);
     expect(mainRepoRoot(sub)).toBe(repo);
+  });
+
+  it("keeps git's own reason when the folder is a repository git cannot read", () => {
+    const repo = tempRepo();
+    execFileSync("git", ["-C", repo, "config", "core.repositoryformatversion", "99"]);
+    expect(() => mainRepoRoot(repo)).toThrow(/Expected git repo version <= 1, found 99/);
+    expect(() => mainRepoRoot(repo)).not.toThrow(/Not in a git repository/);
+  });
+
+  it("says plainly when the folder is not in a repository", () => {
+    const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "orchid-norepo-")));
+    const ceiling = process.env.GIT_CEILING_DIRECTORIES;
+    process.env.GIT_CEILING_DIRECTORIES = path.dirname(dir);
+    try {
+      expect(() => mainRepoRoot(dir)).toThrow(/^Not in a git repository: /);
+    } finally {
+      if (ceiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+      else process.env.GIT_CEILING_DIRECTORIES = ceiling;
+    }
   });
 });
