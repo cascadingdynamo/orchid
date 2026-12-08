@@ -2,7 +2,7 @@ import type { CheckRun, CiSource } from "../github/ci.js";
 import type { GitHubAccess, Issue, IssueComment, IssueSource, Milestone, PullRequest } from "../github/issues.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { execRunner, firstLine, type CliRunner } from "./cli.js";
-import type { PullRequestInfo, PullRequests } from "./pulls.js";
+import { OPEN_THREADS, type PullRequestInfo, type PullRequests } from "./pulls.js";
 
 /**
  * GitLab through `glab api` (REST v4). Issue numbers are a project's iids, milestone numbers
@@ -277,7 +277,7 @@ export class GlabPullRequests implements PullRequests {
     const reviewers = ((await this.gl.api("GET", `${base}/reviewers`)) ?? []) as { user?: { username?: string } | null; state: string }[];
     const who = reviewers.filter((r) => r.state === "requested_changes").map((r) => r.user?.username ?? "someone");
     if (!who.length && mr.detailed_merge_status === "requested_changes") who.push("a reviewer");
-    if (mr.blocking_discussions_resolved === false) who.push("open review threads");
+    if (mr.blocking_discussions_resolved === false) who.push(OPEN_THREADS);
     return who;
   }
 

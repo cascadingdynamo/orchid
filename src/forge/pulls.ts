@@ -34,7 +34,10 @@ export interface PullRequests {
   merge(number: number, sha: string): Promise<void>;
   /** The checks branch protection requires on `branch`, or undefined when the forge won't say. */
   requiredChecks(branch: string): Promise<string[] | undefined>;
-  /** Who has asked for changes on the PR and not since approved: a review that is not clean. */
+  /**
+   * Who has asked for changes on the PR and not since approved: a review that is not clean.
+   * `OPEN_THREADS` in the list means threads the project requires resolved are still open.
+   */
   changesRequested(number: number): Promise<string[]>;
   /** The last `limit` comments on the PR's conversation, oldest first. */
   comments(number: number, limit: number): Promise<IssueComment[]>;
@@ -192,6 +195,9 @@ export class FakePullRequests implements PullRequests {
     return { ...pr, headSha: pr.state === "open" ? (this.headOf(pr.head) ?? pr.headSha) : pr.headSha };
   }
 }
+
+/** In `changesRequested`: review threads the project requires resolved are still open (GitLab). */
+export const OPEN_THREADS = "open review threads";
 
 /**
  * The reviewers whose latest say is `blocking`. Only a review that decides (approve, request

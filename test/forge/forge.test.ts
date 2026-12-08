@@ -4,7 +4,7 @@ import type { CliRunner } from "../../src/forge/cli.js";
 import { detectForge, forgeProblem, kindOfHost, makeForge, projectForge } from "../../src/forge/forge.js";
 import { GlabCiSource, GlabIssueSource, GlabPullRequests, GlabReleasePublisher } from "../../src/forge/gitlab.js";
 import { TeaCiSource, TeaIssueSource, TeaPullRequests, TeaReleasePublisher } from "../../src/forge/gitea.js";
-import { GhPullRequests } from "../../src/forge/pulls.js";
+import { GhPullRequests, OPEN_THREADS } from "../../src/forge/pulls.js";
 import { releaseNotes } from "../../src/release/release.js";
 import { git, tempRepo } from "../helpers.js";
 import { writeFileSync } from "node:fs";
@@ -192,7 +192,7 @@ describe("pull requests on each forge", () => {
     });
 
     it("counts open threads the project requires resolved", async () => {
-      expect(await changes({ ...open, detailed_merge_status: "not_approved", blocking_discussions_resolved: false }, [])).toEqual(["open review threads"]);
+      expect(await changes({ ...open, detailed_merge_status: "not_approved", blocking_discussions_resolved: false }, [])).toEqual([OPEN_THREADS]);
     });
 
     it("still reads requested_changes from the merge status, and is clean when nothing blocks", async () => {
