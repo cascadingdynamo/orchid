@@ -9,6 +9,14 @@ import { ownsPath } from "../streams/next.js";
 import { templateComments } from "./plans.js";
 import { effectiveMode } from "./modes.js";
 export const TASK_KINDS = ["normal", "feature", "foundation", "spike"];
+/**
+ * A new task's kind: the one asked for, else a foundation when its roadmap section is drafted as
+ * "Foundation: ..." (orchid adopt does), else none set (normal). The one place `task add` works it
+ * out, before admission reads it (#286 D2).
+ */
+export function kindFor(asked, roadmapRef) {
+    return asked ?? (/^\s*foundation:/i.test(roadmapRef ?? "") ? "foundation" : undefined);
+}
 const KIND_KEY = (task) => `task.kind:${task}`;
 export function taskKind(ledger, taskId) {
     const v = ledger.getSetting(KIND_KEY(taskId));
@@ -57,16 +65,38 @@ export function planApproval(ledger, taskId) {
  */
 const isBarePath = (line) => /^[\w./@*{}[\]+~-]+$/.test(line) && /\/|\.\w+$|\*/.test(line);
 /** Shell operators, and a backtick inside the command: any of them makes a line more than one configured command. */
-const SHELL_OPERATOR = /&&|\|\||[;|<>`]|\$\(/;
+const SHELL_OPERATOR = /&&|\|\||[;|&<>`]|\$\(/;
+/**
+ * Words a shell or a person reads as a command or a step of their own (`rm`, `curl`, `and`,
+ * `then`): no argument after a configured command may be one, with its dashes, folder or `=`
+ * value aside (`--exec=rm`, `/bin/rm`). The list only adds refusals; the token shape below is the rule.
+ */
+const SHELL_WORDS = new Set("rm rmdir curl wget sh bash zsh dash fish ksh eval exec source sudo su doas nc ncat netcat socat ssh scp rsync chmod chown mv cp dd ln tee xargs env kill pkill mkfifo nohup git node npx python python3 perl ruby php and or then also plus after before do done if fi else elif while until for in delete remove rewrite replace drop migrate move install uninstall publish push deploy".split(" "));
+/** One argument after a configured command: a flag (`-x`, `--grep=keys`) or a path (`test/a.ts`, `a.spec.js`), and nothing a shell reads specially. */
+function plainArgument(token) {
+    if (!/^[A-Za-z0-9_./=:@,+%*-]+$/.test(token))
+        return false;
+    if (!token.startsWith("-") && !/[/.]/.test(token))
+        return false;
+    return !token
+        .replace(/^-+/, "")
+        .split("=")
+        .some((part) => SHELL_WORDS.has((part.split("/").at(-1) ?? "").toLowerCase()));
+}
 /**
  * Whether a line under ## Test plan only adds one of the project's configured test commands, so
- * adding it is no departure from an approved plan (#286 D3). The line, list marker and one pair of
- * surrounding backticks aside, must be:
+ * adding it is no departure from an approved plan (#286 D3). Plan prose can hide behind a test
+ * command (`npm test and also rewrite the session store`), so the grammar is refused wholesale
+ * rather than modelled (#317 class 1): the line, list marker and one pair of surrounding backticks
+ * aside, must be
  *
- * - a `release.checks` entry, or a pattern of the test job kind (the defaults count, such as
- *   `npm test`, `npm run test` or `pytest`, and any the project configured), with or without
- *   arguments after it; or `orchid run test|check [--task <id>] -- <such a command>`;
- * - with no shell operator (`&&`, `||`, `;`, `|`, `>`, `<`, `$(`, a backtick) and no `VAR=` prefix.
+ * - exactly a configured command: a `release.checks` entry, or a pattern of the test job kind (the
+ *   defaults count, such as `npm test`, `npm run test` or `pytest`, and any the project
+ *   configured); or such a command followed by arguments that each start with `-` or contain `/`
+ *   or `.` (plainArgument), none of them a shell word such as `rm`, `curl` or `and`;
+ * - optionally wrapped as `orchid run test|check [--task <id>] -- <such a command>`;
+ * - plain ASCII, with no shell operator (`&&`, `||`, `;`, `|`, `&`, `>`, `<`, `$(`, a backtick),
+ *   no `$` anywhere, and no `VAR=` prefix.
  *
  * Anything else, a command the project did not configure included, is plan text.
  */
@@ -74,16 +104,20 @@ export function isConfiguredTestLine(line, checks) {
     const l = line.replace(/^(?:[-*+]|\d+[.)])\s+/, "").trim();
     const ticked = /^`([^`]+)`$/.exec(l);
     const whole = (ticked ? ticked[1] : l).replace(/\s+/g, " ").trim();
-    if (!whole || SHELL_OPERATOR.test(whole))
+    // Any non-ASCII character (a fullwidth ＆ or ｜ reads as an operator to a person) or `$` departs.
+    if (!whole || /[^\x20-\x7e]|\$/.test(whole) || SHELL_OPERATOR.test(whole))
         return false;
-    const wrapped = /^orchid run (?:test|check)(?: --task \S+)? -- (.+)$/.exec(whole);
+    const wrapped = /^orchid run (?:test|check)(?: --task [A-Za-z0-9_.-]+)? -- (.+)$/.exec(whole);
     const command = (wrapped ? wrapped[1] : whole).trim();
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(command))
-        return false;
     const norm = (c) => c.replace(/\s+/g, " ").trim();
-    if (checks.release.checks.some((c) => norm(c) === command))
-        return true;
-    return (checks.jobKinds.test?.patterns ?? []).some((p) => command === norm(p) || command.startsWith(`${norm(p)} `));
+    const configured = [...checks.release.checks, ...(checks.jobKinds.test?.patterns ?? [])].map(norm).filter(Boolean);
+    return configured.some((c) => {
+        if (command === c)
+            return true;
+        if (!command.startsWith(`${c} `))
+            return false;
+        return command.slice(c.length + 1).split(" ").every(plainArgument);
+    });
 }
 /**
  * What the owner approves in a high-risk plan (#286 D3), read so that only a material change

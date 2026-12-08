@@ -9,8 +9,43 @@ export function foundBy(ledger, taskId) {
     return ledger.getSetting(FOUND(taskId));
 }
 export function recordServes(ledger, taskId, rec, actor) {
+    // What a task serves is one of the facts its admission read: frozen once it is admitted (#286 D2).
+    const frozen = admittedLock(ledger, taskId);
+    if (frozen)
+        throw new Error(`Refused: what ${taskId} serves is fixed, since ${frozen}.`);
     ledger.setSetting(KEY(taskId), JSON.stringify(rec));
     ledger.logEvent("task.serves", { task: taskId, ...rec }, actor);
+}
+/** The event a follow-up admitted straight to planned work logs (#286 D2). */
+export const TASK_ADMITTED = "task.admitted";
+/**
+ * Why `taskId`'s admission facts (serves.ts FROZEN_AFTER_ADMISSION) are frozen, or undefined when
+ * it was never admitted. Every path that changes one of them asks this; only the owner may go on.
+ */
+export function admittedLock(ledger, taskId) {
+    const e = ledger.eventsSince(0, TASK_ADMITTED).find((x) => x.payload.task === taskId);
+    return e ? `it was admitted to planned work on proof of a failure (${String(e.payload.evidence ?? "forge CI")})` : undefined;
+}
+const RUN_CLAIM = (run) => `admission.run:${run}`;
+/**
+ * Let the proving runs `runs` admit `taskId`, unless one of them already admitted another task: one
+ * proving run admits at most one follow-up (#286 D2: admission must not scale past its evidence).
+ * Checked and claimed in one write transaction, so two agents cannot both take a run. Returns
+ * why not, or undefined when the runs are now the task's.
+ */
+export function claimProvingRuns(ledger, runs, taskId) {
+    return ledger.db
+        .transaction(() => {
+        for (const run of runs) {
+            const by = ledger.getSetting(RUN_CLAIM(run));
+            if (by && by !== taskId)
+                return `run ${run} already admitted ${by}`;
+        }
+        for (const run of runs)
+            ledger.setSetting(RUN_CLAIM(run), taskId);
+        return undefined;
+    })
+        .immediate();
 }
 export function servesOf(ledger, taskId) {
     const raw = ledger.getSetting(KEY(taskId));
