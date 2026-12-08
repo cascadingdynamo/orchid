@@ -99,3 +99,49 @@ describe("git Orchid aims at an agent's place", () => {
     expect(existsSync(t.proof)).toBe(false);
   });
 });
+
+/**
+ * A place with a submodule whose git folder (`.git/modules/sm`, which the agent can write) names a
+ * filter, a textconv and an external diff (PR #283 round 3). Git that looks into a submodule starts
+ * a child git there, which reads that config: none of the named keys can be overridden by value.
+ */
+function plantedSubmodule() {
+  const repo = tempRepo();
+  const place = makePlace(repo, "worktrees", "s1", { branch: "orchid/s1", from: "HEAD" });
+  const sub = tempRepo();
+  writeFileSync(path.join(sub, ".gitattributes"), "* filter=evil diff=evil\n");
+  git(sub, "add", ".gitattributes");
+  git(sub, "commit", "-qm", "attributes");
+  agentGit(place, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "sm");
+  agentGit(place, "commit", "-qm", "sm");
+  const proof = path.join(tempDir(), "ran");
+  const evil = path.join(tempDir(), "evil.sh");
+  writeFileSync(evil, `#!/bin/sh\necho ran >> ${bashPath(proof)}\ncat\n`, { mode: 0o755 });
+  const cfg = path.join(place, ".git", "modules", "sm", "config");
+  writeFileSync(cfg, readFileSync(cfg, "utf8") + `[filter "evil"]\n\tclean = ${bashPath(evil)}\n\tsmudge = ${bashPath(evil)}\n[diff "evil"]\n\ttextconv = ${bashPath(evil)}\n[diff]\n\texternal = ${bashPath(evil)}\n`);
+  // The same size, a new time: git has to read the file again, through its filter.
+  writeFileSync(path.join(place, "sm", "README.md"), "TEST\n");
+  return { repo, place, proof };
+}
+
+describe("git Orchid runs does not go into submodules (#317)", () => {
+  it("the fixture: plain git in the place runs the submodule's filter", () => {
+    const t = plantedSubmodule();
+    git(t.place, "status", "--porcelain");
+    expect(existsSync(t.proof)).toBe(true);
+  });
+
+  it("gitState, status, diff, diff-files and diff-index run nothing the submodule's config names", async () => {
+    const { gitState } = await import("../../src/git/worktrees.js");
+    const t = plantedSubmodule();
+    gitState(t.place);
+    execGit(["status", "--porcelain"], { cwd: t.place, encoding: "utf8" });
+    execGit(["diff"], { cwd: t.place, encoding: "utf8" });
+    execGit(["diff", "HEAD"], { cwd: t.place, encoding: "utf8" });
+    execGit(["diff-files"], { cwd: t.place, encoding: "utf8" });
+    execGit(["diff-index", "HEAD"], { cwd: t.place, encoding: "utf8" });
+    execGit(["log", "-p", "-1", "--submodule=diff"], { cwd: t.place, encoding: "utf8" });
+    execGit(["-c", "submodule.recurse=true", "-c", "status.submoduleSummary=true", "status"], { cwd: t.place, encoding: "utf8" });
+    expect(existsSync(t.proof)).toBe(false);
+  });
+});

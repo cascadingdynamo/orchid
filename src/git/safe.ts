@@ -84,6 +84,17 @@ export const SAFE_GIT_CONFIG: readonly [string, (env: NodeJS.ProcessEnv, owner: 
   ["gpg.x509.program", (_env, owner) => owner("gpg.x509.program") ?? "gpgsm"],
   ["gpg.ssh.program", (_env, owner) => owner("gpg.ssh.program") ?? "ssh-keygen"],
   ["gpg.ssh.defaultKeyCommand", (_env, owner) => owner("gpg.ssh.defaultkeycommand") ?? ""],
+  // Never into a submodule (PR #283 round 3): git that looks into one starts a child git there,
+  // which reads the submodule's own git folder (`.git/modules/<name>`, or wherever its `.git` file
+  // points), and that config's named keys (filters, textconv, diff.external, includes,
+  // gc.recentObjectsHook, a promisor's uploadpack) no value here overrides. Orchid's git never
+  // recurses, never fetches or pushes a submodule, and reads a submodule as its recorded commit.
+  ["submodule.recurse", () => "false"],
+  ["fetch.recurseSubmodules", () => "false"],
+  ["push.recurseSubmodules", () => "no"],
+  ["diff.ignoreSubmodules", () => "all"],
+  ["diff.submodule", () => "short"],
+  ["status.submoduleSummary", () => "false"],
 ];
 
 /** The overrides' values for `env`. */
@@ -93,14 +104,19 @@ export function safeGitConfig(env: NodeJS.ProcessEnv, owner: OwnerConfig = () =>
 
 /**
  * Options that keep a subcommand from running the programs a diff driver names (#239): an external
- * diff and textconv run in `git diff`, `log -p`, `show` and `blame`. Put right after the subcommand;
- * Orchid's own git never needs either.
+ * diff and textconv run in `git diff`, `log -p`, `show` and `blame`. And `--ignore-submodules=all`
+ * wherever git would compare a submodule's work tree by starting a child git in it (PR #283 round
+ * 3; see SAFE_GIT_CONFIG). Put right after the subcommand; Orchid's own git never needs either.
  */
+const NO_SUBMODULES = "--ignore-submodules=all";
 export const NO_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
-  diff: ["--no-ext-diff", "--no-textconv"],
-  log: ["--no-ext-diff", "--no-textconv"],
-  show: ["--no-ext-diff", "--no-textconv"],
-  whatchanged: ["--no-ext-diff", "--no-textconv"],
+  diff: ["--no-ext-diff", "--no-textconv", NO_SUBMODULES],
+  "diff-files": ["--no-ext-diff", "--no-textconv", NO_SUBMODULES],
+  "diff-index": ["--no-ext-diff", "--no-textconv", NO_SUBMODULES],
+  status: [NO_SUBMODULES],
+  log: ["--no-ext-diff", "--no-textconv", NO_SUBMODULES],
+  show: ["--no-ext-diff", "--no-textconv", NO_SUBMODULES],
+  whatchanged: ["--no-ext-diff", "--no-textconv", NO_SUBMODULES],
   blame: ["--no-textconv"],
   annotate: ["--no-textconv"],
 };

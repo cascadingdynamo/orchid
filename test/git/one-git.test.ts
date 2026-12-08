@@ -83,6 +83,16 @@ describe("one hardened way into an agent's repository (#317)", () => {
     expect(existsSync(proof)).toBe(false);
   });
 
+  it("never asks git to go into a submodule (PR #283 round 3)", () => {
+    // The overrides keep git out of submodules (submodule.recurse, fetch/push.recurseSubmodules,
+    // diff.ignoreSubmodules, --ignore-submodules=all); an explicit option would beat them. The
+    // shell policy and git-args.ts read these words in agents' commands, they never pass them.
+    const exempt = new Set(["authority/git-args.ts", "authority/bash.ts", "supervisor/restricted.ts"]);
+    const into = /["'`]--recurse-submodules|["'`]--ignore-submodules=(?!all)|["'`]submodule["'`]\s*[,\]]/;
+    const offenders = files(SRC).filter((f) => !exempt.has(rel(f)) && readFileSync(f, "utf8").split("\n").some((l) => !/^\s*(\/\/|\*)/.test(l) && into.test(l)));
+    expect(offenders.map(rel)).toEqual([]);
+  });
+
   it("is the only code that builds the other side's command or turns lazy fetch and auto gc off", () => {
     // git-args.ts and config.ts read these options in agents' and the owner's words, they never set them;
     // scratch.ts pins Orchid's own history copies, which the entry fills.
