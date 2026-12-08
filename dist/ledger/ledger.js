@@ -4,7 +4,9 @@ import { requireOwner } from "../authority/index.js";
 import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { AGENT_ROLES, AGENT_STATUSES, RISKS, SEVERITIES, STREAM_STATUSES, TASK_STATUSES, migrate, } from "./schema.js";
+import { AGENT_ROLES, AGENT_STATUSES, RISKS, SEVERITIES, STREAM_STATUSES, TASK_STATUSES, TERMINAL_AGENT_STATUSES, migrate, } from "./schema.js";
+/** The finished agent statuses as an SQL list (fixed strings from the schema, never input). */
+const TERMINAL_IN = TERMINAL_AGENT_STATUSES.map((s) => `'${s}'`).join(", ");
 const AGENT_PATCH_FIELDS = ["task_id", "worktree_path", "branch", "session_id", "pid", "status", "last_summary", "stream_id", "kind"];
 function assertOneOf(value, allowed, what) {
     if (!allowed.includes(value)) {
@@ -122,8 +124,15 @@ export class Ledger {
     getAgent(id) {
         return this.db.prepare("SELECT * FROM agents WHERE id = ?").get(id);
     }
-    listAgents() {
-        return this.db.prepare("SELECT * FROM agents ORDER BY started_at, id").all();
+    /** Every agent, or with `active` only those not done, failed or abandoned (bounded by the work in flight). */
+    listAgents(options = {}) {
+        const where = options.active ? `WHERE status NOT IN (${TERMINAL_IN})` : "";
+        return this.db.prepare(`SELECT * FROM agents ${where} ORDER BY started_at, id`).all();
+    }
+    /** How many agents have finished (done, failed or abandoned), counted in SQL. */
+    finishedAgentCount() {
+        const row = this.db.prepare(`SELECT COUNT(*) AS n FROM agents WHERE status IN (${TERMINAL_IN})`).get();
+        return Number(row.n);
     }
     nextAgentId(role) {
         const prefix = role === "orchestrator" ? "orch" : "worker";
@@ -190,11 +199,11 @@ export class Ledger {
     }
     getTask(id) {
         const row = this.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
-        return row ? { ...row, depends_on: JSON.parse(row.depends_on) } : undefined;
+        return row ? taskFromRow(row) : undefined;
     }
+    /** Every task ever. O(history): a view that must stay bounded selects in SQL (src/ledger/context.ts). */
     listTasks() {
-        const rows = this.db.prepare("SELECT * FROM tasks ORDER BY created_at, id").all();
-        return rows.map((row) => ({ ...row, depends_on: JSON.parse(row.depends_on) }));
+        return this.db.prepare("SELECT * FROM tasks ORDER BY created_at, id").all().map(taskFromRow);
     }
     // ---- questions ----------------------------------------------------------
     askQuestion(input) {
@@ -575,6 +584,9 @@ export class Ledger {
     transaction(fn) {
         return this.db.transaction(fn)();
     }
+}
+export function taskFromRow(row) {
+    return { ...row, depends_on: JSON.parse(row.depends_on) };
 }
 function parseQuestion(row) {
     return {

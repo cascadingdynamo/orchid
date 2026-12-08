@@ -1,10 +1,11 @@
 import path from "node:path";
 import { GitWorktreeSource, mainRepoRoot } from "../git/worktrees.js";
 import { Ledger } from "./ledger.js";
-import { reconcile, worktreeViews } from "./reconcile.js";
+import { reconcile, worktreeAgents, worktreeViews } from "./reconcile.js";
 import { renderStateMarkdown, writeStateFile } from "./state.js";
 import { warningLine } from "./warnings.js";
 import { statusLabel } from "../streams/work-state.js";
+import { contextTasks } from "./context.js";
 /**
  * Where a project's ledger lives. Every worktree of a repository shares the one
  * under the main worktree, so workers and the orchestrator see the same state.
@@ -45,17 +46,23 @@ export class Project {
         }
         else {
             try {
-                views = worktreeViews(this.worktrees.list(), this.ledger.listAgents());
+                const listed = this.worktrees.list();
+                views = worktreeViews(listed, worktreeAgents(this.ledger, listed));
             }
             catch {
                 views = undefined;
             }
         }
-        const tasks = this.ledger.listTasks();
+        // Bounded (#247): the selected tasks and the active agents, with the rest counted in SQL.
+        const { tasks, more, history } = contextTasks(this.ledger);
+        const agents = this.ledger.listAgents({ active: !options.showAll });
         const snapshot = {
             generatedAt: this.now().toISOString(),
-            agents: this.ledger.listAgents(),
+            agents,
+            finishedAgents: options.showAll ? undefined : this.ledger.finishedAgentCount(),
             tasks,
+            moreTasks: more,
+            history,
             labels: Object.fromEntries(tasks.map((t) => [t.id, statusLabel(this.ledger, t)])),
             openQuestions: this.ledger.listQuestions("open"),
             worktrees: views,
