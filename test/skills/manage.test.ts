@@ -6,7 +6,8 @@ import { applyApproved } from "../../src/archive/archive.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { preToolUse } from "../../src/hooks/handlers.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
-import { afterRetire, applyProposals, recordSkillUse, DRAFTS, proposeSkill, requestRetire, setSkillOverride, skillUse, suggestRetirements } from "../../src/skills/manage.js";
+import { afterRetire, applyProposals, recordSkillUse, recordSkillWrite, DRAFTS, proposeSkill, requestRetire, setSkillOverride, skillUse, suggestRetirements } from "../../src/skills/manage.js";
+import { orchidRoot } from "../../src/update/update.js";
 import { listSkills } from "../../src/skills/skills.js";
 import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 
@@ -15,7 +16,7 @@ function skill(dir: string, name: string, description: string) {
   writeFileSync(path.join(dir, name, "SKILL.md"), `---\nname: ${name}\ndescription: ${description}\n---\n\nSteps\n`);
 }
 
-function world() {
+function world(now?: () => Date) {
   const repo = tempRepo();
   const home = tempDir();
   skill(path.join(repo, ".claude", "skills"), "orchid-add-route", "Add an HTTP route with its handler, schema and test");
@@ -29,7 +30,7 @@ function world() {
   writeFileSync(path.join(repo, "CLAUDE.md"), "# Rules\n\nUse superpowers for planning.\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "chore: world");
-  const p = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const p = new Project(projectPaths(repo, {}), new FakeSessionProbe(), now ? { now } : {});
   const report = () => listSkills({ root: repo, home });
   return { repo, home, p, report };
 }
@@ -89,17 +90,82 @@ describe("skill management", () => {
     p.close();
   });
 
-  it("asks once about a skill nobody used for the retire window, and turns one skill off in local settings", () => {
-    const { repo, p, report } = world();
-    const start = new Date("2026-11-01T00:00:00Z");
-    expect(suggestRetirements(p.ledger, repo, report(), 30, start)).toEqual([]);
-    const later = new Date("2026-12-05T00:00:00Z");
-    // A plugin skill used lately (the Skill tool calls it plugin:skill) keeps its plugin.
-    recordSkillUse(p.ledger, "superpowers:brainstorming", "a1", new Date("2026-12-04T00:00:00Z"));
-    expect(suggestRetirements(p.ledger, repo, report(), 30, later).sort()).toEqual(["orchid-add-route"]);
-    expect(suggestRetirements(p.ledger, repo, report(), 30, later)).toEqual([]);
+  it("turns one skill off in local settings", () => {
+    const { repo, p } = world();
     setSkillOverride(repo, "orchid-add-route", "off");
     expect(JSON.parse(readFileSync(path.join(repo, ".claude/settings.local.json"), "utf8")).skillOverrides).toEqual({ "orchid-add-route": "off" });
+    p.close();
+  });
+});
+
+describe("the daily retire check (#269)", () => {
+  /** world() plus an Orchid-managed skill (proposed, approved by the owner, added), a user skill and a user-authored project skill. */
+  function managedWorld() {
+    // The ledger's clock follows the test's days, so the skill's addition is dated with them.
+    const w = world(() => clock);
+    clock = start;
+    skill(path.join(w.home, ".claude", "skills"), "my-style", "The owner's own writing style");
+    skill(path.join(w.repo, ".claude", "skills"), "deploy-notes", "Write deploy notes the owner's way");
+    draft(w.repo, "orchid-add-job");
+    const prop = proposeSkill(w.p.ledger, w.repo, w.report(), { name: "orchid-add-job", noneFits: "jobs are not routes: different files", by: "w", cap: 10 });
+    w.p.ledger.answerQuestion(prop.question, "yes", OWNER);
+    applyProposals(w.p.ledger, w.repo, new Date("2026-11-01T00:00:00Z"));
+    git(w.repo, "add", "-A");
+    git(w.repo, "commit", "-q", "-m", "chore: add the job skill");
+    const full = () => listSkills({ root: w.repo, home: w.home, orchidPlugin: path.join(orchidRoot(), "plugin") });
+    return { ...w, full };
+  }
+  const start = new Date("2026-11-01T00:00:00Z");
+  const later = new Date("2026-12-05T00:00:00Z");
+  let clock = start;
+  const retireQuestions = (p: Project) => p.ledger.listQuestions().filter((q) => q.text.includes("Archive"));
+
+  it("offers only skills Orchid made with the owner's approval: never a plugin, a user skill, a hand-written project skill or Orchid's own", () => {
+    const { repo, p, full } = managedWorld();
+    expect(suggestRetirements(p.ledger, repo, full(), 30, start)).toEqual([]);
+    // orchid-add-route has Orchid's prefix but no proposal or approval record: the owner may have written it.
+    expect(suggestRetirements(p.ledger, repo, full(), 30, later)).toEqual(["orchid-add-job"]);
+    expect(retireQuestions(p).map((q) => q.text).join("\n")).not.toMatch(/superpowers|my-style|deploy-notes|orchid-add-route|orchid-plan/);
+    p.close();
+  });
+
+  it("shows the skill's purpose, what Orchid saw and what it cannot see, and never calls it unused", () => {
+    const { repo, p, full } = managedWorld();
+    suggestRetirements(p.ledger, repo, full(), 30, start);
+    suggestRetirements(p.ledger, repo, full(), 30, later, { recalled: (n) => (n === "orchid-add-job" ? ["[task] T-9: jobs retried twice with orchid-add-job"] : []) });
+    const q = retireQuestions(p)[0]!;
+    expect(q.text).toContain("It is for: Add a background job with its queue and retry test");
+    expect(q.text).toMatch(/Skill tool calls: none/);
+    expect(q.text).toMatch(/type yourself/);
+    expect(q.text).toContain("#11");
+    expect(q.text).toContain("T-9: jobs retried twice");
+    expect(q.text).not.toMatch(/\bunused\b|unnecessary|not been used|nobody used/i);
+    // Inactivity alone is no case for archiving: Orchid recommends keeping it.
+    expect(q.recommended).toMatch(/^reject/i);
+    expect(q.recommend_why).toMatch(/not proof/);
+    p.close();
+  });
+
+  it("does not ask while there is other sign of use: a file written under the skill", () => {
+    const { repo, p, full } = managedWorld();
+    suggestRetirements(p.ledger, repo, full(), 30, start);
+    clock = new Date("2026-12-01T00:00:00Z");
+    p.ledger.setSetting("skill.active:a1", "orchid-add-job");
+    recordSkillWrite(p.ledger, "a1", path.join(repo, "src/jobs.ts"));
+    expect(suggestRetirements(p.ledger, repo, full(), 30, later)).toEqual([]);
+    p.close();
+  });
+
+  it("never asks again once the owner keeps the skill, and the approval flow is unchanged", () => {
+    const { repo, p, full } = managedWorld();
+    suggestRetirements(p.ledger, repo, full(), 30, start);
+    suggestRetirements(p.ledger, repo, full(), 30, later);
+    const q = retireQuestions(p)[0]!;
+    p.ledger.answerQuestion(q.id, "no", OWNER);
+    applyApproved(p.ledger, repo, { after: (r) => afterRetire(p.ledger, repo, r) }, later);
+    expect(existsSync(path.join(repo, ".claude/skills/orchid-add-job/SKILL.md"))).toBe(true);
+    for (const day of ["2026-12-06", "2027-03-01"]) expect(suggestRetirements(p.ledger, repo, full(), 30, new Date(`${day}T00:00:00Z`))).toEqual([]);
+    expect(retireQuestions(p)).toHaveLength(1);
     p.close();
   });
 });

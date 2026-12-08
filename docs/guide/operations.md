@@ -190,8 +190,13 @@ place of an installed skill such as Superpowers.
   `orchid doctor`.
 - `orchid skills --usage` lists every skill with its source and how often agents used it. A
   skill you type as `/name` yourself is not counted (Claude Code does not run hooks for it).
-- A project skill or plugin nobody used for `skills.retireAfterDays` (default 30) gets one
-  question: retire it?
+- A skill Orchid added through an approved proposal gets one question when Orchid has seen no sign
+  of use for `skills.retireAfterDays` (default 30). Signs of use are Skill calls, files written
+  under it, or an update. The question shows what the skill is for, what Orchid saw, what is recalled
+  about it, and what Orchid cannot see (a `/name` you type). Orchid recommends keeping it, and once
+  you answer it never asks about that skill again. Plugins, your own skills (in `~/.claude/skills`
+  or written into the project by you, `orchid-` name or not) and Orchid's bundled skills are never
+  offered: retire one yourself with `orchid skill retire`.
 - `orchid skill retire <name> --reason "..."` asks first. Approved, a project skill's folder and
   its residue move to the archive; a plugin is turned off for the project (`enabledPlugins`),
   its own files untouched. Residue is what the skill left: its usual output folders (such as

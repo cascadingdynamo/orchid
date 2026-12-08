@@ -1,5 +1,5 @@
 ---
-description: Skills work in supervised sessions as in a plain claude, with no wider powers. The default program lists name no read-only program (#279), and skillBash follows the Skill tool's PreToolUse hook because Claude Code never sends the Skill tool through canUseTool (#263). The sandbox shows ~/.claude/skills and loaded plugins' code folders read-only, and says when it hid a path (#264). orchid skills shows what the last session really loaded (#266).
+description: Skills work in supervised sessions as in a plain claude, with no wider powers. The default program lists name no read-only program (#279), and skillBash follows the Skill tool's PreToolUse hook because Claude Code never sends the Skill tool through canUseTool (#263). The sandbox shows ~/.claude/skills and loaded plugins' code folders read-only, and says when it hid a path (#264). orchid skills shows what the last session really loaded (#266). The daily retire check offers only skills Orchid made with the owner's approval, once each, recommending keep (#269).
 topic: skills skillBash workerBash read-only programs sandbox plugins compatibility
 status: active
 areas: src/config.ts, src/supervisor, src/authority/sandbox.ts, src/skills
@@ -73,3 +73,27 @@ MCP servers with status `failed` and plugin errors get one #alerts line when the
 is left out: claude.ai connectors sit in that state routinely. The plugin paths also feed the
 sandbox's readable plugin folders (#264). The orchestrator prompt no longer sends agents to
 `orchid skills`: their Skill tool already lists exactly what loaded.
+
+## The daily retire check offers only the skills Orchid made (#269)
+
+Approved by the owner on 2026-12-08, with the rule "Orchid manages the skills it creates and
+respects the skills it inherits". The daily `skillRetire` check asked to retire any project skill
+or enabled plugin with no Skill calls for 30 days. Call counts miss the owner's own `/name` (#11),
+treat frequency as usefulness, and put the owner's plugins up for retirement.
+
+- **Only Orchid-managed skills.** A skill counts as Orchid's when the ledger shows it was added by
+  `applyProposals` from its own new-skill proposal (status `added`, no `--extends`), and the
+  `skill.added` event names that proposal's question. The owner's approval is checked there
+  (`consumeAnswer`). The `orchid-` prefix alone proves nothing. Plugins, user skills, hand-written
+  project skills and Orchid's bundled skills are never offered. No separate registry was added: the
+  proposal records are enough. A skill from before proposals existed has no record, so it is
+  treated as the owner's.
+- **Evidence, not counts.** The skill is offered only when there is no Skill call, no file written
+  under it, and no update within the window. The question gives the skill's purpose, the calls and
+  writes Orchid saw, up to three `orchid recall` hits about it, and what Orchid cannot see (a typed
+  `/name`, #11). It never calls the skill unused. It recommends keeping it, because inactivity alone
+  is no case for archiving. A confirm question needs a recommendation, and approve would claim
+  that case.
+- **Never repeated.** Asked once per skill, whatever the answer. A "no" is the recorded decision,
+  and time passing is not new evidence. Approval and archiving are unchanged: `requestArchive`
+  only gained an optional recommendation.
