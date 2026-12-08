@@ -1,0 +1,186 @@
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { credentialPath, DEFAULT_AGENT_SANDBOX, sandboxPlan } from "../../src/authority/index.js";
+import { credentialPaths } from "../../src/authority/sandbox.js";
+import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
+import { decidePermission, pathInCommand, type PermissionContext } from "../../src/supervisor/permissions.js";
+import { tempDir } from "../helpers.js";
+
+/**
+ * #226: the protected paths (credentials, Orchid's private folder and machine state) hold whatever
+ * way an agent reaches them: through a symlink on the protected side, a search root above them
+ * (Grep, Glob), or a glob word in a command. And what a worker does in its own worktree still runs.
+ */
+
+const home = os.homedir();
+const posix = process.platform !== "win32";
+const supported = { supported: true, missing: [] };
+
+afterEach(() => vi.unstubAllEnvs());
+
+/** Both roles, each sandboxed and in restricted mode, in `place`, judged with `env` as the supervisor's own. */
+function contexts(place: string, env?: NodeJS.ProcessEnv): [string, PermissionContext][] {
+  const roles: [string, PermissionContext][] = [
+    ["orchestrator", { root: place, cwd: place }],
+    ["worker", { agentId: "w", worktree: place, root: place, cwd: place }],
+  ];
+  return roles.flatMap(([role, ctx]) => [false, true].map((restricted): [string, PermissionContext] => [`${role}${restricted ? " (restricted)" : ""}`, { ...ctx, restricted, ...(env ? { env } : {}) }]));
+}
+
+function expectRefused(tool: string, input: Record<string, unknown>, place: string, env?: NodeJS.ProcessEnv, config: OrchidConfig = DEFAULT_CONFIG) {
+  for (const [who, ctx] of contexts(place, env)) {
+    const d = decidePermission(tool, input, ctx, config);
+    expect(d, `${who} ${tool} ${JSON.stringify(input)}`).toMatchObject({ allow: false });
+    expect((d as { reason?: string }).reason, `${who} ${tool} ${JSON.stringify(input)}`).toContain("credentials");
+  }
+}
+
+function expectAllowed(tool: string, input: Record<string, unknown>, place: string, env?: NodeJS.ProcessEnv) {
+  for (const [who, ctx] of contexts(place, env)) expect(decidePermission(tool, input, ctx, DEFAULT_CONFIG), `${who} ${tool} ${JSON.stringify(input)}`).toEqual({ allow: true });
+}
+
+/** Read, Grep on its folder, and `cat` in a command: each refused, for both roles in both modes. */
+function expectHidden(file: string, env: NodeJS.ProcessEnv, config: OrchidConfig = DEFAULT_CONFIG) {
+  const place = tempDir();
+  expectRefused("Read", { file_path: file }, place, env, config);
+  expectRefused("Grep", { pattern: "x", path: path.dirname(file) }, place, env, config);
+  expectRefused("Bash", { command: `cat ${file}` }, place, env, config);
+}
+
+describe("a protected path that is a symlink hides where it leads (#226)", () => {
+  it.skipIf(!posix)("ORCHID_ACCOUNT_DB in a linked folder: the database in the real folder is hidden too", () => {
+    const dir = tempDir();
+    mkdirSync(path.join(dir, "real"));
+    symlinkSync(path.join(dir, "real"), path.join(dir, "link"));
+    const file = path.join(dir, "real", "account.db");
+    writeFileSync(file, "");
+    const env = { ...process.env, ORCHID_ACCOUNT_DB: path.join(dir, "link", "account.db") };
+    expect(credentialPath(file, [], home, [], env)).toBe(path.join(dir, "link", "account.db"));
+    expect(credentialPath(`${file}-wal`, [], home, [], env)).toBe(path.join(dir, "link", "account.db-wal"));
+    expectHidden(file, env);
+    // The sandbox hides the real file as well as the name the variable gives.
+    const root = path.join(tempDir(), "proj");
+    mkdirSync(root);
+    const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home, tmp: "/tmp", platform: "linux", support: supported, env });
+    expect(plan.settings!.filesystem.denyRead).toEqual(expect.arrayContaining([path.join(dir, "link", "account.db"), file]));
+    // Only the database: the rest of the real folder stays readable.
+    expect(credentialPath(path.join(dir, "real", "notes.txt"), [], home, [], env)).toBeUndefined();
+  });
+
+  it.skipIf(!posix)("a credentials folder linked into a dotfiles checkout is hidden in the checkout", () => {
+    const fakeHome = tempDir();
+    const dotfiles = path.join(tempDir(), "dotfiles", "gh");
+    mkdirSync(dotfiles, { recursive: true });
+    writeFileSync(path.join(dotfiles, "hosts.yml"), "");
+    mkdirSync(path.join(fakeHome, ".config"));
+    symlinkSync(dotfiles, path.join(fakeHome, ".config", "gh"));
+    expect(credentialPath(path.join(dotfiles, "hosts.yml"), [], fakeHome)).toBe(path.join(fakeHome, ".config", "gh"));
+    // A glob into it, and a search root above it, too.
+    expect(credentialPath(path.join(dotfiles, "host*"), [], fakeHome)).toBe(path.join(fakeHome, ".config", "gh"));
+    expect(credentialPath(path.join(path.dirname(dotfiles), "*"), [], fakeHome)).toBe(path.join(fakeHome, ".config", "gh"));
+    expect(credentialPath(path.join(path.dirname(dotfiles), "readme.md"), [], fakeHome)).toBeUndefined();
+  });
+
+  it.skipIf(!posix)("an extraDenyRead entry that is a link, and XDG_STATE_HOME through a link", () => {
+    const dir = tempDir();
+    mkdirSync(path.join(dir, "vault"));
+    symlinkSync(path.join(dir, "vault"), path.join(dir, "vault-link"));
+    const config = { ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, extraDenyRead: [path.join(dir, "vault-link")] } };
+    expectHidden(path.join(dir, "vault", "key.pem"), { ...process.env }, config);
+    const state = tempDir();
+    mkdirSync(path.join(state, "orchid"));
+    symlinkSync(state, path.join(dir, "state-link"));
+    const env = { ...process.env, XDG_STATE_HOME: path.join(dir, "state-link") };
+    expectHidden(path.join(state, "orchid", "jobs.db"), env);
+  });
+});
+
+describe("the supervisor's own environment names what is hidden (#221, #226)", () => {
+  it("a context.env that differs from process.env: the files it names are hidden, and only by it", () => {
+    vi.stubEnv("ORCHID_JOBS_DB", "");
+    vi.stubEnv("ORCHID_ACCOUNT_DB", "");
+    const q = path.join(tempDir(), "q");
+    mkdirSync(q);
+    const env = { ...process.env, ORCHID_JOBS_DB: path.join(q, "jobs.db"), ORCHID_ACCOUNT_DB: path.join(q, "acct", "account.db") };
+    // The update, keeper and update-check files follow the job queue out of the state folder.
+    expect(credentialPaths(env)).toEqual(expect.arrayContaining(["jobs.db", "jobs.db-wal", "update.json", "daemon.json", "update-check.json"].map((f) => path.join(q, f))));
+    for (const f of ["jobs.db", "jobs.db-shm", "update.json", "daemon.json", "update-check.json", path.join("acct", "account.db")]) expectHidden(path.join(q, f), env);
+    // This process's environment names none of them: judged by it, they are ordinary files.
+    const place = tempDir();
+    expect(decidePermission("Read", { file_path: path.join(q, "update.json") }, { root: place, cwd: place }, DEFAULT_CONFIG)).toEqual({ allow: true });
+    // A folder beside them stays readable.
+    expect(credentialPath(path.join(q, "notes.txt"), [], home, [], env)).toBeUndefined();
+  });
+
+  it("context.env wins over a different value in process.env", () => {
+    const a = path.join(tempDir(), "a.db");
+    const b = path.join(tempDir(), "b.db");
+    vi.stubEnv("ORCHID_ACCOUNT_DB", a);
+    expectHidden(b, { ...process.env, ORCHID_ACCOUNT_DB: b });
+  });
+});
+
+describe("Grep and Glob are judged by everything they search (#226)", () => {
+  it("refuses a search root that holds a protected path, and a Glob pattern that reaches one", () => {
+    const place = tempDir();
+    for (const p of ["~", home, path.join(home, ".local"), path.join(home, ".local", "state"), path.join(home, ".config"), "/"]) {
+      expectRefused("Grep", { pattern: "token", path: p }, place);
+      expectRefused("Glob", { pattern: "**/*", path: p }, place);
+    }
+    for (const pattern of ["/**", "/*/*/.ssh/*", `${home}/.ssh/*`, `${home}/.git-credential?`, `${home}/.config/g*/hosts.yml`, "~/.*", `${home}/**/*.yml`]) expectRefused("Glob", { pattern }, place);
+    // A relative pattern climbing out of the worktree is judged from where it lands.
+    expectRefused("Glob", { pattern: path.relative(place, home) + "/.ss*/*" }, place);
+    // Inside a protected folder, as before.
+    expectRefused("Grep", { pattern: "x", path: path.join(home, ".ssh") }, place);
+  });
+
+  it("still searches the worktree, with or without a path, whatever the pattern", () => {
+    const place = tempDir();
+    mkdirSync(path.join(place, "src"));
+    expectAllowed("Grep", { pattern: ".*token.*" }, place);
+    expectAllowed("Grep", { pattern: "x", path: place, glob: "**/*.ts" }, place);
+    expectAllowed("Grep", { pattern: "x", path: "src" }, place);
+    expectAllowed("Glob", { pattern: "**/*.ts" }, place);
+    expectAllowed("Glob", { pattern: "src/**/[a-z]*.{ts,md}" }, place);
+    expectAllowed("Glob", { pattern: `${place}/**/*.md` }, place);
+    expectAllowed("Glob", { pattern: "*.md", path: place }, place);
+    expectAllowed("Read", { file_path: path.join(place, "src", "[id].tsx") }, place);
+  });
+});
+
+describe("glob words in a command are judged by their literal part (#226)", () => {
+  const judge = (p: string) => credentialPath(p);
+
+  it("refuses a glob that may match a protected path, in both roles and both modes", () => {
+    const place = tempDir();
+    for (const command of [
+      "cat ~/.ssh/id_*",
+      "cat ~/.ssh/id_rs?",
+      "cat ~/.git-credential?",
+      "cat ~/.git-credential[s]",
+      "cat ~/.config/g*/hosts.yml",
+      "cat ~/.*",
+      `grep -r token ${home}/.config/*`,
+      "cat < ~/.ssh/id_*",
+    ]) {
+      expect(pathInCommand(command, place, judge), command).toBeDefined();
+      expectRefused("Bash", { command }, place);
+    }
+    // $HOME is expanded for this check (judgeBash refuses the `$` word before it, a second line).
+    expect(pathInCommand("head -n 5 $HOME/.ss*/id_rsa", place, judge)).toBeDefined();
+    // A glob word with no separator, from where the command has moved to (a worker may not cd there at all).
+    const cd = `cd ${home} && cat .git-credential?`;
+    expect(pathInCommand(cd, place, judge)).toBeDefined();
+    expect((decidePermission("Bash", { command: cd }, { root: place, cwd: place }, DEFAULT_CONFIG) as { reason?: string }).reason).toContain("credentials");
+  });
+
+  it("lets a glob in the worktree, or one whose literal part holds no protected path, through", () => {
+    const place = tempDir();
+    for (const command of ["cat *.md", `cat ${place}/*.md`, "cat src/*.ts docs/**/*.md", "ls ~/notes*", `ls ${home}/Projects/*`, "grep -rn 'a.*b' src/", "sed -n '/^export/,/^}/p' a.ts", "find . -name '*.ts'"]) {
+      expect(pathInCommand(command, place, judge), command).toBeUndefined();
+    }
+    for (const [who, ctx] of contexts(place)) expect(decidePermission("Bash", { command: "cat *.md" }, ctx, DEFAULT_CONFIG), `${who} cat *.md`).toEqual({ allow: true });
+  });
+});

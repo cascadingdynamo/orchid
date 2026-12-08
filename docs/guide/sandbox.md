@@ -54,13 +54,16 @@ The settings are built in `src/authority/sandbox.ts`:
   - Orchid's machine state (`~/.local/state/orchid`, and `$XDG_STATE_HOME/orchid` or
     `%LOCALAPPDATA%\orchid` when set: the job queue, the account database with every project's
     usage and spend, update requests). When `ORCHID_ACCOUNT_DB` or `ORCHID_JOBS_DB` puts a database
-    elsewhere, that file and its SQLite `-wal`, `-shm` and `-journal` files are refused too;
+    elsewhere, that file and its SQLite `-wal`, `-shm` and `-journal` files are refused too, and
+    so are `update.json`, `daemon.json` and `update-check.json` in the job queue's folder;
   - the daemon's mirrors of agents' clones, and `.orchid/staging`, where Orchid builds new places;
   - the folder your other projects sit in (when it is under your home folder);
   - your `agentSandbox.extraDenyRead` paths.
 
   Inside the sandbox, a folder whose reads are refused is replaced by an empty throwaway one, so a
-  write there seems to work but never reaches the real folder.
+  write there seems to work but never reaches the real folder. When one of these paths is a
+  symlink, or sits under one (`~/.config/gh` linked into a dotfiles checkout), the folder it leads
+  to is refused as well.
 - **Network:**
   - Only the project's package registry is reachable. It is found from the lockfile, for example
     `registry.npmjs.org` for package-lock.json.
@@ -285,7 +288,9 @@ Snapshots are what save you from a command Orchid did not see as destructive. Fo
 ## What none of this covers
 
 - **File tools.** Claude Code's Read, Write and Edit tools do not go through the bash sandbox.
-  - Orchid's permission checks refuse Read, Glob and Grep on your logins.
+  - Orchid's permission checks refuse Read, Glob and Grep on your logins. A Grep or Glob is also
+    refused when one of those paths lies under the folder it searches (`~`, `~/.local/state`),
+    and a Glob pattern is judged by its part before the first wildcard (`/**` reaches all of them).
   - They refuse writes outside the agent's place and to protected files
     ([Who may do what](authority.md)).
   - A Write that empties a non-empty file asks you.

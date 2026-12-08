@@ -152,7 +152,18 @@ and `env cd` are programs that move nothing (#180).
 - Reading your logins and Orchid's own folder (the secrets file and the dashboard's link file):
   a Read, Glob or Grep call, or a Bash command that names such a path, in every mode. Orchid's
   folder counts wherever it is: `~/.config/orchid`, `$XDG_CONFIG_HOME/orchid` and
-  `%APPDATA%\orchid`. The sandbox denies the same list ([The agent sandbox](sandbox.md)).
+  `%APPDATA%\orchid`. The sandbox denies the same list ([The agent sandbox](sandbox.md)). How the
+  list is matched (#226):
+  - Each path is matched both as listed and where it really leads, so a protected folder that
+    is a symlink hides the folder it leads to. Letter case doesn't count on Windows and macOS.
+  - A Grep or Glob whose search folder holds a protected path (`~`, `~/.local/state`) is refused.
+    So is a Glob pattern that may reach one, judged by its part before the first wildcard: `/**`
+    reaches all of them. Searches inside the worktree are not affected.
+  - A wildcard word in a command is judged the same way: `cat ~/.ssh/id_*`,
+    `cat ~/.git-credential?` and `cat ~/.*` are refused. `cat *.md` in the worktree and
+    `ls ~/notes*` are not, since no protected name starts with what comes before the wildcard.
+  - A long or device path in a command (`\\?\C:\Users\me\.ssh\id_rsa`) is judged as its drive path;
+    its `?` is not a wildcard.
 - Writing the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`),
   where the dashboard's entry lives, through Write, Edit or a Bash command that names it: an
   entry's command runs as you when you click it.

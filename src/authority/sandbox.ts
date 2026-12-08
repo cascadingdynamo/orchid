@@ -7,7 +7,7 @@ import { placesIn } from "../git/daemon-git.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
 import { appMenuDirs, orchidPrivateDirs, orchidStateDirs, orchidStateFiles } from "../setup/user-paths.js";
 import { orchidEnvFile } from "../setup/env.js";
-import { pathKey, streamless, tryReal } from "./real-path.js";
+import { globStart, pathKey, streamless, tryReal, within } from "./real-path.js";
 
 /**
  * The operating-system sandbox around every agent's shell commands (#80): Claude Code's own
@@ -124,34 +124,91 @@ export function credentialPaths(env: NodeJS.ProcessEnv = process.env, home = os.
   return [...new Set([...CREDENTIAL_PATHS.map((p) => expandHome(p, home)), ...orchidPrivateDirs(env, home), path.resolve(orchidEnvFile(env)), ...orchidStateDirs(env, home), ...orchidStateFiles(env, home)])];
 }
 
+/**
+ * Each path and, when it is a symlink or under one, the place it really leads (#226): the sandbox
+ * hides both, so a credentials folder linked into a dotfiles checkout is hidden there too.
+ */
+function withTargets(list: string[]): string[] {
+  return list.flatMap((p) => {
+    const r = tryReal(p);
+    return r !== undefined && r !== p ? [p, r] : [p];
+  });
+}
+
 /** Folders no agent writes, in the sandbox (denyWrite) and in every mode's refusals: the app menu, where an entry's Exec runs as the owner. */
 export function writeDeniedPaths(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string[] {
   return appMenuDirs(env, home);
 }
 
 /**
- * Whether `file` is one of `list` (or under one), judged where it really leads and as written;
- * undefined when not or when `allowed` covers it. A path that cannot be resolved (a link loop)
- * counts as a hit unless `unresolved` is "pass" (a caller whose other checks refuse it already).
+ * A path in both the forms a rule judges it by: where it really leads (links followed, `link/..`
+ * as the OS walks it) and as written. Undefined when it cannot be resolved (a link loop).
+ */
+function bothForms(abs: string): string[] | undefined {
+  // A stream (`id_rsa::$DATA`, or `https:` from a URL in a command) is judged as its file (#180).
+  const real = tryReal(streamless(abs));
+  return real === undefined ? undefined : [...new Set([real, path.resolve(abs)])];
+}
+
+/**
+ * The protected places in both forms (#226): as given, and where each really leads, so a protected
+ * folder that is a symlink (~/.config/gh into a dotfiles checkout) also hides the folder it leads
+ * to. A protected place that cannot be resolved is judged as given.
+ */
+function protectedForms(list: string[], home: string): { name: string; forms: string[] }[] {
+  return list.map((name) => {
+    const given = path.resolve(expandHome(name, home));
+    return { name, forms: bothForms(given) ?? [given] };
+  });
+}
+
+/**
+ * Whether `file` is one of `list` (or under one), judged where it really leads and as written,
+ * against each protected place where it really leads and as given (#226); undefined when not or
+ * when `allowed` covers it. A path that cannot be resolved (a link loop) counts as a hit unless
+ * `unresolved` is "pass" (a caller whose other checks refuse it already).
+ *
+ * `file` may be a pattern (a glob in a command or the Glob tool, `dir/*` for a search root): what
+ * it may match is judged from its literal part (globStart). Its folder is judged as a path, and
+ * any protected place under that folder whose next name starts with the literal rest is a hit:
+ * `~/.ssh/id_*` and `~/.git-credential?` are hits, `<worktree>/*.md` and `~/notes*` are not.
  */
 function pathUnder(file: string, list: string[], home: string, allowed: string[], unresolved: "hit" | "pass" = "hit"): string | undefined {
   const raw = expandHome(file, home);
-  // Judged where it really leads (links followed, `link/..` as the OS walks it) and as written.
-  // A stream (`id_rsa::$DATA`, or `https:` from a URL in a command) is judged as its file (#180).
-  const real = tryReal(streamless(path.isAbsolute(raw) ? raw : process.cwd() + path.sep + raw));
-  if (real === undefined) return unresolved === "hit" ? file : undefined;
-  // Compared by pathKey (#180): on Windows and macOS `~/.SSH/id_rsa` is ~/.ssh/id_rsa, made yet or not.
-  const judge = (at: string) => {
-    const abs = pathKey(at);
-    const under = (place: string) => {
-      const dir = pathKey(place);
-      return abs === dir || abs.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
-    };
+  const abs = path.isAbsolute(raw) ? raw : process.cwd() + path.sep + raw;
+  const places = protectedForms(list, home);
+  const free = allowed.map((a) => path.resolve(expandHome(a, home)));
+  const glob = globStart(abs);
+  if (glob < 0) {
+    const forms = bothForms(abs);
+    if (forms === undefined) return unresolved === "hit" ? file : undefined;
     // Orchid's own install lives under ~/.local/share/orchid (the keeper's copy) and must stay readable.
-    if (allowed.some((a) => under(path.resolve(expandHome(a, home))))) return undefined;
-    return list.find((c) => under(path.resolve(expandHome(c, home))));
-  };
-  return judge(real) ?? judge(path.resolve(raw));
+    for (const at of forms) {
+      if (free.some((a) => within(at, a))) continue;
+      const hit = places.find((p) => p.forms.some((f) => within(at, f)));
+      if (hit) return hit.name;
+    }
+    return undefined;
+  }
+  // A pattern: its literal folder, and the start of the next name.
+  const literal = abs.slice(0, glob);
+  const cut = Math.max(literal.lastIndexOf("/"), process.platform === "win32" ? literal.lastIndexOf("\\") : -1);
+  const dir = literal.slice(0, cut + 1);
+  const partial = pathKey(literal.slice(cut + 1));
+  const inside = pathUnder(dir, list, home, allowed, unresolved);
+  if (inside !== undefined) return inside;
+  const forms = bothForms(dir);
+  if (forms === undefined) return unresolved === "hit" ? file : undefined;
+  for (const at of forms) {
+    if (free.some((a) => within(at, a))) continue;
+    const top = pathKey(at.endsWith(path.sep) ? at : at + path.sep);
+    const hit = places.find((p) => p.forms.some((f) => {
+      const k = pathKey(f);
+      return k.startsWith(top) && k.slice(top.length).startsWith(partial);
+    }));
+    if (hit) return hit.name;
+  }
+  return undefined;
 }
 
 /** Whether `file` is one of the credential paths (or under one), for restricted mode and the Read tool. */
@@ -405,7 +462,7 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   const private_ = [path.join(home, ".claude"), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git"), path.join(root, ".orchid", "staging")];
   // A session reaches the daemon only through its own socket: the others in .orchid/run/ are hidden.
   const run = session ? [path.join(root, ".orchid", "run")] : [];
-  const denyRead = [...credentialPaths(planEnv, home), ...private_, ...siblings, ...sockets, ...run, ...input.config.extraDenyRead.map(expand)];
+  const denyRead = [...withTargets(credentialPaths(planEnv, home)), ...private_, ...siblings, ...sockets, ...run, ...input.config.extraDenyRead.map(expand)];
   // Claude Code sources its shell snapshot from ~/.claude before each command.
   const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...(session ? [session.socket] : [])];
   return {
