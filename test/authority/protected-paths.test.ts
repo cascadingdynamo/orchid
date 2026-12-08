@@ -385,3 +385,70 @@ describe("GNU abbreviations and jq's program text (#226 round 3)", () => {
     for (const words of [["jq", ".a", "f.json"], ["jq", "-r", ".[] | .name", "env.json"], ["jq", "--arg", "k", "env", "-n", "$k"], ["jq", "--indent", "2", "."]]) expect(readOnlyProblem(words), words.join(" ")).toBeUndefined();
   });
 });
+
+describe("jq takes only the options it is known to read, and awk and sed cannot reach a file (#226 round 4)", () => {
+  const words = (command: string) => command.match(/'[^']*'|\S+/g)!.map((w) => w.replace(/^'|'$/g, ""));
+
+  it("finds jq's program wherever it is, and refuses what it would load or print from outside", () => {
+    for (const command of [
+      // Not the first word: after --arg-like options and their values, after --args, after --.
+      `jq -n --arg k v 'import "x" as $c; $c'`,
+      `jq --argjson k 1 --slurpfile s a.json --rawfile r b.txt -n 'include "x"; 1'`,
+      `jq --indent 2 -n --args 'env' a b`,
+      `jq -n -- '$ENV'`,
+      // jq 1.6 reads `$ ENV` (with a space or a comment between) as $ENV.
+      "jq -n '$ ENV'",
+      "jq -n '$ # c\nENV'",
+      // modulemeta loads a module from the library path, and a parse error prints its lines.
+      `jq -n '"x" | modulemeta'`,
+      // jq 1.6 and 1.7 skip a lone "-", so the next word is the program.
+      `jq - 'import "x" as $c; $c'`,
+      // Options jq does not list, or that read a file Orchid does not see: refused, not skipped.
+      `jq --argfile k a.json --run-tests t.txt`,
+      "jq --run-tests t.txt",
+      `jq --unknown 'import "x" as $c; $c'`,
+      "jq -nX .",
+      "jq --library-path=/x .",
+      "jq -Lx .",
+    ]) expect(readOnlyProblem(words(command)), command).toBeTruthy();
+    // $__loc__, input_filename and getpath print where the program is and the data it was given; nothing else.
+    for (const command of [
+      "jq -n '$__loc__'",
+      "jq 'input_filename' a.json",
+      `jq 'getpath(["a","b"])' a.json`,
+      "jq -n --arg k v '$k'",
+      "jq -rc --tab --seq -S '.environment' env.json",
+      "jq --raw-output0 --stream -e .a f.json",
+      "jq --argfile k a.json -n '$k'",
+      "jq -n --args '$ARGS' import env",
+    ]) expect(readOnlyProblem(words(command)), command).toBeUndefined();
+  });
+
+  it("judges the file --rawfile, --slurpfile and --argfile read like any other operand", () => {
+    const place = tempDir();
+    for (const option of ["--rawfile", "--slurpfile", "--argfile"]) expectRefused("Bash", { command: `jq -n ${option} k ~/.ssh/id_rsa '$k'` }, place);
+  });
+
+  it("refuses every sed command and flag that reads, writes or runs, and every option it does not list", () => {
+    // Read as sed reads it, not split at every ';': GNU sed skips a / inside a regex's brackets, so
+    // `/[/p;s/]/w ../p` is one address and a w command that writes ../p. A bracket holding / is refused.
+    for (const script of ["r /etc/passwd", "1r x", "R x", "w out", "W out", "e", "1e id", "s/a/b/e", "s/a/b/w out", "s/a/b/gw out", "F", "1v", "$!N;w x", "s/a/b/;e id", "/x/r f", "y/a/b/", "a text", "{p}", "s|a|b|w out", "/[/p;s/]/w ../p", "s/[/]/x/p", "/[\\/]/p", "/[a/p", "s/[[:a/]]/x/p", "1", "q5", "l 5", "p # c", "s/a/b\\\n/"]) {
+      expect(readOnlyProblem(["sed", "-n", script, "f"]), script).toBeTruthy();
+      expect(readOnlyProblem(["sed", "-n", "-e", "p", "-e", script, "f"]), script).toBeTruthy();
+    }
+    for (const args of [["-i", "p", "f"], ["--in-place", "p", "f"], ["-f", "s.sed", "f"], ["--file=s.sed", "f"], ["-n", "--follow-symlinks", "p", "f"], ["-E", "-z", "-c", "p"]]) {
+      expect(readOnlyProblem(["sed", ...args]), args.join(" ")).toBeTruthy();
+    }
+    for (const args of [["-n", "1,80p", "f"], ["-n", "/a/,/b/p", "f"], ["s/a/b/g", "f"], ["-n", "$=", "f"], ["-n", "s/a;b/c/p", "f"], ["-nE", "s/[[:alpha:]]+;/x/gp", "f"], ["-n", "/[^]a]/Ip; 3,+2 !p", "f"], ["-n", "-e", "1p", "-e", "0~4N;/x/,$d", "f"]]) {
+      expect(readOnlyProblem(["sed", ...args]), args.join(" ")).toBeUndefined();
+    }
+  });
+
+  it("refuses awk in every spelling: getline, system(), pipes and ENVIRON cannot be checked", () => {
+    for (const name of ["awk", "gawk", "mawk", "nawk", "busybox"]) {
+      expect(readOnlyProblem([name, "{print}", "f"]), name).toBeNull();
+      expect(Object.hasOwn(READ_ONLY, name), name).toBe(false);
+      for (const [who, ctx] of contexts(tempDir())) expect(decidePermission("Bash", { command: `${name} '{print}' f` }, ctx, DEFAULT_CONFIG).allow, `${who} ${name}`).toBe(false);
+    }
+  });
+});

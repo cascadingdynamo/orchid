@@ -58,7 +58,7 @@ const INSTEAD: [string[], string][] = [
   [["curl", "wget", "ssh", "scp", "rsync", "nc", "ncat", "telnet", "ftp"], "Network tools are not allowed: fetch a page with the WebFetch tool."],
   [["rm", "rmdir", "unlink", "shred"], 'Orchid deletes nothing: ask to move files away with `orchid archive <paths> --reason "..."`.'],
   [["mkdir", "touch", "cp", "mv", "tee", "ln", "chmod", "chown", "install", "truncate", "dd"], "Create and change files with the Write and Edit tools, inside your worktree."],
-  [["awk", "gawk", "mawk", "perl", "xargs", "parallel"], "It can run commands or write files: filter with grep, cut, sed -n, sort and uniq instead."],
+  [["awk", "gawk", "mawk", "nawk", "busybox", "perl", "xargs", "parallel"], "It can run commands or write files: filter with grep, cut, sed -n, sort and uniq instead."],
   [["for", "while", "until", "if", "case", "select", "function", "{", "}", "do", "done", "then", "fi", "!"], "Shell loops and conditionals are not allowed: run one command per step."],
   [["sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "exec", "source", ".", "env", "sudo", "doas", "nohup", "timeout", "nice", "command", "builtin"], "Run the command itself, not through a shell or a wrapper."],
 ];

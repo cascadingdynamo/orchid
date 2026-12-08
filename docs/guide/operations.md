@@ -113,9 +113,14 @@ The supervisor answers each Bash call itself. Allowed, for the orchestrator and 
   sort (ordering options only), uniq (one input), `sed` that only prints (`sed -n '1,80p' f`),
   cut, tr, nl, column, stat, du, df, realpath, readlink, basename, dirname, pwd, which, echo,
   printf. wc, du and sort don't take `--files0-from`, whose list of files Orchid can't see. jq
-  doesn't take `-L`/`--library-path` or `-f`/`--from-file`, and its program can't use `import`,
-  `include`, `env` or `$ENV`: a module path reads any file, and the environment holds Orchid's. sort, uniq and sed take only the options known to be safe, spelled in full: GNU
-  tools accept any abbreviation (`--i` for `--in-place`), so anything unlisted is refused.
+  takes only its common options (not `-L`/`--library-path`, `-f`/`--from-file` or `--run-tests`),
+  and its program can't use `import`, `include`, `modulemeta`, `env` or `$ENV`: a module path
+  reads any file, and the environment holds Orchid's. sort, uniq, sed and jq take only the options
+  known to be safe, spelled in full: GNU tools accept any abbreviation (`--i` for `--in-place`), so
+  anything unlisted is refused. sed's script is read command by command as sed reads it, and may
+  only print (`p`, `=`, `l`, `q`, `d`, `n`, `N`, and `s` without its `w` or `e` flag); a regex bracket
+  holding `/` is refused, since sed versions disagree on where that regex ends. awk is not
+  allowed: its program can read and write any file and run commands.
 - Chains of those with `&&`, `||` or `;` (`cd <dir> && git status && git log -3`), and pipes
   into read-only programs (`git log | head`, `grep -rn x src | sort | uniq -c`).
 - Output redirects to `/dev/null`, and, for a worker, into its own worktree.

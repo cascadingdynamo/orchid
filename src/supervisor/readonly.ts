@@ -11,6 +11,11 @@
  * them. The programs with `anyArgs` have no option that writes or runs anything, so no
  * abbreviation can reach one. find's predicates and rg's options are not abbreviated by those
  * programs, so their refusals are exact.
+ *
+ * awk is not here: its program reads any file (`getline < f`), runs commands (`system()`, `| cmd`),
+ * writes (`print > f`) and prints the environment (ENVIRON), and gawk adds `@include` and `-f`, so
+ * no check on its program text could be sound. sed is, because its check reads the script as sed
+ * does and allows only commands that print (sedOnlyPrints).
  */
 
 /** Undefined when the arguments keep the program read-only; otherwise what to do instead. */
@@ -88,10 +93,95 @@ function parseOptions(args: string[], spec: OptionSpec): ParsedArgs | { unknown:
   return out;
 }
 
-/** An address: a line number, `$`, a /regex/, or `first~step`. */
-const ADDR = String.raw`(?:\d+(?:~\d+)?|\$|/(?:[^/\\]|\\.)*/I?)`;
-/** sed commands that only print: p, =, l, q, d, n, and s/// without the w or e flags. */
-const SED_COMMAND = new RegExp(String.raw`^\s*(?:${ADDR}(?:\s*,\s*(?:${ADDR}|\+\d+))?)?\s*!?\s*(?:[p=lqdnN]|s/(?:[^/\\]|\\.)*/(?:[^/\\]|\\.)*/[gpiI0-9]*)?\s*$`);
+/**
+ * The index of the `/` that ends a regex (`brackets`) or an s replacement starting at `i`, as GNU
+ * sed finds it; -1 when Orchid cannot be sure where it ends. GNU sed skips a `/` inside a bracket
+ * expression of a regex (`/[/]/`), older seds do not, so a bracket that holds a `/`, a backslash or
+ * a newline, or does not close, is refused: then every reading ends the regex at the same `/` (#226).
+ */
+function sedPartEnd(s: string, i: number, brackets: boolean): number {
+  for (; i < s.length; i++) {
+    const c = s[i]!;
+    if (c === "\n") return -1;
+    if (c === "/") return i;
+    if (c === "\\") {
+      if (i + 1 >= s.length || s[i + 1] === "\n") return -1;
+      i++;
+    } else if (c === "[" && brackets) {
+      let j = i + 1;
+      if (s[j] === "^") j++;
+      if (s[j] === "]") j++;
+      for (; s[j] !== "]"; j++) {
+        if (j >= s.length || "/\\\n".includes(s[j]!)) return -1;
+        // Only a character class (`[:alpha:]`) may open inside a bracket.
+        if (s[j] === "[") {
+          const m = /^\[:[a-z]+:\]/.exec(s.slice(j));
+          if (!m) return -1;
+          j += m[0].length - 1;
+        }
+      }
+      i = j;
+    }
+  }
+  return -1;
+}
+
+const SED_ONLY_PRINTS = "p=lqdnN";
+
+/**
+ * Whether a sed script only prints, read command by command as sed reads it (not split at every
+ * `;`, which a regex may hold: `/[/p;s/]/w ../p` writes ../p). Allowed: an optional address
+ * (a line, `$`, `first~step`, `/regex/` with `I`) and second address (also `+N`), `!`, and one of
+ * p = l q d n N, or `s/regex/replacement/` with the flags g p i I and a number. Not w/W/r/R
+ * (write or read a file), e (runs a command), s's w and e flags, or anything else (#226).
+ */
+export function sedOnlyPrints(script: string): boolean {
+  let i = 0;
+  const space = () => {
+    while (i < script.length && " \t".includes(script[i]!)) i++;
+  };
+  const address = (): boolean => {
+    const n = /^\d+(?:~\d+)?|^\$/.exec(script.slice(i));
+    if (n) {
+      i += n[0].length;
+      return true;
+    }
+    if (script[i] !== "/") return false;
+    const end = sedPartEnd(script, i + 1, true);
+    if (end < 0) return false;
+    i = end + 1;
+    if (script[i] === "I") i++;
+    return true;
+  };
+  for (;;) {
+    while (i < script.length && " \t\n;".includes(script[i]!)) i++;
+    if (i >= script.length) return true;
+    if (address()) {
+      space();
+      if (script[i] === ",") {
+        i++;
+        space();
+        const plus = /^\+\d+/.exec(script.slice(i));
+        if (plus) i += plus[0].length;
+        else if (!address()) return false;
+      }
+    }
+    space();
+    if (script[i] === "!") i++;
+    space();
+    const c = script[i];
+    if (c !== undefined && SED_ONLY_PRINTS.includes(c)) i++;
+    else if (c === "s" && script[i + 1] === "/") {
+      const pattern = sedPartEnd(script, i + 2, true);
+      const replacement = pattern < 0 ? -1 : sedPartEnd(script, pattern + 1, false);
+      if (replacement < 0) return false;
+      i = replacement + 1;
+      while (i < script.length && /[gpiI0-9]/.test(script[i]!)) i++;
+    } else return false;
+    space();
+    if (i < script.length && !"\n;".includes(script[i]!)) return false;
+  }
+}
 
 const SED_ADVICE = "Use sed only to print, such as `sed -n '1,80p' <file>`; edit files with the Edit tool.";
 
@@ -110,7 +200,8 @@ function sedCheck(args: string[]): string | undefined {
   // Without -e the first operand is the script; with it, every operand is a file.
   if (!scripts.length && parsed.positional.length) scripts.push(parsed.positional[0]!);
   if (!scripts.length) return SED_ADVICE;
-  return scripts.every((s) => s.split(/[;\n]/).every((part) => SED_COMMAND.test(part))) ? undefined : SED_ADVICE;
+  // sed joins its -e scripts with newlines and reads them as one.
+  return sedOnlyPrints(scripts.join("\n")) ? undefined : SED_ADVICE;
 }
 
 const SORT_ADVICE = "Run sort with its ordering options only (no -o, -T or --compress-program); write files with the Write tool.";
@@ -236,14 +327,34 @@ const GREP: ReadOnly = { check: anyArgs, recurses: { short: "rR", long: ["--recu
 /**
  * jq reads files its program names, not only its operands (#226): `import "x" as $m` and
  * `include "x"` load a module from the library path (-L, and ~/.jq by default), so `-L ~` with
- * `import ".docker/config" as $c` prints that file. `env` and `$ENV` print the environment, and
- * -f/--from-file takes the program from a file Orchid does not read. All refused, in every word,
- * since jq bundles short options (`-nL`) and takes the program from any operand.
+ * `import ".docker/config" as $c` prints that file; `"x" | modulemeta` loads one too, and a parse
+ * error prints its lines. `env` and `$ENV` print the environment (jq 1.6 also reads `$ ENV`, with
+ * space or a comment between). -f/--from-file takes the program from a file Orchid does not read,
+ * and --run-tests runs one. `$__loc__`, `input_filename` and `getpath` only print where the program
+ * is and the data it was given, so they stay.
+ *
+ * Like sort's, jq's options are allowed by exact name (jq takes no abbreviations), anything else is
+ * refused: an option Orchid did not list may take values, and then the word it takes for the
+ * program is not jq's. The files --rawfile, --slurpfile and --argfile read are words of the
+ * command, judged by the credential check like any operand.
  */
-const JQ_ADVICE = "Run jq with its program written out, without -L/--library-path, -f/--from-file, import, include, env or $ENV.";
-/** jq's options that take two words (`--arg name value`) or one (`--indent 2`). */
-const JQ_TWO = ["--arg", "--argjson", "--slurpfile", "--rawfile"];
-const JQ_ONE = ["--indent"];
+const JQ_ADVICE = "Run jq with its program written out and its common options only: no -L/--library-path, -f/--from-file, import, include, modulemeta, env or $ENV.";
+/** jq's short options, none of which takes a value; they may be bundled (`-rc`). */
+const JQ_SHORT = "nRscrjaSCMeVhb";
+/** jq's long options by how many words follow them. */
+const JQ_LONG: Record<string, number> = {
+  ...Object.fromEntries(
+    ["--seq", "--stream", "--stream-errors", "--slurp", "--raw-input", "--null-input", "--compact-output", "--tab", "--color-output", "--monochrome-output", "--ascii-output", "--unbuffered", "--sort-keys", "--raw-output", "--raw-output0", "--join-output", "--exit-status", "--args", "--jsonargs", "--binary", "--help", "--version", "--build-configuration"].map((o) => [o, 0]),
+  ),
+  "--indent": 1,
+  "--arg": 2,
+  "--argjson": 2,
+  "--slurpfile": 2,
+  "--rawfile": 2,
+  "--argfile": 2,
+};
+/** What in a jq program loads a file or prints the environment. */
+const JQ_REACHES = /\b(?:import|include|modulemeta|env)\b|\$(?:\s|#[^\n]*)*ENV\b/;
 const jqCheck: ArgCheck = (args) => {
   let program: string | undefined;
   for (let i = 0; i < args.length; i++) {
@@ -252,21 +363,22 @@ const jqCheck: ArgCheck = (args) => {
       program ??= args[i + 1];
       break;
     }
-    if (/^-[^-]/.test(a)) {
-      if (/[Lf]/.test(a.slice(1))) return JQ_ADVICE;
-      continue;
-    }
+    // jq 1.6 and 1.7 skip a lone `-`, 1.8 takes it as the program: refused, so the program is the same word in each.
+    if (a === "-") return JQ_ADVICE;
     if (a.startsWith("--")) {
-      const name = a.split("=")[0]!;
-      if (["--library-path", "--from-file"].some((n) => gnuLong(name, n))) return JQ_ADVICE;
-      if (JQ_TWO.includes(name)) i += 2;
-      else if (JQ_ONE.includes(name)) i += 1;
+      const takes = Object.hasOwn(JQ_LONG, a) ? JQ_LONG[a]! : undefined;
+      if (takes === undefined) return JQ_ADVICE;
+      i += takes;
       continue;
     }
-    // The first operand is the program; the rest are input files, judged as paths by the credential check.
+    if (a.startsWith("-")) {
+      if (![...a.slice(1)].every((c) => JQ_SHORT.includes(c))) return JQ_ADVICE;
+      continue;
+    }
+    // The first operand is the program; the rest are input files (or $ARGS after --args), judged as paths by the credential check.
     program ??= a;
   }
-  return program !== undefined && /\b(import|include|env)\b|\$ENV\b/.test(program) ? JQ_ADVICE : undefined;
+  return program !== undefined && JQ_REACHES.test(program) ? JQ_ADVICE : undefined;
 };
 
 /**
