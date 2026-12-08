@@ -61,7 +61,7 @@ export function driveRelative(p: string): boolean {
  */
 export function windowsPath(p: string): string {
   if (process.platform !== "win32") return p;
-  const drive = /^\/([a-zA-Z])(?=\/|$)/.exec(p);
+  const drive = /^\/([a-zA-Z])(?=[\\/]|$)/.exec(p);
   const q = drive ? `${drive[1]!.toUpperCase()}:${p.slice(2) || "/"}` : p;
   return q.replace(/\//g, "\\");
 }
