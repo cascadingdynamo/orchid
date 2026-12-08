@@ -423,13 +423,13 @@ function cloneTips(root: string, key: string, place: string): Record<string, str
   } catch {
     return {};
   }
-  const lines = execGit(["--git-dir", mirror, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"], { encoding: "utf8" }).trim();
+  const lines = listRefs(mirror, ["refs/heads"], () => execGit(["--git-dir", mirror, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"], { encoding: "utf8" }).trim());
   return Object.fromEntries((lines ? lines.split("\n") : []).map((l) => l.split(" ")).map(([sha, ref]) => [`refs/places/${key}/${ref!.slice(5)}`, sha!]));
 }
 
 /** Every branch and tag tip of the main repository now, and every branch of the agents' clones. */
 export function currentTips(root: string): Record<string, string> {
-  const lines = execGit(["-C", root, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"], { encoding: "utf8" }).trim();
+  const lines = listRefs(path.join(root, ".git"), ["refs/heads", "refs/tags"], () => execGit(["-C", root, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"], { encoding: "utf8" }).trim());
   const out: Record<string, string> = Object.fromEntries((lines ? lines.split("\n") : []).map((l) => l.split(" ")).map(([sha, ref]) => [ref!, sha!]));
   for (const [key, place] of clonePlaces(root)) Object.assign(out, cloneTips(root, key, place));
   return out;
@@ -437,14 +437,52 @@ export function currentTips(root: string): Record<string, string> {
 
 /**
  * Git processes are the cost of a snapshot (#284, #193): every agent command snapshots every
- * place, each git a synchronous spawn that blocks the daemon, and slow to start on Windows.
- * `indexTrees` keeps, in this process's memory only, the tree `write-tree` gave for a snapshot
- * index, with the index file's stamp (size, mtime, inode and git's own checksum at its end).
- * `add -A` runs every time and rewrites the index whenever the worktree differs from it, so an
- * unchanged stamp means the same tree. Dropped, with the indexes themselves, when pruneBackups
- * lets git delete objects.
+ * place, each git a synchronous spawn that blocks the daemon, and slow to start on Windows. Two
+ * caches spare the git whose answer cannot have changed. Both live in this process's memory only,
+ * and both are checked against the files git itself writes, so a change made by anyone (another
+ * Orchid process, the owner's git, an agent's git in its clone) is seen:
+ *
+ * - `refLists`: a repository's `for-each-ref` output (the main repository's branches and tags, a
+ *   mirror's branches), kept with a stamp of its ref files (HEAD, packed-refs, the loose refs
+ *   asked for, reftable): size, mtime and inode of each. Git writes a ref by renaming a lock file
+ *   over it, so every ref write changes the stamp; any difference asks git again. It feeds only
+ *   saveTips and currentTips (what backup.git keeps), never a permission check: the head the
+ *   destructive-command checks use is read fresh for each command (src/supervisor/sandboxing.ts).
+ * - `indexTrees`: the tree `write-tree` gave for a snapshot index, kept with the index file's
+ *   stamp (size, mtime, inode and git's own checksum at its end). `add -A` runs every time and
+ *   rewrites the index whenever the worktree differs from it, so an unchanged stamp means the same
+ *   tree. Dropped, with the indexes themselves, when pruneBackups lets git delete objects.
  */
+const refLists = new Map<string, { stamp: string; lines: string }>();
 const indexTrees = new Map<string, { stamp: string; tree: string }>();
+
+/** A stamp of the ref files in `gitdir` that `prefixes` (refs/heads, refs/tags) can live in. */
+function refsStamp(gitdir: string, prefixes: string[]): string {
+  const parts: string[] = [];
+  const walk = (p: string) => {
+    try {
+      const s = lstatSync(p);
+      parts.push(`${p}:${s.mtimeMs}:${s.size}:${s.ino}`);
+      if (s.isDirectory()) for (const n of readdirSync(p).sort()) walk(path.join(p, n));
+    } catch {
+      parts.push(`${p}:-`);
+    }
+  };
+  for (const f of ["HEAD", "packed-refs", "reftable", ...prefixes]) walk(path.join(gitdir, f));
+  return parts.join("|");
+}
+
+/** `list()` (a for-each-ref of `prefixes` in `gitdir`), or its last answer when no ref file there changed. */
+function listRefs(gitdir: string, prefixes: string[], list: () => string): string {
+  const key = `${gitdir}\0${prefixes.join(" ")}`;
+  const stamp = refsStamp(gitdir, prefixes);
+  const hit = refLists.get(key);
+  if (hit && hit.stamp === stamp) return hit.lines;
+  const lines = list();
+  // Stamped before git ran: a ref written while it ran makes the next call ask again.
+  refLists.set(key, { stamp, lines });
+  return lines;
+}
 
 /** A stamp of an index file: its size, mtime, inode and the checksum git writes at its end. Undefined when there is none to trust. */
 function indexStamp(file: string): string | undefined {
@@ -467,5 +505,6 @@ function indexStamp(file: string): string | undefined {
 
 /** Forget every cached answer (tests; and pruneBackups, which lets git delete objects). */
 export function forgetGitCaches(): void {
+  refLists.clear();
   indexTrees.clear();
 }

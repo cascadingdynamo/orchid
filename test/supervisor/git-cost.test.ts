@@ -1,0 +1,127 @@
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
+import { addStreamWorktree } from "../../src/git/admin.js";
+import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { git, onCleanup, tempDir, tempRepo, testProject } from "../helpers.js";
+import { testSupervisor } from "../test-supervisor.js";
+
+/**
+ * How many git processes a session launch and a judged command start (#284, #193). Every git
+ * Orchid runs is a synchronous spawn that blocks the daemon's event loop, and on Windows each one
+ * is slow to start: these upper bounds keep the counts from creeping back up.
+ *
+ * Counted by git's own trace (trace2), set in a global config of the test's own, which logs every
+ * git that starts with its argv. Orchid's git reads the global config like any other, whatever
+ * GIT_* variables it drops, so nothing is missed, on any OS. A process git starts for itself (the
+ * upload-pack of a local fetch) has a session id with a "/" and is not counted: only the spawns
+ * Orchid waits on are.
+ */
+let traceFile = "";
+
+function useTrace(): void {
+  const home = tempDir("orchid-gitcost-home-");
+  traceFile = path.join(home, "trace.json");
+  writeFileSync(path.join(home, ".gitconfig"), `[trace2]\n\teventTarget = ${traceFile.replace(/\\/g, "/")}\n`);
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = home;
+  if (process.platform === "win32") process.env.USERPROFILE = home;
+  onCleanup(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+}
+
+function started(): string[][] {
+  let text = "";
+  try {
+    text = readFileSync(traceFile, "utf8");
+  } catch {
+    return [];
+  }
+  return text
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l) as { event: string; sid: string; argv?: string[] })
+    .filter((e) => e.event === "start" && !e.sid.includes("/"))
+    .map((e) => e.argv ?? []);
+}
+
+/** The git processes `fn` starts, with what each was asked (shown when a bound fails). */
+async function gitsOf(fn: () => unknown): Promise<string[]> {
+  rmSync(traceFile, { force: true });
+  await fn();
+  return started().map((argv) => argv.filter((a, i) => a !== "-c" && argv[i - 1] !== "-c").join(" "));
+}
+
+function setup(config: Partial<OrchidConfig> = {}, supported = true) {
+  const repo = tempRepo();
+  // As `orchid init` leaves it: the ledger's writes are not work to snapshot.
+  writeFileSync(path.join(repo, ".gitignore"), ".orchid/\n");
+  git(repo, "add", ".gitignore");
+  git(repo, "commit", "-qm", "ignore .orchid");
+  const project = testProject(repo);
+  const runner = new FakeSessionRunner();
+  runner.support = supported ? { supported: true, missing: [] } : { supported: false, missing: ["bwrap"], reason: "the sandbox needs bwrap, which is not installed" };
+  const supervisor = testSupervisor({ project, config: { ...DEFAULT_CONFIG, ...config }, runner, restartDelayMs: 5, idleCheckMs: 50, approvalWaitMs: 300, approvalPollMs: 10 });
+  return { repo, runner, supervisor, ledger: project.ledger };
+}
+
+describe("git processes per session launch and per judged command (#284, #193)", () => {
+  it("a judged command snapshots every place with two git each, and the commit check reads fresh", async () => {
+    useTrace();
+    const t = setup();
+    await t.supervisor.start();
+    const places = ["s1", "s2"].map((n) => addStreamWorktree(t.repo, n, `feat/${n}`, "refs/heads/main"));
+    places.forEach((p, i) => t.ledger.registerAgent({ id: `w${i}`, role: "worker", session_id: `sub-${i}`, worktree_path: p }));
+    const ask = t.runner.current!.options.canUseTool!;
+    await ask("Bash", { command: "ls" }, { agentId: "sub-0" });
+    // Three places (two streams and the orchestrator's), none changed: was 28 git.
+    const worker = await gitsOf(() => ask("Bash", { command: "ls" }, { agentId: "sub-0" }));
+    expect(worker.length, worker.join("\n")).toBeLessThanOrEqual(2 * 3 + 3);
+    // The head the destructive-command checks judge against is asked of git every time, never cached.
+    expect(worker.filter((c) => c.endsWith("rev-parse --verify -q HEAD^{commit}"))).toHaveLength(1);
+    const orchestrator = await gitsOf(() => ask("Bash", { command: "ls" }, {}));
+    expect(orchestrator.length, orchestrator.join("\n")).toBeLessThanOrEqual(2 * 3 + 3);
+    // A change is seen through every cache: a new file in one place is stored, a commit's tip saved.
+    writeFileSync(path.join(places[1]!, "new.md"), "x\n");
+    git(places[0]!, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "moved");
+    const changed = await gitsOf(() => ask("Bash", { command: "ls" }, { agentId: "sub-0" }));
+    expect(changed.filter((c) => c.includes("commit-tree"))).toHaveLength(1);
+    expect(changed.some((c) => c.includes("refs/tips/") && c.includes("/places/s1/heads/feat/s1"))).toBe(true);
+    await t.supervisor.stop();
+  });
+
+  it("a relaunch remakes the orchestrator's place with no git for unchanged tips", async () => {
+    useTrace();
+    const t = setup();
+    await t.supervisor.start();
+    ["s1", "s2"].forEach((n) => addStreamWorktree(t.repo, n, `feat/${n}`, "refs/heads/main"));
+    let ask = t.runner.current!.options.canUseTool!;
+    await ask("Bash", { command: "ls" }, {});
+    await t.supervisor.stop();
+    // Was 20 git.
+    const relaunch = await gitsOf(() => t.supervisor.start());
+    expect(relaunch.length, relaunch.join("\n")).toBeLessThanOrEqual(13);
+    // The new place's mirror is made at its first command (was 38 git with the snapshots).
+    ask = t.runner.current!.options.canUseTool!;
+    const first = await gitsOf(() => ask("Bash", { command: "ls" }, {}));
+    expect(first.length, first.join("\n")).toBeLessThanOrEqual(22);
+    await t.supervisor.stop();
+  });
+
+  it("restricted mode: a command in the main checkout (#193)", async () => {
+    useTrace();
+    const t = setup({ agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false, restricted: { allow: ["npm test"] } } }, false);
+    await t.supervisor.start();
+    const ask = t.runner.current!.options.canUseTool!;
+    await ask("Bash", { command: "git status" }, {});
+    // Was 11 git.
+    const again = await gitsOf(() => ask("Bash", { command: "git status" }, {}));
+    expect(again.length, again.join("\n")).toBeLessThanOrEqual(5);
+    await t.supervisor.stop();
+  });
+});
