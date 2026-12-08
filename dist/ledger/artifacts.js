@@ -140,23 +140,19 @@ function tarChecksumOk(head) {
     }
     return want === unsigned || want === signed;
 }
-const POSIX_MAGIC = Buffer.from("ustar\0", "latin1");
-const GNU_MAGIC = Buffer.from("ustar  \0", "latin1");
 /**
- * Whether a tar header sits anywhere in the data: ustar magic (POSIX or GNU) at any offset past
- * where a header's magic can start, or a 512-aligned block with a valid checksum and an octal size
- * (a v7 header). tar skips junk blocks to find later headers, so a header after other bytes counts;
- * such a file is then read strictly, and junk refuses it. One pass over the data.
+ * Whether a tar header sits in any 512-byte block: one with a valid checksum, whatever its magic
+ * or size field says (a v7 header has no magic). tar reads in blocks and skips junk blocks to find
+ * later headers, so a header after other blocks counts; such a file is then read strictly, and
+ * junk or a size Orchid cannot read refuses it. A block whose checksum is wrong is a header to no
+ * tool, `ustar` or not, and bytes at other offsets are never read as one, so a program or a note
+ * mentioning `ustar` stays a plain file (sniff still takes `ustar` in the first block as a tar).
+ * One pass over the data.
  */
 function looksLikeTar(data) {
-    for (const magic of [POSIX_MAGIC, GNU_MAGIC])
-        if (data.indexOf(magic, 257) >= 0)
+    for (let at = 0; at + 512 <= data.length; at += 512)
+        if (tarChecksumOk(data.subarray(at, at + 512)))
             return true;
-    for (let at = 0; at + 512 <= data.length; at += 512) {
-        const head = data.subarray(at, at + 512);
-        if (/^ *[0-7]+[ \0]*$/.test(head.subarray(124, 136).toString("latin1")) && tarChecksumOk(head))
-            return true;
-    }
     return false;
 }
 /** More end records than this in one file is not a zip Orchid reads (it bounds the work, too). */
