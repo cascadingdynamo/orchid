@@ -154,7 +154,7 @@ and `env cd` are programs that move nothing (#180).
   a Read, Glob or Grep call, or a Bash command that names such a path, in every mode. Orchid's
   folder counts wherever it is: `~/.config/orchid`, `$XDG_CONFIG_HOME/orchid` and
   `%APPDATA%\orchid`, and so does the secrets file where `ORCHID_ENV_FILE` puts it: with its
-  folder when that is the file's own, else with the temp copy Orchid saves through. The sandbox
+  folder when that is the file's own, else alone. The sandbox
   denies the same list ([The agent sandbox](sandbox.md)).
 - Writing Orchid's own folder (wherever it is, and the one the running Orchid recorded) or the
   secrets file, through Write, Edit or a Bash command that names it, whatever

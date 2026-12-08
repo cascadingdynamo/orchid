@@ -272,7 +272,7 @@ export function userDirCheck(env: NodeJS.ProcessEnv, platform: NodeJS.Platform =
 
 /**
  * A warning when ORCHID_ENV_FILE is in a folder it shares (#303): your home, /etc, a folder of
- * projects. Agents are kept from the file and its temp copy there, but not the folder, and Orchid
+ * projects. Agents are kept from the file there, but not the folder, and Orchid
  * leaves the folder open as it is.
  */
 export function envFileCheck(env: NodeJS.ProcessEnv, home: string = os.homedir(), places: string[] = []): Check | undefined {
@@ -283,7 +283,7 @@ export function envFileCheck(env: NodeJS.ProcessEnv, home: string = os.homedir()
     name: "Secrets file",
     level: "warn",
     detail: `${file} shares its folder with other files; agents are kept from the file, not from the folder`,
-    fix: "Put ORCHID_ENV_FILE in a folder of its own: Orchid writes a temp copy beside it while saving.",
+    fix: "Put ORCHID_ENV_FILE in a folder of its own.",
   };
 }
 

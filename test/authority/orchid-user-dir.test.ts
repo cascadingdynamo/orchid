@@ -325,7 +325,7 @@ describe("a secrets file at a custom path (#80)", () => {
   });
 
   // #303 review: ORCHID_ENV_FILE=~/orchid.env denied all of home, the project with it.
-  it("in a folder it shares ($HOME, /etc) denies the file and its temp copy only, and the project stays readable", () => {
+  it("in a folder it shares ($HOME, /etc) denies the file only, and the project stays readable", () => {
     const home = tempDir();
     const root = path.join(home, "Projects", "p");
     mkdirSync(root, { recursive: true });
@@ -334,16 +334,13 @@ describe("a secrets file at a custom path (#80)", () => {
       const env = { ORCHID_ENV_FILE: file };
       const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home, tmp: "/tmp", platform: "linux", support: supported, env });
       const { denyRead, denyWrite } = plan.settings!.filesystem;
-      const temp = path.join(path.dirname(file), `.orchid.env.orchid-tmp`);
       for (const list of [denyRead, denyWrite]) {
         expect(list, file).toContain(file);
-        expect(list, file).toContain(temp);
         expect(list, file).not.toContain(path.dirname(file));
       }
       expect(credentialPaths(env, home, [root])).not.toContain(path.dirname(file));
       expect(credentialPath(path.join(root, "src.ts"), [], home, [], env, [root]), file).toBeUndefined();
       expect(credentialPath(file, [], home, [], env, [root])).toBe(file);
-      expect(credentialPath(temp, [], home, [], env, [root])).toBe(temp);
       // The project's files stay readable through Orchid's own checks.
       vi.stubEnv("HOME", home);
       expect(decidePermission("Read", { file_path: path.join(root, "src.ts") }, { root, cwd: root, env }, DEFAULT_CONFIG), file).toMatchObject({ allow: true });

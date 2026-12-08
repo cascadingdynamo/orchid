@@ -149,16 +149,6 @@ export function orchidEnvFile(env: NodeJS.ProcessEnv = process.env, platform: No
   return named ? path.resolve(named) : path.join(orchidUserDir(env, platform, home), ".env");
 }
 
-/**
- * The temp copy writePrivateFile (src/setup/env.ts) writes beside `file` in a folder it does not
- * own, then renames over it: one fixed name, so the deny side can list it. The sandbox cannot
- * deny a pattern there: on Linux it expands a glob once, at the session's start, and skips one in
- * denyWrite, so a random name made later would be open (#303).
- */
-export function sharedTempFile(file: string): string {
-  return path.join(path.dirname(file), `.${path.basename(file)}.orchid-tmp`);
-}
-
 /** Its spelling for comparing: links resolved where it exists. */
 function realOrResolved(p: string): string {
   const abs = path.resolve(p);
@@ -181,7 +171,7 @@ function holds(dir: string, p: string): boolean {
  * Whether `dir` is a folder of the secrets file's own (#303): not the file system's root, not your
  * home or a folder holding it, holding none of `places` (the project, its worktrees, what agents
  * may write) or the temp folder, and, when it is there, a real folder of yours (not /etc). Only such a folder is denied whole and made 0700; in any
- * other the secrets file and its temp copy are denied by name and the folder is left as it is.
+ * other the secrets file alone is denied by name and the folder is left as it is.
  */
 export function dedicatedFolder(dir: string, home: string = os.homedir(), places: string[] = [], tmp: string = os.tmpdir()): boolean {
   const abs = path.resolve(dir);
@@ -201,14 +191,14 @@ export function dedicatedFolder(dir: string, home: string = os.homedir(), places
 
 /**
  * What the sandbox and Orchid's checks deny for the secrets file: the file and its folder when the
- * folder is its own (dedicatedFolder), else the file and its temp copy only, so the project and
+ * folder is its own (dedicatedFolder), else the file alone, so the project and
  * the rest of a shared folder stay readable. Orchid's own folder holds every private file and is
  * denied whole anyway (orchidPrivateDirs).
  */
 export function envFileDenies(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir(), places: string[] = [], tmp: string = os.tmpdir()): string[] {
   const file = orchidEnvFile(env, process.platform, home);
   const dir = path.dirname(file);
-  return dedicatedFolder(dir, home, places, tmp) ? [file, dir] : [file, sharedTempFile(file)];
+  return dedicatedFolder(dir, home, places, tmp) ? [file, dir] : [file];
 }
 
 /**

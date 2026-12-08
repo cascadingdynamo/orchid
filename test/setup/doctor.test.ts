@@ -294,7 +294,7 @@ describe("Orchid's folder in this shell and in the running Orchid", () => {
   });
 });
 
-// #303: Orchid writes a temp copy beside the secrets file; in a shared folder only the file and that copy are denied.
+// #303: in a shared folder only the secrets file is denied, not its folder.
 describe("where ORCHID_ENV_FILE is", () => {
   it("warns when its folder is not its own, and says nothing for a folder of its own or the default", () => {
     const home = tempDir();
@@ -304,7 +304,7 @@ describe("where ORCHID_ENV_FILE is", () => {
       const c = envFileCheck({ ORCHID_ENV_FILE: file }, home)!;
       expect(c, file).toMatchObject({ name: "Secrets file", level: "warn" });
       expect(c.detail).toContain(file);
-      expect(c.fix).toBe("Put ORCHID_ENV_FILE in a folder of its own: Orchid writes a temp copy beside it while saving.");
+      expect(c.fix).toBe("Put ORCHID_ENV_FILE in a folder of its own.");
     }
   });
 });

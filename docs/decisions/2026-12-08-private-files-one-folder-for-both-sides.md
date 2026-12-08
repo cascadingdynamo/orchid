@@ -44,18 +44,35 @@ bad state.
   project with it. A folder is the file's own (`dedicatedFolder`) when it is not `/`, not home or
   a folder above it, holds neither the project, its worktrees and checks, the temp folder nor any
   allowWrite entry, and, when it exists, is a real folder of yours (so not `/etc`). Then the
-  folder is denied and made 0700 as before. In any other folder only the file and its temp copy
-  are denied, the folder is never chmodded, and `orchid doctor` warns. The temp copy there has
-  one fixed name, `.<name>.orchid-tmp`, rather than a random one: the sandbox cannot deny a
-  pattern. Claude Code's sandbox on Linux expands a glob once, at the session's start, and skips
-  one in denyWrite (checked in the bundled Claude Code's messages, 2026-12-08), so a random name
-  made later would be open. A leftover copy is removed (a link itself, never its target) and the
-  exclusive open still refuses anything planted since. `orchidEnvFile` returns the path normalised
+  folder is denied and made 0700 as before. In any other folder only the file is denied, the
+  folder is never chmodded, and `orchid doctor` warns. `orchidEnvFile` returns the path normalised
   (`path.resolve`) so the writer and the deny side spell it the same. Restricting the variable to
   inside Orchid's folder was the alternative, but tests and owners use it to point at a separate
   folder.
-- **Windows: private before written.** The temp file is created empty, restricted with `icacls`,
-  and only then written. `icacls` grants the owner first and removes inheritance second, as two
+- **One writer, in place** (#303 review, B3; #317). On Linux the sandbox hides a single file by
+  mounting /dev/null over it. The first writer made a temp file and renamed it onto the secrets
+  file; a rename replaces the file's directory entry, and the kernel detaches every mount on the
+  old entry, in every mount namespace. A background task in a sandbox that was already running
+  then read the rotated token. Now every private file (the secrets file, `running-dir`, the
+  dashboard's link, request, setting and forwarding page) is written by one function,
+  `writePrivateFile` in src/setup/private-file.ts, which rewrites the file in place: it opens the
+  file that is there with `O_NOFOLLOW` (Windows: lstat first), checks with `fstat` that it is a
+  regular file of yours with one name (no hard link), makes it 0600 (icacls on Windows) before
+  writing, writes, and syncs. A file that is not there is made with `O_EXCL`. There is no temp
+  file any more, so the fixed `.<name>.orchid-tmp` name and its deny entry are gone. A guard test
+  (test/setup/private-file-guard.test.ts) fails when src/ writes, renames, copies or truncates a
+  path from one of the helpers that name these files any other way; a real bubblewrap test
+  (test/setup/private-file-sandbox.test.ts, skipped where bwrap cannot run) saves the file while
+  a sandbox hides it and checks the sandbox still reads nothing.
+  **Trade-off: a crash mid-write.** A rename is atomic; an in-place rewrite is not. To keep the
+  window small the new body is written over the old one padded with newlines to the old length,
+  synced, and only then cut to its own length: a reader or a crash between the two sees the new
+  body and blank lines, which every reader of these files ignores. A crash inside the one write
+  itself can still leave part of the new body over the old. We accept that: the secrets file is
+  written by `orchid setup`, rarely, and the owner can run it again; a rename would unhide the
+  file from every running sandbox each time.
+- **Windows: private before written.** A new file is created empty, restricted with `icacls`,
+  and only then written; a file that was there is restricted again before it is rewritten. `icacls` grants the owner first and removes inheritance second, as two
   calls: if the second fails, the owner still has access. A folder this call made is removed on any
   failure, so the next write makes it and restricts it again; before, a half-restricted folder was
   never retried. Without a SID from `whoami /user` the write fails: `%USERNAME%` without its domain

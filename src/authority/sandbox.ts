@@ -114,8 +114,8 @@ export function expandHome(p: string, home = os.homedir()): string {
  * The credential paths, absolute: CREDENTIAL_PATHS plus Orchid's private user folder wherever it
  * may be ($XDG_CONFIG_HOME/orchid, %APPDATA%\orchid), from the same helper
  * the write side uses (src/setup/user-paths.ts), and the secrets file where ORCHID_ENV_FILE puts it
- * elsewhere (it holds the GitHub token, #80), with its folder when that is the file's own and else
- * its temp copy (envFileDenies, #303; `places` are the folders that must stay reachable: the
+ * elsewhere (it holds the GitHub token, #80), with its folder when that is the file's own,
+ * else the file alone (envFileDenies, #303; `places` are the folders that must stay reachable: the
  * project, its worktrees, what agents may write). Also Orchid's machine state wherever it may
  * be, and the account database (spend and usage of every project) and job queue with their SQLite
  * side files where ORCHID_ACCOUNT_DB and ORCHID_JOBS_DB put them elsewhere (#221): resolved by the

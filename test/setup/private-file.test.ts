@@ -1,8 +1,7 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { envFolderIsOrchids, writeEnvFile, writePrivateFile, type CommandResult } from "../../src/setup/env.js";
-import { sharedTempFile } from "../../src/setup/user-paths.js";
 import { windowsProgram } from "../../src/shell/system-program.js";
 import { tempDir } from "../helpers.js";
 
@@ -38,15 +37,13 @@ describe("writePrivateFile on Windows: an ACL for you alone", () => {
     const w = windows();
     writePrivateFile(file, "x\n", { platform: "win32", run: w.run, env: {} });
     expect(readFileSync(file, "utf8")).toBe("x\n");
-    const [grantDir, inheritDir, grantTmp, inheritTmp] = w.icacls();
-    // The folder first, then the file before it takes its name, so neither is ever readable by others.
+    const [grantDir, inheritDir, grantFile, inheritFile] = w.icacls();
+    // The folder first, then the file while it is still empty, so neither is ever readable by others.
     // Granting first: if removing inheritance then fails, you keep access and the folder is removed.
     expect(grantDir).toEqual([dir, "/grant:r", `*${SID}:(OI)(CI)F`]);
     expect(inheritDir).toEqual([dir, "/inheritance:r"]);
-    expect(path.dirname(grantTmp![0]!)).toBe(dir);
-    expect(grantTmp![0]).not.toBe(file);
-    expect(grantTmp!.slice(1)).toEqual(["/grant:r", `*${SID}:F`]);
-    expect(inheritTmp).toEqual([grantTmp![0], "/inheritance:r"]);
+    expect(grantFile).toEqual([file, "/grant:r", `*${SID}:F`]);
+    expect(inheritFile).toEqual([file, "/inheritance:r"]);
   });
 
   // #188: the body is written only once the file is yours alone.
@@ -54,7 +51,7 @@ describe("writePrivateFile on Windows: an ACL for you alone", () => {
     const dir = tempDir();
     const seen: string[] = [];
     const w = windows((cmd, args) => {
-      if (cmd === "icacls" && args[1] === "/inheritance:r" && args[0]!.endsWith(".tmp")) seen.push(readFileSync(args[0]!, "utf8"));
+      if (cmd === "icacls" && args[1] === "/inheritance:r" && path.basename(args[0]!) === "f") seen.push(readFileSync(args[0]!, "utf8"));
       return {};
     });
     writePrivateFile(path.join(dir, "f"), "secret", { platform: "win32", run: w.run, env: {} });
@@ -128,34 +125,63 @@ describe.runIf(posix)("writePrivateFile on Linux and macOS", () => {
     expect(() => writePrivateFile(path.join(notDir, "f"), "x")).toThrow();
   });
 
-  it("never writes through a link planted at a temp name: the name is random and opened exclusively", () => {
+  // #303 review (B3): the sandbox hides a single file by mounting /dev/null over it, and a rename
+  // onto the file would detach that mount; the file is rewritten where it is.
+  it("rewrites the file in place: same file, no temp file, the new body exactly", () => {
     const dir = tempDir();
     const file = path.join(dir, "f");
-    const victim = path.join(tempDir(), "victim");
-    // The old, guessable temp name.
-    symlinkSync(victim, `${file}.${process.pid}.tmp`);
-    writePrivateFile(file, "secret");
-    expect(existsSync(victim)).toBe(false);
-    expect(readFileSync(file, "utf8")).toBe("secret");
-    expect(readdirSync(dir).filter((n) => n.endsWith(".tmp") && !lstatSync(path.join(dir, n)).isSymbolicLink())).toEqual([]);
+    writePrivateFile(file, "A=a-long-first-value\nB=2\n");
+    const ino = statSync(file).ino;
+    writePrivateFile(file, "A=1\n");
+    expect(statSync(file).ino).toBe(ino);
+    expect(readFileSync(file, "utf8")).toBe("A=1\n");
+    writePrivateFile(file, "A=a-value-longer-than-before\n");
+    expect(readFileSync(file, "utf8")).toBe("A=a-value-longer-than-before\n");
+    expect(readdirSync(dir)).toEqual(["f"]);
   });
 
-  it("replaces a symlink at the target itself rather than writing through it", () => {
+  it("makes a file that was open to others 0600 before writing it", () => {
+    const dir = tempDir();
+    const file = path.join(dir, "f");
+    writeFileSync(file, "old\n", { mode: 0o644 });
+    chmodSync(file, 0o644);
+    writePrivateFile(file, "secret\n");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readFileSync(file, "utf8")).toBe("secret\n");
+  });
+
+  it("refuses a symlink at the file, and never writes through it", () => {
     const dir = tempDir();
     const file = path.join(dir, "f");
     const elsewhere = path.join(tempDir(), "elsewhere");
     writeFileSync(elsewhere, "untouched");
     symlinkSync(elsewhere, file);
-    writePrivateFile(file, "secret");
-    expect(lstatSync(file).isSymbolicLink()).toBe(false);
+    expect(() => writePrivateFile(file, "secret")).toThrow(/symlink/);
+    expect(lstatSync(file).isSymbolicLink()).toBe(true);
     expect(readFileSync(elsewhere, "utf8")).toBe("untouched");
+  });
+
+  it("refuses a file with a second name (a hard link), and leaves it as it was", () => {
+    const dir = tempDir();
+    const file = path.join(dir, "f");
+    writeFileSync(file, "old\n", { mode: 0o600 });
+    const other = path.join(tempDir(), "other");
+    linkSync(file, other);
+    expect(() => writePrivateFile(file, "secret")).toThrow(/hard link/);
+    expect(readFileSync(other, "utf8")).toBe("old\n");
+  });
+
+  it("refuses what is not a regular file", () => {
+    const dir = tempDir();
+    mkdirSync(path.join(dir, "f"));
+    expect(() => writePrivateFile(path.join(dir, "f"), "secret")).toThrow();
   });
 });
 
 // #303 review: ORCHID_ENV_FILE in a folder of the owner's own (home, a projects folder) must not
-// make that folder 0700; its temp copy has the one name the deny side lists.
+// make that folder 0700, and nothing is written beside the file.
 describe.runIf(posix)("the secrets file in a folder it shares", () => {
-  it("leaves the folder's mode alone and writes through the listed temp name", () => {
+  it("leaves the folder's mode alone and writes nothing beside the file", () => {
     const home = tempDir();
     chmodSync(home, 0o755);
     writeFileSync(path.join(home, "notes.txt"), "mine\n");
@@ -165,20 +191,7 @@ describe.runIf(posix)("the secrets file in a folder it shares", () => {
     expect(statSync(home).mode & 0o777).toBe(0o755);
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(readFileSync(file, "utf8")).toContain("DISCORD_TOKEN=x");
-    expect(existsSync(sharedTempFile(file))).toBe(false);
-  });
-
-  it("replaces a temp copy a crashed write left, never writing through a link there", () => {
-    const dir = tempDir();
-    chmodSync(dir, 0o755);
-    const file = path.join(dir, "orchid.env");
-    const target = path.join(tempDir(), "target");
-    writeFileSync(target, "untouched\n");
-    symlinkSync(target, sharedTempFile(file));
-    writePrivateFile(file, "S=1\n", { folder: "as-is" });
-    expect(readFileSync(target, "utf8")).toBe("untouched\n");
-    expect(readFileSync(file, "utf8")).toBe("S=1\n");
-    expect(statSync(dir).mode & 0o777).toBe(0o755);
+    expect(readdirSync(home).sort()).toEqual(["notes.txt", "orchid.env"]);
   });
 
   it("still makes a folder of the file's own private", () => {

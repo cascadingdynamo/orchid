@@ -57,8 +57,8 @@ The settings are built in `src/authority/sandbox.ts`:
     dashboard's link file (`~/.config/orchid`, and `$XDG_CONFIG_HOME/orchid` or
     `%APPDATA%\orchid` when set to an absolute path). Where `ORCHID_ENV_FILE` puts the secrets
     file elsewhere, its folder is refused when the folder is the file's own; in a folder it shares
-    (your home, `/etc`, a folder holding the project or the temp folder) only the file and the temp
-    copy Orchid saves through (`.<name>.orchid-tmp`) are refused, so the rest stays readable, and
+    (your home, `/etc`, a folder holding the project or the temp folder) only the file is refused,
+    so the rest stays readable, and
     `orchid doctor` warns you to give the file a folder of its own;
   - `~/.claude` (every session's transcripts and your settings), apart from the shell snapshots
     Claude Code itself needs;
