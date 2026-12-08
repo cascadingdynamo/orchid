@@ -1,3 +1,4 @@
+import { repoRelative } from "./git/worktrees.js";
 import type { ReleaseConfig } from "./release/config.js";
 import { writeProtected } from "./authority/protected-write.js";
 import { PLAN_TEMPLATE } from "./ledger/gates.js";
@@ -136,7 +137,7 @@ function readSettings(file: string): Record<string, unknown> {
 }
 
 function writeSettings(root: string, file: string, before: Record<string, unknown>, after: Record<string, unknown>, report: InitReport): void {
-  const rel = path.relative(root, file);
+  const rel = repoRelative(root, file);
   if (JSON.stringify(after) === JSON.stringify(before)) {
     report.unchanged.push(rel);
     return;
@@ -146,7 +147,7 @@ function writeSettings(root: string, file: string, before: Record<string, unknow
 }
 
 function writeIfMissing(file: string, content: string, report: InitReport, root: string, write: (file: string, text: string) => void = writeFileSync): void {
-  const rel = path.relative(root, file);
+  const rel = repoRelative(root, file);
   if (existsSync(file)) {
     report.unchanged.push(rel);
     return;

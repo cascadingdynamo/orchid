@@ -2,19 +2,32 @@ import { execGit } from "../git/daemon-git.js";
 import { worktreesRoot } from "../git/admin.js";
 import os from "node:os";
 import path from "node:path";
-import { UNKNOWN, walkCommands } from "../shell/walk.js";
+import { driveRelative, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
+import { tryReal } from "./real-path.js";
+/** Whether `p` is in `dir`, as written: both must already be resolved (resolvePath, place). */
 const within = (dir, p) => {
     const rel = path.relative(dir, p);
     return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 };
+/** What resolvePath returns for a path that goes through a symlink loop: never judged as written. */
+const LOOP = "\0loop";
+/**
+ * Where a folder of the scope really is (links followed, the OS's spelling: TEMP may be an 8.3
+ * short name on Windows), or undefined when it cannot be resolved.
+ */
+const place = (p) => tryReal(p);
 const positional = (args) => args.filter((a) => !a.startsWith("-"));
+/**
+ * Where `word` (from `dir`) really leads, links followed as the OS walks them, so a link into the
+ * project is judged as the project; undefined when it cannot be told before it runs, LOOP when it
+ * goes through a symlink loop.
+ */
 function resolvePath(dir, word) {
-    const q = word.replace(/^~(?=\/|$)/, os.homedir());
-    if (q.includes("$") || /[*?[\]{}]/.test(q))
+    const q = windowsPath(word.replace(/^~(?=\/|$)/, os.homedir()));
+    if (q.includes("$") || /[*?[\]{}]/.test(q) || driveRelative(q))
         return undefined;
-    if (path.isAbsolute(q))
-        return path.resolve(q);
-    return dir === UNKNOWN ? undefined : path.resolve(dir, q);
+    const abs = path.isAbsolute(q) ? q : dir === UNKNOWN ? undefined : dir + path.sep + q;
+    return abs === undefined ? undefined : (tryReal(abs) ?? LOOP);
 }
 /** The worst of several verdicts: never, then ask, then archive. */
 function worst(vs) {
@@ -35,15 +48,20 @@ function mergeArchive(vs) {
  * checkout for the orchestrator: outside it, or the boundary itself, is never allowed.
  */
 function deleteVerdict(file, word, scope, how) {
-    const boundary = scope.worktree ?? scope.root;
-    const tmp = scope.tmp ?? os.tmpdir();
     if (file === undefined) {
         return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid cannot resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false };
     }
+    const boundary = place(scope.worktree ?? scope.root);
+    const root = place(scope.root);
+    if (file === LOOP || boundary === undefined || root === undefined) {
+        return { class: "never", kind: "delete", problem: `\`${how} ${word}\` goes through a symlink loop, so Orchid cannot tell what it deletes. Orchid never lets an agent do that.` };
+    }
+    const tmp = place(scope.tmp ?? os.tmpdir());
+    const areas = place(worktreesRoot(scope.root));
     // Scratch space is free, unless it touches the project, its worktrees or the agent's place (a
     // project kept under /tmp, as in tests).
-    const touches = (place) => within(place, file) || within(file, place);
-    if (within(tmp, file) && ![boundary, scope.root, worktreesRoot(scope.root)].some(touches))
+    const touches = (p) => p !== undefined && (within(p, file) || within(file, p));
+    if (tmp !== undefined && within(tmp, file) && ![boundary, root, areas].some(touches))
         return undefined;
     if (within(file, boundary))
         return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes ${file === boundary ? "" : "the folder holding "}${scope.worktree ? "your worktree" : "the project"} (${boundary}). Orchid never lets an agent do that.` };
@@ -104,16 +122,20 @@ function commandVerdicts(words, dir, scope) {
         const target = p.at(-1);
         if (p.length >= 2 && target) {
             const file = resolvePath(dir, target);
+            const boundary = place(scope.worktree ?? scope.root);
+            const tmp = place(scope.tmp ?? os.tmpdir());
             // Overwriting a file that holds uncommitted work loses it; a folder target only receives.
-            if (file === undefined || scope.state.changed.some((c) => c.status !== "D" && path.resolve(scope.worktree ?? scope.root, c.path) === file))
+            const holdsWork = (f) => scope.state.changed.some((c) => c.status !== "D" && boundary !== undefined && place(path.join(boundary, c.path)) === f);
+            if (file === undefined || file === LOOP || boundary === undefined || holdsWork(file))
                 del(target, `${name} over`);
-            else if (file && !within(scope.worktree ?? scope.root, file) && !within(scope.tmp ?? os.tmpdir(), file))
+            else if (!within(boundary, file) && !(tmp !== undefined && within(tmp, file)))
                 del(target, `${name} over`);
         }
         if (name === "mv")
             for (const w of p.slice(0, -1)) {
                 const file = resolvePath(dir, w);
-                if (file && (within(file, scope.worktree ?? scope.root) || !within(scope.worktree ?? scope.root, file)))
+                const boundary = place(scope.worktree ?? scope.root);
+                if (file && (file === LOOP || boundary === undefined || within(file, boundary) || !within(boundary, file)))
                     del(w, "mv");
             }
     }
@@ -126,8 +148,10 @@ function gitVerdicts(all, dir0, scope) {
     let dir = dir0;
     let i = 0;
     for (; i < all.length && all[i].startsWith("-"); i++) {
-        if (all[i] === "-C")
-            dir = resolvePath(dir, all[++i] ?? "") ?? UNKNOWN;
+        if (all[i] === "-C") {
+            const to = resolvePath(dir, all[++i] ?? "");
+            dir = to === undefined || to === LOOP ? UNKNOWN : to;
+        }
         else if (["-c", "--git-dir", "--work-tree", "--namespace"].includes(all[i]))
             i++;
     }
@@ -142,7 +166,8 @@ function gitVerdicts(all, dir0, scope) {
     const discard = (what, lost) => (lost.length ? [{ class: "ask", kind: "discard", what, lost, ownWork: Boolean(scope.worktree) }] : []);
     const rel = (p) => {
         const abs = resolvePath(dir, p);
-        return abs ? path.relative(scope.worktree ?? scope.root, abs).split(path.sep).join("/") || "." : p;
+        const boundary = place(scope.worktree ?? scope.root);
+        return abs && abs !== LOOP && boundary !== undefined ? path.relative(boundary, abs).split(path.sep).join("/") || "." : p;
     };
     switch (sub) {
         case "rm":
@@ -193,7 +218,8 @@ function gitVerdicts(all, dir0, scope) {
             if (args[0] === "remove") {
                 const p = positional(args.slice(1))[0];
                 const file = p ? resolvePath(dir, p) : undefined;
-                if (file && scope.worktree && within(file, scope.worktree))
+                const own = scope.worktree ? place(scope.worktree) : undefined;
+                if (file && scope.worktree && (file === LOOP || own === undefined || within(file, own)))
                     return [{ class: "never", kind: "delete", problem: "Removing your own worktree loses your place. Orchid never lets an agent do that." }];
                 if (scope.worktree)
                     return [{ class: "never", kind: "delete", problem: `\`git worktree remove ${p ?? ""}\` removes another worktree. Agents act only in their own.` }];
@@ -256,8 +282,8 @@ export function destructiveCommand(command, scope) {
         if (/^\/dev\//.test(r.target.text))
             return undefined;
         const file = resolvePath(at.dir, r.target.text);
-        const boundary = scope.worktree ?? scope.root;
-        if (file && within(boundary, file)) {
+        const boundary = place(scope.worktree ?? scope.root);
+        if (file && file !== LOOP && boundary !== undefined && within(boundary, file)) {
             const relp = path.relative(boundary, file).split(path.sep).join("/");
             const hit = scope.state.changed.find((c) => c.status !== "D" && c.path === relp);
             if (hit)

@@ -29,7 +29,10 @@ function fromStamp(s) {
     const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(s);
     return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : NaN;
 }
-/** git in backup.git, with only the environment it needs (no GIT_* an agent's shell set leaks in). */
+/**
+ * git in backup.git, with only the environment it needs (no GIT_* an agent's shell set leaks in).
+ * No system config, on Windows too: its core.autocrlf would change the bytes a snapshot stores.
+ */
 function bgit(root, args, extra = {}, input) {
     const env = {};
     for (const [k, v] of Object.entries(process.env))

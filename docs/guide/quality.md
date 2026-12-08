@@ -140,6 +140,10 @@ it on Orchid's own docs, or `orchid release` (#154). A tracked file always count
   touching its doc is flagged, unless the commit that changed it says `Docs: unaffected — <reason>`
   (the note covers that commit's files only, not the rest of the branch). Workers get
   a nudge before they edit covered code, and the done gate warns.
+  An area in `docs/doc-map.json` may also carry `"review": "before-merge"`: a stream PR that
+  touches its code merges only after a blind review passes it
+  ([Review before merge](honesty.md#review-before-merge-for-critical-areas)). It is the only
+  setting for that review, and it is read from the map as main has it.
 - **Staleness.** After `docs.staleAfterCommits` (10) commits to its code, a doc is stale until
   it changes or `orchid docs verify <doc>` marks it checked. Stale docs show in the weekly
   report, as advice.

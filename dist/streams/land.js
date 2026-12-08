@@ -8,6 +8,7 @@ import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { spikeHold } from "../maintenance/ratchet.js";
 import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStreamPr, prLinks, prRequired, remoteOf, streamTasks, syncBase } from "./merge.js";
 import { awaitingMerge } from "./next.js";
+import { changedAgainstBase, preMergeHold } from "./pre-merge.js";
 /** Tasks whose risk tier means the owner approves the landing. */
 export function highRiskTasks(ledger, stream) {
     return streamTasks(ledger, stream).filter((t) => t.risk === "high");
@@ -60,9 +61,7 @@ function gitOut(root, args) {
  * is protected, and a digest of those changes. Empty when it changes none.
  */
 export function protectedFilesChanged(root, config, headSha) {
-    const base = [`refs/remotes/${remoteOf(config)}/${baseOf(config)}`, `refs/heads/${baseOf(config)}`].find((r) => gitOut(root, ["rev-parse", "--verify", "-q", r]) !== undefined);
-    const from = base ? gitOut(root, ["merge-base", base, headSha])?.trim() : undefined;
-    const names = from ? (gitOut(root, ["diff", "--name-only", "--no-renames", from, headSha]) ?? "").split("\n").filter(Boolean) : [];
+    const { from, names } = changedAgainstBase(root, config, headSha);
     const files = names.flatMap((p) => {
         const why = protectedChange(p, gitOut(root, ["show", `${from}:${p}`]), gitOut(root, ["show", `${headSha}:${p}`]));
         return why ? [{ path: p, why }] : [];
@@ -134,9 +133,10 @@ export async function finishMerge(env, stream) {
     return after;
 }
 /**
- * Land one stream: the spike ratchets, then every merge check, then (for high-risk work) the
- * owner's yes, then the merge through the forge and what follows it. `owner` is true when the
- * owner runs it themselves, which is their yes.
+ * Land one stream: the spike ratchets, then every merge check, then the pre-merge blind review of
+ * a PR touching a critical area (pre-merge.ts, for everyone, the owner too), then (for high-risk
+ * work or protected files) the owner's yes, then the merge through the forge and what follows it.
+ * `owner` is true when the owner runs it themselves, which is their yes.
  */
 export async function landStream(env, stream, o = {}) {
     const spike = spikeHold(env.ledger, env.config, stream);
@@ -145,6 +145,9 @@ export async function landStream(env, stream, o = {}) {
     const risky = o.owner ? [] : highRiskTasks(env.ledger, stream);
     let asked;
     const r = await mergeStreamPr(env, stream, (pr) => {
+        const review = preMergeHold(env.ledger, env.root, env.config, stream, pr);
+        if (review)
+            return review;
         if (!o.owner) {
             const guarded = protectedHold(env.ledger, env.root, env.config, stream, pr);
             if (guarded.hold) {

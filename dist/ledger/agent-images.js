@@ -86,7 +86,7 @@ export function agentPlaces(ledger, agent) {
 /** The real path, so a worktree under a symlinked folder still matches the image's real path. */
 function safeReal(p) {
     try {
-        return realpathSync(p);
+        return realpathSync.native(p);
     }
     catch {
         return path.resolve(p);

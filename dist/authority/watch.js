@@ -1,3 +1,4 @@
+import { repoRelative } from "../git/worktrees.js";
 import { execGit } from "../git/daemon-git.js";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -80,7 +81,7 @@ export class OwnerWatch {
     ownWrite(file, text) {
         if (typeof text !== "string" || !takeProtectedWrite(file, text))
             return false;
-        this.ledger.logEvent("authority.protected_written", { file: path.relative(this.root, file) }, "supervisor");
+        this.ledger.logEvent("authority.protected_written", { file: repoRelative(this.root, file) }, "supervisor");
         return true;
     }
     start() {
@@ -103,7 +104,9 @@ export class OwnerWatch {
         }
         for (const n of names) {
             try {
-                out.set(n, readFileSync(path.join(this.claudeDir, n), "utf8"));
+                // Read as git stores it: a checkout with core.autocrlf (Git for Windows' default) has CRLF
+                // where the committed baseline has LF, and line endings change no setting.
+                out.set(n, readFileSync(path.join(this.claudeDir, n), "utf8").replace(/\r\n/g, "\n"));
             }
             catch {
                 out.set(n, null);

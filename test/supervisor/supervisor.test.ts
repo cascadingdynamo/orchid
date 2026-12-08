@@ -6,7 +6,7 @@ import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionRunner, type FakeScript, type FakeSession } from "../../src/supervisor/fake.js";
 import { plainTimestamps, Supervisor, type ClearReason } from "../../src/supervisor/supervisor.js";
-import { FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
+import { bashPath, FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
 
 async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
   const start = Date.now();
@@ -107,14 +107,14 @@ describe("Supervisor", () => {
     const wt = tempDir();
     t.ledger.registerAgent({ id: "w1", role: "worker", session_id: "sub-1", worktree_path: wt });
     // The command runs with the worker's own identity in front (src/authority/actor.ts).
-    expect(await ask("Bash", { command: `git log > ${wt}/log.txt` }, { agentId: "sub-1" })).toEqual({
+    expect(await ask("Bash", { command: `git log > ${bashPath(wt)}/log.txt` }, { agentId: "sub-1" })).toEqual({
       allow: true,
-      updatedInput: { command: `export ORCHID_ROLE=worker ORCHID_SESSION_ID='sub-1' ORCHID_AGENT_ID='w1'\ngit log > ${wt}/log.txt` },
+      updatedInput: { command: `export ORCHID_ROLE=worker ORCHID_SESSION_ID='sub-1' ORCHID_AGENT_ID='w1'\ngit log > ${bashPath(wt)}/log.txt` },
     });
     // The hook may have tagged it already: judged as written, tagged once.
     const tagged = `export ORCHID_ROLE=worker ORCHID_SESSION_ID='sub-1' ORCHID_AGENT_ID='w1'\ngit status`;
     expect(await ask("Bash", { command: tagged }, { agentId: "sub-1" })).toEqual({ allow: true, updatedInput: { command: tagged } });
-    expect((await ask("Bash", { command: `git log > ${wt}/log.txt` }, { agentId: "sub-other" })).allow).toBe(false);
+    expect((await ask("Bash", { command: `git log > ${bashPath(wt)}/log.txt` }, { agentId: "sub-other" })).allow).toBe(false);
     await t.supervisor.stop();
   });
 

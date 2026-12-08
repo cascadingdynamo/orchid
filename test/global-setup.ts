@@ -123,7 +123,7 @@ export function prepare(env: NodeJS.ProcessEnv, fresh = false): string {
     env[REAL_HOME_VAR] = homeOf(env);
     env[PROTECTED_VAR] = JSON.stringify(guardedPaths(env, process.cwd()));
   }
-  const sandbox = (!fresh && env[SANDBOX_VAR]) || mkdtempSync(path.join(os.tmpdir(), "orchid-test-state-"));
+  const sandbox = (!fresh && env[SANDBOX_VAR]) || realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "orchid-test-state-")));
   isolateEnv(env, sandbox);
   return sandbox;
 }

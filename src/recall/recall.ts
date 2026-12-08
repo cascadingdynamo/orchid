@@ -1,3 +1,4 @@
+import { repoRelative } from "../git/worktrees.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
@@ -67,7 +68,7 @@ function documents(ledger: Ledger, config: OrchidConfig, root: string, orchidDir
   for (const s of ledger.listStreams()) {
     const notes = streamNotesPath(orchidDir, s.id);
     const text = existsSync(notes) ? readFileSync(notes, "utf8").slice(-20_000) : "";
-    docs.push({ source: "stream", ref: s.id, when: s.updated_at, title: `stream ${s.display_name} (${s.status})`, body: text, more: path.relative(root, notes) });
+    docs.push({ source: "stream", ref: s.id, when: s.updated_at, title: `stream ${s.display_name} (${s.status})`, body: text, more: repoRelative(root, notes) });
   }
   return docs;
 }

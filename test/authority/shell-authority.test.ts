@@ -5,7 +5,7 @@ import { shellAuthorityProblem } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { runCli } from "../../src/cli/app.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
-import { addWorktree, tempRepo } from "../helpers.js";
+import { addWorktree, bashPath, tempRepo } from "../helpers.js";
 
 async function hook(cwd: string, payload: Record<string, unknown>, env: NodeJS.ProcessEnv) {
   const out: string[] = [];
@@ -146,8 +146,8 @@ describe("shell authority: the same refusals for both roles", () => {
       "git mv a.txt b.txt",
       "git update-index --assume-unchanged a",
       "git checkout-index -a -f",
-      `cd ${path.join(repo, "src")} && git reset --hard`,
-      `git -C ${repo} merge evil`,
+      `cd ${bashPath(path.join(repo, "src"))} && git reset --hard`,
+      `git -C ${bashPath(repo)} merge evil`,
     ]) {
       expect(orch(c), c).toMatch(/main checkout/);
     }
@@ -157,19 +157,19 @@ describe("shell authority: the same refusals for both roles", () => {
     for (const c of ["git merge --ff-only origin/main", "git merge -q --ff-only origin/main", "git merge --ff-only refs/remotes/origin/main", "git pull --ff-only origin main", "git fetch origin main"]) expect(orch(c), c).toBeUndefined();
     expect(shellAuthorityProblem("git merge --ff-only upstream/trunk", { kind: "orchestrator", root: repo, cwd: repo, remote: "upstream", base: "trunk" })).toBeUndefined();
     // In a worktree it may, and a worker in its own may too.
-    expect(orch(`git -C ${wt} checkout -b feature`)).toBeUndefined();
+    expect(orch(`git -C ${bashPath(wt)} checkout -b feature`)).toBeUndefined();
     for (const c of ["git checkout -b feature", "git restore src/a.ts", "git checkout HEAD~1 -- src/a.ts", "git merge main", "git stash"]) expect(work(c), c).toBeUndefined();
     // Reading is fine.
     for (const c of ["git stash list", "git apply --check x.patch", "git status", "git diff", "git log"]) expect(orch(c), c).toBeUndefined();
   });
 
   it("keeps a worker in its worktree: cd, pushd, git -C, --git-dir and --work-tree", () => {
-    for (const c of [`cd ${repo}`, "cd ..", "cd", "cd -", `pushd ${repo}`, `git -C ${repo} status`, `git --git-dir=${repo}/.git log`, `git --work-tree ${repo} status`, `env -C ${repo} orchid task verify T1`, `cd ${repo} && orchid task verify T1`]) {
+    for (const c of [`cd ${bashPath(repo)}`, "cd ..", "cd", "cd -", `pushd ${bashPath(repo)}`, `git -C ${bashPath(repo)} status`, `git --git-dir=${bashPath(repo)}/.git log`, `git --work-tree ${bashPath(repo)} status`, `env -C ${bashPath(repo)} orchid task verify T1`, `cd ${bashPath(repo)} && orchid task verify T1`]) {
       expect(work(c), c).toMatch(/outside your worktree/);
     }
-    expect(work(`cd ${path.join(wt, "src")} && ls`)).toBeUndefined();
-    expect(work(`git -C ${wt} status`)).toBeUndefined();
-    expect(orch(`cd ${wt} && git status`)).toBeUndefined();
+    expect(work(`cd ${bashPath(path.join(wt, "src"))} && ls`)).toBeUndefined();
+    expect(work(`git -C ${bashPath(wt)} status`)).toBeUndefined();
+    expect(orch(`cd ${bashPath(wt)} && git status`)).toBeUndefined();
   });
 
   it("decidePermission refuses the review's repros for both roles", () => {
@@ -222,7 +222,7 @@ describe("shell authority: the same refusals for both roles", () => {
     expect(brief).toContain(dir);
     expect(brief).not.toMatch(/git clone|scratch/);
     const inReview = (c: string) => shellAuthorityProblem(c, { kind: "worker", root: repo, worktree: dir, cwd: dir });
-    expect(inReview(`cd ${dir} && npm test`)).toBeUndefined();
+    expect(inReview(`cd ${bashPath(dir)} && npm test`)).toBeUndefined();
     // Every command the prompts quote passes for the worker they are addressed to.
     const texts = [brief, ...readdirSync(path.resolve("plugin/agents")).map((f) => readFileSync(path.resolve("plugin/agents", f), "utf8"))];
     for (const text of texts) {
@@ -259,7 +259,7 @@ describe("shell authority: the same refusals for both roles", () => {
       expect(decidePermission("Bash", { command: c }, ctx, { ...DEFAULT_CONFIG, workerBash: ["mkdir", "printf", "git", "npx"] }), c).toMatchObject({ allow: true });
     }
     // It stays there.
-    expect(shellAuthorityProblem(`cd ${repo} && orchid task repro T7 --cant x`, { kind: "worker", root: repo, worktree: dir, cwd: dir })).toMatch(/outside your worktree/);
+    expect(shellAuthorityProblem(`cd ${bashPath(repo)} && orchid task repro T7 --cant x`, { kind: "worker", root: repo, worktree: dir, cwd: dir })).toMatch(/outside your worktree/);
   });
 
   it("the PreToolUse hook refuses them too", async () => {

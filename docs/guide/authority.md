@@ -115,6 +115,9 @@ These are refused before they run, for the orchestrator and workers alike:
   build the address at run time and still connect. The real barrier is the dashboard itself: the
   page carries no secret, and its state button acts only for a browser holding the cookie from a
   one-time link kept in a file only you can read ([the dashboard](dashboard.md#opening-it)).
+- Registering a blind reviewer (`orchid agent register --review`), from a worker: only you or the
+  orchestrator do, and only for a fresh agent ([Review before merge](honesty.md#review-before-merge-for-critical-areas)). Recording that review
+  counts only from the reviewer's own worktree under its own session.
 - Commands that make git run a program: `git -c` or `git config` with `alias.*`, `core.pager`,
   `core.sshCommand`, `core.hooksPath`, `core.fsmonitor`, `core.editor`, `diff.external`,
   `*.textconv`, `filter.*`, `credential.helper`, `sequence.editor`, `gpg.program` and similar

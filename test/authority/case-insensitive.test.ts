@@ -6,7 +6,8 @@ import { describe, expect, it, vi } from "vitest";
  * #131: on a case-insensitive file system (macOS, Windows) `.ORCHID/backup.git/x` is the real
  * backup repo. CI's Linux file system is case-sensitive, so this file simulates one: every lookup
  * goes to the entry whose name matches ignoring case, and realpathSync.native returns the on-disk
- * case, as it does on macOS and Windows.
+ * case, as it does on macOS and Windows. The native call stays native: on Windows only it expands
+ * an 8.3 short name (`RUNNER~1`) and gives the on-disk case where fold() cannot read a folder.
  */
 vi.mock("node:fs", async (load) => {
   const actual = await load<typeof import("node:fs")>();
@@ -29,7 +30,7 @@ vi.mock("node:fs", async (load) => {
     }
     return at;
   };
-  const realpathSync = Object.assign((p: string, o?: never) => actual.realpathSync(fold(p), o), { native: (p: string, o?: never) => actual.realpathSync(fold(p), o) });
+  const realpathSync = Object.assign((p: string, o?: never) => actual.realpathSync(fold(p), o), { native: (p: string, o?: never) => actual.realpathSync.native(fold(p), o) });
   const mocked = {
     ...actual,
     lstatSync: ((p: string, o?: never) => actual.lstatSync(fold(p), o)) as typeof actual.lstatSync,
@@ -44,7 +45,7 @@ vi.mock("node:fs", async (load) => {
 // test/setup-env.ts has already loaded the resolver with the real node:fs; load it again under the mock.
 vi.resetModules();
 const { decidePermission } = await import("../../src/supervisor/permissions.js");
-const { shellWriteProblem, real } = await import("../../src/authority/index.js");
+const { shellWriteProblem, real, runsIn } = await import("../../src/authority/index.js");
 const { DEFAULT_CONFIG } = await import("../../src/config.js");
 const { addWorktree, tempRepo } = await import("../helpers.js");
 
@@ -81,5 +82,18 @@ describe("protected paths keep their meaning on a case-insensitive file system (
       expect(decidePermission("Write", { file_path: path.join(repo, rel), content: "x" }, { agentId: "sub-1", worktree: wt, root: repo }, DEFAULT_CONFIG), rel).toMatchObject({ allow: false });
     }
     expect(decidePermission("Bash", { command: "echo x > .ORCHID/backup.git/x" }, { root: repo, cwd: repo }, DEFAULT_CONFIG)).toMatchObject({ allow: false });
+  });
+});
+
+describe("a reviewer's worktree on a case-insensitive file system", () => {
+  it("runsIn matches the worktree recorded in another letter case, and still not a sibling", () => {
+    const repo = project();
+    const wt = addWorktree(repo, "wt-rev");
+    const wt2 = addWorktree(repo, "wt-rev2");
+    const upper = path.join(path.dirname(wt), "WT-REV");
+    expect(runsIn(wt, upper)).toBe(true);
+    expect(runsIn(wt, path.join(path.dirname(wt), "Wt-Rev"))).toBe(true);
+    expect(runsIn(wt2, upper)).toBe(false);
+    expect(runsIn(wt, path.join(path.dirname(wt), "WT-REV2"))).toBe(false);
   });
 });

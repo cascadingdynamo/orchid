@@ -2,7 +2,7 @@ import { execGit } from "../git/daemon-git.js";
 import { isMainPlace } from "../git/admin.js";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { tryReal } from "./real-path.js";
+import { samePlace, tryReal } from "./real-path.js";
 import path from "node:path";
 
 /**
@@ -38,6 +38,11 @@ export interface Actor {
   session?: string;
   /** The ledger agent, when Orchid can tell which one it is. */
   agent?: string;
+  /**
+   * The call runs in that agent's own worktree and names it by its exact session (not its id):
+   * the two signals agree. A check that only a given agent may pass asks for this (review-gate.ts).
+   */
+  placed?: boolean;
 }
 
 /** The owner, for code that acts for them (a Discord answer, the daemon running an owner action). */
@@ -64,11 +69,7 @@ export function isAgentEnv(env: NodeJS.ProcessEnv): boolean {
   return AGENT_MARKERS.some((k) => !!env[k]);
 }
 
-/** Two paths that lead to the same place, links followed; one that cannot be resolved matches nothing. */
-const same = (a: string, b: string) => {
-  const x = tryReal(a);
-  return x !== undefined && x === tryReal(b);
-};
+const same = samePlace;
 
 function toplevel(cwd: string): string | undefined {
   if (!existsSync(cwd)) return undefined;
@@ -77,6 +78,12 @@ function toplevel(cwd: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** `cwd` is inside the checkout at `worktree` (links followed): where a call runs, for a check pinned to a place. */
+export function runsIn(cwd: string | undefined, worktree: string | null | undefined): boolean {
+  const top = cwd ? toplevel(cwd) : undefined;
+  return !!top && !!worktree && same(top, worktree);
 }
 
 export function actor(env: NodeJS.ProcessEnv, where: Where = {}): Actor {
@@ -91,7 +98,8 @@ export function actor(env: NodeJS.ProcessEnv, where: Where = {}): Actor {
   // Only an agent that names the orchestrator is it: no role or an unknown one is a worker (#105).
   if (env.ORCHID_ROLE !== "orchestrator" || bySession || elsewhere) {
     const agent = bySession ?? byPlace;
-    return { kind: "worker", id: agent?.id ?? (env.ORCHID_ACTOR || "worker"), session, agent: agent?.id };
+    const placed = !!bySession && !!top && bySession.session_id === session && !!bySession.worktree_path && same(bySession.worktree_path, top);
+    return { kind: "worker", id: agent?.id ?? (env.ORCHID_ACTOR || "worker"), session, agent: agent?.id, ...(placed ? { placed } : {}) };
   }
   return { kind: "orchestrator", id: env.ORCHID_ACTOR || "orchestrator", session };
 }

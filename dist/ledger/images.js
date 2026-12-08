@@ -27,7 +27,7 @@ function openedPath(fd, file, st) {
         return readlinkSync(`/proc/self/fd/${fd}`);
     }
     catch {
-        const real = realpathSync(file);
+        const real = realpathSync.native(file);
         const now = statSync(real);
         if (now.dev !== st.dev || now.ino !== st.ino)
             throw new Error(`${file} changed while Orchid read it.`);
@@ -55,7 +55,7 @@ export function readImage(file, roots) {
         const real = openedPath(fd, file, st);
         const allowed = roots.flatMap((r) => {
             try {
-                return [realpathSync(r)];
+                return [realpathSync.native(r)];
             }
             catch {
                 return [];

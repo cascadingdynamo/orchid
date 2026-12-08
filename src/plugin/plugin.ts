@@ -1,5 +1,7 @@
+import { repoRelative } from "../git/worktrees.js";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { samePlace } from "../authority/real-path.js";
 import path from "node:path";
 
 /** Every file under `dir`, relative, sorted. */
@@ -9,7 +11,7 @@ function walk(dir: string, base = dir): string[] {
   for (const name of readdirSync(dir).sort()) {
     const full = path.join(dir, name);
     if (statSync(full).isDirectory()) out.push(...walk(full, base));
-    else out.push(path.relative(base, full));
+    else out.push(repoRelative(base, full));
   }
   return out;
 }
@@ -27,13 +29,7 @@ export function pluginFingerprint(dir: string): string {
 /** Orchid's plugin as Claude Code installs it: name@marketplace. */
 export const ORCHID_PLUGIN = "orchid@orchid";
 
-function same(a: string, b: string): boolean {
-  try {
-    return realpathSync(a) === realpathSync(b);
-  } catch {
-    return path.resolve(a) === path.resolve(b);
-  }
-}
+const same = samePlace;
 
 /** Whether a project's settings files already run Orchid's `hook <name>` (the older, settings-based install). */
 export function settingsRunHook(root: string, name: string): boolean {

@@ -1,3 +1,4 @@
+import { repoRelative } from "../git/worktrees.js";
 import path from "node:path";
 import { actor as callerOf, requireOwner } from "../authority/index.js";
 import { Option, type Command } from "commander";
@@ -205,7 +206,7 @@ export function registerOpsCommands(program: Command, ctx: Ctx): void {
       const r = report(p.paths.root);
       const s = r.skills.find((x) => x.name === name);
       const plugin = r.plugins.find((x) => x.id === name || x.id.split("@")[0] === name)?.id ?? s?.plugin;
-      deps.out(formatResidue(residue(p.ledger, p.paths.root, { name, plugin, dir: s?.source === "project" ? path.relative(p.paths.root, path.dirname(s.path)) : undefined })));
+      deps.out(formatResidue(residue(p.ledger, p.paths.root, { name, plugin, dir: s?.source === "project" ? repoRelative(p.paths.root, path.dirname(s.path)) : undefined })));
     });
   for (const [cmd, value] of [["disable", "off"], ["enable", "on"]] as const) {
     skill
