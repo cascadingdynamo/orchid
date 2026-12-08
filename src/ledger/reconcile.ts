@@ -1,6 +1,6 @@
 import { placeKey, type Worktree, type WorktreeSource } from "../git/worktrees.js";
 import type { Agent, Ledger } from "./ledger.js";
-import { TERMINAL_AGENT_STATUSES } from "./schema.js";
+import { AGENT_STATUSES, TERMINAL_AGENT_STATUSES } from "./schema.js";
 
 /** Liveness of an agent's Claude session. "unknown" when the probe has nothing to go on. */
 export type Liveness = "live" | "dead" | "unknown";
@@ -47,15 +47,37 @@ export interface ReconcileResult {
 
 const ACTOR = "reconcile";
 
-/** Match worktrees to agents without changing anything. */
+/**
+ * Match worktrees to agents without changing anything. Each distinct agent path is resolved once
+ * (resolving per agent and worktree cost 0.7 s at 2,000 finished agents, #247).
+ */
 export function worktreeViews(listed: Worktree[], agents: Agent[]): WorktreeView[] {
+  const keys = new Map<string, string | undefined>();
+  const keyOf = (p: string) => {
+    if (!keys.has(p)) keys.set(p, placeKey(p));
+    return keys.get(p);
+  };
   return listed.map((wt) => {
     const agentIds = agents
-      .filter((a) => a.worktree_path && placeKey(a.worktree_path) === wt.path)
+      .filter((a) => a.worktree_path && keyOf(a.worktree_path) === wt.path)
       .map((a) => a.id);
     // A prunable entry is a worktree git still knows about whose directory is gone.
     return { ...wt, agentIds, orphan: !wt.main && !wt.bare && !wt.prunable && agentIds.length === 0 };
   });
+}
+
+/**
+ * The agents that can sit in one of `listed`, without loading every agent ever (#247): the active
+ * ones, and those whose stored path is a listed worktree's (through the agents_worktree index).
+ * Stored paths are resolved when an agent registers (normalizePath), as git's are, so the same
+ * folder is the same string; an agent registered through a symlink that later changed is matched
+ * only while active.
+ */
+export function worktreeAgents(ledger: Ledger, listed: Worktree[]): Agent[] {
+  const paths = [...new Set(listed.map((w) => w.path))];
+  const active = AGENT_STATUSES.filter((s) => !TERMINAL_AGENT_STATUSES.includes(s)).map((s) => `'${s}'`).join(", ");
+  const at = paths.length ? ` UNION SELECT * FROM agents WHERE worktree_path IN (${paths.map(() => "?").join(", ")})` : "";
+  return ledger.db.prepare(`SELECT * FROM (SELECT * FROM agents WHERE status IN (${active})${at}) ORDER BY started_at, id`).all(...paths) as Agent[];
 }
 
 /**
@@ -71,8 +93,7 @@ export function reconcile(ledger: Ledger, worktrees: WorktreeSource, sessions: S
     const stalled: Agent[] = [];
     const unchecked: Agent[] = [];
 
-    for (const agent of ledger.listAgents()) {
-      if (TERMINAL_AGENT_STATUSES.includes(agent.status)) continue;
+    for (const agent of ledger.listAgents({ active: true })) {
 
       // A queued agent may be registered before its worktree is created, so only
       // agents that have started can be abandoned for a missing worktree.
@@ -100,7 +121,7 @@ export function reconcile(ledger: Ledger, worktrees: WorktreeSource, sessions: S
       }
     }
 
-    const views = worktreeViews(listed, ledger.listAgents());
+    const views = worktreeViews(listed, worktreeAgents(ledger, listed));
     const orphans = views.filter((v) => v.orphan);
 
     // Log each orphan once, not on every run, so the event log stays readable.
