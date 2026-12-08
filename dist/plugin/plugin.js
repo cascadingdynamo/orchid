@@ -2,6 +2,7 @@ import { repoRelative } from "../git/worktrees.js";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { samePlace } from "../authority/real-path.js";
+import { matcherMatches, REQUIRED_HOOKS, settingsHaveGroup } from "../hooks/hook-set.js";
 import path from "node:path";
 /** Every file under `dir`, relative, sorted. */
 function walk(dir, base = dir) {
@@ -53,11 +54,15 @@ export function settingsRunHook(root, name) {
 }
 /**
  * A hook from the plugin is a duplicate, and does nothing, when the project's settings already
- * run the same Orchid hook, or when the supervisor loaded its own copy of the plugin
- * (ORCHID_PLUGIN_DIR) and this call comes from another copy (one installed from the marketplace).
+ * carry the group that fired for this call (the same event and matcher, src/hooks/hook-set.ts: for
+ * a tool hook, every required group whose matcher matches `tool`), or when the supervisor loaded
+ * its own copy of the plugin (ORCHID_PLUGIN_DIR) and this call comes from another copy (one
+ * installed from the marketplace). Matched by group, not by hook name: settings with an older
+ * post-tool-use group (Read only) must not stand down the plugin's group for the edit tools.
  */
-export function pluginHookDuplicate(name, root, env, pluginRoot) {
-    if (settingsRunHook(root, name))
+export function pluginHookDuplicate(name, root, env, pluginRoot, tool) {
+    const groups = REQUIRED_HOOKS.filter((g) => g.name === name && matcherMatches(g.matcher, tool));
+    if (groups.length > 0 && groups.every((g) => settingsHaveGroup(root, g)))
         return true;
     const own = env.ORCHID_PLUGIN_DIR;
     return Boolean(own && pluginRoot && !same(own, pluginRoot));

@@ -1,4 +1,5 @@
 import { crc32 } from "node:zlib";
+import { OverBudget } from "./scan-budget.js";
 /**
  * Compressed and encoded text inside a plain file (#229). A PDF's Flate streams and a PNG's zTXt,
  * iTXt, iCCP and pixel chunks are deflated, and a PDF string may be written in hex or with escapes,
@@ -30,7 +31,7 @@ export function embeddedStreams(data, label, budget, spans = []) {
     // A reader finds a PDF wherever its header sits, and rebuilds one from its objects without a header
     // or an endstream: an object header (`N G obj`) anywhere runs the pass. A bare `stream`, `endstream`
     // or `%PDF-` is no PDF to a reader (notes, code and logs that talk about PDFs are not read as one).
-    if (new RegExp(OBJ_HEADER.source).test(data.toString("latin1")))
+    if (new RegExp(OBJ_HEADER.source).test(budget.text(data)))
         out.push(...pdfStreams(data, label, budget, spans));
     return out;
 }
@@ -119,15 +120,25 @@ function pngStreams(data, label, budget) {
             continue;
         // The pixels as they are drawn: rows unfiltered (each Adam7 pass on its own, then put in place),
         // and palette indices looked up in PLTE, so text drawn in any of those forms is scanned in order.
-        const drawn = drawnPixels(pixels, ihdr, budget, bad);
-        if (!drawn)
-            continue;
-        out.push(drawn);
-        if (ihdr[9] === 3 && plte)
-            out.push(throughPalette(drawn, ihdr[8], ihdr.readUInt32BE(0), plte, budget));
+        // Drawing is what a big picture spends the budget on: that refusal says so.
+        try {
+            const drawn = drawnPixels(pixels, ihdr, budget, bad);
+            if (!drawn)
+                continue;
+            out.push(drawn);
+            if (ihdr[9] === 3 && plte)
+                out.push(throughPalette(drawn, ihdr[8], ihdr.readUInt32BE(0), plte, budget));
+        }
+        catch (err) {
+            if (err instanceof OverBudget)
+                throw new OverBudget(PICTURE_TOO_BIG);
+            throw err;
+        }
     }
     return out;
 }
+/** The refusal when drawing a picture runs out of budget (about 30 million pixels, by the work limit). */
+export const PICTURE_TOO_BIG = "The picture is over about 30 million pixels, too large to check. Scale it down or share a JPEG.";
 /** APNG frames read at most: each is unpacked and drawn on its own. */
 export const PNG_FRAMES_MAX = 256;
 /** The PNG's PLTE chunk body, when it has one. */
@@ -248,12 +259,17 @@ class ParseError extends Error {
 }
 /**
  * A literal string `( ... )` from `at` (its open paren), decoded, and where it ends. One that never
- * closes is undefined, or with `toEnd` runs to the end of the bytes, as a reader would take it.
+ * closes is undefined, or with `toEnd` runs to the end of the bytes, as a reader would take it. The
+ * bytes walked are charged as work and the output grows in the budget.
  */
-function literalAt(b, at, toEnd = false) {
-    const out = [];
+function literalAt(b, at, budget, toEnd = false) {
+    const out = budget.sink();
     let depth = 1;
     let i = at + 1;
+    const done = (end) => {
+        budget.work(end - at);
+        return { bytes: out.bytes(), end };
+    };
     while (i < b.length) {
         const c = b[i];
         if (c === 0x5c) {
@@ -261,7 +277,7 @@ function literalAt(b, at, toEnd = false) {
             if (n === undefined)
                 break;
             if (ESCAPES[n] !== undefined) {
-                out.push(ESCAPES[n]);
+                out.byte(ESCAPES[n]);
                 i += 2;
             }
             else if (n >= 0x30 && n <= 0x37) {
@@ -269,7 +285,7 @@ function literalAt(b, at, toEnd = false) {
                 let k = 1;
                 while (k <= 3 && b[i + k] >= 0x30 && b[i + k] <= 0x37)
                     v = v * 8 + (b[i + k++] - 0x30);
-                out.push(v & 0xff);
+                out.byte(v & 0xff);
                 i += k;
             }
             else if (n === 13)
@@ -278,7 +294,7 @@ function literalAt(b, at, toEnd = false) {
                 i += 2;
             else {
                 // An unknown escape is the character itself.
-                out.push(n);
+                out.byte(n);
                 i += 2;
             }
             continue;
@@ -286,47 +302,62 @@ function literalAt(b, at, toEnd = false) {
         if (c === 0x28)
             depth++;
         if (c === 0x29 && --depth === 0)
-            return { bytes: Buffer.from(out), end: i + 1 };
+            return done(i + 1);
         if (c === 13) {
-            out.push(10);
+            out.byte(10);
             i += b[i + 1] === 10 ? 2 : 1;
             continue;
         }
-        out.push(c);
+        out.byte(c);
         i++;
     }
-    return toEnd ? { bytes: Buffer.from(out), end: b.length } : undefined;
+    if (toEnd)
+        return done(b.length);
+    budget.work(i - at);
+    return undefined;
 }
 /** A hex string `< ... >` from `at`, decoded; undefined when it holds anything but hex digits and white space. */
-function hexAt(b, at) {
-    const digits = [];
+function hexAt(b, at, budget) {
+    const out = budget.sink();
+    let high = -1;
     for (let i = at + 1; i < b.length; i++) {
         const c = b[i];
         if (c === 0x3e) {
-            if (digits.length % 2)
-                digits.push(0);
-            // budget-exempt: half the hex digits read, which are bytes of the input already in memory.
-            const out = Buffer.alloc(digits.length / 2);
-            for (let k = 0; k < out.length; k++)
-                out[k] = digits[2 * k] * 16 + digits[2 * k + 1];
-            return { bytes: out, end: i + 1 };
+            if (high >= 0)
+                out.byte(high * 16);
+            budget.work(i + 1 - at);
+            return { bytes: out.bytes(), end: i + 1 };
         }
         if (isWs(c))
             continue;
         const v = hexVal(c);
-        if (v < 0)
+        if (v < 0) {
+            budget.work(i + 1 - at);
             return undefined;
-        digits.push(v);
+        }
+        if (high < 0)
+            high = v;
+        else {
+            out.byte(high * 16 + v);
+            high = -1;
+        }
     }
+    budget.work(b.length - at);
     return undefined;
 }
+/** About what one parsed token (a Value) holds in memory, with the garbage parsing it leaves. */
+const TOKEN_BYTES = 128;
+/** About what one kept object definition, or one stream's record, holds beyond its tokens. */
+const OBJECT_BYTES = 512;
 /** A small PDF tokenizer: values with balanced dictionaries and arrays, strings and comments read as PDF readers read them. */
 class Lexer {
     b;
     pos;
-    constructor(b, pos) {
+    budget;
+    constructor(b, pos, budget) {
         this.b = b;
         this.pos = pos;
+        this.budget = budget;
     }
     skip() {
         const b = this.b;
@@ -355,9 +386,24 @@ class Lexer {
         this.pos += word.length;
         return true;
     }
-    value(depth = 0) {
+    /**
+     * The next value. Every token is charged as work, and the bytes the whole value spans once more,
+     * so parsing the same bytes again and again (an object stream whose objects all sit at one offset)
+     * runs out of budget instead of time.
+     */
+    value() {
+        const start = this.pos;
+        const v = this.parse(0);
+        this.budget.work(this.pos - start);
+        return v;
+    }
+    parse(depth) {
         if (depth > 64)
             throw new ParseError("objects nested too deep");
+        // A token's value is an object Orchid may keep (every object's definitions are kept): charged as
+        // memory too, about what V8 holds for one.
+        this.budget.work(1);
+        this.budget.alloc(TOKEN_BYTES);
         this.skip();
         const b = this.b;
         const c = b[this.pos];
@@ -372,17 +418,17 @@ class Lexer {
                     this.pos += 2;
                     return { t: "dict", v: map };
                 }
-                const key = this.value(depth + 1);
+                const key = this.parse(depth + 1);
                 if (key.t !== "name")
                     throw new ParseError("a dictionary key that is not a name");
                 // Readers differ on which of two same keys wins: refused rather than guessed.
                 if (map.has(key.v))
                     throw new ParseError(`a dictionary with /${key.v} twice`);
-                map.set(key.v, this.value(depth + 1));
+                map.set(key.v, this.parse(depth + 1));
             }
         }
         if (c === 0x3c || c === 0x28) {
-            const s = c === 0x3c ? hexAt(b, this.pos) : literalAt(b, this.pos);
+            const s = c === 0x3c ? hexAt(b, this.pos, this.budget) : literalAt(b, this.pos, this.budget);
             if (!s)
                 throw new ParseError(c === 0x3c ? "a hex string that is not hex" : "a string that never closes");
             this.pos = s.end;
@@ -397,7 +443,7 @@ class Lexer {
                     this.pos++;
                     return { t: "arr", v: arr };
                 }
-                arr.push(this.value(depth + 1));
+                arr.push(this.parse(depth + 1));
             }
         }
         if (c === 0x2f) {
@@ -436,13 +482,17 @@ const decodeNames = (text) => text.replace(/#([0-9A-Fa-f]{2})/g, (_, h) => Strin
  */
 function pdfStreams(data, label, budget, spans) {
     const inflate = (raw) => budget.inflate(raw);
-    const text = data.toString("latin1");
+    const text = budget.text(data);
+    budget.alloc(text.length);
     if (/\/Encrypt\b/.test(decodeNames(text)))
         throw new Error(`${label} is an encrypted PDF, which Orchid cannot check. Save it without a password or permissions, then share it again.`);
     // A file is one document, whatever it holds (a %PDF- in a comment starts nothing): references
     // resolve across all of it. Only an archive's own files, by the ranges the archive gives them, are
     // documents of their own; region 0 is the bytes around them.
-    const regionOf = (at) => spans.findIndex(([a, b]) => at >= a && at < b) + 1;
+    const regionOf = (at) => {
+        budget.work(spans.length + 1);
+        return spans.findIndex(([a, b]) => at >= a && at < b) + 1;
+    };
     // Whole-number objects, for an indirect /Length: its stream's data can't be walked past without it.
     const ints = new Map();
     for (const m of text.matchAll(INT_OBJ)) {
@@ -457,6 +507,8 @@ function pdfStreams(data, label, budget, spans) {
     // keys) must the definitions agree (resolve), and an indirect /Length must end at the endstream.
     const objects = new Map();
     const define = (region, key, value, raw) => {
+        // A definition is kept with its text, key and entry: charged as memory (its tokens are charged as parsed).
+        budget.alloc(OBJECT_BYTES + raw.length);
         const id = `${region}:${key}`;
         if (!objects.has(id))
             objects.set(id, []);
@@ -469,7 +521,7 @@ function pdfStreams(data, label, budget, spans) {
     for (let m = regex.exec(text); m; m = regex.exec(text)) {
         const region = regionOf(m.index);
         const key = `${Number(m[1])} ${Number(m[2])}`;
-        const lex = new Lexer(data, m.index + m[0].length);
+        const lex = new Lexer(data, m.index + m[0].length, budget);
         let value = { t: "kw", v: "null" };
         // An object with nothing in it (a freed number) is null.
         const empty = lex.keyword("endobj");
@@ -522,6 +574,7 @@ function pdfStreams(data, label, budget, spans) {
             }
             streamStarts.add(kwAt);
             streamEnds.add(after);
+            budget.alloc(OBJECT_BYTES);
             streams.push({ key, region, dict: value.v, start: at, end, pending: lengths === undefined ? lengthValue : undefined, endstream: after });
             lex.pos = after + "endstream".length;
         }
@@ -629,7 +682,7 @@ function pdfStreams(data, label, budget, spans) {
             continue;
         const body = decode(s);
         if (body)
-            for (const o of objStmObjects(body, (k) => resolve(s.dict.get(k), s.region, `object ${s.key}'s /${k}`), label, s.key))
+            for (const o of objStmObjects(body, (k) => resolve(s.dict.get(k), s.region, `object ${s.key}'s /${k}`), label, s.key, budget))
                 define(s.region, `${o.n} 0`, o.value, o.raw);
     }
     // A /Length that was waiting on an object stream must end the data where the endstream is: of its
@@ -672,7 +725,7 @@ function pdfStreams(data, label, budget, spans) {
     }
     // An inline picture packed with a filter holds bytes Orchid does not unpack: every one is checked.
     for (const d of decoded)
-        if (d.length && inlineFiltered(d))
+        if (d.length && inlineFiltered(d, budget))
             throw unreadablePdf(label, "a compressed inline picture");
     // Strings, decoded (escapes, hex, UTF-16), from the file and every unpacked stream: one per line,
     // and run together, so text split across strings (a TJ array) reads as it is drawn.
@@ -687,8 +740,11 @@ function pdfStreams(data, label, budget, spans) {
     around.push(data.subarray(from));
     for (const src of [...around, ...decoded, ...pictures]) {
         const strings = pdfStrings(src, budget);
-        if (strings.length)
-            out.push({ data: Buffer.from(strings.join("\n"), "latin1") }, { data: Buffer.from(strings.join(""), "latin1") });
+        if (!strings.length)
+            continue;
+        // Two strings and two buffers of the strings' length: one per line and run together.
+        budget.alloc(4 * strings.reduce((n, t) => n + t.length + 1, 0));
+        out.push({ data: Buffer.from(strings.join("\n"), "latin1") }, { data: Buffer.from(strings.join(""), "latin1") });
     }
     return out;
 }
@@ -699,10 +755,11 @@ const INLINE_BI = new RegExp(`(?<!${REGULAR})BI(?!${REGULAR})`, "g");
  * name may be). The picture's dictionary runs from BI to its ID, read with the tokenizer; where the
  * tokenizer cannot read it, the bytes up to the next ID are searched for the name instead.
  */
-function inlineFiltered(d) {
-    const text = d.toString("latin1");
+function inlineFiltered(d, budget) {
+    const text = budget.text(d);
+    budget.work(d.length);
     for (const m of text.matchAll(INLINE_BI)) {
-        const lex = new Lexer(d, m.index + 2);
+        const lex = new Lexer(d, m.index + 2, budget);
         try {
             for (let n = 0; n < 256; n++) {
                 if (lex.keyword("ID"))
@@ -718,6 +775,7 @@ function inlineFiltered(d) {
         catch (err) {
             if (!(err instanceof ParseError))
                 throw err;
+            budget.work(text.length - m.index);
             const end = new RegExp(`${WS}ID${WS}`).exec(text.slice(m.index));
             const dict = decodeNames(text.slice(m.index, end ? m.index + end.index : undefined));
             if (new RegExp(`/(?:F|Filter)(?!${REGULAR})`).test(dict))
@@ -738,14 +796,15 @@ function parsed(fn, label, what) {
     }
 }
 /** The objects packed in an object stream: N pairs of object number and offset, then the objects from /First. */
-function objStmObjects(body, get, label, key) {
+function objStmObjects(body, get, label, key, budget) {
     const n = get("N");
     const first = get("First");
     if (n?.t !== "num" || first?.t !== "num" || !Number.isInteger(n.v) || !Number.isInteger(first.v) || n.v < 0 || first.v < 0 || first.v > body.length)
         throw uncertainPdf(label, `object stream ${key} has no /N or /First Orchid can read`);
-    const lex = new Lexer(body, 0);
+    const lex = new Lexer(body, 0, budget);
     const pairs = [];
     for (let i = 0; i < n.v; i++) {
+        budget.work(1);
         const num = parsed(() => lex.value(), label, `object stream ${key}`);
         const off = parsed(() => lex.value(), label, `object stream ${key}`);
         if (num.t !== "num" || off.t !== "num" || !Number.isInteger(num.v) || !Number.isInteger(off.v) || num.v < 0 || off.v < 0)
@@ -753,7 +812,8 @@ function objStmObjects(body, get, label, key) {
         pairs.push([num.v, off.v]);
     }
     return pairs.map(([num, off]) => {
-        const at = new Lexer(body, first.v + off);
+        budget.work(1);
+        const at = new Lexer(body, first.v + off, budget);
         const value = parsed(() => at.value(), label, `object ${num} in object stream ${key}`);
         return { n: num, value, raw: body.toString("latin1", first.v + off, at.pos) };
     });
@@ -764,18 +824,24 @@ function asciiHex(b, budget, bad) {
     budget.alloc(b.length + Math.ceil(b.length / 2) + 2);
     budget.work(b.length);
     const end = b.indexOf(0x3e);
-    const s = hexAt(Buffer.concat([Buffer.from("<"), end >= 0 ? b.subarray(0, end + 1) : Buffer.concat([b, Buffer.from(">")])]), 0);
+    const s = hexAt(Buffer.concat([Buffer.from("<"), end >= 0 ? b.subarray(0, end + 1) : Buffer.concat([b, Buffer.from(">")])]), 0, budget);
     if (!s || (end >= 0 && b.subarray(end + 1).some((c) => !isWs(c))))
         throw bad();
     return s.bytes;
 }
 /** ASCII85Decode: groups of five characters `!` to `u` for four bytes, `z` for four zeros, ended by `~>`. */
 function ascii85(b, budget, bad) {
-    // Four bytes for each `z` and each character at most: charged before the output grows.
-    budget.alloc(4 * b.length);
     budget.work(b.length);
-    const out = [];
-    let group = [];
+    // The output grows in the budget, four bytes a group or `z`: never a number[] (#288 review, round 4).
+    const out = budget.sink();
+    let v = 0;
+    let n = 0;
+    const put = (value, count) => {
+        if (value > 0xffffffff)
+            throw bad();
+        for (let k = 0; k < count; k++)
+            out.byte((value >>> (24 - 8 * k)) & 0xff);
+    };
     let i = 0;
     for (; i < b.length; i++) {
         const c = b[i];
@@ -787,35 +853,30 @@ function ascii85(b, budget, bad) {
             i += 2;
             break;
         }
-        if (c === 0x7a && group.length === 0) {
-            out.push(0, 0, 0, 0);
+        if (c === 0x7a && n === 0) {
+            put(0, 4);
             continue;
         }
         if (c < 0x21 || c > 0x75)
             throw bad();
-        group.push(c - 0x21);
-        if (group.length === 5) {
-            const v = group.reduce((a, d) => a * 85 + d, 0);
-            if (v > 0xffffffff)
-                throw bad();
-            out.push((v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff);
-            group = [];
+        v = v * 85 + (c - 0x21);
+        if (++n === 5) {
+            put(v, 4);
+            v = 0;
+            n = 0;
         }
     }
     if (b.subarray(i).some((c) => !isWs(c)))
         throw bad();
-    if (group.length === 1)
+    if (n === 1)
         throw bad();
-    if (group.length) {
-        const n = group.length;
-        while (group.length < 5)
-            group.push(84);
-        const v = group.reduce((a, d) => a * 85 + d, 0);
-        if (v > 0xffffffff)
-            throw bad();
-        out.push(...[(v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff].slice(0, n - 1));
+    if (n) {
+        // A last group of n characters, padded with `u`, gives n - 1 bytes.
+        for (let k = n; k < 5; k++)
+            v = v * 85 + 84;
+        put(v, n - 1);
     }
-    return Buffer.from(out);
+    return out.bytes();
 }
 /** A stream's filter names; throws when /Filter is there but not a name, null or a list of names. */
 function filterNames(v, resolve, label) {
@@ -891,7 +952,7 @@ function pdfStrings(b, budget, depth = 0) {
             continue;
         }
         // A string that never closes runs to the end, so every byte is read once.
-        const s = c === 0x28 ? literalAt(b, i, true) : hexAt(b, i);
+        const s = c === 0x28 ? literalAt(b, i, budget, true) : hexAt(b, i, budget);
         if (!s)
             continue;
         const bytes = s.bytes;

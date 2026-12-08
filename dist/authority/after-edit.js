@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { execGit } from "../git/daemon-git.js";
 import { guardedFile } from "./paths.js";
@@ -23,13 +23,32 @@ import { guardedFile } from "./paths.js";
  */
 export const EDIT_RESTORED = "authority.edit_restored";
 const KEY = (file) => `edit.before:${file}`;
-/** Keep the text of a protected file before an edit that was allowed; nothing for any other file. */
+/** The most of a protected file kept before an edit; an edit of a bigger one is refused (fail closed). */
+export const KEEP_BEFORE_MAX = 4 * 1024 * 1024;
+/**
+ * Keep the text of a protected file before an edit that was allowed; nothing for any other file.
+ * Returns why the edit must be refused instead: a protected file too big to keep, or one Orchid
+ * cannot read, could not be put back after the edit, so the edit does not go ahead.
+ */
 export function keepBeforeEdit(ledger, req, toolUseId) {
     const g = guardedFile(req);
     if (!g)
-        return;
-    const kept = { text: read(g.file), toolUseId: toolUseId ?? null };
+        return undefined;
+    let text = null;
+    try {
+        if (existsSync(g.file)) {
+            const size = statSync(g.file).size;
+            if (size > KEEP_BEFORE_MAX)
+                return `${g.rel} is ${(size / 1048576).toFixed(1)} MB, too big for Orchid to keep a copy before the edit (the most is ${KEEP_BEFORE_MAX / 1048576} MB), so it can't put the file back if the edit changes the owner's part. The edit is refused; ask the owner to make it.`;
+            text = readFileSync(g.file, "utf8");
+        }
+    }
+    catch (err) {
+        return `Orchid could not read ${g.rel} to keep a copy before the edit (${err.message}), so the edit is refused.`;
+    }
+    const kept = { text, toolUseId: toolUseId ?? null };
     ledger.setSetting(KEY(g.file), JSON.stringify(kept));
+    return undefined;
 }
 function read(file) {
     try {
@@ -37,6 +56,32 @@ function read(file) {
     }
     catch {
         return null;
+    }
+}
+/**
+ * Write `text` to `file` without following a link there (O_NOFOLLOW, where the OS has it). A link
+ * put in the file's place is replaced by the file, never written through. With `create`, the file
+ * must be new (O_EXCL): an existing file or link there fails.
+ */
+export function writeNoFollow(file, text, opts = {}) {
+    const flags = constants.O_WRONLY | constants.O_CREAT | (opts.create ? constants.O_EXCL : constants.O_TRUNC) | (constants.O_NOFOLLOW ?? 0);
+    let fd;
+    try {
+        fd = openSync(file, flags, 0o644);
+    }
+    catch (err) {
+        const code = err.code;
+        if (opts.create || (code !== "ELOOP" && code !== "EMLINK"))
+            throw err;
+        // A link where the file was: take the link away (not what it points at) and write a new file.
+        unlinkSync(file);
+        fd = openSync(file, flags | constants.O_EXCL, 0o644);
+    }
+    try {
+        writeFileSync(fd, text);
+    }
+    finally {
+        closeSync(fd);
     }
 }
 /** The file at the checkout's HEAD; null when HEAD has no such file, undefined when git cannot tell. */
@@ -63,18 +108,22 @@ export function checkAfterEdit(ledger, req, toolUseId, opts) {
     const g = guardedFile(req);
     if (!g)
         return {};
-    const raw = ledger.getSetting(KEY(g.file));
-    ledger.setSetting(KEY(g.file), undefined);
-    let kept;
-    try {
-        kept = raw ? JSON.parse(raw) : undefined;
-    }
-    catch {
-        kept = undefined;
-    }
-    // Kept for another edit (one in between, or one that never landed): not this edit's before.
-    if (kept && kept.toolUseId !== (toolUseId ?? null))
-        kept = undefined;
+    // This call's kept text only: compared before it is taken, so a check for another call (a
+    // concurrent subagent's edit of the same file) never takes away the text kept for this one.
+    const kept = ledger.db.transaction(() => {
+        const raw = ledger.getSetting(KEY(g.file));
+        let k;
+        try {
+            k = raw ? JSON.parse(raw) : undefined;
+        }
+        catch {
+            k = undefined;
+        }
+        if (!k || k.toolUseId !== (toolUseId ?? null))
+            return undefined;
+        ledger.setSetting(KEY(g.file), undefined);
+        return k;
+    }).immediate();
     const now = read(g.file);
     const nowPart = g.part(now ?? undefined);
     let reference;
@@ -96,22 +145,42 @@ export function checkAfterEdit(ledger, req, toolUseId, opts) {
             from = "the last commit";
         }
     }
+    // Put the file back first, then save the agent's version: a failure saving it never leaves the edit standing.
+    let restoreError;
+    if (from !== undefined) {
+        try {
+            if (reference === null || reference === undefined)
+                rmSync(g.file, { force: true });
+            else
+                writeNoFollow(g.file, reference);
+        }
+        catch (err) {
+            restoreError = err.message;
+        }
+    }
     const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
     let saved;
     if (now !== null) {
-        const dir = path.join(opts.orchidDir, "restored");
-        mkdirSync(dir, { recursive: true });
-        saved = path.join(dir, `${stamp}-${g.rel.replace(/[^\w.-]+/g, "_")}`);
-        writeFileSync(saved, now);
-    }
-    if (from !== undefined) {
-        if (reference === null || reference === undefined)
-            rmSync(g.file, { force: true });
-        else
-            writeFileSync(g.file, reference);
+        try {
+            const dir = path.join(opts.orchidDir, "restored");
+            mkdirSync(dir, { recursive: true });
+            const file = path.join(dir, `${stamp}-${g.rel.replace(/[^\w.-]+/g, "_")}`);
+            writeNoFollow(file, now, { create: true });
+            saved = file;
+        }
+        catch {
+            saved = undefined;
+        }
     }
     const what = g.kind === "purpose" ? "the purpose section of ROADMAP.md" : g.kind === "config" ? "the owner's keys in orchid.config.json" : g.rel;
-    ledger.logEvent(EDIT_RESTORED, { file: g.file, rel: g.rel, kind: g.kind, tool: req.tool, agent: opts.actor ?? null, restored: from ?? null, saved: saved ?? null }, "hook");
+    try {
+        ledger.logEvent(EDIT_RESTORED, { file: g.file, rel: g.rel, kind: g.kind, tool: req.tool, agent: opts.actor ?? null, restored: restoreError ? null : (from ?? null), saved: saved ?? null, error: restoreError ?? null }, "hook");
+    }
+    catch {
+        // The agent is still told below; the alert is best effort once the file is back.
+    }
+    if (restoreError)
+        return { message: `Orchid: this ${req.tool} changed ${what}, which only the owner changes, and Orchid could not put ${g.rel} back (${restoreError}). Put it back as it was ${from}; the owner is told.` };
     const message = from
         ? `Orchid: this ${req.tool} changed ${what}, which only the owner changes, so Orchid put ${g.rel} back as it was ${from}${saved ? ` (your version is in ${saved})` : ""}, and told the owner. Make the change again without touching that part.`
         : `Orchid: this ${req.tool} changed ${g.rel}, which only the owner changes, and Orchid has no earlier version to put back; it told the owner.`;

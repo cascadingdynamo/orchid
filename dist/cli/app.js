@@ -1888,7 +1888,7 @@ export async function runCli(argv, deps) {
         const payload = raw.trim() ? JSON.parse(raw) : {};
         // The same hook can arrive twice: from the plugin and from settings.json, or from two
         // copies of the plugin. Only one may act (see pluginHookDuplicate).
-        if (opts.via === "plugin" && pluginHookDuplicate(name, projectPaths(deps.cwd, deps.env).root, deps.env, opts.pluginRoot))
+        if (opts.via === "plugin" && pluginHookDuplicate(name, projectPaths(deps.cwd, deps.env).root, deps.env, opts.pluginRoot, typeof payload.tool_name === "string" ? payload.tool_name : undefined))
             return;
         const p = open("hook");
         const result = handler(payload, { project: p, config: loadConfig(p.paths.root), env: deps.env });

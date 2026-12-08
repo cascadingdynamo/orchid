@@ -214,6 +214,7 @@ const ZIP_ENDS_MAX = 8;
  * and since tools differ on which record they use, every one found is read.
  */
 function zipEnds(data) {
+    // budget-exempt: offsets in the last 64 KB, so at most 65,557 of them.
     const out = [];
     for (let i = data.length - 22; i >= Math.max(0, data.length - 65_557); i--) {
         if (data.readUInt32LE(i) === 0x06054b50)
@@ -617,18 +618,21 @@ function problemIn(name, bytes, label, budget) {
             return `${e.name === name ? "The file's name" : `A file name in ${label}`} contains what looks like ${named}, so it is not shared. Rename it (and rotate the secret if it is real).`;
         if (e.name !== name && secretFile(e.name))
             return `${where} looks like it holds secrets (its name or folder), so it is not shared.`;
-        const text = e.data.toString("latin1");
-        const secret = secretIn(text);
+        // The secret patterns walk every byte: charged as work, the text once per buffer.
+        budget.work(e.data.length);
+        const secret = secretIn(budget.text(e.data));
         if (secret)
             return `${where} contains what looks like ${secret}, so it is not shared. Take it out (and rotate it if it is real).`;
         if (PAGE.test(e.name)) {
+            budget.work(3 * e.data.length);
             const ext = externalIn(e.data.toString("utf8"));
             if (ext)
                 return `${where} is not self-contained: it has ${ext}. Inline its styles, scripts and pictures so it works offline, then share it again.`;
         }
     }
     for (const layer of layers) {
-        const secret = secretIn(typeof layer === "string" ? layer : layer.toString("latin1"));
+        budget.work(layer.length);
+        const secret = secretIn(typeof layer === "string" ? layer : budget.text(layer));
         if (secret)
             return `${label} contains what looks like ${secret} outside the files in it (in a header, a comment, padding or bytes around them), so it is not shared. Take it out (and rotate it if it is real).`;
     }

@@ -1,3 +1,4 @@
+import { HOOK_EVENTS } from "./hook-set.js";
 import { execGit } from "../git/daemon-git.js";
 import { DASHBOARD_PORT_SETTING, dashboardPorts, targetsDashboard } from "./dashboard-guard.js";
 import { isMainPlace } from "../git/admin.js";
@@ -32,16 +33,7 @@ import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { AGENT_TAG_PATTERN, buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
-export const HOOK_EVENTS = {
-    "session-start": "SessionStart",
-    "session-end": "SessionEnd",
-    "pre-compact": "PreCompact",
-    "post-compact": "PostCompact",
-    "subagent-start": "SubagentStart",
-    "subagent-stop": "SubagentStop",
-    "pre-tool-use": "PreToolUse",
-    "post-tool-use": "PostToolUse",
-};
+export { HOOK_EVENTS };
 const OK = { exitCode: 0 };
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const SPAWN_TOOLS = new Set(["Agent", "Task"]);
@@ -463,8 +455,15 @@ export function withEditKept(pre) {
         catch {
             // Not Orchid's JSON: the edit goes ahead, so its file is kept.
         }
-        keepBeforeEdit(ctx.project.ledger, editRequest(payload, ctx), typeof payload.tool_use_id === "string" ? payload.tool_use_id : undefined);
-        return result;
+        // A protected file Orchid cannot keep could not be put back after the edit: refused (fail closed).
+        let cannotKeep;
+        try {
+            cannotKeep = keepBeforeEdit(ctx.project.ledger, editRequest(payload, ctx), typeof payload.tool_use_id === "string" ? payload.tool_use_id : undefined);
+        }
+        catch (err) {
+            cannotKeep = `Orchid could not keep a copy of this file before the edit (${err.message}), so the edit is refused.`;
+        }
+        return cannotKeep ? deny(cannotKeep) : result;
     };
 }
 /**
@@ -473,12 +472,19 @@ export function withEditKept(pre) {
  */
 export function postToolUseAll(payload, ctx) {
     if (EDIT_TOOLS.has(payload.tool_name ?? "")) {
-        const purpose = getPurpose(ctx.project.ledger);
-        const after = checkAfterEdit(ctx.project.ledger, editRequest(payload, ctx), typeof payload.tool_use_id === "string" ? payload.tool_use_id : undefined, {
-            orchidDir: ctx.project.paths.dir,
-            owner: purpose ? [purposeSection(purpose)] : [],
-            actor: payload.agent_id ?? payload.session_id,
-        });
+        let after;
+        try {
+            const purpose = getPurpose(ctx.project.ledger);
+            after = checkAfterEdit(ctx.project.ledger, editRequest(payload, ctx), typeof payload.tool_use_id === "string" ? payload.tool_use_id : undefined, {
+                orchidDir: ctx.project.paths.dir,
+                owner: purpose ? [purposeSection(purpose)] : [],
+                actor: payload.agent_id ?? payload.session_id,
+            });
+        }
+        catch (err) {
+            // A check that fails is never a pass: the agent is told to put the file back.
+            after = { message: `Orchid could not check this ${payload.tool_name} after it landed (${err.message}). If it touched a file only the owner changes (the purpose in ROADMAP.md, the owner's keys in orchid.config.json, a protected file), put that part back as it was.` };
+        }
         if (after.message)
             return { exitCode: 0, stdout: json({ decision: "block", reason: after.message, hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: after.message } }) };
         return OK;
