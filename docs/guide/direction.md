@@ -123,12 +123,13 @@ approval. #inbox gets a notice that needs no answer, naming the failure ("`npm t
 works until work on it starts. Naming a parent, or calling a task a fix (`--lane fix`), is not
 enough: a follow-up without that proof, for another goal, a new feature, unrelated upkeep or
 anything that widens the scope still waits for Promote. One red commit of a stream admits one
-follow-up, however many runs or tasks recorded it: a second task citing it waits, with "the
-failure on <commit> in stream <s> already admitted <task>". An admitted follow-up is worked in its
-parent's stream; one filed in another stream waits. Nothing is admitted while you are reviewing a
+follow-up, however many runs, tasks or streams recorded it: a second task citing it waits, with
+"the failure on <commit> already admitted <task>". One branch belongs to one open stream. An
+admitted follow-up is worked in its parent's stream; one filed in another stream waits. Nothing is admitted while you are reviewing a
 parent's follow-ups. The follow-up cap still pauses a parent that gathers too many. Admission and
 everything it records happen in one transaction, so it is all or nothing. Once admitted, a task's
-kind, milestone, roadmap section and stream are yours alone to change.
+kind, milestone, roadmap section and stream are yours alone to change; when Orchid plans it again
+after a revert or a regression, it leaves its stream and may start in a new one.
 
 ## The evidence rule
 

@@ -61,24 +61,47 @@ export function admittedLock(ledger: Ledger, taskId: string): string | undefined
 const EVIDENCE_CLAIM = (identity: string) => `admission.evidence:${identity}`;
 
 /**
- * Let the evidence `identities` (evidence.ts evidenceIdentity: a stream's red commit) admit
- * `taskId`, unless one already admitted another task: one piece of evidence admits at most one
- * follow-up (#286 D2: admission must not scale past its evidence). The claim is keyed to the
- * evidence, not to a run, so every run recording the same red commit is the same claim (#317).
- * Checked and claimed in one write transaction; inside fileTask's, it rolls back with the rest.
- * Returns why not, or undefined when the evidence is now the task's.
+ * Let the evidence `identities` (evidence.ts evidenceIdentity: a red commit) admit `taskId`,
+ * unless one already admitted another task: one piece of evidence admits at most one follow-up
+ * (#286 D2: admission must not scale past its evidence). The claim is keyed to the commit alone,
+ * never to a run or a stream, so every run recording the same red commit, under any task or stream
+ * label, is the same claim (#317). Checked and claimed in one write transaction; inside fileTask's,
+ * it rolls back with the rest. Returns why not, or undefined when the evidence is now the task's.
  */
 export function claimEvidence(ledger: Ledger, identities: string[], taskId: string): string | undefined {
   return ledger.transaction(() => {
     for (const id of identities) {
       const by = ledger.getSetting(EVIDENCE_CLAIM(id));
-      if (by && by !== taskId) {
-        const [stream, sha] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
-        return `the failure on ${sha.slice(0, 10)} in stream ${stream} already admitted ${by}`;
-      }
+      if (by && by !== taskId) return `the failure on ${id.slice(0, 10)} already admitted ${by}`;
     }
     for (const id of identities) ledger.setSetting(EVIDENCE_CLAIM(id), taskId);
     return undefined;
+  });
+}
+
+/**
+ * Why moving task `taskId` into stream `to` is the owner's, or undefined when anyone may. A task
+ * admitted to planned work keeps the stream it was admitted to (#286 D2, #317), but only while it
+ * has one: Orchid's own reopen after a revert or a regression (landed.ts, verify.ts) and Not now
+ * (not-now.ts) take it out of its stream, and the next stream it opens in is free to choose.
+ */
+export function streamLock(ledger: Ledger, taskId: string, to: string): string | undefined {
+  const t = ledger.getTask(taskId);
+  if (!t?.stream_id || t.stream_id === to) return undefined;
+  return admittedLock(ledger, taskId);
+}
+
+/**
+ * The one way an existing task is put in a stream (#317 class 5): `stream open --task` and
+ * `orchid next`'s adoption both come here, and a guard test holds that nothing else writes a task's
+ * stream but Orchid's own clears to none. Checked and written in one write transaction; when the
+ * stream is fixed (streamLock), `allow` is asked with the reason and throws to refuse.
+ */
+export function assignStream(ledger: Ledger, taskId: string, to: string, allow: (why: string) => void): Task {
+  return ledger.transaction(() => {
+    const why = streamLock(ledger, taskId, to);
+    if (why) allow(why);
+    return ledger.updateTask(taskId, { stream_id: to });
   });
 }
 

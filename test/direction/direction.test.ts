@@ -21,6 +21,7 @@ import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { Supervisor } from "../../src/supervisor/supervisor.js";
 import { FakeSessionProbe, git, tempRepo } from "../helpers.js";
 import { recordLanding } from "../../src/streams/work-state.js";
+import { afterRevertLanded, revertKey } from "../../src/streams/landed.js";
 import { testSupervisor } from "../test-supervisor.js";
 
 const OWNER = "owner-1";
@@ -222,12 +223,17 @@ describe("every task names what it serves", () => {
     // `ci sync --sha <any red sha>`: an old commit already on main, and a commit only in another stream.
     const onMain = (await ciSync(repo, ["--stream", "s1", "--sha", mainSha], on)).run!;
     const elsewhere = (await ciSync(repo, ["--stream", "s1", "--sha", other], on)).run!;
-    // The parent's own commit, but synced under stream s2 (the run's stream is not the parent's).
-    const underS2 = (await ciSync(repo, ["--stream", "s2", "--sha", sha], AGENT)).run!;
-    expect(underS2.stream_id).toBe("s2");
     // A red run that later passed on the same commit is flaky.
     const flakyRed = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!;
+    // Synced again under stream s2, the parent's own red commit is the same record, s1's (#317).
+    expect((await ciSync(repo, ["--stream", "s2", "--sha", sha], AGENT)).run).toBeUndefined();
     await ciSync(repo, ["--stream", "s1", "--sha", sha], on, forge("success"));
+    // A forge run of the parent's commit recorded under stream s2 (an older ledger): not the parent's stream.
+    const l0 = ledgerOf(repo);
+    const underS2 = l0.startRun({ stream_id: "s2", kind: "ci", command: "github checks on other", cwd: repo, commit_sha: sha, clean: true });
+    markForgeRun(l0, underS2, sha);
+    l0.finishRun(underS2.id, 1, 0);
+    l0.close();
     for (const [id, run] of [["G1", onMain], ["G2", elsewhere], ["G3", underS2], ["G4", flakyRed]] as const) {
       await orchid(repo, ["task", "add", id, "Fix it", "--serves", `bug:run:${run.id}`], on);
     }
@@ -313,13 +319,13 @@ describe("every task names what it serves", () => {
     expect(first.err).toContain("X1 is planned work");
     const second = await orchid(repo, ["task", "add", "X2", "Rewrite the auth layer", "--serves", `bug:run:${red.id}`], on);
     expect(second.err).toContain(`X2 waits in Next release until the owner promotes it.`);
-    expect(second.err).toContain(`the failure on ${sha.slice(0, 10)} in stream s1 already admitted X1`);
+    expect(second.err).toContain(`the failure on ${sha.slice(0, 10)} already admitted X1`);
     // A bug class whose proving hit is that same run is the same evidence.
     const l0 = ledgerOf(repo);
     const hit = recordBug(l0, { ...DEFAULT_CONFIG }, { text: "Error: boom\n    at parse (src/parse.ts:1:1)", kind: "test", source: "orchid-run", task_id: "P1", run_id: red.id, report: false }) as { bug: { id: number } };
     l0.close();
     const third = await orchid(repo, ["task", "add", "X3", "Add telemetry", "--serves", `bug:bug#${hit.bug.id}`], on);
-    expect(third.err).toContain(`the failure on ${sha.slice(0, 10)} in stream s1 already admitted X1`);
+    expect(third.err).toContain(`the failure on ${sha.slice(0, 10)} already admitted X1`);
     const l = ledgerOf(repo);
     expect(l.getTask("X1")).toMatchObject({ status: "planned", milestone: "M3" });
     for (const id of ["X2", "X3"]) expect(l.getTask(id), id).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
@@ -347,7 +353,7 @@ describe("every task names what it serves", () => {
     const first = await orchid(repo, ["task", "add", "X1", "Fix the red CI", "--serves", `bug:run:${a.id}`], on);
     expect(first.err).toContain("X1 is planned work");
     const second = await orchid(repo, ["task", "add", "X2", "Unrelated feature", "--serves", `bug:run:${twin.id}`], { ...AGENT, ORCHID_TASK_ID: "P2" });
-    expect(second.err).toContain(`the failure on ${sha.slice(0, 10)} in stream s1 already admitted X1`);
+    expect(second.err).toContain(`the failure on ${sha.slice(0, 10)} already admitted X1`);
     const l = ledgerOf(repo);
     expect(l.getTask("X2")).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
     expect(l.listEvents({ kind: "task.admitted" }).map((e) => e.payload.task)).toEqual(["X1"]);
@@ -397,6 +403,78 @@ describe("every task names what it serves", () => {
     l = ledgerOf(repo);
     expect(l.getStream("s9")).toBeUndefined();
     expect(l.getTask("S1")).toMatchObject({ stream_id: "s1" });
+    l.close();
+  });
+
+  it("claims a red commit once, whatever stream label it is synced under: relabelling the stream does not split it (#286 D2, #317)", async () => {
+    const { repo, sha, on } = await parentInStream();
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ followUpCap: 100 }));
+    const red = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!;
+    expect((await orchid(repo, ["task", "add", "X1", "Fix the red CI", "--serves", `bug:run:${red.id}`], on)).err).toContain("X1 is planned work");
+    // The reviewer's repro: a second stream on the same branch, with P1 (not admitted) moved into it.
+    const twin = await orchid(repo, ["stream", "open", "s1b", "--branch", "orchid/s1", "--task", "P1"], on);
+    expect(twin.code).not.toBe(0);
+    expect(twin.err).toContain("Branch orchid/s1 is stream s1's; one branch belongs to one stream.");
+    let l = ledgerOf(repo);
+    expect(l.getStream("s1b")).toBeUndefined();
+    expect(l.getTask("P1")).toMatchObject({ stream_id: "s1" });
+    l.close();
+    // A second stream on another branch that holds the same commit: the red commit is still one record.
+    git(repo, "branch", "orchid/s1b", "orchid/s1");
+    expect((await orchid(repo, ["stream", "open", "s1b", "--branch", "orchid/s1b", "--task", "P1"], on)).code).toBe(0);
+    const again = await ciSync(repo, ["--stream", "s1b", "--sha", sha], on);
+    expect(again.run).toBeUndefined();
+    expect(again.err).toContain(`already recorded as run #${red.id} in stream s1`);
+    // Even a forge run recorded under the new label (an older ledger) is the same claim: X1 has it.
+    l = ledgerOf(repo);
+    const relabelled = l.startRun({ task_id: "P1", stream_id: "s1b", kind: "ci", command: `github checks on ${sha.slice(0, 10)}`, cwd: repo, commit_sha: sha, clean: true });
+    markForgeRun(l, relabelled, sha);
+    l.finishRun(relabelled.id, 1, 0);
+    l.close();
+    const second = await orchid(repo, ["task", "add", "X2", "Unrelated feature", "--serves", `bug:run:${relabelled.id}`], on);
+    expect(second.err).toContain(`Not admitted: the failure on ${sha.slice(0, 10)} already admitted X1`);
+    // ...and the old run, from s1, is not P1's stream's any more.
+    const third = await orchid(repo, ["task", "add", "X3", "Another", "--serves", `bug:run:${red.id}`], on);
+    expect(third.err).toContain(`run ${red.id} is not from stream s1b`);
+    l = ledgerOf(repo);
+    for (const id of ["X2", "X3"]) expect(l.getTask(id), id).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
+    expect(l.listEvents({ kind: "task.admitted" }).map((e) => e.payload.task)).toEqual(["X1"]);
+    l.close();
+  });
+
+  it("lets an admitted task reopened by a revert start a new stream: next offers it, stream open takes it, and it is fixed there again (#286 D2, #317)", async () => {
+    const { repo, sha, on } = await parentInStream();
+    const red = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!;
+    expect((await orchid(repo, ["task", "add", "X1", "Fix the red CI", "--serves", `bug:run:${red.id}`], on)).err).toContain("X1 is planned work");
+    // s1 lands with X1 done, then a revert of it lands: Orchid plans X1 again, out of s1.
+    let l = ledgerOf(repo);
+    for (const id of ["P1", "X1"]) l.updateTask(id, { status: "done" });
+    l.updateStream("s1", { status: "merged" });
+    l.addStream({ id: "r1", branch: "orchid/revert-s1" });
+    l.setSetting(revertKey("r1"), JSON.stringify({ of: "s1", pr: 7, url: "https://example.test/pr/7" }));
+    expect(afterRevertLanded(l, "r1").sort()).toEqual(["P1", "X1"]);
+    expect(l.getTask("X1")).toMatchObject({ status: "planned", stream_id: null });
+    // Planned again and ready (its plan was approved before); P1 waits, so X1 is next.
+    l.updateTask("X1", { status: "ready" });
+    l.updateTask("P1", { status: "inbox" });
+    l.updateStream("r1", { status: "merged" });
+    l.close();
+    const next = await orchid(repo, ["next"], AGENT);
+    expect(next.out).toMatch(/Open a \w+ stream for X1/);
+    const opened = await orchid(repo, ["stream", "open", "s3", "--branch", "orchid/s3", "--task", "X1"], AGENT);
+    expect(opened.err).toBe("");
+    expect(opened.code).toBe(0);
+    l = ledgerOf(repo);
+    expect(l.getTask("X1")).toMatchObject({ stream_id: "s3" });
+    l.close();
+    // next moves on: X1 is s3's work now, not a stream to open again.
+    expect((await orchid(repo, ["next"], AGENT)).out).toMatch(/Continue stream s3 with X1/);
+    // And in its new stream it is fixed again: moving it is the owner's.
+    const moved = await orchid(repo, ["stream", "open", "s4", "--task", "X1"], AGENT);
+    expect(moved.err).toMatch(/Refused: X1's stream is fixed, since it was admitted to planned work/);
+    l = ledgerOf(repo);
+    expect(l.getStream("s4")).toBeUndefined();
+    expect(l.getTask("X1")).toMatchObject({ stream_id: "s3" });
     l.close();
   });
 

@@ -144,6 +144,7 @@ describe("specs", () => {
   it("the plan digest ignores a pure file-path list change, but counts prose under Files or Test plan and new headings (#286 D3)", () => {
     const HIGH = BASE.replace("## Risk\nlow", "## Risk\nhigh: it changes who can sign releases.") + SPEC;
     const departs = (text: string) => departsFrom(planDigest(HIGH, DEFAULT_CONFIG), text, DEFAULT_CONFIG);
+    const same = (line: string) => isConfiguredTestLine(line, DEFAULT_CONFIG);
     // Adding or removing bare path lines, in any list style, and whitespace: the same plan.
     expect(departs(HIGH.replace("## Files\nexport.js", "## Files\nexport.js\nsrc/format.js\n- `lib/csv/quote.ts`\n*   test/export.test.js"))).toBe(false);
     expect(departs(HIGH.replace("## Files\nexport.js\n", "## Files\n"))).toBe(false);
@@ -153,6 +154,16 @@ describe("specs", () => {
     expect(departs(HIGH.replace("## Files\nexport.js", "## Files\nexport.js — and rewrite the key store"))).toBe(true);
     expect(departs(HIGH.replace("node --test", "node --test\nAlso ships key rotation to every user."))).toBe(true);
     expect(departs(HIGH.replace("## Files\nexport.js", "## Files\nEverything."))).toBe(true);
+    // Prose shaped as a path is plan text under Files too: one rule with a test command's path argument (#317 class 5).
+    for (const prose of ["also/rewrite/the/session/store", "- `rotate/every/key`", "delete.everything.now"]) {
+      expect(departs(HIGH.replace("## Files\nexport.js", `## Files\nexport.js\n${prose}`)), prose).toBe(true);
+      expect(same(`npm test -- ${prose.replace(/^- |`/g, "")}`), prose).toBe(false);
+    }
+    // ...while file names and project paths stay paths in both.
+    for (const file of ["README.md", "docs/guide/operations.md", "src/ledger/spec.ts", "web/**"]) {
+      expect(departs(HIGH.replace("## Files\nexport.js", `## Files\nexport.js\n- \`${file}\``)), file).toBe(false);
+    }
+    expect(same("npm test -- docs/guide/operations.md")).toBe(true);
     expect(departs(HIGH.replace("CSV export.", "CSV export.\n### Test plan\nRotate every key and delete the old ones."))).toBe(true);
   });
 

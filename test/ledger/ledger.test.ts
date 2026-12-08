@@ -133,3 +133,28 @@ describe("transactions", () => {
     expect(ledger.listEvents()).toHaveLength(0);
   });
 });
+
+describe("streams", () => {
+  it("gives one branch to one live stream; a merged or dropped stream's branch is free again (#317)", () => {
+    const ledger = memory();
+    ledger.addStream({ id: "s1", branch: "orchid/s1" });
+    expect(() => ledger.addStream({ id: "s1b", branch: "orchid/s1" })).toThrow("Branch orchid/s1 is stream s1's; one branch belongs to one stream.");
+    expect(ledger.getStream("s1b")).toBeUndefined();
+    // Moving a stream onto another's branch is refused the same way; streams without a branch never clash.
+    ledger.addStream({ id: "s2", branch: "orchid/s2" });
+    expect(() => ledger.updateStream("s2", { branch: "orchid/s1" })).toThrow("is stream s1's");
+    ledger.addStream({ id: "n1" });
+    ledger.addStream({ id: "n2" });
+    // Once s1 is merged, its branch name may be used again, but s1 cannot come back to life on it.
+    ledger.updateStream("s1", { status: "merged" });
+    ledger.addStream({ id: "s3", branch: "orchid/s1" });
+    expect(() => ledger.updateStream("s1", { status: "open" })).toThrow("Branch orchid/s1 is stream s3's");
+    expect(ledger.getStream("s1")!.status).toBe("merged");
+  });
+
+  it("looks up runs on a commit through an index, not a scan of every run (#317)", () => {
+    const ledger = memory();
+    const plan = ledger.db.prepare("EXPLAIN QUERY PLAN SELECT * FROM runs WHERE commit_sha = ? ORDER BY id").all("a".repeat(40)) as { detail: string }[];
+    expect(plan.map((r) => r.detail).join(" ")).toMatch(/USING INDEX runs_commit/);
+  });
+});

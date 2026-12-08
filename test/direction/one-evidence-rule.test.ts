@@ -104,7 +104,58 @@ describe("an admission is written in one place, in one transaction (#286 D2, #31
     expect(using(/\bclaimEvidence\(/)).toEqual(["direction/record.ts", "direction/serves.ts"]);
     expect(using(/\badmitAgentTask\(/)).toEqual(["direction/admit.ts", "direction/serves.ts"]);
     expect(using(/\bfileTask\(/)).toEqual(["cli/app.ts", "direction/admit.ts"]);
-    // ...and fileTask does all of it inside one ledger transaction.
-    expect(body(text("direction/admit.ts"), "fileTask")).toMatch(/^[^{]*\{\s*return ledger\.transaction\(\(\) => \{/);
+    // ...and fileTask does all of it inside one ledger transaction, after a look with git outside it:
+    // git's answers are kept and sealed before the transaction, so git never runs under the lock.
+    expect(body(text("direction/admit.ts"), "fileTask")).toMatch(/const ctx = rememberGit\(input\.ctx\);[\s\S]*judge\(true\);\s*ctx\.git\.sealed = true;\s*return ledger\.transaction\(\(\) => \{/);
+  });
+});
+
+/** Each `updateTask(...)` call in `source`, with its arguments, parentheses balanced. */
+function updateTaskCalls(source: string): string[] {
+  const calls: string[] = [];
+  for (const m of source.matchAll(/\bupdateTask\(/g)) {
+    let depth = 0;
+    let i = m.index! + "updateTask".length;
+    for (; i < source.length; i++) {
+      if (source[i] === "(") depth++;
+      else if (source[i] === ")" && --depth === 0) break;
+    }
+    calls.push(source.slice(m.index!, i + 1));
+  }
+  return calls;
+}
+
+describe("a task's stream is set in one place (#286 D2, #317 class 5)", () => {
+  /**
+   * Orchid's own bookkeeping, which takes a task out of its stream (to none), never into another:
+   * a landed revert and a regression on main plan it again in a new stream, and Not now parks it.
+   */
+  const CLEARS: Record<string, string> = {
+    "streams/landed.ts": "afterRevertLanded: a revert landed, so the reverted work is planned again, out of its merged stream",
+    "streams/verify.ts": "reopenForRegression: CI on main failed in the task's test, so it is planned again, out of its landed stream",
+    "direction/not-now.ts": "notNow: the owner stopped the stream, so its open tasks go back to the inbox",
+  };
+
+  it("writes every task's stream through assignStream, which asks streamLock; only Orchid's own clears to none are exempt", () => {
+    const writers: string[] = [];
+    for (const f of files(SRC)) {
+      if (rel(f) === "ledger/ledger.ts") continue;
+      for (const call of updateTaskCalls(readFileSync(f, "utf8"))) {
+        if (!/\bstream_id\b/.test(call)) continue;
+        writers.push(rel(f));
+        if (rel(f) === "direction/record.ts") continue;
+        expect(CLEARS[rel(f)], `${rel(f)} writes a task's stream outside assignStream: ${call}`).toBeDefined();
+        expect(call, `${rel(f)} may only clear a task's stream`).toMatch(/\bstream_id: null\b/);
+      }
+    }
+    expect([...new Set(writers)].sort()).toEqual(["direction/record.ts", ...Object.keys(CLEARS)].sort());
+    // The one write in record.ts is assignStream's, after streamLock in the same transaction.
+    const record = text("direction/record.ts");
+    expect(updateTaskCalls(record).filter((c) => /stream_id/.test(c))).toHaveLength(1);
+    expect(body(record, "assignStream")).toMatch(/ledger\.transaction\(\(\) => \{\s*const why = streamLock\([\s\S]*updateTask\(taskId, \{ stream_id: to \}\)/);
+    // No raw SQL writes a task's stream either.
+    expect(files(SRC).filter((f) => /UPDATE tasks SET[^"`]*stream_id/.test(readFileSync(f, "utf8"))).map(rel)).toEqual([]);
+    // And the CLI's paths (stream open --task, next's adoption) call it.
+    expect([...text("cli/app.ts").matchAll(/\bassignStream\(/g)]).toHaveLength(2);
   });
 });

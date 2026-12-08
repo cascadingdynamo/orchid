@@ -34,6 +34,34 @@ import { baseHead, remoteOf, type baseOf } from "../streams/landed.js";
 export interface EvidenceContext {
   root: string;
   config: Parameters<typeof baseOf>[0] & Parameters<typeof remoteOf>[0];
+  /** Git's answers, kept (rememberGit): asked before a write lock is taken, then read inside it. */
+  git?: GitAnswers;
+}
+
+/**
+ * Git's answers to the rule's questions, kept so the rule can run again inside a write transaction
+ * without running git while the ledger's write lock is held (admit.ts fileTask). Once `sealed`, a
+ * question not asked before is answered "cannot tell", which proves nothing: the facts changed
+ * between the two runs, and the task waits for the owner rather than holding the lock across git.
+ */
+export interface GitAnswers {
+  answers: Map<string, unknown>;
+  sealed: boolean;
+}
+
+/** `ctx` with a fresh store of git's answers (GitAnswers). */
+export function rememberGit(ctx: EvidenceContext): EvidenceContext & { git: GitAnswers } {
+  return { ...ctx, git: { answers: new Map(), sealed: false } };
+}
+
+function askGit<T>(ctx: EvidenceContext, key: string, ask: () => T, cannotTell: T): T {
+  const kept = ctx.git;
+  if (!kept) return ask();
+  if (kept.answers.has(key)) return kept.answers.get(key) as T;
+  if (kept.sealed) return cannotTell;
+  const answer = ask();
+  kept.answers.set(key, answer);
+  return answer;
 }
 
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -68,9 +96,16 @@ export function isForgeRun(ledger: Ledger, r: Pick<Run, "id" | "kind" | "commit_
   return r.kind === "ci" && !!r.commit_sha && forgeMark(ledger, r.id)?.sha === r.commit_sha;
 }
 
-function isAncestor(cwd: string, sha: string, ref: string): boolean | undefined {
-  const r = spawnGit(["-C", cwd, "merge-base", "--is-ancestor", sha, ref], { stdio: "ignore" });
-  return r.status === 0 ? true : r.status === 1 ? false : undefined;
+function isAncestor(ctx: EvidenceContext, cwd: string, sha: string, ref: string): boolean | undefined {
+  return askGit(
+    ctx,
+    `ancestor\0${cwd}\0${sha}\0${ref}`,
+    () => {
+      const r = spawnGit(["-C", cwd, "merge-base", "--is-ancestor", sha, ref], { stdio: "ignore" });
+      return r.status === 0 ? true : r.status === 1 ? false : undefined;
+    },
+    undefined,
+  );
 }
 
 /**
@@ -80,15 +115,15 @@ function isAncestor(cwd: string, sha: string, ref: string): boolean | undefined 
 function onStreamBranch(ctx: EvidenceContext, ledger: Ledger, streamId: string, sha: string): boolean {
   const stream = ledger.getStream(streamId);
   if (!stream?.branch) return false;
-  if (isAncestor(ctx.root, sha, `refs/heads/${stream.branch}`)) return true;
-  if (isAncestor(ctx.root, sha, `refs/remotes/${remoteOf(ctx.config)}/${stream.branch}`)) return true;
-  return !!stream.worktree && isAncestor(stream.worktree, sha, `refs/heads/${stream.branch}`) === true;
+  if (isAncestor(ctx, ctx.root, sha, `refs/heads/${stream.branch}`)) return true;
+  if (isAncestor(ctx, ctx.root, sha, `refs/remotes/${remoteOf(ctx.config)}/${stream.branch}`)) return true;
+  return !!stream.worktree && isAncestor(ctx, stream.worktree, sha, `refs/heads/${stream.branch}`) === true;
 }
 
 /** Whether `sha` is on the default branch already; yes when this checkout cannot tell, so an unknown base proves nothing. */
 function onBase(ctx: EvidenceContext, sha: string): boolean {
-  const base = baseHead(ctx.root, ctx.config);
-  return !base || isAncestor(ctx.root, sha, base) !== false;
+  const base = askGit(ctx, "base", () => baseHead(ctx.root, ctx.config), undefined);
+  return !base || isAncestor(ctx, ctx.root, sha, base) !== false;
 }
 
 /**
@@ -108,17 +143,18 @@ export function whyNotEvidence(ledger: Ledger, ctx: EvidenceContext, r: Run, str
 }
 
 /**
- * What a proving run is evidence of: the red commit of a stream, `<stream>:<commit>`. Every run
- * with the same identity is the same evidence, whichever task or sync recorded it (#317: one red
- * commit synced as no task, as P1 and as P2 made three runs). Admission claims this, never a run id.
+ * What a proving run is evidence of: its red commit. Every run on the same commit is the same
+ * evidence, whichever task, sync or stream recorded it (#317: one red commit synced as no task, as
+ * P1 and as P2 made three runs; relabelled under a second stream it made two claims). Admission
+ * claims this, never a run id; that the run's stream is the parent's is checked by whyNotEvidence.
  */
-export function evidenceIdentity(r: Pick<Run, "stream_id" | "commit_sha">): string {
-  return `${r.stream_id ?? ""}:${r.commit_sha ?? ""}`;
+export function evidenceIdentity(r: Pick<Run, "commit_sha">): string {
+  return r.commit_sha ?? "";
 }
 
-/** The forge runs `orchid ci sync` recorded on `sha` for stream `stream`, under any task, oldest first. */
-export function forgeRunsOn(ledger: Ledger, stream: string | null | undefined, sha: string): Run[] {
-  return ledger.runsOnCommit(sha).filter((r) => (r.stream_id ?? null) === (stream ?? null) && isForgeRun(ledger, r));
+/** The forge runs `orchid ci sync` recorded on `sha`, under any task or stream, oldest first. */
+export function forgeRunsOn(ledger: Ledger, sha: string): Run[] {
+  return ledger.runsOnCommit(sha).filter((r) => isForgeRun(ledger, r));
 }
 
 /** A failed run for people: "CI failed on 1a2b3c4 (run #42)", or "`npm test` failed on ..." for any other run. */

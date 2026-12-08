@@ -93,8 +93,7 @@ work because its kind was worked out after admission; and `task kind` could turn
 into a feature. So:
 
 - one piece of evidence admits at most one follow-up. A later task citing the same run (or a bug
-  class proved by it) waits in the inbox with "the failure on <commit> in stream <s> already
-  admitted <task>";
+  class proved by it) waits in the inbox with "the failure on <commit> already admitted <task>";
 - nothing is admitted while the parent's follow-up review (the cap question) is open;
 - `task add` works out everything admission reads (the kind included) before it asks, in one place;
 - what admission read (kind, serves, parent) and what it set or derives from (milestone, roadmap
@@ -123,6 +122,35 @@ with no event. So:
   without `--serves`;
 - an admitted follow-up is worked in its parent's stream: one filed in another stream waits for
   Promote, and one filed in none goes to the parent's. The stream is frozen with the other facts.
+
+Amended after the sixth review (#317): the evidence identity still named the stream, so it could be
+split by relabelling. Two streams could share one branch: with a second stream on the parent's
+branch and the parent (not itself admitted) moved into it, `ci sync --stream <second>` recorded the
+same red commit again under the new label, and it admitted a second task. And freezing the stream
+broke Orchid's own reopen: a landed revert or a regression on main plans the task again with no
+stream, after which `stream open --task` refused it as a move, and `orchid next` offered the same
+task forever. So:
+
+- the evidence is the red commit alone (evidence.ts `evidenceIdentity`), and the claim is
+  `admission.evidence:<commit>`; `ci sync` records a red forge answer once per commit, under any
+  task or stream, and says where it is already recorded. That the run's stream is the parent's
+  stays the evidence rule's own check (`whyNotEvidence`);
+- one branch belongs to one live stream (ledger.ts `addStream` and `updateStream`, in their own
+  transactions): a stream on a branch another open stream holds is refused, so no work has two
+  streams' labels. Nothing needed a shared branch; a merged or dropped stream's branch is free;
+- the stream is frozen only while the task has one (record.ts `streamLock`): Orchid's own clears
+  (landed.ts after a revert, verify.ts on a regression, not-now.ts) take it out, and the next
+  stream it opens in is free, then frozen again. Every assignment of an existing task's stream
+  goes through record.ts `assignStream` (`stream open --task`, and `orchid next`'s adoption, which
+  skipped the check before); a guard test holds that every other `stream_id` write is one of
+  those clears, to none;
+- `fileTask` judges the evidence with git before it takes the write lock, keeping git's answers,
+  then judges again and claims inside the transaction from them; a git question the first look did
+  not ask is answered "cannot tell", so git never runs while the lock is held and a change in
+  between only makes the task wait. `stream open` adds the stream and assigns its tasks in one
+  transaction. `ledger.runsOnCommit` reads an index (migration `runs-commit-index`);
+- the path rule is one: a `## Files` line counts as a bare path only if it is not prose shaped as
+  a path (spec.ts `proseAsPath`, the rule a test command's path argument already used).
 
 ## Amended 2026-12-08: a goal is accepted with its listed tasks (#286 D1)
 

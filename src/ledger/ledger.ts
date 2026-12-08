@@ -796,6 +796,7 @@ export class Ledger {
     assertOneOf(status, STREAM_STATUSES, "stream status");
     return this.db.transaction(() => {
       if (this.getStream(input.id)) throw new Error(`Stream ${input.id} already exists`);
+      if (status !== "merged" && status !== "dropped") this.requireOwnBranch(input.id, input.branch);
       const ts = this.ts();
       this.db
         .prepare(
@@ -832,6 +833,8 @@ export class Ledger {
         if (JSON.stringify(before[field as keyof Stream]) !== JSON.stringify(value)) changes[field] = value;
       }
       if (Object.keys(changes).length === 0) return before;
+      const status = (changes.status as string | undefined) ?? before.status;
+      if (("branch" in changes || "status" in changes) && status !== "merged" && status !== "dropped") this.requireOwnBranch(id, (changes.branch as string | null | undefined) ?? before.branch);
       const params: Record<string, unknown> = { ...changes, updated_at: this.ts(), id };
       for (const f of ["owned_paths", "depends_on"]) if (params[f]) params[f] = JSON.stringify(params[f]);
       const sets = Object.keys(changes).map((f) => `${f} = @${f}`);
@@ -839,6 +842,19 @@ export class Ledger {
       this.event("stream.updated", { id, to: changes });
       return this.getStream(id)!;
     })();
+  }
+
+  /**
+   * One branch belongs to one live stream (#317): two streams on one branch would make one piece of
+   * work two streams' (its runs, its evidence, its landing). A merged or dropped stream's branch is
+   * free again. Asked inside addStream's and updateStream's own transactions.
+   */
+  private requireOwnBranch(id: string, branch: string | null | undefined): void {
+    if (!branch) return;
+    const holder = this.db
+      .prepare("SELECT id FROM streams WHERE branch = ? AND id != ? AND status NOT IN ('merged', 'dropped') LIMIT 1")
+      .get(branch, id) as { id: string } | undefined;
+    if (holder) throw new Error(`Branch ${branch} is stream ${holder.id}'s; one branch belongs to one stream. Use another branch, or work in stream ${holder.id}.`);
   }
 
   getStream(id: string): Stream | undefined {
