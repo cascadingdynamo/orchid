@@ -12,7 +12,7 @@ import { restrictedTier } from "../../src/supervisor/restricted.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { isEditable } from "../../src/hooks/handlers.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
-import { addWorktree, FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+import { addWorktree, bashPath, FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 
 // #117: the daemon's own state under .orchid/ (backup.git, run/, staging/, mirrors, the ledger,
 // the lock) is written by no agent through the Edit tools, not only through the shell.
@@ -145,7 +145,7 @@ describe("no caller normalises a path before its links are read", () => {
     const sh = (cmd: string) => shellAuthorityProblem(cmd, { kind: "orchestrator", root: repo, cwd: repo });
     expect(sh("echo '{}' > .orchid/plans/cl/../settings.json")).toMatch(/settings/);
     expect(sh("cp /tmp/f .orchid/plans/cl/../settings.json")).toMatch(/settings/);
-    expect(sh(`echo x > ${repo}/.orchid/plans/cl/../settings.json`)).toMatch(/settings/);
+    expect(sh(`echo x > ${bashPath(repo)}/.orchid/plans/cl/../settings.json`)).toMatch(/settings/);
   });
 
   it("the shell check: no agent makes a link under .orchid/", () => {
@@ -154,7 +154,7 @@ describe("no caller normalises a path before its links are read", () => {
     const sh = (cmd: string, kind: "orchestrator" | "worker" = "orchestrator") => shellAuthorityProblem(cmd, { kind, root: repo, cwd: repo });
     expect(sh("ln -s ../../.claude/x .orchid/plans/cl")).toMatch(/link under \.orchid/);
     expect(sh("ln -s ../src .orchid/plans/")).toBeDefined();
-    expect(sh(`ln -sf /etc ${repo}/.orchid/streams/s`)).toMatch(/link under \.orchid/);
+    expect(sh(`ln -sf /etc ${bashPath(repo)}/.orchid/streams/s`)).toMatch(/link under \.orchid/);
     expect(sh("ln -s a docs/b")).toBeUndefined();
   });
 
@@ -341,7 +341,7 @@ describe("no hard-linked copy of a folder holding protected files (#117 review)"
     expect(sh("cp -rl ./ docs/snap")).toMatch(/hard-links/);
     expect(sh("cp -al . /tmp/snap")).toMatch(/hard-links/);
     expect(sh("cp -al .claude /tmp/snap")).toMatch(/hard-links/);
-    expect(sh(`cp -al ${path.dirname(repo)} /tmp/snap`)).toMatch(/hard-links/);
+    expect(sh(`cp -al ${bashPath(path.dirname(repo))} /tmp/snap`)).toMatch(/hard-links/);
     expect(sh("cp -al src snap")).toBeUndefined();
   });
 });

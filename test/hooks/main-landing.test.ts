@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { parseShell } from "../../src/shell/shell.js";
 import { expandPath } from "../../src/shell/walk.js";
 import { landsOnBase, runsStreamMerge, UNRESOLVED } from "../../src/streams/landing.js";
-import { addWorktree, git, tempDir, tempRepo } from "../helpers.js";
+import { addWorktree, bashPath, git, tempDir, tempRepo } from "../helpers.js";
 
 /** The pre-tool-use hook refuses local landings on main where streams land through PRs (#45). */
 
@@ -44,8 +44,8 @@ describe("refusing local landings on main", () => {
     for (const [cwd, command] of [
       [repo, "git merge feat/parser"],
       [repo, "git merge --no-ff -m 'land it' feat/parser"],
-      [wt, `cd ${repo} && git merge feat/parser`],
-      [wt, `git -C ${repo} merge feat/parser`],
+      [wt, `cd ${bashPath(repo)} && git merge feat/parser`],
+      [wt, `git -C ${bashPath(repo)} merge feat/parser`],
       [wt, "git push origin main"],
       [wt, "git push origin HEAD:main"],
       [wt, "git push -f origin feat/parser:refs/heads/main"],
@@ -89,7 +89,7 @@ describe("refusing local landings on main", () => {
     const wt = addWorktree(repo, "x");
     expect(landsOnBase("git merge feat/x", repo, "main", "origin")).toBe("git merge feat/x");
     expect(landsOnBase("git merge main", wt, "main", "origin")).toBeUndefined();
-    expect(landsOnBase(`npm test && cd ${repo} && git merge feat/x`, wt, "main", "origin")).toBe("git merge feat/x");
+    expect(landsOnBase(`npm test && cd ${bashPath(repo)} && git merge feat/x`, wt, "main", "origin")).toBe("git merge feat/x");
     expect(landsOnBase("git push origin --delete main", wt, "main", "origin")).toBe("git push origin --delete main");
     expect(landsOnBase("git push origin --delete feat/x", wt, "main", "origin")).toBeUndefined();
     expect(landsOnBase("git push origin v1:refs/heads/trunk", wt, "trunk", "origin")).toBe("git push origin v1:refs/heads/trunk");
@@ -133,26 +133,26 @@ describe("refusing local landings on main", () => {
     const wt = addWorktree(repo, "x");
     git(repo, "config", "alias.m", "merge");
     const refused = [
-      `orchid run build --task X -- git -C ${repo} merge feat/x`,
+      `orchid run build --task X -- git -C ${bashPath(repo)} merge feat/x`,
       "orchid run build --task X -- git push origin HEAD:main",
       "npm run orchid -- run build -- git push origin main",
-      `sh -c "git -C ${repo} merge feat/x"`,
-      `bash -lc 'cd ${repo} && git merge feat/x'`,
+      `sh -c "git -C ${bashPath(repo)} merge feat/x"`,
+      `bash -lc 'cd ${bashPath(repo)} && git merge feat/x'`,
       `eval "git push origin main"`,
-      `env git -C ${repo} merge feat/x`,
+      `env git -C ${bashPath(repo)} merge feat/x`,
       "env -u ORCHID_ROLE FOO=1 git push origin main",
       "command git push origin main",
       "timeout 60 git push origin main",
       "nohup git push origin main",
       "/usr/bin/git push origin main",
-      `(cd ${repo}; git merge feat/x)`,
+      `(cd ${bashPath(repo)}; git merge feat/x)`,
       "{ git push origin main; }",
       "git \\\npush origin main",
       "git -c alias.p=push p origin HEAD:main",
       `GIT_DIR=${repo}/.git git merge feat/x`,
-      `git --git-dir=${repo}/.git --work-tree=${repo} merge feat/x`,
-      `git --work-tree ${repo} --git-dir ${repo}/.git merge feat/x`,
-      `git -C ${repo} m feat/x`,
+      `git --git-dir=${bashPath(repo)}/.git --work-tree=${bashPath(repo)} merge feat/x`,
+      `git --work-tree ${bashPath(repo)} --git-dir ${bashPath(repo)}/.git merge feat/x`,
+      `git -C ${bashPath(repo)} m feat/x`,
       "echo $(git push origin main)",
     ];
     for (const command of refused) expect(landsOnBase(command, wt, "main", "origin"), command).toBeDefined();
@@ -294,11 +294,11 @@ describe("refusing local landings on main", () => {
     const repo = repoWithCi();
     const wt = addWorktree(repo, "parser");
     const scratch = tempRepo();
-    expect((await bash(repo, wt, `cd ${scratch} && git merge feat/x`)).decision).toBeUndefined();
-    expect((await bash(repo, repo, `git -C ${scratch} push origin main`)).decision).toBeUndefined();
+    expect((await bash(repo, wt, `cd ${bashPath(scratch)} && git merge feat/x`)).decision).toBeUndefined();
+    expect((await bash(repo, repo, `git -C ${bashPath(scratch)} push origin main`)).decision).toBeUndefined();
     expect((await bash(repo, scratch, "git push origin main")).decision).toBeUndefined();
-    expect((await bash(repo, scratch, `cd ${repo} && git merge feat/parser`)).decision).toBe("deny");
-    expect((await bash(repo, scratch, `git -C ${wt} push origin HEAD:main`)).decision).toBe("deny");
+    expect((await bash(repo, scratch, `cd ${bashPath(repo)} && git merge feat/parser`)).decision).toBe("deny");
+    expect((await bash(repo, scratch, `git -C ${bashPath(wt)} push origin HEAD:main`)).decision).toBe("deny");
   });
 
   it("AC4: on main, merging FETCH_HEAD is a sync only after fetching main's upstream branch; so is branch -f main origin/main", () => {

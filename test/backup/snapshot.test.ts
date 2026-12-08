@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { backupNow, latestSnapshot, pruneBackups, restoreFiles, restoreRef, savedTips, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
-import { addWorktree, git, tempRepo } from "../helpers.js";
+import { addWorktree, bashPath, git, tempRepo } from "../helpers.js";
 
 describe("worktree snapshots (the layer that does not depend on reading the command)", () => {
   it("brings back an uncommitted file deleted by node -e, which no command check can see", () => {
@@ -71,8 +71,11 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     const evil = path.join(wt, "evil-gitdir");
     mkdirSync(evil);
     writeFileSync(path.join(evil, "HEAD"), "ref: refs/heads/feat/w5\n");
-    writeFileSync(path.join(evil, "config"), `[core]\n\tfsmonitor = touch ${path.join(wt, "PWNED")}\n`);
-    writeFileSync(path.join(wt, ".git"), `gitdir: ${evil}\n`);
+    writeFileSync(path.join(evil, "config"), `[core]\n\tfsmonitor = touch ${bashPath(path.join(wt, "PWNED"))}\n`);
+    // Replaced, not overwritten: Git for Windows marks .git hidden, and Windows refuses to open a
+    // hidden file for overwriting (EPERM).
+    rmSync(path.join(wt, ".git"));
+    writeFileSync(path.join(wt, ".git"), `gitdir: ${bashPath(evil)}\n`);
     backupNow(repo, wt);
     expect(existsSync(path.join(wt, "PWNED"))).toBe(false);
   });

@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { destructiveCommand, gitWorkState, type WorkState } from "../../src/authority/index.js";
 import { backupNow, snapshotChanges } from "../../src/backup/index.js";
-import { addWorktree, git, tempRepo } from "../helpers.js";
+import { addWorktree, bashPath, git, tempRepo } from "../helpers.js";
 
 const root = "/p/proj";
 const wt = "/p/proj-worktrees/w1";
@@ -24,11 +24,11 @@ describe("destructive commands: permanent deletion", () => {
     expect(worker("rm -rf /tmp/scratch")).toBeUndefined();
   });
   it("never deletes the project, the worktree itself, git's files or anything outside", () => {
-    expect(worker(`rm -rf ${root}`)).toMatchObject({ class: "never" });
+    expect(worker(`rm -rf ${bashPath(root)}`)).toMatchObject({ class: "never" });
     expect(worker("rm -rf .")).toMatchObject({ class: "never" });
     expect(worker("rm .git")).toMatchObject({ class: "never" });
     expect(worker("rm -rf /home/someone/Documents")).toMatchObject({ class: "never" });
-    expect(orchestrator(`rm -rf ${root}`)).toMatchObject({ class: "never" });
+    expect(orchestrator(`rm -rf ${bashPath(root)}`)).toMatchObject({ class: "never" });
     expect(worker("git worktree remove .")).toMatchObject({ class: "never" });
   });
   it("keeps the archive flow for tracked files of the main checkout", () => {
@@ -47,7 +47,7 @@ describe("destructive commands: permanent deletion", () => {
   it("reads through sh -c and git -C", () => {
     const s = state({ changed: [{ path: "a.txt", status: "A" }] });
     expect(worker("sh -c 'rm a.txt'", s)).toMatchObject({ class: "ask" });
-    expect(worker(`git -C ${wt} clean -f`, s)).toMatchObject({ class: "ask" });
+    expect(worker(`git -C ${bashPath(wt)} clean -f`, s)).toMatchObject({ class: "ask" });
   });
 });
 

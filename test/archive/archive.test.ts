@@ -7,7 +7,7 @@ import { DEFAULT_CONFIG, gateMode, type OrchidConfig } from "../../src/config.js
 import { preToolUse } from "../../src/hooks/handlers.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { streamSandbox, wrapCommand } from "../../src/sandbox/sandbox.js";
-import { FakeSessionProbe, git, tempRepo } from "../helpers.js";
+import { bashPath, FakeSessionProbe, git, tempRepo } from "../helpers.js";
 
 function repoWith(files: Record<string, string>) {
   const repo = tempRepo();
@@ -51,7 +51,7 @@ describe("archive, never delete", () => {
     // Read as bash reads it: quotes, cd, subshells and sh -c.
     expect(deletedByCommand("cd src && rm 'a.ts'", repo, repo)).toEqual(["src/a.ts"]);
     expect(deletedByCommand("(cd src) && rm a.ts", repo, repo)).toEqual([]);
-    expect(deletedByCommand(`sh -c "git -C ${repo} rm src/a.ts"`, "/", repo)).toEqual(["src/a.ts"]);
+    expect(deletedByCommand(`sh -c "git -C ${bashPath(repo)} rm src/a.ts"`, "/", repo)).toEqual(["src/a.ts"]);
     expect(gateMode({ ...DEFAULT_CONFIG, enforcement: "warn" }, "delete")).toBe("block");
 
     const p = new Project(projectPaths(repo, {}), new FakeSessionProbe());

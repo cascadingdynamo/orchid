@@ -73,3 +73,20 @@ export function selfChecked(ledger: Ledger, task: string): void {
   const mode = (n: number) => ({ text: `failure ${n}`, proof: `test ${n}` });
   recordSelfCheck(ledger, task, { doneWhen: [], failureModes: [mode(1), mode(2), mode(3)], docPromises: [] }, "test");
 }
+
+/**
+ * `p` written as a word in a bash command line. Agents' commands are bash on every OS (Git for
+ * Windows' bash on Windows), and bash reads an unquoted `\` as an escape, so a Windows path is
+ * written with `/` (C:/Users/...), which Git Bash and Windows both take.
+ */
+export function bashPath(p: string): string {
+  return process.platform === "win32" ? p.replace(/\\/g, "/") : p;
+}
+
+/**
+ * Orchid's CLI from source, as a child process: node runs tsx's own entry, because
+ * node_modules/.bin/tsx is a .cmd file on Windows, which only a shell can start.
+ */
+export function orchidSourceArgs(...argv: string[]): [string, string[]] {
+  return [process.execPath, [path.resolve("node_modules/tsx/dist/cli.mjs"), path.resolve("src/cli/main.ts"), ...argv]];
+}
