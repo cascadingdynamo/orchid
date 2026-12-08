@@ -3,7 +3,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * Guard (#226 round 10): every agent session starts without CDPATH. The permission checks read a
+ * Guard (#226 round 10): every agent session starts without CDPATH, and (round 11) without
+ * POSIXLY_CORRECT, which makes GNU programs stop reading options at the first operand (`grep foo
+ * a.md -e ~/.netrc` would read ~/.netrc as a file), where the read-only checks read GNU's own order. The permission checks read a
  * bare `cd src` as the folder src here (src/shell/walk.ts); CDPATH would send it to any folder it
  * lists, where those checks cannot follow. So every environment Orchid builds for a session, the
  * orchestrator's and each worker's, removes it. This reads the source, not one call: a new place
@@ -32,9 +34,11 @@ function balanced(text: string, open: number): string {
   return text.slice(open);
 }
 
-const REMOVES = /\bCDPATH:\s*undefined\b/;
+/** The variables every session's environment removes. */
+const REMOVED = ["CDPATH", "POSIXLY_CORRECT"];
+const REMOVES = { test: (text: string) => REMOVED.every((name) => new RegExp(`\\b${name}:\\s*undefined\\b`).test(text)) };
 
-describe("every agent session starts without CDPATH (#226 round 10)", () => {
+describe("every agent session starts without CDPATH or POSIXLY_CORRECT (#226 rounds 10 and 11)", () => {
   const files = sources(SRC).map((file) => ({ file: path.relative(SRC, file), text: readFileSync(file, "utf8") }));
 
   it("each session start removes it, in its own env or in the builder it calls", () => {
@@ -49,7 +53,7 @@ describe("every agent session starts without CDPATH (#226 round 10)", () => {
         const call = balanced(text, m.index! + m[0].length - 1);
         const env = /\benv:\s*(\w+)\(/.exec(call);
         const builder = env ? builders.get(env[1]!) : undefined;
-        expect(REMOVES.test(call) || (builder !== undefined && REMOVES.test(builder)), `${file}: a session started without removing CDPATH`).toBe(true);
+        expect(REMOVES.test(call) || (builder !== undefined && REMOVES.test(builder)), `${file}: a session started without removing ${REMOVED.join(" and ")}`).toBe(true);
       }
     }
     // Not vacuous: the orchestrator's start is found.
@@ -65,7 +69,7 @@ describe("every agent session starts without CDPATH (#226 round 10)", () => {
           if (text[open] === "}") depth++;
           else if (text[open] === "{" && depth-- === 0) break;
         }
-        expect(REMOVES.test(balanced(text, open)), `${file}: a supervised session's env keeps CDPATH`).toBe(true);
+        expect(REMOVES.test(balanced(text, open)), `${file}: a supervised session's env keeps ${REMOVED.join(" or ")}`).toBe(true);
       }
     }
   });

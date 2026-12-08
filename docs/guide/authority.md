@@ -229,7 +229,8 @@ How the list of your logins and Orchid's folder is matched against what an agent
   cannot follow: `cd nonexist; cat ../../.netrc` and `cd src; cat x` are refused, `cd src && cat
   x` runs. So does a `cd` that may not run at all: after `||` (`true || cd src && cat x` skips the
   cd), negated by `!`, in an `if`, `while` or `until` condition or body, in a loop (which may run
-  it again from where it left off), and after `eval` or `source`. The refusal says Orchid cannot
+  it again from where it left off), after `eval` or `source`, and after a function definition,
+  `trap`, `alias` or `enable`, which change what a later command does. The refusal says Orchid cannot
   tell which folder the command runs in, and suggests joining the cd with `&&`. `cd`'s options are
   read up to `--`; `cd` with no folder, or only `--`, is your home folder (`cd --; cat .netrc` is refused).
 - CDPATH sends a bare folder name (`cd src`, not `./src`, `../src` or `/x`) to any folder it lists.
@@ -237,6 +238,13 @@ How the list of your logins and Orchid's folder is matched against what an agent
   that starts one), and Claude Code's shell snapshot does not export it, so `cd src` is the folder
   `src` in every mode. In a command that names CDPATH, a bare name counts as a folder Orchid
   cannot follow ([Configured readers refuse irregular forms](../decisions/2026-12-08-configured-readers-refuse-irregular-forms.md)).
+  POSIXLY_CORRECT is removed the same way: it makes GNU grep read `grep foo a.md -e ~/.netrc`'s
+  ~/.netrc as a file. `orchid doctor` warns when your shell makes `cd` a function (zoxide, rvm).
+- A word is judged by what bash may make of it (src/shell/glob.ts `mayStartWith`): `*`, `?x`,
+  `[@]x` and `{@x,y}` may all become `@x`, which bsdtar reads as an archive, so in a tar command
+  they are refused with the advice to write `./*` instead of `*`. A word that may become an option
+  (`*` with a file named `-R` there) is refused for every program whose options Orchid reads (tar,
+  cp, rsync, grep, find, sort, git ...), with the same advice; `cat *.md` still runs.
 - An unquoted `$"..."` (a translated string) and a `$` before a line break are expansions,
   refused like `$HOME`: bash fills in their text when it runs.
 - An option that moves a program to another folder moves its relative words too: git's `-C`
@@ -284,7 +292,8 @@ How the list of your logins and Orchid's folder is matched against what an agent
   in a tar or bsdtar command is refused, wherever it stands. The refusal says such a command may
   reach anything, including your logins, not that it found one. Extracting, listing or adding to
   an archive with `tar` or `bsdtar` (its x, t, r and u modes: `tar -xzf a.tgz`, `tar -tvf a.tgz`)
-  asks you first, saying tar may read a list of names from the archive. git diff shows a link as the path it holds. The
+  asks you first: on macOS and Windows, tar can treat a crafted archive as a list of files to copy,
+  from anywhere on your computer. git diff shows a link as the path it holds. The
   Grep tool runs rg with `--no-follow`.
 - `tar` is GNU tar on most Linux systems and bsdtar on macOS and Windows, and Orchid cannot see
   which runs. So `tar` is read both ways: an option passes only when both allow it, and a

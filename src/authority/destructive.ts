@@ -23,6 +23,9 @@ import { tryReal } from "./real-path.js";
 
 export type DestructiveKind = "delete" | "discard" | "history";
 
+/** What a destructive command does, as the owner's question says it (src/authority/approval.ts): one wording for every caller. */
+export const destructiveRisk = (kind: DestructiveKind) => (kind === "history" ? "rewrites or deletes git history" : kind === "discard" ? "throws away uncommitted work" : "deletes work for good");
+
 export type DestructiveVerdict =
   | { class: "never"; kind: DestructiveKind; problem: string }
   /** Tracked files in the main checkout: the archive flow (src/archive). */

@@ -50,6 +50,111 @@ export function unmarked(source: string, chars: string, from = 0): number {
   return -1;
 }
 
+/**
+ * The characters that, unmarked in a glob source, make bash rewrite the word: a glob (`*`, `?`,
+ * `[`), a brace (`{`), a parameter or command substitution or `$'...'` (`$`, a backtick), and `~`.
+ */
+const EXPANDS = "*?[{$`~";
+
+/**
+ * THE ONE CHECK of a word's text for a security decision (#226 round 11, #317 class 1): whether
+ * ANY word bash may make of `source` (a glob source; a plain string is read as one whose every
+ * character is unmarked) could start with `prefix`. Braces are expanded first (BRACE_CAP; past it,
+ * yes), and each alternative read left to right: a marked (quoted) character, or an unmarked one
+ * that expands nothing, must equal the prefix's next character; an unmarked glob, `$` or backtick
+ * before the prefix is matched may make any text, so the answer is yes. A leading `~` makes a home
+ * folder (`~`, `~name`, `~+`, `~-`), which is absolute, or is left as written: it may start with
+ * `/`, a drive (`C:`) or `~`, never with `-` or `@`. `*`, `?spec`, `[@]spec`, `{@spec,a.md}`,
+ * `$(echo @spec)` and `$'\x40spec'` all may start with `@`; `./*`, `dir/*`, `{a,b}/x` and `~/x`
+ * cannot. It only ever says no where bash cannot make the prefix: a check that refuses on yes may
+ * only over-refuse. A guard test (test/shell/word-text-guard.test.ts) fails when a check in
+ * src/shell or src/supervisor reads a word's text another way without a reason.
+ */
+export function mayStartWith(source: string, prefix: string): boolean {
+  const alts = braceWords(source);
+  if (alts === undefined) return true;
+  return alts.some((alt) => {
+    let k = 0;
+    for (let i = 0; i < alt.length && k < prefix.length; i++) {
+      let c = alt[i]!;
+      if (c === LIT) {
+        c = alt[++i] ?? "";
+        if (c !== prefix[k]) return false;
+      } else if (c === "~" && i === 0) return /^[/\\~A-Za-z]/.test(prefix.slice(k));
+      // A `{` left after brace expansion is text; a `~` past the start is text; a `[` with no `]` after it is text.
+      else if (c !== "~" && c !== "{" && (c !== "[" || alt.includes("]", i + 1)) && EXPANDS.includes(c)) return true;
+      else if (c !== prefix[k]) return false;
+      k++;
+    }
+    return k >= prefix.length;
+  });
+}
+
+/**
+ * Whether bash may rewrite the word `source` into other text: it holds an unmarked glob, brace, `$`,
+ * backtick or `~` (EXPANDS). A `[` counts only with a `]` after it, as in bash, so `[` and `[[` as
+ * commands are themselves.
+ */
+export function mayExpand(source: string): boolean {
+  for (let at = unmarked(source, EXPANDS); at >= 0; at = unmarked(source, EXPANDS, at + 1)) {
+    if (source[at] !== "[" || source.includes("]", at + 1)) return true;
+  }
+  return false;
+}
+
+/** The most words one brace expression may expand to before a check refuses it rather than judge each. */
+export const BRACE_CAP = 64;
+
+/**
+ * The first brace expression in `w` that bash expands: [start, end, alternatives]. A sequence
+ * (`{1..9}`, `{a..z}`) is the glob `*`, since what it makes never holds a separator; a brace with
+ * neither is literal text, as in bash. `${` is a variable, not a brace.
+ */
+function firstBrace(w: string): [number, number, string[]] | undefined {
+  for (let i = 0; i < w.length; i++) {
+    // A character marked literal (a quoted `{`, src/shell/glob.ts) is no brace.
+    if (w[i] === LIT) {
+      i++;
+      continue;
+    }
+    if (w[i] !== "{" || (i > 0 && w[i - 1] === "$" && w[i - 2] !== LIT)) continue;
+    let depth = 0;
+    const cuts: number[] = [];
+    for (let j = i; j < w.length; j++) {
+      const c = w[j];
+      if (c === LIT) j++;
+      else if (c === "{") depth++;
+      else if (c === "}" && --depth === 0) {
+        const body = w.slice(i + 1, j);
+        if (cuts.length) {
+          const edges = [i, ...cuts, j];
+          return [i, j, edges.slice(1).map((e, k) => w.slice(edges[k]! + 1, e))];
+        }
+        if (/^(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(\.\.-?\d+)?$/.test(body)) return [i, j, ["*"]];
+        break;
+      } else if (c === "," && depth === 1) cuts.push(j);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Bash's brace expansion of a word (#226): `{,~/.ssh/}id_rsa` is `id_rsa` and `~/.ssh/id_rsa`.
+ * Undefined past BRACE_CAP words, for the caller to refuse.
+ */
+export function braceWords(word: string, cap = BRACE_CAP): string[] | undefined {
+  const out: string[] = [];
+  const todo = [word];
+  while (todo.length) {
+    const w = todo.pop()!;
+    const b = firstBrace(w);
+    if (!b) out.push(w);
+    else for (const alt of b[2]) todo.push(w.slice(0, b[0]) + alt + w.slice(b[1] + 1));
+    if (out.length + todo.length > cap) return undefined;
+  }
+  return out;
+}
+
 /** The most paths one word may expand to before a check counts it as reaching anywhere. */
 export const MATCH_CAP = 512;
 /** The most folders one word may read. */

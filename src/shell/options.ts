@@ -1,4 +1,5 @@
 import path from "node:path";
+import { globUnescape, mayExpand, mayStartWith, unmarked } from "./glob.js";
 
 /**
  * One reader of a program's options, shared by every check that asks what its arguments do (#226
@@ -115,7 +116,31 @@ export interface ReadOption {
   sure: boolean;
   /** zip's trailing `-` (`-y-`): the option is turned off. */
   negated?: boolean;
+  /**
+   * A word bash may rewrite into any option (round 11): `*`, `?x`, `{-h,a}`, `$X`, or `-*` (a file
+   * named `-L` matches). `could` holds the word as written; every check counts it as maybe any option.
+   */
+  expands?: boolean;
 }
+
+/**
+ * A word as the option reader takes it (round 11): its text after quote removal, and its glob source
+ * (src/shell/glob.ts), which says what bash may still rewrite. A plain string is read as a source
+ * with nothing quoted, so a quoted `*` counts as a glob there: callers that have the source pass it.
+ */
+export type OptionWord = string | { text: string; source: string };
+
+interface Item {
+  text: string;
+  source: string;
+}
+
+/** A word's text as the program gets it when bash leaves it as written. */
+export const optionText = (w: OptionWord) => (typeof w === "string" ? w : w.text);
+
+const item = (w: OptionWord): Item => (typeof w === "string" ? { text: w, source: w } : w);
+/** Letters only, nothing bash rewrites: the option reader's own words (an old-style bundle's options). */
+const plainItem = (text: string): Item => ({ text, source: text });
 
 const ZIP_FLAGS = [
   "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "c", "d", "db", "dc", "dd", "dg", "du", "dv", "D", "DF", "e", "F", "FF", "FI", "FS", "f",
@@ -439,12 +464,17 @@ export function optionTables(program: string): OptionTable[] {
  * of a program without old style, are returned as they are.
  */
 export function normalizeArgs(table: OptionTable | undefined, args: readonly string[]): string[] {
+  return normalize(table, args.map(item)).map((a) => a.text);
+}
+
+function normalize(table: OptionTable | undefined, args: readonly Item[]): Item[] {
   const first = args[0];
-  if (!table?.oldStyle || first === undefined || !/^[A-Za-z]+$/.test(first)) return [...args];
-  const out: string[] = [];
+  // The bundle is letters only, and nothing in it is rewritten by bash (mayExpand: a quoted `*` is a letter tar refuses).
+  if (!table?.oldStyle || first === undefined || !/^[A-Za-z]+$/.test(first.text) || mayExpand(first.source)) return [...args];
+  const out: Item[] = [];
   let next = 1;
-  for (const c of first) {
-    out.push(`-${c}`);
+  for (const c of first.text) {
+    out.push(plainItem(`-${c}`));
     if (table.valued.includes(c) && next < args.length) out.push(args[next++]!);
   }
   return [...out, ...args.slice(next)];
@@ -464,7 +494,7 @@ function longCandidates(given: string, table: OptionTable): string[] {
  * permute), up to `--`. bsdtar's `-W name[=value]` is read as `--name[=value]`, its value the next
  * word when the option takes one and none is attached. Undefined when the program has no table.
  */
-export function readOptions(program: string, rawArgs: readonly string[]): Reading | undefined {
+export function readOptions(program: string, rawArgs: readonly OptionWord[]): Reading | undefined {
   return readings(program, rawArgs)[0];
 }
 
@@ -480,28 +510,61 @@ export interface Reading {
  * (optionTables: two for `tar`), and, for a table that may stop at the first operand (positions),
  * stopping there, every later word an operand, as well as reading on (round 10). None without a table.
  */
-export function readings(program: string, rawArgs: readonly string[]): Reading[] {
+export function readings(program: string, rawArgs: readonly OptionWord[]): Reading[] {
+  const items = rawArgs.map(item);
   return optionTables(program).flatMap((table) => {
     const stops = table.positions === "both" ? [false, true] : [false];
-    return stops.map((stop) => ({ table, ...readBy(table, rawArgs, stop) }));
+    return stops.map((stop) => ({ table, ...readBy(table, items, stop) }));
   });
 }
 
-function readBy(table: OptionTable, rawArgs: readonly string[], stop: boolean): { options: ReadOption[]; operands: string[] } {
+/**
+ * Whether bash may turn a word that starts with a dash into another option than the one its text
+ * spells (round 11): it may when an expansion (mayExpand) comes before what names the option, which
+ * for a long option is the `=` (`--exclude=*.o` stays --exclude) and for a short bundle the first
+ * letter that takes a value (`-f*` stays -f; `-*` may be `-L`).
+ */
+function dashMayChange(table: OptionTable, a: Item): boolean {
+  const at = unmarked(a.source, "*?[{$`~");
+  if (at < 0) return false;
+  // The text before the first expansion, as bash leaves it.
+  const head = globUnescape(a.source.slice(0, at));
+  if (head.startsWith("--")) return !head.includes("=");
+  for (let j = 1; j < head.length; j++) {
+    const c = head[j]!;
+    if (table.valued.includes(c) || (table.optional ?? []).includes(c) || (table.list ?? []).includes(c)) return false;
+  }
+  return true;
+}
+
+function readBy(table: OptionTable, rawArgs: readonly Item[], stop: boolean): { options: ReadOption[]; operands: string[] } {
   const options: ReadOption[] = [];
   const operands: string[] = [];
   // Once an option could not be placed, nothing after it is sure: it may have taken a value.
   let doubt = false;
-  // tar's old-style first word is a bundle of letters; anything else there (`czfh:o.tgz`) is not
-  // placed, and is refused (round 10).
+  /** A word bash may rewrite into any option (round 11): maybe any option, and nothing after it is sure. */
+  const expanding = (a: Item) => {
+    doubt = true;
+    options.push({ could: [a.text], sure: false, expands: true });
+  };
+  // tar's old-style first word is a bundle of letters; anything else there (`czfh:o.tgz`, `*`) is not
+  // placed, and is refused (round 10). Its text decides only when bash leaves it as written.
   const first = rawArgs[0];
-  const irregular = table.oldStyle === true && first !== undefined && first !== "" && !first.startsWith("-") && !/^[A-Za-z]+$/.test(first);
+  const irregular =
+    table.oldStyle === true && first !== undefined && first.text !== "" && !mayStartWith(first.source, "-") && (!/^[A-Za-z]+$/.test(first.text) || mayExpand(first.source));
   if (irregular) {
     doubt = true;
-    options.push({ could: [first], sure: false });
+    options.push({ could: [first.text], sure: false, ...(mayExpand(first.source) ? { expands: true } : {}) });
   }
-  const args = irregular ? rawArgs.slice(1) : normalizeArgs(table, rawArgs);
+  const items = irregular ? rawArgs.slice(1) : normalize(table, rawArgs);
+  const args = items.map((a) => a.text);
   let i = 0;
+  /** The next word, taken as a value: one bash may split into more words, some of them options (`-f *`), counts as one too. */
+  const valueWord = (): string | undefined => {
+    const v = items[++i];
+    if (v !== undefined && mayExpand(v.source) && mayStartWith(v.source, "-")) expanding(v);
+    return v?.text;
+  };
   const shortKnown = (o: string) => table.valued.includes(o) || (table.optional ?? []).includes(o) || (table.list ?? []).includes(o) || (table.flags ? table.flags.includes(o) : true);
   /** A long option, `--name` or `--name=value`: its value attached, or the next word when it takes one. */
   const readLong = (a: string) => {
@@ -517,12 +580,20 @@ function readBy(table: OptionTable, rawArgs: readonly string[], stop: boolean): 
     if (could.length > 1) doubt = true;
     const takes = could.some((c) => table.longValued.includes(c));
     const list = could.some((c) => c === "--include" || c === "--exclude") && table === ZIP;
-    const value = eq >= 0 ? a.slice(eq + 1) : takes ? args[++i] : undefined;
+    const value = eq >= 0 ? a.slice(eq + 1) : takes ? valueWord() : undefined;
     options.push({ could, ...(value !== undefined ? { value } : {}), sure });
     if (list) doubt = true;
   };
-  for (; i < args.length; i++) {
+  for (; i < items.length; i++) {
     const a = args[i]!;
+    const word = items[i]!;
+    // The checks on a word's text below decide only for a word bash leaves as written (round 11):
+    // one that may become an option is maybe any option (mayStartWith, dashMayChange).
+    if (a.startsWith("-") ? dashMayChange(table, word) : mayStartWith(word.source, "-")) {
+      expanding(word);
+      operands.push(a);
+      continue;
+    }
     if (a === "--") {
       operands.push(...args.slice(i + 1));
       break;
@@ -552,7 +623,7 @@ function readBy(table: OptionTable, rawArgs: readonly string[], stop: boolean): 
             for (const c of a.slice(1)) options.push({ could: [`-${c}`], sure: false });
             break;
           }
-          const value = rest !== "" ? (table.twoLetter && rest.startsWith("=") ? rest.slice(1) : rest) : args[++i];
+          const value = rest !== "" ? (table.twoLetter && rest.startsWith("=") ? rest.slice(1) : rest) : valueWord();
           if (table.wLong && o === "W") {
             if (value === undefined) options.push({ could: ["-W"], sure: false });
             else readLong(`--${value}`);
@@ -586,14 +657,14 @@ function readBy(table: OptionTable, rawArgs: readonly string[], stop: boolean): 
   return { options, operands };
 }
 
-/** Whether any of `names` (`-h`, `--dereference`) may be given: a maybe counts (for an option that turns something dangerous on). */
-export function mayHave(program: string, args: readonly string[], names: readonly string[]): boolean {
-  return readings(program, args).some((read) => read.options.some((o) => o.could.some((c) => names.includes(c))));
+/** Whether any of `names` (`-h`, `--dereference`) may be given: a maybe counts (for an option that turns something dangerous on), a word bash may rewrite into any option too. */
+export function mayHave(program: string, args: readonly OptionWord[], names: readonly string[]): boolean {
+  return readings(program, args).some((read) => read.options.some((o) => o.expands || o.could.some((c) => names.includes(c))));
 }
 
-/** Whether a command may follow the links it finds, by any reading's own names for that (OptionTable.follows). */
-export function mayFollowLinks(program: string, args: readonly string[]): boolean {
-  return readings(program, args).some((read) => read.options.some((o) => o.could.some((c) => (read.table.follows ?? []).includes(c))));
+/** Whether a command may follow the links it finds, by any reading's own names for that (OptionTable.follows), or a word bash may rewrite into one. */
+export function mayFollowLinks(program: string, args: readonly OptionWord[]): boolean {
+  return readings(program, args).some((read) => read.options.some((o) => o.expands || o.could.some((c) => (read.table.follows ?? []).includes(c))));
 }
 
 /** The archive-reading modes of bsdtar: in each it reads an archive, which may be an mtree spec. */
@@ -606,20 +677,22 @@ const ARCHIVE_READS = ["-x", "-t", "-r", "-u", "--extract", "--list", "--append"
  * whose entries name files to read (`contents=~/.netrc`). The option or word, and which kind of list
  * it is, for the refusal; undefined when none does:
  * - `list`: an option that reads names from a list (tar -T, zip -@, rsync --files-from);
- * - `at`: a word that starts with `@` anywhere in a tar or bsdtar command (round 10). bsdtar reads
- *   one as an archive whenever it stands where bsdtar reads operands, and where that is depends on
- *   the grammar (it stops at the first operand), so every such word counts;
+ * - `at`: a word that may start with `@` anywhere in a tar or bsdtar command (round 10), as bash
+ *   expands it (round 11: `*`, `?spec`, `[@]spec` and `{@spec,a.md}` may each be `@spec`; mayStartWith).
+ *   bsdtar reads one as an archive whenever it stands where bsdtar reads operands, and where that is
+ *   depends on the grammar (it stops at the first operand), so every such word counts; `literal` says
+ *   whether the word as written starts with `@`, for the refusal's advice;
  * - `archive`: an x, t, r or u mode, where bsdtar reads the archive it is given.
  */
-export function namesFromList(program: string, args: readonly string[]): { what: string; kind: "list" | "at" | "archive" } | undefined {
+export function namesFromList(program: string, args: readonly OptionWord[]): { what: string; kind: "list" | "at" | "archive"; literal?: boolean } | undefined {
   const all = readings(program, args);
   for (const read of all) {
     const named = read.options.find((o) => o.could.some((c) => (read.table.namesFrom ?? []).includes(c)));
     if (named) return { what: named.could.find((c) => (read.table.namesFrom ?? []).includes(c))!, kind: "list" };
   }
   if (all.some((read) => read.table.readsArchives)) {
-    const at = args.find((w) => w.length > 1 && w.startsWith("@"));
-    if (at !== undefined) return { what: at, kind: "at" };
+    const at = args.map(item).find((w) => mayStartWith(w.source, "@"));
+    if (at !== undefined) return { what: at.text, kind: "at", literal: !mayExpand(at.source) };
   }
   for (const read of all) {
     if (!read.table.readsArchives) continue;
@@ -632,29 +705,42 @@ export function namesFromList(program: string, args: readonly string[]): { what:
 /**
  * Whether one of `names` is given for sure and not turned off (for an option that turns something
  * dangerous off, such as zip -y), and none of `cancels` may be given (zip -k, which stores what
- * links lead to whatever -y says).
+ * links lead to whatever -y says), nor a word bash may rewrite into one.
  */
-export function surelyHas(program: string, args: readonly string[], names: readonly string[], cancels: readonly string[] = []): boolean {
+export function surelyHas(program: string, args: readonly OptionWord[], names: readonly string[], cancels: readonly string[] = []): boolean {
   const all = readings(program, args);
   if (!all.length) return false;
   return all.every((read) => {
-    if (read.options.some((o) => o.could.some((c) => cancels.includes(c) || (o.negated && names.includes(c))))) return false;
+    if (read.options.some((o) => o.expands || o.could.some((c) => cancels.includes(c) || (o.negated && names.includes(c))))) return false;
     return read.options.some((o) => o.sure && !o.negated && o.could.length === 1 && names.includes(o.could[0]!));
   });
 }
 
 /**
- * The first option of a command that its program's allowlist (OptionTable.allowed) lacks, or that
- * may be one it lacks (an abbreviation that fits one, an option the reader cannot place), by its
- * canonical name (`-y-` for a negated zip option); undefined when every option is in it, or the
- * program has no allowlist.
+ * The first word of a command that bash may rewrite into an option (ReadOption.expands, round 11):
+ * `*`, `?x`, `-*`. Undefined when there is none, or the program has no table.
  */
-export function unallowedOption(program: string, args: readonly string[]): string | undefined {
+export function expandingOption(program: string, args: readonly OptionWord[]): string | undefined {
+  for (const read of readings(program, args)) {
+    const o = read.options.find((x) => x.expands);
+    if (o) return o.could[0];
+  }
+  return undefined;
+}
+
+/**
+ * The first option of a command that its program's allowlist (OptionTable.allowed) lacks, or that
+ * may be one it lacks (an abbreviation that fits one, an option the reader cannot place, a word
+ * bash may rewrite into any option), by its canonical name (`-y-` for a negated zip option);
+ * undefined when every option is in it, or the program has no allowlist.
+ */
+export function unallowedOption(program: string, args: readonly OptionWord[]): string | undefined {
   // `tar`: an option is allowed only when both readings allow it.
   for (const read of readings(program, args)) {
     const allowed = read.table.allowed;
     if (!allowed) continue;
     for (const o of read.options) {
+      if (o.expands) return o.could[0];
       const bad = o.could.find((c) => !allowed.includes(o.negated ? `${c}-` : c));
       if (bad !== undefined) return o.negated ? `${bad}-` : bad;
     }

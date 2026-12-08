@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { credentialPath } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission, pathHitInCommand, pathInCommand, type PermissionContext } from "../../src/supervisor/permissions.js";
-import { componentRegex, globMatches } from "../../src/shell/glob.js";
+import { componentRegex, globEscape, globMatches } from "../../src/shell/glob.js";
 import { readOptions, unallowedOption } from "../../src/shell/options.js";
 import { parseShell, type Command } from "../../src/shell/shell.js";
 import { tempDir } from "../helpers.js";
@@ -185,7 +185,8 @@ describe("the programs a configured list may run are read by an allowlist of the
       ["rsync", ["-a", "--no-perms", "src/", "out/"]],
       ["tree", ["-a", "-L", "2", "-I", "node_modules", "--dirsfirst", "src"]],
     ] as const) {
-      expect(unallowedOption(program, args), `${program} ${args.join(" ")}`).toBeUndefined();
+      // Each word as quoted (round 11): a plain string is read as unquoted, its `*` a glob.
+      expect(unallowedOption(program, args.map((a) => ({ text: a, source: globEscape(a) }))), `${program} ${args.join(" ")}`).toBeUndefined();
     }
   });
 

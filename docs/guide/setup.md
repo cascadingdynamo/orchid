@@ -21,6 +21,9 @@ On GitHub, doctor warns when the login Orchid uses is an admin of the repository
 a fine-grained token for that one repository ([A narrow GitHub token](github.md#a-narrow-github-token)).
 Doctor and setup also recommend `pools.test` from the machine's CPU threads and memory, with the reason
 ("8 CPU threads, 16 GB: 3 test slots"); it is a heuristic ([Tests and memory](quality.md#tests-and-memory)).
+Doctor reads the shell Claude Code gives agents (its newest shell snapshot) and warns when your
+startup files put a relative folder such as `.` on PATH, or make `cd` a function, as zoxide and rvm
+do ([Who may do what](authority.md)).
 
 Setup asks two questions about credit lines, with yes recommended: keep Claude Code's lines
 (Co-Authored-By, "Generated with Claude Code") in commits and PRs, and add a "via Orchid" line

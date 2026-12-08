@@ -654,6 +654,17 @@ export const READ_ONLY: Record<string, ReadOnly> = {
 
 export const READ_ONLY_NAMES = Object.keys(READ_ONLY);
 
+/**
+ * Whether some option of a read-only program changes what it reads or does (round 11): it has an
+ * argument check, recurses or follows links. Not for the `anyArgs` programs (cat, head, cut ...),
+ * whose every option was judged harmless: a word bash turns into one of their options reaches no
+ * further, so `cat *.md` needs no `./`.
+ */
+export function optionsMatter(name: string): boolean {
+  const r = Object.hasOwn(READ_ONLY, name) ? READ_ONLY[name]! : undefined;
+  return r !== undefined && (r.check !== anyArgs || r.recurses !== "never" || r.followsLinks !== undefined);
+}
+
 /** Undefined when `words` is a read-only program with safe arguments; else why not, or null when it is no read-only program. */
 export function readOnlyProblem(words: string[]): string | undefined | null {
   const check = Object.hasOwn(READ_ONLY, words[0] ?? "") ? READ_ONLY[words[0]!]!.check : undefined;

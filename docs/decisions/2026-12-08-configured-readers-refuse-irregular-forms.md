@@ -1,6 +1,6 @@
 ---
-description: The programs a configured list may run over whole folders (tar, zip, tree, cp, rsync) refuse irregular or platform-dependent option forms wholesale instead of modelling them; `tar` is read as GNU tar and bsdtar both, and every program that may stop reading options at the first operand is read both ways; no option that starts another program through a shell is allowed; the folder after a cd is known only when every path ran the same cds (#226 rounds 9 and 10).
-topic: protected paths credentials tar bsdtar zip tree rsync cp cd CDPATH option allowlist option position
+description: The programs a configured list may run over whole folders (tar, zip, tree, cp, rsync) refuse irregular or platform-dependent option forms wholesale instead of modelling them; `tar` is read as GNU tar and bsdtar both, and every program that may stop reading options at the first operand is read both ways; no option that starts another program through a shell is allowed; the folder after a cd is known only when every path ran the same cds; a check on a word's text asks what bash may expand it to (#226 rounds 9 to 11).
+topic: protected paths credentials tar bsdtar zip tree rsync cp cd CDPATH POSIXLY_CORRECT option allowlist option position glob expansion mayStartWith
 status: active
 areas: src/shell, src/supervisor
 ---
@@ -20,6 +20,10 @@ reading options at the first operand, so `bsdtar -cf o.tar src -X @a.md` reads `
 archive (an mtree spec naming `~/.netrc` copies it in); Apple's `cp -r` is `-RL`; and a `cd` that
 `||` may skip (`true || cd src && cat ../../.netrc`) left Orchid reading from src. This decision is
 class 1 of #317: the parser is a first filter that may only over-refuse.
+
+Round 11 found it one level further down: the word itself. The `@` check read the word as written,
+so `*`, `?spec`, `[@]spec` and `{@spec,a.md}`, which bash expands to `@spec`, passed, and real
+bsdtar 3.8.8 copied ~/.netrc into the archive from the mtree spec `@spec` named.
 
 ## The rule
 
@@ -82,6 +86,35 @@ than bash, and never throwing.
 - rsync (popt) drops a `=` after a short option (`-f=merge x`); its values are judged both with
   and without it.
 
+## Words bash expands (round 11)
+
+Every check on a command word's text for a security decision asks what bash may make of the word,
+through one helper: `mayStartWith(source, prefix)` in src/shell/glob.ts, on the word's glob source
+(its quoted characters marked). It says yes whenever any expansion could start with the prefix: a
+glob (`*`, `?`, a `[` with a `]` after it), a brace alternative, a parameter or command substitution,
+`$'...'` or a backtick before the prefix is matched. A leading `~` is a home folder, which is
+absolute, so it never starts with `-` or `@`. A guard test (test/shell/word-text-guard.test.ts) fails
+when a prefix test in src/shell or src/supervisor does not use the helper and is not listed with its
+reason.
+
+- tar and bsdtar: a word that may expand to `@...` is refused, with the advice to write `./*` instead
+  of `*`. `./*` and `dir/*` stay allowed. In zip the same word is refused (zip reads `@file` in a
+  -i/-x list as a file of patterns).
+- A word that may expand to an option (`*` with a file named `-L` or `--files0-from=x` there, `-*`,
+  `{-h,a}`) is refused for every program whose options Orchid reads: the option tables, git, and the
+  read-only programs with an option that matters (grep, rg, find, ls, du, wc, sort, sed, jq ...),
+  with the same `./` advice. cat, head, tail, cut and the others whose every option was judged
+  harmless keep `cat *.md`. A value bash may split into more words (`tar -cf * src`) counts too; an
+  expansion after an option's name (`--exclude=*.o`, `-f*`) changes only its value; after `--` such
+  names are files. The option reader marks such a word (`ReadOption.expands`) as maybe any option, so
+  `make *` moves to an unknown folder.
+- A wrapper (env, xargs, timeout ...) or shell whose words bash may rewrite is unknown to the walk,
+  and so is a command word bash may rewrite (`c?` with a file named cd there may be cd). Restricted
+  mode asks for a git read with such a word, and refuses a writer (cp, mv ...) with a word that may
+  become an option. `export *` and `unset $V` count as setting any variable (`ANY_VARIABLE`).
+- cp's destination is written, not read: a link-follow refusal names the source, and cp and rsync,
+  which read only their operands, are not judged as reading the folder they run in.
+
 ## Where a command runs after a cd
 
 The rule, written once (src/shell/walk.ts `PlaceRule`, used by every walk and by judgeBash's
@@ -96,7 +129,8 @@ redirect targets): the folder is known only when every path to a command ran the
   (`while`, `until`, `for`, `select`), which may run it again from where the last run left it.
   `a && cd x && cmd` and `(a || b) && cd x && cmd` keep x: every path to cmd ran the cd.
 - `eval` and `source` run commands in this shell that Orchid walks in a copy: after one, the
-  folder is unknown.
+  folder is unknown. So is it after a function definition, `trap`, `alias` or `enable` (round 11):
+  each changes what a later command does, which may be a cd Orchid does not see.
 - `cd`'s options are read up to `--`; no operand, or only `--`, is HOME; an option bash's cd does
   not take, or two operands, is unknown.
 
@@ -110,10 +144,27 @@ maybe setting it. A guard test (test/supervisor/session-env-cdpath.test.ts) read
 src that starts a session, and every environment that marks one supervised, and fails unless each
 removes CDPATH: #234's shared `sessionEnv` for per-worker sessions must remove it too.
 
+POSIXLY_CORRECT (round 11) makes GNU programs stop reading options at the first operand, so `grep
+foo a.md -e ~/.netrc` would read ~/.netrc as a file where the read-only checks read a pattern. Every
+session removes it as it removes CDPATH, and the same guard test checks both.
+
+`orchid doctor` also warns when the shell snapshot makes `cd`, `pushd` or `popd` a function (zoxide's
+`--cmd cd`, rvm): the walk follows bash's own cd. It reads the newest snapshot that is a regular file
+under 4 MiB (opened without waiting, so a FIFO never hangs it), `export`, `declare -x` and plain
+`PATH=` with their quoting (`$'...'` too), and counts `~` and `~/x` as absolute.
+
 ## Wording
 
 A refusal for a folder a program follows the links in, or a list of names Orchid cannot see, says
 it "may reach anything, including the owner's credentials", never that a credential was found.
+
+The owner's question for tar reading an archive (round 11) is plain: the command "may copy files
+from anywhere on this computer, such as your SSH keys, into the folder"; it "unpacks an archive"
+(or lists one, or adds files to one) "; on macOS and Windows, tar can treat a crafted archive as a
+list of files to copy"; and "Orchid can't see what the archive contains. Allow it only if you know
+where the archive came from." Every kind of question begins "<who> asks to run a command that
+<risk>.", so each `risk` is a verb phrase about the command; test/authority/approval-text.test.ts
+renders each kind's question and checks it reads as sentences without words such as mtree or operand.
 
 A refusal for a relative word read from a folder Orchid cannot follow names the command, not the
 word, which may be no path at all (round 10: `cd src; git status` was refused as naming

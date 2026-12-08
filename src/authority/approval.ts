@@ -43,7 +43,14 @@ export function approvalTag(a: Pick<ApprovalAsk, "command" | "cwd" | "agent">): 
   return `approval:${createHash("sha256").update(`${normalizeCommand(a.command)}\0${a.cwd}\0${a.agent}`).digest("hex").slice(0, 16)}`;
 }
 
-function questionText(a: ApprovalAsk): string {
+/**
+ * The owner's question for one command (round 11: it must read as plain sentences for every kind).
+ * Its first line is "<who> asks to run a command that <risk>.", so every `risk` is what the command
+ * does, said of it: a verb phrase ("rewrites or deletes git history", "may copy files from anywhere
+ * on this computer ..."), never a sentence with its own subject. test/authority/approval-text.test.ts
+ * renders each kind's question and checks it.
+ */
+export function approvalQuestionText(a: ApprovalAsk): string {
   return [
     `${a.agent === "orchestrator" ? "The orchestrator" : `Agent ${a.agent}`}${a.stream ? ` (stream ${a.stream})` : ""} asks to run a command that ${a.risk}.`,
     "",
@@ -78,7 +85,7 @@ export function requestApproval(ledger: Ledger, ask: ApprovalAsk): ApprovalState
   const question = ledger.askQuestion({
     agent_id: tag,
     subject: tag,
-    text: questionText(ask),
+    text: approvalQuestionText(ask),
     options: [ALLOW, DENY],
     recommend: ask.recommend,
     why: ask.why,
