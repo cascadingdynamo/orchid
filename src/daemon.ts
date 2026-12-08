@@ -255,10 +255,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       // Without Discord the terminal is the only place to see the orchestrator talk.
       if (!options.chat) supervisor.on({ text: (t) => log(`[${entry.name}] orchestrator: ${t}`) });
       // Main's head from the forge, verified before the orchestrator's place is made from it (#89).
-      const forge = options.forge ? options.forge(entry.root) : projectForge(entry.root, config);
-      if (forge) {
+      if (config.github?.repo || config.forge) {
         try {
-          await verifiedBase(entry.root, config, forge.pulls(), project.ledger);
+          const forge = options.forge ? options.forge(entry.root) : projectForge(entry.root, config);
+          if (forge) await verifiedBase(entry.root, config, forge.pulls(), project.ledger);
         } catch (err) {
           log(`[${entry.name}] could not verify main with the forge: ${(err as Error).message}`);
         }
