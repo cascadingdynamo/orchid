@@ -59,11 +59,18 @@ service whose output goes to the system journal, and agents can read the journal
 - `orchid dashboard --open` reads the link from `~/.config/orchid/dashboard-link`; when there is
   no live link it asks the running dashboard for a new one, then opens your browser. It prints
   nothing secret, and it refuses to run for an agent.
-- The link file is readable only by you (folder 0700, file 0600; on Windows it sits in your
-  private `%APPDATA%\orchid` folder) and holds one line. The dashboard writes it as it starts and
-  when asked, replacing the last one, and deletes it when the link is used, when it expires and when
-  Orchid stops. `~/.config/orchid` is closed to agents: the sandbox denies reading it, and
-  restricted mode and the Read tools refuse it ([What is enforced](authority.md#what-is-enforced)).
+- The link file is readable only by you and holds one line. It sits in Orchid's own folder:
+  `~/.config/orchid` (`$XDG_CONFIG_HOME/orchid` when that is set; `%APPDATA%\orchid` on Windows).
+  On Linux and macOS the folder is 0700 and the file 0600; on Windows Orchid sets both to your
+  account alone with `icacls` and stops with an error if it cannot. The dashboard writes the file
+  as it starts and when asked, replacing the last one, and deletes it when the link is used, when
+  it expires and when Orchid stops. Agents cannot read that folder wherever it is: the sandbox
+  denies reading it, and restricted mode and the Read tools refuse it
+  ([What is enforced](authority.md#what-is-enforced)).
+- On native Windows there is no sandbox: agents run in restricted mode, where Orchid refuses
+  their tool calls that name the folder, but any other program running as you can still read the
+  link file. The ACL keeps out other accounts only. Use WSL2 for the full sandbox
+  ([On native Windows](authority.md#on-native-windows)).
 - A link works once, within 10 minutes; Orchid swaps the code for a cookie (HttpOnly,
   SameSite=Strict) and takes you to the page without the code in the address. The session lasts
   12 hours at most and ends after 2 hours without use, or when Orchid restarts; then open the
@@ -74,8 +81,9 @@ service whose output goes to the system journal, and agents can read the journal
 `orchid setup` adds the app-menu entry on Linux
 (`~/.local/share/applications/orchid-dashboard.desktop`, with the Orchid icon); add it again any
 time with `orchid dashboard --install-launcher`. It runs Orchid with the full paths of node and
-Orchid, since an app menu often lacks your terminal's PATH. On macOS and Windows there is no
-app-menu entry yet: run `orchid dashboard --open`.
+Orchid, since an app menu often lacks your terminal's PATH. Agents cannot write the app-menu folder
+(`~/.local/share/applications`, or `$XDG_DATA_HOME/applications`), so none can change what the entry
+runs. On macOS and Windows there is no app-menu entry yet: run `orchid dashboard --open`.
 
 Without a session the page is read-only: the button is disabled and the footer says to open the
 dashboard from the app menu.

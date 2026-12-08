@@ -1,5 +1,6 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import path from "node:path";
 import { orchidUserDir } from "./user-paths.js";
 
@@ -51,22 +52,93 @@ export function writeEnvFile(file: string, values: Record<string, string | undef
   writePrivateFile(file, body);
 }
 
-/**
- * Write a file only you can read: the file 0600, its folder 0700 when this makes it, replaced whole. On Windows the
- * modes do little and the folder's ACL (under %APPDATA%, private to you) applies. The secrets file
- * and the dashboard's one-time link (src/dashboard-link.ts) are written this way.
- */
-export function writePrivateFile(file: string, body: string): void {
-  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  // A new file each time (written beside it, then renamed), so it is never readable by others, even for a moment.
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, body, { mode: 0o600 });
+/** What a program run without a shell left: its exit code and output. */
+export interface CommandResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+export interface PrivateFileOptions {
+  /** Default process.platform. */
+  platform?: NodeJS.Platform;
+  /** Runs a program without a shell (Windows: whoami, icacls). */
+  run?: (cmd: string, args: string[]) => CommandResult;
+  /** For %USERNAME% when whoami cannot say who you are. */
+  env?: NodeJS.ProcessEnv;
+}
+
+function runFile(cmd: string, args: string[]): CommandResult {
   try {
-    chmodSync(tmp, 0o600);
-  } catch {
-    // Windows: the folder's ACL applies.
+    const stdout = execFileSync(cmd, args, { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    return { status: 0, stdout, stderr: "" };
+  } catch (e) {
+    const err = e as { status?: number | null; stdout?: string; stderr?: string; message?: string };
+    return { status: err.status ?? null, stdout: String(err.stdout ?? ""), stderr: String(err.stderr ?? err.message ?? "") };
   }
-  renameSync(tmp, file);
+}
+
+/** Who you are to Windows' ACLs: your SID from `whoami /user`, else %USERNAME%. */
+function windowsUser(o: PrivateFileOptions): string {
+  const r = (o.run ?? runFile)("whoami", ["/user", "/fo", "csv", "/nh"]);
+  const sid = r.status === 0 ? /S-1-[0-9-]+/.exec(r.stdout)?.[0] : undefined;
+  if (sid) return `*${sid}`;
+  const name = (o.env ?? process.env).USERNAME;
+  if (name) return name;
+  throw new Error(`Orchid could not tell who you are to make a file private (whoami /user: ${(r.stderr || r.stdout).trim() || `exit ${r.status}`}).`);
+}
+
+/**
+ * Windows: make a file, or a folder and what it will hold, readable only by you. icacls removes
+ * the inherited entries and grants you alone full control. It stops other accounts, not programs
+ * running as you, agents included (docs/guide/authority.md#on-native-windows).
+ */
+function restrictToYou(target: string, folder: boolean, user: string, o: PrivateFileOptions): void {
+  const r = (o.run ?? runFile)("icacls", [target, "/inheritance:r", "/grant:r", `${user}:${folder ? "(OI)(CI)F" : "F"}`]);
+  if (r.status !== 0) throw new Error(`icacls could not make ${target} private to you (exit ${r.status}): ${(r.stderr || r.stdout).trim()}`);
+}
+
+/** The folder must be a real folder of yours, not a link to somewhere else; on Linux and macOS it is made 0700. */
+function checkPrivateFolder(dir: string, platform: NodeJS.Platform): void {
+  const st = lstatSync(dir);
+  if (st.isSymbolicLink()) throw new Error(`${dir} is a symlink; Orchid writes private files only into a real folder. Replace it with a folder.`);
+  if (!st.isDirectory()) throw new Error(`${dir} is not a folder.`);
+  if (platform === "win32") return;
+  if (process.getuid && st.uid !== process.getuid()) throw new Error(`${dir} belongs to another user; Orchid writes private files only into a folder of yours.`);
+  chmodSync(dir, 0o700);
+}
+
+/**
+ * Write a file only you can read, replaced whole: written under a random name opened exclusively
+ * (so a link planted beside it is never followed), made private, then renamed over the file (a
+ * link at the file itself is replaced, not written through). The folder must be a real folder of
+ * yours. On Linux and macOS the file is 0600 and the folder 0700, even a folder that was there.
+ * On Windows icacls restricts the file, and the folder when this makes it, to you; a failure
+ * there is an error, never ignored. The secrets file and the dashboard's one-time link
+ * (src/dashboard-link.ts) are written this way.
+ */
+export function writePrivateFile(file: string, body: string, o: PrivateFileOptions = {}): void {
+  const platform = o.platform ?? process.platform;
+  const dir = path.dirname(file);
+  const made = mkdirSync(dir, { recursive: true, mode: 0o700 }) !== undefined;
+  checkPrivateFolder(dir, platform);
+  const user = platform === "win32" ? windowsUser(o) : "";
+  if (made && platform === "win32") restrictToYou(dir, true, user, o);
+  const tmp = path.join(dir, `.${path.basename(file)}.${randomBytes(12).toString("hex")}.tmp`);
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    try {
+      writeSync(fd, body);
+    } finally {
+      closeSync(fd);
+    }
+    if (platform === "win32") restrictToYou(tmp, false, user, o);
+    else chmodSync(tmp, 0o600);
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 /** The environment with Orchid's file filling what is unset. The process environment wins. */
