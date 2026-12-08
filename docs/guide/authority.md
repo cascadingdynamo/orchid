@@ -89,7 +89,11 @@ agent's question never rewrites one of Orchid's by restating it or sharing its s
 
 One list in `src/authority/paths.ts`, for the Edit tools and the shell alike: the main checkout's
 orchid.config.json, `.claude/settings*.json` anywhere, `.git`, git's own config (`~/.gitconfig`),
-Orchid's ledger and lock, and the purpose section of ROADMAP.md. A worker also edits only inside
+Orchid's ledger and lock, the rest of the daemon's state under `.orchid/` (`backup.git`, `run/`,
+`staging/`, the mirrors, STATE.md), and the purpose section of ROADMAP.md. Under `.orchid/` the
+orchestrator edits only plans, stream notes and drafts (`plans/`, `streams/`, `skills/drafts/`,
+`decisions/drafts/`; `AGENT_STATE` in the same file, also the default `orchestratorEditable`).
+Paths are compared after `..` and symlinks are resolved. A worker also edits only inside
 its own worktree and never under `.orchid/`. In a worktree's orchid.config.json it may change any
 key but gates, enforcement, actors, attribution, questions, idle, discord and the permission lists, which
 are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those

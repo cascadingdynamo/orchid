@@ -1,0 +1,60 @@
+import { mkdirSync, symlinkSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { shellWriteProblem } from "../../src/authority/index.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { decidePermission } from "../../src/supervisor/permissions.js";
+import { addWorktree, tempRepo } from "../helpers.js";
+
+// #117: the daemon's own state under .orchid/ (backup.git, run/, staging/, mirrors, the ledger,
+// the lock) is written by no agent through the Edit tools, not only through the shell.
+describe("Orchid's daemon-owned state is protected from every agent's edits", () => {
+  const daemonOwned = [".orchid/backup.git/x", ".orchid/backup.git/refs/tips/a", ".orchid/run/x", ".orchid/staging/x", ".orchid/mirrors/m.git/config", ".orchid/supervisor.json", ".orchid/orchid.db", ".orchid/STATE.md", ".orchid/x.lock"];
+
+  it("refuses the orchestrator's Write, Edit and NotebookEdit there, also through .. and symlinks", () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    mkdirSync(path.join(repo, ".orchid", "backup.git"), { recursive: true });
+    const asOrchestrator = (tool: string, file: string) =>
+      decidePermission(tool, { file_path: file, notebook_path: file, content: "x", old_string: "a", new_string: "b" }, { root: repo }, DEFAULT_CONFIG);
+    for (const rel of daemonOwned) {
+      for (const tool of ["Write", "Edit", "MultiEdit", "NotebookEdit"]) expect(asOrchestrator(tool, path.join(repo, rel)), `${tool} ${rel}`).toMatchObject({ allow: false });
+    }
+    expect(asOrchestrator("Write", path.join(repo, ".orchid/plans/../backup.git/x"))).toMatchObject({ allow: false });
+    expect(asOrchestrator("Write", ".orchid/plans/../run/x")).toMatchObject({ allow: false });
+    symlinkSync(path.join(repo, ".orchid", "backup.git"), path.join(repo, ".orchid", "plans", "evil"));
+    expect(asOrchestrator("Write", path.join(repo, ".orchid/plans/evil/x"))).toMatchObject({ allow: false });
+    expect(asOrchestrator("Write", path.join(repo, ".orchid/plans/evil/new/deeper/x"))).toMatchObject({ allow: false });
+  });
+
+  it("keeps the orchestrator's own .orchid/ files editable: plans, stream notes, drafts", () => {
+    const repo = tempRepo();
+    const asOrchestrator = (file: string) => decidePermission("Write", { file_path: path.join(repo, file), content: "x" }, { root: repo }, DEFAULT_CONFIG);
+    for (const rel of [".orchid/plans/T1.md", ".orchid/streams/web/NOTES.md", ".orchid/skills/drafts/orchid-x/SKILL.md", ".orchid/decisions/drafts/x.md", "ROADMAP.md", "docs/a.md"]) {
+      expect(asOrchestrator(rel), rel).toEqual({ allow: true });
+    }
+  });
+
+  it("refuses a worker's edits there too, from its worktree or by path into the main checkout", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "wt-a");
+    const asWorker = (file: string) => decidePermission("Write", { file_path: file, content: "x" }, { agentId: "sub-1", worktree: wt, root: repo }, DEFAULT_CONFIG);
+    for (const rel of daemonOwned) {
+      expect(asWorker(path.join(repo, rel)), rel).toMatchObject({ allow: false });
+      expect(asWorker(path.join(wt, rel)), rel).toMatchObject({ allow: false });
+    }
+    expect(asWorker(path.join(wt, "../repo/.orchid/backup.git/x"))).toMatchObject({ allow: false });
+    expect(asWorker(path.join(wt, "src/a.ts"))).toEqual({ allow: true });
+  });
+
+  it("refuses shell writes there for the orchestrator", () => {
+    const repo = tempRepo();
+    expect(shellWriteProblem(path.join(repo, ".orchid/backup.git/x"), { kind: "orchestrator", root: repo })).toBeDefined();
+    expect(shellWriteProblem(path.join(repo, ".orchid/run/x"), { kind: "orchestrator", root: repo })).toBeDefined();
+  });
+
+  it("the default and template orchestratorEditable no longer name all of .orchid/", () => {
+    expect(DEFAULT_CONFIG.orchestratorEditable).not.toContain(".orchid/");
+    expect(DEFAULT_CONFIG.orchestratorEditable).toContain(".orchid/plans/");
+  });
+});

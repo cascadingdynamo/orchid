@@ -233,7 +233,8 @@ They are kept in `<project>/.orchid/backup.git`:
 - files over `backups.maxFileMb` (20) are skipped and noted;
 - kept `backups.retentionDays` (14) days.
 
-Agents cannot write there: it is inside `.orchid/`.
+Agents cannot write there: the OS sandbox keeps their shell out of it, and the Edit tools refuse it
+(it is the daemon's state under `.orchid/`; see [authority.md](authority.md#files-no-agent-edits)).
 
 `orchid restore --worktree <name> --at <time> [--ref <branch>]` puts a worktree's files back as
 they were at a time. `<time>` is an ISO time or an age such as `30m`. With `--ref`, it also moves a
