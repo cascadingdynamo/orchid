@@ -79,6 +79,10 @@ Orchid's own and stay plain.
 How Orchid acknowledges what you write, the Waiting on you message, question types, owner
 actions, changing an answer, links and forum tags are in [Questions and messages](questions.md).
 
+Orchid's messages ping no one, whatever they quote: an `@everyone`, a role or a user in a file
+name or an agent's words stays plain text. The one ping is yours, when questions have waited
+past `questionReminderMinutes` while the orchestrator is idle.
+
 Files you attach to a message in #orchestrator, #inbox, a reply or a question's thread are saved
 in the project, in `.orchid/attachments/<message id>/` (never committed), and 📎 joins 👀 on
 your message. The orchestrator gets each file's path and type: images, PDFs and text files it
