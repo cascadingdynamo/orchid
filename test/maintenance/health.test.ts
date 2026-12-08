@@ -6,7 +6,7 @@ import { DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "../../src/config.
 import { runCli } from "../../src/cli/app.js";
 import { GENERATED_OUTPUT } from "../../src/maintenance/health-config.js";
 import { ownsPath } from "../../src/streams/next.js";
-import { healthConfig, initialBaseline, judge, measure, plannedRegressions, readBaseline, updateBaseline, emptyBaseline, type Measurement } from "../../src/maintenance/health.js";
+import { formatFinding, healthConfig, initialBaseline, judge, measure, plannedRegressions, readBaseline, updateBaseline, emptyBaseline, type Measurement } from "../../src/maintenance/health.js";
 import { healthRecord, metricBlocks, requestException, runHealthCheck } from "../../src/maintenance/ratchet.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionProbe, addWorktree, git, tempDir, tempRepo } from "../helpers.js";
@@ -326,5 +326,16 @@ describe("generated output", () => {
     expect(skipped("src/regenerated/a.ts")).toBe(false);
     expect(skipped("src/distance.ts")).toBe(false);
     expect(skipped("src/dist.ts")).toBe(false);
+  });
+});
+
+describe("fileLines names the size tier as a hint (#139)", () => {
+  it("says the tier and that it is not a limit, never 'over budget'", () => {
+    const over = formatFinding({ metric: "fileLines", scope: "src/a.ts", value: 950, bar: 400, kind: "over-budget" } as never);
+    expect(over).toBe("fileLines src/a.ts: 950 lines (801-1,500: examine responsibility boundaries when modifying), a hint, not a limit");
+    expect(formatFinding({ metric: "fileLines", scope: "src/a.ts", value: 3200, bar: 3100, kind: "worse-than-bar" } as never)).toBe(
+      "fileLines src/a.ts: 3200 lines (over 3,000: assess whether a dedicated foundation task is justified), a hint, not a limit (grew from 3100)",
+    );
+    expect(formatFinding({ metric: "coverage", scope: "core", value: 60, bar: 80, kind: "over-budget" } as never)).toBe("coverage core: 60%, below its budget of 80%");
   });
 });

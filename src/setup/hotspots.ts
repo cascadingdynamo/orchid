@@ -4,12 +4,16 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { CODE_FILE, commentText, TEST_FILE } from "../maintenance/diff.js";
 import { importSpecifiers, reExportSpecifiers, resolveImport } from "../maintenance/imports.js";
+import { sizeTier } from "../maintenance/file-size.js";
 
 /**
- * The worst spots of a codebase Orchid adopts: giant files, logic copied between files, and
- * code that changes often, ranked by how much they would slow down future work. `orchid adopt`
- * drafts a foundation task for each, and where the code has no tests, characterization tests
- * come first: they pin today's behaviour so the refactor can be checked against it.
+ * The spots of a codebase Orchid adopts where a foundation task looks justified. Size is one
+ * signal among change frequency, copied logic and missing tests, described by tier (#139: an
+ * indicator, never a limit or target). A spot is suggested only when the signals together justify
+ * it: a file over 3,000 lines, a large file that also changes often and has no tests, or logic
+ * copied between files. `orchid adopt` drafts a foundation task for each, and where the code has no
+ * tests, characterization tests come first: they pin today's behaviour so the refactor can be
+ * checked against it.
  */
 
 export interface Hotspot {
@@ -33,6 +37,12 @@ const git = (root: string, ...args: string[]) => {
 };
 
 const WINDOW = 6;
+/** Signals that together justify a foundation task; the line counts are the owner's tiers (#139). */
+const sizeAlone = (lines: number) => lines > 3000;
+const largeHotUntested = (lines: number, churn: number, tested: boolean) => lines > 800 && churn >= 5 && !tested;
+const copied = (shared: number) => shared >= 3;
+/** Whether the spot was suggested for its size (split by responsibility) rather than for copies. */
+const forSize = (h: Hotspot) => sizeAlone(h.lines) || largeHotUntested(h.lines, h.churn, h.tested);
 const norm = (l: string) => l.trim().replace(/\s+/g, " ");
 
 export function hotspots(root: string, max = 5): Hotspot[] {
@@ -66,11 +76,11 @@ export function hotspots(root: string, max = 5): Hotspot[] {
     const n = lines.length;
     const c = churn.get(file) ?? 0;
     const s = shared.get(file) ?? 0;
-    if (n < 400 && s < 3) continue;
     const stem = path.basename(file).replace(/\.[^.]+$/, "").toLowerCase();
     // Imports are the evidence; a test named after the file is the fallback where they can't be read.
     const tested = imported.has(file) || tests.some((t) => path.basename(t).toLowerCase().includes(stem));
-    const why = [n >= 400 ? `${n} lines` : "", s >= 3 ? `${s} runs of lines also found in other files` : "", c >= 5 ? `changed in ${c} recent commits` : "", tested ? "" : "no tests found"].filter(Boolean);
+    if (!sizeAlone(n) && !largeHotUntested(n, c, tested) && !copied(s)) continue;
+    const why = [n > 400 ? sizeTier(n) : "", copied(s) ? `${s} runs of lines also found in other files` : "", c >= 5 ? `changed in ${c} recent commits` : "", tested ? "" : "no tests found"].filter(Boolean);
     // Big, often-changed and copied code blocks the most future work; untested code is riskier to change.
     const score = (n / 400) * (1 + c / 10) + s / 3 + (tested ? 0 : 0.5);
     out.push({ file, lines: n, churn: c, shared: s, tested, score, why });
@@ -117,13 +127,14 @@ export function foundationSections(spots: Hotspot[]): string[] {
         "",
       );
     }
-    const what = h.lines >= 400 ? `Split ${h.file}` : `Extract the shared code in ${h.file}`;
+    const size = forSize(h);
+    const what = size ? `Split ${h.file}` : `Extract the shared code in ${h.file}`;
     out.push(
       `### Foundation: ${what}`,
       "",
-      `Why: ${h.why.join(", ")}. ${h.lines >= 400 ? "Split it into modules with one job each, behind one entry file." : "Move the repeated logic into one place and call it from each copy."}${h.tested ? "" : ` Depends on the characterization tests for ${h.file}.`}`,
+      `Why: ${h.why.join(", ")}. ${size ? "Split it along its responsibilities into modules with one job each, behind one entry file, step by step." : "Move the repeated logic into one place and call it from each copy."}${h.tested ? "" : ` Depends on the characterization tests for ${h.file}.`}`,
       "",
-      `Done when: the tests still pass unchanged, and ${h.lines >= 400 ? `no part of ${h.file} is over 400 lines` : "the copies call the shared code"}.`,
+      `Done when: the tests still pass unchanged, and ${size ? `review judges that each module split from ${h.file} has one clear responsibility behind one entry file` : "the copies call the shared code"}.`,
       "",
     );
   }
