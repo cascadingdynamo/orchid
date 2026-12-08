@@ -158,6 +158,11 @@ it on Orchid's own docs, or `orchid release` (#154). A tracked file always count
   blind review brief lists them as "check these too" and "don't wander into these". The check
   fails on a name that is not an area or a path that does not exist; areas with neither list
   get one line of advice.
+- **Reads from the entry file.** A fresh agent starts at CLAUDE.md (else README.md) and follows
+  Markdown links and backticked paths. For each area, the check counts the files read on the
+  shortest chain to one of its docs or code files, and advises when it is more than three or
+  when nothing reaches it. Folders named in a doc are not followed: only files count as reads.
+  `orchid docs walk` prints every area's count and chain. Advice only.
 - **Staleness.** After `docs.staleAfterCommits` (10) commits to its code, a doc is stale until
   it changes or `orchid docs verify <doc>` marks it checked. Stale docs show in the weekly
   report, as advice.

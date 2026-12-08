@@ -128,6 +128,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid docs gen`: Rewrite the generated sections (<!-- orchid:generated commands|config|skills -->).
 - `orchid docs verify <files>`: Mark docs as checked against their code today (<!-- orchid:verified YYYY-MM-DD -->). Commit them.
 - `orchid docs size`: Lines, growth on this branch, the largest doc and staleness. Informational.
+- `orchid docs walk`: How many reads a fresh agent needs from CLAUDE.md (else README.md) to each doc-map area, following links and backticked paths. Informational.
 - `orchid setup`: Set Orchid up for this project in a few answers: prerequisites, a preset, the Claude Code plugin, and Discord if you want it.
 - `orchid adopt`: Bring Orchid to a project that already exists: read it, and draft a roadmap, doc areas, a release preset and a warn-mode config in .orchid/adopt/ for you to review. --apply copies them into place.
 - `orchid doctor`: Check everything Orchid needs on this machine and in this project, with how to fix each problem.

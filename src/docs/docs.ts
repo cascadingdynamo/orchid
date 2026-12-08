@@ -6,6 +6,7 @@ import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { checkHits, cleanArea, mappedAreas } from "./hits.js";
 import { checkStructure } from "./lean.js";
+import { checkWalk } from "./walk.js";
 import type { DocArea, DocsConfig } from "./docs-config.js";
 
 export { DEFAULT_DOCS, docsConfig, type DocArea, type DocHit, type DocsConfig } from "./docs-config.js";
@@ -24,6 +25,7 @@ export { DEFAULT_DOCS, docsConfig, type DocArea, type DocHit, type DocsConfig } 
  * - Generated sections (`<!-- orchid:generated <name> -->` … `<!-- /orchid:generated -->`) are
  *   regenerated and compared; `orchid docs gen` rewrites them.
  * - An area's `hits` and `doesNotHit` name real areas and paths (src/docs/hits.ts, #100).
+ * - Each area is a few reads from the entry file by links (src/docs/walk.ts, #101); advice.
  * - Size: structure over limits. Hubs (README, CLAUDE.md, docs/README.md)
  *   link to topic files and do not grow; docs no hub reaches are orphans; a doc that grew by a
  *   quarter on a branch is flagged with what to do (split, summarise into an index, archive
@@ -486,6 +488,7 @@ export function checkDocs(root: string, config: DocsConfig, ctx: ReferenceContex
     ...(ctx.generators ? checkGenerated(root, config, ctx.generators) : []),
     ...checkOrphans(root, config, areas),
     ...checkHits(root, config, new Set(areas.map((a) => a.name))),
+    ...checkWalk(root, config),
     ...checkSizes(root, config, ctx.base),
     ...checkStructure(root, config),
   ]);
