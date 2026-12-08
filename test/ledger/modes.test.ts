@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { runCli } from "../../src/cli/app.js";
-import { BLOCK_BY_DEFAULT, OFF_BY_DEFAULT, WARN_BY_DEFAULT } from "../../src/config.js";
+import { BLOCK_BY_DEFAULT, gateMode, OFF_BY_DEFAULT, WARN_BY_DEFAULT } from "../../src/config.js";
+import { GATE_NAMES, isGateName } from "../../src/ledger/gate-names.js";
+import { Ledger } from "../../src/ledger/ledger.js";
 import { formatGatesReport, GATES, gatesReport, reviewSlotLines, streamPromotions } from "../../src/ledger/gates-report.js";
-import { readdirSync, readFileSync } from "node:fs";
 import { effectiveMode, setStreamMode, setTaskMode, streamMode } from "../../src/ledger/modes.js";
 import { buildBoard } from "../../src/streams/board.js";
 import path from "node:path";
@@ -106,14 +107,43 @@ describe("gate modes per project, stream and task", () => {
     expect(gatesReport(t.ledger, t.config, 7).find((r) => r.gate === "patterns")!.review).toBeUndefined();
   });
 
-  it("every gate in the config's defaults and in the code has a row in the gate table (#103 rule 5)", () => {
-    const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? files(path.join(dir, d.name)) : d.name.endsWith(".ts") ? [path.join(dir, d.name)] : []));
-    const named = new Set<string>([...WARN_BY_DEFAULT, ...BLOCK_BY_DEFAULT, ...OFF_BY_DEFAULT]);
-    for (const f of files(path.resolve(import.meta.dirname, "../../src"))) {
-      for (const m of readFileSync(f, "utf8").matchAll(/\b(?:gate: |(?:gateMode|effectiveMode|findingsGate)\([\w.?!, ]*?, )"([a-z_]+)"/g)) named.add(m[1]!);
+  it("every gate has a row in the gate table, and the code can name only those (#103 rule 5, #191)", () => {
+    // GATES is keyed by GateName, so the type checker holds the code to the list: a gate named
+    // through a variable or any call shape is checked, not only the shapes a scan knew.
+    expect(Object.keys(GATES).sort()).toEqual([...GATE_NAMES].sort());
+    expect([...WARN_BY_DEFAULT, ...BLOCK_BY_DEFAULT, ...OFF_BY_DEFAULT].filter((g) => !isGateName(g))).toEqual([]);
+    const l = new Ledger(":memory:");
+    try {
+      // The lines below must not type-check (npm run typecheck fails if they do): an unlisted name,
+      // or one held in a plain string, is refused wherever a gate is named.
+      // @ts-expect-error not a gate
+      expect(gateMode(DEFAULT_CONFIG, "no_such_gate")).toBe(DEFAULT_CONFIG.enforcement);
+      // @ts-expect-error not a gate
+      l.logEvent("gate.blocked", { gate: "no_such_gate" });
+      const loose: string = "editor";
+      // @ts-expect-error a plain string is not known to be a gate
+      l.logEvent("gate.would_block", { gate: loose });
+      // A known one, and other events, are fine.
+      l.logEvent("gate.forced", { gate: "editor" });
+      l.logEvent("note.any", { gate: loose });
+    } finally {
+      l.close();
     }
-    expect(named.size).toBeGreaterThan(25);
-    expect([...named].filter((g) => !GATES[g])).toEqual([]);
+  });
+
+  it("gates set refuses a gate name that does not exist instead of storing it (#191)", async () => {
+    const repo = tempRepo();
+    const run = async (argv: string[]) => {
+      const err: string[] = [];
+      const code = await runCli(argv, { cwd: repo, env: { PATH: process.env.PATH }, out: () => {}, err: (t) => err.push(t) });
+      return { code, err: err.join("\n") };
+    };
+    expect((await run(["stream", "open", "s1", "--lane", "fix"])).code).toBe(0);
+    const typo = await run(["gates", "set", "selfchek", "warn", "--stream", "s1"]);
+    expect(typo.code).not.toBe(0);
+    expect(typo.err).toMatch(/There is no gate named "selfchek"\. Gates: .*selfcheck.*; or all\./);
+    expect((await run(["gates", "set", "editor", "block", "--stream", "s1"])).code).toBe(0);
+    expect((await run(["gates", "set", "all", "block", "--stream", "s1"])).code).toBe(0);
   });
 
   it("security and required-verification guards are never offered for turning off; the rest are (#103 rule 5)", () => {

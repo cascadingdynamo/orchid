@@ -1,4 +1,5 @@
 import { baseRefs } from "../git/refs.js";
+import type { GateName } from "./gate-names.js";
 import { execGit } from "../git/daemon-git.js";
 import { isYes, latestOwnerDecision } from "./answers.js";
 import { TEST_FILE } from "../maintenance/diff.js";
@@ -123,7 +124,7 @@ export function checkSpec(text: string, kind: TaskKind): SpecCheck {
   return { missing, criteria };
 }
 
-type GateResult = { ok: false; reason: string; gate: string } | undefined;
+type GateResult = { ok: false; reason: string; gate: GateName } | undefined;
 
 /** The spec gate, run when a task with a plan moves to ready. */
 export function specGate(ledger: Ledger, config: OrchidConfig, task: Task, planFile: string, planText: string, risk?: string): GateResult {

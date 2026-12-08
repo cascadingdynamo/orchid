@@ -1,5 +1,6 @@
 import type Database from "../db/sqlite.js";
 import { openLedgerDb } from "./open.js";
+import type { GateEventKind, GateEventPayload } from "./gate-names.js";
 import { changeable, normalizeQuestion, noteable, planAsk, tookRecommendation, type QuestionInput, type QuestionKind } from "./questions.js";
 import { requireOwner, type Actor } from "../authority/index.js";
 import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
@@ -925,9 +926,12 @@ export class Ledger {
 
   // ---- events -------------------------------------------------------------
 
-  /** Append a free-form event, for actors outside the typed operations above. */
-  logEvent(kind: string, payload: Record<string, unknown> = {}, actor?: string): void {
-    this.event(kind, payload, actor);
+  /**
+   * Append a free-form event, for actors outside the typed operations above. A gate event's `gate`
+   * must be a GateName (#191): an unlisted name, or one held in a plain string, is a type error.
+   */
+  logEvent<K extends string>(kind: K, payload?: K extends GateEventKind ? GateEventPayload : Record<string, unknown>, actor?: string): void {
+    this.event(kind, payload ?? {}, actor);
   }
 
   listEvents(options: { kind?: string; limit?: number } = {}): LedgerEvent[] {

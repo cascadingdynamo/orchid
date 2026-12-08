@@ -1,4 +1,5 @@
 import { isYes, latestOwnerDecision } from "./answers.js";
+import type { GateName } from "./gate-names.js";
 import { identityGate } from "../identity/identity.js";
 import { acceptanceGate, specGate } from "./spec.js";
 import { reviewGates } from "./review.js";
@@ -98,7 +99,7 @@ export interface GateResult {
   /** Fields the move sets as a side effect (plan path, risk). */
   patch?: Partial<Pick<Task, "plan_path" | "risk">>;
   /** Which gate refused: promote, plan, approval, order, deps, evidence or regression. Each can have its own enforcement mode. */
-  gate?: string;
+  gate?: GateName;
 }
 
 const ORDER: Partial<Record<TaskStatus, number>> = { inbox: 0, planned: 1, ready: 2, running: 3, verifying: 4, done: 5 };

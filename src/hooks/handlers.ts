@@ -1,4 +1,5 @@
 import { execGit } from "../git/daemon-git.js";
+import type { GateEventPayload } from "../ledger/gate-names.js";
 import { DASHBOARD_PORT_SETTING, dashboardPorts, targetsDashboard } from "./dashboard-guard.js";
 import { isMainPlace } from "../git/admin.js";
 import { idleHolds, idleRefusal } from "../actors/index.js";
@@ -394,7 +395,7 @@ function docReadGuard(payload: HookPayload, ctx: HookContext): HookResult | unde
   const root = checkoutRoot(file, ctx.project.paths.root);
   const advice = readAdvice(root, ctx.config.docs, file);
   if (!advice) return undefined;
-  const event = { gate: "doc_read", file: relPath(file, root), lines: advice.lines, agent: agent?.id ?? null };
+  const event = { gate: "doc_read", file: relPath(file, root), lines: advice.lines, agent: agent?.id ?? null } satisfies GateEventPayload;
   const how = `Read only the section you need with offset and limit, or run \`${ctx.config.hookCommand} docs find <topic>\`.`;
   if (mode === "block" || mode === "strict") {
     ctx.project.ledger.logEvent("gate.blocked", event, "hook");
@@ -639,7 +640,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     const kind = unwrappedKind(command, ctx.config);
     if (kind) {
       const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
-      const event = { gate: "unwrapped_run", rule: "unwrapped_run", command: command.slice(0, 300), kind, agent: agent?.id ?? null };
+      const event = { gate: "unwrapped_run", rule: "unwrapped_run", command: command.slice(0, 300), kind, agent: agent?.id ?? null } satisfies GateEventPayload;
       if (gateMode(ctx.config, "unwrapped_run") === "block") {
         ctx.project.ledger.logEvent("gate.blocked", event, "hook");
         return deny(wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined));
@@ -738,7 +739,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
             ? `stream ${stream.id} already has an editor (${editor.id} on ${editor.task_id ?? "?"}); one editing agent per stream`
             : undefined;
       if (problem) {
-        const event = { gate: "editor", tool, agent: agent.id, stream: stream.id, reason: problem };
+        const event = { gate: "editor", tool, agent: agent.id, stream: stream.id, reason: problem } satisfies GateEventPayload;
         if (gateMode(ctx.config, "editor") === "block") {
           ctx.project.ledger.logEvent("gate.blocked", event, "hook");
           return deny(`Orchid: not spawning ${agent.id}: ${problem}.`);

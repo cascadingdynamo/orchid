@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import type { GateName } from "./gate-names.js";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { branchCreditLines, creditFix } from "../attribution/attribution.js";
@@ -17,7 +18,7 @@ import { raiseWarning, settleWarnings, warningId, type WarningInput } from "./wa
  * settles the gate's earlier warnings, so a finding fixed on a later commit drops out.
  */
 
-type GateResult = { ok: false; reason: string; gate: string } | undefined;
+type GateResult = { ok: false; reason: string; gate: GateName } | undefined;
 
 interface Finding {
   file: string;
@@ -27,7 +28,7 @@ interface Finding {
   spot: string;
 }
 
-function findingsGate(ledger: Ledger, config: OrchidConfig, task: Task, gate: string, findings: Finding[]): GateResult {
+function findingsGate(ledger: Ledger, config: OrchidConfig, task: Task, gate: GateName, findings: Finding[]): GateResult {
   const inputs: WarningInput[] = findings.map((f) => ({ rule: gate, task: task.id, file: f.file, line: f.line, message: f.message, fix: f.fix, spot: f.spot }));
   // Only warnings this gate raised on files (the per-finding ones) are its to settle.
   settleWarnings(ledger, task.id, (w) => w.rule === gate && !!w.file, inputs.map(warningId));

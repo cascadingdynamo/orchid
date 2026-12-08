@@ -1,4 +1,5 @@
 import { apiStatusLines } from "../streams/spend.js";
+import { isGateName, GATE_NAMES, type GateEventPayload } from "../ledger/gate-names.js";
 import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, baseStart, placeTaken, streamPlaceName } from "../git/admin.js";
 import { verifiedBase } from "../authority/real-base.js";
@@ -93,7 +94,7 @@ import { shareArtifact } from "../ledger/artifacts.js";
 import { finishSpikeStream, findingLine, isSpikeTask, kindMix, requireKindChange, spikeBranches, SPIKE_FINDING, spikeNeverLands, spikeStreamEver } from "../streams/spike.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
 import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
-import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
+import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type GateOrAll, type StreamLevel } from "../ledger/modes.js";
 import { pluginHookDuplicate } from "../plugin/plugin.js";
 import { RESTART_CODE, type Shell } from "../update/update.js";
 
@@ -1242,7 +1243,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const check = canOpen(p.ledger, config, opts.lane, { critical, root: p.paths.root });
         if (!check.ok) {
           if (opts.force) requireOwner(me(), "force");
-          const event = { gate: "slots", stream: name, lane: opts.lane, reason: check.reason };
+          const event = { gate: "slots", stream: name, lane: opts.lane, reason: check.reason } satisfies GateEventPayload;
           const mode = gateMode(config, "slots");
           if (opts.force) p.ledger.logEvent("gate.forced", event);
           else if (mode === "block") {
@@ -2050,10 +2051,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     )
     .option("--stream <id>", "the stream")
     .option("--task <id>", "the task")
-    .action((gate: string, mode: string, opts: { stream?: string; task?: string }) => {
+    .action((name: string, mode: string, opts: { stream?: string; task?: string }) => {
       const p = open();
       const config = loadConfig(p.paths.root);
       if (Boolean(opts.stream) === Boolean(opts.task)) throw new Error("Give --stream or --task (one of them).");
+      // A misspelt gate would be stored and never read (#191).
+      if (name !== ALL && !isGateName(name)) throw new Error(`There is no gate named "${name}". Gates: ${GATE_NAMES.join(", ")}; or all.`);
+      const gate: GateOrAll = name;
       const actor = me().id;
       const r = opts.stream
         ? setStreamMode(p.ledger, config, opts.stream, gate, mode as StreamLevel, { owner: me().kind === "owner", actor })

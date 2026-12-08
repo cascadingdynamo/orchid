@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import type { GateName } from "./gate-names.js";
 import { changedSinceBase } from "../bugs/bugs.js";
 import type { Ledger, Task } from "./ledger.js";
 
@@ -97,22 +98,64 @@ export function doneWhenLines(text: string | undefined): string[] {
   return [...new Set(out)];
 }
 
-const norm = (s: string) => s.toLowerCase().replace(/[`*_"'.,:;!?()]/g, "").replace(/\s+/g, " ").trim();
+/** Lowercase, punctuation gone, and `/`, `-` and dashes splitting words as spaces do (#191). */
+const norm = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[`*_"'.,:;!?()]/g, "")
+    .replace(/[/\-\u2013\u2014]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** Words that carry no claim of their own, so a reword may add or drop them. Negations are never here. */
+const STOP = new Set(["a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "for", "with", "by", "from", "as", "is", "are", "be", "been", "being", "was", "were", "it", "its", "this", "that", "these", "those", "then", "so", "into", "onto", "has", "have", "had", "does", "do", "did"]);
+
+/** Words that turn a claim around: a line and the entry for it must agree on having one. */
+const NEGATION = /^(not|no|never|none|nothing|nor|neither|without|cannot|(do|does|did|is|are|was|were|has|have|had|ca|wo|would|should|could|must)nt)$/;
+
+/**
+ * A light stem, so shows/showing/shown-style endings match: -s, -es, -ies, -ed and -ing come off,
+ * a doubled last consonant is undone (logged, running) and a final e is dropped (delete, deleted).
+ */
+function stem(w: string): string {
+  if (w.length <= 3) return w;
+  let s = w;
+  if (s.endsWith("ing") && s.length > 5) s = s.slice(0, -3);
+  else if (s.endsWith("ed") && !s.endsWith("eed") && s.length > 4) s = s.slice(0, -2);
+  else if (s.endsWith("ies") && s.length > 4) s = `${s.slice(0, -3)}y`;
+  else if (/(ss|sh|ch|x|z)es$/.test(s)) s = s.slice(0, -2);
+  else if (s.endsWith("s") && !/(ss|us|is)$/.test(s)) s = s.slice(0, -1);
+  if (s !== w && /([b-df-hj-np-tv-z])\1$/.test(s) && !/(ll|ss|zz)$/.test(s)) s = s.slice(0, -1);
+  if (s.length > 3 && s.endsWith("e")) s = s.slice(0, -1);
+  return s;
+}
+
+const contentWords = (normed: string) => normed.split(" ").filter((w) => w && !STOP.has(w));
 
 /**
  * Whether a self-check entry is the given "Done when" line: it holds the whole line (copied, maybe
- * with more around it), or at least two thirds of the line's words (reworded a little). An entry
- * that holds only a word or half of the line doesn't cover it, so "sums" can't stand for "sums
- * two numbers and rejects strings".
+ * with more around it), or it is the line reworded a little. A reword is judged on the line's content
+ * words (small words like "the" or "and" dropped, endings stripped, `/` and `-` splitting words):
+ * a line of three needs all three, a longer one may miss one word in four. A line of one or two
+ * content words must be there as written, and a line with a negation needs an entry with one (and
+ * the other way round). So "sums" can't stand for "sums two numbers and rejects strings", a dropped
+ * clause isn't a reword, and "deletes a branch" can't stand for "never deletes a branch" (#191, #285).
  */
 const covers = (line: string, entry: string) => {
   const a = norm(line);
   const b = norm(entry);
   if (!a || !b) return false;
   if (b.includes(a)) return true;
-  const words = new Set(a.split(" "));
-  const have = new Set(b.split(" "));
-  return [...words].filter((w) => have.has(w)).length * 3 >= words.size * 2;
+  const words = contentWords(a);
+  if (words.length <= 2) return false;
+  const have = contentWords(b);
+  if (words.some((w) => NEGATION.test(w)) !== have.some((w) => NEGATION.test(w))) return false;
+  // Every negation reads as "not", so "doesn't" and "does not" are the same word.
+  const token = (w: string) => (NEGATION.test(w) ? "not" : stem(w));
+  const need = new Set(words.map(token));
+  const got = new Set(have.map(token));
+  const matched = [...need].filter((w) => got.has(w)).length;
+  return matched >= need.size - (need.size >= 4 ? Math.floor(need.size / 4) : 0);
 };
 
 const key = (task: string) => `task.selfcheck:${task}`;
@@ -177,7 +220,7 @@ export function selfCheckProblems(check: SelfCheck | undefined, doneWhen: string
 }
 
 /** The done gate's self-check rule. */
-export function selfCheckGate(ledger: Ledger, task: Task, cwd: string, base: string): { ok: false; reason: string; gate: string } | undefined {
+export function selfCheckGate(ledger: Ledger, task: Task, cwd: string, base: string): { ok: false; reason: string; gate: GateName } | undefined {
   const docs = (changedSinceBase(cwd, base) ?? []).filter(isPromiseDoc);
   const problems = selfCheckProblems(selfCheck(ledger, task.id), taskDoneWhen(ledger, task), docs);
   if (!problems.length) return undefined;

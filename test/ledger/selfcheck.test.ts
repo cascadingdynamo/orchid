@@ -70,6 +70,33 @@ describe("the done self-check", () => {
     expect(covered("sums two numbers")).toBe(false);
   });
 
+  it("an honest reword still covers its line: word endings, small words and joined words don't count against it (#191)", () => {
+    const covers = (line: string, entry: string) => selfCheckProblems(parseSelfCheck(`## Done when\n- ${entry} => t1\n## Failure modes\n- none credible: tiny\n`), [line], []).length === 0;
+    // Endings and small words: shows/showing, tasks/task, the/a.
+    expect(covers("the status line shows built tasks", "status line showing the built task")).toBe(true);
+    expect(covers("logs each refused move", "each refused move is logged")).toBe(true);
+    // Slashes and dashes split words.
+    expect(covers("a merge/rebase keeps the lock-file", "merge or rebase keeps the lock file")).toBe(true);
+    expect(covers("the board — and the dashboard — show it", "board and dashboard show it")).toBe(true);
+    // One word in four may change in a longer line; words ending in "nt" (event, agent) are no negation.
+    expect(covers("posts one event per refused move", "posts one alert per refused move")).toBe(true);
+    expect(covers("doesn't post twice", "does not post twice")).toBe(true);
+  });
+
+  it("a friendlier match does not loosen the check (#191, #285)", () => {
+    const covers = (line: string, entry: string) => selfCheckProblems(parseSelfCheck(`## Done when\n- ${entry} => t1\n## Failure modes\n- none credible: tiny\n`), [line], []).length === 0;
+    // Dropping a clause is not a reword: three of six content words are missing here.
+    expect(covers("the parser rejects a bad token and logs the line", "parser rejects bad token")).toBe(false);
+    // A three-word line needs all three; small words never stand in for a content word.
+    expect(covers("adds a flag to the command", "adds the flag")).toBe(false);
+    // A negation in the line must be in the entry: "deletes a branch" proves the opposite.
+    expect(covers("never deletes an unmerged branch", "deletes an unmerged branch")).toBe(false);
+    expect(covers("never deletes an unmerged branch", "an unmerged branch is never deleted")).toBe(true);
+    // One- and two-word lines stay exact: no endings stripped.
+    expect(covers("rejects strings", "rejecting strings")).toBe(false);
+    expect(covers("rejects strings", "it rejects strings")).toBe(true);
+  });
+
   it("the selfcheck command and its doc ask for failures in proportion, not a fixed three (#140)", () => {
     const root = path.resolve(import.meta.dirname, "../..");
     for (const f of ["src/cli/honesty.ts", "docs/guide/commands.md"]) {
