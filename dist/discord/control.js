@@ -45,6 +45,10 @@ import { everyTick } from "../db/ticks.js";
 const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Next release and stops it. Its branch is kept.";
 /** How long an archived, locked or forbidden forum post is left before tagging it again. */
 const TAG_BACKOFF_MS = 60 * 60_000;
+/** How long a top-tier decline holds the work below it (#256), for a thread line; empty when it holds nothing. */
+function declineHold(p) {
+    return p.next ? ` ${p.task ? String(p.task) : "This work"} runs on ${modelLabel(String(p.next))} for the next ${DECLINE_MEMORY_DAYS} days.` : "";
+}
 /** The project's forge links, or none when it has no forge (or its config cannot be read). */
 function projectLinks(root) {
     try {
@@ -838,12 +842,12 @@ export class ControlBot {
             }
             case "model.changed":
                 // Once per change: the ledger logs it only when the stream's model really changed (src/models/record.ts).
-                await this.streamLine(String(p.stream), `Now on ${modelLabel(String(p.to))}, was ${modelLabel(String(p.from))}: ${String(p.why ?? p.reason)}.`);
+                await this.streamLine(String(p.stream), `Now on ${modelLabel(String(p.to))}, was ${modelLabel(String(p.from))}: ${String(p.why ?? p.reason)}.${declineHold(p)}`);
                 break;
             case "model.fallback":
                 // A decline that went on with another model is a model.changed; this one ended the turn.
                 if (p.to === null && p.stream)
-                    await this.streamLine(String(p.stream), `${modelLabel(String(p.from))} declined this work${p.category ? ` (${String(p.category)})` : ""}, so its turn ended.${p.tier === "top" && p.next ? ` ${p.task ? String(p.task) : "This work"} runs on ${modelLabel(String(p.next))} for the next ${DECLINE_MEMORY_DAYS} days.` : ""}`);
+                    await this.streamLine(String(p.stream), `${modelLabel(String(p.from))} declined this work${p.category ? ` (${String(p.category)})` : ""}, so its turn ended.${declineHold(p)}`);
                 break;
             case "stream.pr_merged":
                 await this.streamLine(String(p.stream), `Merged PR #${String(p.pr)} into ${String(p.base ?? "main")}.`);

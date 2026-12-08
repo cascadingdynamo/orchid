@@ -44,7 +44,7 @@ function setTaskModel(ledger, work, model, reason) {
  * is no change. Only the stream's editor (its running implementer) counts: that is the model its
  * board badge shows, so a verifier or reviewer on another tier alternating with it is no change.
  */
-function noteStream(ledger, work, model, reason, why) {
+function noteStream(ledger, work, model, reason, why, extra = {}) {
     if (!work.stream || !model || !work.agent || work.role !== "implementer")
         return;
     if (activeEditor(ledger, work.stream)?.id !== work.agent)
@@ -54,7 +54,7 @@ function noteStream(ledger, work, model, reason, why) {
         return;
     ledger.setSetting(streamKey(work.stream), model);
     if (before)
-        ledger.logEvent("model.changed", { stream: work.stream, from: before, to: model, reason, why, session: work.session }, "supervisor");
+        ledger.logEvent("model.changed", { stream: work.stream, from: before, to: model, reason, why, session: work.session, ...extra }, "supervisor");
 }
 /** At a session's start: the model Orchid asked for and why. */
 export function recordSelection(ledger, work, sel) {
@@ -90,6 +90,8 @@ export function recordDecline(ledger, session, d, at = {}) {
     if (!work)
         return;
     const reason = `${d.from} declined${d.category ? ` (${d.category})` : ""}${d.to ? `; continued on ${d.to}` : "; the turn ended"}`;
+    // A top-tier decline holds the work on `next` for a while: both thread lines say how long.
+    const held = tier === "top" && at.next ? { task: work.task ?? null, next: at.next } : {};
     ledger.db.transaction(() => {
         if (d.to) {
             setSessionModel(ledger, session, { model: d.to, reason: `${work.reason ? `${work.reason}; ` : ""}${reason}` });
@@ -97,9 +99,9 @@ export function recordDecline(ledger, session, d, at = {}) {
         }
         if (tier === "top")
             ledger.setSetting(declinedKey(work), new Date().toISOString());
-        ledger.logEvent("model.fallback", { session, role: work.role, agent: work.agent ?? null, task: work.task ?? null, stream: work.stream ?? null, from: d.from, to: d.to ?? null, category: d.category ?? null, tier: tier ?? null, ...(tier === "top" && at.next ? { next: at.next } : {}) }, "supervisor");
+        ledger.logEvent("model.fallback", { session, role: work.role, agent: work.agent ?? null, task: work.task ?? null, stream: work.stream ?? null, from: d.from, to: d.to ?? null, category: d.category ?? null, tier: tier ?? null, ...held }, "supervisor");
         if (d.to)
-            noteStream(ledger, work, d.to, reason, `${modelLabel(d.from)} declined${d.category ? ` (${d.category})` : ""}`);
+            noteStream(ledger, work, d.to, reason, `${modelLabel(d.from)} declined${d.category ? ` (${d.category})` : ""}`, held);
     })();
 }
 /** The orchestrator's model: its latest session's. */
