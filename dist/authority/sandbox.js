@@ -269,15 +269,24 @@ export function skillReadPaths(root, home, plugins = []) {
     }
     return [...new Set(out)];
 }
+/** Error text that means a file could not be read. */
+const READ_FAILED = /No such file|cannot access|can't open|cannot find|not found|does not exist/i;
+/** Absolute or ~/ paths in a piece of text. */
+const PATH_WORDS = /(?<![\w.\-/~$])(?:~(?=\/)|\/)[^\s'"`:;,()<>|&]+/g;
 /**
  * Whether a failed command's "No such file" was the sandbox hiding a path, not a missing file (#264):
- * the first path in the command or its output that a denied folder covers and no allowed read does.
+ * a path that a denied folder covers and no allowed read does. The path comes from the error lines
+ * themselves when they name any, so a failure elsewhere is never blamed on a hidden path the command
+ * only wrote to; only when they name none, the paths the command reads (redirect targets left out).
  */
 export function hiddenRead(command, output, fs, home = os.homedir()) {
-    if (!/No such file|cannot access|can't open|not found|does not exist/i.test(output))
+    const errors = output.split("\n").filter((l) => READ_FAILED.test(l));
+    if (!errors.length)
         return undefined;
+    const named = errors.flatMap((l) => l.match(PATH_WORDS) ?? []);
+    const words = named.length ? named : (command.replace(/[0-9&]?>>?\|?\s*\S+/g, " ").match(PATH_WORDS) ?? []);
     const under = (p, dir) => p === dir || p.startsWith(dir + path.sep);
-    for (const word of `${command}\n${output}`.match(/(?<![\w.\-/~$])(?:~(?=\/)|\/)[^\s'"`:;,()<>|&]+/g) ?? []) {
+    for (const word of words) {
         const p = path.resolve(word.startsWith("~") ? path.join(home, word.slice(1)) : word);
         const folder = fs.denyRead.find((d) => under(p, d));
         if (folder && !fs.allowRead.some((a) => under(p, a)))

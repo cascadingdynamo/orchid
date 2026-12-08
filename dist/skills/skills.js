@@ -19,12 +19,16 @@ export function readLoaded(ledger) {
         return undefined;
     }
 }
-/** What in a session's list needs the owner: MCP servers that failed, and plugins that did not load cleanly. */
+/**
+ * What in a session's list is a problem, as stable keys: failed MCP servers as `name:status` and
+ * plugins that did not load cleanly as `plugin:type`, each sorted. Message text is left out, so a
+ * reworded or re-pathed error is not a new problem.
+ */
 export function loadProblems(loaded) {
-    return [
-        ...loaded.mcpServers.filter((m) => m.status === "failed").map((m) => `MCP server ${m.name} failed to start`),
-        ...loaded.pluginErrors.map((e) => `plugin ${e.plugin}: ${e.message || e.type}`),
-    ];
+    return {
+        mcp: [...new Set(loaded.mcpServers.filter((m) => m.status === "failed").map((m) => `${m.name}:${m.status}`))].sort(),
+        plugins: [...new Set(loaded.pluginErrors.map((e) => `${e.plugin}:${e.type}`))].sort(),
+    };
 }
 /** The skill a Skill tool call names (`skill`, or older `name`/`command`), without a leading / or arguments. */
 export function skillNameOf(input) {
@@ -171,6 +175,39 @@ export function listSkills(options) {
     const report = options.loaded ? fromSession(disk, options.loaded, required) : disk;
     const filter = options.filter?.toLowerCase();
     return filter ? { ...report, skills: report.skills.filter((s) => s.name.toLowerCase().includes(filter) || (s.plugin ?? "").toLowerCase().includes(filter)) } : report;
+}
+/** File endings of code a skill may bundle and run. */
+const CODE = /\.(py|js|mjs|cjs|ts|sh|bash|rb|pl)$/;
+/** Whether a skill's folder bundles code: a scripts/ or bin/ folder, or a script or executable file beside SKILL.md. */
+function bundlesCode(dir) {
+    if (isDir(path.join(dir, "scripts")) || isDir(path.join(dir, "bin")))
+        return true;
+    try {
+        return readdirSync(dir).some((f) => {
+            if (f === "SKILL.md")
+                return false;
+            const st = statSync(path.join(dir, f));
+            return st.isFile() && (CODE.test(f) || (st.mode & 0o111) !== 0);
+        });
+    }
+    catch {
+        return false;
+    }
+}
+/**
+ * Whether the skill the Skill tool calls `name` bundles code its commands may run (skillBash): its
+ * folder found from the project, the user, Orchid's plugin, the enabled plugins and the plugin folders
+ * the session reported. Undefined when no folder is found (Claude Code's own skills, or a source Orchid
+ * does not read), so the caller can keep its old answer.
+ */
+export function skillRunsCode(name, options) {
+    const found = listSkills({ ...options, loaded: undefined }).skills.find((s) => toolName(s).includes(name));
+    if (found)
+        return bundlesCode(path.dirname(found.path));
+    const at = name.indexOf(":");
+    const plugin = at > 0 ? options.loaded?.plugins.find((p) => p.name === name.slice(0, at)) : undefined;
+    const dir = plugin ? path.join(plugin.path, "skills", name.slice(at + 1)) : undefined;
+    return dir && existsSync(path.join(dir, "SKILL.md")) ? bundlesCode(dir) : undefined;
 }
 /** The name the Skill tool calls a skill by: plugin skills (Orchid's too) are `<plugin>:<skill>`. */
 function toolName(s) {
