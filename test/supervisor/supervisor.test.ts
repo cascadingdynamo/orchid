@@ -95,6 +95,23 @@ describe("Supervisor", () => {
     expect(t.ledger.getSession(s.options.sessionId)!.end_reason).toBe("stop");
   });
 
+  it("starts the orchestrator on its role's model and records why (#256); unset keeps the model setting", async () => {
+    const plain = setup(() => {}, { model: "claude-opus-5" });
+    await plain.supervisor.start();
+    const p = plain.runner.current!;
+    expect(p.options.model).toBe("claude-opus-5");
+    expect(p.options.fallbackModel).toBeUndefined();
+    expect(plain.ledger.getSession(p.options.sessionId)).toMatchObject({ source: "startup", model: "claude-opus-5", model_reason: "the model setting", role: "orchestrator" });
+    await plain.supervisor.stop();
+
+    const t = setup(() => {}, { models: { tiers: { small: "haiku", standard: "sonnet", strong: "claude-opus-5-5", top: "fable" }, roles: {}, floor: "strong", criticalAreas: [], allowTop: false } });
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    expect(s.options.model).toBe("claude-opus-5-5");
+    expect(t.ledger.getSession(s.options.sessionId)).toMatchObject({ source: "startup", model: "claude-opus-5-5", model_reason: "role default (orchestrator: strong)", role: "orchestrator" });
+    await t.supervisor.stop();
+  });
+
   it("removes API key variables from the orchestrator's environment unless API billing is allowed", async () => {
     process.env.ANTHROPIC_API_KEY = "sk-test-not-real";
     try {

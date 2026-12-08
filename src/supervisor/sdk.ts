@@ -37,6 +37,8 @@ export function sdkOptions(options: StartOptions): Options {
   if (options.plugins?.length) sdkOptions.plugins = options.plugins.map((p) => ({ type: "local" as const, path: p }));
   if (options.permissionMode) sdkOptions.permissionMode = options.permissionMode as PermissionMode;
   if (options.model) sdkOptions.model = options.model;
+  // Checked against SDK 0.3.336's Options.fallbackModel: used when the model is overloaded or unavailable (#256).
+  if (options.fallbackModel) sdkOptions.fallbackModel = options.fallbackModel;
   if (options.claudeExecutable) sdkOptions.pathToClaudeCodeExecutable = options.claudeExecutable;
   if (options.allowedTools?.length) sdkOptions.allowedTools = options.allowedTools;
   // Checked against SDK 0.3.336's Options.sandbox (SandboxSettings) and Claude Code 2.1.336 by a real run (scripts/sandbox-real-run.ts).
@@ -48,11 +50,13 @@ class SdkSession implements OrchestratorSession {
   private readonly input = new AsyncQueue<SDKUserMessage>();
   private readonly output = new AsyncQueue<SessionEvent>();
   private readonly q: Query;
+  private readonly onModel?: StartOptions["onModel"];
   private closing = false;
   private rateLimited = false;
 
   constructor(options: StartOptions) {
     const opts = sdkOptions(options);
+    this.onModel = options.onModel;
     const decide = options.canUseTool;
     if (decide) {
       opts.canUseTool = async (toolName, input, ctx) => {
@@ -84,8 +88,18 @@ class SdkSession implements OrchestratorSession {
   private translate(message: SDKMessage): void {
     switch (message.type) {
       case "system":
-        if (message.subtype === "init") this.output.push({ type: "init", sessionId: message.session_id, claudeVersion: message.claude_code_version });
-        else if (message.subtype === "compact_boundary") {
+        if (message.subtype === "init") {
+          if (message.model) this.onModel?.({ type: "running", model: message.model });
+          this.output.push({ type: "init", sessionId: message.session_id, claudeVersion: message.claude_code_version });
+        } else if (message.subtype === "model_refusal_fallback") {
+          // Claude Code re-ran a declined request on another model and the session goes on there (SDK
+          // 0.3.336). Scope "local" was a subagent's request: the session's own model is unchanged.
+          if (message.scope === "local") break;
+          if (message.direction === "revert") this.onModel?.({ type: "running", model: message.original_model });
+          else this.onModel?.({ type: "declined", from: message.original_model, to: message.fallback_model, category: message.api_refusal_category });
+        } else if (message.subtype === "model_refusal_no_fallback") {
+          this.onModel?.({ type: "declined", from: message.original_model, category: message.api_refusal_category });
+        } else if (message.subtype === "compact_boundary") {
           this.output.push({
             type: "compacted",
             trigger: message.compact_metadata.trigger,

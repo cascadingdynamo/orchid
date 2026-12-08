@@ -95,3 +95,15 @@ describe("pickModel (#256)", () => {
     expect(s).toEqual({ model: "opus", tier: "strong", reason: "owner override (implementer: top); the top tier declined this work before, so strong" });
   });
 });
+
+describe("the SDK options for a session's model (#256)", () => {
+  it("passes the model and the top tier's fallback, and nothing when unset", async () => {
+    const { sdkOptions } = await import("../../src/supervisor/sdk.js");
+    const base = { cwd: "/r", sessionId: "s", systemPromptAppend: "", firstMessage: "", env: {} };
+    const unset = sdkOptions(base);
+    expect(unset.model).toBeUndefined();
+    expect(unset.fallbackModel).toBeUndefined();
+    const top = sdkOptions({ ...base, model: "fable", fallbackModel: "opus" });
+    expect(top).toMatchObject({ model: "fable", fallbackModel: "opus" });
+  });
+});

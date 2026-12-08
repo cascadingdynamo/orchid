@@ -1,4 +1,5 @@
 import { everyTick, isClosedDbError, type Tick } from "../db/ticks.js";
+import { sessionModel } from "../models/session.js";
 import { orchestratorPlace } from "../git/admin.js";
 import { readdirSync } from "node:fs";
 import { sandboxPlan } from "../authority/sandbox.js";
@@ -667,7 +668,8 @@ export class Supervisor {
       },
       claudeExecutable: this.options.claudeExecutable,
       permissionMode: config.permissionMode,
-      model: config.model,
+      // The model for the orchestrator's role, recorded with why (src/models/, #256); unset, config.model as before.
+      ...sessionModel(project, config, { session: id, role: "orchestrator" }),
       allowedTools: config.allowedTools,
       plugins: pluginDir ? [pluginDir] : undefined,
       settingSources: ["user", "project", "local"],

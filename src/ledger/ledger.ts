@@ -63,6 +63,9 @@ export interface Task {
   milestone: string | null;
   /** Queue order: lower was queued earlier. */
   seq: number;
+  /** The model its implementer last started on, and why (#256); null before one did. */
+  model?: string | null;
+  model_reason?: string | null;
 }
 
 export interface Question {
@@ -193,6 +196,14 @@ export interface SessionRow {
   source: string | null;
   /** The session's estimated API spend so far (#142), whatever the billing; null before its first turn. */
   cost_usd: number | null;
+  /** The model it runs on (#256): asked for at its start, then as Claude Code reported it; null when unknown. */
+  model?: string | null;
+  /** Why that model, in one line ("role default (implementer: standard)"). */
+  model_reason?: string | null;
+  /** orchestrator, or the worker role; with the agent and task it worked for. */
+  role?: string | null;
+  agent_id?: string | null;
+  task_id?: string | null;
 }
 
 export interface RegisterAgentInput {
@@ -706,6 +717,11 @@ export class Ledger {
       this.event("session.compacted", { id, pre_tokens: preTokens ?? null });
       return this.getSession(id)!;
     })();
+  }
+
+  /** A row for the session, made now if it has none (a worker's, whose start startSession does not record). */
+  ensureSession(id: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO sessions (id, started_at) VALUES (?, ?)").run(id, this.ts());
   }
 
   /** The session's estimated spend so far, in USD (src/streams/spend.ts). */

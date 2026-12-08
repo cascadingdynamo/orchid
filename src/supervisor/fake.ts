@@ -27,6 +27,8 @@ export class FakeSession implements OrchestratorSession {
   /** What reloadPlugins does: apply, hold for the prompt cache, or refuse as busy. */
   reloadResult: "ok" | "held" | "busy" = "ok";
   readonly reloads: { refuseIfBusy?: boolean; holdOnCacheImpact?: boolean }[] = [];
+  /** The model a session started without one runs on. */
+  static defaultModel = "claude-default-1";
   /** The Claude Code version the init event reports. */
   static claudeVersion: string | undefined;
   private inbox: string[] = [];
@@ -38,6 +40,8 @@ export class FakeSession implements OrchestratorSession {
     private readonly script: FakeScript,
   ) {
     this.queue.push({ type: "init", sessionId: options.sessionId, ...(FakeSession.claudeVersion ? { claudeVersion: FakeSession.claudeVersion } : {}) });
+    // As Claude Code does at init: the model it runs on, the one asked for or its default.
+    options.onModel?.({ type: "running", model: options.model ?? FakeSession.defaultModel });
     this.inbox.push(options.firstMessage);
     queueMicrotask(() => void this.pump());
   }
@@ -58,6 +62,11 @@ export class FakeSession implements OrchestratorSession {
 
   setUsage(fraction: number): void {
     this.usage = { fraction, totalTokens: Math.round(fraction * 200_000), maxTokens: 200_000 };
+  }
+
+  /** The model declined a request: with `to`, Claude Code went on with it there, as its refusal fallback does. */
+  decline(from: string, to?: string, category: string | null = "cyber"): void {
+    this.options.onModel?.({ type: "declined", from, ...(to ? { to } : {}), category });
   }
 
   /** End the current turn now (for scripts that want to fail it or end it early). */
