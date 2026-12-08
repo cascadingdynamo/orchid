@@ -140,14 +140,24 @@ function tarChecksumOk(head) {
     }
     return want === unsigned || want === signed;
 }
-/** Whether the data starts with a tar header: ustar magic, or (a v7 tar) a valid checksum, a name and an octal size. */
+const POSIX_MAGIC = Buffer.from("ustar\0", "latin1");
+const GNU_MAGIC = Buffer.from("ustar  \0", "latin1");
+/**
+ * Whether a tar header sits anywhere in the data: ustar magic (POSIX or GNU) at any offset past
+ * where a header's magic can start, or a 512-aligned block with a valid checksum and an octal size
+ * (a v7 header). tar skips junk blocks to find later headers, so a header after other bytes counts;
+ * such a file is then read strictly, and junk refuses it. One pass over the data.
+ */
 function looksLikeTar(data) {
-    if (data.length < 512)
-        return false;
-    if (data.subarray(257, 262).toString("latin1") === "ustar")
-        return true;
-    const head = data.subarray(0, 512);
-    return head[0] !== 0 && tarChecksumOk(head) && /^ *[0-7]+[ \0]*$/.test(head.subarray(124, 136).toString("latin1"));
+    for (const magic of [POSIX_MAGIC, GNU_MAGIC])
+        if (data.indexOf(magic, 257) >= 0)
+            return true;
+    for (let at = 0; at + 512 <= data.length; at += 512) {
+        const head = data.subarray(at, at + 512);
+        if (/^ *[0-7]+[ \0]*$/.test(head.subarray(124, 136).toString("latin1")) && tarChecksumOk(head))
+            return true;
+    }
+    return false;
 }
 /** More end records than this in one file is not a zip Orchid reads (it bounds the work, too). */
 const ZIP_ENDS_MAX = 8;
@@ -425,8 +435,11 @@ function tarEntries(tar, label, layers) {
     let paxSize;
     for (let at = 0; at + 512 <= tar.length;) {
         const head = tar.subarray(at, at + 512);
-        if (head.every((b) => b === 0))
-            break;
+        // End-of-archive blocks; tar -i reads on past them, so headers after them are read too.
+        if (head.every((b) => b === 0)) {
+            at += 512;
+            continue;
+        }
         // Every header's checksum must hold: GNU tar skips ahead past a bad one, reading the archive differently.
         if (!tarChecksumOk(head))
             throw unreadable();
@@ -438,6 +451,9 @@ function tarEntries(tar, label, layers) {
         // The prefix field exists only under POSIX magic; under GNU magic (`ustar  \0`) those bytes are times.
         const posix = head.subarray(257, 263).equals(Buffer.from("ustar\0", "latin1"));
         const bare = utf8(field(0, 100));
+        // Tools disagree on an entry with no name (skip it, or take the next): refused.
+        if (!bare)
+            throw unreadable();
         const name = [posix ? field(345, 155) : "", field(0, 100)].filter(Boolean).map(utf8).join("/");
         const digits = field(124, 12).trim();
         if (!/^[0-7]+$/.test(digits))
