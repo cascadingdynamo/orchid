@@ -1,5 +1,6 @@
 import type { Ledger } from "../ledger/ledger.js";
 import { isIdle } from "./idle.js";
+import { isPaused } from "./pause.js";
 
 /**
  * Every part of Orchid that acts without the orchestrator or the owner deciding in the moment.
@@ -87,14 +88,21 @@ export function actorOn(config: { actors?: ActorSwitches }, name: ActorName): bo
   return actorSpec(name).safety === true || config.actors?.[name] !== false;
 }
 
-export type Held = "off" | "idle";
+export type Held = "off" | "idle" | "paused";
 
 /**
- * Whether an actor may run now: its switch is on, and Idle does not hold it. `kind` overrides
+ * What still runs while the owner has paused Orchid (#120): the safety hooks, and the Discord
+ * mirror, so the owner sees where things stand and can resume. Nothing else runs on a timer.
+ */
+const RUNS_WHILE_PAUSED: ReadonlySet<string> = new Set(["hooks", "discordSync"]);
+
+/**
+ * Whether an actor may run now: its switch is on, and neither the owner's pause nor Idle holds it. `kind` overrides
  * the actor's kind for one run (a scheduled summary is plumbing; a scheduled sweep is not).
  */
 export function actorHeld(ledger: Ledger, config: { actors?: ActorSwitches }, name: ActorName, kind: ActorKind = actorSpec(name).kind): Held | undefined {
   if (!actorOn(config, name)) return "off";
+  if (!RUNS_WHILE_PAUSED.has(name) && isPaused(ledger)) return "paused";
   if (kind === "development" && isIdle(ledger)) return "idle";
   return undefined;
 }

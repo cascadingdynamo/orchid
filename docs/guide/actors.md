@@ -68,4 +68,12 @@ While idle, Orchid itself refuses new development, whatever the orchestrator tri
 Work already running finishes. Your own commands from a terminal still go through. Discord
 shows one notice in #alerts when Idle begins, edited when it ends, and the bot's status line
 says Idle (beside the Waiting on you count when something waits). Idle is not `/orchid pause`
-(or `orchid pause` in your terminal), which stops the orchestrator altogether.
+(or `orchid pause` in your terminal), which stops all Claude use.
+
+## Paused
+
+`/orchid pause` or `orchid pause` closes the orchestrator's session and its workers, marks running
+tasks paused, and holds every actor above but the safety hooks and the Discord sync, so nothing
+runs on a timer: no landing, releases, sync, sweeps, scheduled jobs or healing. `orchid actors`
+shows them as held (paused). `/orchid resume` or `orchid resume` lifts it, and the fresh
+orchestrator picks the interrupted tasks up first.

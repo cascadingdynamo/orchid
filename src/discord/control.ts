@@ -314,7 +314,7 @@ export const COMMANDS: SlashCommand[] = [
     options: [{ name: "project", description: "Only this project (with several projects)", type: "string" }],
   },
   { name: "agents", description: "List active agents" },
-  { name: "pause", description: "Pause the orchestrator" },
+  { name: "pause", description: "Stop all Claude use until you resume" },
   { name: "resume", description: "Resume the orchestrator, and development if Orchid is idle" },
   { name: "idle", description: "Stop development; the orchestrator stays on to chat" },
   { name: "clear", description: "Checkpoint and clear the orchestrator at the next turn boundary" },
@@ -1782,7 +1782,7 @@ export class ControlBot {
       case "pause":
         if (!sup) return needSup();
         await sup.pause();
-        return reply("Paused. The orchestrator stops after its current step. /orchid resume to continue.");
+        return reply("Paused. The orchestrator and its workers stopped, running tasks are marked paused, and nothing runs until /orchid resume.");
       case "idle": {
         const entered = enterIdle(this.ledger, "owner (Discord)");
         sup?.noticeIdle?.();

@@ -5,7 +5,10 @@ import { startDaemon } from "../../src/daemon.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { tempRepo } from "../helpers.js";
+import { actorRuns } from "../../src/actors/index.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { Account } from "../../src/streams/account.js";
+import { tempDir, tempRepo } from "../helpers.js";
 
 const OWNER = "owner-1";
 
@@ -34,6 +37,7 @@ describe("orchid pause and orchid resume (#120)", () => {
     let daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner, chat: { client, ownerId: OWNER }, pollMs: 0, log: () => {} });
     await client.command("pause", OWNER);
     expect(daemon.projects[0]!.supervisor!.state).toBe("paused");
+    expect(runner.sessions[0]!.closed).toBe(true);
     await daemon.stop();
 
     // Restarted with --no-discord: the stored pause holds and nothing starts.
@@ -99,12 +103,55 @@ describe("orchid pause and orchid resume (#120)", () => {
 
       expect(await press(["pause"])).toMatchObject({ status: "answered", answer: "Done: Paused." });
       expect(sup.state).toBe("paused");
+      // All Claude use stopped: the session is closed.
+      expect(runner.sessions[0]!.closed).toBe(true);
       expect(await press(["resume"])).toMatchObject({ status: "answered", answer: "Done: Resumed." });
-      // The same session carries on, as after /orchid resume.
+      // A fresh orchestrator starts, as after /orchid resume.
       expect(sup.state).toBe("running");
-      expect(runner.sessions).toHaveLength(1);
+      expect(runner.sessions).toHaveLength(2);
     } finally {
       await daemon.stop();
     }
+  });
+
+  it("holds every Orchid actor but the safety hooks and the Discord mirror while paused", async () => {
+    const repo = tempRepo();
+    await orchid(repo, ["pause"]);
+    const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    try {
+      for (const name of ["autoLand", "schedules", "healthSweep", "supervisorTimer", "githubSync", "releases", "approvals"] as const) expect(actorRuns(l, DEFAULT_CONFIG, name), name).toBe(false);
+      for (const name of ["hooks", "discordSync"] as const) expect(actorRuns(l, DEFAULT_CONFIG, name), name).toBe(true);
+    } finally {
+      l.close();
+    }
+    expect((await orchid(repo, ["actors"])).out.split("\n").find((x) => x.startsWith("autoLand"))).toMatch(/held \(paused\)/);
+    await orchid(repo, ["resume"]);
+    expect((await orchid(repo, ["actors"])).out.split("\n").find((x) => x.startsWith("autoLand"))).toMatch(/^autoLand\s+on /);
+  });
+
+  it("--all pauses and resumes every project recorded on this machine; an agent is refused", async () => {
+    const a = tempRepo();
+    const b = tempRepo();
+    const db = path.join(tempDir(), "account.db");
+    const env = { ORCHID_ACCOUNT_DB: db };
+    expect((await orchid(a, ["pause", "--all"], env)).err).toMatch(/No Orchid projects are recorded/);
+    await orchid(a, ["status"]);
+    await orchid(b, ["status"]);
+    const account = new Account(db);
+    for (const root of [a, b, path.join(tempDir(), "gone")]) account.claim({ root, name: path.basename(root), open: 0, wanting: false, share: 1, priority: 0, maxStreams: 3 }, 0);
+    account.close();
+
+    const agent = await orchid(a, ["pause", "--all"], { ...env, ORCHID_ROLE: "orchestrator" });
+    expect(agent.code).toBe(1);
+    expect(agent.err).toMatch(/Only the owner pauses or resumes Orchid/);
+    expect(pausedIn(a) || pausedIn(b)).toBe(false);
+
+    const paused = await orchid(a, ["pause", "--all"], env);
+    expect(paused.code).toBe(0);
+    const said = "Paused: the orchestrator does not start until `orchid resume`.";
+    expect(paused.out.split("\n").sort()).toEqual([`[${path.basename(a)}] ${said}`, `[${path.basename(b)}] ${said}`].sort());
+    expect(pausedIn(a) && pausedIn(b)).toBe(true);
+    expect((await orchid(b, ["resume", "--all"], env)).code).toBe(0);
+    expect(pausedIn(a) || pausedIn(b)).toBe(false);
   });
 });
