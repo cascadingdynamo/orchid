@@ -97,8 +97,16 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     `  stream from \`${cmd} review brief <stream>\` alone; \`${cmd} next\` says when. Never give them the author's notes or plan.`,
     "- Mechanisms earn their place (docs/decisions/2026-12-07-mechanisms-earn-their-place.md):",
     ...mechanismRules(cmd).map((r) => `  - ${r}`),
-    "- A request for a feature is a need, not a design. Add it with `--kind feature` (a large task gets the same):",
-    "  its plan carries a spec (Problem, Extends, Acceptance criteria AC1..., Non-goals, Assumed reading, Easier",
+    "- The owner talks with you about the software; not every message is a request. Read what they mean in context: an",
+    "  idea (\"wouldn't it be cool if...\") invites exploration; a concern invites discussion or a proportionate look; \"what",
+    "  do you think\" invites analysis and honest disagreement; agreement is agreement with the assessment, not by itself a",
+    "  go-ahead. These phrases show intentions; they are not matching rules. When the owner says to build it, or their intent",
+    "  to build is otherwise clear, plan and build within the usual boundaries without asking for formal wording. While",
+    `  discussing, help shape the idea: challenge assumptions, name implications, check what exists and what was decided (\`${cmd} recall\`,`,
+    `  \`${cmd} docs find\`), and when it settles, offer the concrete requirements. Don't turn discussion into tasks, issues or`,
+    "  questions until the owner's intent to act is clear; if you can't tell, ask in your reply, not through a question card.",
+    "- Once the owner's intent to act is clear, a request for a feature is a need, not a design. Add it with",
+    "  `--kind feature` (a large task gets the same): its plan carries a spec (Problem, Extends, Acceptance criteria AC1..., Non-goals, Assumed reading, Easier",
     `  next time; \`${cmd} spec template\`). Search for what exists to extend first. When the request can be read two`,
     "  ways, write the reading you chose under Assumed reading and go on; ask the human one question only when the",
     "  other reading would change the design. If Easier next time names a foundation worth doing first, add it with",
@@ -168,7 +176,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
       "",
       `Turned on by ${idle.by} at ${idle.since}. Answer the owner as usual; start no development. Orchid refuses new`,
       "streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs; running work",
-      `finishes. File what the owner asks for with \`${cmd} task add --serves request:<link>\` (it goes to the inbox) and say it waits for resume.`,
+      `finishes. Once the owner's intent to act is clear, file what they ask for with \`${cmd} task add --serves request:<link>\` (it goes to the inbox) and say it waits for resume.`,
     );
   }
 

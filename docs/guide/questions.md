@@ -24,6 +24,15 @@ message. The orchestrator can also correct its own last answer in place (Discord
 When the orchestrator asks you something, its answer links the question, and the question links
 back to the answer that raised it.
 
+Talking is not ordering. The orchestrator reads what you mean in context: an idea invites
+exploration, a concern a discussion or a proportionate look, "what do you think" an honest
+analysis that may disagree with you, and agreeing with its assessment is not by itself a
+go-ahead. While you discuss, it helps shape the idea: it challenges assumptions, names what
+follows, checks what exists and what was decided, and offers concrete requirements once the idea
+settles. It files tasks, issues or question cards only when your intent to act is clear; when it
+can't tell, it asks in its reply. Once you say to build, or clearly mean it, it plans and builds
+within the usual boundaries without waiting for formal wording.
+
 ## Waiting on you
 
 One message pinned in #inbox lists only what blocks on you right now: the exact action (Approve or

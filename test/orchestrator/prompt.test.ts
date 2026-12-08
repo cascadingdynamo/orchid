@@ -145,3 +145,28 @@ describe("ask only when it matters (#285 F1)", () => {
     }
   });
 });
+
+describe("conversation is not a request (#285 F8)", () => {
+  const flat = (text: string) => text.replace(/\s+/g, " ");
+
+  it("pins the bullet: read intent in context, phrases are examples, not matching rules", () => {
+    const text = flat(prompt(tempRepo()));
+    expect(text).toContain("The owner talks with you about the software; not every message is a request.");
+    expect(text).toContain("an idea (\"wouldn't it be cool if...\") invites exploration; a concern invites discussion or a proportionate look");
+    expect(text).toContain("\"what do you think\" invites analysis and honest disagreement");
+    expect(text).toContain("agreement is agreement with the assessment, not by itself a go-ahead");
+    expect(text).toContain("These phrases show intentions; they are not matching rules.");
+    expect(text).toContain("plan and build within the usual boundaries without asking for formal wording");
+    expect(text).toContain("challenge assumptions, name implications, check what exists and what was decided (`orchid recall`, `orchid docs find`)");
+    expect(text).toContain("Don't turn discussion into tasks, issues or questions until the owner's intent to act is clear; if you can't tell, ask in your reply, not through a question card.");
+  });
+
+  it("the feature-request rule applies once the intent to act is clear, and comes after the bullet", () => {
+    const text = flat(prompt(tempRepo()));
+    const bullet = text.indexOf("not every message is a request");
+    const request = text.indexOf("Once the owner's intent to act is clear, a request for a feature is a need, not a design.");
+    expect(bullet).toBeGreaterThan(-1);
+    expect(request).toBeGreaterThan(bullet);
+    expect(text).not.toContain("- A request for a feature is a need");
+  });
+});
