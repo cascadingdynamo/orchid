@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import path from "node:path";
-import { globStart } from "../authority/real-path.js";
+import { globStart, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { globEscape, globMatches, globUnescape, hasGlob, LIT, unmarked } from "./glob.js";
 import { commandName, isOrchid } from "./command-name.js";
@@ -56,7 +56,11 @@ const homeWords = (p) => {
     const q = t && at !== undefined ? at + p.slice(t[0].length) : p;
     return q.replace(/\$\{HOME\}|\$HOME\b/g, home);
 };
-/** Made absolute from `from` (`..` kept: `link/..` is the link target's parent, which only real() can tell). */
+/**
+ * Made absolute from `from`, `..` kept: for a path a program opens, the OS resolves each link
+ * before the `..` after it (`link/..` is the link target's parent, which only real() can tell). Not
+ * so for where `cd` lands, which bash reads logically by default: cdPlace.
+ */
 function placed(from, q) {
     // A `~name` left as written names a home Orchid cannot know: never a folder under `from`.
     if (TILDE.test(q))
@@ -408,9 +412,24 @@ export function literalPlace(from, source) {
     const p = placedSource(from, q);
     return p === UNKNOWN ? UNKNOWN : globUnescape(p);
 }
+/**
+ * Where `cd` or `pushd` lands on `to` (#226 round 8). bash's default (-L) is logical: a `..` drops
+ * the name before it as text, so `in/sshlink/..` is `in` wherever sshlink leads; -P (or `set -P`)
+ * resolves each link first, as real() reads `..`. A place without `..` is the same either way. One
+ * with `..` is kept, `..` dropped, where both readings reach the same folder; where they differ (a
+ * link before a `..`) it is UNKNOWN, since Orchid cannot see whether the shell runs with `set -P`.
+ */
+function cdPlace(to) {
+    if (to === UNKNOWN || !to.split(/[\\/]/).includes(".."))
+        return to;
+    const logical = path.resolve(to);
+    const physical = tryReal(to);
+    return physical !== undefined && physical === tryReal(logical) ? logical : UNKNOWN;
+}
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name, args, at) {
-    const target = (a) => (a === undefined ? homedir() : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text) ? UNKNOWN : a.source === undefined ? expandPath(at.dir, a.text) : literalPlace(at.dir, a.source));
+    const named = (a) => (a === undefined ? homedir() : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text) ? UNKNOWN : a.source === undefined ? expandPath(at.dir, a.text) : literalPlace(at.dir, a.source));
+    const target = (a) => cdPlace(named(a));
     const rest = args.filter((a) => !/^-[LPe@]+$/.test(a.text));
     if (name === "cd") {
         const to = rest[0]?.text === "-" ? (at.prev ?? UNKNOWN) : target(rest[0]);

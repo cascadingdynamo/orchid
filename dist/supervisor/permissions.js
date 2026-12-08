@@ -4,7 +4,7 @@ import path from "node:path";
 import { credentialJudge, writeDeniedPath, destructiveCommand, editProblem, shellAuthorityProblem } from "../authority/index.js";
 import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, UNKNOWN, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
 import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP } from "../shell/glob.js";
-import { mayHave, programName, surelyHas } from "../shell/options.js";
+import { mayHave, programName, readOptions, surelyHas, unallowedOption } from "../shell/options.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
 import { gateMode } from "../config.js";
@@ -207,6 +207,28 @@ export function unplacedInCommand(command, cwd) {
     });
     return hit;
 }
+/**
+ * Why an rsync filter rule (`-f`, `--filter`) is not let through (#226 round 8), or undefined for one
+ * that only matches names: exclude, include, hide, show, protect, risk and clear, long or short
+ * (`- *.o`, `exclude,s x`, `+/ keep`). A merge rule (`merge FILE`, `. FILE`) reads rules from a file,
+ * and that file may merge others Orchid does not see; a dir-merge rule (`dir-merge NAME`, `: NAME`)
+ * reads a named file in every folder it copies, where a link may lead anywhere. Any other text is a
+ * rule Orchid cannot read.
+ */
+export function rsyncRuleProblem(rule) {
+    if (rule === undefined)
+        return "rsync -f with no rule";
+    const long = /^(exclude|include|hide|show|protect|risk|clear|merge|dir-merge)(?=[,_ ]|$)/.exec(rule)?.[1];
+    const short = long ? undefined : /^[-+HSPR!.:]/.exec(rule)?.[0];
+    const kind = long ?? (short === "." ? "merge" : short === ":" ? "dir-merge" : short);
+    if (kind === undefined)
+        return `the rsync filter rule "${rule}" (Orchid cannot read it: write it as an exclude or include rule, or use --exclude/--include)`;
+    if (kind === "dir-merge")
+        return `the rsync filter rule "${rule}" (it reads a file of that name in every folder it copies, which may lead anywhere: use --exclude/--include)`;
+    if (kind === "merge")
+        return `the rsync filter rule "${rule}" (it reads rules from a file, which may merge others Orchid does not see: use --exclude/--include, or --exclude-from with a file of patterns)`;
+    return undefined;
+}
 /** Whether any option of `names` may be given, read by the program's own option table (src/shell/options.ts): a maybe counts. */
 const given = (program, names) => (args) => mayHave(program, args, names);
 /** git reads every file under its work tree with --no-index, --untracked or --no-exclude-standard (any abbreviation git takes). */
@@ -241,10 +263,22 @@ const RECURSIVE_OTHERS = {
     tar: { recurses: () => true, followsLinks: given("tar", ["-h", "--dereference"]), namesFrom: ["-T", "--files-from"], fix: "drop -h/--dereference to store links as links" },
     gtar: { recurses: () => true, followsLinks: given("gtar", ["-h", "--dereference"]), namesFrom: ["-T", "--files-from"], fix: "drop -h/--dereference to store links as links" },
     bsdtar: { recurses: () => true, followsLinks: given("bsdtar", ["-L", "-h", "--dereference"]), namesFrom: ["-T", "-I", "--files-from"], fix: "drop -L/-h to store links as links" },
-    tree: { recurses: () => true, followsLinks: given("tree", ["-l"]), namesFrom: ["--fromfile"], fix: "drop -l to list links without following them" },
+    tree: { recurses: () => true, followsLinks: given("tree", ["-l"]), namesFrom: ["--fromfile", "--fromtabfile"], fix: "drop -l to list links without following them" },
     cp: { recurses: given("cp", ["-r", "-R", "-a", "--recursive", "--archive"]), followsLinks: given("cp", ["-L", "--dereference"]), fix: "drop -L/--dereference to copy links as links" },
-    rsync: { recurses: given("rsync", ["-r", "-a", "--recursive", "--archive"]), followsLinks: given("rsync", ["-L", "-k", "-K", "--copy-links", "--copy-dirlinks", "--copy-unsafe-links", "--keep-dirlinks"]), namesFrom: ["--files-from"], fix: "drop -L, -k, -K and --copy-*links to copy links as links" },
-    zip: { recurses: given("zip", ["-r", "-R", "--recurse-paths", "--recurse-patterns"]), followsLinks: (args) => !surelyHas("zip", args, ["-y", "--symlinks"]), namesFrom: ["-@", "--names-stdin"], fix: "add -y on its own, before any -i/-x list, to store links as links" },
+    rsync: {
+        recurses: given("rsync", ["-r", "-a", "--recursive", "--archive"]),
+        followsLinks: given("rsync", ["-L", "-k", "-K", "--copy-links", "--copy-dirlinks", "--copy-unsafe-links", "--keep-dirlinks"]),
+        namesFrom: ["--files-from"],
+        valueProblem: (could, value) => (could.includes("-f") || could.includes("--filter") ? rsyncRuleProblem(value) : undefined),
+        fix: "drop -L, -k, -K and --copy-*links to copy links as links",
+    },
+    zip: {
+        recurses: given("zip", ["-r", "-R", "--recurse-paths", "--recurse-patterns"]),
+        // -k (DOS names) stores what a link leads to whatever -y says: -y counts only without it.
+        followsLinks: (args) => !surelyHas("zip", args, ["-y", "--symlinks"], ["-k", "--DOS-names"]),
+        namesFrom: ["-@", "--names-stdin"],
+        fix: "add -y on its own, before any -i/-x list and without -k, to store links as links",
+    },
     git: { recurses: gitReadsTree },
 };
 /**
@@ -269,7 +303,26 @@ function reachOf(words) {
     const whole = recursive || ro?.reads === "contents";
     const follows = ro?.followsLinks?.(args) ?? other?.followsLinks?.(args) ?? false;
     const namesFrom = other?.namesFrom?.find((o) => mayHave(name, args, [o]));
-    return { program: words[0] ?? "", recursive, whole, follows, ...(namesFrom ? { namesFrom } : {}), fix: ro?.followsFix ?? other?.fix };
+    const unjudged = other ? unjudgedOption(name, args, other) : undefined;
+    return { program: words[0] ?? "", recursive, whole, follows, ...(namesFrom ? { namesFrom } : {}), ...(unjudged ? { unjudged } : {}), fix: ro?.followsFix ?? other?.fix };
+}
+/**
+ * What in a configured program's options Orchid has not judged (#226 round 8): an option its
+ * allowlist lacks (`rsync -F`, `tree --info`, `tar -I`), or a value it cannot judge (an rsync merge
+ * rule). Undefined when every option is judged.
+ */
+function unjudgedOption(name, args, other) {
+    const option = unallowedOption(name, args);
+    if (option !== undefined)
+        return `\`${name} ${option}\` (not one Orchid has judged for ${name}: its options are read by an allowlist, docs/guide/authority.md)`;
+    if (!other.valueProblem)
+        return undefined;
+    for (const o of readOptions(name, args)?.options ?? []) {
+        const problem = other.valueProblem(o.could, o.value);
+        if (problem)
+            return problem;
+    }
+    return undefined;
 }
 /** `dir/*`, the pattern a search root is judged as: everything under it (no doubled separator after a root such as `/` or `C:\\`). */
 const everythingUnder = (dir) => (/[\\/]$/.test(dir) ? dir + "*" : dir + path.sep + "*");
@@ -298,6 +351,8 @@ const isDirectory = (p) => {
  */
 export function pathHitInCommand(command, cwd, judge) {
     let hit;
+    // An option Orchid has not judged is reported only when no path is: a credential always reads as one.
+    let unjudged;
     const found = (what, kind = "reach") => {
         hit ??= { what, kind };
     };
@@ -369,6 +424,8 @@ export function pathHitInCommand(command, cwd, judge) {
             };
             if (reach.namesFrom)
                 found(`${words[0]} ${reach.namesFrom} (it reads the names of the files it reads from a list Orchid cannot see: name the files on the command line)`);
+            if (reach.unjudged)
+                unjudged ??= { what: reach.unjudged, kind: "option" };
             let operands = false;
             for (const [k, word] of words.entries()) {
                 if (k === 0 || skip.has(k))
@@ -393,6 +450,9 @@ export function pathHitInCommand(command, cwd, judge) {
                 // `name=value` (make, dd if=...): the value too.
                 if (w.includes("=") && !/^[/~{]/.test(w))
                     judgeAll(w.slice(w.indexOf("=") + 1));
+                // zip reads the patterns of an `@file` in a -i/-x list from that file.
+                if (programName(words[0] ?? "") === "zip" && w.length > 1 && w.startsWith("@"))
+                    judgeAll(w.slice(1));
             }
             // A recursive reader given no folder reads where it runs (`rg token`, `cd ~ && grep -2 token`),
             // and where an option moves it (`git -C ~ grep --no-index`): each such folder is judged.
@@ -424,11 +484,12 @@ export function pathHitInCommand(command, cwd, judge) {
         // The design rule: a check that cannot read a command never lets it through, and never throws.
         found(`the command (Orchid could not read it: ${err.message})`);
     }
-    return hit;
+    return hit ?? unjudged;
 }
 /** pathHitInCommand's word or path, for the checks that only need to know whether there is one. */
 export function pathInCommand(command, cwd, judge) {
-    return pathHitInCommand(command, cwd, judge)?.what;
+    const hit = pathHitInCommand(command, cwd, judge);
+    return hit?.kind === "option" ? undefined : hit?.what;
 }
 /** Why a write into writeDeniedPaths is refused: `hit` is the folder it falls in. */
 const WRITE_DENIED_REASON = (p, hit, env) => orchidStateDirs(env).includes(hit) ? `Orchid denied this: ${p} is in Orchid's machine state (${hit}), which only Orchid writes.` : `Orchid denied this: ${p} is in the app menu's folder, whose entries run commands as the owner. No agent changes it.`;
@@ -502,8 +563,10 @@ function readTargets(tool, input, cwd) {
     const target = str(input.file_path) ?? str(input.path) ?? str(input.notebook_path);
     return target ? places(target).map((t) => [target, globEscape(t)]) : [];
 }
+/** A name as a refusal shows it: a control character (a quoted \u0001 in a file name) written visibly, never raw. */
+const readable = (text) => text.replace(/[\u0000-\u001f\u007f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 /** The refusal for a word or pattern that names more paths than Orchid checks: not a credential event, so it raises no alert. */
-const overReason = (what, kind) => kind === "braces"
+const overReason = (shown, kind, what = readable(shown)) => kind === "braces"
     ? `Orchid denied this: ${what} expands to more than ${BRACE_CAP} paths, more than Orchid checks; name the folders one by one, or use the Grep/Glob tool.`
     : `Orchid denied this: the glob ${what} matches more than ${MATCH_CAP} entries (or reads more than ${DIR_CAP} folders, or one Orchid cannot list); name the folder or use the Grep/Glob tool.`;
 export function decidePermission(tool, input, context, config) {
@@ -532,7 +595,7 @@ export function decidePermission(tool, input, context, config) {
         for (const [target, judged] of targets) {
             const hit = judged === undefined ? undefined : credential(judged);
             if (hit)
-                return { allow: false, reason: `Orchid denied this: ${target} ${tool === "Grep" || tool === "Glob" ? "reaches" : "holds"} the owner's credentials (${hit}), which no agent reads.` };
+                return { allow: false, reason: `Orchid denied this: ${readable(target)} ${tool === "Grep" || tool === "Glob" ? "reaches" : "holds"} the owner's credentials (${readable(hit)}), which no agent reads.` };
         }
         const over = targets.find(([, judged]) => judged === undefined);
         if (over)
@@ -609,16 +672,21 @@ function beyondPolicy(command, worker, context, config) {
     const allowedRead = [path.join(homedir(), ".local", "share", "orchid", "app")];
     const extra = config.agentSandbox?.extraDenyRead ?? [];
     const secret = pathHitInCommand(command, cwd, credentialJudge(extra, undefined, allowedRead, context.env));
-    if (secret && secret.kind !== "reach")
+    if (secret?.kind === "glob" || secret?.kind === "braces")
         return { allow: false, reason: overReason(secret.what, secret.kind) };
-    if (secret)
-        return { allow: false, reason: `Orchid denied this command: it names ${secret.what}, which holds or may reach the owner's credentials (a folder or pattern is judged by everything under it, and every word as a path from where the command runs). No agent reads them.` };
+    if (secret?.kind === "reach")
+        return { allow: false, reason: `Orchid denied this command: it names ${readable(secret.what)}, which holds or may reach the owner's credentials (a folder or pattern is judged by everything under it, and every word as a path from where the command runs). No agent reads them.` };
     const denied = pathInCommand(command, cwd, (p) => writeDeniedPath(p, context.env));
     if (denied)
-        return { allow: false, reason: WRITE_DENIED_REASON(denied, writeDeniedPath(denied, context.env) ?? "", context.env) };
+        return { allow: false, reason: WRITE_DENIED_REASON(readable(denied), writeDeniedPath(denied, context.env) ?? "", context.env) };
     const unplaced = unplacedInCommand(command, cwd);
     if (unplaced)
         return { allow: false, reason: `Orchid denied this command: ${unplaced} is a drive-relative path, resolved from that drive's own current folder, which Orchid cannot see. Git Bash reads an unquoted \\ as an escape (C:\\Users becomes C:Users): quote the path or write it with forward slashes.` };
+    // An option of a configured program Orchid has not judged (#226 round 8): no credential event.
+    // Restricted mode asks the owner, after the checks that refuse outright; otherwise it is refused.
+    const unjudged = secret?.kind === "option" ? readable(secret.what) : undefined;
+    if (unjudged && !(context.restricted && place))
+        return { allow: false, reason: `Orchid denied this command: it uses ${unjudged}. Use the options Orchid knows for it, or another way.` };
     if (context.root && context.state) {
         const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state });
         if (d?.class === "never")
@@ -648,6 +716,13 @@ function beyondPolicy(command, worker, context, config) {
         const t = restrictedTier(command, { place, cwd, allow: config.agentSandbox?.restricted.allow ?? [], hookCommand: config.hookCommand });
         if (t.tier === "never")
             return { allow: false, reason: `Orchid denied this command: ${t.problem}` };
+        if (unjudged) {
+            return {
+                allow: false,
+                reason: `In restricted mode \`${command.slice(0, 200)}\` needs the owner's yes: it uses ${unjudged}.`,
+                ask: { kind: "restricted", command, what: `uses ${unjudged}`, risk: "an option Orchid has not judged may read files or run commands it does not see", recommend: "Deny", why: "Orchid cannot tell what this option reads or runs.", place },
+            };
+        }
         if (t.tier === "ask") {
             return {
                 allow: false,

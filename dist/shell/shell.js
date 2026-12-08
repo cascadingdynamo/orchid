@@ -342,7 +342,7 @@ class Parser {
             else if (c === "`")
                 this.readBacktick(w);
             else if (c === "$")
-                this.readDollar(w);
+                this.readDollar(w, false);
             else {
                 if (c === "{" && /^\{[^\s{}]*(,|\.\.)[^\s{}]*\}/.test(this.s.slice(this.pos)))
                     w.braces = true;
@@ -388,7 +388,7 @@ class Parser {
             else if (c === "`")
                 this.readBacktick(w);
             else if (c === "$")
-                this.readDollar(w);
+                this.readDollar(w, true);
             else {
                 literal(w, c);
                 this.pos++;
@@ -421,9 +421,36 @@ class Parser {
         this.pos = j + 1;
         this.expansion(w, start, "a backtick");
     }
-    readDollar(w) {
+    /**
+     * A `$` and what it starts. `quoted`: inside double quotes (or a heredoc body), where `$'` and
+     * `$"` are a literal dollar; outside them `$'...'` is an ANSI-C string and `$"..."` a locale
+     * string, whose text comes from the message catalog when it runs (#226 round 8): both are
+     * expansions. A `$` before a line continuation (`$\<newline>HOME`) is read by bash as the `$`
+     * of what follows the break: counted as an expansion.
+     */
+    readDollar(w, quoted) {
         const start = this.pos;
         const n = this.peek(1);
+        if (n === "\\" && this.peek(2) === "\n") {
+            this.pos += 3;
+            this.expansion(w, start, "a $ before a line continuation");
+            return;
+        }
+        if (quoted && (n === "'" || n === '"')) {
+            literal(w, "$");
+            this.pos++;
+            return;
+        }
+        if (n === '"') {
+            // A locale string: read as a double-quoted string (its substitutions run), its text unknown.
+            this.pos += 2;
+            const inner = newWord();
+            this.readDouble(inner, false);
+            w.substitutions.push(...inner.substitutions);
+            w.quoted = true;
+            this.expansion(w, start, '$"..."');
+            return;
+        }
         if (n === "(" && this.peek(2) === "(") {
             // Arithmetic: its << and >> are shifts, not heredocs or redirects.
             let depth = 0;
@@ -480,7 +507,7 @@ class Parser {
             this.expansion(w, start);
         }
         else {
-            // A lone $ (before a space, a quote or the end) is a literal dollar.
+            // A lone $ (before a space, `/`, `.`, a closing quote or the end) is a literal dollar.
             literal(w, "$");
             this.pos++;
         }
