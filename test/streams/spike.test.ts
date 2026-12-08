@@ -47,18 +47,21 @@ async function world(config: Record<string, unknown> = {}) {
     }
   };
   const ci = new GreenCi();
-  const orchid = async (...argv: string[]) => {
+  const run = async (env: Record<string, string>, ...argv: string[]) => {
     const out: string[] = [];
     const err: string[] = [];
     let code: number;
     try {
-      code = await runCli(argv, { cwd: repo, env: {}, out: (t) => out.push(t), err: (t) => err.push(t), pulls, ci });
+      code = await runCli(argv, { cwd: repo, env, out: (t) => out.push(t), err: (t) => err.push(t), pulls, ci });
     } catch (e) {
       code = 1;
       err.push((e as Error).message);
     }
     return { code, out: out.join("\n"), err: err.join("\n") };
   };
+  const orchid = (...argv: string[]) => run({}, ...argv);
+  /** The orchestrator, not the owner. */
+  const agent = (...argv: string[]) => run({ ORCHID_ROLE: "orchestrator" }, ...argv);
   git(repo, "checkout", "-q", "-b", "orchid/try-ui");
   git(repo, "commit", "-q", "--allow-empty", "-m", "spike: try the layout");
   git(repo, "checkout", "-q", "main");
@@ -73,7 +76,7 @@ async function world(config: Record<string, unknown> = {}) {
       return undefined;
     }
   };
-  return { repo, remote, pulls, orchid, env, remoteBranch, mainOnRemote: () => git(remote, "rev-parse", "refs/heads/main") };
+  return { repo, remote, pulls, orchid, agent, env, remoteBranch, mainOnRemote: () => git(remote, "rev-parse", "refs/heads/main") };
 }
 
 describe("a spike never lands", () => {
@@ -230,5 +233,53 @@ describe("a spike keeps a stream of its own (#136)", () => {
     const routed = await w.orchid("task", "add", "N1", "Fix the panel", "--area", "src/ui/panel.ts");
     expect(routed.code).toBe(0);
     expect(w.env.ledger.getTask("N1")!.stream_id).toBeNull();
+  });
+});
+
+describe("a spike cannot launder work past the gates (#136 review)", () => {
+  it("refuses the chain: spike at ready, done with a finding, kind back to normal, stream reopened", async () => {
+    const w = await world({ enforcement: "block" });
+    // Normal work in its own stream, ready to start.
+    git(w.repo, "checkout", "-q", "-b", "orchid/parser");
+    git(w.repo, "commit", "-q", "--allow-empty", "-m", "feat: parser");
+    git(w.repo, "checkout", "-q", "main");
+    expect((await w.orchid("stream", "open", "parser", "--branch", "orchid/parser")).code).toBe(0);
+    expect((await w.orchid("task", "add", "T", "Parser", "--stream", "parser")).code).toBe(0);
+    // While it has not started, its kind may change.
+    expect((await w.agent("task", "kind", "T", "spike")).code).toBe(0);
+    w.env.ledger.updateTask("T", { status: "running" });
+    expect((await w.agent("task", "done", "T", "--finding", "x")).code).toBe(0);
+    expect(w.env.ledger.getStream("parser")!.status).toBe("dropped");
+    // Turning it back into normal work is refused, by both commands.
+    const back = await w.agent("task", "kind", "T", "normal");
+    expect(back.code).not.toBe(0);
+    expect(back.err).toContain("T's kind is locked (it is done)");
+    expect((await w.agent("task", "spike", "T", "--off")).code).not.toBe(0);
+    expect(w.env.ledger.getSetting("task.kind:T")).toBe("spike");
+    // Reopening the finished spike stream is the owner's.
+    const reopen = await w.agent("stream", "update", "parser", "--status", "open");
+    expect(reopen.code).not.toBe(0);
+    expect(reopen.err).toContain("Only the owner reopens a spike stream");
+    expect(w.env.ledger.getStream("parser")!.status).toBe("dropped");
+    // And had it been reopened, it would still never land.
+    expect(await landReady(w.env)).toEqual([]);
+    expect(w.pulls.prs).toEqual([]);
+  });
+
+  it("refuses the variant: a finished spike with no stream turned normal, then given a stream", async () => {
+    const w = await world({ enforcement: "block" });
+    expect((await w.orchid("task", "add", "T2", "Loose spike", "--kind", "spike", "--status", "running")).code).toBe(0);
+    expect((await w.agent("task", "done", "T2", "--finding", "nothing")).code).toBe(0);
+    expect((await w.agent("task", "kind", "T2", "normal")).code).not.toBe(0);
+    // A started normal task cannot become a spike to skip its gates either.
+    expect((await w.orchid("task", "add", "N", "Normal", "--status", "running")).code).toBe(0);
+    expect((await w.agent("task", "kind", "N", "spike")).err).toContain("N's kind is locked (it is running)");
+    expect((await w.agent("task", "spike", "N")).code).not.toBe(0);
+    // Given a stream, the spike still makes it a spike stream: it never lands.
+    git(w.repo, "branch", "orchid/loose");
+    expect((await w.orchid("stream", "open", "loose", "--branch", "orchid/loose", "--task", "T2")).code).toBe(0);
+    expect((await w.orchid("stream", "pr", "loose")).err).toContain("never lands");
+    // The owner may still change a locked kind; the lock is for agents.
+    expect((await w.orchid("task", "kind", "N", "feature")).code).toBe(0);
   });
 });

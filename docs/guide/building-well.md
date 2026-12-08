@@ -65,6 +65,9 @@ thrown away.
   (dropped, its branch archived here as `refs/archive/<branch>`) and its slot is free.
 - **Never lands.** A spike stream gets no push, no PR and no merge, and it cannot be recorded as
   merged, even by you with `--force`.
+- **A locked kind.** Once a task has started, or a spike has its finding or has finished, only
+  you change its kind (`task kind`, `task spike`), and only you reopen a spike stream. Without
+  this, a spike done with a finding could be turned back into normal work and land unchecked.
 - **What follows** is your call: implement, explore further, or don't build. Nothing follows
   automatically; an approved direction becomes a normal task through the normal workflow.
 

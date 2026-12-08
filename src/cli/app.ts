@@ -88,7 +88,7 @@ import { withOrchidEnv } from "../setup/env.js";
 import type { Ask } from "../setup/wizard.js";
 import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
 import { shareArtifact } from "../ledger/artifacts.js";
-import { finishSpikeStream, findingLine, isSpikeTask, kindMix, SPIKE_FINDING, spikeNeverLands } from "../streams/spike.js";
+import { finishSpikeStream, findingLine, isSpikeTask, kindMix, requireKindChange, SPIKE_FINDING, spikeNeverLands, spikeStreamEver } from "../streams/spike.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
 import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
 import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
@@ -803,6 +803,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const p = open();
       const t = p.ledger.getTask(id);
       if (!t) throw new Error(`No task with id ${id}`);
+      requireKindChange(p.ledger, me(), t, taskKind(p.ledger, id), kind);
       const mixed = t.stream_id ? kindMix(p.ledger, t.stream_id, [{ task: id, spike: kind === "spike" }]) : undefined;
       if (mixed) throw new Error(`Refused: ${mixed}`);
       setTaskKind(p.ledger, id, kind as TaskKind);
@@ -1341,6 +1342,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (opts.status === "merged") requireOwner(me(), "stream.merged");
       if (opts.force) requireOwner(me(), "force");
       if (!p.ledger.getStream(name)) throw new Error(`No stream with id ${name}`);
+      // A dropped spike stream was finished by design: reopening it is the owner's (#136).
+      const current = p.ledger.getStream(name)!;
+      if (opts.status && opts.status !== current.status && (current.status === "dropped" || current.status === "merged") && spikeStreamEver(p.ledger, name)) requireOwner(me(), "stream.reopen-spike");
       // A spike never lands, so it is never recorded as merged either; --force does not change that.
       const spike = opts.status === "merged" ? spikeNeverLands(p.ledger, name) : undefined;
       if (spike) {
