@@ -168,6 +168,8 @@ export interface IdentityFindings {
   newTokens: string[];
   /** The branch changes UI files. */
   ui: boolean;
+  /** Why the branch's changes can't be read (#293): git found where it left main but not what it changed. */
+  problem?: string;
 }
 
 /** What a branch adds to the project's identity, compared with where it left main. */
@@ -175,7 +177,9 @@ export function identityFindings(ledger: Ledger, config: Pick<OrchidConfig, "reu
   const base = mergeBase(cwd);
   const out: IdentityFindings = { newFiles: [], newTokens: [], ui: false };
   if (!base) return out;
-  const status = (git(cwd, "diff", "--name-status", "--no-renames", `${base}..HEAD`) ?? "").split("\n").filter(Boolean);
+  const listed = git(cwd, "diff", "--name-status", "--no-renames", `${base}..HEAD`);
+  if (listed === undefined) return { ...out, problem: `git could not list the files this branch changes since ${base.slice(0, 7)}` };
+  const status = listed.split("\n").filter(Boolean);
   const changed = status.map((l) => {
     const [s, f] = l.split("\t");
     return { status: s!, file: f! };
@@ -190,7 +194,12 @@ export function identityFindings(ledger: Ledger, config: Pick<OrchidConfig, "reu
     if (c.status === "M" && TOKEN_FILE.test(c.file)) {
       const before = git(cwd, "show", `${base}:${c.file}`) ?? "";
       const had = new Set([...before.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]!));
-      const added = (git(cwd, "diff", "-U0", `${base}..HEAD`, "--", c.file) ?? "").split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++"));
+      const diff = git(cwd, "diff", "-U0", `${base}..HEAD`, "--", c.file);
+      if (diff === undefined) {
+        out.problem ??= `git could not show what this branch changes in ${c.file}`;
+        continue;
+      }
+      const added = diff.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++"));
       for (const l of added) {
         for (const m of l.matchAll(/(--[\w-]+)\s*:/g)) {
           const key = `${c.file}#${m[1]}`;
@@ -224,6 +233,7 @@ export function identityGate(
   const f = identityFindings(ledger, config, cwd);
   const cmd = config.hookCommand;
   const problems: string[] = [];
+  if (f.problem) problems.push(`Orchid can't check ${task.id}'s new assets and tokens: ${f.problem}.`);
   if (f.newFiles.length) {
     problems.push(
       `New file(s) in shared areas with no search note: ${f.newFiles.join(", ")}. Look first (\`${cmd} catalog --query <words>\`, or \`${cmd} catalog --preview\` for icons and images), then record it: \`${cmd} reuse justify <file> --checked "<names>" --reason "<why none fits>"\`.`,

@@ -8,7 +8,7 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import { blockingDocFindings, checkGenerated, checkSizes, docAreas, docsConfig, markVerified, mergeBase, regenerate, sizeReport, staleDocs, touchedWithoutDocs } from "../../src/docs/docs.js";
 import { preToolUse } from "../../src/hooks/handlers.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
-import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+import { dropObject, FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 
 function write(repo: string, file: string, text: string) {
   mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
@@ -42,6 +42,18 @@ describe("doc staleness", () => {
     // An empty commit's trailer covers no files, so it can't excuse the branch (#78).
     git(repo, "commit", "-q", "--allow-empty", "-m", "chore: y\n\nDocs: unaffected — internal rename");
     expect(touchedWithoutDocs(repo, areas)[0]!.message).toContain("src/parser/index.ts");
+  });
+
+  it("says so when git can't list what the branch changed, rather than finding nothing (#293)", () => {
+    const repo = repoWithDocs();
+    git(repo, "checkout", "-q", "-b", "feat/x");
+    write(repo, "src/parser/index.ts", "export const a = 2;\n");
+    commit(repo);
+    const areas = docAreas(repo, docsConfig(undefined));
+    dropObject(repo, "main^{tree}");
+    expect(touchedWithoutDocs(repo, areas)).toEqual([
+      { check: "touched", advice: true, file: "docs/parser.md", message: expect.stringMatching(/^Orchid can't tell whether code changed without its docs: git could not list the files this branch changes since [0-9a-f]{7}\.$/) },
+    ]);
   });
 
   it("a trailer excuses only the files its own commit changed (#78)", () => {

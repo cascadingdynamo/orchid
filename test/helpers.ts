@@ -100,6 +100,12 @@ export function tempRepo(): string {
   return repo;
 }
 
+/** Remove one object from the repo's store, so a git command that needs it fails (#293). */
+export function dropObject(repo: string, rev: string): void {
+  const sha = git(repo, "rev-parse", rev);
+  rmSync(path.join(repo, ".git", "objects", sha.slice(0, 2), sha.slice(2)));
+}
+
 /** Add a linked worktree on a new branch next to the repo. Returns its path. */
 export function addWorktree(repo: string, name: string): string {
   const wt = path.join(path.dirname(repo), name);

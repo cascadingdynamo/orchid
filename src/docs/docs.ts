@@ -140,8 +140,16 @@ function unexcusedFiles(root: string, base: string): Set<string> {
 /** Areas whose code the branch changed while none of their docs changed (a check-docs-touched rule). */
 export function touchedWithoutDocs(root: string, areas: DocArea[], base?: string): DocFinding[] {
   const b = mergeBase(root, base);
-  if (!b) return [];
-  const changed = git(root, "diff", "--name-only", `${b}...HEAD`).split("\n").filter(Boolean);
+  if (!b || !areas.length) return [];
+  let listed: string;
+  try {
+    listed = execGit(["-C", root, "diff", "--name-only", `${b}...HEAD`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+  } catch {
+    // Not "nothing changed": a gate reading this fails closed and says why (#293).
+    const message = `Orchid can't tell whether code changed without its docs: git could not list the files this branch changes since ${b.slice(0, 7)}.`;
+    return [{ check: "touched", advice: true, file: areas[0]!.docs[0] ?? areas[0]!.name, message }];
+  }
+  const changed = listed.split("\n").filter(Boolean);
   const unexcused = unexcusedFiles(root, b);
   const out: DocFinding[] = [];
   for (const area of areas) {

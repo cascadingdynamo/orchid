@@ -9,9 +9,9 @@ import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { recordLanding, recordVerification } from "../../src/streams/work-state.js";
-import { tempDir, tempRepo } from "../helpers.js";
+import { dropObject, git, tempDir, tempRepo } from "../helpers.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { doneWhenLines, isPromiseDoc, parseSelfCheck, selfCheckProblems, taskDoneWhen } from "../../src/ledger/selfcheck.js";
+import { doneWhenLines, isPromiseDoc, parseSelfCheck, selfCheckGate, selfCheckProblems, taskDoneWhen } from "../../src/ledger/selfcheck.js";
 
 const ISSUE = `From the first self-run review.
 
@@ -283,5 +283,20 @@ describe("selfcheck and close_verify block by default", () => {
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(n)!.state).toBe("closed");
     expect(gh.posted.at(-1)!.body).toMatch(/Closed with 1 point\(s\) not verified on main \(the owner said yes\): "errors name the column"\.$/);
+  });
+});
+
+describe("the self-check gate when git can't list what the branch changed (#293)", () => {
+  it("fails closed and says why", () => {
+    const repo = tempRepo();
+    git(repo, "checkout", "-q", "-b", "feat/docs");
+    writeFileSync(path.join(repo, "GUIDE.md"), "Promises a thing.\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "docs: guide");
+    dropObject(repo, "main^{tree}");
+    const l = new Ledger(path.join(tempDir(), "orchid.db"));
+    const task = l.addTask({ id: "T1", title: "guide" });
+    expect(selfCheckGate(l, task, repo, "main")?.reason).toMatch(/Orchid can't tell which docs changed: git could not list the files this branch changes since [0-9a-f]{7}/);
+    l.close();
   });
 });

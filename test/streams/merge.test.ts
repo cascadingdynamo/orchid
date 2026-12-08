@@ -14,7 +14,7 @@ import { blindBrief, blindReview, claimReviewerSession, finishBlindReview, pendi
 import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { loadConfig } from "../../src/config.js";
-import { git, tempDir, tempRepo, testProject } from "../helpers.js";
+import { dropObject, git, tempDir, tempRepo, testProject } from "../helpers.js";
 
 /**
  * Streams land on main only through a PR with green CI (issue #45). Each test runs the real
@@ -108,12 +108,6 @@ async function world(config: Record<string, unknown> = {}): Promise<World> {
 }
 
 const finish = (w: World) => w.ledger().updateTask("T1", { status: "done" });
-
-/** Remove one object from the repo's store, so git commands that need it fail (#293). */
-const dropObject = (repo: string, rev: string) => {
-  const sha = git(repo, "rev-parse", rev);
-  rmSync(path.join(repo, ".git", "objects", sha.slice(0, 2), sha.slice(2)));
-};
 
 describe("orchid stream pr", () => {
   it("ends Orchid's part with \"via Orchid\" while attribution.orchid is on, and flags credit lines a switch turned off", async () => {
