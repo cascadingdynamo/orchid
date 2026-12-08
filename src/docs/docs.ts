@@ -5,6 +5,9 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { checkStructure } from "./lean.js";
+import type { DocArea, DocsConfig } from "./docs-config.js";
+
+export { DEFAULT_DOCS, docsConfig, type DocArea, type DocsConfig } from "./docs-config.js";
 
 /**
  * Doc staleness and size, after a common `docs:check` and `docs:size` pair (Marc, 2026-12-04):
@@ -24,60 +27,6 @@ import { checkStructure } from "./lean.js";
  *   quarter on a branch is flagged with what to do (split, summarise into an index, archive
  *   what shipped). No fixed caps unless a project sets `docs.maxLines`. Size never blocks.
  */
-
-export interface DocArea {
-  name: string;
-  code: string[];
-  docs: string[];
-}
-
-export interface DocsConfig {
-  /** Which docs describe which code. A project's docs/doc-map.json is read too. */
-  map: DocArea[];
-  /** Docs scanned for references and size. */
-  scan: string[];
-  /** History: references there are not checked (they describe the past). */
-  history: string[];
-  /** Paths that live in the reader's project or machine, not in this repo (never checked). */
-  external: string[];
-  /** Hubs: short docs that link to topic files. Growth means a new topic file, not a bigger hub. */
-  hubs: string[];
-  /** Commits to an area's code since its doc last changed or was verified before the doc is stale. */
-  staleAfterCommits: number;
-  /** A doc that grew by more than this fraction on a branch (and by `growthMinLines`) is flagged. */
-  growth: number;
-  growthMinLines: number;
-  /** Optional hard caps by glob, for a project that wants them. None by default (structure over limits). */
-  maxLines: Record<string, number>;
-  /** Docs that need a one-line description (frontmatter `description:` or `<!-- orchid:description ... -->`), so the index and `orchid docs find` can choose without opening them. */
-  describe: string[];
-  /** Where decision notes live, one decision per file. */
-  decisions: string;
-  /** A section this long with no subheading is flagged: split it so a reader can fetch a part. */
-  sectionLines: number;
-  /** Reading a doc longer than this whole (no offset or limit) is steered to its sections (gate doc_read). */
-  readLines: number;
-}
-
-export const DEFAULT_DOCS: DocsConfig = {
-  map: [],
-  scan: ["README.md", "CLAUDE.md", "AGENTS.md", "ROADMAP.md", "docs/**/*.md", ".orchid/streams/*/NOTES.md", ".orchid/plans/*.md"],
-  history: ["docs/decisions.md", "docs/decisions/**", "docs/archive/**", "docs/superpowers/**", "CHANGELOG.md"],
-  hubs: ["README.md", "CLAUDE.md", "AGENTS.md", "docs/README.md"],
-  external: [".orchid/**", ".claude/**"],
-  staleAfterCommits: 10,
-  growth: 0.25,
-  growthMinLines: 20,
-  maxLines: {},
-  describe: ["docs/**/*.md"],
-  decisions: "docs/decisions",
-  sectionLines: 80,
-  readLines: 150,
-};
-
-export function docsConfig(raw: Partial<DocsConfig> | undefined): DocsConfig {
-  return { ...DEFAULT_DOCS, ...(raw ?? {}) };
-}
 
 export interface DocFinding {
   check: "touched" | "stale" | "reference" | "generated" | "size" | "orphan" | "structure";

@@ -1,6 +1,9 @@
 import type { OrchidConfig } from "../config.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { accountFromEnv, type Account } from "./account.js";
+import type { UsageConfig } from "./usage-config.js";
+
+export { DEFAULT_USAGE, type UsageConfig } from "./usage-config.js";
 
 /**
  * The usage budget: how many streams may run, from Claude Code's rate-limit readings.
@@ -26,51 +29,6 @@ export interface Budget {
   /** Saved readings left out because they are too old to trust, one line each. */
   stale?: string[];
 }
-
-export interface UsageConfig {
-  /** "pace" scales with time left in the window; "fixed" uses softLimit alone, as before. */
-  mode: "pace" | "fixed";
-  /** At or past this share of any window, no new streams. */
-  hardLimit: number;
-  /**
-   * Optional. In fixed mode the throttle line (default 0.75). In pace mode a floor that
-   * always throttles at or past it (half the cap, fix lane only), whatever the pace.
-   */
-  softLimit?: number;
-  pace: {
-    /** Below this share used, pace never throttles: early readings are too noisy. */
-    ignoreBelow: number;
-    /** Ahead of pace by more than this (pace under it), only the fix lane opens. */
-    fixOnlyBelow: number;
-    /** Shape of the cap curve: cap = maxStreams × pace^curve. 1 is linear, 2 throttles harder. */
-    curve: number;
-    /** Extra streams allowed over maxStreams near a reset when much of the window is unused. 0 turns it off. */
-    boostStreams: number;
-    /** The pace at or above which the boost applies (1.5: half again more quota left than time). */
-    boostAt: number;
-    /** The boost applies only this many hours or fewer before a 7-day reset (a 5-hour window never boosts). */
-    boostWithinHours: number;
-  };
-  /** This project's weight when several projects share the account's slots (default 1). */
-  share: number;
-  /** Higher goes first for slots other projects leave free (default 0). */
-  priority: number;
-  /**
-   * Optional. A saved reading older than this many hours no longer counts. Default: the
-   * window's length (5 hours, 7 days), or 6 hours for a reading without a known window.
-   */
-  maxReadingAgeHours?: number;
-  /** Streams across every project on this account. Default: the largest maxStreams of the running projects. */
-  accountStreams?: number;
-}
-
-export const DEFAULT_USAGE: UsageConfig = {
-  mode: "pace",
-  hardLimit: 0.9,
-  pace: { ignoreBelow: 0.5, fixOnlyBelow: 0.5, curve: 1, boostStreams: 0, boostAt: 1.5, boostWithinHours: 24 },
-  share: 1,
-  priority: 0,
-};
 
 const HOUR = 3_600_000;
 /** Window lengths by Claude Code's rateLimitType. */

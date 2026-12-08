@@ -3,13 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { assetEntries, imageSize } from "../identity/identity.js";
-export const DEFAULT_REUSE = {
-    catalog: ["src/**", "lib/**", "app/**", "apps/**", "packages/**"],
-    protected: [],
-    maxShown: 80,
-    assets: ["assets/**", "public/**", "static/**", "images/**", "src/assets/**", "resources/**"],
-    icons: ["**/icons/**"],
-};
+export { DEFAULT_REUSE } from "./reuse-config.js";
 const SCRIPT = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", ".orchid", "coverage", ".next", ".turbo"]);
 const TEST_FILE = /(^|\/)(test|tests|__tests__)\/|\.(test|spec|d)\.[cm]?[jt]sx?$/;

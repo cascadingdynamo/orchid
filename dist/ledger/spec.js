@@ -1,6 +1,7 @@
 import { baseRefs } from "../git/refs.js";
 import { execGit } from "../git/daemon-git.js";
 import { isYes, latestOwnerDecision } from "./answers.js";
+import { TEST_FILE } from "../maintenance/diff.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
@@ -109,7 +110,6 @@ export function specGate(ledger, config, task, planFile, planText, risk) {
     }
     return undefined;
 }
-const TEST_FILE = /(^|\/)(test|tests|__tests__|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$/;
 /** Test files the branch added or changed since it left main. */
 export function changedTests(cwd, base) {
     const git = (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });

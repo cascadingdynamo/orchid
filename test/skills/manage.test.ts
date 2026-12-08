@@ -6,7 +6,7 @@ import { applyApproved } from "../../src/archive/archive.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { preToolUse } from "../../src/hooks/handlers.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
-import { afterRetire, applyProposals, DRAFTS, proposeSkill, requestRetire, setSkillOverride, skillUse, suggestRetirements } from "../../src/skills/manage.js";
+import { afterRetire, applyProposals, recordSkillUse, DRAFTS, proposeSkill, requestRetire, setSkillOverride, skillUse, suggestRetirements } from "../../src/skills/manage.js";
 import { listSkills } from "../../src/skills/skills.js";
 import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 
@@ -94,7 +94,9 @@ describe("skill management", () => {
     const start = new Date("2026-11-01T00:00:00Z");
     expect(suggestRetirements(p.ledger, repo, report(), 30, start)).toEqual([]);
     const later = new Date("2026-12-05T00:00:00Z");
-    expect(suggestRetirements(p.ledger, repo, report(), 30, later).sort()).toEqual(["orchid-add-route", "superpowers@market"]);
+    // A plugin skill used lately (the Skill tool calls it plugin:skill) keeps its plugin.
+    recordSkillUse(p.ledger, "superpowers:brainstorming", "a1", new Date("2026-12-04T00:00:00Z"));
+    expect(suggestRetirements(p.ledger, repo, report(), 30, later).sort()).toEqual(["orchid-add-route"]);
     expect(suggestRetirements(p.ledger, repo, report(), 30, later)).toEqual([]);
     setSkillOverride(repo, "orchid-add-route", "off");
     expect(JSON.parse(readFileSync(path.join(repo, ".claude/settings.local.json"), "utf8")).skillOverrides).toEqual({ "orchid-add-route": "off" });

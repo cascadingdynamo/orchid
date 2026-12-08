@@ -44,8 +44,8 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    stream is marked merged, waiting streams open, open streams get a "merge main in" task, a
    clean main checkout is fast-forwarded to `origin/main`, and the stream's branch and worktree
    are cleaned up ([Branch upkeep](branches.md)). The orchestrator may run
-   `stream merge` from the main checkout; it is refused for a worker (`ORCHID_ROLE`, or a
-   worker's session in the ledger), inside `orchid run`, from any other checkout, and, through
+   `stream merge` from the main checkout; it is refused for any agent whose `ORCHID_ROLE` is not
+   exactly `orchestrator` or whose session is a worker's in the ledger, inside `orchid run`, from any other checkout, and, through
    the hook, from any subagent however the command is wrapped. Agents never get `gh`.
 3. **`orchid stream update <stream> --status merged`** is yours alone (agents are refused), and
    refused unless the stream's PR into main is merged on the forge and holds the branch's head

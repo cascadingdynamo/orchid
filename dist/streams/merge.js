@@ -10,6 +10,7 @@ import { awaitingMerge, holdsSlot } from "./next.js";
 import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
 import { savedPr } from "./work-state.js";
 import { requestBlindReview } from "./blind-review.js";
+import { isAgentEnv } from "../authority/actor.js";
 /** Files that mean the repository runs CI on its forge. */
 const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", ".gitea/workflows", ".woodpecker.yml", ".woodpecker"];
 function git(cwd, args) {
@@ -342,7 +343,8 @@ export async function mergeStreamPr(env, stream, beforeMerge) {
  * the pre-tool-use hook refuses it for subagents as well.
  */
 export function mergeCallerProblem(ledger, root, env, cwd) {
-    if (env.ORCHID_ROLE === "worker")
+    // An agent that does not name the orchestrator is a worker here, whatever else it names (#105).
+    if (isAgentEnv(env) && env.ORCHID_ROLE !== "orchestrator")
         return "workers do not merge streams";
     if (env.ORCHID_JOB_HELD === "1")
         return "a merge is not a job: run it directly, not inside orchid run";

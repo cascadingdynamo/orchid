@@ -88,14 +88,16 @@ const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const SPAWN_TOOLS = new Set(["Agent", "Task"]);
 
 /**
- * Who this hook is running for. ORCHID_ROLE (set by the supervisor) wins. Otherwise
- * a hook inside a subagent is a worker, a session in the main worktree is the
- * orchestrator, and a session in a linked worktree is a worker.
+ * Who this hook is running for. ORCHID_ROLE (set by the supervisor) wins, and an unknown one is
+ * a worker. With none, a hook inside a subagent is a worker, a session in the main worktree is
+ * the orchestrator, and a session in a linked worktree is a worker.
  */
 export function hookRole(payload: HookPayload, ctx: HookContext): "orchestrator" | "worker" {
   if (payload.agent_id) return "worker";
   const fromEnv = ctx.env.ORCHID_ROLE;
   if (fromEnv === "orchestrator" || fromEnv === "worker") return fromEnv;
+  // Any other role is a worker's, never more (#105); only a missing one is told by the folder.
+  if (fromEnv) return "worker";
   const cwd = payload.cwd ?? process.cwd();
   try {
     const top = execGit(["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).trim();

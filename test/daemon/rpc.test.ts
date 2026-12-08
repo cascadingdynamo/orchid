@@ -244,9 +244,27 @@ describe("agents act through the daemon", () => {
 
   it("gives an agent's command an agent's markers, never the owner's, and never the daemon's own identity", () => {
     const env = agentEnv("/p", { identity: { role: "owner", session: "s" } }, { PATH: "/bin", ORCHID_ACTOR: "owner (Discord)", ORCHID_ROLE: "x", ORCHID_ROOT: "/elsewhere", GH_TOKEN: "t" });
-    expect(env).toMatchObject({ PATH: "/bin", GH_TOKEN: "t", ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s", ORCHID_ROOT: "/p", ORCHID_SUPERVISED: "daemon" });
+    expect(env).toMatchObject({ PATH: "/bin", GH_TOKEN: "t", ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "s", ORCHID_ROOT: "/p", ORCHID_SUPERVISED: "daemon" });
     expect(env.ORCHID_ACTOR).toBeUndefined();
     expect(agentEnv("/p", { identity: { role: "worker" } }).ORCHID_ROLE).toBe("worker");
+    expect(agentEnv("/p", { identity: { role: "orchestrator" } }).ORCHID_ROLE).toBe("orchestrator");
+  });
+
+  it("runs a call with no role or an unknown role with a worker's rights, never the orchestrator's (#105)", async () => {
+    const t = await project();
+    // Merging a stream is the orchestrator's (or the owner's), never a worker's.
+    for (const env of [{}, { ORCHID_ROLE: "x" }, { ORCHID_SESSION_ID: "s-1" }]) {
+      const r = await t.agent(["stream", "merge", "nope"], env);
+      expect(r.code).not.toBe(0);
+      expect(r.err).toMatch(/workers do not merge streams/);
+    }
+    // The orchestrator's own calls still get past the caller check (to the missing stream).
+    const own = await t.agent(["stream", "merge", "nope"]);
+    expect(own.code).not.toBe(0);
+    expect(own.err).not.toMatch(/Refused/);
+    for (const identity of [{}, { role: "x" }, { role: "Orchestrator" }]) {
+      expect(agentEnv("/p", { identity }).ORCHID_ROLE).toBe("worker");
+    }
   });
 
   it("does not count what an agent's command writes as the daemon's own (the forgery watch still judges it)", () => {
