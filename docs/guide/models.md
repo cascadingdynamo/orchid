@@ -39,9 +39,21 @@ Each session runs as a role. With `models` set and no override, a role starts on
 from their worker type when they run in sessions of their own
 ([#106](https://github.com/cascadingdynamo/orchid/issues/106)). A worker that runs as the
 orchestrator's subagent runs on the orchestrator's model; its stream shows no badge of its own.
-Until then only `roles.orchestrator` has an effect. While `models` is set, Orchid refuses an Agent
-call that names its own `model` ("Orchid picks the model per role; leave `model` out."), so a
-subagent can't run below the floor.
+Until then only `roles.orchestrator` has an effect.
+
+While `models` is set, every subagent of the orchestrator runs on the orchestrator's model. Orchid
+starts its session with `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` and
+`CLAUDE_CODE_DISABLE_EXPLORE_INHERIT_CAP` on, and `CLAUDE_CODE_SUBAGENT_MODEL` and
+`CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` cleared. So a model pinned by an agent definition is dropped:
+a built-in agent's (`claude-code-guide` pins haiku), a plugin's (`feature-dev:code-reviewer` pins
+sonnet), or one in `.claude/agents/`. Orchid also refuses:
+
+- an Agent call that names its own `model` ("Orchid picks the model per role; leave `model` out.");
+- any Agent call while the `env` of a Claude Code settings file sets one of those variables the
+  other way (`~/.claude/settings.json`, `~/.claude.json`, the project's `.claude/settings.json` or
+  `.claude/settings.local.json`, or managed settings). Claude Code applies that `env` over the
+  environment Orchid gives the session, so the refusal names the file and the variable. Remove it
+  there; a session that already started with it picks up the change when Orchid starts the next one.
 
 `model` and `models` are yours: an agent can't change them, in a worktree or on a stream branch.
 

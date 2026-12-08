@@ -1,5 +1,6 @@
 import { everyTick, isClosedDbError, type Tick } from "../db/ticks.js";
 import { sessionModel } from "../models/session.js";
+import { subagentModelEnv } from "../models/subagent.js";
 import { orchestratorPlace } from "../git/admin.js";
 import { readdirSync } from "node:fs";
 import { sandboxPlan } from "../authority/sandbox.js";
@@ -652,6 +653,9 @@ export class Supervisor {
         // Only the daemon that serves this session's commands names its socket (options.env).
         ORCHID_DAEMON_SOCKET: undefined,
         ...this.options.env,
+        // While Orchid picks models per role, every subagent runs on the orchestrator's model: an
+        // agent definition's pinned model and an inherited subagent model don't count (#256).
+        ...subagentModelEnv(config),
         ORCHID_ROLE: "orchestrator",
         ORCHID_SUPERVISED: "1",
         ORCHID_SESSION_ID: id,

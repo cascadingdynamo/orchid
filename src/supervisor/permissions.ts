@@ -346,7 +346,9 @@ export function decidePermission(tool: string, input: Record<string, unknown>, c
   // Only the orchestrator spawns workers; the PreToolUse hook checks the ledger entry.
   if (tool === "Agent" || tool === "Task") {
     if (worker) return { allow: false, reason: "Workers do not spawn their own subagents." };
-    const refusal = spawnModelRefusal(config, tool, input);
+    // Project settings come from the session's folder and the project root (src/models/subagent.ts).
+    const dirs = [context.cwd, context.root].filter((d): d is string => Boolean(d));
+    const refusal = spawnModelRefusal(config, tool, input, { dirs, env: context.env ?? process.env });
     return refusal ? { allow: false, reason: refusal } : { allow: true };
   }
 

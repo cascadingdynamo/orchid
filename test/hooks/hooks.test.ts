@@ -231,6 +231,26 @@ describe("PreToolUse hook", () => {
     }
   });
 
+  it("#256: while models are set, refuses any spawn while a settings file or the session's environment would move subagents off the orchestrator's model", async () => {
+    const repo = tempRepo();
+    const home = tempDir();
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ models: {}, requireLedgerEntryForAgents: false }));
+    const spawn = { tool_name: "Agent", tool_input: { subagent_type: "feature-dev:code-reviewer", prompt: "Review." } };
+    // Nothing sets a subagent model: a plain spawn passes, supervised (FORCE on) or not.
+    expect(decision((await hook(repo, "pre-tool-use", spawn, { HOME: home })).out)).toBeUndefined();
+    expect(decision((await hook(repo, "pre-tool-use", spawn, { HOME: home, ORCHID_SUPERVISED: "1", CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1" })).out)).toBeUndefined();
+    // Supervised, the environment Claude Code gives its hooks must hold subagents to the model.
+    const unforced = await hook(repo, "pre-tool-use", spawn, { HOME: home, ORCHID_SUPERVISED: "1", CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1", CLAUDE_CODE_SUBAGENT_MODEL: "haiku" });
+    expect(decision(unforced.out)).toBe("deny");
+    expect(JSON.parse(unforced.out).hookSpecificOutput.permissionDecisionReason).toContain("CLAUDE_CODE_SUBAGENT_MODEL");
+    // A settings file that sets one is refused by name, supervised or not.
+    mkdirSync(path.join(repo, ".claude"), { recursive: true });
+    writeFileSync(path.join(repo, ".claude", "settings.local.json"), JSON.stringify({ env: { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "0" } }));
+    const r = await hook(repo, "pre-tool-use", spawn, { HOME: home });
+    expect(decision(r.out)).toBe("deny");
+    expect(JSON.parse(r.out).hookSpecificOutput.permissionDecisionReason).toContain(path.join(repo, ".claude", "settings.local.json"));
+  });
+
   it("can be switched off in orchid.config.json", async () => {
     const repo = tempRepo();
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ requireLedgerEntryForAgents: false }));

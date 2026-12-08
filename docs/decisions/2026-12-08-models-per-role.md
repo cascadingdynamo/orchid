@@ -41,13 +41,28 @@ Stage B (#257: choosing by complexity and risk, escalation, usage routing) is no
   session's permission check (src/supervisor/permissions.ts) and the PreToolUse hook
   (src/hooks/handlers.ts), which also covers a spawn that `allowedTools` lets past the first.
   Without `models` a spawn's `model` passes as before.
+- **Every subagent runs on the orchestrator's model (review, round 3).** Refusing `model` wasn't
+  enough: an agent definition's `model:` comes next, and definitions that pin a lower model are
+  reachable without editing a file (built-in `claude-code-guide` pins haiku, `statusline-setup`
+  sonnet, an enabled plugin's `feature-dev:code-reviewer` sonnet, or a worker-added
+  `.claude/agents/x.md`). While `models` is set, the orchestrator's session starts with
+  `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` and `CLAUDE_CODE_DISABLE_EXPLORE_INHERIT_CAP=1`, and with
+  `CLAUDE_CODE_SUBAGENT_MODEL` and `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` cleared
+  (`subagentModelEnv`, src/models/subagent.ts). Claude Code then drops both the call's model and
+  the definition's, and the subagent inherits the parent's. A settings file's `env` is applied over
+  that environment, so the same two checks refuse every spawn while one sets those variables the
+  other way, naming the file; the hook also reads the environment Claude Code gives it, which
+  covers a value a session already took from a file that was edited since. The force was preferred
+  to refusing spawns by their definition's model, which would need Orchid to resolve built-in,
+  plugin and project definitions the way Claude Code does, release by release. The `model`
+  refusal stays, for its clear message.
 - **The orchestrator is always at the floor or above (review).** `roles.orchestrator: "small"` is
   valid config, but orchestration counts as critical work: the orchestrator hosts blind reviews and
   merges, and its subagents inherit its model. Raising it, and recording why, keeps the config
   valid and the reason visible, where refusing the config would only move the question. The plugin's
   agent files (plugin/agents/*.md) set no `model:`, and stay that way: a pinned alias there would
   bypass `models.tiers` and change unset projects, which today run every subagent on one model. With
-  the orchestrator at the floor and a spawn's own `model` refused, a blind reviewer that runs as its
+  the orchestrator at the floor and its subagents held to its model, a blind reviewer that runs as its
   subagent is at the floor too; in sessions of its own (#106) it gets the floor from its role.
 - **Only the owner changes the models config (review).** `model` and `models` are in
   OWNER_CONFIG_KEYS: an agent lowering the floor, remapping a tier or turning on `allowTop`, in a
@@ -116,5 +131,22 @@ Checked against the Claude Agent SDK 0.3.336 types (sdk.d.ts) and the current do
 - `AgentDefinition.model` and the Agent tool's `model` input can set a subagent's model, but the
   tool takes aliases only (sdk-tools.d.ts: `"sonnet" | "opus" | "haiku" | "fable"`), and the input
   takes precedence over the agent file's `model` and the default subagent model. So while `models`
-  is set Orchid refuses a spawn that sets it, and the subagent inherits the orchestrator's model;
-  Orchid doesn't rewrite the input to a tier, since workers move to sessions of their own in #106.
+  is set Orchid refuses a spawn that sets it; Orchid doesn't rewrite the input to a tier, since
+  workers move to sessions of their own in #106.
+- The order Claude Code picks a subagent's model in, and what the force does, read in the bundled
+  CLI of SDK 0.3.336 (`node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude`, CLI 2.1.336;
+  the names are minified): `yWt(definitionModel, toolModel)` returns both unchanged without
+  `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, and with it drops both (keeping only a tool model of
+  `"inherit"` and the built-in Explore agent's `inheritCap`). The resolver (`eNo`, via `cQl`) then
+  falls to `CLAUDE_CODE_SUBAGENT_MODEL` (`Kfe()`; unset or `"inherit"` means the parent's) and, in a
+  workflow run, `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` (`MTt()`). Explore's cap is `"opus"` when the
+  parent's family is above it, and `CLAUDE_CODE_DISABLE_EXPLORE_INHERIT_CAP` turns it off. With the
+  force on, the Agent tool's schema also leaves out `model`. Settings `env` is assigned over
+  `process.env` (`applyConfigEnvironmentVariables`: `Object.assign(process.env, ...)` for user,
+  project, local and `~/.claude.json`).
+- Run against that CLI on 2026-12-08 with the subscription login (a few cents): a parent on haiku
+  spawning an SDK-defined agent pinned to `model: "sonnet"`. Without the force the subagent ran on
+  claude-sonnet-5-5; with `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` it ran on claude-haiku-5-5, the
+  parent's. With the force in the session env and a project `.claude/settings.json` setting
+  `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`, or setting `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=0`, it ran on
+  sonnet again: settings `env` wins, which is why Orchid refuses spawns while one does.

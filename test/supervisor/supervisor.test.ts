@@ -112,6 +112,31 @@ describe("Supervisor", () => {
     await t.supervisor.stop();
   });
 
+  it("while models are set, holds the orchestrator's subagents to its model and clears an inherited subagent model (#256)", async () => {
+    process.env.CLAUDE_CODE_SUBAGENT_MODEL = "haiku";
+    process.env.CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL = "haiku";
+    try {
+      const t = setup(() => {}, { models: { tiers: { small: "haiku", standard: "sonnet", strong: "opus", top: "fable" }, roles: {}, floor: "strong", criticalAreas: [], allowTop: false } });
+      await t.supervisor.start();
+      const env = t.runner.current!.options.env;
+      expect(env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE).toBe("1");
+      expect(env.CLAUDE_CODE_DISABLE_EXPLORE_INHERIT_CAP).toBe("1");
+      expect(env.CLAUDE_CODE_SUBAGENT_MODEL).toBeUndefined();
+      expect(env.CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL).toBeUndefined();
+      await t.supervisor.stop();
+
+      const plain = setup(() => {});
+      await plain.supervisor.start();
+      const before = plain.runner.current!.options.env;
+      expect(before.CLAUDE_CODE_SUBAGENT_MODEL_FORCE).toBeUndefined();
+      expect(before.CLAUDE_CODE_SUBAGENT_MODEL).toBe("haiku");
+      await plain.supervisor.stop();
+    } finally {
+      delete process.env.CLAUDE_CODE_SUBAGENT_MODEL;
+      delete process.env.CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL;
+    }
+  });
+
   it("removes API key variables from the orchestrator's environment unless API billing is allowed", async () => {
     process.env.ANTHROPIC_API_KEY = "sk-test-not-real";
     try {
