@@ -54,7 +54,10 @@ The settings are built in `src/authority/sandbox.ts`:
     CLAUDE.local.md), which its session reads. Orchid creates any that are missing, so none can be
     added either;
   - the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`), where the
-    dashboard's entry lives, even when `agentSandbox.extraWrite` names it.
+    dashboard's entry lives, even when `agentSandbox.extraWrite` names it;
+  - Orchid's machine state (below). It holds the empty folder git takes hooks from on Windows and
+    that Orchid runs its own checks in (doctor, the release-tag lookup), so nothing an agent
+    leaves there runs as you. Orchid checks that folder before each use and empties it if needed.
 - **Reads are refused for:**
   - your logins: ssh, gpg, cloud CLIs, gh/glab/tea, git credentials, `.netrc`, `.npmrc`, `.pypirc`,
     keyrings, `pass`, Claude Code's credentials and Orchid's own folder with its secrets and the

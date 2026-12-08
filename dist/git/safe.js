@@ -1,6 +1,4 @@
-import { mkdirSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { emptyDir } from "../setup/empty-dir.js";
 /**
  * Git the daemon runs executes nothing from a worktree. The daemon carries out agents' commands
  * (src/daemon/rpc.ts) and runs git in their worktrees for status, diffs, landing and pushes; a
@@ -14,16 +12,18 @@ import path from "node:path";
  * `.git/config`). Agents get their own hooks back: the supervisor strips these before starting a
  * session (`withoutSafeGitEnv`).
  */
-/** An empty folder for hooks on Windows, where /dev/null is not a path git can use. */
-function noHooks() {
-    if (process.platform !== "win32")
-        return "/dev/null";
-    const dir = path.join(tmpdir(), "orchid-no-hooks");
-    mkdirSync(dir, { recursive: true });
-    return dir;
+/**
+ * Where git looks for hooks: nowhere anyone can write (#184). /dev/null outside Windows: not a
+ * folder, so git finds no hook in it and nothing can be put there. Windows has no /dev/null, and
+ * `NUL` is a relative path to git (a folder named NUL in the worktree), so there it is Orchid's
+ * empty folder (src/setup/empty-dir.ts), which agents cannot write and which is checked empty on
+ * every use. The temp folder served before, and agents write there.
+ */
+export function noHooks(env = process.env, platform = process.platform) {
+    return platform === "win32" ? emptyDir(env) : "/dev/null";
 }
 export const SAFE_GIT_CONFIG = [
-    ["core.hooksPath", noHooks],
+    ["core.hooksPath", (env) => noHooks(env)],
     ["core.fsmonitor", () => "false"],
     ["protocol.ext.allow", () => "never"],
 ];
@@ -61,9 +61,25 @@ function dropConfig(env, marker, count) {
         delete out.GIT_CONFIG_COUNT;
     return out;
 }
-/** `env` with the overrides appended after any the owner set themselves. */
+/**
+ * `env` with the overrides appended after any the owner set themselves. Every git the daemon
+ * starts comes through here (baseEnv in src/git/daemon-git.ts), so the values are worked out on
+ * every call, also when `env` already carries them (the daemon's own environment, set at start by
+ * makeProcessGitSafe): on Windows that checks the empty hooks folder again before each git, so a
+ * hook put there after the last check is removed before git can run it (#184).
+ */
 export function safeGitEnv(env) {
-    return appendConfig(env, BASE_VAR, SAFE_GIT_CONFIG.map(([key, value]) => [key, value()]));
+    const pairs = SAFE_GIT_CONFIG.map(([key, value]) => [key, value(env)]);
+    if (env[BASE_VAR] === undefined)
+        return appendConfig(env, BASE_VAR, pairs);
+    const base = Number(env[BASE_VAR]) || 0;
+    const out = { ...env };
+    pairs.forEach(([key, value], i) => {
+        out[`GIT_CONFIG_KEY_${base + i}`] = key;
+        out[`GIT_CONFIG_VALUE_${base + i}`] = value;
+    });
+    out.GIT_CONFIG_COUNT = String(Math.max(Number(env.GIT_CONFIG_COUNT) || 0, base + pairs.length));
+    return out;
 }
 /** `env` as it was before `safeGitEnv`: for agent sessions, whose own git keeps its hooks. */
 export function withoutSafeGitEnv(env) {

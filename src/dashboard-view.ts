@@ -8,6 +8,7 @@ import { accountFromEnv } from "./streams/account.js";
 import { BOARD_STAGES, STAGE_LABELS, buildBoard, type BoardCard, type BoardRow } from "./streams/board.js";
 import { awaitingMerge } from "./streams/next.js";
 import { staleReading, usageReadings } from "./streams/usage.js";
+import { holdReason, modeBadge } from "./streams/usage-hold.js";
 import { billingKind, type LoginKind } from "./supervisor/auth.js";
 import { monthOf } from "./streams/spend.js";
 
@@ -24,6 +25,8 @@ export interface Badge {
   tone: Tone;
   /** Words the badge leaves out, for its tooltip. */
   title?: string;
+  /** "mode": the usage mode badge, drawn at a fixed width so its text changing moves nothing. */
+  kind?: "mode";
 }
 
 /** The owner's switch: paused beats idle beats active. Null when no orchestrator runs here. */
@@ -95,8 +98,10 @@ export interface HealthInput {
   slots: number;
   cap: number;
   maxStreams: number;
-  /** Why the cap is below maxStreams. */
+  /** Why the cap is below maxStreams: the shared hold reason (usage-hold.ts). */
   capReason?: string;
+  /** The usage mode badge: always shown (a subscription login), so the header never shifts. */
+  mode?: { text: string; title: string; free: boolean };
   /** The usage windows this account has readings for. */
   windows: { window: string; used: number; resetsAt?: number }[];
   /** Set for an API login (#142); budget 0 or absent means none is set. */
@@ -113,7 +118,7 @@ export function healthBadges(h: HealthInput): Badge[] {
   if (h.limitResetAt !== undefined) out.push({ text: `Usage limit, resumes ${utc(h.limitResetAt)}`, tone: "crit" });
   if (h.context !== undefined) out.push({ text: `Context ${pct(h.context)}`, tone: "plain", title: "How full the orchestrator's context is" });
   const lowered = h.cap < h.maxStreams;
-  out.push({ text: `Slots ${h.slots} of ${h.cap}`, tone: lowered ? "warn" : "plain", title: lowered ? `Your cap is ${h.maxStreams}; ${h.capReason ?? "usage lowered it"}` : "Streams open of the streams allowed" });
+  out.push({ text: `Slots ${h.slots} of ${h.cap}`, tone: lowered ? "warn" : "plain", title: lowered ? `Your cap is ${h.maxStreams}. ${h.capReason ?? "Usage lowered it."}` : "Streams open of the streams allowed" });
   for (const w of [...h.windows].sort((a, b) => a.window.localeCompare(b.window))) {
     const tone: Tone = w.used >= h.hardLimit ? "crit" : w.used >= h.softLimit ? "warn" : "plain";
     out.push({ text: `${WINDOW_NAMES[w.window] ?? `${w.window.replace(/_/g, " ")} limit`} ${pct(w.used)}`, tone, title: w.resetsAt ? `Resets ${utc(w.resetsAt)}` : undefined });
@@ -124,6 +129,8 @@ export function healthBadges(h: HealthInput): Badge[] {
     else if (!budget) out.push({ text: "API budget not set", tone: "warn", title: "API use has no spending limit: nothing pauses Orchid before a large bill" });
     else out.push({ text: `API $${spent.toFixed(2)} of $${budget % 1 ? budget.toFixed(2) : budget}`, tone: spent >= budget ? "crit" : spent >= budget * h.softLimit ? "warn" : "plain", title: "Spent this month" });
   }
+  // Last, so its text changing (Paced, Spending freely) moves no other badge.
+  if (h.mode) out.push({ text: h.mode.text, tone: h.mode.free ? "warn" : "plain", title: h.mode.title, kind: "mode" });
   return out;
 }
 
@@ -226,7 +233,9 @@ export function projectView(src: ViewSource, now: number): ProjectView {
     slots: board.slots,
     cap: board.budget.cap,
     maxStreams: board.maxStreams,
-    capReason: board.budget.reason,
+    capReason: holdReason(board.budget, config.usage, { cmd: config.hookCommand }) ?? board.budget.reason,
+    // Pacing applies to subscription limits only; API billing has its budget badge instead.
+    mode: api ? undefined : modeBadge(board.budget, config.usage, config.hookCommand),
     windows: api ? [] : windows,
     api: api ? { budget: config.apiBudget.monthlyUsd, spent: ledger.apiSpent(monthOf(now)) } : undefined,
     // A stop at the API budget shows as the budget badge, red.

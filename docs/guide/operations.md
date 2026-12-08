@@ -64,6 +64,43 @@ least a size under it. Other work shares that hour, so the figures are rough: th
 shown, and never used to skip a job. Skipped and deferred runs are logged and appear in the
 summary.
 
+### Usage pacing
+
+Orchid opens fewer streams as your Claude usage climbs, so a busy week doesn't run into the
+account's limit early. Three settings in `orchid.config.json` decide how:
+
+- `usage.mode`:
+  - `"pace"` (the default) compares how much of each limit is used with the time left before it
+    resets. Ahead of an even pace, fewer streams open, and far ahead only the fix lane opens.
+  - `"fixed"` ignores time: past `usage.softLimit` (0.75 when unset) it halves the streams and
+    opens only the fix lane.
+  - `"off"` doesn't pace at all. Only `usage.hardLimit` stops new streams.
+- `usage.hardLimit` (default 0.9): at this share of any limit, no new streams open, whatever the
+  mode. It can go up to 0.98. Orchid refuses anything higher: at 100% your account's usage limit
+  stops every session, the orchestrator's too, until that limit resets. Earlier versions took up to 1, and a
+  number in quotes. A config like that now fails to load, and `orchid doctor` says to set
+  `usage.hardLimit` to 0.98 or lower, as a number.
+- `usage.softLimit` (optional): the line for `"fixed"`, and in `"pace"` a floor that always slows
+  streams. With `"off"` it does nothing, so Orchid refuses it there.
+
+`orchid doctor` and `orchid setup` show the mode and the hard limit.
+
+**Spend freely until the reset.** To use what's left of the week without editing the config, run
+`orchid usage free-until-reset`, or `/orchid usage set:free` in Discord. Pacing is off, as with
+`"off"`, until the next weekly reset, and then it ends by itself. The hard limit still applies.
+`orchid usage paced` (or `set:paced`) ends it sooner. Only you can turn it on or off: agents are
+refused. While it's on, `orchid status`, `orchid usage`, the Discord board and the dashboard say
+so, with its end time. Orchid needs to have seen one usage reading first, to know when the
+weekly limit resets.
+
+**What holds work back.** When usage slows or stops streams, `orchid status`, `orchid stream
+list`, `orchid usage`, `orchid next`, the Discord board and the dashboard all give the same
+reason. It names the setting, the reading and what to change, for example: `Held by usage.mode
+"pace": 87% of the weekly limit is used with 4.2 days left before it resets, ahead of an even
+pace, so 1 stream, fix lane only. To use more before the reset, run orchid usage
+free-until-reset or set usage.mode to "off".` The orchestrator reads it from `orchid next` and
+passes it on when nothing can start.
+
 ### Readings that are old or left over
 
 The stream cap comes from the last reading Claude Code gave for each window. While nothing

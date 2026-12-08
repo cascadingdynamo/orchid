@@ -385,7 +385,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // Rework is owner context, once a stream has landed (#103 rule 6): agents never see it.
       const reworkOf = (id: string) => reworkLine(reworkRatio(p.ledger, id), landedOutcomes(p.ledger, id));
       const rework = whoHere().kind === "owner" ? p.ledger.listStreams().filter((s) => reworkOf(s.id)).map((s) => `${s.display_name || s.id}: ${reworkOf(s.id)}`) : [];
-      const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+      const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
     });
@@ -1599,8 +1599,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (opts.json) return json(streams);
       const budget = canOpen(p.ledger, config, "feature").budget;
       const holding = streams.filter((x) => holdsSlot(p.ledger, x)).length;
-      deps.out(`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap ${config.maxStreams}; ${budget.reason})` : ""}.`);
-      for (const line of usageLines({ ...budget, reason: undefined })) deps.out(line);
+      deps.out(`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`);
+      for (const line of usageLines(budget, config.usage, config.hookCommand)) deps.out(line);
       for (const x of streams) {
         const editor = activeEditor(p.ledger, x.id);
         const tasks = p.ledger.listTasks().filter((t) => t.stream_id === x.id);
@@ -2334,9 +2334,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (report.missing.length) hookExit = 1;
     });
 
-  program
+  const dashboard = program
     .command("dashboard")
-    .description("The status page `orchid supervise --dashboard <port>` serves. `--open` opens it in your browser, signed in so its state button works; the one-time link it uses is never printed. Owner only.")
+    .description("Orchid's status page. `on` and `off` turn it on and off, `key` makes the access key other devices sign in with; `--open` opens it in your browser, signed in so its state button works (the one-time link it uses is never printed). With no option it says who can see it. Owner only.")
     .option("--open", "open the dashboard in your browser, signed in (asks the running dashboard for a new one-time link if needed)")
     .option("--link", "write a new one-time link to the dashboard's link file (~/.config/orchid/dashboard-link)")
     .option("--install-launcher", "add Orchid dashboard to your app menu (Linux)")
@@ -2362,12 +2362,78 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out("Opening the dashboard in your browser.");
         return;
       }
-      if (!opts.link) throw new Error("Use `orchid dashboard --open` to open the dashboard in your browser, signed in.");
+      if (!opts.link) {
+        const { dashboardSettingsFile, readDashboardSettings, whoCanSee } = await import("../dashboard-settings.js");
+        deps.out(whoCanSee(readDashboardSettings(dashboardSettingsFile(deps.env))));
+        deps.out("Open it with `orchid dashboard --open`; turn it on or off with `orchid dashboard on` or `orchid dashboard off`.");
+        return;
+      }
       requireOwner(me(), "dashboard.link");
       const { printDashboardLink } = await import("../dashboard.js");
       // Only the daemon's own process runs the dashboard: there the owner's Discord Run lands.
       if (!printDashboardLink()) throw new Error("No dashboard runs in this Orchid. Start one with `orchid supervise --dashboard 7420`.");
       deps.out("A new one-time dashboard link is ready: run `orchid dashboard --open`, or use Orchid dashboard in your app menu.");
+    });
+
+  // The dashboard setting (src/dashboard-settings.ts): a file in Orchid's private folder, which agents can neither read nor write.
+  const settingFor = async (what: string) => {
+    if (isAgentEnv(deps.env)) throw new Error(`\`orchid dashboard ${what}\` is for the owner's own terminal; agents cannot run it.`);
+    return import("../dashboard-settings.js");
+  };
+  const FOLLOWS = "A running Orchid follows this within a few seconds, unless it was started with --dashboard.";
+  dashboard
+    .command("on")
+    .description("Serve the dashboard whenever Orchid runs (off by default). This computer only, unless --network.")
+    .option("--port <port>", "the port (default 7420, or the one set before)", parseIntStrict)
+    .option("--network", "let other devices on your network open it; they sign in with the access key (`orchid dashboard key`)")
+    .option("--this-computer-only", "stop sharing it on the network")
+    .option("--host <names>", "other names the page answers to, comma-separated, such as your Tailscale or reverse-proxy name; needs the access key; empty to clear")
+    .action(async (o: { port?: number; network?: boolean; thisComputerOnly?: boolean; host?: string }) => {
+      const { dashboardSettingsFile, readDashboardSettings, writeDashboardSettings, whoCanSee, NO_KEY_REFUSAL, HOSTS_NEED_KEY } = await settingFor("on");
+      const file = dashboardSettingsFile(deps.env);
+      const was = readDashboardSettings(file);
+      if (o.network && o.thisComputerOnly) throw new Error("Choose one: --network or --this-computer-only.");
+      if (o.port !== undefined && (o.port < 1 || o.port > 65535)) throw new Error("The port must be between 1 and 65535.");
+      const network = o.network ? true : o.thisComputerOnly ? false : was.network;
+      if (network && !was.key) throw new Error(NO_KEY_REFUSAL);
+      const hosts = o.host?.split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+      if (hosts?.length && !was.key) throw new Error(HOSTS_NEED_KEY);
+      const next = writeDashboardSettings(file, {
+        on: true,
+        network,
+        ...(o.port !== undefined ? { port: o.port } : {}),
+        ...(hosts !== undefined ? { hosts } : {}),
+      });
+      deps.out(whoCanSee(next));
+      deps.out(FOLLOWS);
+    });
+  dashboard
+    .command("off")
+    .description("Serve no dashboard: a running Orchid closes it, open tabs included.")
+    .action(async () => {
+      const { dashboardSettingsFile, writeDashboardSettings, whoCanSee } = await settingFor("off");
+      deps.out(whoCanSee(writeDashboardSettings(dashboardSettingsFile(deps.env), { on: false })));
+      deps.out(FOLLOWS);
+    });
+  dashboard
+    .command("key")
+    .description("Make a new access key for signing in from other devices, shown once; the old one stops working and everyone signed in with it is signed out.")
+    .option("--remove", "remove the key: the dashboard is then served on this computer only, at 127.0.0.1, and the names for a proxy are cleared")
+    .action(async (o: { remove?: boolean }) => {
+      const { dashboardSettingsFile, writeDashboardSettings, whoCanSee } = await settingFor("key");
+      const file = dashboardSettingsFile(deps.env);
+      if (o.remove) {
+        deps.out(whoCanSee(writeDashboardSettings(file, { key: undefined, network: false, hosts: [] })));
+        deps.out(FOLLOWS);
+        return;
+      }
+      const { newAccessKey } = await import("../dashboard-access.js");
+      const made = newAccessKey();
+      const next = writeDashboardSettings(file, { key: made.stored });
+      // Shown here once, in your own terminal: Orchid keeps only a hash of it.
+      deps.out(`Access key: ${made.key}`);
+      deps.out("Save it in your password manager now: Orchid keeps only a hash and can't show it again.");
+      deps.out(next.network ? FOLLOWS : "To let other devices on your network open the dashboard, run `orchid dashboard on --network`.");
     });
 
   program
@@ -2464,15 +2530,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         checkUpdates: true,
       });
       let server: import("node:http").Server | undefined;
+      let follower: import("../dashboard-host.js").Follower | undefined;
       // The dashboard's Stop ends the run as Ctrl+C does: the one stop sequence below.
       let stop: (() => void) | undefined;
-      if (opts.dashboard) {
+      let jobQueue: JobQueue | undefined;
+      // Loaded only when a dashboard starts: off, none of its code runs.
+      // Its one-time link goes to a file only the owner can read, never here: this output may
+      // land in the journal of a service, which agents can read. It says here when the link is ready.
+      const serve = async (port: number, host: string, extra: { allowHosts?: string[]; accessKey?: import("../dashboard-access.js").StoredKey }) => {
         const { startDashboard } = await import("../dashboard.js");
         const { dashboardLinkFile } = await import("../dashboard-link.js");
-        deps.out(`Dashboard on http://127.0.0.1:${opts.dashboard}`);
-        // Its one-time link goes to a file only the owner can read, never here: this output may
-        // land in the journal of a service, which agents can read. It says here when the link is ready.
-        server = await startDashboard(daemon.projects, opts.dashboard, "127.0.0.1", new JobQueue(defaultJobsDbPath(deps.env)), {
+        return startDashboard(daemon.projects, port, host, (jobQueue ??= new JobQueue(defaultJobsDbPath(deps.env))), {
           onStop: () => {
             deps.out("Stop asked from the dashboard.");
             stop?.();
@@ -2481,8 +2549,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           linkFile: dashboardLinkFile(deps.env),
           // The badges follow a login change: re-read every few minutes, in the background.
           login: claude ? followLogin(login, async () => loginKind(await readAuthStatusAsync(claude))) : login,
-          allowHosts: opts.dashboardHost?.split(",").map((h) => h.trim()).filter(Boolean),
+          ...extra,
         });
+      };
+      if (opts.dashboard) {
+        // The flags decide this run's dashboard: this machine only, and the setting is not read.
+        deps.out(`Dashboard on http://127.0.0.1:${opts.dashboard}`);
+        server = await serve(opts.dashboard, "127.0.0.1", { allowHosts: opts.dashboardHost?.split(",").map((h) => h.trim()).filter(Boolean) });
+      } else {
+        // Without the flag, the dashboard setting (`orchid dashboard on|off`) decides, and is followed while Orchid runs.
+        const { followDashboardSetting } = await import("../dashboard-host.js");
+        const { dashboardSettingsFile } = await import("../dashboard-settings.js");
+        follower = followDashboardSetting({ settingsFile: dashboardSettingsFile(deps.env), log: deps.out, start: (plan) => serve(plan.port, plan.host, { allowHosts: plan.allowHosts, accessKey: plan.accessKey }) });
+        await follower.check();
       }
       const restarting = await new Promise<boolean>((resolve) => {
         process.once("SIGINT", () => resolve(false));
@@ -2493,6 +2572,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(restarting ? "Stopping for the update..." : "Stopping...");
       if (restarting) hookExit = RESTART_CODE;
       server?.close();
+      await follower?.stop();
       await daemon.stop();
     });
 

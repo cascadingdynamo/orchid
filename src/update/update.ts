@@ -1,10 +1,10 @@
 import { spawnGit } from "../git/daemon-git.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultJobsDbPath } from "../jobs/queue.js";
+import { outsideProjects } from "../setup/empty-dir.js";
 
 /**
  * Safe live updates (design doc, "Live updates"). `orchid update` moves the Orchid checkout to
@@ -306,7 +306,9 @@ export function compareTags(a: string, b: string): number {
 export function remoteReleaseTags(shell: Shell, root: string): string[] {
   const kind = installKind(root);
   const remote = kind === "checkout" ? shell.run("git", ["remote", "get-url", "origin"], root).stdout.trim() || `${ORCHID_URL}.git` : `${ORCHID_URL}.git`;
-  const r = shell.run("git", ["ls-remote", "--tags", "--refs", remote], kind === "checkout" ? root : os.tmpdir());
+  // An install is not a repository: ls-remote runs outside every project (#184), so no config planted above the temp folder (a credential helper, core.sshCommand) runs.
+  const outside = kind === "checkout" ? undefined : outsideProjects();
+  const r = outside ? shell.run("git", ["ls-remote", "--tags", "--refs", remote], outside.cwd, outside.env) : shell.run("git", ["ls-remote", "--tags", "--refs", remote], root);
   if (r.code !== 0) throw new Error(`Could not list Orchid's releases (${(r.stderr || r.stdout).trim().split("\n")[0]}).`);
   return r.stdout
     .split("\n")

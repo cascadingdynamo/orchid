@@ -8,7 +8,7 @@ import { learnRatio } from "../streams/ratio.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
-import { LIMIT_RETRY_MS, readingBudget, type SavedReading, type UsageReading } from "../streams/usage.js";
+import { effectiveUsage, LIMIT_RETRY_MS, readingBudget, type SavedReading, type UsageReading } from "../streams/usage.js";
 import { accountFor, type Account } from "../streams/account.js";
 import { apiLine, BILLING_KEY, foldPendingSpend, monthOf, nextMonthStart, pendingSpendFile, pendingSpent, recordSpend } from "../streams/spend.js";
 import { spentKey } from "../ledger/ledger.js";
@@ -805,7 +805,7 @@ export class Supervisor {
         this.noteUsage(event.limit);
         if (event.limit.status === "allowed_warning" && this.warnedLimitWindow !== event.limit.window) {
           // Claude Code warns early; tell the owner only when the budget (pace, limits in the config) actually slows Orchid.
-          const budget = readingBudget(event.limit, this.options.config.usage, this.options.config.maxStreams, this.now());
+          const budget = readingBudget(event.limit, effectiveUsage(this.ledger, this.options.config.usage, this.now()), this.options.config.maxStreams, this.now());
           if (budget && (budget.level === "soft" || budget.level === "hard")) {
             this.warnedLimitWindow = event.limit.window;
             const reset = event.limit.resetsAt ? ` Resets ${formatResetTime(event.limit.resetsAt)}.` : "";

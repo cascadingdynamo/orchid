@@ -26,6 +26,9 @@ export const OWNER_CONFIG_KEYS = [
   // Whether streams land through a PR and which checks it needs: requirePr off makes a stream land
   // locally, and an empty list makes any CI pass.
   "merge.requirePr", "merge.requiredChecks",
+  // What Orchid may spend (#232): the stream cap, lane slots, usage pacing and the hard limit, and
+  // API billing with its budget. An agent raising any of them spends the owner's usage or money.
+  "maxStreams", "lanes", "usage", "allowApiBilling", "apiBudget",
 ] as const;
 /**
  * The only places under `.orchid/` an agent edits with the Edit tools: task plans, stream notes,
@@ -154,7 +157,8 @@ export const PROTECTED: readonly Protected[] = [
   { match: (rel, kind) => kind === "worker" && segments(rel)[0] === ".orchid", why: () => ".orchid/ is Orchid's state; workers record through `orchid` commands." },
   {
     match: (rel) => path.posix.basename(rel) === foldName("orchid.config.json"),
-    why: () => `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")} and the permission lists in orchid.config.json are the owner's: change other keys only, with the Edit tool.`,
+    why: () =>
+      `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")}, the permission lists, the forge and merge settings, and what Orchid may spend (maxStreams, lanes, usage, allowApiBilling or apiBudget) in orchid.config.json are the owner's: change other keys only, with the Edit tool.`,
     partial: "config",
   },
   { match: (rel) => path.posix.basename(rel) === foldName("ROADMAP.md"), why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },

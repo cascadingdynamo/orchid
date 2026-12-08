@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import path from "node:path";
 import { usageBudget } from "./usage.js";
+import { holdReason, slotsReason } from "./usage-hold.js";
 import { accountAllows, accountFromEnv } from "./account.js";
 /**
  * The queue (design doc, "Queue, lanes and intake"). The orchestrator no longer picks
@@ -96,13 +97,14 @@ export function canOpen(ledger, config, lane, options = {}) {
     // Critical work may open a fix stream even over the cap, if none is open.
     if (options.critical && lane === "fix" && inLane("fix") === 0 && budget.level !== "limited")
         return { ok: true, budget };
+    // Each refusal names the setting that holds it and what to change (usage-hold.ts, #232).
     if (budget.level === "limited" || budget.level === "hard")
-        return { ok: false, reason: budget.reason, budget };
+        return { ok: false, reason: holdReason(budget, config.usage, { lane, cmd: config.hookCommand }) ?? budget.reason, budget };
     // Maintenance keeps its share in fix-only mode: it is small and pays down what causes fixes.
     if (budget.fixOnly && lane !== "fix" && lane !== MAINTENANCE_LANE)
-        return { ok: false, reason: budget.reason, budget };
+        return { ok: false, reason: holdReason(budget, config.usage, { lane, cmd: config.hookCommand }) ?? budget.reason, budget };
     if (streams.length >= budget.cap) {
-        return { ok: false, reason: `${streams.length} of ${budget.cap} stream slots in use${budget.reason ? ` (${budget.reason})` : ""}`, budget };
+        return { ok: false, reason: slotsReason(streams.length, budget, config.maxStreams, config.usage, lane, config.hookCommand), budget };
     }
     const min = config.lanes[lane]?.min ?? 0;
     if (inLane(lane) < min)
@@ -266,7 +268,7 @@ export function nextWork(ledger, config, orchidDir, root) {
         const check = canOpen(ledger, config, lane, { critical, root });
         if (check.ok)
             return { action: "open", lane, task, suggestedName: suggestName(ledger, task), critical };
-        refusals.push(`${lane}: ${check.reason}`);
+        refusals.push(`${lane}: ${(check.reason ?? "no slot").replace(/\.$/, "")}`);
     }
     // 3. Nothing can start, but a planned task can be made ready: plan it while slots are busy.
     const plannable = tasks.filter((t) => t.status === "planned" && depsDone(ledger, t) && allowed(t)).sort(byRank);

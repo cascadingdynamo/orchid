@@ -1,16 +1,19 @@
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CONFIG_FILE, loadConfig, type OrchidConfig } from "../config.js";
+import { CONFIG_FILE, ConfigError, loadConfig, type OrchidConfig } from "../config.js";
 import { claudeAttributionProblem } from "../attribution/attribution.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
 import { listSkills } from "../skills/skills.js";
 import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
 import { usd } from "../streams/spend.js";
+import { modeText } from "../streams/usage-hold.js";
 import type { Shell } from "../update/update.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
+import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee } from "../dashboard-settings.js";
 import { lockfileIn } from "./lockfile.js";
+import { emptyDir } from "./empty-dir.js";
 import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
@@ -113,7 +116,8 @@ export function plainEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 const which = (shell: Shell, cmd: string, env?: NodeJS.ProcessEnv) => {
-  const r = shell.run(process.platform === "win32" ? "where" : "which", [cmd], os.tmpdir(), env && plainEnv(env));
+  // `where` looks in its working folder first: Orchid's empty folder, not the temp folder agents write to (#184).
+  const r = shell.run(process.platform === "win32" ? "where" : "which", [cmd], emptyDir(env), env && plainEnv(env));
   return r.code === 0 ? r.stdout.split(/\r?\n/)[0]?.trim() : undefined;
 };
 
@@ -125,7 +129,8 @@ function readConfig(root: string | undefined): ConfigRead {
   try {
     return { config: loadConfig(root) };
   } catch (err) {
-    return { check: { name: "Config", level: "fail", blocking: true, detail: (err as Error).message, fix: `Correct ${path.join(root, CONFIG_FILE)} (\`orchid doctor\` again to check).` } };
+    const fix = err instanceof ConfigError ? err.fix : `Correct ${path.join(root, CONFIG_FILE)}`;
+    return { check: { name: "Config", level: "fail", blocking: true, detail: err instanceof ConfigError ? err.detail : (err as Error).message, fix: `${fix.replace(/\.$/, "")} (\`orchid doctor\` again to check).` } };
   }
 }
 
@@ -136,6 +141,18 @@ function apiBudgetCheck(config: OrchidConfig): Check {
   return monthlyUsd > 0
     ? { name: "API budget", level: "ok", detail: `${usd(monthlyUsd)} a month for this project${account}` }
     : { name: "API budget", level: "warn", detail: "API billing is on and no budget is set, so Orchid spends nothing", fix: "Set apiBudget.monthlyUsd in orchid.config.json (US dollars a month), or run orchid setup." };
+}
+
+/**
+ * The usage mode and hard limit (#232), so the owner sees how Orchid paces without reading the
+ * config, and what happens if usage reaches 100%. `orchid setup` shows it with the project checks.
+ */
+export function usagePacingCheck(config: OrchidConfig): Check {
+  return {
+    name: "Usage pacing",
+    level: "ok",
+    detail: `${modeText(config.usage)}. At 100% of a limit, your account's usage limit stops every session, the orchestrator's too, until that limit resets`,
+  };
 }
 
 export function machineChecks(o: DoctorOptions): Check[] {
@@ -149,7 +166,7 @@ export function machineChecks(o: DoctorOptions): Check[] {
   const nodeOk = major > 22 || (major === 22 && minor >= 13);
   out.push(nodeOk ? { name: "Node.js", level: "ok", detail: node } : { name: "Node.js", level: "fail", blocking: true, detail: `${node}; Orchid needs 22.13 or newer`, fix: "Install Node.js 22.13 or newer, ideally the current LTS (https://nodejs.org)." });
 
-  const git = o.shell.run("git", ["--version"], os.tmpdir(), plainEnv(o.env));
+  const git = o.shell.run("git", ["--version"], emptyDir(o.env), plainEnv(o.env));
   out.push(git.code === 0 ? { name: "git", level: "ok", detail: git.stdout.trim() } : { name: "git", level: "fail", blocking: true, detail: "not found; Orchid keeps every change on a git branch", fix: GIT_INSTALL });
 
   const orchid = which(o.shell, "orchid", o.env);
@@ -163,14 +180,14 @@ export function machineChecks(o: DoctorOptions): Check[] {
   if (!claude) {
     out.push({ name: "Claude Code", level: "fail", blocking: true, detail: "the `claude` CLI is not on PATH", fix: "Install Claude Code (https://code.claude.com) and run `claude` once to log in." });
   } else {
-    const version = parseClaudeVersion(o.shell.run(claude, ["--version"], os.tmpdir(), plainEnv(o.env)).stdout);
+    const version = parseClaudeVersion(o.shell.run(claude, ["--version"], emptyDir(o.env), plainEnv(o.env)).stdout);
     const problem = config ? claudeVersionProblem(version, config.claudeCode) : undefined;
     out.push(problem ? { name: "Claude Code", level: "fail", blocking: true, detail: problem } : { name: "Claude Code", level: "ok", detail: `${version ?? "unknown version"} at ${claude}` });
     const env = plainEnv(o.env);
     delete env.ANTHROPIC_API_KEY;
     delete env.ANTHROPIC_AUTH_TOKEN;
     // Without the API variables, so the status shows the subscription login sessions will use (#20).
-    const auth = o.shell.run(claude, ["auth", "status"], os.tmpdir(), env);
+    const auth = o.shell.run(claude, ["auth", "status"], emptyDir(o.env), env);
     let status: ReturnType<typeof parseAuthStatus> | undefined;
     try {
       status = parseAuthStatus(auth.stdout);
@@ -196,7 +213,7 @@ export function machineChecks(o: DoctorOptions): Check[] {
   const gh = which(o.shell, "gh", o.env);
   if (!gh) out.push({ name: "GitHub CLI", level: "warn", detail: "not found; only needed for the GitHub sync and `orchid ci sync`", fix: "Install gh (https://cli.github.com) and run `gh auth login`." });
   else {
-    const status = runForgeSync(o.shell, gh, ["auth", "status"], os.tmpdir(), o.env);
+    const status = runForgeSync(o.shell, gh, ["auth", "status"], emptyDir(o.env), o.env);
     out.push(status.code === 0 ? { name: "GitHub CLI", level: "ok", detail: "logged in" } : { name: "GitHub CLI", level: "warn", detail: "not logged in; only needed for the GitHub sync", fix: "gh auth login" });
   }
 
@@ -208,7 +225,17 @@ export function machineChecks(o: DoctorOptions): Check[] {
   if (missing.length === discord.length) out.push({ name: "Discord", level: "warn", detail: "not set up; Orchid runs in the terminal (`orchid supervise --no-discord`)", fix: "orchid setup --discord" });
   else if (missing.length) out.push({ name: "Discord", level: "fail", detail: `missing ${missing.join(", ")}`, fix: "orchid setup --discord" });
   else out.push({ name: "Discord", level: "ok", detail: `token, owner and server set (${o.env.DISCORD_TOKEN ? "from the environment" : file})` });
+  out.push(dashboardCheck(o.env));
   return out;
+}
+
+/** Who can see the dashboard, in plain words (src/dashboard-settings.ts); a warning when sharing is asked for but has no key. */
+export function dashboardCheck(env: NodeJS.ProcessEnv): Check {
+  const s = readDashboardSettings(dashboardSettingsFile(env));
+  const refused = s.on && (listenAddress(s).refused || (s.hosts.length && !s.key));
+  return refused
+    ? { name: "Dashboard", level: "warn", detail: whoCanSee(s), fix: "orchid dashboard key, or orchid dashboard on --this-computer-only" }
+    : { name: "Dashboard", level: "ok", detail: whoCanSee(s) };
 }
 
 export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
@@ -228,6 +255,7 @@ export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
     return out;
   }
   out.push({ name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` });
+  out.push(usagePacingCheck(config));
   const ignore = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";
   out.push(/^\/?\.orchid\/?$/m.test(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" });
 
@@ -275,7 +303,7 @@ export function githubLoginCheck(o: DoctorOptions, config: OrchidConfig): Check[
   if (!gh) return [];
   const file = orchidEnvFile(o.env);
   const token = githubToken(o.env);
-  const r = runForgeSync(o.shell, gh, ["api", `repos/${repo}`, "--jq", ".permissions"], os.tmpdir(), o.env);
+  const r = runForgeSync(o.shell, gh, ["api", `repos/${repo}`, "--jq", ".permissions"], emptyDir(o.env), o.env);
   let admin: boolean | undefined;
   try {
     admin = r.code === 0 ? (JSON.parse(r.stdout) as { admin?: boolean } | null)?.admin === true : undefined;

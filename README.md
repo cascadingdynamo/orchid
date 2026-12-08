@@ -19,8 +19,8 @@ You need Node.js 22.13+ (no compiler or build tools), git, and Claude Code insta
 
 On Windows, use WSL2: the agent sandbox works there (`wsl -l -v` shows VERSION 2). Keep the project
 on WSL's own disk, not under /mnt/<drive> (e.g. /mnt/c, /mnt/d), and install Claude Code inside
-WSL. Native Windows runs agents only in restricted mode, until
-[#16](https://github.com/cascadingdynamo/orchid/issues/16). See [the agent sandbox](docs/guide/sandbox.md#platforms).
+WSL. Native Windows has no agent sandbox (Claude Code sandboxes only under WSL2), so agents there
+run only in restricted mode. See [the agent sandbox](docs/guide/sandbox.md#platforms).
 
 ```sh
 npm install -g github:cascadingdynamo/orchid   # or: git clone, npm install, npm link
@@ -63,7 +63,7 @@ Agents run Claude Code as your user, on your machine.
 - [Setting up a project](docs/guide/setup.md): new projects, git init, and `orchid adopt` for
   a project that already exists.
 - [Discord](docs/guide/discord.md): the bot, the channels, the slash commands.
-- [The dashboard](docs/guide/dashboard.md): the status page, what waits on you, and its state button.
+- [The dashboard](docs/guide/dashboard.md): the status page, what waits on you, its state button, and sharing it on your network.
 - [Questions and messages](docs/guide/questions.md): acknowledgements, Waiting on you, how you answer questions, owner actions.
 - [The agent sandbox](docs/guide/sandbox.md): what agents' commands can write, read and reach,
   restricted mode, destructive commands, snapshots and `orchid undo`.
