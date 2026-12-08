@@ -1,11 +1,9 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { withViaOrchid } from "../attribution/attribution.js";
 import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
 import { baseOf, ciNotGreen, remoteOf, syncBase } from "../streams/merge.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { settleProposal } from "./propose.js";
+import { inReleaseTree } from "./tree.js";
 const KEY = "release.pending";
 export function pendingReleases(ledger) {
     try {
@@ -50,9 +48,10 @@ function must(shell, cwd, args) {
     return r.out;
 }
 /**
- * Commit the release on `release/<tag>` from the green commit at HEAD, in a scratch worktree so
- * the main checkout stays on main untouched, push that branch and open its PR. A PR already open
- * from that branch (a run that stopped before recording it) is taken over, not opened twice.
+ * Commit the release on `release/<tag>` from the green commit at HEAD, in a release tree
+ * (src/release/tree.ts) where release.checks run first, so the main checkout stays untouched;
+ * push that branch and open its PR. A PR already open from that branch (a run that stopped
+ * before recording it) is taken over, not opened twice.
  */
 export async function openReleasePr(o) {
     const { root, shell, config, plan, pulls, ledger } = o;
@@ -99,21 +98,16 @@ export async function openReleasePr(o) {
 }
 function commitOnScratch(o, from) {
     const { root, shell } = o;
-    const dir = path.join(mkdtempSync(path.join(tmpdir(), "orchid-release-")), "wt");
-    must(shell, root, ["worktree", "add", "-q", "--detach", dir, from]);
-    try {
-        const changed = o.write(dir);
+    return inReleaseTree({ shell, root, from, write: o.write }, (dir, changed) => {
         if (!changed.length)
             throw new Error("The release changes no files, so there is nothing to land through a PR.");
+        const failed = o.check?.(dir);
+        if (failed)
+            throw new Error(failed);
         must(shell, dir, ["add", "--", ...changed]);
         must(shell, dir, ["commit", "-q", "-m", o.commitMessage]);
         return must(shell, dir, ["rev-parse", "HEAD"]);
-    }
-    finally {
-        run(shell, root, ["worktree", "remove", "--force", dir]);
-        rmSync(path.dirname(dir), { recursive: true, force: true });
-        run(shell, root, ["worktree", "prune"]);
-    }
+    });
 }
 /**
  * Move each pending release on: merge its PR once the required checks are green on the release
