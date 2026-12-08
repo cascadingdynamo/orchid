@@ -14,7 +14,8 @@ import { preMergeReview, requestPreMergeReview } from "./blind-review.js";
  * (land.ts); ordinary PRs are unchanged, and every stream still gets the post-merge review.
  */
 
-function gitOut(root: string, args: string[]): string | undefined {
+/** A git command's output in `root`, or undefined when git fails. */
+export function gitOut(root: string, args: string[]): string | undefined {
   try {
     return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
   } catch {
