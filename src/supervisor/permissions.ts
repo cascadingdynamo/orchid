@@ -181,8 +181,25 @@ export interface PermissionContext {
   restricted?: boolean;
 }
 
+/** The variables a private folder is named through (`$APPDATA/orchid/env`, `${XDG_CONFIG_HOME}/orchid`). */
+const DIR_VARS = new Set(["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]);
+
+/**
+ * `text` with those variables expanded, from the command's own assignments or else Orchid's
+ * environment, for the deny-side check only (#183): expandPath leaves a `$` word unknown, which
+ * would let `cat $APPDATA/orchid/env` through unjudged. Any other variable is left as it is.
+ */
+function expandDirs(text: string, env: Record<string, string>): string {
+  const win = process.platform === "win32";
+  return text.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, braced?: string, bare?: string) => {
+    const k = (braced ?? bare)!;
+    if (!DIR_VARS.has(win ? k.toUpperCase() : k)) return m;
+    return env[k] ?? process.env[k] ?? m;
+  });
+}
+
 /** A path a Bash command names (any word, or a redirect) that `judge` flags: credentials and the folders no agent writes, refused in every mode. */
-function pathInCommand(command: string, cwd: string, judge: (p: string) => string | undefined): string | undefined {
+export function pathInCommand(command: string, cwd: string, judge: (p: string) => string | undefined): string | undefined {
   let hit: string | undefined;
   const win = process.platform === "win32";
   // A word that may name a path: a separator, `~`, or on Windows a `\` or a drive (`C:\x`, `'C:\x'`).
@@ -191,7 +208,8 @@ function pathInCommand(command: string, cwd: string, judge: (p: string) => strin
     command,
     cwd,
     (words, at) => {
-      for (const w of words.slice(1)) {
+      for (const word of words.slice(1)) {
+        const w = expandDirs(word, at.env);
         const v = w.includes("=") && !w.startsWith("/") && !w.startsWith("~") ? w.slice(w.indexOf("=") + 1) : w;
         if (!pathLike(v)) continue;
         const p = expandPath(at.dir, v);
@@ -202,7 +220,7 @@ function pathInCommand(command: string, cwd: string, judge: (p: string) => strin
     () => undefined as unknown as true,
     0,
     (r, at) => {
-      const p = expandPath(at.dir, r.target.text);
+      const p = expandPath(at.dir, expandDirs(r.target.text, at.env));
       if (p !== UNKNOWN) hit ??= judge(p) ? p : undefined;
       return undefined;
     },
@@ -210,7 +228,8 @@ function pathInCommand(command: string, cwd: string, judge: (p: string) => strin
   // On Windows the walker reads an unquoted `C:\Users\x` as Git Bash does (`C:Usersx`, a drive-relative
   // path it cannot place), yet the agent named C:\Users\x, and a program handed the text as written
   // (cmd, PowerShell) reads that file. So each drive path in the text is judged as written too (#180).
-  if (win) for (const m of command.matchAll(/(?<![^\s'"=<>|;&(])[A-Za-z]:[\\/][^\s'"|;&<>()]*/g)) hit ??= judge(m[0]) ? m[0] : undefined;
+  // The folder variables are expanded there first (`$APPDATA\orchid\env`, which Git Bash reads as `$APPDATAorchidenv`).
+  if (win) for (const m of expandDirs(command, {}).matchAll(/(?<![^\s'"=<>|;&(])[A-Za-z]:[\\/][^\s'"|;&<>()]*/g)) hit ??= judge(m[0]) ? m[0] : undefined;
   return hit;
 }
 

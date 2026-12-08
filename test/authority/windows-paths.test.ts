@@ -32,7 +32,7 @@ const { credentialPath } = await import("../../src/authority/sandbox.js");
 const { destructiveCommand } = await import("../../src/authority/destructive.js");
 const { driveRelative, expandPath, UNKNOWN } = await import("../../src/shell/walk.js");
 const { isOwnOrchid } = await import("../../src/shell/command-name.js");
-const { decidePermission } = await import("../../src/supervisor/permissions.js");
+const { decidePermission, pathInCommand } = await import("../../src/supervisor/permissions.js");
 const { DEFAULT_CONFIG } = await import("../../src/config.js");
 
 const root = "C:\\proj";
@@ -273,6 +273,28 @@ describe("a command naming a private Windows path, quoted or not (#180)", () => 
       const d = decidePermission("Bash", { command }, { root: wt, cwd: wt, restricted: true }, config);
       expect(d, command).toMatchObject({ allow: false });
       if (!command.startsWith("type")) expect((d as { reason?: string }).reason, command).toContain("credentials");
+    }
+  });
+  it("refuses it named through %APPDATA%, %LOCALAPPDATA% or %USERPROFILE% as Git Bash variables", () => {
+    vi.stubEnv("APPDATA", "C:\\Users\\me\\AppData\\Roaming");
+    vi.stubEnv("LOCALAPPDATA", "C:\\Users\\me\\AppData\\Local");
+    vi.stubEnv("USERPROFILE", "C:\\Users\\me");
+    try {
+      for (const command of [
+        "cat $APPDATA/orchid/env",
+        "cat ${APPDATA}\\orchid\\env",
+        "cat $APPDATA\\orchid\\env",
+        "cat \"$APPDATA\\orchid\\dashboard-link\"",
+        "cat $LOCALAPPDATA/../Roaming/orchid/env",
+        "cat $USERPROFILE/AppData/Roaming/orchid/env",
+        "head -1 < ${USERPROFILE}/AppData/Roaming/orchid/env",
+      ]) {
+        // Refused before it runs (judgeBash refuses an expansion), and the credential check names it on its own too.
+        expect(decidePermission("Bash", { command }, { root: wt, cwd: wt, restricted: true }, config), command).toMatchObject({ allow: false });
+        expect(pathInCommand(command, wt, (p) => credentialPath(p, ["C:\\Users\\me\\AppData\\Roaming\\orchid"])), command).toBeDefined();
+      }
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });
