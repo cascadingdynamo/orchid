@@ -67,50 +67,76 @@ function inside(dir, file) {
     const rel = path.relative(real(dir), real(file));
     return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.split(path.sep).join("/") : undefined;
 }
-/**
- * The file as it would be after the edit, or undefined when Orchid cannot tell: an unknown tool, or
- * an edit whose old_string is not in the text (the edit then matches text Orchid did not see).
- */
-export function contentAfter(tool, input, current) {
+function applyEdit(tool, input, current) {
     if (tool === "Write")
-        return typeof input.content === "string" ? input.content : undefined;
-    const apply = (text, e) => {
-        if (text === undefined)
-            return undefined;
+        return typeof input.content === "string" ? { after: input.content } : { missing: true };
+    const apply = (at, e) => {
+        if (!("after" in at))
+            return at;
+        const text = at.after;
         const from = String(e.old_string ?? "");
         const to = String(e.new_string ?? "");
         if (!from)
-            return to + text;
-        if (!text.includes(from))
-            return undefined;
-        return e.replace_all ? text.split(from).join(to) : text.replace(from, () => to);
+            return { after: to + text };
+        const count = text.split(from).length - 1;
+        if (count === 0)
+            return { missing: true };
+        if (e.replace_all)
+            return { after: text.split(from).join(to) };
+        // Claude Code's Edit refuses an old_string that is not unique; Orchid cannot tell which one lands.
+        if (count > 1)
+            return { ambiguous: true };
+        return { after: text.replace(from, () => to) };
     };
     if (tool === "Edit")
-        return apply(current, input);
+        return apply({ after: current }, input);
     if (tool === "MultiEdit" && Array.isArray(input.edits))
-        return input.edits.reduce(apply, current);
-    return undefined;
-}
-/** The edit's strings with their line endings turned into LF. */
-function lfInput(input) {
-    const lf = (e) => ({ ...e, ...(typeof e.old_string === "string" ? { old_string: toLf(e.old_string) } : {}), ...(typeof e.new_string === "string" ? { new_string: toLf(e.new_string) } : {}) });
-    return Array.isArray(input.edits) ? { ...input, edits: input.edits.map(lf) } : lf(input);
+        return input.edits.reduce(apply, { after: current });
+    return { missing: true };
 }
 /**
- * Every way an edit may land on `current`, as before and after: on the file as it is, and on the file
- * and the edit both in LF (Claude Code's Edit matches an LF old_string in a CRLF file). A reading
- * where an old_string is missing is left out; undefined when none is left, because then Orchid
- * cannot tell what the edit changes and refuses it.
+ * The file as it would be after the edit, or undefined when Orchid cannot tell: an unknown tool, an
+ * edit whose old_string is not in the text (the edit then matches text Orchid did not see), or one
+ * whose old_string is in it more than once without replace_all.
+ */
+export function contentAfter(tool, input, current) {
+    const a = applyEdit(tool, input, current);
+    return "after" in a ? a.after : undefined;
+}
+/** CRLF turned into LF and nothing else: a lone CR stays, as Claude Code's Edit reads a file. */
+const crlfToLf = (text) => text.replace(/\r\n/g, "\n");
+/** The edit's strings read through `eol`, like the file. */
+function inputThrough(input, eol) {
+    const one = (e) => ({ ...e, ...(typeof e.old_string === "string" ? { old_string: eol(e.old_string) } : {}), ...(typeof e.new_string === "string" ? { new_string: eol(e.new_string) } : {}) });
+    return Array.isArray(input.edits) ? { ...input, edits: input.edits.map(one) } : one(input);
+}
+/**
+ * Every way an edit may land on `current`, as before and after, or why Orchid cannot tell. Three
+ * readings, the file and the edit's strings read alike: as they are; as Claude Code's Edit reads them
+ * (CRLF turned into LF, a lone CR kept: verified on 2.1.339); and with every ending in LF (a lone CR
+ * too). Claude's own reading must match, or the edit changes text Orchid did not see (`missing`).
+ * An old_string found more than once in any reading is `ambiguous`. The readings that match must
+ * agree on the result (`disagree`): a lone CR can make one old_string match a different place in
+ * each reading, and Orchid would check one place while Claude edits another.
  */
 function readingsOf(tool, input, current) {
-    const readings = tool === "Write" ? [{ before: current, input }] : [{ before: current, input }, { before: toLf(current), input: lfInput(input) }];
-    const out = readings.flatMap((r) => {
-        const after = contentAfter(tool, r.input, r.before);
-        return after === undefined ? [] : [{ before: r.before, after }];
-    });
-    return out.length ? out : undefined;
+    if (tool === "Write") {
+        const a = applyEdit(tool, input, current);
+        return "after" in a ? [{ before: current, after: a.after }] : "missing";
+    }
+    const views = [(t) => t, crlfToLf, toLf].map((eol) => ({ before: eol(current), applied: applyEdit(tool, inputThrough(input, eol), eol(current)) }));
+    if (views.some((v) => "ambiguous" in v.applied))
+        return "ambiguous";
+    if (!("after" in views[1].applied))
+        return "missing";
+    const out = views.flatMap((v) => ("after" in v.applied ? [{ before: v.before, after: v.applied.after }] : []));
+    return new Set(out.map((r) => toLf(r.after))).size === 1 ? out : "disagree";
 }
-const notFound = (rel) => `Orchid can't find this edit's old_string in ${rel}, as the file is or with LF line endings, so it can't tell what the edit changes. Read the file again and edit text that is in it.`;
+const cannotTell = {
+    missing: (rel) => `Orchid can't find this edit's old_string in ${rel} as the Edit tool reads it (CRLF as LF, a lone CR kept), so it can't tell what the edit changes. Read the file again and edit text that is in it.`,
+    ambiguous: (rel) => `This edit's old_string is in ${rel} more than once (as the file is, or with its line endings read as LF), so Orchid can't tell which one the edit changes. Include more of the surrounding text so it matches once.`,
+    disagree: (rel) => `This edit's old_string matches different text in ${rel} depending on how a lone CR in it is read, so Orchid can't tell which text the edit changes. Include more of the surrounding text so it matches the same place either way.`,
+};
 function purposeOf(raw) {
     // A CRLF roadmap and an LF edit of it hold the same purpose (#165).
     const text = toLf(raw);
@@ -120,7 +146,8 @@ function purposeOf(raw) {
 }
 function ownerKeys(text) {
     try {
-        const raw = JSON.parse(text);
+        // A UTF-8 BOM is not JSON; a config saved with one is read without it, not refused.
+        const raw = JSON.parse(text.replace(/^\uFEFF/, ""));
         return JSON.stringify(OWNER_CONFIG_KEYS.map((k) => configValue(raw, k)));
     }
     catch {
@@ -261,11 +288,11 @@ function editProblemIn(req) {
     if (hit.partial === "config" && isTop(rel, "orchid.config.json")) {
         if (mainCheckout)
             return "orchid.config.json in the main checkout is the owner's. Ask with `orchid question ask`.";
-        // Raw and in LF: the edit tool matches old_string either way, so both readings must keep the owner's keys.
+        // Every reading of the edit (readingsOf) must keep the owner's keys.
         const current = existsSync(abs) ? readFileSync(abs, "utf8") : "{}";
         const readings = readingsOf(req.tool, req.input, current);
-        if (!readings)
-            return notFound(rel);
+        if (typeof readings === "string")
+            return cannotTell[readings](rel);
         if (readings.some((r) => ownerKeys(r.after) === undefined || ownerKeys(r.after) !== ownerKeys(r.before)))
             return hit.why(rel);
         return undefined;
@@ -273,8 +300,8 @@ function editProblemIn(req) {
     if (hit.partial === "purpose" && isTop(rel, "ROADMAP.md")) {
         const current = existsSync(abs) ? readFileSync(abs, "utf8") : "";
         const readings = readingsOf(req.tool, req.input, current);
-        if (!readings)
-            return notFound(rel);
+        if (typeof readings === "string")
+            return cannotTell[readings](rel);
         if (readings.some((r) => purposeOf(r.after) !== purposeOf(r.before)))
             return "The purpose section of ROADMAP.md is the owner's (orchid purpose set); leave it as it is.";
         return undefined;

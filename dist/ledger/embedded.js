@@ -11,8 +11,8 @@ import { crc32, inflateSync } from "node:zlib";
  * the caller's `inflate`, which counts against the artifact's unpack limit (against bombs) and must
  * read each stream whole: a stream that unpacks only in part, or has data after its end, is refused.
  *
- * Left out on purpose: the data of the picture codecs DCT (JPEG), JPX, JBIG2 and CCITT, whose bytes
- * are compressed pictures. Not covered: text a PDF draws as glyph IDs (subset or CID fonts), where
+ * Left out on purpose: unpacking the picture codecs DCT (JPEG), JPX, JBIG2 and CCITT, whose bytes
+ * are compressed pictures (their strings are still read, and an object hidden in them is refused). Not covered: text a PDF draws as glyph IDs (subset or CID fonts), where
  * what the reader sees depends on the font's own tables (#297). See docs/guide/building-well.md.
  */
 /** PDF white space, the only bytes allowed after a Flate stream's end. */
@@ -24,14 +24,20 @@ export function inflateWhole(raw, o) {
         throw new Error("it has data after the end of a compressed stream");
     return r.buffer;
 }
-/** What the file's compressed streams and encoded strings hold; none for a file that is neither a PNG nor holds a PDF. */
-export function embeddedStreams(data, label, inflate) {
+/**
+ * What the file's compressed streams and encoded strings hold; none for a file that is neither a PNG
+ * nor holds a PDF. `spans` are the ranges of the files an archive holds, when `data` is the archive's
+ * own bytes: each is a document of its own, and the bytes around them one more.
+ */
+export function embeddedStreams(data, label, inflate, spans = []) {
     const out = [];
     if (isPng(data))
         out.push(...pngStreams(data, label, inflate).map((d) => ({ data: d })));
-    // Viewers find a PDF wherever its header sits, and its objects without one: any mark of a PDF runs the pass.
-    if (data.includes("%PDF-") || data.includes("endstream"))
-        out.push(...pdfStreams(data, label, inflate));
+    // A reader finds a PDF wherever its header sits, and rebuilds one from its objects without a header
+    // or an endstream: an object header (`N G obj`) anywhere runs the pass. A bare `stream`, `endstream`
+    // or `%PDF-` is no PDF to a reader (notes, code and logs that talk about PDFs are not read as one).
+    if (new RegExp(OBJ_HEADER.source).test(data.toString("latin1")))
+        out.push(...pdfStreams(data, label, inflate, spans));
     return out;
 }
 // ---------------------------------------------------------------------------------------------
@@ -102,17 +108,116 @@ function pngStreams(data, label, inflate) {
             text(type, data.subarray(i + 4, i + 4 + len));
         }
     }
+    const plte = paletteOf(data);
+    const bad = () => new Error(`${label} has PNG pixel rows Orchid cannot read, so it cannot check it.`);
     for (const group of [idat, ...frames]) {
         if (!group.length)
             continue;
         const pixels = inflate(Buffer.concat(group));
         out.push(pixels);
-        // Rows the encoder filtered are scanned as the pixels they draw too (when not interlaced).
-        const channels = ihdr && ihdr.length >= 13 && ihdr[12] === 0 ? PNG_CHANNELS[ihdr[9]] : undefined;
-        if (ihdr && channels)
-            out.push(unfilterRows(pixels, channels, ihdr[8], ihdr.readUInt32BE(0), () => new Error(`${label} has PNG pixel rows Orchid cannot read, so it cannot check it.`)));
+        if (!ihdr || ihdr.length < 13)
+            continue;
+        // The pixels as they are drawn: rows unfiltered (each Adam7 pass on its own, then put in place),
+        // and palette indices looked up in PLTE, so text drawn in any of those forms is scanned in order.
+        const drawn = drawnPixels(pixels, ihdr, bad);
+        if (!drawn)
+            continue;
+        out.push(drawn);
+        if (ihdr[9] === 3 && plte)
+            out.push(throughPalette(drawn, ihdr[8], ihdr.readUInt32BE(0), plte));
     }
     return out;
+}
+/** The PNG's PLTE chunk body, when it has one. */
+function paletteOf(data) {
+    for (let at = 8; at + 12 <= data.length;) {
+        const len = data.readUInt32BE(at);
+        const type = data.toString("latin1", at + 4, at + 8);
+        if (!/^[A-Za-z]{4}$/.test(type) || at + 12 + len > data.length)
+            return undefined;
+        if (type === "PLTE")
+            return data.subarray(at + 8, at + 8 + len);
+        at += 12 + len;
+    }
+    return undefined;
+}
+/** Adam7: each pass's first column and row, and its column and row steps. */
+const ADAM7 = [
+    [0, 0, 8, 8],
+    [4, 0, 8, 8],
+    [0, 4, 4, 8],
+    [2, 0, 4, 4],
+    [0, 2, 2, 4],
+    [1, 0, 2, 2],
+    [0, 1, 1, 2],
+];
+/**
+ * The image's rows unfiltered, packed as a non-interlaced PNG packs them (no filter bytes). An
+ * interlaced image's seven passes are unfiltered each with its own width, then every pixel is put
+ * where it is drawn. Undefined for a colour type or depth PNG does not define.
+ */
+function drawnPixels(pixels, ihdr, bad) {
+    const channels = PNG_CHANNELS[ihdr[9]];
+    const bits = ihdr[8];
+    const width = ihdr.readUInt32BE(0);
+    const height = ihdr.readUInt32BE(4);
+    if (!channels || ![1, 2, 4, 8, 16].includes(bits) || width === 0)
+        return undefined;
+    if (ihdr[12] === 0)
+        return unfilterRows(pixels, channels, bits, width, bad);
+    if (ihdr[12] !== 1)
+        throw bad();
+    const pixelBits = channels * bits;
+    const rowLen = Math.ceil((pixelBits * width) / 8);
+    // Every pixel is in some pass, so the passes hold at least the image (less a byte a row of rounding).
+    if (rowLen * height > pixels.length + height)
+        throw bad();
+    const image = Buffer.alloc(rowLen * height);
+    let at = 0;
+    for (const [x0, y0, dx, dy] of ADAM7) {
+        const w = width > x0 ? Math.ceil((width - x0) / dx) : 0;
+        const h = height > y0 ? Math.ceil((height - y0) / dy) : 0;
+        if (!w || !h)
+            continue;
+        const passRow = Math.ceil((pixelBits * w) / 8);
+        const size = (passRow + 1) * h;
+        const pass = unfilterRows(pixels.subarray(at, at + size), channels, bits, w, bad);
+        at += size;
+        for (let py = 0; py < h; py++) {
+            for (let px = 0; px < w; px++) {
+                const from = py * passRow * 8 + px * pixelBits;
+                const to = (y0 + py * dy) * rowLen * 8 + (x0 + px * dx) * pixelBits;
+                copyBits(pass, from, image, to, pixelBits);
+            }
+        }
+    }
+    return image;
+}
+/** Copy `n` bits from bit `from` of `src` to bit `to` of `dst` (most significant bit first, as PNG packs them). */
+function copyBits(src, from, dst, to, n) {
+    if (from % 8 === 0 && to % 8 === 0 && n % 8 === 0) {
+        src.copy(dst, to / 8, from / 8, from / 8 + n / 8);
+        return;
+    }
+    for (let k = 0; k < n; k++) {
+        const bit = ((src[(from + k) >> 3] ?? 0) >> (7 - ((from + k) & 7))) & 1;
+        const i = (to + k) >> 3;
+        if (bit)
+            dst[i] = dst[i] | (0x80 >> ((to + k) & 7));
+    }
+}
+/** Palette indices looked up in PLTE: the RGB a viewer draws, three bytes a pixel. */
+function throughPalette(image, bits, width, plte) {
+    const rowLen = Math.ceil((bits * width) / 8);
+    const out = [];
+    for (let row = 0; row + rowLen <= image.length; row += rowLen) {
+        for (let x = 0; x < width; x++) {
+            const bit = x * bits;
+            const idx = (image[row + (bit >> 3)] >> (8 - bits - (bit & 7))) & ((1 << bits) - 1);
+            out.push(plte[idx * 3] ?? 0, plte[idx * 3 + 1] ?? 0, plte[idx * 3 + 2] ?? 0);
+        }
+    }
+    return Buffer.from(out);
 }
 // ---------------------------------------------------------------------------------------------
 // PDF
@@ -305,6 +410,8 @@ class Lexer {
     }
 }
 const WS = "[\\0\\t\\n\\f\\r ]";
+/** A regular character: neither white space nor a delimiter, so it joins the token next to it. */
+const REGULAR = "[^\\0\\t\\n\\f\\r ()<>\\[\\]{}/%]";
 const OBJ_HEADER = new RegExp(`(?<![0-9])([0-9]{1,10})${WS}+([0-9]{1,5})${WS}+obj(?![^\\0\\t\\n\\f\\r ()<>\\[\\]{}/%])`, "g");
 const INT_OBJ = new RegExp(`(?<![0-9])([0-9]{1,10})${WS}+([0-9]{1,5})${WS}+obj${WS}*([0-9]+)${WS}*endobj`, "g");
 const decodeNames = (text) => text.replace(/#([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
@@ -314,15 +421,14 @@ const decodeNames = (text) => text.replace(/#([0-9A-Fa-f]{2})/g, (_, h) => Strin
  * its /Length (resolved when indirect), and every `stream` and `endstream` keyword in the file must
  * belong to a stream that was parsed, or the file is refused: a reader could take one Orchid did not.
  */
-function pdfStreams(data, label, inflate) {
+function pdfStreams(data, label, inflate, spans) {
     const text = data.toString("latin1");
     if (/\/Encrypt\b/.test(decodeNames(text)))
         throw new Error(`${label} is an encrypted PDF, which Orchid cannot check. Save it without a password or permissions, then share it again.`);
-    // Each %PDF- header starts a document (a zip may hold several); references resolve within one.
-    const headers = [];
-    for (let i = text.indexOf("%PDF-"); i >= 0; i = text.indexOf("%PDF-", i + 1))
-        headers.push(i);
-    const regionOf = (at) => Math.max(0, headers.filter((h) => h <= at).length - 1);
+    // A file is one document, whatever it holds (a %PDF- in a comment starts nothing): references
+    // resolve across all of it. Only an archive's own files, by the ranges the archive gives them, are
+    // documents of their own; region 0 is the bytes around them.
+    const regionOf = (at) => spans.findIndex(([a, b]) => at >= a && at < b) + 1;
     // Whole-number objects, for an indirect /Length: its stream's data can't be walked past without it.
     const ints = new Map();
     for (const m of text.matchAll(INT_OBJ)) {
@@ -337,6 +443,14 @@ function pdfStreams(data, label, inflate) {
         if (!objects.has(id))
             objects.set(id, []);
         objects.get(id).push({ value, raw: raw.trim() });
+    };
+    // Two different definitions of one object (number and generation): readers differ on which one
+    // counts (the last, the one the xref names, the first they find), so the file is refused, whether or
+    // not anything Orchid reads points at it. Saving the PDF again writes each object once.
+    const assertDefinedOnce = () => {
+        for (const [id, defs] of objects)
+            if (new Set(defs.map((d) => d.raw)).size > 1)
+                throw uncertainPdf(label, `the file defines object ${id.slice(id.indexOf(":") + 1)} more than once, differently`);
     };
     const streams = [];
     const streamStarts = new Set();
@@ -402,12 +516,23 @@ function pdfStreams(data, label, inflate) {
     }
     // Every stream keyword a reader could act on must be one Orchid parsed: one inside a string, a
     // comment, another stream's data or bytes outside any object would start or end a stream it never read.
+    // A keyword is any `stream` with no regular character on either side (`stream%` too).
     for (let i = text.indexOf("endstream"); i >= 0; i = text.indexOf("endstream", i + 1))
         if (!streamEnds.has(i))
             throw uncertainPdf(label, `an endstream at byte ${i} that ends no stream Orchid read`);
-    for (const m of text.matchAll(/(?<![A-Za-z])stream[ \t]*(?:\r\n|\n|\r)/g))
+    for (const m of text.matchAll(new RegExp(`(?<!${REGULAR})stream(?!${REGULAR})`, "g")))
         if (!streamStarts.has(m.index))
             throw uncertainPdf(label, `a stream keyword at byte ${m.index} that starts no stream Orchid read`);
+    // An object header inside a stream's data is an object to a reader that the xref sends there (or
+    // that rebuilds the xref), but Orchid reads that data only as the stream's: a picture's bytes it
+    // leaves packed, or a stream packed inside another. Refused whatever the stream's filter.
+    const byStart = [...streams].sort((a, b) => a.start - b.start);
+    for (const m of text.matchAll(new RegExp(OBJ_HEADER.source, "g"))) {
+        const inside = byStart.find((s) => m.index >= s.start && m.index < s.endstream);
+        if (inside)
+            throw uncertainPdf(label, `an object header at byte ${m.index} inside the data of object ${inside.key}`);
+    }
+    assertDefinedOnce();
     const resolve = (v, region, what, hops = 0) => {
         if (v?.t !== "ref")
             return v;
@@ -474,6 +599,7 @@ function pdfStreams(data, label, inflate) {
             for (const o of objStmObjects(body, (k) => resolve(s.dict.get(k), s.region, `object ${s.key}'s /${k}`), label, s.key))
                 define(s.region, `${o.n} 0`, o.value, o.raw);
     }
+    assertDefinedOnce();
     // A /Length that was waiting on an object stream must end the data where the endstream is.
     for (const s of streams) {
         if (!s.pending)
@@ -489,10 +615,14 @@ function pdfStreams(data, label, inflate) {
     }
     const out = [];
     const decoded = [];
+    /** Picture codec data, left packed: its strings are still read, as a reader sent there reads them. */
+    const pictures = [];
     for (const s of streams) {
         const bytes = decode(s);
-        if (bytes === undefined)
+        if (bytes === undefined) {
+            pictures.push(data.subarray(s.start, s.end));
             continue;
+        }
         if (typeOf(s) === "EmbeddedFile")
             out.push({ data: bytes, attachment: true });
         else {
@@ -500,12 +630,10 @@ function pdfStreams(data, label, inflate) {
             decoded.push(bytes);
         }
     }
-    for (const d of decoded) {
-        // An inline picture packed with a filter holds bytes Orchid does not unpack.
-        const inline = /(?:^|[\0\t\n\f\r ])BI[\0\t\n\f\r /]([\s\S]*?)[\0\t\n\f\r ]ID[\0\t\n\f\r ]/.exec(d.toString("latin1"));
-        if (inline && /\/(?:F|Filter)(?![A-Za-z])/.test(inline[1]))
+    // An inline picture packed with a filter holds bytes Orchid does not unpack: every one is checked.
+    for (const d of decoded)
+        if (d.length && inlineFiltered(d))
             throw unreadablePdf(label, "a compressed inline picture");
-    }
     // Strings, decoded (escapes, hex, UTF-16), from the file and every unpacked stream: one per line,
     // and run together, so text split across strings (a TJ array) reads as it is drawn.
     // The file's own bytes are read around the streams' data, which is read decoded.
@@ -517,12 +645,46 @@ function pdfStreams(data, label, inflate) {
         from = Math.max(from, s.end);
     }
     around.push(data.subarray(from));
-    for (const src of [...around, ...decoded]) {
+    for (const src of [...around, ...decoded, ...pictures]) {
         const strings = pdfStrings(src);
         if (strings.length)
             out.push({ data: Buffer.from(strings.join("\n"), "latin1") }, { data: Buffer.from(strings.join(""), "latin1") });
     }
     return out;
+}
+/** Every `BI` operator: no regular character on either side, so `(x)BI` is one too. */
+const INLINE_BI = new RegExp(`(?<!${REGULAR})BI(?!${REGULAR})`, "g");
+/**
+ * Whether any inline picture in a content stream names a filter (/F or /Filter, written any way a
+ * name may be). The picture's dictionary runs from BI to its ID, read with the tokenizer; where the
+ * tokenizer cannot read it, the bytes up to the next ID are searched for the name instead.
+ */
+function inlineFiltered(d) {
+    const text = d.toString("latin1");
+    for (const m of text.matchAll(INLINE_BI)) {
+        const lex = new Lexer(d, m.index + 2);
+        try {
+            for (let n = 0; n < 256; n++) {
+                if (lex.keyword("ID"))
+                    break;
+                const key = lex.value();
+                if (key.t !== "name")
+                    throw new ParseError("not a key");
+                if (key.v === "F" || key.v === "Filter")
+                    return true;
+                lex.value();
+            }
+        }
+        catch (err) {
+            if (!(err instanceof ParseError))
+                throw err;
+            const end = new RegExp(`${WS}ID${WS}`).exec(text.slice(m.index));
+            const dict = decodeNames(text.slice(m.index, end ? m.index + end.index : undefined));
+            if (new RegExp(`/(?:F|Filter)(?!${REGULAR})`).test(dict))
+                return true;
+        }
+    }
+    return false;
 }
 /** A parse that throws a plain reason for the share check. */
 function parsed(fn, label, what) {
@@ -632,8 +794,12 @@ function streamLength(v, region, ints, label, key) {
     }
     throw uncertainPdf(label, `object ${key} has no /Length Orchid can read`);
 }
-/** Every literal and hex string in the bytes, decoded; UTF-16 text turned into plain characters. */
-function pdfStrings(b) {
+/**
+ * Every literal and hex string in the bytes, decoded; UTF-16 text turned into plain characters. A
+ * literal string's own text is read for strings too: an object a reader is sent to inside a string
+ * holds its hex strings there as plain characters.
+ */
+function pdfStrings(b, depth = 0) {
     const out = [];
     for (let i = 0; i < b.length; i++) {
         const c = b[i];
@@ -656,6 +822,8 @@ function pdfStrings(b) {
         }
         else
             out.push(bytes.toString("latin1"));
+        if (c === 0x28 && depth < 4 && (bytes.includes(0x28) || bytes.includes(0x3c)))
+            out.push(...pdfStrings(bytes, depth + 1));
         i = s.end - 1;
     }
     return out;

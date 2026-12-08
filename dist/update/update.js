@@ -241,7 +241,7 @@ export function remoteReleaseTags(shell, root) {
     const outside = kind === "checkout" ? undefined : outsideProjects();
     const r = outside ? shell.run("git", ["ls-remote", "--tags", "--refs", remote], outside.cwd, outside.env) : shell.run("git", ["ls-remote", "--tags", "--refs", remote], root);
     if (r.code !== 0)
-        throw new Error(`Could not list Orchid's releases (${(r.stderr || r.stdout).trim().split(LINE_BREAK)[0]}).`);
+        throw new Error(`Could not list Orchid's releases (${(r.stderr || r.stdout).trim().split(GIT_LINE)[0]}).`);
     return r.stdout
         .split(GIT_LINE)
         .map((l) => l.split("\t")[1]?.replace("refs/tags/", "") ?? "")

@@ -4,7 +4,7 @@ import { baseOf, ciNotGreen, remoteOf, syncBase } from "../streams/merge.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { settleProposal } from "./propose.js";
 import { inReleaseTree } from "./tree.js";
-import { LINE_BREAK } from "../text/lines.js";
+import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
 const KEY = "release.pending";
 export function pendingReleases(ledger) {
     try {
@@ -45,7 +45,7 @@ function run(shell, cwd, args) {
 function must(shell, cwd, args) {
     const r = run(shell, cwd, args);
     if (!r.ok)
-        throw new Error(`git ${args.join(" ")} failed: ${r.err.split(LINE_BREAK)[0]}`);
+        throw new Error(`git ${args.join(" ")} failed: ${r.err.split(GIT_LINE)[0]}`);
     return r.out;
 }
 /**
@@ -94,7 +94,7 @@ export async function openReleasePr(o) {
         else if (!tip) {
             const pushed = run(shell, root, ["push", "-q", config.remote, `${built}:refs/heads/${branch}`]);
             if (!pushed.ok)
-                throw new Error(`Could not push ${branch} to ${config.remote}: ${pushed.err.split(LINE_BREAK).at(-1)}`);
+                throw new Error(`Could not push ${branch} to ${config.remote}: ${pushed.err.split(GIT_LINE).at(-1)}`);
         }
         const body = withViaOrchid([`Release ${plan.tag}. Orchid merges this once the required checks are green, then tags the release commit on ${base} and publishes the release.`, (plan.changelogSection ?? plan.notes).trim()].join("\n\n"), { orchid: !!o.viaOrchid });
         pr = await pulls.create({ head: branch, base, title: `release: ${plan.tag}`, body });
@@ -219,7 +219,7 @@ async function tagAndPublish(env, p) {
         must(shell, root, ["tag", "-a", p.tag, "-m", `Release ${p.tag}`, target]);
     const pushed = run(shell, root, ["push", "-q", remote, `refs/tags/${p.tag}`]);
     if (!pushed.ok)
-        throw new Error(`${p.tag} is tagged at ${target.slice(0, 7)} here, but pushing the tag failed (${pushed.err.split(LINE_BREAK).at(-1)}).`);
+        throw new Error(`${p.tag} is tagged at ${target.slice(0, 7)} here, but pushing the tag failed (${pushed.err.split(GIT_LINE).at(-1)}).`);
     let url;
     let note = "";
     if (config.release.publish && env.publisher) {
