@@ -103,6 +103,7 @@ class Parser {
             const op = this.s.slice(this.pos, this.pos + 2);
             if (op === "&&" || op === "||") {
                 this.pos += 2;
+                pipeline.then = op;
                 needCommand = true;
                 while (this.skipSpace(), this.peek() === "\n")
                     this.newline();

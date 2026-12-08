@@ -5,7 +5,7 @@ import { globStart, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { globEscape, globMatches, globUnescape, hasGlob, LIT, unmarked } from "./glob.js";
 import { commandName, isOrchid } from "./command-name.js";
-import { programName, readOptions } from "./options.js";
+import { programName, readings } from "./options.js";
 import { parseShell } from "./shell.js";
 /**
  * Walks every simple command a shell command runs, for guards that look for one kind of command
@@ -94,7 +94,8 @@ export function expandPath(from, p) {
 const FOLDER_OPTIONS = {
     make: ["-C", "--directory"],
     gmake: ["-C", "--directory"],
-    tar: ["-C", "--directory"],
+    // `tar` may be bsdtar (src/shell/options.ts TAR_READINGS): its --cd too.
+    tar: ["-C", "--cd", "--directory"],
     gtar: ["-C", "--directory"],
     bsdtar: ["-C", "--cd", "--directory"],
     npm: ["-C", "--prefix"],
@@ -137,16 +138,19 @@ export function workingDirs(words, dir) {
         return [...new Set(dirs)];
     }
     const folder = Object.hasOwn(FOLDER_OPTIONS, name) ? FOLDER_OPTIONS[name] : undefined;
-    const read = folder ? readOptions(name, words.slice(1)) : undefined;
-    if (!folder || !read)
+    if (!folder)
         return dirs;
-    for (const o of read.options) {
-        if (!o.could.some((c) => folder.includes(c)))
-            continue;
-        if (o.value !== undefined)
-            move(o.value);
-        if (!o.sure || o.value === undefined || o.could.some((c) => !folder.includes(c)))
-            dirs.push(UNKNOWN);
+    // Each way the program may read its options (tar: GNU tar and bsdtar), each from where it runs.
+    for (const read of readings(name, words.slice(1))) {
+        cur = dir;
+        for (const o of read.options) {
+            if (!o.could.some((c) => folder.includes(c)))
+                continue;
+            if (o.value !== undefined)
+                move(o.value);
+            if (!o.sure || o.value === undefined || o.could.some((c) => !folder.includes(c)))
+                dirs.push(UNKNOWN);
+        }
     }
     return [...new Set(dirs)];
 }
@@ -304,15 +308,17 @@ const FROM_STDIN = { text: "<stdin>", dynamic: true };
 const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source });
 /** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
 const sourceOf = (a) => a.source ?? a.text;
-const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack] });
+const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}) });
 /**
  * Calls `visit` on every view of every simple command in `command`: as written, then with each
  * wrapper peeled off (`env`, `timeout 60`, `xargs`, `flock`, `orchid run ... --`), and inside
  * `sh -c`, `eval`, `watch` and substitutions. Returns the first answer `visit` gives, or
  * `unsure(why)` where it cannot be sure.
  */
-export function walkCommands(command, cwd, visit, unsure, depth = 0, redirect, assign) {
-    return walkScript(command, { dir: cwd, env: {}, stack: [] }, { visit, unsure, redirect, assign }, depth);
+export function walkCommands(command, cwd, visit, unsure, depth = 0, redirect, assign, options = {}) {
+    // A command that names CDPATH anywhere (`CDPATH=~ cd .ssh`, `export CDPATH`) may set it.
+    const cdpath = options.cdpath === true || command.includes("CDPATH");
+    return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}) }, { visit, unsure, redirect, assign }, depth);
 }
 function walkScript(command, at, w, depth) {
     if (depth >= LIMIT)
@@ -323,6 +329,11 @@ function walkScript(command, at, w, depth) {
     return walkList(parsed.script.list, at, w, depth);
 }
 function walkList(list, at, w, depth) {
+    // Where the current `&&` chain started. A `cd` that fails leaves the shell where it was, and only
+    // the commands joined to it by `&&` are skipped then: what follows a `;`, `||` or newline runs
+    // either way, so after a chain that moved, the folder is unknown (round 9: `cd nonexist; cat
+    // ../../.netrc` reads from where it started). `cd x && cmd` keeps x.
+    let start = at.dir;
     for (const pl of list.pipelines) {
         // Each part of a pipeline, and a background job, runs in a subshell: a cd there moves nothing after it.
         const own = pl.items.length > 1 || pl.background;
@@ -347,6 +358,11 @@ function walkList(list, at, w, depth) {
             const found = item.kind === "subshell" && item.arith !== undefined ? substitutionsIn(item.body, here, w, depth) : item.kind === "command" ? walkCommand(item, here, w, depth) : walkList(item.body, item.kind === "subshell" ? clone(here) : here, w, depth);
             if (found)
                 return found;
+        }
+        if (pl.then !== "&&") {
+            if (at.dir !== start && (at.dir === UNKNOWN || start === UNKNOWN || path.resolve(at.dir) !== path.resolve(start)))
+                at.dir = UNKNOWN;
+            start = at.dir;
         }
     }
     return undefined;
@@ -426,21 +442,53 @@ function cdPlace(to) {
     const physical = tryReal(to);
     return physical !== undefined && physical === tryReal(logical) ? logical : UNKNOWN;
 }
+/**
+ * A `cd` or `pushd` operand CDPATH applies to (round 9): bash searches CDPATH for a relative name
+ * unless it starts with `/`, `./` or `../` or is `.` or `..`.
+ */
+const searchesCdpath = (text) => !/^(\/|\\|[A-Za-z]:|~|\$HOME\b|\$\{HOME\}|\.\.?([\\/]|$))/.test(text);
+/**
+ * `cd`'s operands (round 9): its options (-L, -P, -e, -@) up to the first other word or `--`.
+ * Undefined for an option bash's cd does not take (it fails; zsh reads others).
+ */
+function cdOperands(args) {
+    let i = 0;
+    for (; i < args.length; i++) {
+        const t = args[i].text;
+        if (t === "--")
+            return args.slice(i + 1);
+        if (!/^-./.test(t))
+            break;
+        if (!/^-[LPe@]+$/.test(t))
+            return undefined;
+    }
+    return args.slice(i);
+}
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name, args, at) {
-    const named = (a) => (a === undefined ? homedir() : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text) ? UNKNOWN : a.source === undefined ? expandPath(at.dir, a.text) : literalPlace(at.dir, a.source));
+    const named = (a) => a === undefined
+        ? homedir()
+        : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text)
+            ? UNKNOWN
+            : at.cdpath && searchesCdpath(a.text)
+                ? UNKNOWN
+                : a.source === undefined
+                    ? expandPath(at.dir, a.text)
+                    : literalPlace(at.dir, a.source);
     const target = (a) => cdPlace(named(a));
-    const rest = args.filter((a) => !/^-[LPe@]+$/.test(a.text));
     if (name === "cd") {
-        const to = rest[0]?.text === "-" ? (at.prev ?? UNKNOWN) : target(rest[0]);
+        // No operand, or only `--`, is HOME; more than one is an error in bash and a substitution in zsh.
+        const rest = cdOperands(args);
+        const to = rest === undefined || rest.length > 1 ? UNKNOWN : rest[0]?.text === "-" ? (at.prev ?? UNKNOWN) : target(rest[0]);
         at.prev = at.dir;
         at.dir = to;
         return true;
     }
+    const rest = cdOperands(args) ?? [{ text: "-?", dynamic: false }];
     if (name === "pushd") {
         const plain = rest.filter((a) => !a.text.startsWith("-") && !a.text.startsWith("+"));
-        if (rest.length !== plain.length) {
-            // Rotations and -n: Orchid does not model them.
+        if (rest.length !== plain.length || plain.length > 1) {
+            // Rotations, -n and more than one folder: Orchid does not model them.
             at.dir = UNKNOWN;
             return true;
         }
