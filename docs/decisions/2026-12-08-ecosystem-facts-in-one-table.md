@@ -43,15 +43,26 @@ Cargo.toml in release's list but not adopt's survey (both fixed in #250).
 - **Security lists stay out.** `workerBash`, `skillBash` and the git line's `BESIDE_GIT` and
   `INERT` name programs for what they let an agent do without asking. A table row must never
   widen that, so they do not read the table. RUNNERS does, because a row there only adds to
-  what asks.
+  what asks. The same holds for the uncovered copies listed in #275 that guard something:
+  restricted mode's ask wording for installs, inline code and network commands, and the
+  credential files artifacts refuse (`.npmrc`, `.pypirc`). They stay out of the table on purpose.
+- **Rows are reviewed like security changes.** Two parts of a row do widen what an agent gets:
+  a lockfile's `registries` and a row's `manifestRegistries` join the sandbox's default network
+  allowlist, and `jobKinds` decides which commands count as test or build evidence for the
+  gates. A new or changed row is reviewed as a security change, not as plain data.
 
 ## Consequences
 
-- No behaviour changes, except one bug the move exposed: restricted mode compared runner names
-  case-sensitively after commandName() lowered them, so `Rscript` never matched. The table's
-  names are now lowered too.
+- No behaviour changes, except two:
+  - One bug the move exposed: restricted mode compared runner names case-sensitively after
+    commandName() lowered them, so `Rscript` never matched. The table's names are now lowered too.
+  - Adopt drafts a package's test script only when `scripts.test` is a non-empty string. A number
+    or an object there (`{"scripts":{"test":1}}`) used to draft `npm test` or the lockfile's
+    runner; npm drops a script that is not a string, so that command would fail, and adopt now
+    reports "tests: none found" instead.
 - Plain data, no plugin framework: nothing loads rows at run time.
 - Still separate, with their own reasons, and candidates for a later pass: the code-file pattern
   in src/maintenance/diff.ts and health's `include`, the skipped folders of the identity and
   reuse catalogs and the referrer search, the agent cache variables and the credential files the
-  sandbox hides (#275).
+  sandbox hides, health's generated-output list and lint command, the evidence gate's bun check,
+  the docs check's script pattern, and the ask wording and credential files named above (#275).

@@ -162,6 +162,11 @@ tools (use WebFetch), and gh, glab or tea (use `orchid issues show <n>`, `orchid
 and `orchid stream pr`). The shared shell reader (src/shell) reads every command; anything it
 cannot read is refused.
 
+Without the operating system sandbox, restricted mode asks before every command that runs
+project code ([Restricted mode](sandbox.md#restricted-mode-no-operating-system-sandbox)). It
+knows those programs from the ecosystem table (src/ecosystems.ts) and matches their names in any
+case, so `Rscript` asks too; before #252 it never matched.
+
 An agent's `orchid` command is carried out by the daemon, over the socket named in
 `ORCHID_DAEMON_SOCKET`, and only the project code it runs (`orchid run`, worktree setup, health
 commands) comes back to the agent's shell: see

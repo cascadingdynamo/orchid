@@ -123,17 +123,28 @@ function factTokens(): string[] {
 
 /**
  * Uses outside the table that are not facts about a project's ecosystem, each with its reason.
- * Keyed by file, then token.
+ * Keyed by file, then by a snippet of the line itself: an exception covers that one use, so a
+ * second copy of the same token elsewhere in the file is still caught.
  */
-const NOT_ECOSYSTEM_FACTS: Record<string, Record<string, string>> = {
-  "update/update.ts": { "package.json": "the version of Orchid's own install" },
-  "cli/app.ts": { "package.json": "the version of Orchid's own install" },
-  "reuse/catalog.ts": { "package.json": "resolves the project's own modules from its root (createRequire needs a file path)" },
+interface Exception {
+  token: string;
+  /** Text the exempted line contains, beside the token. */
+  line: string;
+  reason: string;
+}
+const NOT_ECOSYSTEM_FACTS: Record<string, Exception[]> = {
+  "update/update.ts": [{ token: "package.json", line: "readFileSync(path.join(root, \"package.json\")", reason: "the version of Orchid's own install" }],
+  "cli/app.ts": [{ token: "package.json", line: "readFileSync(path.join(root, \"package.json\")", reason: "the version of Orchid's own install" }],
+  "reuse/catalog.ts": [
+    { token: "package.json", line: "createRequire(path.join(root, \"package.json\"))", reason: "resolves the project's own modules from its root (createRequire needs a file path)" },
+  ],
   // Security lists name programs for what they do, not as ecosystem facts: a table row must
   // never widen what an agent may run without asking (docs/decisions, #252).
-  "config.ts": { pytest: "workerBash: the programs a worker may run, a security default" },
-  "authority/git-line.ts": { pytest: "INERT: programs that take git as a plain argument" },
+  "config.ts": [{ token: "pytest", line: "workerBash: [", reason: "workerBash: the programs a worker may run, a security default" }],
+  "authority/git-line.ts": [{ token: "pytest", line: "const INERT = new Set([", reason: "INERT: programs that take git as a plain argument" }],
 };
+
+const exempt = (file: string, token: string, line: string) => (NOT_ECOSYSTEM_FACTS[file] ?? []).some((e) => e.token === token && line.includes(e.line));
 
 /** Code lines only: whole-line comments are prose, where naming an example is fine. */
 function codeLines(text: string): { n: number; line: string }[] {
@@ -145,15 +156,21 @@ function codeLines(text: string): { n: number; line: string }[] {
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/**
+ * A token as a whole word: not inside a longer name on either side. A full stop after it ends a
+ * sentence ("npm test.") unless a name goes on (package.json.bak).
+ */
+const tokenRe = (t: string) => new RegExp(`(^|[^\\w.-])${escapeRe(t)}($|[^\\w.-]|\\.(?!\\w))`);
+
 describe("ecosystem facts live only in the table (#252)", () => {
   it("names no ecosystem file, registry or command anywhere else in src/", () => {
-    const tokens = factTokens().map((t) => ({ t, re: new RegExp(`(^|[^\\w.-])${escapeRe(t)}($|[^\\w.-])`) }));
+    const tokens = factTokens().map((t) => ({ t, re: tokenRe(t) }));
     const offenders: string[] = [];
     for (const f of files(SRC)) {
       const r = rel(f);
       if (r === TABLE) continue;
       for (const { n, line } of codeLines(readFileSync(f, "utf8"))) {
-        for (const { t, re } of tokens) if (re.test(line) && !NOT_ECOSYSTEM_FACTS[r]?.[t]) offenders.push(`${r}:${n} ${t}`);
+        for (const { t, re } of tokens) if (re.test(line) && !exempt(r, t, line)) offenders.push(`${r}:${n} ${t}`);
       }
     }
     expect(offenders).toEqual([]);
@@ -163,13 +180,27 @@ describe("ecosystem facts live only in the table (#252)", () => {
     const tokens = factTokens();
     expect(tokens).toEqual(expect.arrayContaining(["bun.lockb", "Cargo.toml", "registry.npmjs.org", "npm ci", "cargo test", "make check"]));
     const line = 'const L = ["yarn.lock", "x"];';
-    expect(tokens.some((t) => new RegExp(`(^|[^\\w.-])${escapeRe(t)}($|[^\\w.-])`).test(line))).toBe(true);
+    expect(tokens.some((t) => tokenRe(t).test(line))).toBe(true);
   });
 
-  it("keeps the exceptions honest: each still names its token", () => {
-    for (const [file, toks] of Object.entries(NOT_ECOSYSTEM_FACTS)) {
-      const text = readFileSync(path.join(SRC, file), "utf8");
-      for (const t of Object.keys(toks)) expect(text, `${file} ${t}`).toContain(t);
+  it("would catch a token that ends a sentence, but not one inside a longer name", () => {
+    expect(tokenRe("npm test").test('"record it as evidence: orchid run test -- npm test. "')).toBe(true);
+    expect(tokenRe("npm test").test("run npm test.")).toBe(true);
+    expect(tokenRe("package.json").test('"package.json.bak"')).toBe(false);
+    expect(tokenRe("package.json").test('"my-package.json"')).toBe(false);
+    expect(tokenRe("npm test").test('"npm test-all"')).toBe(false);
+  });
+
+  it("exempts one line, not the whole file: a second copy in an excepted file is caught", () => {
+    expect(exempt("config.ts", "pytest", '  workerBash: ["git", "pytest"],')).toBe(true);
+    expect(exempt("config.ts", "pytest", 'const RUNNERS = ["pytest"];')).toBe(false);
+    expect(exempt("config.ts", "npm ci", '  workerBash: ["npm ci"],')).toBe(false);
+  });
+
+  it("keeps the exceptions honest: each still matches a code line that names its token", () => {
+    for (const [file, list] of Object.entries(NOT_ECOSYSTEM_FACTS)) {
+      const lines = codeLines(readFileSync(path.join(SRC, file), "utf8")).map((l) => l.line);
+      for (const e of list) expect(lines.some((l) => l.includes(e.line) && tokenRe(e.token).test(l)), `${file} ${e.token}`).toBe(true);
     }
   });
 });

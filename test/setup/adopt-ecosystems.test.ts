@@ -62,6 +62,16 @@ describe("adopt drafts only what the project's evidence supports (#250)", () => 
     expect(unwrappedKind("bun run test", DEFAULT_CONFIG)).toBe("test");
   });
 
+  it("a test script that is not a string drafts no test command: npm drops it (#252)", () => {
+    const numberScript = fixture({ "package.json": JSON.stringify({ name: "x", scripts: { test: 1 } }), "yarn.lock": "# yarn\n" });
+    const objectScript = fixture({ "package.json": JSON.stringify({ name: "x", scripts: { test: { a: 1 } } }) });
+    for (const repo of [numberScript, objectScript]) {
+      const s = surveyProject(repo);
+      expect(s.testCommand, repo).toBeUndefined();
+      expect(adoptPlan(s)).toContain("tests: none found");
+    }
+  });
+
   it("make deploy and make clean are no build: only known make targets have a kind", () => {
     expect(unwrappedKind("make deploy", DEFAULT_CONFIG)).toBeUndefined();
     expect(unwrappedKind("make clean", DEFAULT_CONFIG)).toBeUndefined();

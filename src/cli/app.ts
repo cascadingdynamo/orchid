@@ -97,6 +97,7 @@ import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
 import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
 import { pluginHookDuplicate } from "../plugin/plugin.js";
 import { RESTART_CODE, type Shell } from "../update/update.js";
+import { ecosystem } from "../ecosystems.js";
 
 export interface CliDeps {
   cwd: string;
@@ -1750,7 +1751,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   program
     .command("run [kind] [command...]")
     .description(
-      "Run a test, build or check through the machine-wide queue and record it as evidence: orchid run test -- npm test. " +
+      // The example command is the ecosystem table's node test (src/ecosystems.ts, #252).
+      `Run a test, build or check through the machine-wide queue and record it as evidence: orchid run test -- ${ecosystem("node").test!.command}. ` +
         "Start it in the background from an agent: a Bash call times out long before a busy queue does.",
     )
     .option("--task <id>", "task this run is evidence for (default: ORCHID_TASK_ID)")
