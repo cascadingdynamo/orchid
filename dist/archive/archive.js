@@ -4,6 +4,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, renameSync, statSync } f
 import path from "node:path";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
 import { CaseCollisionError, refuseCaseCollisions } from "./case-collision.js";
+import { findReferrers, referrersText } from "./referrers.js";
 /**
  * Orchid never deletes a project file. Whatever would be removed (a retired skill, its residue, a
  * finished plan, a file an agent wants gone) moves to the archive folder instead, and only once the
@@ -57,16 +58,20 @@ export function requestArchive(ledger, root, input) {
         return open;
     const id = `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
     const shown = paths.slice(0, 15).join(", ") + (paths.length > 15 ? `, and ${paths.length - 15} more` : "");
+    // Before asking: what points at the paths breaks when they move, so the card lists it (#98).
+    const referrers = findReferrers(root, paths);
     const q = ledger.askQuestion({
         agent_id: archiveTag(id),
         kind: "confirm",
-        text: `Archive ${shown}? Reason: ${input.reason.trim()}${input.detail ? `\n${input.detail}` : ""}\nNothing is deleted: the files move to ${ARCHIVE_DIR}/ with a note of why.`,
+        text: `Archive ${shown}? Reason: ${input.reason.trim()}${input.detail ? `\n${input.detail}` : ""}\n${referrersText(referrers, paths.length > 1)}\nNothing is deleted: the files move to ${ARCHIVE_DIR}/ with a note of why.`,
         recommend: "approve",
-        why: "Nothing is deleted, and the files can be moved back.",
+        why: referrers.total
+            ? `Nothing is deleted and the files can be moved back, but the ${referrers.total === 1 ? "reference" : `${referrers.total} references`} listed need updating after the move.`
+            : "Nothing is deleted, and the files can be moved back.",
     });
-    const r = { id, paths, reason: input.reason.trim(), by: input.by, kind: input.kind ?? "file", after: input.after, question: q.id, status: "asked" };
+    const r = { id, paths, reason: input.reason.trim(), by: input.by, kind: input.kind ?? "file", after: input.after, question: q.id, status: "asked", referrers };
     saveRequest(ledger, r);
-    ledger.logEvent("archive.requested", { id, paths, reason: r.reason, kind: r.kind, question: q.id }, input.by);
+    ledger.logEvent("archive.requested", { id, paths, reason: r.reason, kind: r.kind, question: q.id, referrers: referrers.total }, input.by);
     return r;
 }
 const tracked = (root, rel) => {
