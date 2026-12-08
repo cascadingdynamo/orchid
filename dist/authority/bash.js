@@ -51,17 +51,19 @@ const absolute = (p) => path.isAbsolute(p) || /^~/.test(p);
 /** Variables that make git run a program, read other config, or work on another repository. */
 const GIT_ENV = /^GIT_/;
 /**
- * The variables outside GIT_* that git takes config or programs from (#164 review): `HOME=$PWD/h
- * git status` reads a planted h/.gitconfig with core.fsmonitor, `PATH=$PWD/bin:$PATH git fetch`
- * runs a planted ssh or git-<name>, the editors and pagers run whatever they name. With GIT_ENV
- * (GIT_PAGER, GIT_ASKPASS, GIT_SSH, GIT_SSH_COMMAND, GIT_EDITOR, GIT_SEQUENCE_EDITOR ...) they are
- * refused for git; other programs keep them.
+ * The variables outside GIT_* that change what git takes or how the shell finds and runs it (#164
+ * review): `HOME=$PWD/h git status` reads a planted h/.gitconfig with core.fsmonitor,
+ * `PATH=$PWD/bin:$PATH git fetch` runs a planted ssh or git-<name>, the editors and pagers run
+ * whatever they name, BASH_ENV and ENV are sourced by a new shell, LD_* and DYLD_* load a library
+ * into git, SHELLOPTS and BASHOPTS turn on alias expansion, PS4 is expanded (and runs `$(...)`)
+ * under `set -x`, IFS and GLOBIGNORE change how the words of the git command split. With GIT_ENV
+ * they are refused on a line that runs git; other lines keep them.
  */
-const GIT_PROGRAM_ENV = new Set(["HOME", "XDG_CONFIG_HOME", "PATH", "EDITOR", "VISUAL", "PAGER", "SSH_ASKPASS"]);
+const GIT_PROGRAM_ENV = /^(HOME|XDG_CONFIG_HOME|PATH|EDITOR|VISUAL|PAGER|SSH_ASKPASS|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|IFS|GLOBIGNORE|LD_\w*|DYLD_\w*)$/;
 /** A variable's name as the system compares names: Windows reads `git_dir` and `Path` as GIT_DIR and PATH. */
 const envName = (name) => (process.platform === "win32" ? name.toUpperCase() : name);
 const gitVariable = (name) => GIT_ENV.test(envName(name));
-const gitProgramVariable = (name) => gitVariable(name) || GIT_PROGRAM_ENV.has(envName(name));
+const gitProgramVariable = (name) => gitVariable(name) || GIT_PROGRAM_ENV.test(envName(name));
 /** `git config` modes that only read. */
 const CONFIG_READS = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list", "--show-origin", "--show-scope", "--name-only", "get", "list"]);
 /** Whether `p` is in `dir`, links followed; a path that cannot be resolved is in nothing. */
@@ -586,21 +588,61 @@ function targetOf(args) {
 /** Shell builtins that export a variable with `-x` (and un-export it with `+x`). */
 const DECLARES = new Set(["declare", "typeset", "local"]);
 /**
+ * The commands a line that runs git may use beside it (#164 review): plain programs and builtins
+ * that cannot change which git runs or what it reads. Each round of review found another way bash
+ * does (`hash -p`, a function or alias named git, `source`, `eval`, BASH_ENV, `enable -f`,
+ * `export -f`), so the check fails closed: anything else on that line is refused, to run as its
+ * own command. Programs that run code (node, npm) are here because they cannot reach this shell.
+ * The OS sandbox, not this list, is the boundary (#80).
+ */
+const BESIDE_GIT = new Set([
+    ...["git", "cd", "pushd", "popd", "pwd", "echo", "printf", "test", "[", "[[", "true", "false", ":", "read", "let", "((", "for", "done", "fi", "exit"],
+    ...["export", "unset", "local", "declare", "readonly", "set", "command", "env", "timeout", "xargs", "find"],
+    ...["ls", "cat", "head", "tail", "wc", "grep", "sed", "awk", "sort", "uniq", "cut", "tr", "diff", "date", "sleep", "mkdir", "cp", "mv", "rm", "touch", "tee"],
+    ...["npm", "node", "npx", "tsc", "gh", "orchid"],
+]);
+/** `set`'s options a git line may use: exit on errors, unset variables and failed pipes, and tracing. */
+const SET_OPTIONS = new Set(["pipefail", "errexit", "nounset", "xtrace"]);
+function setProblem(args) {
+    let named = 0;
+    for (const a of args) {
+        if (named > 0 && SET_OPTIONS.has(a))
+            named--;
+        else if (!/^[-+][euxo]+$/.test(a))
+            return true;
+        else
+            named += a.split("o").length - 1;
+    }
+    return named > 0;
+}
+/** Why `words` may not run on a line that runs git, or undefined for git and the commands of BESIDE_GIT used plainly. */
+function besideGitProblem(words) {
+    const [name = "", ...args] = words;
+    if (/[$`]/.test(name))
+        return `\`${name}\` is a command named by a variable, which may be git with anything in front of it. Name the program.`;
+    if (name === "function")
+        return "A line that runs git may not define shell functions: a function can stand in for git. Define and call it in a separate command.";
+    const plain = (BESIDE_GIT.has(name) || path.basename(name) === "git") &&
+        !(name === "command" && !/^-[vV]$/.test(args[0] ?? "")) &&
+        !(name === "set" && setProblem(args)) &&
+        !((DECLARES.has(name) || name === "export" || name === "readonly" || name === "unset") && args.some((a) => /^[-+][a-zA-Z]*[fF]/.test(a))) &&
+        !(name === "find" && args.some((a) => /^-(exec|execdir|ok|okdir)$/.test(a)));
+    return plain ? undefined : `A line that runs git may only use plain commands alongside it; run \`${name}\` in a separate command.`;
+}
+/**
  * `runsGit`: the whole command runs git somewhere, so a change to git's variables anywhere in it
- * may reach that git. `dynamic` marks the words that hold an expansion.
+ * may reach that git, and every command in it must be one besideGitProblem allows. `dynamic` marks
+ * the words that hold an expansion.
  */
 function commandProblem(words, at, scope, runsGit, dynamic) {
     const env = Object.keys(at.env);
     const marker = env.find((k) => AGENT_MARKERS.includes(k) || k === "ORCHID_ACTOR");
     if (marker)
         return `\`${marker}=...\` changes who Orchid thinks is calling. Run the command as it is.`;
-    const gitVar = runsGit ? env.find(gitVariable) : undefined;
+    const gitVar = runsGit ? env.find(gitProgramVariable) : undefined;
     if (gitVar)
-        return `\`${gitVar}=...\` can make git run a program or use another repository. Run git without it.`;
+        return `\`${gitVar}=...\` can point git at config, programs or a repository Orchid never saw, or change how the shell runs it. Run git without it.`;
     const name = path.basename(words[0] ?? "");
-    const programVar = name === "git" ? env.find(gitProgramVariable) : undefined;
-    if (programVar)
-        return `\`${programVar}=...\` points git at config or programs Orchid never saw. Run git without it.`;
     const args = words.slice(1);
     if (name === "env" && args.some((a) => /^-[a-zA-Z]*[ui]|^--unset|^--ignore-environment|^-$/.test(a))) {
         return "`env -u` and `env -i` drop the variables that tell Orchid who is calling. Run the command as it is.";
@@ -629,6 +671,9 @@ function commandProblem(words, at, scope, runsGit, dynamic) {
     if (name === "set" && args.some((a, i) => /^-[a-zA-Z]*a/.test(a) || (a === "allexport" && /^-[a-zA-Z]*o$/.test(args[i - 1] ?? "")))) {
         return "`set -a` exports every variable set after it, git's and Orchid's too, where Orchid cannot see them. Export the variables you need by name.";
     }
+    const beside = runsGit ? besideGitProblem(words) : undefined;
+    if (beside)
+        return beside;
     if (name === "cd" || name === "pushd") {
         const to = positional(args)[0];
         const out = leaves(scope, at.dir, to ?? (scope.kind === "worker" ? "~" : undefined));
@@ -659,11 +704,19 @@ function commandProblem(words, at, scope, runsGit, dynamic) {
     return undefined;
 }
 const WRITE_OPS = new Set([">", ">>", ">|", "&>", "&>>"]);
-/** Why an agent may not run `command`, or undefined. Shell Orchid cannot read is judged by judgeBash. */
+/** Whether a command name could be git: git itself, or a name only known when it runs. */
+const maybeGit = (word) => path.basename(word) === "git" || /[$`]/.test(word);
+/** Why an agent may not run `command`, or undefined. Shell Orchid cannot read is judged by judgeBash, unless it may run git. */
 export function shellAuthorityProblem(command, scope) {
     const start = scope.cwd ?? (scope.kind === "worker" ? (scope.worktree ?? UNKNOWN) : scope.root);
-    const runsGit = walkCommands(command, start, (words) => (path.basename(words[0] ?? "") === "git" ? true : undefined), () => false) === true;
-    return walkCommands(command, start, (words, at, _depth, dynamic) => commandProblem(words, at, scope, runsGit, dynamic), () => undefined, 0, (r, at) => {
+    let unread = false;
+    const seen = walkCommands(command, start, (words) => (maybeGit(words[0] ?? "") ? true : undefined), () => {
+        unread = true;
+        return false;
+    });
+    // A line Orchid cannot read all of (`git() { ... }`, `eval "git $x"`) runs git when git is in its text.
+    const runsGit = seen === true || (unread && /(^|[^\w.-])git($|[^\w-])/.test(command.replace(/[\\'"]/g, "")));
+    return walkCommands(command, start, (words, at, _depth, dynamic) => commandProblem(words, at, scope, runsGit, dynamic), () => (runsGit ? "Orchid cannot read all of this line, and it runs git. Run git on a line of its own, with plain commands beside it." : undefined), 0, (r, at) => {
         if (!WRITE_OPS.has(r.op) || /^\/dev\/(null|stdout|stderr)$/.test(r.target.text))
             return undefined;
         const problem = writeProblem(r.target.text, at.dir, scope);

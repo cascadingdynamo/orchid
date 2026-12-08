@@ -57,7 +57,8 @@ const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: 
 /**
  * Calls `visit` on every view of every simple command in `command`: as written, then with each
  * wrapper peeled off (`env`, `timeout 60`, `xargs`, `flock`, `orchid run ... --`), and inside
- * `sh -c`, `eval`, `watch` and substitutions. Returns the first answer `visit` gives, or
+ * `sh -c`, `eval`, `watch` and substitutions. A `function f { ... }` definition is seen as the
+ * command `function f` before its body. Returns the first answer `visit` gives, or
  * `unsure(why)` where it cannot be sure.
  */
 export function walkCommands(command, cwd, visit, unsure, depth = 0, redirect) {
@@ -86,7 +87,25 @@ function walkList(list, at, w, depth) {
             const arith = item.kind === "subshell" && item.arith !== undefined ? w.visit(["((", item.arith], here, depth, [false, true]) : undefined;
             if (arith)
                 return arith;
-            const found = item.kind === "command" ? walkCommand(item, here, w, depth) : walkList(item.body, item.kind === "subshell" ? clone(here) : here, w, depth);
+            // Its text is not commands, but the substitutions in it run.
+            const found = item.kind === "subshell" && item.arith !== undefined ? substitutionsIn(item.body, here, w, depth) : item.kind === "command" ? walkCommand(item, here, w, depth) : walkList(item.body, item.kind === "subshell" ? clone(here) : here, w, depth);
+            if (found)
+                return found;
+        }
+    }
+    return undefined;
+}
+/** The substitutions anywhere in `list`, walked without reading its words as commands. */
+function substitutionsIn(list, at, w, depth) {
+    for (const pl of list.pipelines) {
+        for (const item of pl.items) {
+            const words = item.kind === "command" ? item.words : [];
+            for (const word of [...words, ...item.redirects.map((r) => r.target)]) {
+                const found = walkSubstitutions(word, at, w, depth);
+                if (found)
+                    return found;
+            }
+            const found = item.kind === "command" ? undefined : substitutionsIn(item.body, at, w, depth);
             if (found)
                 return found;
         }
@@ -144,9 +163,15 @@ function walkCommand(cmd, at, w, depth) {
             return found;
     }
     let words = cmd.words.map(arg).filter((x, i) => x.text !== "}" && !(i === 0 && KEYWORDS.has(x.text)));
-    // `function f { ...`: the commands in the body are the ones that run.
-    while (words.length && (KEYWORDS.has(words[0].text) || words[0].text === "function"))
+    // `function f { ...`: seen as `function f`, then the commands in the body, which are the ones that run.
+    while (words.length && (KEYWORDS.has(words[0].text) || words[0].text === "function")) {
+        if (words[0].text === "function") {
+            const found = w.visit(["function", words[1]?.text ?? ""], clone(at), depth, [false, words[1]?.dynamic ?? false]);
+            if (found)
+                return found;
+        }
         words = words.slice(words[0].text === "function" ? 2 : 1);
+    }
     const local = { ...clone(at) };
     for (let guard = 0; words.length; guard++) {
         if (guard >= 20)
