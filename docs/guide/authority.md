@@ -166,9 +166,11 @@ and `env cd` are programs that move nothing (#180).
     `cat {,~/.ssh/}id_rsa` is refused. So is a word with more than 64 alternatives, and a Glob
     pattern is judged the same way. `~name` is that user's home folder; when Orchid cannot look
     it up, the word is refused.
-  - A program that reads whole folders (grep -r, rg, find, du, ls -R, tar, cp -r, rsync -r,
-    zip -r) has each folder it is given, and the folder it runs in, judged like a Grep search
-    folder: `grep -r token ~` and `rg token ~/.config` are refused, `grep -rn foo src` is not.
+  - A program that reads whole folders (grep -r, rg, find, diff -r, du, ls -R, and for a
+    configured list tar, tree, cp -r, rsync -r, zip -r, `git --no-index`) has each folder it is
+    given, and the folder it runs in, judged like a Grep search folder: `grep -r token ~`,
+    `diff -r ~/.config x` and `rg token ~/.config` are refused, `grep -rn foo src` is not. Every
+    read-only program declares whether it recurses (src/supervisor/readonly.ts).
   - A long or device path in a command (`\\?\C:\Users\me\.ssh\id_rsa`) is judged as its drive path;
     its `?` is not a wildcard.
 - Writing the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`),

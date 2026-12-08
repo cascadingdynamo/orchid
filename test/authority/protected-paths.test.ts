@@ -7,6 +7,7 @@ import { credentialPaths } from "../../src/authority/sandbox.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission, pathInCommand, recursiveReader, type PermissionContext } from "../../src/supervisor/permissions.js";
 import { braceWords, expandPath, UNKNOWN } from "../../src/shell/walk.js";
+import { READ_ONLY, READ_ONLY_NAMES, readOnlyProblem } from "../../src/supervisor/readonly.js";
 import { tempDir } from "../helpers.js";
 
 /**
@@ -279,5 +280,51 @@ describe("braces, ~name and recursive readers (#226 review)", () => {
     expectRefused("Grep", { pattern: "x", path: "homelink" }, place);
     expectRefused("Glob", { pattern: "homelink/.*/*" }, place);
     for (const command of ["cat sshlink/id_rsa", "cat chain/id_rsa", "cat homelink/.ssh/id_rsa", "rg token homelink", "cat sshlink/*"]) expectRefused("Bash", { command }, place);
+  });
+});
+
+describe("every read-only program declares whether it recurses (#226 re-review)", () => {
+  const judge = (p: string) => credentialPath(p, [], home);
+
+  it("refuses each recursing read-only program over the home folder, with each of its recursion options", () => {
+    const place = tempDir();
+    let checked = 0;
+    for (const name of READ_ONLY_NAMES) {
+      const r = READ_ONLY[name]!.recurses;
+      if (r === "never") continue;
+      const flags = r === "always" ? [""] : [...[...r.short].map((c) => `-${c}`), ...r.long, ...(r.pairs ?? []).map(([o, v]) => `${o} ${v}`)];
+      for (const flag of flags) {
+        for (const command of [`${name} ${flag} ~`.replace(/\s+/g, " "), `${name} ${flag} ~/.config x`.replace(/\s+/g, " ")]) {
+          expect(pathInCommand(command, place, judge), command).toBeDefined();
+          expectRefused("Bash", { command }, place);
+          checked++;
+        }
+      }
+    }
+    // grep, egrep, fgrep, ls, rg, find, diff and du at least.
+    expect(checked).toBeGreaterThanOrEqual(16);
+  });
+
+  it("refuses diff -r over a folder that holds credentials, bundled or long", () => {
+    const place = tempDir();
+    for (const command of ["diff -r ~/.config cfg", "diff -rq ~/.config cfg", "diff --recursive ~/.config cfg", "diff -qr cfg ~", "diff --recursive=x ~ cfg"]) {
+      expect(pathInCommand(command, place, judge), command).toBeDefined();
+    }
+    for (const command of ["diff -r ~/.config cfg", "diff -rq ~/.config cfg", "diff --recursive ~/.config cfg"]) expectRefused("Bash", { command }, place);
+    // Comparing two files, or folders in the worktree, still runs.
+    for (const command of ["diff a.md b.md", "diff -r src docs", "diff -u a b"]) expect(pathInCommand(command, place, judge), command).toBeUndefined();
+    expectAllowed("Bash", { command: "diff -r src docs" }, place);
+  });
+
+  it("covers the programs a configured list may allow, and refuses file lists Orchid cannot see", () => {
+    const place = tempDir();
+    for (const command of ["git diff --no-index ~/.config x", "git grep --no-index token", "tree ~", "cp -a ~/.config x"]) {
+      expect(pathInCommand(command.includes("grep --no-index") ? `cd '${home}' && ${command}` : command, place, judge), command).toBeDefined();
+    }
+    expect(recursiveReader(["git", "diff", "a", "b"])).toBe(false);
+    for (const words of [["wc", "--files0-from=list"], ["wc", "--files0", "list"], ["wc", "--f=list"], ["du", "--files0-from", "list"], ["sort", "--files0-from=list"]]) {
+      expect(readOnlyProblem(words), words.join(" ")).toBeTruthy();
+    }
+    expect(readOnlyProblem(["wc", "-l", "a"])).toBeUndefined();
   });
 });

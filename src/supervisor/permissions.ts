@@ -9,7 +9,7 @@ import { statSync } from "node:fs";
 import { gateMode, type OrchidConfig } from "../config.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
-import { READ_ONLY_NAMES, readOnlyProblem } from "./readonly.js";
+import { READ_ONLY, READ_ONLY_NAMES, readOnlyProblem, recurses, type Recursion } from "./readonly.js";
 import { parseShell, type Command, type Redirect } from "../shell/shell.js";
 import { orchidStateDirs } from "../setup/user-paths.js";
 
@@ -247,40 +247,30 @@ export function unplacedInCommand(command: string, cwd: string): string | undefi
 }
 
 /**
- * Whether a command reads every file under the folders it is given (#226): grep -r, rg, find, tar,
- * cp -r, ls -R, du, rsync -r, zip -r. Such a folder is judged as a search root, like the Grep
- * tool's: refused when a protected path lies under it.
+ * Programs past the read-only list that read whole folders, for a configured list that allows them
+ * (#226). git reads outside its repository only with --no-index (`git diff --no-index`, `git grep
+ * --no-index`).
+ */
+const RECURSIVE_OTHERS: Record<string, Recursion> = {
+  tar: "always",
+  bsdtar: "always",
+  tree: "always",
+  cp: { short: "rRa", long: ["--recursive", "--archive"] },
+  rsync: { short: "ra", long: ["--recursive", "--archive"] },
+  zip: { short: "r", long: ["--recurse-paths"] },
+  git: { short: "", long: ["--no-index"] },
+};
+
+/**
+ * Whether a command reads every file under the folders it is given (#226): each read-only program
+ * says so in READ_ONLY (grep -r, rg, find, diff -r, ls -R, du), the rest in RECURSIVE_OTHERS. Such
+ * a folder is judged as a search root, like the Grep tool's: refused when a protected path lies
+ * under it.
  */
 export function recursiveReader(words: string[]): boolean {
   const name = path.basename(words[0] ?? "").replace(/\.exe$/i, "").toLowerCase();
-  const args = words.slice(1);
-  const end = args.indexOf("--");
-  const flags = (end < 0 ? args : args.slice(0, end)).filter((w) => w.startsWith("-") && w !== "-");
-  const short = (letters: RegExp) => flags.some((f) => /^-[^-]/.test(f) && letters.test(f.slice(1)));
-  const long = (...names: string[]) => flags.some((f) => names.some((n) => f === n || f.startsWith(n + "=")));
-  switch (name) {
-    case "rg":
-    case "find":
-    case "du":
-    case "tar":
-    case "bsdtar":
-    case "tree":
-      return true;
-    case "grep":
-    case "egrep":
-    case "fgrep":
-      return short(/[rR]/) || long("--recursive", "--dereference-recursive", "--directories=recurse") || args.some((a, i) => a === "recurse" && (args[i - 1] === "-d" || args[i - 1] === "--directories"));
-    case "cp":
-      return short(/[rRa]/) || long("--recursive", "--archive");
-    case "ls":
-      return short(/R/) || long("--recursive");
-    case "rsync":
-      return short(/[ra]/) || long("--recursive", "--archive");
-    case "zip":
-      return short(/r/) || long("--recurse-paths");
-    default:
-      return false;
-  }
+  const r = Object.hasOwn(READ_ONLY, name) ? READ_ONLY[name]!.recurses : Object.hasOwn(RECURSIVE_OTHERS, name) ? RECURSIVE_OTHERS[name]! : "never";
+  return recurses(words.slice(1), r);
 }
 
 /** `dir/*`, the pattern a search root is judged as: everything under it (no doubled separator after a root such as `/` or `C:\\`). */

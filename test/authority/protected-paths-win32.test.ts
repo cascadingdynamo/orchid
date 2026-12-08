@@ -105,7 +105,7 @@ describe("Grep, Glob and glob words on Windows (#226)", () => {
   });
 
   it("expands braces before judging, and judges a recursive reader's folders as search roots", () => {
-    for (const command of ["cat {,C:/Users/me/.ssh/}id_rsa", "cat {a.md,~/.ssh/id_rsa}", "rg token C:/Users/me", "grep -r token ~", "cat ~no-such-user-226/x", "ls -laR 'C:\\Users\\me'"]) {
+    for (const command of ["cat {,C:/Users/me/.ssh/}id_rsa", "cat {a.md,~/.ssh/id_rsa}", "rg token C:/Users/me", "grep -r token ~", "cat ~no-such-user-226/x", "ls -laR 'C:\\Users\\me'", "diff -r C:/Users/me/.config x", "diff -rq ~/.config x"]) {
       expect(pathInCommand(command, wt, judge), command).toBeDefined();
       refusedEverywhere("Bash", { command });
     }
