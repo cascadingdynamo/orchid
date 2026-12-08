@@ -32,6 +32,12 @@ a picture file after it runs, which shows the owner the pictures agents open
 ([Pictures agents look at](discord.md#pictures-agents-look-at)). Your own hooks are kept, and
 running it again replaces only Orchid's.
 
+Last, setup asks you three questions in #inbox (or `orchid question`): what the project is for in
+one sentence, what the next release should do, and what is out of scope. Nothing is set until
+you answer. The orchestrator drafts the first plan from your answers, and you accept, change or
+drop each goal and task on its own ([The first plan](direction.md#the-first-plan)). A project
+that already has release goals is not asked.
+
 ## A project that already exists
 
 `orchid adopt` reads a project Orchid has never seen and drafts what Orchid needs, for you
@@ -45,12 +51,15 @@ to review. It looks at:
 
 It writes `.orchid/adopt/`:
 
-- `PLAN.md`: what it found and why it chose each draft;
+- `PLAN.md`: what it found and why it chose each draft, and under "Found in the repo, offered
+  as input" the open milestones and issues, the README's description and the foundation spots
+  where the signals together justify one (docs/guide/building-well.md). None of it is a goal or
+  a task;
 - `orchid.config.json`: warn mode (gates log and warn, nothing is refused), as few streams
   as the lanes' guaranteed slots allow (3 with the default lanes), the issue sync on dry run,
   and versioning off. Every draft passes the same validation `orchid.config.json` gets at load;
-- `ROADMAP.md`: a first phase that adopts Orchid, foundation tasks only where the signals
-  together justify one (docs/guide/building-well.md), then one phase per open milestone;
+- `ROADMAP.md`: a header and no phases. The plan comes from your answers, not from what adopt
+  found;
 - `docs/doc-map.json`: areas whose docs match them by name (docs/parser.md for a src/parser folder).
 
 Versioning starts off for an adopted project, since it already releases its own way: Orchid
@@ -61,6 +70,12 @@ is kept. The drafted config shows both `attribution` switches on; `--apply` writ
 Code's setting to match. Edit the drafts, then run `orchid adopt --apply`. It copies them into place and never
 over a file you already have. Then run `orchid setup`, `orchid health baseline` (so existing
 code is not flagged retroactively) and `orchid supervise`.
+
+Adopt also asks you the three questions about the purpose, the next release and what is out of
+scope. A purpose the repo already states (a "Purpose" heading or a `Purpose:` line in
+ROADMAP.md, README.md or docs/) is the recommended answer to the first; the open milestones and
+the ROADMAP.md and TODO.md sections are listed in the second. Nothing becomes a goal, a
+milestone or a task until you accept it ([The first plan](direction.md#the-first-plan)).
 
 ## Claude login and billing
 

@@ -20,3 +20,11 @@ as proposed: the owner reviews before anything takes effect.
 - **Milestones only.** Reading every issue needs a label filter the source doesn't have, so
   open-issue counts are shown only when issues are passed in. gh errors are ignored: the
   layout and README still give a draft.
+
+## Amended 2026-12-08: the plan comes from the owner (#97)
+
+The roadmap draft holds no phases, so `--apply` has none to copy. Open milestones, issues and
+foundation spots are listed in PLAN.md as input, and adopt asks the owner for the purpose, the
+next release and what is out of scope instead
+([Plan from the owner's intent](2026-12-08-plan-from-the-owners-intent.md)).
+

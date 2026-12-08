@@ -16,11 +16,13 @@ goes through the same forge layer, so agents never run gh, glab or tea themselve
   labelled `adr`, `epic` or `orchid:epic` are records, not work: they never become tasks
   (one imported before this rule is dropped, and its issue left open).
 - **Out.** Every roadmap task and inbox item gets an issue, labelled `lane:<lane>`,
-  `severity:<s>`, `bug` for root-cause bugs, and its phase as the milestone. Inbox items
+  `severity:<s>`, `bug` for root-cause bugs, and its release goal as the milestone. Inbox items
   are filed without `orchid:queued`, so promoting stays your call (`fileInbox: false`
   keeps them off GitHub). Progress is a label and one comment per change.
-- **Roadmap.** Each phase (a `##` heading of ROADMAP.md) is a milestone with an
-  `Epic: <phase>` tracking issue whose sub-issues are its tasks. The epic closes when they
+- **Roadmap.** Each release goal you set (a `##` phase of ROADMAP.md, or a goal you accepted
+  in [the first plan](direction.md#the-first-plan)) is a milestone with an
+  `Epic: <goal>` tracking issue whose sub-issues are its tasks. A phase or milestone that is
+  not a goal, and Next release, never becomes one. The epic closes when they
   are all done and reopens if one comes back. `roadmap: false` turns this off.
 - **Done.** A finished task's issue is closed only once its work is on main: its stream is
   merged, its stream's PR is merged, or one of its commits is on `origin/main`. Until then
