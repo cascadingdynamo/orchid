@@ -26,6 +26,11 @@ export interface JobKind {
   patterns: string[];
   /** Wait while free memory is below this, in MB. */
   minFreeMb?: number;
+  /**
+   * Room in MB kept for the owner's own use on top of this kind's measured peak memory, before a
+   * job of it starts beside other running jobs (default 1024; see docs/guide/quality.md).
+   */
+  headroomMb?: number;
   /** Give up waiting for a slot after this many minutes (exit 75). Default 20. */
   maxWaitMinutes?: number;
 }

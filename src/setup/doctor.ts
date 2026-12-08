@@ -48,6 +48,33 @@ export interface DoctorOptions {
   orchidPlugin?: string;
   /** The platform the sandbox check reads (default this one). */
   platform?: NodeJS.Platform;
+  /** CPU cores and total memory in MB the test-slot recommendation reads (default this machine's). */
+  cores?: number;
+  totalMb?: number;
+}
+
+/** Memory kept for the owner, and assumed per test run, in the test-slot heuristic. */
+const OWNER_GB = 4;
+const GB_PER_TEST_RUN = 4;
+
+/**
+ * A heuristic, not a measurement: half the cores (a test runner uses several), and the memory left
+ * after OWNER_GB for the owner at GB_PER_TEST_RUN each; the smaller wins, at least 1. The queue then
+ * runs fewer when measured free memory is short (docs/guide/quality.md); this only sets the ceiling.
+ */
+export function recommendTestSlots(cores: number, totalMb: number): { slots: number; reason: string } {
+  const gb = Math.round(totalMb / 1024);
+  const slots = Math.max(1, Math.min(Math.floor(cores / 2), Math.floor((gb - OWNER_GB) / GB_PER_TEST_RUN)));
+  return { slots, reason: `${cores} cores, ${gb} GB: ${slots} test slot${slots === 1 ? "" : "s"}` };
+}
+
+/** The recommendation as a doctor line, next to what the project's config has. */
+export function testSlotsCheck(o: DoctorOptions, config: OrchidConfig | undefined): Check {
+  const cores = o.cores ?? (os.availableParallelism?.() ?? os.cpus().length);
+  const r = recommendTestSlots(cores, o.totalMb ?? Math.round(os.totalmem() / 1024 / 1024));
+  const set = config?.pools.test;
+  const now = set === undefined ? "" : set === r.slots ? "; pools.test matches" : `; pools.test is ${set} (set it in ${CONFIG_FILE} to follow this)`;
+  return { name: "Test slots", level: "ok", detail: `${r.reason} recommended (a heuristic: half the cores, ${GB_PER_TEST_RUN} GB a run after ${OWNER_GB} GB for you)${now}` };
 }
 
 /**
@@ -140,6 +167,7 @@ export function machineChecks(o: DoctorOptions): Check[] {
   }
 
   out.push(...sandboxCheck(o, config));
+  out.push(testSlotsCheck(o, config));
 
   const gh = which(o.shell, "gh");
   if (!gh) out.push({ name: "GitHub CLI", level: "warn", detail: "not found; only needed for the GitHub sync and `orchid ci sync`", fix: "Install gh (https://cli.github.com) and run `gh auth login`." });

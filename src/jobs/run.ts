@@ -29,6 +29,8 @@ export interface RunJobOptions {
   env?: NodeJS.ProcessEnv;
   /** How often a waiting job checks for a slot. */
   pollMs?: number;
+  /** How often free memory is read while the command runs, for the kind's peak. Default 1000. */
+  sampleMs?: number;
   /** Part of `orchid run --repeat`, which sums up flakiness itself. */
   repeating?: boolean;
   /** Progress lines for the person or agent running it. */
@@ -92,11 +94,12 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
     const deadline = start + (kind.maxWaitMinutes ?? 20) * 60_000;
     let announced = false;
     try {
-      while (!options.queue.tryAcquire(jobId, { minFreeMb: kind.minFreeMb })) {
+      while (!options.queue.tryAcquire(jobId, { minFreeMb: kind.minFreeMb, headroomMb: kind.headroomMb })) {
         if (!announced) {
           announced = true;
+          const reason = options.queue.get(jobId)?.wait_reason;
           const ahead = options.queue.list().filter((j) => j.pool === kind.pool && j.id !== jobId);
-          log(`orchid run: waiting for a "${kind.pool}" slot (${ahead.length} job(s) ahead or running). Check with: orchid run --queue`);
+          log(`orchid run: ${reason ? `${reason} before it starts` : `waiting for a "${kind.pool}" slot (${ahead.length} job(s) ahead or running)`}. Check with: orchid run --queue`);
         }
         if (Date.now() >= deadline) {
           options.queue.release(jobId);
@@ -136,6 +139,17 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
     const file = createWriteStream(logPath);
     const actual = options.sandbox ? wrapCommand(options.sandbox.sandbox, options.command, { cwd: options.cwd, worktree: options.sandbox.worktree, repo: options.sandbox.repo }) : options.command;
     if (options.sandbox) file.write(`[orchid] in the ${options.sandbox.name} sandbox\n`);
+    // Peak memory: how far free memory falls below where it was at the start, read every second.
+    // Cross-platform (os.freemem), but it counts whatever else grew meanwhile, other jobs included,
+    // so it errs high; a run shorter than one reading records nothing.
+    const freeAtStart = jobId !== undefined ? options.queue.freeMb() : 0;
+    let lowestFree: number | undefined;
+    const sampler = jobId !== undefined
+      ? setInterval(() => {
+          const free = options.queue.freeMb();
+          lowestFree = lowestFree === undefined ? free : Math.min(lowestFree, free);
+        }, options.sampleMs ?? 1000)
+      : undefined;
     let exitCode: number;
     try {
       // Here, or in the agent's own shell when the daemon carries out an agent's command (src/jobs/exec.ts).
@@ -154,8 +168,10 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
       file.write(`orchid run: ${(err as Error).message}\n`);
       exitCode = 1;
     }
+    if (sampler) clearInterval(sampler);
     await new Promise<void>((resolve) => file.end(() => resolve()));
     const durationMs = Date.now() - ran;
+    const peakMb = lowestFree === undefined ? undefined : Math.max(0, freeAtStart - lowestFree);
     // A commit whose hook ran the checks (a pre-commit that runs check:fast, say): the evidence is
     // for the commit it made, not the one before it.
     if (exitCode === 0 && /^git\s+commit\b/.test(options.command.trim())) {
@@ -165,7 +181,7 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
       }
     }
     const finished = options.ledger.finishRun(run.id, exitCode, durationMs);
-    if (jobId !== undefined) options.queue.release(jobId, { durationMs });
+    if (jobId !== undefined) options.queue.release(jobId, { durationMs, peakMb });
     const flaky = finished.clean === 1 && isFlaky(options.ledger, finished);
     if (flaky) {
       // Passed and failed on the same commit: earlier failures there were the test, not the code.

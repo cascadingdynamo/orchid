@@ -92,6 +92,14 @@ Code's lines) and `orchid` (a "via Orchid" line); see [Credit lines](attribution
 `worktreeSetup` installs a fresh stream worktree's dependencies once: see
 [Fresh stream worktrees](worktrees.md).
 
+`pools` sets the slots per pool for `orchid run`, shared by every project on the machine. `orchid
+doctor` and `orchid setup` print a recommended `pools.test` with its reason ("8 cores, 16 GB: 3
+test slots"); it is a heuristic, so change it if your tests are lighter or heavier. Each
+`jobKinds` entry names its `pool` and `patterns`, and may set `minFreeMb` (wait until that much
+memory is free), `headroomMb` (room kept for you on top of the kind's measured peak, default
+1024) and `maxWaitMinutes` (default 20). The pool is the ceiling; the queue runs fewer when
+memory is short: see [Tests and memory](quality.md#tests-and-memory).
+
 ## Checks for a project with its own architecture
 
 Projects that already have their own architecture and lint commands run them as evidence;
