@@ -1,5 +1,5 @@
 ---
-description: On Windows a folder has one spelling (the OS's own, through real()), project commands and agents' command lines are POSIX shell run by Git for Windows' bash, repository paths use /, Orchid's git reads the system config (core.autocrlf) and line endings change no protected setting; tests close their databases before removing a folder.
+description: On Windows a folder has one spelling (the OS's own, through real()), project commands and agents' command lines are POSIX shell run by Git for Windows' bash, repository paths use /, Orchid's git takes core.autocrlf and a few other settings from the system config as data and line endings change no protected setting; tests close their databases before removing a folder.
 topic: windows paths shell line endings
 status: active
 areas: src/authority, src/shell, src/jobs, src/git, src/supervisor, src/maintenance, src/release, test
@@ -34,10 +34,13 @@ fixed once in shared code (the class table is on the issue).
 5. **Line endings.** Git for Windows installs with `core.autocrlf=true` in its system config.
    Orchid's git skipped the system config everywhere, so on Windows every CRLF file in the
    owner's checkout read as modified (a clean main looked dirty to `orchid update` and the
-   post-merge sync). On Windows it now reads it: it is the git install's own file, writable only
-   by an administrator, and the hardening overrides still win over it. Elsewhere nothing
-   changes. The protected-file watch reads `.claude/settings*.json` with LF, as git stores them.
-   Orchid's own repository checks out LF everywhere (.gitattributes).
+   post-merge sync). Orchid's git still skips the system config on every OS: a per-user install
+   (scoop, the user-only installer) keeps it where agents can write, and it could name filters,
+   aliases or credential helpers (#180). On Windows the settings it was needed for are read from
+   it once, as data, and passed on: the line-ending keys, `core.longpaths`, `http.sslBackend`, and
+   the install's own credential helper by name (`manager`, `wincred`); a key the owner's global
+   config sets is left to it. The protected-file watch reads `.claude/settings*.json` with LF, as
+   git stores them. Orchid's own repository checks out LF everywhere (.gitattributes).
 6. **Tests.** Windows will not delete an open file: every database a test opens is tracked
    (test/setup-env.ts, test/open-databases.ts) and closed before its temp folder is removed.
    Tests start the CLI through node and tsx's entry (`node_modules/.bin/tsx` is a .cmd file).

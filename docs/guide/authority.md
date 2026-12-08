@@ -57,7 +57,10 @@ do is refused outright, and `supervise`, `update`, `init`, `setup`, `adopt` and 
 refused by name. It acts only from inside the project or one of its worktrees, and reads or
 writes only files there that an agent names, as an option, an argument or a path in
 orchid.config.json (links followed), so it never reads past the sandbox for an agent. The
-daemon's own git runs no hooks or file monitors, whatever a worktree's config says. The socket cannot tell agents apart (they share a session and your user), so
+daemon's own git runs no hooks or file monitors, whatever a worktree's config says, and never
+reads Git's system config, which a per-user Git install keeps where agents can write; on Windows
+it takes only the line-ending, long-path, TLS and credential-helper settings from it, as data
+(#180). The socket cannot tell agents apart (they share a session and your user), so
 the agent it names is a label, as the variables were.
 
 Project code never runs in the daemon: for `orchid run`, worktree setup and the health check's
@@ -96,7 +99,11 @@ Under `.orchid/` the orchestrator edits only plans, stream notes and drafts (`.o
 same file, also the default `orchestratorEditable`). Paths are judged where they really lead,
 walked as the OS walks them (every symlink followed, a dangling one too, before a `..` after it);
 a symlink loop is refused. Each part that exists is judged in the letter case it has on disk, so on
-macOS and Windows `.ORCHID/backup.git` is `.orchid/backup.git` (#131). A worker also edits only inside
+macOS and Windows `.ORCHID/backup.git` is `.orchid/backup.git` (#131). On Windows every spelling of
+a path is judged as its plain form: a long or device path (`\\?\C:\...`, `\\.\C:\...`,
+`\\?\UNC\server\share\...`) and this machine's admin share (`\\localhost\C$\...`) are the plain
+path, and one that names no drive (a volume GUID, another share of this machine) is refused
+(#180). A worker also edits only inside
 its own worktree and never under `.orchid/`. In a worktree's orchid.config.json it may change any
 key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,
 the agent sandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks and
@@ -105,7 +112,11 @@ files are refused whole: use the Edit tool for the rest of a config or roadmap.
 
 ## What is enforced
 
-These are refused before they run, for the orchestrator and workers alike:
+These are refused before they run, for the orchestrator and workers alike. A command is known by
+the program the OS would find, on every OS: `rm.exe`, `RM` and `/usr/bin/rm` are rm, `git.exe` is
+git and `orchid.cmd` is Orchid, here and in the destructive-command guard. Only bash's own `cd`
+(also through `command` or `builtin`) moves where later commands are judged; `/usr/bin/cd`, `CD`
+and `env cd` are programs that move nothing (#180).
 
 - Answering, forcing, promoting and every other owner-only action, from any agent.
 - Commands that make git run a program: `git -c` or `git config` with `alias.*`, `core.pager`,
