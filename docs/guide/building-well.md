@@ -3,8 +3,8 @@
 <!-- orchid:description Specs for features, the warn-mode standard, modularity and comment checks, and lean doc retrieval. -->
 
 How Orchid turns feature requests into proper implementations, keeps the code easy to change,
-and keeps agents' context lean. Every rule here is checked in code; the gates are in
-[quality](quality.md).
+and keeps agents' context lean. Every rule here but one is checked in code (the exception says
+why); the gates are in [quality](quality.md).
 
 ## Specs for features
 
@@ -37,6 +37,16 @@ code has none. A roadmap section titled `Foundation: ...` becomes a foundation t
 `orchid setup` and `orchid adopt` offer a docs/principles.md: small modules, one entry file
 per area, extension points with a decision note, reuse before copying, and comments that say
 why. It is tagged `areas: all`, so a worker editing code gets one line pointing at it.
+
+## Mechanisms earn their place
+
+The orchestrator prompt and the implementer brief carry three rules against stacking guard on
+guard ([decision](../decisions/2026-12-07-mechanisms-earn-their-place.md), #103): no new check,
+warning, gate or guard without a reproduced failure that cost something or an owner request; a
+fix to a mechanism added in the last 14 days asks the owner to simplify it, remove it, or keep
+it and add the fix, with a recommended answer; and one enforced boundary (sandbox, ref
+permissions, snapshots) beats several parsers, so a new mechanism names what it replaces. They
+are instructions, not a gate: a check that refuses new checks would break the first rule.
 
 ## The done self-check
 
