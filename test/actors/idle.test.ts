@@ -5,11 +5,11 @@ import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { buildOrchestratorPrompt } from "../../src/orchestrator/prompt.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { Supervisor } from "../../src/supervisor/supervisor.js";
-import { FakeSessionProbe, tempRepo } from "../helpers.js";
+
+import { tempRepo, testProject } from "../helpers.js";
+import { testSupervisor } from "../test-supervisor.js";
 
 const OWNER = "owner-1";
 
@@ -65,7 +65,7 @@ describe("Idle from the CLI", () => {
 
     // The owner's own command is their decision.
     expect((await orchid(repo, {}, "stream", "open", "parser")).code).toBe(0);
-    const p = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const p = testProject(repo);
     expect(p.ledger.listEvents({ kind: "idle.refused" })).toHaveLength(3);
   });
 
@@ -81,9 +81,9 @@ describe("Idle from the CLI", () => {
 describe("Idle in the supervisor", () => {
   function setup() {
     const repo = tempRepo();
-    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const project = testProject(repo);
     const runner = new FakeSessionRunner();
-    const supervisor = new Supervisor({ project, config: DEFAULT_CONFIG, runner, idleCheckMs: 10, restartDelayMs: 5 });
+    const supervisor = testSupervisor({ project, config: DEFAULT_CONFIG, runner, idleCheckMs: 10, restartDelayMs: 5 });
     return { project, ledger: project.ledger, runner, supervisor };
   }
 
@@ -126,10 +126,10 @@ describe("Idle in the supervisor", () => {
 describe("Idle on Discord", () => {
   async function setup() {
     const repo = tempRepo();
-    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const project = testProject(repo);
     const client = new FakeChatClient({ inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity" }, ["tasks"]);
     const runner = new FakeSessionRunner();
-    const supervisor = new Supervisor({ project, config: DEFAULT_CONFIG, runner, idleCheckMs: 10 });
+    const supervisor = testSupervisor({ project, config: DEFAULT_CONFIG, runner, idleCheckMs: 10 });
     const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0 });
     await bot.start();
     await supervisor.start();

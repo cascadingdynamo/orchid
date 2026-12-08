@@ -5,13 +5,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { releaseConfig, type ReleaseConfig } from "../../src/release/config.js";
 import { approvedProposals, completeMilestones, proposals, proposeReleases } from "../../src/release/propose.js";
 import { FakeReleasePublisher } from "../../src/release/publisher.js";
 import { changelogVersion, checkVersioning, insertChangelog, planRelease, runRelease } from "../../src/release/release.js";
 import { realShell, type Shell } from "../../src/update/update.js";
-import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, testProject } from "../helpers.js";
 import { recordLanding } from "../../src/streams/work-state.js";
 
 const NOW = new Date("2026-12-05T12:00:00Z");
@@ -354,7 +353,7 @@ describe("milestone proposals", () => {
   it("asks once when a milestone finishes, and only an approval leads to a release", () => {
     const r = repo();
     commit(r, "feat: a");
-    const p = new Project(projectPaths(r, {}), new FakeSessionProbe());
+    const p = testProject(r);
     const t1 = p.ledger.addTask({ id: "T1", title: "one", milestone: "M1" });
     p.ledger.addTask({ id: "T2", title: "two", milestone: "M1" });
     const o = { ledger: p.ledger, config: cfg(), root: r, shell: realShell, now: NOW };

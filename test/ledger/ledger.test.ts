@@ -4,7 +4,7 @@ import Database from "../../src/db/sqlite.js";
 import { describe, expect, it } from "vitest";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { migrate, SCHEMA_VERSION } from "../../src/ledger/schema.js";
-import { tempDir } from "../helpers.js";
+import { tempDir, testLedger } from "../helpers.js";
 
 function clock(start = "2026-12-04T10:00:00.000Z") {
   let t = new Date(start).getTime();
@@ -31,7 +31,7 @@ describe("Ledger schema", () => {
     ins.run("T1", "first", "todo");
     ins.run("T2", "second", "done");
     old.close();
-    const ledger = new Ledger(file);
+    const ledger = testLedger(file);
     expect(ledger.db.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
     const rows = ledger.db.prepare("SELECT id, status, lane, severity, seq FROM tasks ORDER BY seq").all();
     expect(rows).toEqual([
@@ -43,10 +43,10 @@ describe("Ledger schema", () => {
 
   it("reopens an existing file without re-running migrations", () => {
     const file = path.join(tempDir(), ".orchid", "orchid.db");
-    const a = new Ledger(file);
+    const a = testLedger(file);
     a.registerAgent({ role: "worker" });
     a.close();
-    const b = new Ledger(file);
+    const b = testLedger(file);
     expect(b.listAgents()).toHaveLength(1);
     b.close();
   });
@@ -56,7 +56,7 @@ describe("Ledger schema", () => {
     const raw = new Database(file);
     raw.pragma("user_version = 999");
     raw.close();
-    expect(() => new Ledger(file)).toThrow(/newer/);
+    expect(() => testLedger(file)).toThrow(/newer/);
   });
 });
 

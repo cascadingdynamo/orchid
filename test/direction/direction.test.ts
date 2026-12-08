@@ -16,6 +16,7 @@ import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { Supervisor } from "../../src/supervisor/supervisor.js";
 import { FakeSessionProbe, git, tempRepo } from "../helpers.js";
 import { recordLanding } from "../../src/streams/work-state.js";
+import { testSupervisor } from "../test-supervisor.js";
 
 const OWNER = "owner-1";
 const AGENT = { ORCHID_ROLE: "orchestrator" };
@@ -160,7 +161,7 @@ describe("why this, why now, and Not now (#86)", () => {
     const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
     const client = new FakeChatClient({ inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity" }, ["tasks"]);
     const runner = new FakeSessionRunner(() => {});
-    const supervisor = supervised ? new Supervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10 }) : undefined;
+    const supervisor = supervised ? testSupervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10 }) : undefined;
     const b = new ControlBot(client, { ownerId: OWNER, project, supervisor, notifier: new MemoryNotifier(), pollMs: 0 });
     await b.start();
     return { project, client, bot: b, ledger: project.ledger };

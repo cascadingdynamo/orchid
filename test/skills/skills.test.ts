@@ -4,10 +4,9 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { formatSkills, listSkills, readSkill, skillsEmbeds } from "../../src/skills/skills.js";
 import { orchidRoot } from "../../src/update/update.js";
-import { FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
+import { tempDir, tempRepo, testProject } from "../helpers.js";
 
 function skill(dir: string, name: string, description: string) {
   mkdirSync(path.join(dir, name), { recursive: true });
@@ -76,7 +75,7 @@ describe("skills", () => {
     expect(out.join("\n")).toContain("release-notes");
 
     const client = new FakeChatClient({ inbox: "c1", orchestrator: "c2", alerts: "c3", activity: "c4" }, ["tasks"]);
-    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const project = testProject(repo);
     const bot = new ControlBot(client, { ownerId: "o", project, pollMs: 0 });
     await bot.start();
     await client.command("skills", "o", {});

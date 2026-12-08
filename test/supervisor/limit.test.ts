@@ -2,15 +2,15 @@ import path from "node:path";
 import { OWNER } from "../../src/authority/index.js";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionRunner, type FakeScript } from "../../src/supervisor/fake.js";
 import { toUsageLimit } from "../../src/supervisor/sdk.js";
 import type { UsageLimitInfo } from "../../src/supervisor/session.js";
-import { RESUME_NOW, Supervisor } from "../../src/supervisor/supervisor.js";
+import { RESUME_NOW } from "../../src/supervisor/supervisor.js";
 import { setPaused } from "../../src/actors/index.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
-import { FakeSessionProbe, tempRepo } from "../helpers.js";
+import { tempRepo, testProject } from "../helpers.js";
+import { testSupervisor } from "../test-supervisor.js";
 
 async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
   const start = Date.now();
@@ -24,10 +24,10 @@ const T0 = Date.parse("2026-12-04T19:00:00Z");
 const HOUR = 3_600_000;
 
 function setup(script: FakeScript = () => {}, repo = tempRepo(), terminal = false) {
-  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const project = testProject(repo);
   const runner = new FakeSessionRunner(script);
   const clock = { now: T0 };
-  const supervisor = new Supervisor({
+  const supervisor = testSupervisor({
     project,
     config: DEFAULT_CONFIG,
     runner,

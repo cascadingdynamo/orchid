@@ -3,16 +3,15 @@ import { runCli } from "../../src/cli/app.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { DISCORD_DIRECT } from "../../src/hooks/handlers.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { normalizeQuestion, pollAnswer, widgetFor } from "../../src/ledger/questions.js";
-import { FakeSessionProbe, tempRepo } from "../helpers.js";
+import { tempRepo, testProject } from "../helpers.js";
 
 const OWNER = "owner-1";
 const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-act" };
 
 async function setup() {
   const repo = tempRepo();
-  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const project = testProject(repo);
   const client = new FakeChatClient(CHANNELS, ["tasks"]);
   const bot = new ControlBot(client, { ownerId: OWNER, project, pollMs: 0 });
   await bot.start();

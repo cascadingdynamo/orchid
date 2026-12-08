@@ -11,7 +11,7 @@ import { EPIC_LABEL, FakeProjectBoard, formatRecordResult, syncGitHub } from "..
 import { renderRoadmap } from "../../src/github/roadmap.js";
 import { Ledger, type Task } from "../../src/ledger/ledger.js";
 import { GENERATED_ROADMAP, roadmapPhase, roadmapSection } from "../../src/ledger/plans.js";
-import { git, tempRepo } from "../helpers.js";
+import { git, tempRepo, testLedger } from "../helpers.js";
 import { afterMerged } from "../../src/streams/merge.js";
 
 const ROADMAP = `# Roadmap
@@ -489,7 +489,7 @@ describe("orchid github, roadmap and adr commands", () => {
     await orchid(dir, ["task", "add", "VH", "Value homes", "--issue", "126", "--milestone", "M3 Editing"], gh);
     await orchid(dir, ["issues", "sync"], gh);
     expect(gh.issues.size).toBe(1);
-    const l = new Ledger(path.join(dir, ".orchid", "orchid.db"));
+    const l = testLedger(path.join(dir, ".orchid", "orchid.db"));
     expect(l.getTask("VH")).toMatchObject({ issue: 126, milestone: "M3 Editing" });
     l.close();
   });
@@ -515,7 +515,7 @@ describe("orchid github, roadmap and adr commands", () => {
     gh.pulls.set("orchid/parser", { number: 7, url: "u", body: "No links", state: "open", merged: false });
     // Planned work merely routed to the stream is not in its PR: nothing to link yet.
     expect((await orchid(dir, ["issues", "sync"], gh)).out).not.toContain("does not link");
-    new Ledger(path.join(dir, ".orchid", "orchid.db")).updateTask("T1", { status: "done" });
+    testLedger(path.join(dir, ".orchid", "orchid.db")).updateTask("T1", { status: "done" });
     const sync = await orchid(dir, ["issues", "sync"], gh);
     expect(sync.out).toContain('PR #7 (stream parser) does not link issue(s) #1');
     let r = await orchid(dir, ["stream", "update", "parser", "--status", "merged"], gh);

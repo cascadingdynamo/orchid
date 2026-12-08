@@ -9,9 +9,8 @@ import { agentCliHandler } from "../../src/daemon/agent-call.js";
 import { safeGitEnv, withoutSafeGitEnv } from "../../src/git/safe.js";
 import { agentSocketPath, serveAgents, type AgentServer } from "../../src/daemon/rpc.js";
 import { localExec } from "../../src/jobs/exec.js";
-import { JobQueue } from "../../src/jobs/queue.js";
-import { Ledger } from "../../src/ledger/ledger.js";
-import { addWorktree, bashPath, FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+
+import { addWorktree, bashPath, git, tempDir, tempRepo, testLedger, testProject, testQueue } from "../helpers.js";
 import { execFileSync } from "node:child_process";
 
 const servers: AgentServer[] = [];
@@ -21,7 +20,7 @@ afterEach(async () => {
 
 async function project() {
   const repo = tempRepo();
-  const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs: new JobQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }));
+  const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs: testQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }));
   servers.push(server);
   const agent = async (argv: string[], cwd = repo) => {
     const out: string[] = [];
@@ -52,7 +51,7 @@ describe("an agent's paths stay inside the project", () => {
       expect(r.code, argv.join(" ")).toBe(1);
       expect(r.text).toContain("outside the project");
     }
-    const ledger = new Ledger(path.join(t.repo, ".orchid", "orchid.db"));
+    const ledger = testLedger(path.join(t.repo, ".orchid", "orchid.db"));
     expect(ledger.listAgents()).toEqual([]);
     expect(ledger.getStream("s1")).toBeUndefined();
     ledger.close();
@@ -137,8 +136,7 @@ describe("the daemon's git runs no code from a worktree", () => {
   it("every orchid command the orchestrator's prompt quotes runs over the agent socket", async () => {
     const t = await project();
     const { buildOrchestratorPrompt } = await import("../../src/orchestrator/prompt.js");
-    const { Project, projectPaths } = await import("../../src/ledger/project.js");
-    const prompt = buildOrchestratorPrompt(new Project(projectPaths(t.repo, {}), new FakeSessionProbe()), loadConfig(t.repo));
+    const prompt = buildOrchestratorPrompt(testProject(t.repo), loadConfig(t.repo));
     const quoted = [...prompt.matchAll(/`orchid (stream open [^`]+)`/g)].map((m) => m[1]!);
     expect(quoted.length).toBeGreaterThan(0);
     for (const q of quoted) {

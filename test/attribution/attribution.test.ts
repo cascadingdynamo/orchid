@@ -4,11 +4,10 @@ import { describe, expect, it } from "vitest";
 import { applyClaudeAttribution, attributionConfig, branchCreditLines, claudeAttributionProblem, creditLines, withViaOrchid } from "../../src/attribution/attribution.js";
 import { loadConfig } from "../../src/config.js";
 import { initProject } from "../../src/init.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { reviewGates } from "../../src/ledger/review.js";
 import { openWarnings } from "../../src/ledger/warnings.js";
 import { projectChecks } from "../../src/setup/doctor.js";
-import { FakeSessionProbe, git, tempRepo } from "../helpers.js";
+import { git, tempRepo, testProject } from "../helpers.js";
 
 const OFF = { claude: false, orchid: false };
 const CLAUDE_TRAILER = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>";
@@ -67,7 +66,7 @@ describe("attribution switches", () => {
     git(repo, "checkout", "-q", "-b", "orchid/parser");
     git(repo, "commit", "-q", "--allow-empty", "-m", `feat: tokens\n\n${CLAUDE_TRAILER}`);
     expect(branchCreditLines(repo, OFF)).toMatchObject([{ switch: "claude", subject: "feat: tokens", text: CLAUDE_TRAILER }]);
-    const ledger = new Project(projectPaths(repo, {}), new FakeSessionProbe()).ledger;
+    const ledger = testProject(repo).ledger;
     const task = ledger.addTask({ id: "T1", title: "Tokens", status: "verifying" });
     expect(reviewGates(ledger, loadConfig(repo), task, repo)).toBeUndefined();
     const warnings = openWarnings(ledger, "T1").filter((w) => w.rule === "attribution");

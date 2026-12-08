@@ -8,15 +8,15 @@ import { FakeChatClient } from "../../src/discord/fake.js";
 import { checkWorktree } from "../../src/git/check-worktree.js";
 import { HANDLERS, type HookPayload } from "../../src/hooks/handlers.js";
 import { credentialPath, IMAGE_SEEN, OWNER_NOTE, pruneAgentImages, seeAgentImage } from "../../src/ledger/agent-images.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { Supervisor } from "../../src/supervisor/supervisor.js";
-import { addWorktree, FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
+
+import { addWorktree, tempDir, tempRepo, testProject } from "../helpers.js";
 import { DISCORD_OWNER_LABEL } from "../../src/authority/applied.js";
 import { OwnerWatch } from "../../src/authority/watch.js";
 import { HOOK_CONDITIONS, mergeHooks } from "../../src/init.js";
 import { readImage } from "../../src/ledger/images.js";
 import { orchidRoot } from "../../src/update/update.js";
+import { testSupervisor } from "../test-supervisor.js";
 
 const OWNER = "owner-1";
 const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity" };
@@ -31,7 +31,7 @@ function png(file: string, salt = ""): string {
 async function setup(options: { config?: OrchidConfig; supervised?: boolean } = {}) {
   const repo = tempRepo();
   const wt = addWorktree(repo, "wt-settings");
-  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const project = testProject(repo);
   const ledger = project.ledger;
   ledger.addStream({ id: "settings", display_name: "Settings", worktree: wt });
   ledger.addTask({ id: "T3", title: "Settings panel", stream_id: "settings" });
@@ -39,7 +39,7 @@ async function setup(options: { config?: OrchidConfig; supervised?: boolean } = 
   const client = new FakeChatClient(CHANNELS, ["tasks"]);
   let now = Date.now();
   const runner = new FakeSessionRunner((m, s) => s.emit({ type: "text", text: `heard: ${m.slice(0, 60)}` }));
-  const supervisor = options.supervised ? new Supervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10 }) : undefined;
+  const supervisor = options.supervised ? testSupervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10 }) : undefined;
   const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0, agentImages: { now: () => now } });
   await bot.start();
   if (supervisor) await supervisor.start();
@@ -326,7 +326,7 @@ describe("one post per picture", () => {
   it("two hooks reading the same file at once post it once", async () => {
     const t = await setup();
     const shot = png(path.join(t.wt, "twice.png"));
-    const other = new Project(projectPaths(t.repo, {}), new FakeSessionProbe()); // a second hook process
+    const other = testProject(t.repo); // a second hook process
     const agent = t.ledger.getAgent("a7")!;
     const results = await Promise.all([
       Promise.resolve().then(() => seeAgentImage(t.ledger, t.project.paths.dir, DEFAULT_CONFIG, agent, shot)),

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { mainRepoRoot } from "../src/git/worktrees.js";
@@ -128,7 +128,25 @@ export function prepare(env: NodeJS.ProcessEnv, fresh = false): string {
   return sandbox;
 }
 
+/** Sandboxes of earlier runs that were killed before their teardown, a day old or more. */
+function sweepStaleSandboxes(tmp: string, now = Date.now()): void {
+  for (const name of readdirSync(tmp)) {
+    if (!name.startsWith("orchid-test-state-")) continue;
+    const dir = path.join(tmp, name);
+    try {
+      if (now - statSync(dir).mtimeMs > 86_400_000) rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* gone already, or another run's */
+    }
+  }
+}
+
+/**
+ * A run killed before its teardown leaves its sandbox behind; the next run removes the ones a day
+ * old or more (#178), never a sandbox a run going on now may still use.
+ */
 export default function setup(): () => void {
+  sweepStaleSandboxes(os.tmpdir());
   const sandbox = prepare(process.env, true);
-  return () => rmSync(sandbox, { recursive: true, force: true });
+  return () => rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

@@ -5,13 +5,13 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { STREAM_STATUSES, TASK_STATUSES } from "../../src/ledger/schema.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { Supervisor } from "../../src/supervisor/supervisor.js";
-import { FakeSessionProbe, tempRepo } from "../helpers.js";
+
+import { tempRepo, testProject } from "../helpers.js";
 import { approvedProposals } from "../../src/release/propose.js";
 import { ownerHold } from "../../src/streams/land.js";
 import { OwnerQueue } from "../../src/discord/owner-queue.js";
+import { testSupervisor } from "../test-supervisor.js";
 
 const OWNER = "owner-1";
 const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-act" };
@@ -34,7 +34,7 @@ interface Options {
 async function setup(o: Options = {}) {
   const repo = tempRepo();
   if (o.config) writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify(o.config));
-  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const project = testProject(repo);
   const client = new FakeChatClient(CHANNELS, ["tasks"]);
   let release: (() => void) | undefined;
   const gates: Promise<void>[] = [];
@@ -49,7 +49,7 @@ async function setup(o: Options = {}) {
     if (last.startsWith("fix:")) s.emit({ type: "text", text: `[edit-last] corrected: ${last.slice(4).trim()}` });
     else s.emit({ type: "text", text: `heard: ${last.slice(0, 60)}` });
   });
-  const supervisor = o.supervised ? new Supervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10_000 }) : undefined;
+  const supervisor = o.supervised ? testSupervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10_000 }) : undefined;
   const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0, typingMs: 5, runOwnerCommand: o.runOwnerCommand });
   await bot.start();
   if (supervisor) {
@@ -153,7 +153,7 @@ describe("owner edits", () => {
     // A new process: a fresh supervisor, bot and client over the same ledger.
     const restart = async () => {
       const client = new FakeChatClient(CHANNELS, ["tasks"]);
-      const supervisor = new Supervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner, checkpointTimeoutMs: 500, idleCheckMs: 10_000 });
+      const supervisor = testSupervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner, checkpointTimeoutMs: 500, idleCheckMs: 10_000 });
       const bot = new ControlBot(client, { ownerId: OWNER, project: t.project, supervisor, pollMs: 0, typingMs: 5 });
       await bot.start();
       return { client, supervisor, bot };
@@ -187,7 +187,7 @@ describe("owner edits", () => {
     const client = new FakeChatClient(CHANNELS, ["tasks"]);
     let open!: () => void;
     client.sendGate = { match: /^Picked up after a restart/, until: new Promise<void>((r) => (open = r)) };
-    const supervisor = new Supervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner, checkpointTimeoutMs: 500, idleCheckMs: 10_000 });
+    const supervisor = testSupervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner, checkpointTimeoutMs: 500, idleCheckMs: 10_000 });
     const bot = new ControlBot(client, { ownerId: OWNER, project: t.project, supervisor, pollMs: 0, typingMs: 5 });
     const started = bot.start();
     await waitFor(() => client.sent.length > 0 && !!t.ledger.getSetting("discord.waitingMessage"), "start under way");

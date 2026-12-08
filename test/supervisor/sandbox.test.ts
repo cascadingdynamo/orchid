@@ -4,19 +4,19 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ALLOW, DENY, OWNER, UNSANDBOXED_BADGE } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { MODE_SETTING } from "../../src/supervisor/sandboxing.js";
-import { Supervisor } from "../../src/supervisor/supervisor.js";
+
 import { applyUndo } from "../../src/authority/index.js";
-import { addWorktree, FakeSessionProbe, git, tempRepo } from "../helpers.js";
+import { addWorktree, git, tempRepo, testProject } from "../helpers.js";
+import { testSupervisor } from "../test-supervisor.js";
 
 function setup(config: Partial<OrchidConfig> = {}, supported = true) {
   const repo = tempRepo();
-  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const project = testProject(repo);
   const runner = new FakeSessionRunner();
   runner.support = supported ? { supported: true, missing: [] } : { supported: false, missing: ["bwrap"], reason: "the sandbox needs bwrap, which is not installed" };
-  const supervisor = new Supervisor({ project, config: { ...DEFAULT_CONFIG, ...config }, runner, restartDelayMs: 5, idleCheckMs: 50, approvalWaitMs: 300, approvalPollMs: 10 });
+  const supervisor = testSupervisor({ project, config: { ...DEFAULT_CONFIG, ...config }, runner, restartDelayMs: 5, idleCheckMs: 50, approvalWaitMs: 300, approvalPollMs: 10 });
   const alerts: string[] = [];
   supervisor.on({ alert: (t) => alerts.push(t) });
   return { repo, project, runner, supervisor, alerts, ledger: project.ledger };
@@ -54,7 +54,7 @@ describe("the agent sandbox in the supervisor", () => {
     expect(t.alerts.filter((a) => a.startsWith("Not starting agents"))).toHaveLength(1);
     expect(t.alerts[0]).toContain("Then send /orchid resume.");
     await t.supervisor.stop();
-    const again = new Supervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner, idleCheckMs: 50, terminal: true });
+    const again = testSupervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner, idleCheckMs: 50, terminal: true });
     const alerts: string[] = [];
     again.on({ alert: (a) => alerts.push(a) });
     await again.start();
@@ -68,7 +68,7 @@ describe("the agent sandbox in the supervisor", () => {
     const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
     const start = async (version: string, supported = true) => {
       t.runner.support = supported ? { supported: true, missing: [] } : { supported: false, missing: ["bwrap"], reason: "the sandbox needs bwrap, which is not installed" };
-      const sup = new Supervisor({ project: t.project, config, runner: t.runner, idleCheckMs: 50, claudeVersion: () => version });
+      const sup = testSupervisor({ project: t.project, config, runner: t.runner, idleCheckMs: 50, claudeVersion: () => version });
       const chat: string[] = [];
       const terminal: string[] = [];
       sup.on({ alert: (a, o) => (terminal.push(a), o?.told ? undefined : (chat.push(a), o?.delivered?.())) });
@@ -94,7 +94,7 @@ describe("the agent sandbox in the supervisor", () => {
     const t = setup();
     const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
     const start = async (version: string, terminal = false) => {
-      const sup = new Supervisor({ project: t.project, config, runner: t.runner, idleCheckMs: 50, terminal, claudeVersion: () => version });
+      const sup = testSupervisor({ project: t.project, config, runner: t.runner, idleCheckMs: 50, terminal, claudeVersion: () => version });
       const chat: string[] = [];
       sup.on({ alert: (a, o) => (o?.told ? undefined : (chat.push(a), o?.delivered?.())) });
       await sup.start();
@@ -109,7 +109,7 @@ describe("the agent sandbox in the supervisor", () => {
   it("a delivery confirmed after a normal start does not store the old halt again (#127)", async () => {
     const t = setup();
     let version = "1.0.0";
-    const sup = new Supervisor({ project: t.project, config: { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } }, runner: t.runner, idleCheckMs: 50, claudeVersion: () => version });
+    const sup = testSupervisor({ project: t.project, config: { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } }, runner: t.runner, idleCheckMs: 50, claudeVersion: () => version });
     const late: (() => void)[] = [];
     sup.on({ alert: (_a, o) => void (o?.delivered && late.push(o.delivered)) });
     await sup.start();
