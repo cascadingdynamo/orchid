@@ -3,7 +3,7 @@ import { tryReal } from "../authority/real-path.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialPath, writeDeniedPath, destructiveCommand, editProblem, shellAuthorityProblem, type ApprovalAsk, type WorkState } from "../authority/index.js";
-import { driveRelative, expandPath, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
+import { driveRelative, driveRelativeWord, expandPath, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
 import { gateMode, type OrchidConfig } from "../config.js";
@@ -202,6 +202,18 @@ function expandDirs(text: string): string {
 }
 
 /** A path a Bash command names (any word, or a redirect) that `judge` flags: credentials and the folders no agent writes, refused in every mode. */
+/**
+ * On Windows, the path a command word names for the credential check (#180): a URL other than
+ * file:// and an ssh remote (`git@host:org/x.git`) name none, since a `:` before a `\` or `/` is no
+ * file there; a file:// URL with no host names its path. Undefined for no path.
+ */
+function windowsWord(v: string): string | undefined {
+  const file = /^file:\/\/([^/]*)(.*)$/i.exec(v);
+  if (file) return file[1] === "" ? file[2]!.replace(/^\/(?=[A-Za-z]:)/, "") : /^[A-Za-z]:/.test(file[1]!) ? file[1]! + file[2]! : undefined;
+  if (/^[^\\/:]{2,}:.*[\\/]/.test(v)) return undefined;
+  return v;
+}
+
 export function pathInCommand(command: string, cwd: string, judge: (p: string) => string | undefined): string | undefined {
   let hit: string | undefined;
   const win = process.platform === "win32";
@@ -215,7 +227,14 @@ export function pathInCommand(command: string, cwd: string, judge: (p: string) =
         const w = expandDirs(word);
         const v = w.includes("=") && !w.startsWith("/") && !w.startsWith("~") ? w.slice(w.indexOf("=") + 1) : w;
         if (!pathLike(v)) continue;
-        const p = expandPath(at.dir, v);
+        const named = win ? windowsWord(v) : v;
+        if (named === undefined) continue;
+        // Drive-relative: no place Orchid can name, so judged as written, which a credential check counts as a hit.
+        if (win && driveRelativeWord(named)) {
+          hit ??= judge(named) ? named : undefined;
+          continue;
+        }
+        const p = expandPath(at.dir, named);
         if (p !== UNKNOWN) hit ??= judge(p) ? p : undefined;
       }
       return undefined;
@@ -244,6 +263,13 @@ const READERS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead"]);
 export function decidePermission(tool: string, input: Record<string, unknown>, context: PermissionContext, config: OrchidConfig): PermissionDecision {
   const worker = Boolean(context.agentId);
   const extraDeny = config.agentSandbox?.extraDenyRead ?? [];
+  // A drive-relative path (`C:..\..\.ssh\id_rsa`) is relative to drive C's own current folder,
+  // which Orchid never sees (#183 review): no file tool takes one, on any OS.
+  if (READERS.has(tool) || EDIT.has(tool)) {
+    const named = [input.file_path, input.path, input.notebook_path, input.pattern].filter((v): v is string => typeof v === "string");
+    const relative = named.find(driveRelativeWord);
+    if (relative) return { allow: false, reason: `Orchid denied this: ${relative} is a drive-relative path, resolved from a drive's own current folder, which Orchid cannot see. Give the full path (C:\\...) or one relative to the working folder.` };
+  }
   // Secrets: the Read tools are not sandboxed (only Bash is), so the same list is refused here.
   if (READERS.has(tool)) {
     const target = String(input.file_path ?? input.path ?? input.notebook_path ?? "");

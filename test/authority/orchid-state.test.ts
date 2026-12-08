@@ -636,6 +636,56 @@ describe("a file:// URL as Git for Windows reads its host (#180)", () => {
   });
 });
 
+// #183 review: url.<base>.insteadOf and pushInsteadOf rewrite the URL git opens, so a word Orchid
+// reads as https becomes a local path git works in (`url./.insteadOf=https://x/`). No agent sets
+// them, wherever config is set; the fd:: transport is refused like ext::.
+describe("git URL rewriting and the fd:: transport (#180)", () => {
+  it("refuses insteadOf and pushInsteadOf wherever config is set, and fd::, for both roles", () => {
+    const repo = tempRepo();
+    git(repo, "init", "-q", "--bare", path.join(repo, ".orchid", "backup.git"));
+    const wt = addWorktree(repo, "wt-rewrite");
+    const R = bashPath(repo).replace(/^\//, "");
+    const commands = [
+      `git -c url.file:///.insteadOf=https://x/ push https://x/${R}/.orchid/backup.git HEAD`,
+      `git -c url./.insteadOf=https://x/ push https://x/${R}/.orchid/backup.git HEAD`,
+      `git -c url./.pushInsteadOf=https://x/ push https://x/${R}/.orchid/backup.git HEAD`,
+      `git -c url./.insteadOf=https://x/ fetch https://x/${R}/.orchid/backup.git`,
+      `git -c remote.o.url=https://x/${R}/.orchid/backup.git -c url./.insteadOf=https://x/ push o HEAD`,
+      "git -c url.file://.insteadOf=https://x/ push https://x/C:.orchid/backup.git HEAD",
+      "git -c URL./.INSTEADOF=https://x/ status",
+      "git -curl./.insteadOf=https://x/ status",
+      "git --config-env=url./.insteadOf=SOMEVAR status",
+      "git config url./.insteadOf https://x/",
+      "git config --add url./.insteadOf https://x/",
+      "git config --global url./.insteadOf https://x/",
+      "git config --system url./.pushInsteadOf https://x/",
+      "git config set url./.pushInsteadOf https://x/",
+      "git config --replace-all url./.insteadOf https://x/",
+      "git config --rename-section foo url./",
+      "git clone -c url./.insteadOf=https://x/ https://x/r other",
+      "git clone --config url./.insteadOf=https://x/ https://x/r other",
+      "git clone --conf=url./.insteadOf=https://x/ https://x/r other",
+      "git push fd::3 HEAD",
+      "git fetch fd::0,1",
+      "git -c remote.o.url=fd::3 push o HEAD",
+      "git remote add up fd::3",
+    ];
+    for (const command of commands) {
+      expect(shellAuthorityProblem(command, { kind: "orchestrator", root: repo, cwd: repo }), `orchestrator: ${command}`).toBeDefined();
+      expect(shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt }), `worker: ${command}`).toBeDefined();
+      for (const restricted of [false, true]) {
+        expect(decidePermission("Bash", { command }, { root: repo, cwd: repo, restricted }, DEFAULT_CONFIG), `orchestrator: ${command}`).toMatchObject({ allow: false });
+        expect(decidePermission("Bash", { command }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt, restricted }, DEFAULT_CONFIG), `worker: ${command}`).toMatchObject({ allow: false });
+      }
+    }
+    // Git's variables set the same config; reading it stays allowed.
+    expect(decidePermission("Bash", { command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url./.insteadOf GIT_CONFIG_VALUE_0=https://x/ git push https://x/r HEAD" }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt }, DEFAULT_CONFIG)).toMatchObject({ allow: false });
+    for (const command of ["git config --get url.x.insteadOf", "git config --get-regexp url"]) {
+      expect(shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt }), command).toBeUndefined();
+    }
+  });
+});
+
 // #164 review: git commands that rewrite tracked files without naming them. checkout-index -a and
 // --stdin write every file, as `git restore .` does. apply and am write whatever paths a patch names,
 // which Orchid cannot read the way git does (quoted names, mail encodings, a file swapped after the

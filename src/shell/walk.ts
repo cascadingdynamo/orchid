@@ -52,7 +52,12 @@ export function expandPath(from: string, p: string): string {
  * runs it knows: such a path cannot be judged ahead. Elsewhere `C:foo` is an ordinary name.
  */
 export function driveRelative(p: string): boolean {
-  return process.platform === "win32" && /^[A-Za-z]:(?![\\/])/.test(p);
+  return process.platform === "win32" && driveRelativeWord(p);
+}
+
+/** Whether `p` is written as a drive-relative path (`C:x`, `C:`), on any OS: refused as a place to write or read (#180). */
+export function driveRelativeWord(p: string): boolean {
+  return /^[A-Za-z]:(?![\\/])/.test(p);
 }
 
 /**

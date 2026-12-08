@@ -244,9 +244,9 @@ describe("a file not made yet, in any case or with trailing dots and spaces (#18
     expect(credentialPath("C:\\Users\\me\\.Claude\\.Credentials.json", [], home)).toBeDefined();
     expect(credentialPath("C:\\Users\\me\\.ssh.\\id_rsa", [], home)).toBeDefined();
     expect(credentialPath("C:\\Users\\me\\src\\a.ts", [], home)).toBeUndefined();
-    // A `:` past the drive names a stream of a file, which is that file: a URL in a command
-    // (`https://x` from a folder) is no unresolvable path, and a credential's stream is the credential.
-    expect(credentialPath("C:\\Users\\me\\src\\https:\\example.com\\x.git", [], home)).toBeUndefined();
+    // A `:` in the last part names a stream of a file, which is that file; one before it names no
+    // file and is refused (a URL in a command is no path: pathInCommand skips it).
+    expect(credentialPath("C:\\Users\\me\\src\\https:\\example.com\\x.git", [], home)).toBeDefined();
     expect(credentialPath("C:\\Users\\me\\.ssh\\id_rsa::$DATA", [], home)).toBeDefined();
     expect(credentialPath("C:\\Users\\me\\.ssh:x\\id_rsa", [], home)).toBeDefined();
   });
@@ -300,6 +300,38 @@ describe("a command naming a private Windows path, quoted or not (#180)", () => 
       }
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+});
+
+// #183 review: a drive-relative tool path (`C:..\..\.ssh\id_rsa`) is relative to drive C's own
+// current folder, which Orchid never sees; prefixed with the working folder it looked like a file
+// in the worktree. Every file tool refuses one, and a `:` before the last part of a path is no
+// stream of a file: such a path is left as it is, which real() refuses.
+describe("a drive-relative path in a file tool (#183 review)", () => {
+  const home = "C:\\Users\\me";
+  it("refuses one in Read, Write, Edit, Glob, Grep and NotebookEdit", () => {
+    for (const file of ["C:..\\..\\.ssh\\id_rsa", "C:..\\..\\.config\\orchid\\.env", "c:notes.txt", "D:"]) {
+      for (const tool of ["Read", "Write", "Edit", "Glob", "Grep", "NotebookEdit"]) {
+        const input = tool === "Glob" || tool === "Grep" ? { path: file, pattern: "*" } : tool === "NotebookEdit" ? { notebook_path: file, new_source: "x" } : { file_path: file, content: "x", old_string: "a", new_string: "b" };
+        expect(decidePermission(tool, input, { agentId: "sub-1", worktree: wt, root, cwd: wt }, DEFAULT_CONFIG), `${tool} ${file}`).toMatchObject({ allow: false, reason: expect.stringMatching(/drive-relative/) });
+      }
+    }
+    expect(decidePermission("Glob", { pattern: "C:..\\..\\.ssh\\*" }, { agentId: "sub-1", worktree: wt, root, cwd: wt }, DEFAULT_CONFIG)).toMatchObject({ allow: false });
+  });
+  it("takes a stream only from the last part of a path", () => {
+    expect(credentialPath(`${wt}\\C:..\\..\\.ssh\\id_rsa`, [], home)).toBeDefined();
+    expect(credentialPath(`${home}\\.ssh\\id_rsa:x`, [], home)).toBeDefined();
+    expect(credentialPath(`${home}\\.ssh\\..:x\\.ssh\\id_rsa`, [], home)).toBeDefined();
+    expect(credentialPath(`${wt}\\notes.txt:x`, [], home)).toBeUndefined();
+  });
+  it("reads a URL or an ssh remote in a command as no path, and a drive-relative word as unknown", () => {
+    const judge = (p: string) => credentialPath(p, [], home);
+    for (const command of ["git remote add up https://example.com/x.git", "git remote add up git@github.com:org/x.git", "git fetch https://example.com/a/b.git"]) {
+      expect(pathInCommand(command, wt, judge), command).toBeUndefined();
+    }
+    for (const command of ["cat 'C:..\\..\\.ssh\\id_rsa'", "cat C:../../.ssh/id_rsa", `git fetch file:///${home.replaceAll("\\", "/")}/.ssh`, `git fetch file://${home.replaceAll("\\", "/")}/.ssh`]) {
+      expect(pathInCommand(command, wt, judge), command).toBeDefined();
     }
   });
 });

@@ -66,16 +66,22 @@ export function pathKey(p: string): string {
 }
 
 /**
- * On Windows, `p` with each stream suffix dropped (`id_rsa::$DATA` is id_rsa, `https:` from a URL
- * is `https`): the file a stream belongs to, for a check that reads (#180). real() refuses a stream
- * as a write target; a read of one reads its file. Elsewhere `p` as it is.
+ * On Windows, `p` with a stream suffix dropped from its last part (`id_rsa::$DATA` is id_rsa): the
+ * file a stream belongs to, for a check that reads (#180). real() refuses a stream as a write
+ * target; a read of one reads its file. A `:` in any other part (past the drive, `\\?\C:` too)
+ * names no file, and a stream of `.` or `..` none Orchid reads: `p` is returned as it is, which
+ * real() refuses. Elsewhere `p` as it is.
  */
 export function streamless(p: string): string {
   if (process.platform !== "win32") return p;
-  return p
-    .split(/([\\/])/)
-    .map((c) => (/^[A-Za-z]:$/.test(c) ? c : c.replace(/:.*$/, "")))
-    .join("");
+  const head = /^(?:[\\/]{2}[?.][\\/]|\\\?\?\\)?[A-Za-z]:(?=[\\/]|$)/.exec(p)?.[0] ?? "";
+  const parts = p.slice(head.length).split(/([\\/])/);
+  const last = parts.length - 1;
+  if (parts.some((c, i) => i < last && c.includes(":"))) return p;
+  const file = parts[last]!.replace(/:.*$/, "");
+  if (file === parts[last] || file === "" || file === "." || file === "..") return p;
+  parts[last] = file;
+  return head + parts.join("");
 }
 
 /** `\\?\`, `\\.\` (either slash) and `\??\`: Windows' prefixes that pass a path to the OS as it is. */
