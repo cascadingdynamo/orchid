@@ -5,6 +5,7 @@ import { runCli } from "../../src/cli/app.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { loadConfig } from "../../src/config.js";
 import { effectivePriorities, ownsPath, usageBudget } from "../../src/streams/next.js";
+import { MAINTENANCE_LANE } from "../../src/maintenance/sweep.js";
 import { git, tempRepo } from "../helpers.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin?: unknown) {
@@ -91,6 +92,19 @@ describe("orchid next and the stream cap", () => {
     await orchid(repo, ["agent", "register", "--role", "worker", "--task", "F2", "--status", "running"]);
     // Now two streams hold both slots, and the critical fix still opens.
     expect((await orchid(repo, ["stream", "open", "hotfix", "--lane", "fix", "--task", "C1"])).out).toBe("hotfix: open");
+  });
+
+  it("never reorders for the upkeep share: maintenance waits its turn, and next shows the share (#140)", async () => {
+    const repo = repoWith({ enforcement: "block", maxStreams: 4, lanes: { fix: { min: 0 }, feature: { min: 0 } }, maintenance: { share: 0.5, windowDays: 7, sweepDays: 7, pollWinners: 2 } });
+    await orchid(repo, ["task", "add", "F1", "Feature one"]);
+    const l = ledgerOf(repo);
+    l.addTask({ id: "M1", title: "Split the big file", status: "ready", lane: MAINTENANCE_LANE });
+    l.addStream({ id: "busy", lane: "feature" });
+    l.close();
+    // Below the owner's limit of 50%, the old floor would have put M1 first.
+    const next = await orchid(repo, ["next"]);
+    expect(next.out).toMatch(/^Open a feature stream for F1/);
+    expect(next.out).toMatch(/Upkeep share: 0% of \d+ stream-hour\(s\) in maintenance streams; your limit 50%\. Information only/);
   });
 
   it("shows a stale reading in stream list and status, and does not block on it", async () => {

@@ -5,23 +5,23 @@ description: List redo-better candidates for an area (code that works but should
 
 # List redo-better candidates
 
-Orchid reserves a share of stream time each week for maintenance, and fills it from these
-candidates. Each one needs:
+Optional: list candidates when you saw some worth naming; "None found" or no list is fine. Each
+one needs:
 
 - **What**: the file or folder, and what is wrong with it today.
 - **Cost**: roughly how big the redo is (an hour, a task, a stream).
 - **Benefit**: what gets better: fewer bugs of a class, faster tests, less duplication.
-- **Decision**: now (inside this task, only if small and in scope), later (file it), or never
+- **Decision**: now (inside this task, only if small and in scope), later (note it), or never
   (and why).
 
-File the "later" ones as maintenance candidates:
+Note the "later" ones in the stream's notes, not as new tasks, unless a failure is reproduced
+(then file a bug):
 
 ```sh
-orchid task add <new id> "<what>. Cost: ... Benefit: ..." --lane maintenance --status inbox --area <path>
+orchid stream note <stream> "Redo later: <what>. Cost: ... Benefit: ..."
 ```
 
-Then list them in the plan's or the handoff's "## Redo-better candidates" section. Orchid
-polls the owner weekly on the open candidates, and the top picks go into the maintenance lane.
+You may list them in the plan's or the handoff's "## Redo-better candidates" section.
 
 Look for: the largest files (`orchid health`), duplicated code (`orchid check`), areas with
 weak tests, and bug classes that keep coming back (`orchid bug list`).

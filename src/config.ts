@@ -229,7 +229,7 @@ export interface OrchidConfig {
   /** Project skills: at most `cap` of them, and a retire question for one unused for `retireAfterDays`. */
   skills: { cap: number; retireAfterDays: number };
   maintenance: {
-    /** Fraction of stream-hours over the window kept for maintenance work. Default 0.2. */
+    /** The owner's limit on the upkeep share (stream-hours in maintenance over the window), shown beside it; 0 (default) sets none. Never reorders or blocks (#140). */
     share: number;
     windowDays: number;
     /** Days between health sweeps (`orchid sweep`) the daemon runs. 0 turns it off. */
@@ -309,7 +309,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   actors: {},
   idle: {},
   comments: { maxRatio: 0.35 },
-  maintenance: { share: 0.2, windowDays: 7, sweepDays: 7, pollWinners: 2 },
+  maintenance: { share: 0, windowDays: 7, sweepDays: 7, pollWinners: 2 },
   standards: ["risk-review"],
   contracts: [],
   release: DEFAULT_RELEASE,

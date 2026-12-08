@@ -76,8 +76,10 @@ areas without tests, stale docs and bugs that keep coming back. Metric findings 
 short weekly report in #activity, with the notes agents recorded instead of tasks: never inbox
 tasks, never a poll. Only a bug that keeps coming back becomes a task, in the inbox under Next
 release ([what the work serves](direction.md)). Promoted maintenance work runs in the
-`maintenance` lane, which gets about 20% of stream time (`maintenance.share`). Plans and
-handoffs list "Redo-better candidates".
+`maintenance` lane. Its share of stream-hours, the upkeep share, is information: `orchid next`
+and the weekly report show it, beside the owner's limit when `maintenance.share` sets one, and
+it never reorders or blocks work (#140). Plans and handoffs may list "Redo-better candidates";
+the section is optional.
 
 ## Standard checks
 
@@ -92,7 +94,6 @@ test, CI and releases): broken references, out-of-date generated sections, decis
 frontmatter, missing descriptions, and a project's own `docs.maxLines` caps. Code touched
 without its doc, staleness, orphans, long sections and growth print as advice and never fail
 (#140).
-
 
 - **Covered code.** A doc says what it covers with `<!-- orchid:covers src/parser/** -->`, or
   in `docs.map`, or in `docs/doc-map.json`. A branch that changes covered code without

@@ -85,6 +85,7 @@ import { withOrchidEnv } from "../setup/env.js";
 import type { Ask } from "../setup/wizard.js";
 import { healthOn, healthRecord, isSpike, ratchetFailures, spikeHold } from "../maintenance/ratchet.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
+import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
 import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
 import { pluginHookDuplicate } from "../plugin/plugin.js";
 import { RESTART_CODE, type Shell } from "../update/update.js";
@@ -1478,7 +1479,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
               `Point the agent at: the stream notes ${next.notes}${t.plan_path ? `, the plan ${t.plan_path}` : ""}${next.stream.worktree ? `, worktree ${next.stream.worktree}` : ""}.`,
             ].join("\n"),
           );
-          return;
+          break;
         }
         case "open":
           deps.out(
@@ -1487,7 +1488,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
               `${cmd} stream open ${next.suggestedName} --lane ${next.lane} --task ${next.task.id} --branch <branch> --worktree ${next.suggestedName} [--owns <paths>]`,
             ].join("\n"),
           );
-          return;
+          break;
         case "plan": {
           const t = next.task;
           const file = next.exists ? next.plan : (draftFor(t.id) ?? next.plan);
@@ -1501,7 +1502,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
               `${cmd} task ready ${t.id}`,
             ].join("\n"),
           );
-          return;
+          break;
         }
         case "roadmap":
           deps.out(
@@ -1512,10 +1513,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
               "A section that is already done: mark its heading (done) in the roadmap.",
             ].join("\n"),
           );
-          return;
+          break;
         case "wait":
           deps.out(`Nothing to start: ${next.reason}`);
       }
+      const share = maintenanceShare(p.ledger, config);
+      if (share.hours > 0) deps.out(formatShare(share));
     });
 
   const question = program.command("question").description("Questions waiting on you.");
