@@ -10,7 +10,7 @@ import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
 import { registerActorCommands } from "./actors.js";
 import { registerUndoCommands } from "./undo.js";
-import { actorRuns, fixesAllowed, idleHolds, idleRefusal, isFixWork } from "../actors/index.js";
+import { actorRuns, fixesAllowed, idleHolds, idleRefusal, isFixWork, workerIsFixWork } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
@@ -432,8 +432,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         opts.task ??= opts.verify ?? opts.reproduce;
       }
       // When the roadmap is done, a worker still starts for fix work (its --task), as a failed fix gets a fresh agent.
-      const workerTask = opts.task ? p.ledger.getTask(opts.task) : undefined;
-      if (opts.role === "worker" && idleHeld("starting a worker", !!workerTask && isFixWork(workerTask))) {
+      if (opts.role === "worker" && idleHeld("starting a worker", workerIsFixWork(p.ledger, opts.task))) {
         taskExit = 1;
         return;
       }

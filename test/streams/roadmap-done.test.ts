@@ -10,7 +10,9 @@ import { FakeIssueSource, GhIssueSource } from "../../src/github/issues.js";
 import { makeForge } from "../../src/forge/forge.js";
 import { checkRoadmapDone, type IssueLookup } from "../../src/streams/roadmap-done.js";
 import { nextWork } from "../../src/streams/next.js";
+import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { tempDir, tempRepo, testProject } from "../helpers.js";
+import { testSupervisor } from "../test-supervisor.js";
 
 const OWNER = "owner-1";
 const AGENT = { ORCHID_ROLE: "orchestrator" };
@@ -247,5 +249,50 @@ describe("Idle when the roadmap is done (#130)", () => {
     expect(notices[0]!.content).toMatch(/the roadmap is done, and every ROADMAP task's issue is closed\. Bug and security fixes still run/);
     expect(notices[0]!.buttons?.map((b) => b.label)).toEqual(["Resume work"]);
     await bot.stop();
+  });
+});
+
+describe("A worker's start when the roadmap is done, in the supervisor and the hook (#170)", () => {
+  /** A roadmap-done project with a ready feature task F1 and fix task BUG-1, each with a queued worker. */
+  async function setup() {
+    const t = doneProject();
+    await t.check();
+    t.ledger.addTask({ id: "F1", title: "Dark mode", status: "ready" });
+    t.ledger.addTask({ id: "BUG-1", title: "Crash", lane: "fix", status: "ready" });
+    t.ledger.registerAgent({ id: "wf", role: "worker", task_id: "F1" });
+    t.ledger.registerAgent({ id: "wb", role: "worker", task_id: "BUG-1" });
+    return t;
+  }
+
+  it("the supervisor refuses a worker for a feature task and allows one for a fix task", async () => {
+    const t = await setup();
+    const runner = new FakeSessionRunner();
+    const supervisor = testSupervisor({ project: t.project, config: DEFAULT_CONFIG, runner, idleCheckMs: 10, restartDelayMs: 5 });
+    await supervisor.start();
+    const ask = runner.current!.options.canUseTool!;
+    const feature = await ask("Agent", { description: "Dark mode", prompt: "[orchid:wf] build dark mode" }, {});
+    expect(feature.allow).toBe(false);
+    expect((feature as { message: string }).message).toMatch(/^Refused: the roadmap is done, so starting a worker waits\./);
+    expect(await ask("Agent", { description: "Crash", prompt: "[orchid:wb] fix the crash" }, {})).toEqual({ allow: true });
+    // A spawn that names no registered worker has no task to judge, so it waits too.
+    expect((await ask("Agent", { prompt: "look around" }, {})).allow).toBe(false);
+    await supervisor.stop();
+  });
+
+  it("the hook refuses a worker for a feature task and allows one for a fix task", async () => {
+    const t = await setup();
+    const hook = async (prompt: string) => {
+      const out: string[] = [];
+      await runCli(["hook", "pre-tool-use"], { cwd: t.repo, env: { ORCHID_ROLE: "orchestrator" }, out: (x) => out.push(x), err: () => {}, stdin: async () => JSON.stringify({ cwd: t.repo, session_id: "s1", tool_name: "Agent", tool_input: { description: "w", prompt } }) });
+      const o = out.join("") ? JSON.parse(out.join("")).hookSpecificOutput : undefined;
+      return { decision: o?.permissionDecision as string | undefined, reason: String(o?.permissionDecisionReason ?? "") };
+    };
+    const feature = await hook("[orchid:wf] build dark mode");
+    expect(feature.decision).toBe("deny");
+    expect(feature.reason).toMatch(/^Refused: the roadmap is done, so starting a worker waits\./);
+    const fix = await hook("[orchid:wb] fix the crash");
+    expect(fix.decision).not.toBe("deny");
+    expect(t.ledger.getTask("BUG-1")!.status).toBe("running");
+    expect(t.ledger.getTask("F1")!.status).toBe("ready");
   });
 });

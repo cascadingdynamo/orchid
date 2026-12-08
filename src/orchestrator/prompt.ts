@@ -15,6 +15,12 @@ import type { Ledger } from "../ledger/ledger.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 
+/** The task of the registered agent an Agent or Task spawn names with `[orchid:<id>]` in its description or prompt. */
+export function spawnTaskId(ledger: Ledger, input: Record<string, unknown>): string | undefined {
+  const id = AGENT_TAG_PATTERN.exec(`${String(input.description ?? "")}\n${String(input.prompt ?? "")}`)?.[1];
+  return (id && ledger.getAgent(id)?.task_id) || undefined;
+}
+
 /**
  * Rules 1-3 of #103 (rule 9 inside rule 1) and the owner's principle from #140 (docs/decisions/2026-12-07-mechanisms-earn-their-place.md).
  * The implementer brief (plugin/agents/implementer.md) states the same lines; a test keeps the two in step.
