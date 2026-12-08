@@ -6,6 +6,7 @@ import { agentPath } from "../authority/index.js";
 import { projectPaths } from "../ledger/project.js";
 import { decisionIndex, docIndex, findSections } from "../docs/lean.js";
 import { blockingDocFindings, checkDocs, docAreas, formatDocFinding, markVerified, regenerate, sizeReport } from "../docs/docs.js";
+import { walkReport } from "../docs/walk.js";
 import { loadCatalog } from "../reuse/catalog.js";
 import { orchidRoot } from "../update/update.js";
 import { ACTORS, switchKey } from "../actors/index.js";
@@ -164,5 +165,12 @@ export function registerDocsCommands(program, deps, setExit) {
         const root = gitRoot(deps.cwd);
         const config = loadConfig(root);
         deps.out(sizeReport(root, config.docs, docAreas(root, config.docs), opts.base));
+    });
+    docs
+        .command("walk")
+        .description(`How many reads a fresh agent needs from CLAUDE.md (else README.md) to each doc-map area, following links and backticked paths. Informational.`)
+        .action(() => {
+        const root = gitRoot(deps.cwd);
+        deps.out(walkReport(root, loadConfig(root).docs));
     });
 }
