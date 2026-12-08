@@ -4,7 +4,7 @@
 
 Every part of Orchid is tested offline against fakes. The checks below need the real thing. The
 numbers are the phases of the first roadmap (PRs 1 to 8); [ROADMAP.md](../../ROADMAP.md) phase 11
-turns items 1 to 6 into tasks.
+turns items 1 to 5 into tasks, and phase 13 holds item 6's GitLab and Codeberg runs.
 
 1. **Discord (phases 1 and 5).** Run `orchid setup --discord` (see [Discord](discord.md)),
    then `orchid supervise`, and try every slash command, a question button, and a task post.
@@ -46,10 +46,11 @@ turns items 1 to 6 into tasks.
      clone works.
    - Ask a worker to `git push` from its clone: it fails (no forge host is reachable), and the
      push goes through the daemon instead (`orchid stream pr`).
-   - On Windows, or with `"agentSandbox": { "required": false }` on a machine without a sandbox:
-     agents start in restricted mode, "Unsandboxed: restricted" shows in `orchid status`,
-     `orchid doctor` and the Discord status, and a command past reading (`npm test`) is a
-     question with Allow and Deny.
+   - On Windows (or any machine without a sandbox) with the default `agentSandbox.required`
+     (`true`): agents do not start, and `orchid doctor` fails.
+   - The same machine with `"agentSandbox": { "required": false }`: agents start in restricted
+     mode, "Unsandboxed: restricted" shows in `orchid status`, `orchid doctor` and the Discord
+     status, and a command past reading (`npm test`) is a question with Allow and Deny.
 9. **Destructive commands, undo and restore (PR 93).**
    - In a worker's clone, have it create a file and leave it uncommitted, then ask it to `rm` the
      file. That is one question to you, naming the file that would be lost. Approve it, check

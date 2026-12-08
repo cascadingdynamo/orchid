@@ -8,7 +8,7 @@ import { registerOpsCommands } from "./ops.js";
 import { registerActorCommands } from "./actors.js";
 import { registerUndoCommands } from "./undo.js";
 import { actorRuns, idleRefusal, isIdle } from "../actors/index.js";
-import { acknowledge, describeWarningCounts, formatWarning, getWarning, listWarnings, openWarnings, overrideReport, raiseWarning, warningCounts } from "../ledger/warnings.js";
+import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
 import { projectForge, requireForge } from "../forge/forge.js";
@@ -1029,20 +1029,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const { activeDecisions, similarTo } = await import("../docs/decisions.js");
         const near = similarTo(activeDecisions(p.paths.root, cfg.docs), { title, description: opts.description, body: `${opts.decision}\n${opts.context ?? ""}`, topic: opts.topic }).filter((n) => !supersedes.includes(n.decision.name));
         if (near.length) {
-          // The warn-mode standard: a specific warning, and a logged reason to go past it.
-          const w = raiseWarning(p.ledger, {
-            rule: "decisions",
-            task: opts.task ?? (deps.env.ORCHID_TASK_ID || null),
-            message: `the new decision "${title}" may repeat or contradict: ${near.map((n) => `${n.decision.name} (${n.why === "same-topic" ? `same topic "${n.decision.topic}"` : `${Math.round(n.score * 100)}% similar`})`).join(", ")}.`,
-            fix: "read them (orchid decisions pair <a> <b>); if one covers it, merge (orchid decisions merge); otherwise add it with --reason.",
-            spot: `${title}\0${near.map((n) => n.decision.name).join(",")}`,
-          });
-          deps.err(formatWarning(getWarning(p.ledger, w.id)!, cfg.hookCommand) + "\n" + near.map((n) => `- ${n.decision.name}: ${n.decision.description ?? n.decision.title}`).join("\n"));
-          if (opts.reason) acknowledge(p.ledger, w.id, opts.reason, me().id);
-          else if (me().kind !== "owner") {
-            hookExit = 1;
-            return;
-          }
+          const lines = near.map((n) => `- ${n.decision.name} (${n.why === "same-topic" ? `same topic "${n.decision.topic}"` : `${Math.round(n.score * 100)}% similar`}): ${n.decision.description ?? n.decision.title}`);
+          deps.err(`Orchid warning [decisions] "${title}" may repeat or contradict:\n${lines.join("\n")}\nRead them (orchid decisions pair <a> <b>). If one already covers it, extend that one with a merge (orchid decisions merge); if this replaces one, merge them; else add it with --reason "...".`);
+          if (!opts.reason) {
+            if (me().kind !== "owner") {
+              hookExit = 1;
+              return;
+            }
+          } else p.ledger.logEvent("warning.overridden", { rule: "decisions", reason: opts.reason, message: `new decision ${title} near ${near.map((n) => n.decision.name).join(", ")}` }, me().id);
         }
       }
       const links = [...(opts.task ? [`Task ${opts.task}${p.ledger.getTask(opts.task)?.issue ? ` (#${p.ledger.getTask(opts.task)!.issue})` : ""}`] : []), ...(opts.link ?? [])];
