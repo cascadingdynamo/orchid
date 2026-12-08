@@ -2,8 +2,9 @@ import type { OrchidConfig } from "../config.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { accountFromEnv, type Account } from "./account.js";
 import type { UsageConfig } from "./usage-config.js";
+import { spendFreely } from "./usage-free.js";
 
-export { DEFAULT_USAGE, type UsageConfig } from "./usage-config.js";
+export { DEFAULT_USAGE, MAX_HARD_LIMIT, USAGE_MODES, type UsageConfig, type UsageMode } from "./usage-config.js";
 
 /**
  * The usage budget: how many streams may run, from Claude Code's rate-limit readings.
@@ -17,6 +18,27 @@ export { DEFAULT_USAGE, type UsageConfig } from "./usage-config.js";
 
 export type UsageLevel = "ok" | "boost" | "soft" | "hard" | "limited";
 
+/**
+ * What decided a slowdown, as data, so one function (holdReason in usage-hold.ts) can name the
+ * setting behind it, the reading and what to change (#232, #241).
+ * - hard: usage.hardLimit reached. soft: past usage.softLimit (or fixed mode's 0.75).
+ * - pace: ahead of an even pace in "pace" mode. warning: Claude Code warned with no figure.
+ * - refused: Claude Code refused a session. limited: the usage limit itself, until the reset.
+ */
+export interface Hold {
+  kind: "hard" | "soft" | "pace" | "warning" | "refused" | "limited";
+  /** Claude Code's window name (seven_day, five_hour, ...), when the reading had one. */
+  window?: string;
+  used?: number;
+  /** Time left before the window resets, in ms. */
+  msLeft?: number;
+  /** ms since the epoch the limit resets, for "limited" and "refused". */
+  resetsAt?: number;
+  /** How old the reading is and which project sent it, such as "reading 20 minutes old, from my-app". */
+  note?: string;
+  /** "limited" by the API budget (#142), not the subscription's limit. */
+  apiBudget?: boolean;
+}
 export interface Budget {
   /** The cap Orchid enforces now. Pace can lower maxStreams, or raise it near a reset when boostStreams is set. */
   cap: number;
@@ -28,6 +50,12 @@ export interface Budget {
   pace?: number;
   /** Saved readings left out because they are too old to trust, one line each. */
   stale?: string[];
+  /** What decided, for holdReason (usage-hold.ts); unset when nothing holds. */
+  hold?: Hold;
+  /** "off" while the owner's spend-freely switch is on; unset means the config's mode applied. */
+  mode?: UsageConfig["mode"];
+  /** While the owner's "spend freely until the reset" switch is on: when it ends, ms since the epoch. */
+  freeUntil?: number;
 }
 
 const HOUR = 3_600_000;
@@ -105,19 +133,22 @@ export function readingBudget(r: SavedReading, usage: UsageConfig, maxStreams: n
     // No reset time to wait for: hold briefly, then let one session try, so a fresh reading replaces this one.
     const ago = now - takenAt(r);
     if (ago < LIMIT_RETRY_MS) {
-      return { cap: 0, level: "hard", reason: `Claude Code refused a session and gave no reset time: no new streams for ${timeLeft(LIMIT_RETRY_MS - ago)}` };
+      return { cap: 0, level: "hard", hold: { kind: "refused", window: r.window }, reason: `Claude Code refused a session and gave no reset time: no new streams for ${timeLeft(LIMIT_RETRY_MS - ago)}` };
     }
-    return { cap: 1, level: "soft", reason: `Claude Code refused a session${Number.isFinite(ago) ? ` ${ageText(ago)} ago` : ""} and gave no reset time: one probe session to get a fresh reading` };
+    return { cap: 1, level: "soft", hold: { kind: "refused", window: r.window }, reason: `Claude Code refused a session${Number.isFinite(ago) ? ` ${ageText(ago)} ago` : ""} and gave no reset time: one probe session to get a fresh reading` };
   }
   if (r.status === "rejected" || (used !== undefined && used >= usage.hardLimit)) {
-    return { cap: 0, level: "hard", reason: `usage at the hard limit${used !== undefined ? ` (${pct(used)} of the ${name} window)` : ""}: no new streams` };
+    const hold: Hold = r.status === "rejected" ? { kind: "refused", window: r.window, used, resetsAt: r.resetsAt } : { kind: "hard", window: r.window, used, msLeft: r.resetsAt ? r.resetsAt - now : undefined };
+    return { cap: 0, level: "hard", hold, reason: `usage at the hard limit${used !== undefined ? ` (${pct(used)} of the ${name} window)` : ""}: no new streams` };
   }
+  // Off (#232): nothing but the hard limit and Claude Code's own refusals slows streams.
+  if (usage.mode === "off") return undefined;
   if (used === undefined) {
-    return r.status === "allowed_warning" ? { cap: halfCap, level: "soft", fixOnly: true, reason: "Claude Code warns usage is high: half the cap, fix lane only" } : undefined;
+    return r.status === "allowed_warning" ? { cap: halfCap, level: "soft", fixOnly: true, hold: { kind: "warning", window: r.window }, reason: "Claude Code warns usage is high: half the cap, fix lane only" } : undefined;
   }
   const floor = usage.softLimit ?? (usage.mode === "fixed" ? 0.75 : undefined);
   const floorBudget: Budget | undefined =
-    floor !== undefined && used >= floor ? { cap: halfCap, level: "soft", fixOnly: true, reason: `usage past the soft limit (${pct(used)} of the ${name} window): half the cap, fix lane only` } : undefined;
+    floor !== undefined && used >= floor ? { cap: halfCap, level: "soft", fixOnly: true, hold: { kind: "soft", window: r.window, used, msLeft: r.resetsAt ? r.resetsAt - now : undefined }, reason: `usage past the soft limit (${pct(used)} of the ${name} window): half the cap, fix lane only` } : undefined;
   const len = r.window ? WINDOW_MS[r.window] : undefined;
   if (usage.mode === "fixed" || !len || !r.resetsAt) return floorBudget;
 
@@ -133,7 +164,7 @@ export function readingBudget(r: SavedReading, usage: UsageConfig, maxStreams: n
   if (pace >= 1 || used < p.ignoreBelow) return { cap: maxStreams, level: "ok", pace };
   const cap = Math.max(1, Math.floor(maxStreams * Math.pow(pace, p.curve)));
   const fixOnly = pace < p.fixOnlyBelow;
-  return { cap, level: "soft", fixOnly, pace, reason: `${where}, ahead of an even pace (${pct(pace)} of it): ${cap} stream${cap === 1 ? "" : "s"}${fixOnly ? ", fix lane only" : ""}` };
+  return { cap, level: "soft", fixOnly, pace, hold: { kind: "pace", window: r.window, used, msLeft }, reason: `${where}, ahead of an even pace (${pct(pace)} of it): ${cap} stream${cap === 1 ? "" : "s"}${fixOnly ? ", fix lane only" : ""}` };
 }
 
 const RANK: Record<UsageLevel, number> = { limited: 0, hard: 1, soft: 2, ok: 3, boost: 4 };
@@ -170,12 +201,28 @@ export function reservations(ledger: Ledger, now: number): { job: string; share:
     .filter((r) => r.until + 6 * HOUR > now);
 }
 
+/** The usage settings that apply now: the config's, with pacing off while the owner spends freely (usage-free.ts). */
+export function effectiveUsage(ledger: Ledger, usage: UsageConfig, now = Date.now()): UsageConfig {
+  return spendFreely(ledger, now) ? { ...usage, mode: "off", softLimit: undefined } : usage;
+}
+
 /** What the usage budget allows right now: the strictest of the windows. */
-export function usageBudget(ledger: Ledger, config: OrchidConfig, now = Date.now(), account: Account | undefined = accountFromEnv()): Budget {
+export function usageBudget(ledger: Ledger, configIn: OrchidConfig, now = Date.now(), account: Account | undefined = accountFromEnv()): Budget {
+  // The owner's "spend freely until the reset" (usage-free.ts) turns pacing off until it ends.
+  const free = spendFreely(ledger, now);
+  const config = free ? { ...configIn, usage: effectiveUsage(ledger, configIn.usage, now) } : configIn;
+  const tag = (b: Budget): Budget => (free ? { ...b, mode: "off", freeUntil: free.until } : b);
+  return tag(budgetFor(ledger, config, now, account));
+}
+
+function budgetFor(ledger: Ledger, config: OrchidConfig, now: number, account: Account | undefined): Budget {
   const max = config.maxStreams;
-  if (ledger.getSetting("usage.limit")) return { cap: 0, level: "limited", reason: "waiting for the usage limit to reset" };
+  if (ledger.getSetting("usage.limit")) {
+    const held = limitHeld(ledger);
+    return { cap: 0, level: "limited", hold: { kind: "limited", resetsAt: held.resetsAt, ...(held.apiBudget ? { apiBudget: true } : {}) }, reason: held.apiBudget ? "stopped at the API budget" : "waiting for the usage limit to reset" };
+  }
   const until = account?.limitedUntil(now);
-  if (until) return { cap: 0, level: "limited", reason: `the account reached its usage limit (another project hit it); it resets ${new Date(until).toISOString().slice(0, 16).replace("T", " ")} UTC` };
+  if (until) return { cap: 0, level: "limited", hold: { kind: "limited", resetsAt: Date.parse(until) }, reason: `the account reached its usage limit (another project hit it); it resets ${new Date(until).toISOString().slice(0, 16).replace("T", " ")} UTC` };
   let best: Budget = { cap: max, level: "ok" };
   let boost: Budget | undefined;
   const stale: string[] = [];
@@ -193,7 +240,10 @@ export function usageBudget(ledger: Ledger, config: OrchidConfig, now = Date.now
     if (!found) continue;
     // Name the reading behind a slowdown, so the owner can tell a real reading from a leftover one.
     const t = takenAt(raw);
-    const b = found.reason && found.level !== "boost" ? { ...found, reason: `${found.reason} (reading ${Number.isFinite(t) ? `${ageText(now - t)} old` : "time not recorded"}, ${sourceText(raw)})` } : found;
+    const note = `reading ${Number.isFinite(t) ? `${ageText(now - t)} old` : "time not recorded"}, ${sourceText(raw)}`;
+    // The hold names the reading only when something about it is known.
+    const known = Number.isFinite(t) || !!raw.from;
+    const b = found.reason && found.level !== "boost" ? { ...found, reason: `${found.reason} (${note})`, ...(found.hold && known ? { hold: { ...found.hold, note } } : {}) } : found;
     if (b.level === "boost") {
       boost ??= b;
       continue;
@@ -206,8 +256,26 @@ export function usageBudget(ledger: Ledger, config: OrchidConfig, now = Date.now
   return stale.length ? { ...out, stale } : out;
 }
 
-/** What the usage budget says, for `orchid status` and `orchid stream list`: nothing when all is well. */
-export function usageLines(b: Budget): string[] {
-  const lines = b.level !== "ok" && b.reason ? [`Usage: ${b.reason}.`] : [];
-  return [...lines, ...(b.stale ?? []).map((x) => `Usage: ${x}.`)];
+/**
+ * When the account's 7-day window next resets, from the latest readings: the general weekly
+ * window, else the earliest per-model week. Undefined before Claude Code has reported one.
+ */
+export function weeklyReset(ledger: Ledger, now = Date.now(), account: Account | undefined = accountFromEnv()): number | undefined {
+  const weeks = usageReadings(ledger, account).filter((r) => r.window?.startsWith("seven_day") && r.resetsAt && r.resetsAt > now);
+  const main = weeks.find((r) => r.window === "seven_day");
+  if (main) return main.resetsAt;
+  const times = weeks.map((r) => r.resetsAt!);
+  return times.length ? Math.min(...times) : undefined;
 }
+
+/** The supervisor's stop (the `usage.limit` setting): when it resumes, and whether it is the API budget's. */
+function limitHeld(ledger: Ledger): { resetsAt?: number; apiBudget?: boolean } {
+  try {
+    const v = JSON.parse(ledger.getSetting("usage.limit") ?? "{}") as { resumeAt?: unknown; kind?: unknown };
+    return { resetsAt: typeof v.resumeAt === "number" ? v.resumeAt : undefined, apiBudget: v.kind === "budget" };
+  } catch {
+    return {};
+  }
+}
+
+export { usageLines } from "./usage-hold.js";

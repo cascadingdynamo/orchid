@@ -1,9 +1,12 @@
 /** Usage budget settings, kept apart from usage.ts so config.ts can load them without a cycle (#109). */
 
 export interface UsageConfig {
-  /** "pace" scales with time left in the window; "fixed" uses softLimit alone, as before. */
-  mode: "pace" | "fixed";
-  /** At or past this share of any window, no new streams. */
+  /**
+   * "pace" scales with time left in the window; "fixed" uses softLimit alone, as before; "off"
+   * throttles nothing, so only hardLimit stops new streams (#232).
+   */
+  mode: UsageMode;
+  /** At or past this share of any window, no new streams. At most MAX_HARD_LIMIT. */
   hardLimit: number;
   /**
    * Optional. In fixed mode the throttle line (default 0.75). In pace mode a floor that
@@ -36,6 +39,15 @@ export interface UsageConfig {
   /** Streams across every project on this account. Default: the largest maxStreams of the running projects. */
   accountStreams?: number;
 }
+
+export const USAGE_MODES = ["pace", "fixed", "off"] as const;
+export type UsageMode = (typeof USAGE_MODES)[number];
+
+/**
+ * The highest hardLimit Orchid accepts (#232). At 100% the account's own usage limit stops every
+ * session until the reset, the orchestrator's included, so Orchid keeps a little room below it.
+ */
+export const MAX_HARD_LIMIT = 0.98;
 
 export const DEFAULT_USAGE: UsageConfig = {
   mode: "pace",

@@ -31,6 +31,8 @@ export const OWNER_ONLY = {
   "bug.wontfix": "Only the owner closes a bug as won't fix.",
   "archive.now": "--now is for the owner. Ask with `orchid question ask`.",
   sandbox: "Choosing a sandbox is for the owner. Ask with `orchid question ask`.",
+  /** "Spend freely until the reset" and back to paced (#232): `orchid usage`, /orchid usage. */
+  "usage.free": "Only the owner turns spending freely on or off. Ask with `orchid question ask`.",
   "skills.toggle": "Turning skills on or off is for the owner. Ask with `orchid question ask`.",
   /** Restoring files or refs from an undo point or a snapshot (src/authority/backup.ts). */
   undo: "Only the owner restores from an undo point or a snapshot. Ask with `orchid question ask`.",

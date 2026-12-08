@@ -7,6 +7,7 @@ import { ORCHID_PLUGIN } from "../plugin/plugin.js";
 import { listSkills } from "../skills/skills.js";
 import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
 import { usd } from "../streams/spend.js";
+import { modeText } from "../streams/usage-hold.js";
 import type { Shell } from "../update/update.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
@@ -140,6 +141,18 @@ function apiBudgetCheck(config: OrchidConfig): Check {
     : { name: "API budget", level: "warn", detail: "API billing is on and no budget is set, so Orchid spends nothing", fix: "Set apiBudget.monthlyUsd in orchid.config.json (US dollars a month), or run orchid setup." };
 }
 
+/**
+ * The usage mode and hard limit (#232), so the owner sees how Orchid paces without reading the
+ * config, and what happens if usage reaches 100%. `orchid setup` shows it with the project checks.
+ */
+export function usagePacingCheck(config: OrchidConfig): Check {
+  return {
+    name: "Usage pacing",
+    level: "ok",
+    detail: `${modeText(config.usage)}. At 100% of a limit, your account's usage limit stops every session, the orchestrator's too, until that limit resets`,
+  };
+}
+
 export function machineChecks(o: DoctorOptions): Check[] {
   const out: Check[] = [];
   // Read the project config once, in its own try: a bad config is its own line, never a login or version problem.
@@ -230,6 +243,7 @@ export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
     return out;
   }
   out.push({ name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` });
+  out.push(usagePacingCheck(config));
   const ignore = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";
   out.push(/^\/?\.orchid\/?$/m.test(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" });
 

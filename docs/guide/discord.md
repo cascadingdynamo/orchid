@@ -48,7 +48,9 @@ requests itself (see `orchestratorBash`, `workerBash` and `allowedTools` in
 folder does not need to be trusted first, and every refusal shows up in #alerts. The board
 there ends with one line of warning counts per gate. In Discord, every command is under `/orchid`, so
 it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resume`, `idle`, `clear`,
-`answer`, `next`, `streams`, `priority`. `/orchid idle` stops development while the orchestrator
+`answer`, `next`, `streams`, `priority`, `usage`. `/orchid usage` shows how usage pacing is set and
+what holds work back; `/orchid usage set:free` spends freely until the next weekly reset, and
+`set:paced` ends it sooner ([Usage pacing](operations.md#usage-pacing)). `/orchid idle` stops development while the orchestrator
 stays on to chat, and `/orchid resume` ends it ([Idle](actors.md#idle)). If a halt's cause still
 holds (no sandbox, say), `/orchid resume` answers with the reason and the fix. #alerts gets each
 halt once; a restart with the same reason prints it only in the terminal, unless the post reached

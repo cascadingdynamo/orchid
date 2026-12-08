@@ -17,7 +17,10 @@ The design and its reasons are in
   `allowApiBilling` on. API billing (`allowApiBilling` on, and an API login or an API key in
   Orchid's environment) shows only its budget: this month's spend against `apiBudget.monthlyUsd`,
   red once reached, or an amber "API budget not set" badge while the budget is 0
-  ([Claude login and billing](setup.md#claude-login-and-billing)). A badge turns amber or red when
+  ([Claude login and billing](setup.md#claude-login-and-billing)). A subscription login also
+  shows the usage mode as the last badge: "Paced", "Pacing fixed" or "Pacing off", or an amber
+  "Spending freely" while that switch is on ([Usage pacing](operations.md#usage-pacing)). The
+  slots badge's tooltip names the setting that lowered the cap and what to change. A badge turns amber or red when
   its limit is close or reached; hover it for the details. Orchid reads how you are logged in again
   every 5 minutes, so the badges follow a login change. Gate warning counts, precision,
   recommendations taken and rework stay in `orchid status`.
