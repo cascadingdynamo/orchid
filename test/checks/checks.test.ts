@@ -134,6 +134,44 @@ describe("orchid check", () => {
     expect(runChecks(r, loadConfig(r), []).findings).toEqual([]);
   });
 
+  it("leaves generated files out of the code a copy is compared against, by whole folder name", () => {
+    const r = repo({});
+    const block = [
+      "export function grand(rows: { w: number; h: number }[]) {",
+      "  let area = 0;",
+      "  for (const row of rows) {",
+      "    const cell = row.w * row.h;",
+      "    area += cell;",
+      "  }",
+      "  const whole = Math.ceil(area);",
+      "  const kept = Number.isNaN(whole) ? 1 : whole;",
+      "  if (kept > 9e9) throw new Error(\"too large\");",
+      "  console.info(\"grand\", kept);",
+      "  return kept;",
+      "}",
+    ].join("\n");
+    git(r, "checkout", "-q", "main");
+    write(r, "src/generated/grand.ts", block + "\n");
+    write(r, "src/web/dist/grand.js", block + "\n");
+    git(r, "add", ".");
+    git(r, "commit", "-q", "-m", "generated");
+    git(r, "checkout", "-q", "-B", "feat/x");
+    write(r, "src/shop/grand.ts", block + "\n");
+    git(r, "add", ".");
+    git(r, "commit", "-q", "-m", "copy");
+    expect(runChecks(r, loadConfig(r), []).findings).toEqual([]);
+
+    git(r, "checkout", "-q", "main");
+    write(r, "src/regenerated/grand.ts", block + "\n");
+    git(r, "add", ".");
+    git(r, "commit", "-q", "-m", "real source");
+    git(r, "checkout", "-q", "-B", "feat/x");
+    write(r, "src/shop/grand.ts", block + "\n");
+    git(r, "add", ".");
+    git(r, "commit", "-q", "-m", "copy");
+    expect(runChecks(r, loadConfig(r), []).findings).toEqual([expect.objectContaining({ rule: "duplicate", file: "src/shop/grand.ts", message: expect.stringContaining("src/regenerated/grand.ts") })]);
+  });
+
   it("blocks per gate, and reports opt-outs that no longer match", async () => {
     const r = repo(
       {

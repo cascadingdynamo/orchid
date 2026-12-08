@@ -95,6 +95,26 @@ describe("modularity", () => {
     expect(run(repo)).toEqual([]);
   });
 
+  it("leaves generated files out of the corpus a copy is compared against, by whole folder name", () => {
+    const onBase = (repo: string, files: Record<string, string>) => {
+      git(repo, "checkout", "-q", "main");
+      for (const [f, t] of Object.entries(files)) write(repo, f, t);
+      commit(repo);
+      git(repo, "checkout", "-q", "-B", "feat/y");
+    };
+    const repo = repoWithAreas();
+    onBase(repo, { "packages/web/dist/table.js": `export function table(input) {\n${BLOCK}}\n`, "src/api/generated/table.ts": `export function table(input: string) {\n${BLOCK}}\n` });
+    write(repo, "src/ui/grid.ts", `export function grid(input: string) {\n${BLOCK}}\n`);
+    commit(repo);
+    expect(run(repo).map((f) => f.kind)).toEqual(["duplicate"]);
+
+    const other = repoWithAreas();
+    onBase(other, { "src/regenerated/table.ts": `export function table(input: string) {\n${BLOCK}}\n` });
+    write(other, "src/ui/grid.ts", `export function grid(input: string) {\n${BLOCK}}\n`);
+    commit(other);
+    expect(run(other).map((f) => f.kind)).toEqual(["third-copy"]);
+  });
+
   it("flags imports of another area's internals when it has a public entry", () => {
     const repo = repoWithAreas();
     write(repo, "src/ui/a.ts", 'import { table } from "../parse/table.js";\nexport const a = table;\n');
