@@ -792,8 +792,9 @@ describe("review before merge for critical areas (#110)", () => {
     expect((await w.orchid("agent", "register", "--role", "worker", "--stream", "parser", "--session", "wk-1")).code).toBe(0);
     const orch = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "orch-s" };
     const reg = (...extra: string[]) => runAs(w, orch, "agent", "register", "--role", "worker", "--kind", "reviewer", "--review", "parser", ...extra);
-    expect(await reg("--session", "orch-s")).toMatchObject({ code: 1, err: expect.stringContaining("your own session") });
-    expect(await reg("--session", "wk-1")).toMatchObject({ code: 1, err: expect.stringContaining("already belongs to") });
+    // The orchestrator never picks a reviewer's session: it comes from the reviewer's first command.
+    expect(await reg("--session", "orch-s")).toMatchObject({ code: 1, err: expect.stringContaining("--session is for the owner") });
+    expect(await reg("--session", "wk-1")).toMatchObject({ code: 1, err: expect.stringContaining("--session is for the owner") });
     expect(await reg("--id", "wk-1")).toMatchObject({ code: 1, err: expect.stringContaining("already belongs to") });
     expect(await reg("--id", "orch-s")).toMatchObject({ code: 1, err: expect.stringContaining("your own session") });
     expect(env.ledger.listAgents().filter((a) => a.kind === "reviewer")).toEqual([]);
@@ -802,8 +803,87 @@ describe("review before merge for critical areas (#110)", () => {
     git(w.repo, "worktree", "add", "-q", "--detach", place, "orchid/parser");
     expect((await w.orchid("agent", "register", "--role", "worker", "--stream", "parser", "--worktree", place)).code).toBe(0);
     expect(await runIn(w, place, { ORCHID_ROLE: "orchestrator" }, "agent", "register", "--role", "worker", "--kind", "reviewer", "--review", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only the owner or the orchestrator registers a blind reviewer") });
-    // A fresh session is fine.
-    expect((await reg("--session", "rev-new")).code).toBe(0);
+    // A fresh reviewer with no session is fine.
+    expect((await reg()).code).toBe(0);
+  });
+
+  /** A worker of the stream under review, in a worktree of its own, with session `session`. */
+  const streamWorker = async (w: World, session: string) => {
+    const place = path.join(tempDir(), "wt");
+    git(w.repo, "worktree", "add", "-q", "--detach", place, "orchid/parser");
+    const r = await w.orchid("agent", "register", "--role", "worker", "--stream", "parser", "--worktree", place, "--session", session, "--json");
+    expect(r.code, r.err).toBe(0);
+    const id = (JSON.parse(r.out) as { id: string }).id;
+    return { id, place, as: (...argv: string[]) => runIn(w, place, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: session }, ...argv) };
+  };
+
+  it("a worker can't hand its session to the reviewer with agent update and pass its own review", async () => {
+    const { w, env } = await heldForReview();
+    const wk = await streamWorker(w, "wk-1");
+    const rev = await reviewer(w, "parser", "rev-1");
+    // 1. free its own session; 2. give it to the reviewer: both refused for a worker.
+    expect(await wk.as("agent", "update", wk.id, "--session", "junk")).toMatchObject({ code: 1, err: expect.stringContaining("Only the owner or the orchestrator changes an agent's session or worktree") });
+    expect(await wk.as("agent", "update", rev.id, "--session", "wk-1")).toMatchObject({ code: 1 });
+    expect(await wk.as("agent", "update", rev.id, "--worktree", wk.place)).toMatchObject({ code: 1 });
+    expect(env.ledger.getAgent(rev.id)).toMatchObject({ session_id: "rev-1", worktree_path: rev.place });
+    // A worker still reports on itself.
+    expect((await wk.as("agent", "update", wk.id, "--status", "running", "--summary", "fixing")).code).toBe(0);
+    // 3. Even with both rows edited (by the owner, say), the review stays with the reviewer as it was bound.
+    env.ledger.updateAgent(wk.id, { session_id: "junk" });
+    env.ledger.updateAgent(rev.id, { session_id: "wk-1" });
+    expect(await runIn(w, rev.place, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "wk-1" }, "review", "done", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
+    expect(preMergeReview(env.ledger, "parser")!.status).toBe("pending");
+    expect((await rev.as("review", "done", "parser")).code).toBe(0);
+  });
+
+  it("a reviewer row edited after binding doesn't move the review to another place or session", async () => {
+    const { w, env } = await heldForReview();
+    const wk = await streamWorker(w, "wk-1");
+    const rev = await reviewer(w, "parser", "rev-1");
+    // The orchestrator may edit the row, but the binding keeps the reviewer it was made for.
+    const orch = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "orch-s" };
+    expect((await runAs(w, orch, "agent", "update", rev.id, "--worktree", wk.place)).code).toBe(0);
+    env.ledger.updateAgent(wk.id, { session_id: "junk" });
+    expect((await runAs(w, orch, "agent", "update", rev.id, "--session", "wk-1")).code).toBe(0);
+    expect(await wk.as("review", "done", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
+    expect(await wk.as("review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e")).toMatchObject({ code: 1 });
+    expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "pending", findings: [] });
+    expect((await rev.as("review", "done", "parser")).code).toBe(0);
+  });
+
+  it("refuses a --session another agent already holds, in agent update and agent register", async () => {
+    const { w, env } = await heldForReview();
+    const wk = await streamWorker(w, "wk-1");
+    expect((await w.orchid("agent", "register", "--role", "worker", "--stream", "parser", "--id", "w2", "--session", "wk-2")).code).toBe(0);
+    expect(await w.orchid("agent", "update", "w2", "--session", "wk-1")).toMatchObject({ code: 1, err: expect.stringContaining(`already belongs to ${wk.id}`) });
+    expect(await w.orchid("agent", "update", "w2", "--session", wk.id)).toMatchObject({ code: 1, err: expect.stringContaining(`already belongs to ${wk.id}`) });
+    expect(await w.orchid("agent", "register", "--role", "worker", "--stream", "parser", "--session", "wk-1")).toMatchObject({ code: 1, err: expect.stringContaining(`already belongs to ${wk.id}`) });
+    expect(env.ledger.getAgent("w2")!.session_id).toBe("wk-2");
+    // Its own session again is no change.
+    expect((await w.orchid("agent", "update", "w2", "--session", "wk-2")).code).toBe(0);
+  });
+
+  it("takes a reviewer's session from its first command (the SubagentStart hook), and never from a worker's hook run", async () => {
+    const { w, env } = await heldForReview();
+    const orch = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "orch-s" };
+    const r = await runAs(w, orch, "agent", "register", "--role", "worker", "--kind", "reviewer", "--review", "parser", "--json");
+    expect(r.code, r.err).toBe(0);
+    const rev = JSON.parse(r.out) as { id: string; worktree_path: string };
+    env.ledger.logEvent("agent.spawn_requested", { id: rev.id }, "hook");
+    const hook = async (env2: Record<string, string>, agentId: string) => {
+      const out: string[] = [];
+      return runCli(["hook", "subagent-start"], { cwd: w.repo, env: env2, out: (t) => out.push(t), err: (t) => out.push(t), stdin: async () => JSON.stringify({ agent_id: agentId }), pulls: w.pulls, ci: w.ci, supervision: () => ({ running: false }) });
+    };
+    // A worker piping a made-up payload into the hook does not pick the reviewer's session.
+    await hook({ ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "wk-1" }, "forged");
+    expect(await runIn(w, rev.worktree_path, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "forged" }, "review", "done", "parser")).toMatchObject({ code: 1 });
+    // Claude Code's own SubagentStart names the session; a later row edit doesn't change who it is.
+    expect(env.ledger.getAgent(rev.id)!.session_id).toBeNull();
+    await hook(orch, "sub-1");
+    expect(env.ledger.getAgent(rev.id)!.session_id).toBe("sub-1");
+    expect((await runAs(w, orch, "agent", "update", rev.id, "--session", "chosen")).code).toBe(0);
+    expect(await runIn(w, rev.worktree_path, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "chosen" }, "review", "done", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
+    expect((await runIn(w, rev.worktree_path, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "sub-1" }, "review", "done", "parser")).code).toBe(0);
   });
 
   it("a reviewer of one stream can't record another stream's review", async () => {

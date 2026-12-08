@@ -150,8 +150,10 @@ head. The hold applies to `orchid stream merge` run by you too.
   `--review <stream>`, which makes the reviewer's worktree at the PR's head, and the brief says
   the review comes before the merge. Only you or the orchestrator register a reviewer; a worker is
   refused, and a shell with no agent's variables while Orchid runs agents asks you in Discord. The
-  reviewer is a fresh agent: a `--session` or `--id` that is the caller's own session or already
-  names another agent is refused.
+  reviewer is a fresh agent: an `--id` that is the caller's own session or already names another
+  agent is refused. Only you pass `--session`: the orchestrator's reviewer gets its session from
+  Claude Code's SubagentStart when it starts, so the orchestrator can't pick a session and then run
+  under it.
 - Each finding becomes a fix task in the stream itself (`PRE-<stream>-<n>`, with the scenario and
   evidence in `orchid task show`), not an inbox task or an issue. The stream works again, its new
   head goes up with `orchid stream pr`, and that head gets a fresh review.
@@ -160,7 +162,10 @@ head. The hold applies to `orchid stream merge` run by you too.
   `review done`), and only for the head it was registered for: a push while the review is
   pending needs a fresh reviewer. The stream's worker and the orchestrator are refused. The
   reviewer runs these from its own worktree under its own session: knowing its session or id from
-  elsewhere is not enough. The owner may record it themselves; it is kept as theirs (`by_owner` on
+  elsewhere is not enough. Both are frozen when the reviewer is bound, apart from its agent row,
+  so editing the row later (`orchid agent update --session` or `--worktree`) can't turn another
+  agent into the reviewer. Only you or the orchestrator change any agent's session or worktree, and
+  a `--session` another agent already holds is refused, in `agent update` and `agent register`. The owner may record it themselves; it is kept as theirs (`by_owner` on
   the event). A finding needs a review that waits: once the review is done, it is refused.
 - A branch that changes a `review` field of `docs/doc-map.json` (or a before-merge area's code
   globs) touches a critical area itself.
@@ -174,3 +179,10 @@ head. The hold applies to `orchid stream merge` run by you too.
 
 The areas are read from the doc map at the base's head as the forge has it, not a local ref an
 agent could move, so neither a branch nor `git update-ref` can drop the field for its own PR.
+
+Known limit: the reviewer's session is whatever the SubagentStart hook is told. `orchid hook
+subagent-start` reads its payload from stdin, so an agent that runs it by hand can claim a queued
+reviewer for a session it chose. A worker's command is refused (it carries `ORCHID_ROLE=worker`),
+but the orchestrator's own shell can't be told apart from Claude Code running the hook: nothing
+Claude Code passes a hook is secret from the session it runs for. Closing it needs a signed
+spawn record from the supervisor, which is a larger change.

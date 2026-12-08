@@ -1,7 +1,7 @@
 import { spawnGit } from "../git/daemon-git.js";
 import { spawnSync } from "node:child_process";
 import type { Ledger, Task } from "../ledger/ledger.js";
-import type { Actor } from "../authority/actor.js";
+import { runsIn, type Actor } from "../authority/actor.js";
 import { requireOwner } from "../authority/owner-only.js";
 import { streamStart } from "./landed.js";
 import { savedPr } from "./work-state.js";
@@ -83,10 +83,46 @@ export function activeReview(ledger: Ledger, stream: string): BlindReview | unde
 
 const bindKey = (agent: string) => `review.agent:${agent}`;
 
-/** A reviewer registered with `--review <stream>`: bound to that stream and the head under review now. */
+/**
+ * A reviewer as it was when it was bound: a frozen copy of who it is, kept apart from its agent row.
+ * `orchid agent update` edits the row, never this, so no later edit can turn another agent into
+ * the reviewer. `session` is null until Claude Code's SubagentStart names it (claimReviewerSession).
+ */
+interface Binding {
+  stream: string;
+  head: string | null;
+  session: string | null;
+  worktree: string | null;
+}
+
+function binding(ledger: Ledger, agent: string): Binding | undefined {
+  try {
+    const b = JSON.parse(ledger.getSetting(bindKey(agent)) ?? "null") as Partial<Binding> | null;
+    // A binding from before the frozen copy has no worktree: it binds nobody.
+    return b && typeof b.stream === "string" && "worktree" in b ? (b as Binding) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A reviewer registered with `--review <stream>`: bound to that stream, the head under review now, and its session and worktree as they are. */
 export function bindReviewer(ledger: Ledger, agent: string, stream: string): void {
   const r = activeReview(ledger, stream);
-  ledger.setSetting(bindKey(agent), JSON.stringify({ stream, head: r?.head ?? null }));
+  const row = ledger.getAgent(agent);
+  const b: Binding = { stream, head: r?.head ?? null, session: row?.session_id ?? null, worktree: row?.worktree_path ?? null };
+  ledger.setSetting(bindKey(agent), JSON.stringify(b));
+}
+
+/** Whether `agent` is a bound reviewer (its identity is frozen). */
+export const isBoundReviewer = (ledger: Ledger, agent: string) => !!binding(ledger, agent);
+
+/**
+ * The reviewer's session, taken once from Claude Code's SubagentStart for the spawn of it
+ * (src/hooks/handlers.ts), when it was registered without one. Never replaced after.
+ */
+export function claimReviewerSession(ledger: Ledger, agent: string, session: string): void {
+  const b = binding(ledger, agent);
+  if (b && !b.session) ledger.setSetting(bindKey(agent), JSON.stringify({ ...b, session }));
 }
 
 /**
@@ -95,24 +131,23 @@ export function bindReviewer(ledger: Ledger, agent: string, stream: string): voi
  * was registered for, or the owner (recorded as theirs). The stream's worker and the orchestrator
  * cannot pass their own PR.
  *
- * Knowing a reviewer's session or id is not enough: the caller must run in the reviewer's own
- * worktree under the reviewer's exact session (`placed`, src/authority/actor.ts), the two signals
- * `actor` has. A shell with no agent's variables while Orchid runs agents asks the owner in Discord.
+ * Knowing a reviewer's session or id is not enough: the caller must run under the session and in
+ * the worktree the reviewer had when it was bound (the frozen copy above), never what its agent
+ * row says now. A shell with no agent's variables while Orchid runs agents asks the owner in Discord.
  */
-export function reviewCaller(ledger: Ledger, stream: string, who: Actor): ReviewBy {
+export function reviewCaller(ledger: Ledger, stream: string, who: Actor, cwd?: string): ReviewBy {
   if (who.kind === "owner" || who.kind === "unconfirmed") {
     requireOwner(who, "review.record");
     return { byOwner: true };
   }
-  const id = who.kind === "worker" && who.placed ? who.agent : undefined;
-  let bound: { stream: string; head: string | null } | undefined;
-  try {
-    bound = id ? (JSON.parse(ledger.getSetting(bindKey(id)) ?? "null") ?? undefined) : undefined;
-  } catch {
-    bound = undefined;
-  }
-  const agent = id ? ledger.listAgents().find((a) => a.id === id) : undefined;
-  if (!bound || bound.stream !== stream || agent?.kind !== "reviewer")
+  const session = who.kind === "worker" ? who.session : undefined;
+  const bound = session
+    ? ledger
+        .listAgents()
+        .map((a) => binding(ledger, a.id))
+        .find((b) => b?.stream === stream && b.session === session && runsIn(cwd, b.worktree))
+    : undefined;
+  if (!bound)
     throw new Error(`Only a reviewer registered for ${stream} (orchid agent register --role worker --kind reviewer --review ${stream}) or the owner records its blind review; ${who.id} is not one.`);
   return { head: bound.head ?? undefined };
 }

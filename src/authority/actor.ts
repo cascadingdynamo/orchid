@@ -84,6 +84,12 @@ function toplevel(cwd: string): string | undefined {
   }
 }
 
+/** `cwd` is inside the checkout at `worktree` (links followed): where a call runs, for a check pinned to a place. */
+export function runsIn(cwd: string | undefined, worktree: string | null | undefined): boolean {
+  const top = cwd ? toplevel(cwd) : undefined;
+  return !!top && !!worktree && same(top, worktree);
+}
+
 export function actor(env: NodeJS.ProcessEnv, where: Where = {}): Actor {
   if (!isAgentEnv(env)) return env[UNCONFIRMED_VAR] ? { kind: "unconfirmed", id: "terminal" } : { kind: "owner", id: env.ORCHID_ACTOR || "owner" };
   const session = env.ORCHID_SESSION_ID || undefined;

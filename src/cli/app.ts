@@ -56,7 +56,7 @@ import { clearLanding, landingProof, progressLine, statusLabel } from "../stream
 import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
 import { formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
 import { askOwnerOverride } from "../ledger/override.js";
-import { actor, agentPath, askerTag, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireOwner, requireReviewRegistrar, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
+import { actor, agentPath, askerTag, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
 import { needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
@@ -427,6 +427,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const stream = opts.stream ?? (opts.task ? p.ledger.getTask(opts.task)?.stream_id ?? undefined : undefined);
       const s = stream ? p.ledger.getStream(stream) : undefined;
       if (stream && !s) throw new Error(`No stream ${stream}`);
+      const holder = opts.session ? sessionHolder(p.ledger.listAgents(), opts.session) : undefined;
+      if (holder) throw new Error(`--session ${opts.session} already belongs to ${holder.id}: each agent has a session of its own.`);
       const created = p.ledger.registerAgent({
         stream_id: stream,
         kind: opts.kind,
@@ -458,6 +460,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--summary <text>", "short note on progress or outcome")
     .option("--json", "print the agent as JSON")
     .action((id: string, opts) => {
+      const p = open();
+      // Session and worktree are who an agent is (src/authority/actor.ts): only the owner or the orchestrator moves them.
+      if (opts.session !== undefined || opts.worktree !== undefined) {
+        requireIdentityEdit(whoHere());
+        const holder = opts.session ? sessionHolder(p.ledger.listAgents(), opts.session, id) : undefined;
+        if (holder) throw new Error(`--session ${opts.session} already belongs to ${holder.id}: each agent has a session of its own.`);
+      }
       const patch: AgentPatch = {
         status: opts.status,
         task_id: opts.task,
@@ -467,7 +476,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         pid: opts.pid,
         last_summary: opts.summary,
       };
-      const updated = open().ledger.updateAgent(id, patch);
+      const updated = p.ledger.updateAgent(id, patch);
       refresh();
       if (opts.json) json(updated);
       else deps.out(`${updated.id}: ${updated.status}`);
