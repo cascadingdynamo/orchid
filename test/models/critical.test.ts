@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { criticalWork } from "../../src/models/critical.js";
 import { sessionModel } from "../../src/models/session.js";
-import { git, tempRepo, testProject } from "../helpers.js";
+import { git, tempDir, tempRepo, testProject } from "../helpers.js";
 
 function project(models: unknown = {}) {
   const repo = tempRepo();
@@ -78,6 +78,14 @@ describe("critical areas fail closed (#256 review)", () => {
     writeMap(t.repo, JSON.stringify(MAP));
     t.ledger.addStream({ id: "s1", display_name: "S", status: "open", branch: "feat/not-yet" } as never);
     expect(criticalWork(input(t))).toBeUndefined();
+  });
+
+  it("a root that isn't a git repository is critical, not a branch that doesn't exist yet: areas unknown", () => {
+    const root = tempDir();
+    writeMap(root, JSON.stringify(MAP));
+    writeFileSync(path.join(root, "orchid.config.json"), JSON.stringify({ models: {} }));
+    const stream = { id: "s1", display_name: "S", status: "open", branch: "feat/s1" } as never;
+    expect(criticalWork({ root, orchidDir: path.join(root, ".orchid"), config: loadConfig(root), role: "implementer", stream })).toBe("critical areas unknown");
   });
 
   it("a readable branch outside every critical area is not critical", () => {

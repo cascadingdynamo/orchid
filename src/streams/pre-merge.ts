@@ -28,12 +28,13 @@ export function gitOut(root: string, args: string[]): string | undefined {
  * changes since. With `baseSha` (the forge's head of the base, verifiedBase in
  * src/authority/real-base.ts) that commit is the base: the local refs are agent-writable
  * (`git update-ref`), so a check that must hold, like the pre-merge review, passes it.
+ * `diffFailed` says git found where the branch left the base but could not list its changes.
  */
-export function changedAgainstBase(root: string, config: OrchidConfig, headSha: string, baseSha?: string): { base?: string; from?: string; names: string[] } {
+export function changedAgainstBase(root: string, config: OrchidConfig, headSha: string, baseSha?: string): { base?: string; from?: string; names: string[]; diffFailed?: true } {
   const base = baseSha ?? [`refs/remotes/${remoteOf(config)}/${baseOf(config)}`, `refs/heads/${baseOf(config)}`].find((r) => gitOut(root, ["rev-parse", "--verify", "-q", r]) !== undefined);
   const from = base ? gitOut(root, ["merge-base", base, headSha])?.trim() || undefined : undefined;
-  const names = from ? (gitOut(root, ["diff", "--name-only", "--no-renames", from, headSha]) ?? "").split("\n").filter(Boolean) : [];
-  return { base, from, names };
+  const diff = from ? gitOut(root, ["diff", "--name-only", "--no-renames", from, headSha]) : "";
+  return { base, from, names: (diff ?? "").split("\n").filter(Boolean), ...(diff === undefined ? { diffFailed: true as const } : {}) };
 }
 
 const MAP = "docs/doc-map.json";
