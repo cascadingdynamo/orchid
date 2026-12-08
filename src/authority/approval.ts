@@ -17,7 +17,8 @@ export const DENY = "Deny";
 export const APPROVAL_WAIT_MS = 10 * 60_000;
 
 export interface ApprovalAsk {
-  kind: "destructive" | "restricted";
+  /** `unseen`: the command may read what Orchid cannot see (tar reading an archive, #226 round 10). */
+  kind: "destructive" | "restricted" | "unseen";
   command: string;
   cwd: string;
   /** The ledger agent, or "orchestrator". */

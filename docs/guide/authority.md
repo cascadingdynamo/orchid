@@ -223,14 +223,19 @@ How the list of your logins and Orchid's folder is matched against what an agent
   the link `in/sshlink` leads. Where that and the folder the links lead to differ, the folder
   counts as one Orchid cannot follow (`cd in/sshlink/.. && cat netrclink` is refused), since a
   shell with `set -P` reads it the other way.
-- A `cd` that fails leaves the shell where it was, and only what is joined to it by `&&` is
+- The folder a command runs in is known only when every way of reaching it ran the same `cd`s. A
+  `cd` that fails leaves the shell where it was, and only what is joined to it by `&&` is
   skipped. So after a `;`, `||` or line break that follows a `cd`, the folder counts as one Orchid
   cannot follow: `cd nonexist; cat ../../.netrc` and `cd src; cat x` are refused, `cd src && cat
-  x` runs. `cd`'s options are read up to `--`; `cd` with no folder, or only `--`, is your home
-  folder (`cd --; cat .netrc` is refused).
+  x` runs. So does a `cd` that may not run at all: after `||` (`true || cd src && cat x` skips the
+  cd), negated by `!`, in an `if`, `while` or `until` condition or body, in a loop (which may run
+  it again from where it left off), and after `eval` or `source`. The refusal says Orchid cannot
+  tell which folder the command runs in, and suggests joining the cd with `&&`. `cd`'s options are
+  read up to `--`; `cd` with no folder, or only `--`, is your home folder (`cd --; cat .netrc` is refused).
 - CDPATH sends a bare folder name (`cd src`, not `./src`, `../src` or `/x`) to any folder it lists.
-  Orchid starts agents with CDPATH removed. In restricted mode, where the shell may carry your
-  own environment, and in a command that names CDPATH, a bare name counts as a folder Orchid
+  Orchid starts every session with CDPATH removed, restricted ones too (a test checks every place
+  that starts one), and Claude Code's shell snapshot does not export it, so `cd src` is the folder
+  `src` in every mode. In a command that names CDPATH, a bare name counts as a folder Orchid
   cannot follow ([Configured readers refuse irregular forms](../decisions/2026-12-08-configured-readers-refuse-irregular-forms.md)).
 - An unquoted `$"..."` (a translated string) and a `$` before a line break are expansions,
   refused like `$HOME`: bash fills in their text when it runs.
@@ -270,20 +275,27 @@ How the list of your logins and Orchid's folder is matched against what an agent
   read by the shared reader: zip follows links unless `-y` is surely given and `-k`/`--DOS-names`
   is not (`zip -r -n -y` gives `-y` to `-n`, and nothing after a `-i`/`-x` list is sure); tar
   with `-h`/`--dereference` (bsdtar `-L`, `-h` or `-W dereference`), old style included (`tar
-  chf`, `bsdtar cLf`); cp with `-L`/`--dereference`; rsync with `-L`, `-k`, `-K` or
+  chf`, `bsdtar cLf`); cp with `-L`/`--dereference`, or `-r`, which macOS and FreeBSD cp read as
+  `-RL` (the refusal says to use `cp -R` or `-a`, which copy a link as a link everywhere); rsync with `-L`, `-k`, `-K` or
   `--copy-*links`; tree with `-l`. One that reads the names of what it reads from a list (zip
   `-@`, tar `-T`/`--files-from`, rsync `--files-from`, tree `--fromfile`/`--fromtabfile`) is
-  refused, since Orchid does not see the list. So is any archive bsdtar reads (its x, t, r and u
-  modes, and an `@archive` operand, judged as the path after the `@`): an archive may be an mtree
-  spec whose entries name files to read. The refusal says such a command may reach anything,
-  including your logins, not that it found one. git diff shows a link as the path it holds. The
+  refused, since Orchid does not see the list. bsdtar reads a word that starts with `@` as an
+  archive, and an archive may be an mtree spec whose entries name files to read, so any such word
+  in a tar or bsdtar command is refused, wherever it stands. The refusal says such a command may
+  reach anything, including your logins, not that it found one. Extracting, listing or adding to
+  an archive with `tar` or `bsdtar` (its x, t, r and u modes: `tar -xzf a.tgz`, `tar -tvf a.tgz`)
+  asks you first, saying tar may read a list of names from the archive. git diff shows a link as the path it holds. The
   Grep tool runs rg with `--no-follow`.
 - `tar` is GNU tar on most Linux systems and bsdtar on macOS and Windows, and Orchid cannot see
   which runs. So `tar` is read both ways: an option passes only when both allow it, and a
   link-follow or a list of names counts when either finds one (`tar -cLf` follows links as
-  bsdtar). Extracting or listing with `tar` is refused (`tar -xzf a.tgz`, `tar -tvf a.tgz`);
-  `gtar`, where GNU tar is installed under that name, may. `gtar` is read as GNU tar and `bsdtar`
-  as bsdtar.
+  bsdtar). `gtar` is read as GNU tar and `bsdtar` as bsdtar, so where GNU tar is installed as
+  `gtar`, `gtar -xzf a.tgz` runs without asking.
+- Where a program may stop reading options at the first operand, every later word is read both as
+  an option and as an operand: bsdtar always stops there (`bsdtar -cf o.tar src -X @a.md` reads
+  the archive `@a.md`), BSD cp and macOS's rsync do, and GNU cp and rsync do when POSIXLY_CORRECT
+  is set. GNU tar, zip and tree read an option wherever it stands. tar's first word without a dash
+  must be letters only (`tar czfh:o.tgz` is refused).
 - zip, tar, gtar, bsdtar, cp, rsync and tree are read by an allowlist of their options
   (src/shell/options.ts): the ones Orchid understands and has judged, or knows how to judge (the
   link-following ones above; a value that names a file, such as `tar -X` or `rsync
@@ -294,7 +306,8 @@ How the list of your logins and Orchid's folder is matched against what an agent
   -e`/`--rsync-path`, `tar -I`/`--to-command`/`--checkpoint-action`, `zip -T`/`--test` (it runs
   unzip through the shell with the archive's name in it) and `-TT`, and a remote archive or copy
   (`tar -f host:x`, which starts rsh; `rsync host:x`, which starts ssh). The compressor tar starts
-  for `-z`, `-j` or `-J` is the one exception: its name and arguments are tar's own. Refused too
+  for `-z`, `-j`, `-J` and the like is the one exception: its name and arguments are tar's own,
+  found on the agent's PATH. `orchid doctor` warns when that PATH has a relative entry such as `.`. Refused too
   are the options that read a
   named file in every folder (`rsync -F`/`--cvs-exclude`, `tree --info`/`--gitignore`, tar's
   `--exclude-vcs-ignores`), that re-read the files an archive names (zip `-f`, `-u`, `-FS`),

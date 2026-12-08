@@ -71,7 +71,7 @@ describe("the common forms of the configured programs still run (#226 round 9)",
       "gtar -xzf a.tgz",
       "rsync -av src/ dst/",
       "rsync -a --delete src/ dst/",
-      "cp -r src b",
+      "cp -R src b",
       "cp -a src b",
       "tree -L 2",
       "tree -L2",
@@ -153,18 +153,20 @@ describe("bsdtar's archive reads (#226 round 9)", () => {
       ["tar", ["-cf", "o.tar", "@spec.txt"]],
       ["tar", ["--extract", "--file=a.tar"]],
     ] as const) {
-      expect(namesFromList(program, args), `${program} ${args.join(" ")}`).toMatchObject({ archive: true });
+      expect(namesFromList(program, args), `${program} ${args.join(" ")}`).toMatchObject({ kind: args.some((a) => a.startsWith("@")) ? "at" : "archive" });
     }
     expect(namesFromList("gtar", ["-xzf", "a.tgz"])).toBeUndefined();
     expect(namesFromList("tar", ["-czf", "o.tgz", "src"])).toBeUndefined();
-    expect(namesFromList("tar", ["-cf", "o.tar", "-T", "list"])).toMatchObject({ what: "-T", archive: false });
+    expect(namesFromList("tar", ["-cf", "o.tar", "-T", "list"])).toMatchObject({ what: "-T", kind: "list" });
   });
 
-  it("refuses extracting or listing with tar or bsdtar, and says it may reach credentials, not that it does", () => {
+  it("refuses an @archive in tar or bsdtar, and says it may reach credentials, not that it does", () => {
     const place = linkedPlace();
-    for (const command of ["tar -xzf a.tgz", "tar xzf a.tgz", "tar -tvf a.tgz", "bsdtar -xf spec.txt", "bsdtar -cf o.tar @spec.txt", "tar -cf o.tar @spec.txt"]) {
+    for (const command of ["bsdtar -cf o.tar @spec.txt", "tar -cf o.tar @spec.txt"]) {
       expectRefused(command, place, /so it may reach anything, including the owner's credentials/);
     }
+    // Extracting and listing ask the owner instead (round 10): test/authority/option-position.test.ts.
+    expectRefused("tar -xzf a.tgz", place, /tar may read a list of names from the archive/);
   });
 
   it.skipIf(!posix)("judges @x as the path x", () => {
@@ -226,18 +228,19 @@ describe("a cd that may fail leaves the folder unknown (#226 round 9)", () => {
 
   it("reads a bare relative cd name as unknown where CDPATH may be set", () => {
     const place = linkedPlace();
-    // Orchid starts agents without CDPATH: a bare name is the folder here.
+    // Orchid starts every session without CDPATH, restricted ones too: a bare name is the folder here.
     expect(pathHitInCommand("cd src && cat x.ts", place, nothing)).toBeUndefined();
-    // Restricted mode (the owner's environment may set it), or a command that names it.
+    // A caller that asks, or a command that names it.
     expect(pathHitInCommand("cd src && cat x.ts", place, nothing, { cdpath: true })?.what).toMatch(/cannot follow/);
     expect(pathHitInCommand(`CDPATH=${home} cd .ssh && cat id_rsa`, place, nothing)?.what).toMatch(/cannot follow/);
     // CDPATH is not searched for ./, ../, / or . and ..
     for (const command of ["cd ./src && cat x.ts", "cd ../ && cat x", `cd ${place} && cat a`, "cd . && cat a"]) {
       expect(pathHitInCommand(command, place, nothing, { cdpath: true }), command).toBeUndefined();
     }
+    // Round 10: restricted mode reads it like any other mode.
     for (const [who, ctx] of contexts(place)) {
       const d = decidePermission("Bash", { command: "cd src && cat x.ts" }, ctx, config);
-      expect(d.allow, who).toBe(!ctx.restricted);
+      expect(d.allow, who).toBe(true);
     }
   });
 });

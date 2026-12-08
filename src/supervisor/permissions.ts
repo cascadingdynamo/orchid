@@ -3,7 +3,7 @@ import { tryReal } from "../authority/real-path.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialJudge, writeDeniedPath, destructiveCommand, editProblem, shellAuthorityProblem, type ApprovalAsk, type WorkState } from "../authority/index.js";
-import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, UNKNOWN, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
+import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, PlaceRule, UNKNOWN, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
 import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP } from "../shell/glob.js";
 import { mayFollowLinks, mayHave, namesFromList, programName, readings, surelyHas, unallowedOption } from "../shell/options.js";
 import { restrictedTier } from "./restricted.js";
@@ -112,7 +112,7 @@ function redirectProblem(r: Redirect, scope: BashScope, cwd: string | undefined)
   const file = resolveTarget(target, cwd);
   if (scope.worktree && file && writesInside(scope.worktree, file)) return undefined;
   return scope.worktree
-    ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell (use an absolute path, or cd into your worktree first)"}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
+    ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell (use an absolute path, or join a cd into your worktree to it with &&)"}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
     : `\`${r.op} ${target}\` writes a file. Drop the redirect and read the output, or write the file with the Write tool.`;
 }
 
@@ -148,14 +148,22 @@ export function judgeBash(command: string, scope: BashScope, worker = true): Bas
   const authority = scope.root ? shellAuthorityProblem(command, { kind: worker ? "worker" : "orchestrator", root: scope.root, worktree: scope.worktree, cwd: scope.cwd, base: scope.base, remote: scope.remote }) : undefined;
   if (authority) return { ok: false, problem: authority };
   let cwd = scope.cwd;
+  // Where a redirect writes after a cd: the one rule every walk uses (src/shell/walk.ts PlaceRule).
+  const places = new PlaceRule(cwd ?? UNKNOWN);
   for (const pipeline of s.list.pipelines) {
+    // A `case` is a conditional (and judging never throws on one, round 10); groups and subshells were refused above.
+    if (pipeline.items.some((item) => item.kind !== "command")) return { ok: false, problem: instead("case")! };
     const commands = pipeline.items as Command[];
     const first = commands[0]!;
     const words = (c: Command) => c.words.map((w) => w.text);
+    places.enter(pipeline);
+    const before = cwd ?? UNKNOWN;
     if (first.words[0]?.text === "cd" && commands.length === 1 && !first.redirects.length) {
       if (first.words.length > 2) return { ok: false, problem: "`cd` takes one directory." };
       const to = first.words[1]?.text;
-      cwd = to === undefined ? homedir() : to === "-" ? undefined : resolveTarget(to, cwd);
+      const after = (to === undefined ? homedir() : to === "-" ? undefined : resolveTarget(to, cwd)) ?? UNKNOWN;
+      const placed = places.leave(pipeline, before, after);
+      cwd = placed === UNKNOWN ? undefined : placed;
       continue;
     }
     for (const [k, c] of commands.entries()) {
@@ -163,6 +171,8 @@ export function judgeBash(command: string, scope: BashScope, worker = true): Bas
       const problem = commandProblem(words(c), k > 0, scope) ?? c.redirects.map((r) => redirectProblem(r, scope, cwd)).find(Boolean);
       if (problem) return { ok: false, problem };
     }
+    const placed = places.leave(pipeline, before, before);
+    cwd = placed === UNKNOWN ? undefined : placed;
   }
   return { ok: true };
 }
@@ -255,14 +265,17 @@ export function unplacedInCommand(command: string, cwd: string): string | undefi
 interface Other {
   recurses: (args: string[]) => boolean;
   followsLinks?: (args: string[]) => boolean;
-  /** Whether it reads the names of what it reads from a list Orchid does not see (src/shell/options.ts namesFromList): the option or operand, and whether that is an archive bsdtar reads. */
-  namesFrom?: (args: string[]) => { what: string; archive: boolean } | undefined;
+  /** Whether it reads the names of what it reads from a list Orchid does not see (src/shell/options.ts namesFromList): the option or word, and which kind of list. */
+  namesFrom?: (args: string[]) => NamesFrom | undefined;
   /** Why an option's value (an rsync filter rule) cannot be judged, by the option's canonical names and value. */
   valueProblem?: (could: string[], value: string | undefined) => string | undefined;
   /** Why an operand cannot be judged (an rsync `host:path`, which starts ssh). */
   operandProblem?: (operand: string) => string | undefined;
-  fix?: string;
+  /** What to change so it does not follow links, for the refusal; by its arguments where that depends on them (cp -r). */
+  fix?: string | ((args: string[]) => string);
 }
+
+type NamesFrom = NonNullable<ReturnType<typeof namesFromList>>;
 
 /**
  * Why an rsync filter rule (`-f`, `--filter`) is not let through (#226 round 8), or undefined for one
@@ -339,7 +352,12 @@ const RECURSIVE_OTHERS: Record<string, Other> = {
   gtar: { recurses: () => true, followsLinks: tableFollows("gtar"), namesFrom: tableNames("gtar"), valueProblem: tarRemote, fix: "drop -h/--dereference to store links as links" },
   bsdtar: { recurses: () => true, followsLinks: tableFollows("bsdtar"), namesFrom: tableNames("bsdtar"), fix: "drop -L/-h to store links as links" },
   tree: { recurses: () => true, followsLinks: tableFollows("tree"), namesFrom: tableNames("tree"), fix: "drop -l to list links without following them" },
-  cp: { recurses: given("cp", ["-r", "-R", "-a", "--recursive", "--archive"]), followsLinks: given("cp", ["-L", "--dereference"]), fix: "drop -L/--dereference to copy links as links" },
+  // macOS and FreeBSD cp read -r as -RL (src/shell/options.ts CP), so -r counts as following links in every reading.
+  cp: {
+    recurses: given("cp", ["-r", "-R", "-a", "--recursive", "--archive"]),
+    followsLinks: tableFollows("cp"),
+    fix: (args) => (mayHave("cp", args, ["-r"]) ? "use cp -R (or -a) instead of -r, which macOS cp reads as -RL and follows every link" : "drop -L/--dereference to copy links as links"),
+  },
   rsync: {
     recurses: given("rsync", ["-r", "-a", "--recursive", "--archive"]),
     followsLinks: given("rsync", ["-L", "-k", "-K", "--copy-links", "--copy-dirlinks", "--copy-unsafe-links", "--keep-dirlinks"]),
@@ -381,7 +399,7 @@ interface Reach {
   /** It follows the links inside a folder it is given (followsLinks: diff by default, ls -L, grep -R, zip ...): such a folder reaches anywhere. */
   follows: boolean;
   /** It reads the names of what it reads from a list Orchid does not see (zip -@, tar -T, an archive bsdtar reads): the option or operand, if so. */
-  namesFrom?: { what: string; archive: boolean };
+  namesFrom?: NamesFrom;
   /** An option its allowlist lacks (src/shell/options.ts), or a value Orchid cannot judge (an rsync merge rule): what to show. */
   unjudged?: string;
   /** What to change so it does not, for the refusal. */
@@ -398,7 +416,8 @@ function reachOf(words: string[]): Reach {
   const follows = ro?.followsLinks?.(args) ?? other?.followsLinks?.(args) ?? false;
   const namesFrom = other?.namesFrom?.(args);
   const unjudged = other ? unjudgedOption(name, args, other) : undefined;
-  return { program: words[0] ?? "", recursive, whole, follows, ...(namesFrom ? { namesFrom } : {}), ...(unjudged ? { unjudged } : {}), fix: ro?.followsFix ?? other?.fix };
+  const fix = ro?.followsFix ?? (typeof other?.fix === "function" ? other.fix(args) : other?.fix);
+  return { program: words[0] ?? "", recursive, whole, follows, ...(namesFrom ? { namesFrom } : {}), ...(unjudged ? { unjudged } : {}), fix };
 }
 
 /**
@@ -444,16 +463,26 @@ export interface PathHit {
   /**
    * `reach`: `judge` flagged it or it may lead anywhere; `glob`: past MATCH_CAP or DIR_CAP (or over a
    * folder Orchid cannot list); `braces`: past BRACE_CAP; `option`: an option of a configured program
-   * Orchid has not judged (round 8), reported only when nothing else is.
+   * Orchid has not judged (round 8), reported only when nothing else is; `archive`: tar extracting,
+   * listing or adding to an archive bsdtar may read as a list of names (round 10), which the owner
+   * is asked about, reported only when nothing else is.
    */
-  kind: "reach" | "glob" | "braces" | "option";
+  kind: "reach" | "glob" | "braces" | "option" | "archive";
   /**
    * For a hit that is not a path found to hold credentials (a folder a program follows the links in,
-   * a list of names Orchid cannot see), the whole refusal, which says it may reach them, never that
-   * it does (round 9).
+   * a list of names Orchid cannot see, a word read from a folder Orchid cannot follow), the whole
+   * refusal, which says it may reach them, never that it does (round 9), and never calls a word a
+   * path when the trouble is the folder (round 10).
    */
   sentence?: string;
 }
+
+/**
+ * The refusal for a relative word read from a folder Orchid cannot follow (round 10): it names the
+ * command, not the word, which may be no path at all (`git status`), and says how to keep the folder known.
+ */
+export const unknownFolderSentence = (command: string) =>
+  `it cannot tell which folder \`${command}\` runs in: a cd before it may have failed or been skipped (only && waits for the cd before it), or it went somewhere Orchid cannot follow. Join the cd and the command with &&, as in \`cd <folder> && ${command}\`, or use absolute paths.`;
 
 /**
  * The first path a command names that `judge` flags, or that reaches where Orchid cannot judge. Every
@@ -474,6 +503,10 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
   let hit: PathHit | undefined;
   // An option Orchid has not judged is reported only when no path is: a credential always reads as one.
   let unjudged: PathHit | undefined;
+  // tar reading an archive (round 10): asked about, so reported only when nothing refuses outright.
+  let archive: PathHit | undefined;
+  // The command being judged, as a refusal shows it.
+  let current = "";
   const found = (what: string, kind: PathHit["kind"] = "reach", sentence?: string) => {
     hit ??= { what, kind, ...(sentence ? { sentence } : {}) };
   };
@@ -502,7 +535,7 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
       if (win && driveRelativeWord(globUnescape(w))) continue;
       const shown = globUnescape(alt);
       if (dir === UNKNOWN && !absolute(w)) {
-        found(`${shown} (from a folder Orchid cannot follow)`);
+        found(`${shown} (from a folder Orchid cannot follow)`, "reach", unknownFolderSentence(current));
         continue;
       }
       // A bare name on Windows is the file Win32 makes of it: trailing dots and spaces dropped, a `:` stream its file.
@@ -534,6 +567,7 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
       command,
       cwd,
       (words, at, _depth, _dynamic, _patterns, sources) => {
+        current = words.join(" ").slice(0, 80);
         const reach = reachOf(words);
         const dirs = workingDirs(words, at.dir);
         const skip = patternWords(words);
@@ -564,23 +598,29 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
         }
         // After the words, so a path a list or archive names (`@in/netrclink`) is what a refusal shows.
         const list = reach.namesFrom;
-        if (list && !list.archive) {
+        // bsdtar reads an archive as an mtree spec when it is one, whose entries name files to read.
+        const tar = programName(words[0] ?? "") === "tar" ? " (`tar` may be bsdtar, as on macOS and Windows)" : "";
+        if (list?.kind === "list") {
           found(`${words[0]} ${list.what} (it reads the names of the files it reads from a list Orchid cannot see: name the files on the command line)`, "reach", `\`${words[0]} ${list.what}\` reads the names of the files it reads from a list Orchid cannot see, so it may reach anything, including the owner's credentials: name the files on the command line.`);
-        } else if (list) {
-          // bsdtar reads an archive as an mtree spec when it is one, whose entries name files to read.
-          const tar = programName(words[0] ?? "") === "tar" ? " (`tar` may be bsdtar, as on macOS and Windows)" : "";
+        } else if (list?.kind === "at") {
           found(
-            `${words[0]} ${list.what} (it reads an archive, which may be an mtree spec naming files to read)`,
+            `${words[0]} ${list.what} (bsdtar reads it as an archive, which may be an mtree spec naming files to read)`,
             "reach",
-            `\`${words[0]} ${list.what}\` reads an archive${tar}, and bsdtar reads an mtree spec as a list of files to read, so it may reach anything, including the owner's credentials. Orchid does not let a configured tar read an archive${programName(words[0] ?? "") === "tar" ? "; gtar, where GNU tar is installed under that name, may" : ""}.`,
+            `\`${words[0]} ${list.what}\`: bsdtar${tar} reads a word that starts with @ as an archive wherever it reads names, and an archive may be an mtree spec that lists files to read, so it may reach anything, including the owner's credentials. Orchid refuses any word that starts with @ in a tar command: name the files on the command line.`,
           );
+        } else if (list) {
+          archive ??= {
+            what: `${words[0]} ${list.what}`,
+            kind: "archive",
+            sentence: `\`${words[0]} ${list.what}\` needs the owner's yes: tar may read a list of names from the archive${tar}. bsdtar reads an archive that is an mtree spec as a list of files to read, which may be anywhere.`,
+          };
         }
         if (reach.unjudged) unjudged ??= { what: reach.unjudged, kind: "option" };
         // A recursive reader given no folder reads where it runs (`rg token`, `cd ~ && grep -2 token`),
         // and where an option moves it (`git -C ~ grep --no-index`): each such folder is judged.
         if (reach.recursive) {
           for (const dir of dirs) {
-            if (dir === UNKNOWN) found(`${words[0]} (in a folder Orchid cannot follow)`);
+            if (dir === UNKNOWN) found(`${words[0]} (in a folder Orchid cannot follow)`, "reach", unknownFolderSentence(current));
             else if (judge(everythingUnder(globEscape(dir)))) found(dir);
             if (reach.follows) follows(dir === UNKNOWN ? "." : dir, reach);
           }
@@ -590,6 +630,7 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
       () => undefined as unknown as true,
       0,
       (r, at) => {
+        current = `${r.op} ${r.target.text}`.slice(0, 80);
         judgeWord(at.dir, expandDirs(r.target.source ?? r.target.text), plain);
         return undefined;
       },
@@ -605,13 +646,13 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
     // The design rule: a check that cannot read a command never lets it through, and never throws.
     found(`the command (Orchid could not read it: ${(err as Error).message})`);
   }
-  return hit ?? unjudged;
+  return hit ?? unjudged ?? archive;
 }
 
 /** pathHitInCommand's word or path, for the checks that only need to know whether there is one. */
 export function pathInCommand(command: string, cwd: string, judge: (p: string) => string | undefined, options: { cdpath?: boolean } = {}): string | undefined {
   const hit = pathHitInCommand(command, cwd, judge, options);
-  return hit?.kind === "option" ? undefined : hit?.what;
+  return hit?.kind === "option" || hit?.kind === "archive" ? undefined : hit?.what;
 }
 
 /** Why a write into writeDeniedPaths is refused: `hit` is the folder it falls in. */
@@ -793,13 +834,15 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
   const cwd = context.cwd ?? place ?? ".";
   const allowedRead = [path.join(homedir(), ".local", "share", "orchid", "app")];
   const extra = config.agentSandbox?.extraDenyRead ?? [];
-  // Restricted mode: the agent's shell may carry the owner's own environment, CDPATH included (src/shell/walk.ts Where.cdpath).
-  const reading = { cdpath: context.restricted === true };
-  const secret = pathHitInCommand(command, cwd, credentialJudge(extra, undefined, allowedRead, context.env), reading);
+  // Every session starts without CDPATH, restricted ones too (src/supervisor/supervisor.ts; guarded by
+  // test/supervisor/session-env-cdpath.test.ts), and Claude Code's shell snapshot does not export it:
+  // a bare `cd src` is the folder src here in every mode (round 10). A command that names CDPATH is
+  // still read as maybe setting it (src/shell/walk.ts walkCommands).
+  const secret = pathHitInCommand(command, cwd, credentialJudge(extra, undefined, allowedRead, context.env));
   if (secret?.kind === "glob" || secret?.kind === "braces") return { allow: false, reason: overReason(secret.what, secret.kind) };
   if (secret?.kind === "reach" && secret.sentence) return { allow: false, reason: `Orchid denied this command: ${readable(secret.sentence)}` };
   if (secret?.kind === "reach") return { allow: false, reason: `Orchid denied this command: it names ${readable(secret.what)}, which holds or may reach the owner's credentials (a folder or pattern is judged by everything under it, and every word as a path from where the command runs). No agent reads them.` };
-  const denied = pathInCommand(command, cwd, (p) => writeDeniedPath(p, context.env), reading);
+  const denied = pathInCommand(command, cwd, (p) => writeDeniedPath(p, context.env));
   if (denied) return { allow: false, reason: WRITE_DENIED_REASON(readable(denied), writeDeniedPath(denied, context.env) ?? "", context.env) };
   const unplaced = unplacedInCommand(command, cwd);
   if (unplaced) return { allow: false, reason: `Orchid denied this command: ${unplaced} is a drive-relative path, resolved from that drive's own current folder, which Orchid cannot see. Git Bash reads an unquoted \\ as an escape (C:\\Users becomes C:Users): quote the path or write it with forward slashes.` };
@@ -807,6 +850,24 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
   // Restricted mode asks the owner, after the checks that refuse outright; otherwise it is refused.
   const unjudged = secret?.kind === "option" ? readable(secret.what) : undefined;
   if (unjudged && !(context.restricted && place)) return { allow: false, reason: `Orchid denied this command: it uses ${unjudged}. Use the options Orchid knows for it, or another way.` };
+  // tar extracting, listing or adding to an archive (round 10, the owner's decision): the owner is asked, in every mode.
+  const archive = secret?.kind === "archive" ? secret : undefined;
+  const archiveAsk = (): PermissionDecision =>
+    place
+      ? {
+          allow: false,
+          reason: readable(archive!.sentence!),
+          ask: {
+            kind: "unseen",
+            command,
+            what: "tar may read a list of names from the archive",
+            risk: "bsdtar (the tar on macOS and Windows) reads an archive that is an mtree spec as a list of files to read, which may be anywhere",
+            recommend: "Deny",
+            why: "Orchid cannot see what the archive lists. Allow it if you know where the archive came from.",
+            place,
+          },
+        }
+      : { allow: false, reason: `Orchid denied this command: ${readable(archive!.sentence!)}` };
   if (context.root && context.state) {
     const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state });
     if (d?.class === "never") return { allow: false, reason: `Orchid denied this command: ${d.problem}` };
@@ -834,6 +895,7 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
   if (context.restricted && place) {
     const t = restrictedTier(command, { place, cwd, allow: config.agentSandbox?.restricted.allow ?? [], hookCommand: config.hookCommand });
     if (t.tier === "never") return { allow: false, reason: `Orchid denied this command: ${t.problem}` };
+    if (archive) return archiveAsk();
     if (unjudged) {
       return {
         allow: false,
@@ -849,5 +911,6 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
       };
     }
   }
+  if (archive) return archiveAsk();
   return { allow: true };
 }

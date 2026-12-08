@@ -238,10 +238,12 @@ describe.skipIf(!posix)("the programs a configured list may run follow links as 
     check("bsdtar", ["cf", "out.tar", "d"], untar);
   });
 
-  it.skipIf(!onPath("cp"))("cp -r copies the link unless -L", () => {
-    check("cp", ["-r", "d", "out"], copied);
+  // -R, not -r: macOS and FreeBSD cp read -r as -RL, so Orchid counts -r as following links on every
+  // platform (round 10), which GNU cp here does not do.
+  it.skipIf(!onPath("cp"))("cp -R copies the link unless -L", () => {
+    check("cp", ["-R", "d", "out"], copied);
     check("cp", ["-a", "d", "out"], copied);
-    check("cp", ["-rL", "d", "out"], copied);
+    check("cp", ["-RL", "d", "out"], copied);
   });
 
   it.skipIf(!onPath("rsync"))("rsync skips or copies the link unless -L, -k or --copy-unsafe-links", () => {

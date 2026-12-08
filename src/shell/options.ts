@@ -32,6 +32,14 @@ import path from "node:path";
  * - tree takes a valued letter's value from the next word and keeps reading the bundle (`-Il x`
  *   is -I x and -l). A bundle with letters after a valued one is refused, except `-L<digits>`.
  *
+ * Round 10: where an option may stand differs by platform too. bsdtar stops reading options at the
+ * first operand (`bsdtar -cf o.tar src -X @a.md` reads the archive `@a.md`); GNU cp and rsync (popt)
+ * stop there under POSIXLY_CORRECT, as BSD cp and macOS's openrsync always do; GNU tar, zip and tree
+ * read an option wherever it stands. So each table says whether its program may stop (`positions`),
+ * and one that may is read both ways (readings). tar's old-style first word must be
+ * letters only (`czfh:o.tgz` is refused), and any word that starts with `@` in a tar or bsdtar
+ * command is an archive bsdtar reads (namesFromList).
+ *
  * THE RULE FOR EVERY ALLOWLIST: an option that makes the program start another program whose name or
  * command line it takes from its arguments, a file, an environment variable or a shell is never
  * allowed (zip -T/--test runs `unzip -tqq` through the shell with the archive's name in it, and
@@ -39,10 +47,16 @@ import path from "node:path";
  * --checkpoint-action, --info-script, --rsh-command, --rmt-command; bsdtar --use-compress-program;
  * rsync -e/--rsh, --rsync-path, and a remote `host:path` (it starts ssh); GNU tar -f `host:file`
  * (it starts rsh)). Each allowlist below was audited against it (round 9). The one kept exception is
- * the fixed compressor tar starts for -z, -j, -J, -Z and --zstd (gzip, bzip2, xz, ...), by name on
- * the agent's PATH, with arguments it chooses itself: `tar czf` is tar's common use, Orchid starts
- * agents with a PATH that has no relative or empty entries (src/supervisor/supervisor.ts
- * sessionPath), and a command that changes PATH is refused (src/authority/bash.ts).
+ * the fixed compressor tar starts for its compression options (GNU tar -z, -j, -J, -Z, -a by the
+ * archive's suffix, --gzip, --bzip2, --xz, --lzip, --lzma, --lzop, --zstd, --compress; bsdtar
+ * likewise and -y, --lz4, where libarchive was built without that library), by name on the agent's
+ * PATH, with arguments it chooses itself: `tar czf` is tar's common use. The PATH is not wholly
+ * Orchid's: it starts sessions with one that has no relative or empty entries
+ * (src/supervisor/supervisor.ts sessionPath), and a command that changes PATH is refused
+ * (src/authority/bash.ts), but Claude Code runs commands in a snapshot of the owner's shell, which
+ * re-exports the PATH their startup files build; one that adds `.` or `./node_modules/.bin` lets
+ * a file an agent wrote run as the compressor. `orchid doctor` warns about it (src/setup/doctor.ts
+ * agentPathCheck); the OS sandbox is what bounds such a program.
  */
 
 /** How one program reads its options. */
@@ -77,6 +91,14 @@ export interface OptionTable {
   namesFrom?: string[];
   /** bsdtar's: any archive it reads (x, t, r, u modes; an `@archive` operand) may be an mtree spec naming files to read. */
   readsArchives?: boolean;
+  /**
+   * Where it stops reading options (round 10): absent, it reads an option wherever it stands, up to
+   * `--` (GNU tar, zip, tree); `both`, it may stop at the first operand, every later word an operand,
+   * so it is read both ways: by platform or POSIXLY_CORRECT (GNU and BSD cp, rsync and openrsync,
+   * make), or always (bsdtar), where reading on as well keeps every refusal the permuting reading
+   * makes, since a check may only over-refuse.
+   */
+  positions?: "both";
   /**
    * The options Orchid has judged for this program, by canonical name (`-r`, `--recursive`; a
    * negated zip option as `-y-`). Absent: the program is not read by an allowlist.
@@ -230,6 +252,8 @@ const BSDTAR: OptionTable = {
   follows: ["-L", "-h", "--dereference"],
   namesFrom: ["-T", "-I", "--files-from"],
   readsArchives: true,
+  // libarchive's bsdtar stops at the first operand (`bsdtar -cf o.tar src -X @a.md` reads `@a.md`).
+  positions: "both",
   // Not: --use-compress-program, --options, --passphrase (opaque or run a command); -P/--insecure,
   // --chroot (write anywhere on extract); -T/-I/--files-from (names from a list); --lrzip, --grzip.
   allowed: [
@@ -260,9 +284,14 @@ const MAKE: OptionTable = {
     "--no-keep-going", "--touch", "--trace", "--version", "--print-directory", "--no-print-directory", "--warn-undefined-variables",
   ],
   abbreviate: true,
+  positions: "both",
 };
 
-/** GNU cp 9. */
+/**
+ * GNU cp 9, and BSD cp (macOS, FreeBSD) for -r: Apple's and FreeBSD's cp read `-r` as `-RL`, which
+ * follows every link (round 10); `-R`, `-a` (`-RpP` there, `-dR --preserve=all` in GNU) and `-RP`
+ * copy a link as a link in both.
+ */
 const CP: OptionTable = {
   valued: ["S", "t"],
   longValued: ["--sparse", "--suffix", "--target-directory", "--no-preserve"],
@@ -273,6 +302,8 @@ const CP: OptionTable = {
     "--verbose", "--keep-directory-symlink", "--one-file-system", "--help", "--version",
   ],
   abbreviate: true,
+  positions: "both",
+  follows: ["-L", "--dereference", "-r"],
   // Not: --copy-contents (reads devices and pipes as files), -Z/--context.
   allowed: [
     "-a", "-b", "-d", "-f", "-H", "-i", "-l", "-L", "-n", "-P", "-p", "-R", "-r", "-s", "-S", "-t", "-T", "-u", "-v", "-x",
@@ -320,6 +351,7 @@ const RSYNC: OptionTable = {
     "--blocking-io", "--ipv4", "--ipv6", "--daemon", "--no-detach", "--trust-sender",
   ],
   abbreviate: false,
+  positions: "both",
   namesFrom: ["--files-from"],
   allowed: [
     ..."vqarlLkKHpEXAogDtUNOJSnWxzucbdRihPmys80I".split("").map((c) => `-${c}`), "-f", "-T", "-B", "-@",
@@ -443,17 +475,32 @@ export interface Reading {
   operands: string[];
 }
 
-/** A command's options read by each table its program may be read by (optionTables): two for `tar`, one for the rest, none without a table. */
+/**
+ * A command's options read every way its program may read them: by each table it may be read by
+ * (optionTables: two for `tar`), and, for a table that may stop at the first operand (positions),
+ * stopping there, every later word an operand, as well as reading on (round 10). None without a table.
+ */
 export function readings(program: string, rawArgs: readonly string[]): Reading[] {
-  return optionTables(program).map((table) => ({ table, ...readBy(table, rawArgs) }));
+  return optionTables(program).flatMap((table) => {
+    const stops = table.positions === "both" ? [false, true] : [false];
+    return stops.map((stop) => ({ table, ...readBy(table, rawArgs, stop) }));
+  });
 }
 
-function readBy(table: OptionTable, rawArgs: readonly string[]): { options: ReadOption[]; operands: string[] } {
-  const args = normalizeArgs(table, rawArgs);
+function readBy(table: OptionTable, rawArgs: readonly string[], stop: boolean): { options: ReadOption[]; operands: string[] } {
   const options: ReadOption[] = [];
   const operands: string[] = [];
   // Once an option could not be placed, nothing after it is sure: it may have taken a value.
   let doubt = false;
+  // tar's old-style first word is a bundle of letters; anything else there (`czfh:o.tgz`) is not
+  // placed, and is refused (round 10).
+  const first = rawArgs[0];
+  const irregular = table.oldStyle === true && first !== undefined && first !== "" && !first.startsWith("-") && !/^[A-Za-z]+$/.test(first);
+  if (irregular) {
+    doubt = true;
+    options.push({ could: [first], sure: false });
+  }
+  const args = irregular ? rawArgs.slice(1) : normalizeArgs(table, rawArgs);
   let i = 0;
   const shortKnown = (o: string) => table.valued.includes(o) || (table.optional ?? []).includes(o) || (table.list ?? []).includes(o) || (table.flags ? table.flags.includes(o) : true);
   /** A long option, `--name` or `--name=value`: its value attached, or the next word when it takes one. */
@@ -530,6 +577,10 @@ function readBy(table: OptionTable, rawArgs: readonly string[]): { options: Read
       }
       continue;
     }
+    if (stop) {
+      operands.push(...args.slice(i));
+      break;
+    }
     operands.push(a);
   }
   return { options, operands };
@@ -552,18 +603,28 @@ const ARCHIVE_READS = ["-x", "-t", "-r", "-u", "--extract", "--list", "--append"
  * How a command may read the names of what it reads from a list Orchid does not see, by any reading
  * (round 9): an option in its table's namesFrom (tar -T, zip -@), or, for bsdtar's reading, any archive
  * it reads (an x, t, r or u mode, or an `@archive` operand), since an archive may be an mtree spec
- * whose entries name files to read (`contents=~/.netrc`). The option or operand, and which program
- * reads it so, for the refusal; undefined when none does.
+ * whose entries name files to read (`contents=~/.netrc`). The option or word, and which kind of list
+ * it is, for the refusal; undefined when none does:
+ * - `list`: an option that reads names from a list (tar -T, zip -@, rsync --files-from);
+ * - `at`: a word that starts with `@` anywhere in a tar or bsdtar command (round 10). bsdtar reads
+ *   one as an archive whenever it stands where bsdtar reads operands, and where that is depends on
+ *   the grammar (it stops at the first operand), so every such word counts;
+ * - `archive`: an x, t, r or u mode, where bsdtar reads the archive it is given.
  */
-export function namesFromList(program: string, args: readonly string[]): { what: string; archive: boolean } | undefined {
-  for (const read of readings(program, args)) {
+export function namesFromList(program: string, args: readonly string[]): { what: string; kind: "list" | "at" | "archive" } | undefined {
+  const all = readings(program, args);
+  for (const read of all) {
     const named = read.options.find((o) => o.could.some((c) => (read.table.namesFrom ?? []).includes(c)));
-    if (named) return { what: named.could.find((c) => (read.table.namesFrom ?? []).includes(c))!, archive: false };
+    if (named) return { what: named.could.find((c) => (read.table.namesFrom ?? []).includes(c))!, kind: "list" };
+  }
+  if (all.some((read) => read.table.readsArchives)) {
+    const at = args.find((w) => w.length > 1 && w.startsWith("@"));
+    if (at !== undefined) return { what: at, kind: "at" };
+  }
+  for (const read of all) {
     if (!read.table.readsArchives) continue;
     const mode = read.options.find((o) => o.could.some((c) => ARCHIVE_READS.includes(c)));
-    if (mode) return { what: mode.could.find((c) => ARCHIVE_READS.includes(c))!, archive: true };
-    const at = read.operands.find((w) => w.length > 1 && w.startsWith("@"));
-    if (at !== undefined) return { what: at, archive: true };
+    if (mode) return { what: mode.could.find((c) => ARCHIVE_READS.includes(c))!, kind: "archive" };
   }
   return undefined;
 }

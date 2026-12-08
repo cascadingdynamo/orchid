@@ -181,8 +181,8 @@ describe("options that move a program to another folder move its words too (#226
 });
 
 describe("the programs a configured list may run say whether they follow links (#226 round 6)", () => {
-  const follows = ["zip -r out.zip src", "zip out.zip src", "tar -chf out.tar src", "tar --dereference -cf out.tar src", "bsdtar -cLf out.tar src", "cp -rL src out", "cp -r --dereference src out", "rsync -rL src/ out/", "rsync -rk src/ out/", "rsync -rK src/ out/", "rsync -r --copy-links src/ out/", "rsync -r --copy-dirlinks src/ out/", "rsync -r --copy-unsafe-links src/ out/", "tree -l src"];
-  const stays = ["zip -ry out.zip src", "zip -r --symlinks out.zip src", "tar -cf out.tar src", "bsdtar -cf out.tar src", "cp -r src out", "cp -a src out", "rsync -r src/ out/", "rsync -a src/ out/", "tree src"];
+  const follows = ["zip -r out.zip src", "zip out.zip src", "tar -chf out.tar src", "tar --dereference -cf out.tar src", "bsdtar -cLf out.tar src", "cp -rL src out", "cp -r --dereference src out", "cp -r src out", "cp -R --dereference src out", "rsync -rL src/ out/", "rsync -rk src/ out/", "rsync -rK src/ out/", "rsync -r --copy-links src/ out/", "rsync -r --copy-dirlinks src/ out/", "rsync -r --copy-unsafe-links src/ out/", "tree -l src"];
+  const stays = ["zip -ry out.zip src", "zip -r --symlinks out.zip src", "tar -cf out.tar src", "bsdtar -cf out.tar src", "cp -R src out", "cp -a src out", "cp -RP src out", "rsync -r src/ out/", "rsync -a src/ out/", "tree src"];
 
   it("counts a folder given to one that follows links as reaching anywhere", () => {
     const place = linkedPlace();

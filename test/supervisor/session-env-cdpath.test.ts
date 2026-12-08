@@ -1,0 +1,72 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+/**
+ * Guard (#226 round 10): every agent session starts without CDPATH. The permission checks read a
+ * bare `cd src` as the folder src here (src/shell/walk.ts); CDPATH would send it to any folder it
+ * lists, where those checks cannot follow. So every environment Orchid builds for a session, the
+ * orchestrator's and each worker's, removes it. This reads the source, not one call: a new place
+ * that starts a session (#234's per-worker sessions, its shared `sessionEnv`) fails here until it
+ * removes CDPATH too.
+ */
+
+const SRC = path.join(__dirname, "..", "..", "src");
+
+function sources(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const p = path.join(dir, name);
+    return statSync(p).isDirectory() ? sources(p) : p.endsWith(".ts") ? [p] : [];
+  });
+}
+
+/** The text of the balanced (...) or {...} that opens at `open`. */
+function balanced(text: string, open: number): string {
+  const pairs: Record<string, string> = { "(": ")", "{": "}" };
+  const close = pairs[text[open]!]!;
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === text[open]) depth++;
+    else if (text[i] === close && --depth === 0) return text.slice(open, i + 1);
+  }
+  return text.slice(open);
+}
+
+const REMOVES = /\bCDPATH:\s*undefined\b/;
+
+describe("every agent session starts without CDPATH (#226 round 10)", () => {
+  const files = sources(SRC).map((file) => ({ file: path.relative(SRC, file), text: readFileSync(file, "utf8") }));
+
+  it("each session start removes it, in its own env or in the builder it calls", () => {
+    const builders = new Map<string, string>();
+    for (const { text } of files) {
+      for (const m of text.matchAll(/export function (\w*[Ee]nv\w*)\s*\(/g)) builders.set(m[1]!, balanced(text, text.indexOf("{", m.index! + m[0].length)));
+    }
+    let starts = 0;
+    for (const { file, text } of files) {
+      for (const m of text.matchAll(/\brunner\.start\(/g)) {
+        starts++;
+        const call = balanced(text, m.index! + m[0].length - 1);
+        const env = /\benv:\s*(\w+)\(/.exec(call);
+        const builder = env ? builders.get(env[1]!) : undefined;
+        expect(REMOVES.test(call) || (builder !== undefined && REMOVES.test(builder)), `${file}: a session started without removing CDPATH`).toBe(true);
+      }
+    }
+    // Not vacuous: the orchestrator's start is found.
+    expect(starts).toBeGreaterThan(0);
+  });
+
+  it("any environment that marks a session as supervised removes it too", () => {
+    for (const { file, text } of files) {
+      for (const m of text.matchAll(/ORCHID_SUPERVISED:\s*"1"/g)) {
+        // The object literal the marker sits in.
+        let open = m.index!;
+        for (let depth = 0; open > 0; open--) {
+          if (text[open] === "}") depth++;
+          else if (text[open] === "{" && depth-- === 0) break;
+        }
+        expect(REMOVES.test(balanced(text, open)), `${file}: a supervised session's env keeps CDPATH`).toBe(true);
+      }
+    }
+  });
+});
