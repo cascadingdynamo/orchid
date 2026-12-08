@@ -8,7 +8,7 @@ import { workerSocketPath } from "../daemon/rpc.js";
 import { copyOwnerSessionFiles, orchestratorPlace } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
 import { agentIdProblem } from "../ledger/ledger.js";
-import { claimReviewerSession, isBoundReviewer } from "../streams/blind-review.js";
+import { claimReviewerSession, isBoundReviewer, releaseReviewerSession } from "../streams/blind-review.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { writeHandoff } from "../streams/heal.js";
 import { AGENT_TAG_PATTERN } from "../orchestrator/prompt.js";
@@ -121,7 +121,17 @@ export class WorkerPool {
         if (busy)
             throw new Error(`${busy.id} is running in ${place}. One agent works in a place at a time: start ${agent.id} once ${busy.id} has finished.`);
         // The owner's local Claude Code settings (turned-off skills, local plugins) hold in a worker's place too (#265).
-        copyOwnerSessionFiles(root, place);
+        let owner;
+        try {
+            owner = copyOwnerSessionFiles(root, place);
+        }
+        catch (err) {
+            const reason = err.message;
+            ledger.logEvent("worker.refused", { agent: agent.id, place, reason }, "supervisor");
+            throw new Error(`Not starting ${agent.id}: ${reason}`);
+        }
+        if (owner.excludeSkipped)
+            ledger.logEvent("worker.git_exclude_skipped", { agent: agent.id, place, reason: owner.excludeSkipped }, "supervisor");
         const session = randomUUID();
         const socket = workerSocketPath(root, agent.id);
         const cache = sessionCacheDir(root, agent.id);
@@ -130,7 +140,8 @@ export class WorkerPool {
             throw new Error(`Not starting ${agent.id}: ${plan.reason}`);
         const r = { info: { agent: agent.id, type: type.type, session, place, sandbox: plan.mode === "sandboxed" ? "sandboxed" : "restricted", startedAt: new Date().toISOString() }, lastText: "", closing: false };
         // A blind reviewer's session is frozen once, here, from the session Orchid made: never one an agent picked.
-        if (kind === "bound-reviewer" && !claimReviewerSession(ledger, agent.id, session))
+        const claimed = kind === "bound-reviewer";
+        if (claimed && !claimReviewerSession(ledger, agent.id, session))
             throw new Error(`${agent.id} has run as a blind reviewer before. Register a fresh one with --review.`);
         // Reserved before the first wait: a second start for this agent, another editor for its stream
         // (activeEditor counts running agents) and another agent for its place are all refused meanwhile.
@@ -141,11 +152,18 @@ export class WorkerPool {
             const row = this.running.get(agent.id) === r ? ledger.getAgent(agent.id) : undefined;
             return row && row.session_id === session ? { role: "worker", session, agent: row.id, task: row.task_id ?? undefined } : undefined;
         };
+        // After every wait: a stop (stop, stopAll) may have closed this start meanwhile, and a later
+        // start of the same agent may hold its place in the pool. Then nothing more may start here.
+        const stillOurs = () => {
+            if (r.closing || this.running.get(agent.id) !== r)
+                throw new Error(`Orchid stopped while ${agent.id} was starting.`);
+        };
         try {
             if (this.o.serve) {
                 r.server = await this.o.serve(socket, bound);
                 r.info.socket = r.server.path;
             }
+            stillOurs();
             r.session = runner.start({
                 cwd: place,
                 sessionId: session,
@@ -172,17 +190,32 @@ export class WorkerPool {
             });
         }
         catch (err) {
-            this.running.delete(agent.id);
-            await r.server?.close();
-            // Nothing started: the row is as it was.
-            const now = ledger.getAgent(agent.id);
-            if (now?.session_id === session)
-                ledger.updateAgent(agent.id, { session_id: agent.session_id, status: agent.status }, "supervisor");
+            await this.abandonStart(r, agent, claimed);
             throw err;
         }
         ledger.logEvent("worker.started", { agent: agent.id, type: type.type, session, place, sandbox: r.info.sandbox }, "supervisor");
         void this.consume(r, r.session);
         return r.info;
+    }
+    /**
+     * Undo a start that never got its session: its place in the pool (only while it is still this
+     * start's), its socket, a blind reviewer's session claim, and the row's session and status as they
+     * were. A row someone moved on meanwhile (the supervisor marks stopped work paused) keeps its status.
+     */
+    async abandonStart(r, before, claimed) {
+        r.closing = true;
+        if (this.running.get(before.id) === r)
+            this.running.delete(before.id);
+        await r.server?.close();
+        const { ledger } = this.o.project;
+        if (!ledger.isOpen)
+            return;
+        const session = r.info.session;
+        if (claimed)
+            releaseReviewerSession(ledger, before.id, session);
+        const now = ledger.getAgent(before.id);
+        if (now?.session_id === session)
+            ledger.updateAgent(before.id, { session_id: before.session_id, ...(now.status === "running" ? { status: before.status } : {}) }, "supervisor");
     }
     /** Close one worker's session for Orchid's own reasons (a stop, a pause, a limit): not the worker's end. */
     async stop(agent) {
