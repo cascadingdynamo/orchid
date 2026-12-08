@@ -105,8 +105,33 @@ describe("the weekly health sweep", () => {
     const share = maintenanceShare(t.ledger, t.config, Date.now() + 3_600_000);
     expect(share.used).toBeCloseTo(0.25, 1);
     expect(share.limit).toBe(0);
-    expect(formatShare(share)).toMatch(/^Upkeep share: 2\d% of \d+ stream-hour\(s\) in maintenance streams\. Information only/);
+    expect(formatShare(share)).toMatch(/^Upkeep share: 2\d% of \d+ stream-hour\(s\) in maintenance streams, for: m\. Information only/);
     expect(formatShare({ ...share, limit: 0.2 })).toContain("; over your limit of 20%.");
+    t.p.close();
+  });
+
+  it("shows the upkeep share as a trend over earlier windows, with what the upkeep was for, and no limit blocks (#103 rule 4)", () => {
+    const t = setup();
+    const DAY = 86_400_000;
+    const now = Date.now();
+    const at = (id: string, from: number, to: number, status: "merged" | "open") =>
+      t.ledger.db.prepare("UPDATE streams SET created_at = ?, updated_at = ?, status = ? WHERE id = ?").run(new Date(from).toISOString(), new Date(to).toISOString(), status, id);
+    // Two weeks ago: half upkeep. This week: none, so the share falls.
+    t.ledger.addStream({ id: "deps", lane: MAINTENANCE_LANE, display_name: "Dependency updates" });
+    t.ledger.addStream({ id: "old", lane: "feature" });
+    t.ledger.addStream({ id: "new", lane: "feature" });
+    at("deps", now - 13 * DAY, now - 12 * DAY, "merged");
+    at("old", now - 13 * DAY, now - 12 * DAY, "merged");
+    at("new", now - 2 * DAY, now - DAY, "merged");
+    const share = maintenanceShare(t.ledger, { ...t.config, maintenance: { ...t.config.maintenance, share: 0.1 } }, now);
+    expect(share.used).toBe(0);
+    expect(share.earlier).toEqual([null, null, 0.5]);
+    const line = formatShare(share);
+    expect(line).toContain("earlier weeks, oldest first: -, -, 50%");
+    expect(line).toContain("Information only");
+    // What the upkeep went to is named in the window it happened in.
+    expect(maintenanceShare(t.ledger, t.config, now - 7 * DAY).for).toEqual(["Dependency updates"]);
+    expect(formatShare(maintenanceShare(t.ledger, t.config, now - 7 * DAY))).toContain("for: Dependency updates");
     t.p.close();
   });
 });
