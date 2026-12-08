@@ -177,7 +177,7 @@ export function machineChecks(o: DoctorOptions): Check[] {
     } catch {
       status = undefined;
     }
-    const p = status && authProblem(status, config?.allowApiBilling ?? false);
+    const p = status && authProblem(status, config?.allowApiBilling ?? false, o.env);
     // API billing: an API login, or an API key in the environment sessions start with (presence only, #142).
     const billing = status ? billingKind({ allowApiBilling: config?.allowApiBilling ?? false }, loginKind(status), o.env) : "subscription";
     out.push(
@@ -185,7 +185,7 @@ export function machineChecks(o: DoctorOptions): Check[] {
         ? { name: "Claude login", level: "fail", blocking: true, detail: "could not read `claude auth status`", fix: "Run `claude` once and log in with your Claude account." }
         : p
           ? { name: "Claude login", level: "fail", blocking: true, detail: p }
-          : { name: "Claude login", level: "ok", detail: `${status.authMethod ?? "logged in"} (${billing === "api" ? "API billing" : "your subscription"})` },
+          : { name: "Claude login", level: "ok", detail: status.loggedIn ? `${status.authMethod ?? "logged in"} (${billing === "api" ? "API billing" : "your subscription"})` : "not logged in; sessions use the API key in the environment (API billing)" },
     );
     if (status && !p && billing === "api" && config) out.push(apiBudgetCheck(config));
   }

@@ -387,14 +387,15 @@ export class Supervisor {
       if (this.accountProblem) return stop(this.accountProblem);
     }
     // A turn the ledger refused waits in the pending file: fold it in now if the ledger takes it, and count it either way.
-    let folded: { accountError?: Error } = {};
+    let folded: { accountError?: Error; apiHeldForAccount?: boolean } = {};
     try {
       folded = foldPendingSpend({ ledger: this.ledger, account: this.account, root: this.options.project.paths.root, pending: this.pendingSpend });
     } catch {
       // Still pending: counted below.
     }
-    // As at a turn end: with an account budget, an account total that misses spend is no count.
-    if (folded.accountError && b.accountMonthlyUsd !== undefined) return stop(`the account total could not be updated (${folded.accountError.message})`);
+    // As at a turn end: with an account budget, an account API total that lacks API spend is no count.
+    // Held subscription spend the account refuses does not stop API work: it never counts toward an API budget.
+    if (folded.apiHeldForAccount && b.accountMonthlyUsd !== undefined) return stop(`the account total could not be updated (${folded.accountError!.message})`);
     const pending = pendingSpent(this.pendingSpend, period, "api");
     const pendingForAccount = pendingSpent(this.pendingSpend, period, "api", "account");
     // Fail closed: spend that cannot be counted is treated as over the budget.
@@ -819,10 +820,11 @@ export class Supervisor {
     if (event.costUsd !== undefined && this.sessionId) {
       const billing = this.options.billing ?? "subscription";
       const r = recordSpend({ ledger: this.ledger, account: this.account, root: this.options.project.paths.root, sessionId: this.sessionId, cost: event.costUsd, last: this.spendSeen, now: this.now(), billing, pending: this.pendingSpend });
-      if (r.accountError && billing === "api") {
-        // With an account budget the total is now wrong: stop. Without one, only the record misses this turn.
-        if (this.apiBudget.accountMonthlyUsd !== undefined) throw new Error(`the account total could not be updated: ${r.accountError.message}`);
-        this.alertOnce("account-spend", `Orchid could not add this turn's API spend to the account total (${r.accountError.message}). This project's budget still applies.`);
+      if (r.apiHeldForAccount && billing === "api") {
+        // With an account budget, the account's API total is short until the pending spend reaches it: stop.
+        // Without one, only that total is late; the ledger, which this project's budget reads, has the spend.
+        if (this.apiBudget.accountMonthlyUsd !== undefined) throw new Error(`the account total could not be updated: ${r.accountError!.message}`);
+        this.alertOnce("account-spend", `The account total couldn't be updated (${r.accountError!.message}); Orchid will add this spend once it can. This project's budget still applies.`);
       }
     }
     const reply = this.replying && this.replyText.trim() ? this.replyText.trim() : undefined;
