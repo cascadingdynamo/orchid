@@ -7,6 +7,7 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import { getGoal, listGoals, NEXT_RELEASE } from "../../src/direction/goals.js";
 import { foundBy, precision, precisionBadge, servesOf } from "../../src/direction/record.js";
 import { whyLine } from "../../src/direction/serves.js";
+import type { CiSource } from "../../src/github/ci.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { MemoryNotifier } from "../../src/discord/notify.js";
@@ -119,117 +120,179 @@ describe("every task names what it serves", () => {
     const r = l.startRun({ task_id: input.task_id, stream_id: input.stream_id, kind: input.kind ?? "test", command: input.command ?? "npm test", cwd: ".", commit_sha: input.sha ?? "1a2b3c4d5e6f", clean: input.clean ?? true, ...(input.log === false ? {} : { log_path: "/tmp/run.log" }) });
     return l.finishRun(r.id, input.exit ?? 1, 10).id;
   };
-  const failed = (id: number) => `\`npm test\` failed on 1a2b3c4 (run #${id})`;
 
-  it("admits a follow-up to planned work only with proof of a failure in its parent's own work, for the accepted goal the parent serves (#286 D2)", async () => {
+  /** Stream `id` on branch orchid/<id>, with one commit of its own made off main; returns that commit. */
+  const streamWithCommit = async (repo: string, id: string, file = `${id}.txt`) => {
+    git(repo, "checkout", "-q", "-b", `orchid/${id}`);
+    writeFileSync(path.join(repo, file), `${id}\n`);
+    git(repo, "add", file);
+    git(repo, "commit", "-q", "-m", id);
+    const sha = git(repo, "rev-parse", "HEAD");
+    git(repo, "checkout", "-q", "main");
+    expect((await orchid(repo, ["stream", "open", id, "--branch", `orchid/${id}`])).code).toBe(0);
+    return sha;
+  };
+  /** A forge whose checks on any commit came back with `conclusion`, as GitHub reports them (head_sha included). */
+  const forge = (conclusion: string, reports?: string): CiSource => ({ checkRuns: async (sha) => [{ name: "test", status: "completed", conclusion, sha: reports ?? sha }] });
+  /** `orchid ci sync` against `source`; returns the ci run it recorded, if any. */
+  const ciSync = async (repo: string, argv: string[], env: NodeJS.ProcessEnv, source: CiSource = forge("failure")) => {
+    const newest = () => {
+      const l = ledgerOf(repo);
+      const r = l.listRuns({ limit: 100_000 }).at(-1);
+      l.close();
+      return r;
+    };
+    const before = newest()?.id ?? 0;
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runCli(["ci", "sync", ...argv], { cwd: repo, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t), ci: source });
+    const last = newest();
+    const run = last && last.id > before && last.kind === "ci" ? last : undefined;
+    return { code, out: out.join("\n"), err: err.join("\n"), run };
+  };
+  const ciFailed = (sha: string, id: number) => `CI failed on ${sha.slice(0, 7)} (run #${id})`;
+
+  /** A repo with goal M3, roadmap task P1 working in stream s1 (one commit of its own), and the agent on P1. */
+  const parentInStream = async () => {
     const repo = repoWithRoadmap();
     await orchid(repo, ["goal", "set", "M3"]);
     await orchid(repo, ["task", "add", "P1", "Parser", "--ref", "Parser"], AGENT);
-    await orchid(repo, ["task", "add", "Q1", "Exporter", "--ref", "Parser"], AGENT);
-    const l0 = ledgerOf(repo);
-    const own = failedRun(l0, { task_id: "P1" });
-    const other = failedRun(l0, { task_id: "Q1" });
-    l0.close();
-    const on = { ...AGENT, ORCHID_TASK_ID: "P1" };
-    const fixed = await orchid(repo, ["task", "add", "F1", "Parser rejects empty input", "--serves", `bug:run:${own}`], on);
-    expect(fixed.err).toContain(`F1 is planned work for the goal "M3": it fixes a failure in P1's work (${failed(own)}). The owner gets a notice and can drop it.`);
+    const sha = await streamWithCommit(repo, "s1");
+    const l = ledgerOf(repo);
+    l.updateTask("P1", { stream_id: "s1" });
+    l.close();
+    return { repo, sha, on: { ...AGENT, ORCHID_TASK_ID: "P1" } };
+  };
+
+  it("admits a follow-up to planned work only with proof of a failure in its parent's own work, for the accepted goal the parent serves (#286 D2)", async () => {
+    const { repo, sha, on } = await parentInStream();
+    const red = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!;
+    const fixed = await orchid(repo, ["task", "add", "F1", "Parser rejects empty input", "--serves", `bug:run:${red.id}`], on);
+    expect(fixed.err).toContain(`F1 is planned work for the goal "M3": it fixes a failure in P1's work (${ciFailed(sha, red.id)}). The owner gets a notice and can drop it.`);
     // --lane fix is the agent's own word: without proof it waits for Promote, whatever goal it cites.
     await orchid(repo, ["task", "add", "F2", "Parser edge cases", "--serves", "goal:M3", "--lane", "fix"], on);
-    // A failure from another task's run is not proof about the parent's work.
-    await orchid(repo, ["task", "add", "F3", "Exporter crash", "--serves", `bug:run:${other}`, "--lane", "fix"], on);
     // Proof, but not a plain fix: a spike still waits.
-    await orchid(repo, ["task", "add", "F4", "Try a faster parser", "--serves", `bug:run:${own}`, "--kind", "spike"], on);
+    await orchid(repo, ["task", "add", "F4", "Try a faster parser", "--serves", `bug:run:${red.id}`, "--kind", "spike"], on);
     const l = ledgerOf(repo);
     expect(l.getTask("F1")).toMatchObject({ status: "planned", milestone: "M3", parent: "P1" });
-    expect(servesOf(l, "F1")).toMatchObject({ kind: "bug", ref: `run:${own}` });
+    expect(servesOf(l, "F1")).toMatchObject({ kind: "bug", ref: `run:${red.id}` });
     expect(existsSync(path.join(repo, ".orchid", "plans", "F1.md"))).toBe(true);
-    expect(l.listEvents({ kind: "task.admitted" }).map((e) => e.payload)).toEqual([{ task: "F1", goal: "M3", parent: "P1", evidence: failed(own) }]);
-    for (const id of ["F2", "F3", "F4"]) expect(l.getTask(id)).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
+    expect(l.listEvents({ kind: "task.admitted" }).map((e) => e.payload)).toEqual([{ task: "F1", goal: "M3", parent: "P1", evidence: ciFailed(sha, red.id) }]);
+    for (const id of ["F2", "F4"]) expect(l.getTask(id)).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
     l.close();
   });
 
-  it("admits only a failure the agent could not have made up: a configured or Orchid-made check, on a clean tree, not flaky (#286 D2)", async () => {
-    const repo = repoWithRoadmap();
+  it("admits no run from the agent's own shell, configured or not; only CI Orchid read from the forge (#286 D2, #317)", async () => {
+    const { repo, sha, on } = await parentInStream();
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ release: { checks: ["npm run lint"] } }));
-    await orchid(repo, ["goal", "set", "M3"]);
-    await orchid(repo, ["task", "add", "P1", "Parser", "--ref", "Parser"], AGENT);
-    const on = { ...AGENT, ORCHID_TASK_ID: "P1" };
     const l0 = ledgerOf(repo);
-    // The reviewer's probe, as `orchid run test -- false` records it: a command the agent chose, that can only fail.
-    const made = { id: failedRun(l0, { task_id: "P1", command: "false" }) };
-    const configured = failedRun(l0, { task_id: "P1" });
-    const lint = failedRun(l0, { task_id: "P1", kind: "lint", command: "npm run lint" });
-    const ci = failedRun(l0, { task_id: "P1", kind: "ci", command: "github checks on 1a2b3c4d5e", log: false });
-    const fakeCi = failedRun(l0, { task_id: "P1", kind: "ci", command: "github checks on 1a2b3c4d5e" });
-    const dirty = failedRun(l0, { task_id: "P1", clean: false });
-    const flaky = failedRun(l0, { task_id: "P1", sha: "ffff0000aaaa" });
-    l0.finishRun(l0.startRun({ task_id: "P1", kind: "test", command: "npm test", cwd: ".", commit_sha: "ffff0000aaaa", clean: true }).id, 0, 10);
-    const withArgs = failedRun(l0, { task_id: "P1", command: "npm test -- --bail-on-purpose" });
+    const local = {
+      // The reviewer's probes: a command the agent chose; the configured checks, which its shell can
+      // make fail (an environment variable, an ignored file, an old checkout); a hang-up's 129.
+      chosen: failedRun(l0, { task_id: "P1", stream_id: "s1", command: "false", sha }),
+      configured: failedRun(l0, { task_id: "P1", stream_id: "s1", sha }),
+      lint: failedRun(l0, { task_id: "P1", stream_id: "s1", kind: "lint", command: "npm run lint", sha }),
+      hungUp: failedRun(l0, { task_id: "P1", stream_id: "s1", exit: 129, sha }),
+      // Shaped like a forge run, but recorded without Orchid reading the forge.
+      ciShaped: failedRun(l0, { task_id: "P1", stream_id: "s1", kind: "ci", command: `github checks on ${sha.slice(0, 10)}`, log: false, sha }),
+      // orchid check: Orchid's code, but over files the agent wrote.
+      check: failedRun(l0, { task_id: "P1", stream_id: "s1", kind: "check", command: "orchid check", log: false, sha }),
+    };
     l0.close();
-    const add = (id: string, run: number) => orchid(repo, ["task", "add", id, "Add a brand new plugin marketplace", "--serves", `bug:run:${run}`], on);
-    await add("A1", made.id);
-    await add("A2", configured);
-    await add("A3", lint);
-    await add("A4", ci);
-    await add("A5", fakeCi);
-    await add("A6", dirty);
-    await add("A7", flaky);
-    await add("A8", withArgs);
+    for (const [name, id] of Object.entries(local)) {
+      const r = await orchid(repo, ["task", "add", `L-${name}`, "Add a brand new plugin marketplace", "--serves", `bug:run:${id}`], on);
+      expect(r.err, name).toMatch(/waits in Next release until the owner promotes it/);
+    }
+    const red = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!;
+    await orchid(repo, ["task", "add", "C1", "Fix the red CI", "--serves", `bug:run:${red.id}`], on);
     const l = ledgerOf(repo);
-    for (const id of ["A2", "A3", "A4"]) expect(l.getTask(id), id).toMatchObject({ status: "planned", milestone: "M3" });
-    for (const id of ["A1", "A5", "A6", "A7", "A8"]) expect(l.getTask(id), id).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
-    expect(l.listEvents({ kind: "task.admitted" }).map((e) => e.payload.evidence)).toEqual([
-      failed(configured),
-      `\`npm run lint\` failed on 1a2b3c4 (run #${lint})`,
-      `CI failed on 1a2b3c4 (run #${ci})`,
-    ]);
+    for (const name of Object.keys(local)) expect(l.getTask(`L-${name}`), name).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
+    expect(l.getTask("C1")).toMatchObject({ status: "planned", milestone: "M3" });
     l.close();
+  });
+
+  it("admits forge CI only on the parent stream's own commits: not main's, another stream's, or recorded under another stream (#286 D2, #317)", async () => {
+    const { repo, sha, on } = await parentInStream();
+    const other = await streamWithCommit(repo, "s2");
+    const mainSha = git(repo, "rev-parse", "main");
+    // `ci sync --sha <any red sha>`: an old commit already on main, and a commit only in another stream.
+    const onMain = (await ciSync(repo, ["--stream", "s1", "--sha", mainSha], on)).run!;
+    const elsewhere = (await ciSync(repo, ["--stream", "s1", "--sha", other], on)).run!;
+    // The parent's own commit, but synced under stream s2 (the run's stream is not the parent's).
+    const underS2 = (await ciSync(repo, ["--stream", "s2", "--sha", sha], AGENT)).run!;
+    expect(underS2.stream_id).toBe("s2");
+    // A red run that later passed on the same commit is flaky.
+    const flakyRed = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!;
+    await ciSync(repo, ["--stream", "s1", "--sha", sha], on, forge("success"));
+    for (const [id, run] of [["G1", onMain], ["G2", elsewhere], ["G3", underS2], ["G4", flakyRed]] as const) {
+      await orchid(repo, ["task", "add", id, "Fix it", "--serves", `bug:run:${run.id}`], on);
+    }
+    const l = ledgerOf(repo);
+    for (const id of ["G1", "G2", "G3", "G4"]) expect(l.getTask(id), id).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
+    l.close();
+  });
+
+  it("ci sync asks the forge about a full commit it resolved, records the forge's commit, and records nothing when the forge reports another (#317)", async () => {
+    const { repo, sha, on } = await parentInStream();
+    const short = await ciSync(repo, ["--stream", "s1", "--sha", "orchid/s1"], on);
+    expect(short.run).toMatchObject({ commit_sha: sha, stream_id: "s1", task_id: "P1", clean: 1, exit_code: 1 });
+    const l = ledgerOf(repo);
+    const before = l.listRuns({ limit: 100 }).length;
+    l.close();
+    const lied = await ciSync(repo, ["--stream", "s1", "--sha", git(repo, "rev-parse", "main")], on, forge("failure", "f".repeat(40)));
+    expect(lied.code).not.toBe(0);
+    expect(lied.err).toMatch(/The forge reported checks on ffffffffff, not .*; nothing recorded/);
+    const unknown = await ciSync(repo, ["--stream", "s1", "--sha", "abc123"], on);
+    expect(unknown.err).toMatch(/"abc123" is not a commit Orchid can find here; give the full commit id/);
+    const l2 = ledgerOf(repo);
+    expect(l2.listRuns({ limit: 100 }).length).toBe(before);
+    l2.close();
   });
 
   it("admits a bug class only through a hit from a run that proves the failure (#286 D2)", async () => {
-    const repo = repoWithRoadmap();
-    await orchid(repo, ["goal", "set", "M3"]);
-    await orchid(repo, ["task", "add", "P1", "Parser", "--ref", "Parser"], AGENT);
+    const { repo, sha, on } = await parentInStream();
+    const red = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!;
     const l0 = ledgerOf(repo);
     const config = { ...DEFAULT_CONFIG };
     const hit = (run: number | undefined, text: string, extra: { source?: string } = {}) =>
       recordBug(l0, config, { text: `Error: ${text}\n    at parse (src/parse.ts:1:1)`, kind: "test", source: extra.source ?? "orchid-run", task_id: "P1", run_id: run, report: !run }) as { bug: { id: number } };
-    const adHoc = hit(failedRun(l0, { task_id: "P1", command: "node -e 'throw 1'" }), "ad hoc");
+    const adHoc = hit(failedRun(l0, { task_id: "P1", stream_id: "s1", command: "node -e 'throw 1'", sha }), "ad hoc");
+    const configured = hit(failedRun(l0, { task_id: "P1", stream_id: "s1", sha }), "configured npm test");
     const reported = hit(undefined, "owner saw it", { source: "cli" });
-    const real = hit(failedRun(l0, { task_id: "P1" }), "real failure");
+    const real = hit(red.id, "real failure");
     l0.close();
-    const on = { ...AGENT, ORCHID_TASK_ID: "P1" };
     await orchid(repo, ["task", "add", "B1", "Fix ad hoc", "--serves", `bug:bug#${adHoc.bug.id}`], on);
     await orchid(repo, ["task", "add", "B2", "Fix reported", "--serves", `bug:bug#${reported.bug.id}`], on);
+    await orchid(repo, ["task", "add", "B4", "Fix configured", "--serves", `bug:bug#${configured.bug.id}`], on);
     const ok = await orchid(repo, ["task", "add", "B3", "Fix real", "--serves", `bug:bug#${real.bug.id}`], on);
     const l = ledgerOf(repo);
     expect(l.getTask("B3")).toMatchObject({ status: "planned", milestone: "M3" });
-    expect(ok.err).toMatch(new RegExp(`\\(bug #${real.bug.id}, 1 hit: \`npm test\` failed on 1a2b3c4 \\(run #\\d+\\)\\)`));
-    for (const id of ["B1", "B2"]) expect(l.getTask(id), id).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
+    expect(ok.err).toContain(`(bug #${real.bug.id}, 1 hit: ${ciFailed(sha, red.id)})`);
+    for (const id of ["B1", "B2", "B4"]) expect(l.getTask(id), id).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
     l.close();
   });
 
   it("admits proof from the parent's stream, but not for a parent outside an accepted goal or done in a stream that has landed (#286 D2)", async () => {
-    const repo = repoWithRoadmap();
-    await orchid(repo, ["goal", "set", "M3"]);
-    await orchid(repo, ["task", "add", "P1", "Parser", "--ref", "Parser"], AGENT);
+    const { repo, sha, on } = await parentInStream();
     await orchid(repo, ["task", "add", "P2", "Lexer", "--ref", "Parser"], AGENT);
     await orchid(repo, ["task", "add", "P3", "Tidy", "--serves", "bug:looks wrong", "--repro", "x", "--observed", "y"], AGENT);
+    const s2 = await streamWithCommit(repo, "s2");
+    const s3 = await streamWithCommit(repo, "s3");
     const l0 = ledgerOf(repo);
-    l0.addStream({ id: "s1", status: "open" });
-    l0.addStream({ id: "s2", status: "merged" });
-    l0.updateTask("P1", { stream_id: "s1", status: "done" });
+    l0.updateTask("P1", { status: "done" });
     l0.updateTask("P2", { stream_id: "s2", status: "done" });
-    const s1 = failedRun(l0, { stream_id: "s1" });
-    const s2 = failedRun(l0, { task_id: "P2", stream_id: "s2" });
-    const p3 = failedRun(l0, { task_id: "P3" });
+    l0.updateStream("s2", { status: "merged" });
+    l0.updateTask("P3", { stream_id: "s3" });
     l0.close();
+    const r1 = (await ciSync(repo, ["--stream", "s1", "--sha", sha], AGENT)).run!;
+    const r2 = (await ciSync(repo, ["--stream", "s2", "--sha", s2], AGENT)).run!;
+    const r3 = (await ciSync(repo, ["--stream", "s3", "--sha", s3], AGENT)).run!;
     // P1 is done, but its stream has not landed: the fix finishes that stream's approved work.
-    await orchid(repo, ["task", "add", "F1", "Stream test fails", "--serves", `bug:run:${s1}`], { ...AGENT, ORCHID_TASK_ID: "P1" });
+    await orchid(repo, ["task", "add", "F1", "Stream test fails", "--serves", `bug:run:${r1.id}`], on);
     // P2's stream has merged: a fix now is new work, so it waits.
-    await orchid(repo, ["task", "add", "F2", "Lexer bug", "--serves", `bug:run:${s2}`], { ...AGENT, ORCHID_TASK_ID: "P2" });
+    await orchid(repo, ["task", "add", "F2", "Lexer bug", "--serves", `bug:run:${r2.id}`], { ...AGENT, ORCHID_TASK_ID: "P2" });
     // P3 serves no accepted goal: nothing to admit it under.
-    await orchid(repo, ["task", "add", "F3", "Tidy bug", "--serves", `bug:run:${p3}`], { ...AGENT, ORCHID_TASK_ID: "P3" });
+    await orchid(repo, ["task", "add", "F3", "Tidy bug", "--serves", `bug:run:${r3.id}`], { ...AGENT, ORCHID_TASK_ID: "P3" });
     const l = ledgerOf(repo);
     expect(l.getTask("F1")).toMatchObject({ status: "planned", milestone: "M3" });
     for (const id of ["F2", "F3"]) expect(l.getTask(id)).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
@@ -237,21 +300,17 @@ describe("every task names what it serves", () => {
   });
 
   it("an admitted follow-up's notice needs no answer and offers only Drop (#286 D2)", async () => {
-    const repo = repoWithRoadmap();
-    await orchid(repo, ["goal", "set", "M3"]);
-    await orchid(repo, ["task", "add", "P1", "Parser", "--ref", "Parser"], AGENT);
-    const l0 = ledgerOf(repo);
-    const run = failedRun(l0, { task_id: "P1" });
-    l0.close();
+    const { repo, sha, on } = await parentInStream();
+    const run = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!.id;
     const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
     const client = new FakeChatClient({ inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity" }, ["tasks"]);
     const bot = new ControlBot(client, { ownerId: OWNER, project, notifier: new MemoryNotifier(), pollMs: 0 });
     try {
       await bot.start();
-      await orchid(repo, ["task", "add", "F1", "Parser rejects empty input", "--serves", `bug:run:${run}`], { ...AGENT, ORCHID_TASK_ID: "P1" });
+      await orchid(repo, ["task", "add", "F1", "Parser rejects empty input", "--serves", `bug:run:${run}`], on);
       await bot.sync();
       const notice = client.inChannel("inbox").find((m) => m.content.startsWith("**Added: F1**"))!;
-      expect(notice.content).toContain(`Fixes a failure in P1's work (${failed(run)}). Planned work for the goal "M3", which P1 serves. Nothing to answer; Drop removes it.`);
+      expect(notice.content).toContain(`Fixes a failure in P1's work (${ciFailed(sha, run)}). Planned work for the goal "M3", which P1 serves. Nothing to answer; Drop removes it.`);
       expect(notice.buttons!.map((b) => b.label)).toEqual(["Drop"]);
       expect(project.ledger.listQuestions("open")).toEqual([]);
       await client.press(notice.id, "t:F1:drop", OWNER);

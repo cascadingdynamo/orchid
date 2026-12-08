@@ -55,18 +55,30 @@ already delegated. So `--ref` roadmap work for a release goal keeps starting pla
 tasks an agent adds start planned](2026-12-04-roadmap-tasks-an-agent-adds-start-planned.md)),
 and so does a follow-up that fixes a proven failure in its parent's own approved work. All of
 these must hold (`admissionFor` in src/direction/serves.ts): it serves a recorded failure
-(`bug:run:<id>`, or `bug:bug#<n>` through a hit from such a run) that the agent could not have
-made up (`provesFailure`): Orchid ran it itself (a `ci` run read from the forge, or `orchid
-check`), or it ran one of the project's configured checks (a `release.checks` command, or a test
-kind command exactly as configured, such as `npm test`); on a clean tree at a known commit; and
-not flaky. That failure belongs to the parent task or the parent's stream; the parent serves a release goal the owner
-accepted; the parent is not done, or is done in a stream that has not merged or been dropped; and
-it is kind normal. It then goes in the parent's goal. Citing a parent alone is not enough (the
+(`bug:run:<id>`, or `bug:bug#<n>` through a hit from such a run) that proves a failure in the
+parent's stream by the one evidence rule (`failureEvidence` in src/direction/evidence.ts, which
+bug proof for every other task uses too); the parent serves a release goal the owner accepted and
+has a stream; the parent is not done, or is done in a stream that has not merged or been dropped;
+and it is kind normal. It then goes in the parent's goal. Citing a parent alone is not enough (the
 owner's refinement), and neither is the agent's own word: the first version trusted `--lane fix`,
 which an agent sets itself, and was changed after review. The second version took any failed
-run as proof, so `orchid run test -- false` admitted "Add a brand new plugin marketplace"; a
-command the agent picks, a dirty tree, a flaky run and a bug hit with no such run no longer count.
-The notice and the CLI line name the evidence, such as "`npm test` failed on 1a2b3c4 (run #42)". A follow-up without such proof, for
+run as proof, so `orchid run test -- false` admitted "Add a brand new plugin marketplace". The
+third accepted a configured check (`npm test`) on a clean tree, but its exit code still comes
+from the agent's own shell through the daemon's exec RPC: a hang-up reads as 129, an environment
+variable or a broken ignored file can force the failure, a hand-written socket client can send
+its own exit, and an old commit can be checked out first; and `orchid ci sync --sha` recorded
+any red commit the agent named.
+
+So (amended 2026-12-08 after review, #317 class 5, #314) a run proves a failure only when the
+agent could not have produced it: forge CI that Orchid fetched itself. `orchid ci sync` resolves
+the commit to a full id, asks the forge, refuses when the forge reports checks on another commit,
+and marks the run as read from the forge; only that call site sets the mark. The run's stream must
+be the parent's, and its commit must be in that stream's branch and not on the default branch. It
+must not be flaky. A local run, configured or not, proves nothing: such a follow-up waits in the
+inbox, which is the safe default. A failure Orchid reproduces in a context it controls (the
+verifier, or an Orchid-run check in a clean checkout with Orchid's own environment) would also
+count; that waits for the verifier to reproduce failures. A guard test keeps every admission and
+bug-proof path on the one rule. The notice and the CLI line name the evidence, such as "CI failed on 1a2b3c4 (run #42)". A follow-up without such proof, for
 another goal, a feature, a spike, a foundation, unrelated upkeep or a scope expansion still waits
 for Promote. An admitted follow-up logs `task.admitted` and posts a notice in #inbox that needs no
 answer and keeps a Drop button; the follow-up cap still applies.

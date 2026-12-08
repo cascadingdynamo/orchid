@@ -15,6 +15,18 @@ import { SPEC_TEMPLATE, type TaskKind } from "./spec.js";
 export const DRAFT_MARKER = "<!-- draft:";
 const DRAFT_LINE = `${DRAFT_MARKER} Orchid wrote this from the roadmap. Check each section, set the risk, then delete this line. -->`;
 
+/** The high-risk definition the plan template carries, as a comment under ## Risk. */
+const highRiskComment = () => `<!-- ${HIGH_RISK_MEANS} -->`;
+
+/**
+ * The template's own comments, exactly as Orchid writes them: the draft line and the high-risk
+ * definition. The plan digest leaves out only these (#286 D3); any other comment is plan text.
+ * A function, not a constant: gates.ts and spec.ts import each other's modules.
+ */
+export function templateComments(): string[] {
+  return [DRAFT_LINE, highRiskComment()];
+}
+
 export function isDraft(text: string): boolean {
   return text.includes(DRAFT_MARKER);
 }
@@ -109,7 +121,7 @@ export function draftPlanText(task: Task, roadmap?: string, kind: TaskKind = "no
     "",
     "## Risk",
     "medium. This is Orchid's guess: change it if the task is riskier or safer, and say why.",
-    `<!-- ${HIGH_RISK_MEANS} -->`,
+    highRiskComment(),
     "",
     "## Test plan",
     ...(tests.length ? tests.map((t) => `- ${t}`) : []),

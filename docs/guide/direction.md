@@ -106,10 +106,16 @@ in #inbox, or `orchid task promote`).
 The exception: a follow-up that fixes a proven failure in its parent's own work goes straight to
 planned work for the parent's goal. It must serve a recorded failure, `bug:run:<id>` (a run that
 failed) or `bug:bug#<n>` (a bug class with a hit from such a run), from the parent task or its
-stream. The run must be one an agent could not have made up: Orchid's own (CI read from GitHub,
-or `orchid check`) or one of your configured checks (a `release.checks` command, or the test
-kind's command exactly as configured, such as `npm test`), on a clean tree, and not flaky. A
-command the agent picked, such as `orchid run test -- false`, does not count. The
+stream. The run must be red CI Orchid read from the forge itself (`orchid ci sync`, which
+asks the forge about a full commit and records the commit the forge reports), recorded under the
+parent's stream, on a commit in that stream's branch and not already on the default branch, and
+not flaky (the same checks on that commit did not also pass). A run in an agent's own shell never
+counts, not even your configured `npm test`: the agent controls that shell (its environment, its
+ignored files, which commit is checked out, and the exit code it reports back), so it could make
+the run fail. Such a follow-up waits in the inbox and you decide. A failure Orchid reproduces
+itself, in a checkout and environment it controls, would count too; that waits for the verifier
+to reproduce failures. One rule decides all of this, for admission and for bug proof alike
+(`src/direction/evidence.ts`). The
 parent must serve a release goal you accepted, and must not be done unless its stream is still
 open. You approved the goal and the parent's work, so fixing what failed in it is inside that
 approval. #inbox gets a notice that needs no answer, naming the failure ("`npm test` failed on
@@ -122,12 +128,13 @@ gathers too many.
 ## The evidence rule
 
 A problem Orchid finds (an agent, the sweep, a gate, a review) becomes a task only with a
-reproduced failure attached: `bug:run:<id>` (an `orchid run` that failed), `bug:bug#<n>` (a
-bug class with real hits from runs or CI, not an agent's own `orchid bug` reports). A typed
-`--repro "<command>" --observed "<the wrong result>"` is a claim, not proof: the task waits in
-the inbox under Next release until the failure is recorded with `orchid run` or the verifier
-reproduces it. Without any of these it is recorded as a note: it shows in the weekly report and
-nowhere else.
+recorded failure attached: `bug:run:<id>` (a run that failed), `bug:bug#<n>` (a bug class with
+real hits from runs or CI, not an agent's own `orchid bug` reports), or a typed `--repro
+"<command>" --observed "<the wrong result>"`. Without any of these it is recorded as a note: it
+shows in the weekly report and nowhere else. Only a failure an agent could not have produced
+proves the bug, by the same rule as above: red CI Orchid read from the forge on the stream's own
+commits. Anything else, a typed command and output or a run in an agent's shell, is a claim: the
+task waits in the inbox under Next release and you decide.
 
 ## Why this, why now, and Not now
 

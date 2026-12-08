@@ -39,18 +39,26 @@ the owner was asked. Landing then needs no new yes: the plan approval covers it 
 departs materially from the plan, risk or authority. That means the plan reads differently from
 when the owner was asked, a gate on the task was forced past after the yes, or no approval is on
 record. What counts as the plan (`planDigest` in src/ledger/spec.ts) is read so that only a
-material change departs from it. HTML comments are left out: they carry the template's guidance
-(the high-risk definition), so rewording that asks nothing. Each section counts as its heading and
+material change departs from it. The template's own comments are left out, exactly as Orchid
+writes them (the draft line and the high-risk definition, `templateComments` in
+src/ledger/plans.ts), so deleting them asks nothing; any other comment, or a reworded one, is plan
+text, so nothing can hide in a comment. Each section counts as its heading and
 its text with whitespace collapsed across the section, so re-wrapping a paragraph is the same
 plan; sections are compared as a set, so moving one is too, while renaming, adding or removing one
 (a `### Test plan` inside Scope, say) is not. Under ## Files a line that only names a path is left
 out, so adding or removing a file to touch is not a departure on its own; prose there counts.
-Under ## Test plan a bare command (one backticked command, or an `orchid run ... -- <command>` line
-with nothing after it) may be added without a departure, since more tests never widen the scope;
-removing or editing an approved line, command or prose, departs, and so does added prose,
-backticked or not. (Amended after review, twice: the first version left Files and Test plan out
-entirely, so scope written there slipped past the approval; the second counted every Test plan
-line and every re-wrapped line, so adding a test or reflowing a paragraph asked the owner again.)
+Under ## Test plan a line may be added without a departure only when it adds one of the
+project's configured test commands (`isConfiguredTestLine`): a `release.checks` entry or a
+pattern of the test job kind (the default patterns, such as `npm test` and `pytest`, count), with
+or without arguments, or `orchid run test|check -- <such a command>`; backticked or not; with no
+shell operator (`&&`, `||`, `;`, `|`, `>`, `<`, `$(`, a backtick) and no `VAR=` prefix. Anything
+else departs, a command the project never configured included. Removing or editing an approved
+line, command or prose, departs. (Amended after review, three times: the first version left Files
+and Test plan out entirely, so scope written there slipped past the approval; the second counted
+every Test plan line and every re-wrapped line, so adding a test or reflowing a paragraph asked
+the owner again; the third let any backticked lowercase command through, `` `npm test && curl
+... | sh` `` and `` `CI=1 ...` `` included, and dropped every HTML comment, so scope could hide
+in one.)
 Only then does landing ask, once per head commit, naming what departed. The adversarial review,
 the evidence on the final commit, the protected-file question and the release question are
 unchanged.

@@ -8,7 +8,7 @@ import { actorRuns, trace } from "../actors/index.js";
 import { cleanupMerged, ledgerRecorder, type TidyReport } from "../git/branches.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
-import { planDeparture } from "../ledger/spec.js";
+import { planDeparture, type ProjectChecks } from "../ledger/spec.js";
 import type { OrchidConfig } from "../config.js";
 import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStreamPr, prLinks, prRequired, remoteOf, streamTasks, syncBase, type MergeEnv, type MergeOutcome } from "./merge.js";
 import { awaitingMerge } from "./next.js";
@@ -46,8 +46,8 @@ const approvalKey = (stream: string) => `land.approval:${stream}`;
  * asked once per head commit (a new push needs a new yes), naming what departed. Undefined when
  * approved, else the reason the merge waits, with the question it waits on.
  */
-export function ownerHold(ledger: Ledger, stream: string, pr: { number: number; url: string; headSha: string; base: string }, risky: Task[]): { hold?: string; question?: number } {
-  const departed = risky.flatMap((t) => planDeparture(ledger, t) ?? []);
+export function ownerHold(ledger: Ledger, checks: ProjectChecks, stream: string, pr: { number: number; url: string; headSha: string; base: string }, risky: Task[]): { hold?: string; question?: number } {
+  const departed = risky.flatMap((t) => planDeparture(ledger, checks, t) ?? []);
   if (!departed.length) {
     if (ledger.getSetting(approvalKey(stream)) !== JSON.stringify({ covered: pr.headSha })) {
       ledger.setSetting(approvalKey(stream), JSON.stringify({ covered: pr.headSha }));
@@ -183,7 +183,7 @@ export async function landStream(env: LandEnv, stream: string, o: { owner?: bool
       }
     }
     if (!risky.length) return undefined;
-    const held = ownerHold(env.ledger, stream, pr, risky);
+    const held = ownerHold(env.ledger, env.config, stream, pr, risky);
     asked = held.question;
     return held.hold;
   });

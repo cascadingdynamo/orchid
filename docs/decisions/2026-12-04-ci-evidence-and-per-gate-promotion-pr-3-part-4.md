@@ -23,6 +23,13 @@ status: active
   or absent checks record nothing. A changed verdict adds a row; the same verdict does not.
   `checks.requiredKinds: ["ci"]` makes the done gate wait for green CI. A ci run also
   counts as the test evidence, since CI runs the tests on that exact commit.
+  Amended 2026-12-08 (#317): `--sha` is resolved to a full commit id before the forge is asked,
+  and nothing is recorded when the forge reports checks on another commit. With `--stream`
+  naming another stream, the run counts for that stream's task at hand, never the caller's; an
+  agent may name only its own task. The run is marked as read from the forge, which is what
+  lets it prove a failure ([Plan from the owner's intent](2026-12-08-plan-from-the-owners-intent.md)).
+  `orchid check` follows the same stream rule, and a check against another `--base` counts for
+  no task.
 - **Repeated failures across streams** were already merged by part 1: a bug's fingerprint
   is the same whichever stream hits it, so hits from different streams count toward one
   bug, and the root-cause task is one inbox item.
