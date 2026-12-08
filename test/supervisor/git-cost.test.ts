@@ -1,6 +1,6 @@
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { addStreamWorktree } from "../../src/git/admin.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
@@ -57,6 +57,21 @@ async function gitsOf(fn: () => unknown): Promise<string[]> {
   return started().map((argv) => argv.filter((a, i) => a !== "-c" && argv[i - 1] !== "-c").join(" "));
 }
 
+/**
+ * The caches trust no stamp whose newest mtime is within two seconds of now (coarse-timestamp
+ * filesystems, src/backup/stamp-cache.ts), and a test writes everything within that. The clock is
+ * moved a minute ahead (Date only; it keeps running), so what a bound counts does not depend on how
+ * fast the host runs: the files the test wrote are then old enough to trust.
+ */
+function clockAhead(): void {
+  vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+  vi.setSystemTime(Date.now() + 60_000);
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 function setup(config: Partial<OrchidConfig> = {}, supported = true) {
   const repo = tempRepo();
   // As `orchid init` leaves it: the ledger's writes are not work to snapshot.
@@ -73,6 +88,7 @@ function setup(config: Partial<OrchidConfig> = {}, supported = true) {
 describe("git processes per session launch and per judged command (#284, #193)", () => {
   it("a judged command snapshots every place with two git each, and the commit check reads fresh", async () => {
     useTrace();
+    clockAhead();
     const t = setup();
     await t.supervisor.start();
     const places = ["s1", "s2"].map((n) => addStreamWorktree(t.repo, n, `feat/${n}`, "refs/heads/main"));
@@ -86,6 +102,11 @@ describe("git processes per session launch and per judged command (#284, #193)",
     expect(worker.filter((c) => c.endsWith("rev-parse --verify -q HEAD^{commit}"))).toHaveLength(1);
     const orchestrator = await gitsOf(() => ask("Bash", { command: "ls" }, {}));
     expect(orchestrator.length, orchestrator.join("\n")).toBeLessThanOrEqual(2 * 3 + 3);
+    // Once the indexes have settled, an unchanged place is one git (ls-files): no add, no write-tree,
+    // on every git version (racily clean entries made git 2.56 rewrite the index on each add).
+    const steady = await gitsOf(() => ask("Bash", { command: "ls" }, { agentId: "sub-0" }));
+    expect(steady.length, steady.join("\n")).toBeLessThanOrEqual(3 + 3);
+    expect(steady.filter((c) => / add -A | write-tree$|^git write-tree/.test(c))).toEqual([]);
     // A change is seen through every cache: a new file in one place is stored, a commit's tip saved.
     writeFileSync(path.join(places[1]!, "new.md"), "x\n");
     git(places[0]!, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "moved");
@@ -97,6 +118,7 @@ describe("git processes per session launch and per judged command (#284, #193)",
 
   it("a relaunch remakes the orchestrator's place with no git for unchanged tips", async () => {
     useTrace();
+    clockAhead();
     const t = setup();
     await t.supervisor.start();
     ["s1", "s2"].forEach((n) => addStreamWorktree(t.repo, n, `feat/${n}`, "refs/heads/main"));
@@ -115,6 +137,7 @@ describe("git processes per session launch and per judged command (#284, #193)",
 
   it("restricted mode: a command in the main checkout (#193)", async () => {
     useTrace();
+    clockAhead();
     const t = setup({ agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false, restricted: { allow: ["npm test"] } } }, false);
     await t.supervisor.start();
     const ask = t.runner.current!.options.canUseTool!;

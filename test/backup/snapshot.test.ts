@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { backupNow, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
-import { addWorktree, bashPath, git, tempRepo } from "../helpers.js";
+import { backupDir, backupNow, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
+import { addWorktree, bashPath, git, tempDir, tempRepo } from "../helpers.js";
 
 describe("worktree snapshots (the layer that does not depend on reading the command)", () => {
   it("brings back an uncommitted file deleted by node -e, which no command check can see", () => {
@@ -155,5 +155,86 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     expect(again.stored).toBe(true);
     restoreFiles(repo, again.commit, path.join(path.dirname(repo), "w10-restored"));
     expect(readFileSync(path.join(path.dirname(repo), "w10-restored", "x"), "utf8")).toBe("x\n");
+  });
+
+  // Racily clean entries (a file's mtime in the index's own second, or later) make `add` rewrite
+  // the index on every run (seen on git 2.56); an unchanged worktree must leave it alone, so the
+  // cached tree holds.
+  it("leaves an unchanged worktree's snapshot index alone, even with racily clean files", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w11");
+    writeFileSync(path.join(wt, "a.txt"), "a\n");
+    const future = new Date(Date.now() + 60_000);
+    utimesSync(path.join(wt, "a.txt"), future, future);
+    snapshotWorktree(repo, wt);
+    snapshotWorktree(repo, wt);
+    const index = path.join(backupDir(repo), "orchid-index", "w11");
+    const before = statSync(index);
+    expect(snapshotWorktree(repo, wt)!.stored).toBe(false);
+    const after = statSync(index);
+    expect([after.ino, after.mtimeMs, after.size]).toEqual([before.ino, before.mtimeMs, before.size]);
+    // A change is still seen.
+    writeFileSync(path.join(wt, "a.txt"), "b\n");
+    utimesSync(path.join(wt, "a.txt"), future, future);
+    expect(snapshotWorktree(repo, wt)!.stored).toBe(true);
+  });
+
+  // Another process's `add` between write-tree and the cache's stamp must not tie the new index to
+  // the old tree (#312 review): the next snapshot would then hide the change.
+  it.skipIf(process.platform === "win32")("stores a change written into the index while write-tree ran", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w12");
+    // Files older than the index, so no racily clean entry makes `add` rewrite it by chance.
+    const backdate = (s: number) => ["README.md", "work.txt"].forEach((f) => utimesSync(path.join(wt, f), new Date(Date.now() - s * 1000), new Date(Date.now() - s * 1000)));
+    writeFileSync(path.join(wt, "work.txt"), "original\n");
+    backdate(120);
+    snapshotWorktree(repo, wt);
+    writeFileSync(path.join(wt, "work.txt"), "edit one\n");
+    backdate(90);
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const bin = tempDir();
+    const trigger = path.join(bin, "trigger");
+    writeFileSync(
+      path.join(bin, "git"),
+      `#!/bin/sh
+case " $* " in *" write-tree"*) if [ -f "${trigger}" ]; then rm -f "${trigger}"; "${realGit}" "$@"; rc=$?; echo "changed by agent" > "$GIT_WORK_TREE/work.txt"; touch -d "@$(( $(date +%s) - 30 ))" "$GIT_WORK_TREE/work.txt"; "${realGit}" add -A -- . ':(exclude).git'; exit $rc; fi;; esac
+exec "${realGit}" "$@"
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(trigger, "");
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${saved}`;
+    try {
+      snapshotWorktree(repo, wt);
+    } finally {
+      process.env.PATH = saved;
+    }
+    expect(existsSync(trigger)).toBe(false);
+    snapshotWorktree(repo, wt);
+    const latest = latestSnapshot(repo, "w12")!;
+    expect(git(repo, "--git-dir", backupDir(repo), "show", `${latest.commit}:work.txt`)).toBe("changed by agent");
+  });
+
+  // The tips listing is cached against the ref files; for a repository whose .git is a file (a
+  // separate git dir, a linked worktree) those are found through it, or nothing is cached.
+  it("sees new tips of a repository whose .git is a file: a separate git dir and a linked worktree", () => {
+    const base = tempDir();
+    const sep = path.join(base, "proj");
+    git(base, "init", "-q", "-b", "main", "--separate-git-dir", path.join(base, "sep.git"), sep);
+    const commit = (dir: string, m: string) => git(dir, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", m);
+    commit(sep, "one");
+    expect(Object.keys(currentTips(sep))).toEqual(["refs/heads/main"]);
+    commit(sep, "two");
+    git(sep, "branch", "newbranch");
+    expect(currentTips(sep)).toEqual({ "refs/heads/main": git(sep, "rev-parse", "HEAD"), "refs/heads/newbranch": git(sep, "rev-parse", "HEAD") });
+    // A linked worktree as the root: its refs live in the main repository's git folder.
+    const repo = tempRepo();
+    const linked = addWorktree(repo, "w13");
+    const first = currentTips(linked);
+    expect(first["refs/heads/feat/w13"]).toBeDefined();
+    git(repo, "branch", "made-in-main");
+    commit(linked, "moved");
+    expect(currentTips(linked)).toMatchObject({ "refs/heads/made-in-main": git(repo, "rev-parse", "main"), "refs/heads/feat/w13": git(linked, "rev-parse", "HEAD") });
   });
 });
