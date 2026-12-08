@@ -35,17 +35,39 @@ const NETWORK_GIT = new Set(["push", "fetch", "pull", "ls-remote", "clone"]);
  * environment, so the token is never in an argument or a config file. It answers only `get`.
  */
 export const GIT_CREDENTIAL_HELPER = `!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=$${GITHUB_TOKEN_VAR}"; }; f`;
+/** Whether `url` is GitHub over https, exactly: https://github.com on the default port. */
+export function isGitHubHttps(url) {
+    if (!url)
+        return false;
+    try {
+        const u = new URL(url);
+        return u.protocol === "https:" && u.hostname === "github.com" && u.port === "";
+    }
+    catch {
+        return false;
+    }
+}
 /**
- * What git running `subcommand` needs added to `env` to push and fetch over https with Orchid's
- * token: the helper above as command-line config (after any the environment already has, and
- * after an empty value that clears the owner's own helpers for github.com, so no wider login is
- * used or stored), and the token itself. Nothing without a token, or for git that stays local.
+ * What git running `args` (from its subcommand on) needs added to `env` to push and fetch over
+ * https with Orchid's token: the helper above as command-line config (after any the environment
+ * already has, and after an empty value that clears the owner's own helpers for github.com, so no
+ * wider login is used or stored), and the token itself. Only for a subcommand that talks to a
+ * remote, and only when the remote it names leads to https://github.com, as `remoteUrl` resolves
+ * it (git's own answer, insteadOf and the push URL applied): an ssh remote, another host or a
+ * local path gets nothing, and so does git that names no remote. Nothing without a token. Only
+ * src/git/daemon-git.ts calls this (a test checks).
  */
-export function gitCredentialEnv(subcommand, env) {
+export function gitCredentialEnv(args, env, remoteUrl) {
+    const [subcommand, ...rest] = args;
     if (!subcommand || !NETWORK_GIT.has(subcommand))
+        return {};
+    const remote = rest.find((a) => !a.startsWith("-"));
+    if (!remote)
         return {};
     const token = githubToken(env);
     if (!token)
+        return {};
+    if (!isGitHubHttps(remoteUrl(remote, subcommand === "push")))
         return {};
     const base = Number(env.GIT_CONFIG_COUNT) || 0;
     const key = "credential.https://github.com.helper";
