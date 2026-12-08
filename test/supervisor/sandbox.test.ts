@@ -36,6 +36,23 @@ describe("the agent sandbox in the supervisor", () => {
     await t.supervisor.stop();
   });
 
+  it("tells the agent and the owner when the sandbox, not a missing file, made a command fail (#264)", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    const hidden = path.join(homedir(), ".claude", "plugins", "data", "probe", "p.py");
+    const said = s.bashResult(`python3 ${hidden}`, `python3: can't open file '${hidden}': [Errno 2] No such file or directory`, "sub-1");
+    expect(said).toContain(`${hidden} may exist`);
+    expect(said).toContain(path.join(homedir(), ".claude"));
+    expect(t.ledger.eventsSince(0, "sandbox.hidden_read").at(-1)!.payload).toMatchObject({ path: hidden, agent: "sub-1" });
+    // Once per hidden folder in #alerts; every time to the agent that hit it.
+    expect(s.bashResult(`cat ${hidden}`, `cat: ${hidden}: No such file or directory`)).toContain("may exist");
+    expect(t.alerts.filter((a) => a.includes("hides"))).toHaveLength(1);
+    // A file that is really missing says nothing.
+    expect(s.bashResult("cat /nonexistent/x", "cat: /nonexistent/x: No such file or directory")).toBeUndefined();
+    await t.supervisor.stop();
+  });
+
   it("refuses to start agents when the sandbox is missing and required, with one alert naming the install commands", async () => {
     const t = setup({}, false);
     await t.supervisor.start();

@@ -4,6 +4,7 @@ import path from "node:path";
 import { agentSocketPath } from "../daemon/rpc.js";
 import { orchestratorPlace, SESSION_FILES, worktreesRoot } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
+import { enabledPluginDirs } from "../skills/skills.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
 import { appMenuDirs, orchidPrivateDirs, orchidStateDirs, orchidStateFiles } from "../setup/user-paths.js";
 import { orchidEnvFile } from "../setup/env.js";
@@ -330,6 +331,52 @@ export interface PlanInput {
   places?: string[];
   /** One agent session's own sandbox (#106): see SessionSandbox. */
   session?: SessionSandbox;
+  /**
+   * Plugin folders the session reports loading (its init message, #266). The enabled plugins in
+   * installed_plugins.json are added either way; skillReadPaths keeps only plugin code.
+   */
+  plugins?: string[];
+}
+
+/** The folders under ~/.claude/plugins that hold plugin code; the rest (data/, the plugin lists) stays hidden. */
+const PLUGIN_CODE = ["cache", "marketplaces", "synced"];
+
+/**
+ * What commands may read inside Claude Code's hidden folder, read-only (#264): ~/.claude/skills and
+ * the folders of the plugins the session loads, so a skill's bundled scripts run. A plugin folder
+ * counts only strictly inside one of PLUGIN_CODE, judged where it really leads (the sandbox binds a
+ * link's target), so no entry can show transcripts, credentials, plugin data or anything outside.
+ */
+export function skillReadPaths(root: string, home: string, plugins: string[] = []): string[] {
+  const claude = path.join(home, ".claude");
+  const real = tryReal;
+  const claudeReal = real(claude);
+  if (!claudeReal) return [];
+  const inside = (p: string, dir: string) => p.startsWith(dir + path.sep);
+  const out: string[] = [];
+  const skills = path.join(claude, "skills");
+  if (real(skills) === path.join(claudeReal, "skills")) out.push(skills);
+  const areas = PLUGIN_CODE.map((a) => path.join(claudeReal, "plugins", a));
+  for (const dir of [...enabledPluginDirs(root, home), ...plugins]) {
+    const at = real(path.resolve(dir));
+    if (at && areas.some((a) => inside(at, a))) out.push(at);
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * Whether a failed command's "No such file" was the sandbox hiding a path, not a missing file (#264):
+ * the first path in the command or its output that a denied folder covers and no allowed read does.
+ */
+export function hiddenRead(command: string, output: string, fs: { denyRead: string[]; allowRead: string[] }, home = os.homedir()): { path: string; folder: string } | undefined {
+  if (!/No such file|cannot access|can't open|not found|does not exist/i.test(output)) return undefined;
+  const under = (p: string, dir: string) => p === dir || p.startsWith(dir + path.sep);
+  for (const word of `${command}\n${output}`.match(/(?<![\w.\-/~$])(?:~(?=\/)|\/)[^\s'"`:;,()<>|&]+/g) ?? []) {
+    const p = path.resolve(word.startsWith("~") ? path.join(home, word.slice(1)) : word);
+    const folder = fs.denyRead.find((d) => under(p, d));
+    if (folder && !fs.allowRead.some((a) => under(p, a))) return { path: p, folder };
+  }
+  return undefined;
 }
 
 /**
@@ -411,7 +458,8 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   const run = session ? [path.join(root, ".orchid", "run")] : [];
   const denyRead = [...credentialPaths(planEnv, home), ...private_, ...siblings, ...sockets, ...run, ...input.config.extraDenyRead.map(expand)];
   // Claude Code sources its shell snapshot from ~/.claude before each command.
-  const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...(session ? [session.socket] : [])];
+  // Skills' and plugins' own folders, read-only, so a skill's bundled scripts run (#264).
+  const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...skillReadPaths(root, home, input.plugins), ...(session ? [session.socket] : [])];
   return {
     mode: "sandboxed",
     env,

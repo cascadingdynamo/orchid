@@ -72,7 +72,35 @@ function sessionHooks(options: StartOptions): Partial<Record<HookEvent, HookCall
       },
     ];
   }
+  const afterBash = options.afterBash;
+  if (afterBash) {
+    // A failing command fires PostToolUseFailure (its error text), one that exits 0 fires PostToolUse.
+    const after = (event: "PostToolUse" | "PostToolUseFailure"): HookCallbackMatcher[] => [
+      {
+        matcher: "Bash",
+        hooks: [
+          async (input) => {
+            if ((input.hook_event_name !== "PostToolUse" && input.hook_event_name !== "PostToolUseFailure") || input.tool_name !== "Bash") return { continue: true };
+            const command = String((input.tool_input as { command?: unknown } | undefined)?.command ?? "");
+            const output = input.hook_event_name === "PostToolUse" ? bashOutput(input.tool_response) : input.error;
+            const note = afterBash(command, output, { agentId: input.agent_id });
+            return note ? { continue: true, hookSpecificOutput: { hookEventName: event, additionalContext: note } } : { continue: true };
+          },
+        ],
+      },
+    ];
+    hooks.PostToolUse = after("PostToolUse");
+    hooks.PostToolUseFailure = after("PostToolUseFailure");
+  }
   return hooks;
+}
+
+/** A Bash result's text: its stdout and stderr when it has them (Claude Code's shape), else the value as JSON. */
+function bashOutput(response: unknown): string {
+  if (typeof response === "string") return response;
+  const r = response as { stdout?: unknown; stderr?: unknown } | undefined;
+  if (r && (typeof r.stdout === "string" || typeof r.stderr === "string")) return [r.stdout, r.stderr].filter((x) => typeof x === "string").join("\n");
+  return JSON.stringify(response ?? "");
 }
 
 class SdkSession implements OrchestratorSession {

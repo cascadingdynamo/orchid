@@ -1,7 +1,7 @@
 import { everyTick, isClosedDbError, type Tick } from "../db/ticks.js";
 import { orchestratorPlace } from "../git/admin.js";
 import { readdirSync } from "node:fs";
-import { sandboxPlan } from "../authority/sandbox.js";
+import { hiddenRead, sandboxPlan } from "../authority/sandbox.js";
 import { baseOf as baseOfCfg, remoteOf as remoteOfCfg } from "../streams/landed.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import { agentGitEnv } from "../git/safe.js";
@@ -677,6 +677,7 @@ export class Supervisor {
       settingSources: ["user", "project", "local"],
       canUseTool: this.sessionPermissions({ role: "orchestrator" }),
       onSkill: (name, ctx) => this.skillStarted(ctx.agentId ?? "orchestrator", name),
+      afterBash: (command, output, ctx) => this.sandboxHid(command, output, ctx.agentId),
     });
     this.session = session;
     this.sessionId = id;
@@ -742,6 +743,20 @@ export class Supervisor {
       }
       return { allow: false, message: skill ? `While running the ${skill} skill: ${d.reason}` : d.reason };
     };
+  }
+
+  /**
+   * A command failed on a path the sandbox hides (#264): the agent hears that the file may exist, and
+   * the owner's log records it, with one alert per hidden folder. Without this a skill's hidden script
+   * reads as "not installed".
+   */
+  private sandboxHid(command: string, output: string, agentId: string | undefined): string | undefined {
+    const fs = this.sandboxPlan?.mode === "sandboxed" ? this.sandboxPlan.settings?.filesystem : undefined;
+    const hit = fs ? hiddenRead(command, output, fs) : undefined;
+    if (!hit) return undefined;
+    this.ledger.logEvent("sandbox.hidden_read", { path: hit.path, folder: hit.folder, agent: agentId ?? "orchestrator" }, "supervisor");
+    this.alertOnce(`hidden:${hit.folder}`, `An agent's command could not read ${hit.path}: the agent sandbox hides ${hit.folder} from commands, so it looked missing. The agent was told.`);
+    return `Orchid: ${hit.path} may exist. The agent sandbox hides ${hit.folder} from commands, so it reads as missing. Do not report it as missing or not installed; tell the owner if your task needs it.`;
   }
 
   /** A session (or one of its subagents) started a skill: its commands get skillBash, and a refusal names the skill. */

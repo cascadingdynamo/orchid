@@ -53,7 +53,9 @@ The settings are built in `src/authority/sandbox.ts`:
     dashboard's link file (`~/.config/orchid`, and `$XDG_CONFIG_HOME/orchid` or
     `%APPDATA%\orchid` when set);
   - `~/.claude` (every session's transcripts and your settings), apart from the shell snapshots
-    Claude Code itself needs;
+    Claude Code itself needs, and, read-only, `~/.claude/skills` and the folders of the plugins the
+    session loads (only inside `plugins/cache`, `plugins/marketplaces` or `plugins/synced`), so
+    skills' bundled scripts run. Plugin data, the plugin lists and every other part stay hidden;
   - Orchid's machine state (`~/.local/state/orchid`, and `$XDG_STATE_HOME/orchid` or
     `%LOCALAPPDATA%\orchid` when set: the job queue, the account database with every project's
     usage and spend, update requests). When `ORCHID_ACCOUNT_DB` or `ORCHID_JOBS_DB` puts a database
@@ -63,7 +65,9 @@ The settings are built in `src/authority/sandbox.ts`:
   - your `agentSandbox.extraDenyRead` paths.
 
   Inside the sandbox, a folder whose reads are refused is replaced by an empty throwaway one, so a
-  write there seems to work but never reaches the real folder.
+  write there seems to work but never reaches the real folder. A command that fails with "No such file" on
+  a path in a hidden folder gets a note that the sandbox hid it, and the owner's log records it
+  (`sandbox.hidden_read`, with one alert per folder).
 - **Network:**
   - Only the project's package registry is reachable. It is found from the lockfile, for example
     `registry.npmjs.org` for package-lock.json.

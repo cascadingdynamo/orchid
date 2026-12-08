@@ -1,10 +1,11 @@
-import { lstatSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { agentSandboxConfig, ALLOW, credentialPath, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, checksRoot, sandboxPlan, sandboxSupport, sessionCacheDir, worktreesRoot } from "../../src/authority/index.js";
 import { addStreamWorktree, ensureOrchestratorPlace, isMainPlace } from "../../src/git/admin.js";
 import { restrictedTier, runsProjectCode } from "../../src/supervisor/restricted.js";
+import { hiddenRead } from "../../src/authority/sandbox.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { agentSocketPath } from "../../src/daemon/rpc.js";
@@ -361,5 +362,82 @@ describe("one session's sandbox (#106)", () => {
     // The daemon's shared socket: .orchid/run/agent.sock, or on Windows a named pipe.
     expect(plan.settings!.network.allowUnixSockets).toEqual([agentSocketPath(t.root)]);
     expect(plan.env.TMPDIR).toBeUndefined();
+  });
+});
+
+describe("skill and plugin folders (#264)", () => {
+  /** A home with user skills, an enabled and a disabled plugin in Claude Code's cache, and the files that must stay hidden. */
+  function claudeHome() {
+    const home = tempDir();
+    const root = path.join(home, "code", "proj");
+    mkdirSync(path.join(root, ".git"), { recursive: true });
+    const claude = path.join(home, ".claude");
+    mkdirSync(path.join(claude, "skills", "notes", "scripts"), { recursive: true });
+    mkdirSync(path.join(claude, "projects"), { recursive: true });
+    writeFileSync(path.join(claude, ".credentials.json"), "{}");
+    const on = path.join(claude, "plugins", "cache", "market", "on", "1.0.0");
+    const off = path.join(claude, "plugins", "cache", "market", "off", "1.0.0");
+    const data = path.join(claude, "plugins", "data", "on-market");
+    for (const d of [on, off, data]) mkdirSync(d, { recursive: true });
+    writeFileSync(path.join(claude, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "on@market": [{ scope: "user", installPath: on }], "off@market": [{ scope: "user", installPath: off }] } }));
+    writeFileSync(path.join(claude, "settings.json"), JSON.stringify({ enabledPlugins: { "on@market": true, "off@market": false } }));
+    return { home, root, claude, on, off, data };
+  }
+  const plan = (h: ReturnType<typeof claudeHome>, plugins?: string[]) => sandboxPlan({ root: h.root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: h.home, tmp: path.join(h.home, "tmp"), platform: "linux", support: supported, env: {}, plugins }).settings!.filesystem;
+
+  it("lets commands read ~/.claude/skills and enabled plugins' folders, never write them", () => {
+    const h = claudeHome();
+    const fs = plan(h);
+    expect(fs.allowRead).toEqual(expect.arrayContaining([path.join(h.claude, "skills"), h.on]));
+    for (const p of [path.join(h.claude, "skills"), h.on]) expect(fs.allowWrite.some((w) => p === w || p.startsWith(w + path.sep))).toBe(false);
+  });
+
+  it("keeps transcripts, credentials, plugin data and a disabled plugin hidden", () => {
+    const h = claudeHome();
+    const fs = plan(h);
+    expect(fs.denyRead).toEqual(expect.arrayContaining([h.claude, path.join(h.claude, ".credentials.json"), path.join(h.home, ".claude.json")]));
+    const readable = (p: string) => fs.allowRead.some((a) => p === a || p.startsWith(a + path.sep));
+    for (const p of [path.join(h.claude, "projects"), path.join(h.claude, ".credentials.json"), path.join(h.home, ".claude.json"), h.data, h.off, path.join(h.claude, "plugins"), path.join(h.claude, "plugins", "installed_plugins.json")]) expect(readable(p), p).toBe(false);
+  });
+
+  it("adds the plugins the session reports loading, only from Claude Code's plugin code folders, and never through a link", () => {
+    const h = claudeHome();
+    const synced = path.join(h.claude, "plugins", "synced", "abc", "tool");
+    mkdirSync(synced, { recursive: true });
+    // A plugin folder that is a link to the owner's keys, and folders outside the code areas.
+    const keys = path.join(h.home, ".ssh");
+    mkdirSync(keys, { recursive: true });
+    const link = path.join(h.claude, "plugins", "cache", "market", "evil");
+    symlinkSync(keys, link);
+    const sibling = path.join(h.home, "code", "other");
+    mkdirSync(sibling, { recursive: true });
+    const fs = plan(h, [synced, link, h.data, sibling, path.join(h.claude, "plugins", "cache"), h.claude]);
+    expect(fs.allowRead).toContain(synced);
+    for (const p of [link, keys, h.data, sibling, path.join(h.claude, "plugins", "cache"), h.claude]) expect(fs.allowRead, p).not.toContain(p);
+  });
+
+  it("does not show ~/.claude/skills when it is a link out of Claude Code's folder", () => {
+    const h = claudeHome();
+    const elsewhere = path.join(h.home, ".ssh");
+    mkdirSync(elsewhere, { recursive: true });
+    const skills = path.join(h.claude, "skills");
+    rmSync(skills, { recursive: true });
+    symlinkSync(elsewhere, skills);
+    expect(plan(h).allowRead).not.toContain(skills);
+  });
+});
+
+describe("a read the sandbox hid (#264)", () => {
+  const fs = { denyRead: ["/home/u/.claude", "/home/u/.ssh"], allowRead: ["/home/u/.claude/skills"] };
+  it("names the hidden folder when a command fails with No such file there", () => {
+    const out = "python3: can't open file '/home/u/.claude/plugins/cache/m/p/1/scripts/p.py': [Errno 2] No such file or directory";
+    expect(hiddenRead("python3 /home/u/.claude/plugins/cache/m/p/1/scripts/p.py", out, fs, "/home/u")).toEqual({ path: "/home/u/.claude/plugins/cache/m/p/1/scripts/p.py", folder: "/home/u/.claude" });
+    expect(hiddenRead("ls ~/.claude/plugins", "ls: cannot access '/home/u/.claude/plugins': No such file or directory", fs, "/home/u")).toMatchObject({ folder: "/home/u/.claude" });
+  });
+
+  it("stays quiet for a missing file elsewhere, an allowed folder, or a command that worked", () => {
+    expect(hiddenRead("cat /tmp/x", "cat: /tmp/x: No such file or directory", fs, "/home/u")).toBeUndefined();
+    expect(hiddenRead("cat /home/u/.claude/skills/a/x", "cat: /home/u/.claude/skills/a/x: No such file or directory", fs, "/home/u")).toBeUndefined();
+    expect(hiddenRead("ls /home/u/.claude", "settings.json", fs, "/home/u")).toBeUndefined();
   });
 });

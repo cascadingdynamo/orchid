@@ -108,6 +108,23 @@ export function installedPlugins(home: string): Map<string, string> {
   return out;
 }
 
+/**
+ * Every folder an enabled plugin is installed in (each version and scope installed_plugins.json
+ * lists), for the sandbox to show them to commands (#264). A disabled plugin's folders are left out.
+ */
+export function enabledPluginDirs(root: string, home: string): string[] {
+  const data = readJson(path.join(home, ".claude", "plugins", "installed_plugins.json"));
+  const plugins = (data?.plugins ?? {}) as Record<string, unknown>;
+  const out: string[] = [];
+  for (const [id, scopes] of enabledIn(root, home)) {
+    if (!scopes.length) continue;
+    const value = plugins[id];
+    const entries = (Array.isArray(value) ? value : [value]) as ({ installPath?: unknown } | undefined)[];
+    for (const e of entries) if (typeof e?.installPath === "string") out.push(e.installPath);
+  }
+  return out;
+}
+
 function enabledIn(root: string, home: string): Map<string, string[]> {
   const out = new Map<string, string[]>();
   const sources: [string, string][] = [

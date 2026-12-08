@@ -1,5 +1,5 @@
 ---
-description: Skills work in supervised sessions as in a plain claude, with no wider powers. The default program lists name no read-only program (#279), and skillBash follows the Skill tool's PreToolUse hook because Claude Code never sends the Skill tool through canUseTool (#263).
+description: Skills work in supervised sessions as in a plain claude, with no wider powers. The default program lists name no read-only program (#279), and skillBash follows the Skill tool's PreToolUse hook because Claude Code never sends the Skill tool through canUseTool (#263). The sandbox shows ~/.claude/skills and loaded plugins' code folders read-only, and says when it hid a path (#264).
 topic: skills skillBash workerBash read-only programs sandbox plugins compatibility
 status: active
 areas: src/config.ts, src/supervisor, src/authority/sandbox.ts, src/skills
@@ -31,3 +31,24 @@ The `canUseTool` path stays as a fallback.
 The skill's reach is narrower too. The orchestrator's skill ends with its turn. A worker's skill
 keeps the 10-minute window, because a worker can outlive the turn that started it. A refusal while
 a skill runs names the skill and `skillBash`, both to the agent and in #alerts.
+
+## Skill and plugin folders are readable in the sandbox (#264)
+
+The sandbox hid all of `~/.claude`. Claude Code reads SKILL.md outside the sandbox, so a user or
+plugin skill loaded, but its bundled script failed with "No such file". The agent then reported the
+plugin as not installed. The plan now shows, read-only, `~/.claude/skills` and the folder of each
+plugin the session loads. Those come from the enabled plugins in installed_plugins.json, resolved on
+each plan, and the plugin paths the session's init message reports.
+
+A plugin folder counts only when it lies strictly inside `plugins/cache`, `plugins/marketplaces` or
+`plugins/synced`. It is judged where it really leads, because the sandbox binds a link's target. So
+no entry can show `~/.claude/projects`, `.credentials.json`, `~/.claude.json`, `plugins/data` (plugins'
+own stored data) or anything outside. A `~/.claude/skills` that is a link elsewhere is not shown.
+Nothing new is writable.
+
+When a sandboxed command fails with "No such file" on a path that a denied folder covers and no
+allowed read does, an in-process PostToolUse/PostToolUseFailure hook adds a note to the agent's
+context. It says the file may exist and the sandbox hid it. The ledger gets `sandbox.hidden_read`,
+and #alerts gets one alert per hidden folder per run. scripts/skills-real-run.ts checks this for
+real (Claude Code 2.1.336): a project, a user and a plugin skill each run their python3 script under
+the sandbox through `skillBash`, while `~/.claude/projects` and the plugin list stay hidden.

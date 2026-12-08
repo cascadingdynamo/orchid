@@ -246,4 +246,16 @@ describe("skills in supervised sessions", () => {
     await matchers[0]!.hooks[0]!({ ...base, tool_name: "Bash", tool_input: { command: "ls" } }, "u3", { signal });
     expect(seen).toEqual([["probe-proj", "a1"], ["superpowers:brainstorming", undefined]]);
   });
+
+  it("passes Bash PostToolUse and PostToolUseFailure hooks that add Orchid's note to the agent's context (#264)", async () => {
+    const seen: string[] = [];
+    const opts = sdkOptions({ cwd: "/r", sessionId: "s", systemPromptAppend: "", firstMessage: "", env: {}, afterBash: (command, output) => (seen.push(`${command} => ${output}`), output.includes("No such") ? "hidden" : undefined) });
+    const base = { session_id: "s", transcript_path: "/t", cwd: "/r", tool_use_id: "u1", tool_name: "Bash", tool_input: { command: "python3 p.py" } };
+    const signal = new AbortController().signal;
+    const failed = await opts.hooks!.PostToolUseFailure![0]!.hooks[0]!({ ...base, hook_event_name: "PostToolUseFailure", error: "No such file" }, "u1", { signal });
+    expect(failed).toEqual({ continue: true, hookSpecificOutput: { hookEventName: "PostToolUseFailure", additionalContext: "hidden" } });
+    const ok = await opts.hooks!.PostToolUse![0]!.hooks[0]!({ ...base, hook_event_name: "PostToolUse", tool_response: { stdout: "hi", stderr: "" } }, "u1", { signal });
+    expect(ok).toEqual({ continue: true });
+    expect(seen).toEqual(["python3 p.py => No such file", "python3 p.py => hi\n"]);
+  });
 });
