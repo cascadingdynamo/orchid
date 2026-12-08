@@ -110,7 +110,7 @@ plain path, and one that names no drive (a volume GUID, a device) is refused. Ev
 than Orchid can list (`\\127.1\C$`, its full name or LAN address, a share of the project folder),
 and so is a file name with a `:` (an alternate data stream, such as `.orchid::$INDEX_ALLOCATION`)
 (#180). A file not made yet is judged in any case on macOS and Windows (`.claude\SETTINGS.LOCAL.JSON`
-is the settings file), and on Windows one whose name ends in a dot or space (`settings.json.`) is
+is the settings file, `.GIT` is `.git`, and on Windows so is `.git::$INDEX_ALLOCATION`; #164), and on Windows one whose name ends in a dot or space (`settings.json.`) is
 refused, since Windows drops those or keeps them depending on the program writing it. A subst
 drive is judged as the folder it maps to, and a drive that does not exist is refused, since a
 command can map it first. A device name (`NUL`, `CON`, `COM1`, `aux.txt`) is never a write target;
@@ -130,6 +130,8 @@ git and `orchid.cmd` is Orchid, here and in the destructive-command guard. Only 
 (also through `command` or `builtin`) moves where later commands are judged; `/usr/bin/cd`, `CD`
 and `env cd` are programs that move nothing (#180).
 
+### Owner actions, the dashboard and secrets
+
 - Answering, forcing, promoting and every other owner-only action, from any agent.
 - A Bash command or WebFetch that names a loopback address and the dashboard's port (the default
   7420, or the port a running dashboard recorded) as a word: `127.x`, `localhost` (and
@@ -148,35 +150,109 @@ and `env cd` are programs that move nothing (#180).
 - Registering a blind reviewer (`orchid agent register --review`), from a worker: only you or the
   orchestrator do, and only for a fresh agent ([Review before merge](honesty.md#review-before-merge-for-critical-areas)). Recording that review
   counts only from the reviewer's own worktree under its own session.
+- Dropping the variables that say who is calling: `env -u`, `env -i`, `unset`, `export -n`,
+  `declare +x`, `VAR=value`.
+
+### A line that runs git
+
+A command line that runs git, or may (a command whose name ends in a variable, glob or braces, git
+given to a program that may run it, or shell Orchid cannot read that holds git or any `$`, glob or
+`~`), takes only literal words: no `$`, `$(...)`, backticks, arithmetic, globs, braces or `~`
+(quoted text and a `<<'EOF'` heredoc are fine), no variables set, and beside git only plain
+commands such as `cd`, `ls`, `grep`, `echo`, `test`, `[[` (numbers only for `-eq` and the like),
+`set -e`, `command -v`, `npm`, `gh` and `make`, joined by `if`, `while`, `&&`, `||`, `;` and `|`. Refusing bash's tricks one by one never ended, so
+this is a short list of what is allowed; the OS sandbox stays the boundary (#106). Run git with its
+arguments written out (`git add a.ts b.ts`, `git add '*.ts'`, `git commit -F - <<'EOF'`), and set
+variables or loop in a separate command.
+
 - Commands that make git run a program: `git -c` or `git config` with `alias.*`, `core.pager`,
   `core.sshCommand`, `core.hooksPath`, `core.fsmonitor`, `core.editor`, `diff.external`,
-  `*.textconv`, `filter.*`, `credential.helper`, `sequence.editor`, `gpg.program` and similar
-  keys, and `GIT_*` variables.
-- Dropping the variables that say who is calling: `env -u`, `env -i`, `unset`, `VAR=value`.
+  `*.textconv`, `filter.*`, `credential.helper`, `sequence.editor`, `gpg.program`,
+  `init.templateDir`, `submodule.<name>.update` (a `!command` value), `lfs.customtransfer.*`,
+  `lfs.extension.*`, `help.browser`, `imap.tunnel` (a shell command `git imap-send` runs),
+  `http.cookieFile` and `trace2.eventTarget`/`normalTarget`/`perfTarget` (files git writes) and
+  similar keys (also through `clone -c`), and `GIT_*` variables exported anywhere (`export`,
+  `declare -x`, `typeset -x`, `local -x`). `set -a` is refused: it exports every variable set after
+  it. `git credential-store --file` is judged as a file git writes.
+
+### Protected files
+
 - Writing a protected file through `>`, `>>`, tee, cp, mv, ln, install, rsync, dd, truncate,
   rm, `sed -i`, `perl -i`, or `git checkout|restore <rev> -- <file>` (or `.`), in the main
-  checkout or a worktree.
+  checkout or a worktree. `git checkout-index --all` and `--stdin` count as `.`.
+- `git apply` and `git am` that would apply a patch (#164): a patch can name any file, in spellings
+  Orchid cannot read the way git does (quoted names, encoded mail, a file swapped after a check).
+  Agents apply a change with the edit tools instead. They may report on a patch (`git apply` with
+  `--check`, `--stat`, `--numstat` or `--summary`, and without `--apply`, `--index`, `--cached`,
+  `--3way` or `--reject`), and step an am session git already holds (`git am --continue`,
+  `--skip`, `--abort`, `--quit`, `--show-current-patch`): the session lives under `.git`, which no
+  agent writes, so it applies only what git put there. Merge, reset, stash pop,
+  cherry-pick, rebase and pull write what commits hold, so they are not judged here: a protected
+  change on a branch waits for you before it lands, the main checkout's protected files are watched
+  (below), and the OS sandbox keeps an agent's writes in its worktree. Native Windows has no
+  sandbox; there restricted mode asks you before each of these commands runs.
 - Making a link under `.orchid/` with ln (a link there could point a later write anywhere).
 - A hard link (`ln` without `-s`, `cp -l` or `cp --link`) of a protected file, anything under
   `.orchid/`, or a folder holding them (`cp -al .`, `cp -rl .claude`): it would be the same file
   under a name no path check knows.
+
+### Where git works and writes
+
 - A worker leaving its worktree with cd, pushd, `git -C`, `--git-dir`, `--work-tree` or `env -C`.
 - Git pointed into a protected place through its working directory (`git -C .orchid/backup.git ...`
   or `cd .orchid/backup.git && git ...`), `--git-dir` or `--work-tree`, which is a write there (the
   same for the rest of the daemon's state and `.git`). A checkout's own `.git` as `--git-dir` is
   fine. The sandbox would refuse these too; native Windows has none yet, so they are refused before
-  they run (#131). Other git writes into protected places (output-path options, local push
-  targets, `core.worktree`, planted repositories, new variant-case `.git` folders) are tracked in
-  #164.
+  they run (#131). `-c core.worktree=<dir>` and `git config core.worktree <dir>` count as
+  `--work-tree` (given as an absolute path; a relative one is refused).
+- Git writing a path a command names (#164): `--output` (log, diff, archive ...), `archive -o`,
+  `format-patch -o` / `--output-directory`, `bundle create <file>`, `--export-marks`,
+  `--separate-git-dir`, `--object-dir`, `--config-file`, `checkout-index --prefix`, `merge-file`,
+  `index-pack`, `pack-objects`, `mailinfo`, `mailsplit -o`, `bugreport -o`, `diagnose -o`, and the
+  folder of `init`, `clone`, `worktree add|move` and `submodule add`. Each is a write to that path.
+- A local repository as a remote (#164): `git push|fetch|pull <path or file://...>` (a `file://`
+  URL read as git reads it: any host, percent-decoded), `push --repo`,
+  `remote add|set-url`, and `remote.<n>.url` or `url.<base>.insteadOf` through `-c` or `git config`.
+  Git works inside that repository, so it is judged like `-C` into it. Remote names and network
+  URLs pass.
+- Turning off which repositories git trusts: `-c safe.*` or `git config safe.*`. Agents' git runs
+  with `safe.bareRepository=explicit`, so a folder of plain files an agent wrote is not opened as a
+  repository (#164).
+
+### Git's programs and arguments
+
 - Git options and subcommands that run a program: any option whose name has exec, pager, cmd,
   command, program, tool, editor, filter, template, upload-pack or receive-pack in it
   (`--open-files-in-pager`, `rebase --exec`, `--upload-pack`, `difftool --extcmd` ...), `rebase -x`,
   `grep -O`, `clone -u`, `ext::` remotes, `bisect run`, `submodule foreach`, `filter-branch`,
-  `difftool`, `mergetool`, `daemon`, `instaweb`. `--no-pager`, `--filter` and `--diff-filter` are
-  fine.
+  `difftool`, `mergetool`, `daemon`, `instaweb`, `remote-ext`. `--no-pager`, `--filter` and
+  `--diff-filter` are fine.
+- A word after `git` that is not a git command (`git co ...`): an alias or a `git-<name>` program
+  on PATH runs what Orchid cannot see. Run the git command it stands for.
+- `git lfs`, except a narrow set. Its reads run (`env`, `ls-files`, `status`, `logs`, `version`,
+  `pointer`, `track` with no pattern, `lock`, `locks`, `unlock`). `pull`, `fetch`, `checkout`,
+  `track <pattern>` and `untrack` write the working tree or `.gitattributes`, so they are judged like
+  `git checkout`: the paths `checkout` names, a local repository `pull` or `fetch` names, and
+  `checkout --to <file>`; the orchestrator runs none of them in the main checkout. The rest
+  (`install`, `uninstall`, `update`, `migrate`, `ext`, the hooks and filters git-lfs installs, and
+  any subcommand Orchid does not know) is refused: they rewrite hooks, config or history.
+- Git's arguments are read the way git reads them (one reader, src/authority/git-args.ts): a long
+  option's unique prefix (`init --sepa=<dir>`, `clone --upload-p=...`), bundled short flags
+  (`format-patch -qo <dir>`), attached values (`clone -ccore.fsmonitor=...`), `--x=v` and `--x v`,
+  `--` and `--end-of-options`, and which options take a value in which subcommand (`--track` takes
+  one in `remote add`, none in `worktree add`). A prefix that could be a watched option is read as
+  it, and an option the reader does not know takes no value, so the next word is still judged.
+  Git's own options (before the subcommand) are read by exact name, as git reads them:
+  `--attr-source <tree>` takes a value, and an option git does not know is refused, since Orchid
+  could no longer tell where the subcommand starts. Git applies every `-C` first and reads a
+  relative `--git-dir` or `--work-tree` from the last one, and `--bare` makes the directory of that
+  moment the repository; the check resolves them the same way.
+
+### The main checkout and landing
+
 - The orchestrator's git writing the main checkout's files at all: checkout, switch, restore,
   reset, merge, rebase, cherry-pick, revert, read-tree, stash, am, apply, pull, clean, rm, mv,
-  update-index and checkout-index (their read-only forms, like `stash list` and `apply --check`,
+  update-index, checkout-index and `lfs pull|fetch|checkout|track|untrack` (their read-only forms, like `stash list` and `apply --check`,
   are fine). Its work lands through PRs, from a stream's worktree. The one exception brings the
   checkout up to date with landed work: `git merge --ff-only origin/<base>` and
   `git pull --ff-only origin <base>`, the base named (a bare pull follows main's upstream config).
@@ -283,6 +359,11 @@ by hand while Orchid runs, they are put back. Stop Orchid first, or ask for the 
 | The lock | | Put back within seconds, with an alert | |
 
 ## The limit, and the sandbox
+
+The shell check is a first layer. It reads the command line an agent sends, and nothing that line
+runs: a script it calls (`source ./env.sh`, `bash run.sh`, `npm test`) can set any variable or run
+any git, and the check does not open it. Keeping what those scripts do in bounds is the OS
+sandbox's job.
 
 None of the checks above hold against an agent that sets out to get around them: it runs as you,
 and the process checks rest on /proc and cgroups, which it can step out of. The operating system

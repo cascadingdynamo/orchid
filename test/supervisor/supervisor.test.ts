@@ -86,6 +86,10 @@ describe("Supervisor", () => {
     expect(s.options.systemPromptAppend).toContain("You are the Orchid orchestrator");
     expect(s.options.systemPromptAppend).toContain("Write the parser");
     expect(s.options.env).toMatchObject({ ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1", ORCHID_SESSION_ID: s.options.sessionId });
+    // Agents' git finds no repository an agent planted as plain files (#164).
+    const env = s.options.env;
+    const keys = Array.from({ length: Number(env.GIT_CONFIG_COUNT) || 0 }, (_, i) => `${env[`GIT_CONFIG_KEY_${i}`]}=${env[`GIT_CONFIG_VALUE_${i}`]}`);
+    expect(keys).toContain("safe.bareRepository=explicit");
     expect(t.ledger.getSession(s.options.sessionId)).toMatchObject({ source: "startup", ended_at: null });
     await t.supervisor.stop();
     expect(t.ledger.getSession(s.options.sessionId)!.end_reason).toBe("stop");

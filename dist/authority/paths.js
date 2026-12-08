@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { pathKey, real, UnresolvablePath } from "./real-path.js";
-export { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
+import { real, UnresolvablePath } from "./real-path.js";
+export { real, tryReal, UnresolvablePath } from "./real-path.js";
 /**
  * What an agent may not edit, for the orchestrator and workers alike: one list, read by the
  * supervisor's permission callback and the PreToolUse hook. Before, the orchestrator's limits
@@ -95,9 +95,30 @@ function ownerKeys(text) {
     }
 }
 const segments = (rel) => rel.split("/");
-const CONFIG = pathKey("orchid.config.json");
-const ROADMAP = pathKey("ROADMAP.md");
-const PROTECTED = [
+/**
+ * A path component as the file system compares it, for matching the protected list (#164). On
+ * Windows and macOS `.GIT` is `.git` to git and to the file system; on Windows `.git.`, `.git ` and
+ * `.git::$INDEX_ALLOCATION` are too. real() gives existing components their on-disk case, but a
+ * component that does not exist yet (or was created as `.GIT`) keeps the case written, so the
+ * protected list compares folded names: this is the one place that folds. Linux names are exact.
+ */
+export function foldName(name) {
+    if (process.platform === "win32") {
+        if (name === "." || name === ".." || /^[A-Za-z]:$/.test(name))
+            return name;
+        return name.replace(/:.*$/, "").replace(/[. ]+$/, "").toLowerCase();
+    }
+    return process.platform === "darwin" ? name.toLowerCase() : name;
+}
+const foldPath = (rel) => rel.split("/").map(foldName).join("/");
+/** The protected rule `rel` falls under, names compared as the file system compares them. */
+function protectedHit(rel, kind, mainCheckout) {
+    const folded = foldPath(rel);
+    return PROTECTED.find((p) => p.match(folded, kind, mainCheckout));
+}
+/** Whether `rel` is the checkout's own `name` (orchid.config.json, ROADMAP.md) as the file system compares names. */
+const isTop = (rel, name) => foldPath(rel) === foldName(name);
+export const PROTECTED = [
     { match: (rel) => segments(rel).includes(".git"), why: () => "Agents do not edit .git." },
     // Git's own config can name programs git runs (aliases with !, pagers, hooks).
     { match: (rel) => /(^|\/)\.gitconfig$|(^|\/)\.config\/git\//.test(rel), why: () => "Git's config can run programs; only the owner changes it." },
@@ -111,34 +132,12 @@ const PROTECTED = [
     },
     { match: (rel, kind) => kind === "worker" && segments(rel)[0] === ".orchid", why: () => ".orchid/ is Orchid's state; workers record through `orchid` commands." },
     {
-        match: (rel) => path.posix.basename(rel) === CONFIG,
+        match: (rel) => path.posix.basename(rel) === "orchid.config.json",
         why: () => `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")} and the permission lists in orchid.config.json are the owner's: change other keys only, with the Edit tool.`,
         partial: "config",
     },
-    { match: (rel) => path.posix.basename(rel) === ROADMAP, why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },
+    { match: (rel) => path.posix.basename(rel) === foldName("ROADMAP.md"), why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },
 ];
-/**
- * The one place a path meets the PROTECTED rules (#180): the rule that holds for `rel` (relative to
- * a checkout, `/`-separated) and the key it was matched as, which the partial checks compare too.
- */
-function protectedHit(rel, kind, mainCheckout) {
-    const key = pathKey(rel);
-    const hit = PROTECTED.find((p) => p.match(key, kind, mainCheckout));
-    return hit && { hit, key };
-}
-/**
- * On Windows, a file name that is a device whatever its folder or extension (`NUL`, `con.txt`,
- * `COM1.log`, `CONIN$`): writing it reaches the device, not a file in the folder judged (#180).
- */
-const DEVICE_NAME = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$)(\.[^\\/]*)?$/i;
-function deviceProblem(file) {
-    if (process.platform !== "win32")
-        return undefined;
-    const name = file.split(/[\\/]/).pop() ?? "";
-    return DEVICE_NAME.test(name.replace(/[. ]+$/, "").replace(/ +(?=\.)/, ""))
-        ? `${name} is a Windows device name (CON, NUL, COM1 ...), which reaches a device rather than a file; write to /dev/null or name the file otherwise.`
-        : undefined;
-}
 /** A path relative to the main checkout or the worktree, or as written when it is in neither. */
 function relativeTo(file, root, worktree) {
     const inTree = worktree ? inside(worktree, file) : undefined;
@@ -170,11 +169,9 @@ function refuseUnresolvable(judge) {
     }
 }
 function shellWriteProblemIn(file, scope) {
-    const device = deviceProblem(file);
-    if (device)
-        return device;
     const { rel, mainCheckout } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false };
-    return protectedHit(rel, scope.kind, mainCheckout)?.hit.why(rel);
+    const hit = protectedHit(rel, scope.kind, mainCheckout);
+    return hit ? hit.why(rel) : undefined;
 }
 /**
  * Why a change to `rel` (relative to the repository) on a branch must wait for the owner before it
@@ -183,19 +180,18 @@ function shellWriteProblemIn(file, scope) {
  * `before`/`after` are the file's text on the base and the branch (undefined: absent).
  */
 export function protectedChange(rel, before, after) {
-    const found = protectedHit(rel, "orchestrator", true);
-    if (!found)
+    const hit = protectedHit(rel, "orchestrator", true);
+    if (!hit)
         return undefined;
-    const { hit, key } = found;
     if (hit.partial === "config") {
-        if (key !== CONFIG)
+        if (!isTop(rel, "orchid.config.json"))
             return undefined;
         const a = ownerKeys(before ?? "{}");
         const b = ownerKeys(after ?? "{}");
         return a !== undefined && a === b ? undefined : hit.why(rel);
     }
     if (hit.partial === "purpose") {
-        if (key !== ROADMAP)
+        if (!isTop(rel, "ROADMAP.md"))
             return undefined;
         return purposeOf(before ?? "") === purposeOf(after ?? "") ? undefined : "The purpose section of ROADMAP.md is the owner's.";
     }
@@ -209,9 +205,6 @@ function editProblemIn(req) {
     const file = String(req.input.file_path ?? req.input.notebook_path ?? "");
     if (!file)
         return undefined;
-    const device = deviceProblem(file);
-    if (device)
-        return device;
     const abs = path.isAbsolute(file) ? file : (req.worktree ?? req.root) + path.sep + file;
     const inTree = req.worktree ? inside(req.worktree, abs) : undefined;
     if (req.kind === "worker" && req.worktree && inTree === undefined)
@@ -220,11 +213,10 @@ function editProblemIn(req) {
     if (rel === undefined)
         return req.kind === "worker" ? undefined : `${file} is outside the project.`;
     const mainCheckout = inTree === undefined;
-    const found = protectedHit(rel, req.kind, mainCheckout);
-    if (!found)
+    const hit = protectedHit(rel, req.kind, mainCheckout);
+    if (!hit)
         return undefined;
-    const { hit, key } = found;
-    if (hit.partial === "config" && key === CONFIG) {
+    if (hit.partial === "config" && isTop(rel, "orchid.config.json")) {
         if (mainCheckout)
             return "orchid.config.json in the main checkout is the owner's. Ask with `orchid question ask`.";
         const current = existsSync(abs) ? readFileSync(abs, "utf8") : "{}";
@@ -233,7 +225,7 @@ function editProblemIn(req) {
             return hit.why(rel);
         return undefined;
     }
-    if (hit.partial === "purpose" && key === ROADMAP) {
+    if (hit.partial === "purpose" && isTop(rel, "ROADMAP.md")) {
         const current = existsSync(abs) ? readFileSync(abs, "utf8") : "";
         const after = contentAfter(req.tool, req.input, current);
         if (after === undefined || purposeOf(after) !== purposeOf(current))

@@ -41,7 +41,10 @@ arithmetic, not a heredoc. It looks through `orchid run ... --` (including `node
 `env`, `command`, `timeout`, `nohup`, `sudo`, `xargs`, `flock`, `watch`, `sh -c`, `bash -c`,
 `fish -c` and `eval`, absolute paths to git, `git -C`, `--git-dir`, `--work-tree`, `GIT_DIR=`,
 and git aliases (from `-c alias.x=...` or the repository's config, `!` aliases too). A program
-is known as the OS finds it: `git.exe` and `GIT` are git, `orchid.cmd` is Orchid (#180).
+is known as the OS finds it: `git.exe` and `GIT` are git, `orchid.cmd` is Orchid (#180). Git's own
+options are read as git reads them (src/authority/git-args.ts): one that takes a value, like
+`--attr-source <tree>`, takes the next word, and a relative `--git-dir` or `--work-tree` is read
+from the last `-C`, as git does (#164).
 
 It follows where each command runs: `cd`, `cd -`, `pushd` and `popd`, and a subshell's or a
 pipeline part's `cd` stays inside it. Only bash's own `cd` moves it: `/usr/bin/cd`, `CD` and

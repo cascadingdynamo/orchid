@@ -11,7 +11,7 @@ import type { Actor } from "./actor.js";
 export const RESERVED_TAG_PREFIXES = [
   "selfcheck:", "closecheck:", "close_verify:", "plan:", "landing:", "land:", "spec:", "regression:", "maintenance-poll:",
   "goal:", "purpose:", "followups:", "repro:", "heal:", "release:", "schedule:", "archive:", "skill-proposal:",
-  "decision-merge:", "orchid-update:", "ratchet:", "gates:", "approval:", "owner-action:",
+  "decision-merge:", "orchid-update:", "ratchet:", "gates:", "approval:", "owner-action:", "intent:", "piece:",
 ] as const;
 
 /** Names that are not an agent's to use. */

@@ -121,10 +121,25 @@ interface Protected {
 }
 
 const segments = (rel: string) => rel.split("/");
-const CONFIG = pathKey("orchid.config.json");
-const ROADMAP = pathKey("ROADMAP.md");
 
-const PROTECTED: readonly Protected[] = [
+/**
+ * A path component as the file system compares it, for matching the protected list (#164, #180):
+ * pathKey() on one name, the one place names are folded (see real-path.ts).
+ */
+export const foldName = (name: string): string => pathKey(name);
+
+const foldPath = (rel: string) => pathKey(rel);
+
+/** The one place a path meets the PROTECTED rules: the rule `rel` falls under, names compared as the file system compares them. */
+function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean): Protected | undefined {
+  const folded = foldPath(rel);
+  return PROTECTED.find((p) => p.match(folded, kind, mainCheckout));
+}
+
+/** Whether `rel` is the checkout's own `name` (orchid.config.json, ROADMAP.md) as the file system compares names. */
+const isTop = (rel: string, name: string) => foldPath(rel) === foldName(name);
+
+export const PROTECTED: readonly Protected[] = [
   { match: (rel) => segments(rel).includes(".git"), why: () => "Agents do not edit .git." },
   // Git's own config can name programs git runs (aliases with !, pagers, hooks).
   { match: (rel) => /(^|\/)\.gitconfig$|(^|\/)\.config\/git\//.test(rel), why: () => "Git's config can run programs; only the owner changes it." },
@@ -138,22 +153,12 @@ const PROTECTED: readonly Protected[] = [
   },
   { match: (rel, kind) => kind === "worker" && segments(rel)[0] === ".orchid", why: () => ".orchid/ is Orchid's state; workers record through `orchid` commands." },
   {
-    match: (rel) => path.posix.basename(rel) === CONFIG,
+    match: (rel) => path.posix.basename(rel) === foldName("orchid.config.json"),
     why: () => `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")} and the permission lists in orchid.config.json are the owner's: change other keys only, with the Edit tool.`,
     partial: "config",
   },
-  { match: (rel) => path.posix.basename(rel) === ROADMAP, why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },
+  { match: (rel) => path.posix.basename(rel) === foldName("ROADMAP.md"), why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },
 ];
-
-/**
- * The one place a path meets the PROTECTED rules (#180): the rule that holds for `rel` (relative to
- * a checkout, `/`-separated) and the key it was matched as, which the partial checks compare too.
- */
-function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean): { hit: Protected; key: string } | undefined {
-  const key = pathKey(rel);
-  const hit = PROTECTED.find((p) => p.match(key, kind, mainCheckout));
-  return hit && { hit, key };
-}
 
 /**
  * On Windows, a file name that is a device whatever its folder or extension (`NUL`, `con.txt`,
@@ -201,7 +206,8 @@ function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: strin
   const device = deviceProblem(file);
   if (device) return device;
   const { rel, mainCheckout } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false };
-  return protectedHit(rel, scope.kind, mainCheckout)?.hit.why(rel);
+  const hit = protectedHit(rel, scope.kind, mainCheckout);
+  return hit ? hit.why(rel) : undefined;
 }
 
 /**
@@ -211,17 +217,16 @@ function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: strin
  * `before`/`after` are the file's text on the base and the branch (undefined: absent).
  */
 export function protectedChange(rel: string, before: string | undefined, after: string | undefined): string | undefined {
-  const found = protectedHit(rel, "orchestrator", true);
-  if (!found) return undefined;
-  const { hit, key } = found;
+  const hit = protectedHit(rel, "orchestrator", true);
+  if (!hit) return undefined;
   if (hit.partial === "config") {
-    if (key !== CONFIG) return undefined;
+    if (!isTop(rel, "orchid.config.json")) return undefined;
     const a = ownerKeys(before ?? "{}");
     const b = ownerKeys(after ?? "{}");
     return a !== undefined && a === b ? undefined : hit.why(rel);
   }
   if (hit.partial === "purpose") {
-    if (key !== ROADMAP) return undefined;
+    if (!isTop(rel, "ROADMAP.md")) return undefined;
     return purposeOf(before ?? "") === purposeOf(after ?? "") ? undefined : "The purpose section of ROADMAP.md is the owner's.";
   }
   return hit.why(rel);
@@ -243,17 +248,16 @@ function editProblemIn(req: EditRequest): string | undefined {
   const rel = inTree ?? inside(req.root, abs);
   if (rel === undefined) return req.kind === "worker" ? undefined : `${file} is outside the project.`;
   const mainCheckout = inTree === undefined;
-  const found = protectedHit(rel, req.kind, mainCheckout);
-  if (!found) return undefined;
-  const { hit, key } = found;
-  if (hit.partial === "config" && key === CONFIG) {
+  const hit = protectedHit(rel, req.kind, mainCheckout);
+  if (!hit) return undefined;
+  if (hit.partial === "config" && isTop(rel, "orchid.config.json")) {
     if (mainCheckout) return "orchid.config.json in the main checkout is the owner's. Ask with `orchid question ask`.";
     const current = existsSync(abs) ? readFileSync(abs, "utf8") : "{}";
     const after = contentAfter(req.tool, req.input, current);
     if (after === undefined || ownerKeys(after) === undefined || ownerKeys(after) !== ownerKeys(current)) return hit.why(rel);
     return undefined;
   }
-  if (hit.partial === "purpose" && key === ROADMAP) {
+  if (hit.partial === "purpose" && isTop(rel, "ROADMAP.md")) {
     const current = existsSync(abs) ? readFileSync(abs, "utf8") : "";
     const after = contentAfter(req.tool, req.input, current);
     if (after === undefined || purposeOf(after) !== purposeOf(current)) return "The purpose section of ROADMAP.md is the owner's (orchid purpose set); leave it as it is.";

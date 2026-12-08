@@ -212,6 +212,23 @@ describe("restricted mode tiers", () => {
     expect(restrictedTier("cat a.txt", scope(place))).toEqual({ tier: "auto" });
   });
 
+  it("reads git's own options as git does: a value-taking one does not make its value the subcommand (#164 review)", () => {
+    const place = tempRepo();
+    // `--attr-source log` takes `log`; git then runs `status` with a planted fsmonitor.
+    for (const c of ["git --attr-source log -c core.fsmonitor=x status", "git --namespace log -c core.fsmonitor=x status", "git --shallow-file log status", "git --bogus log"]) {
+      expect(restrictedTier(c, scope(place)).tier, c).toBe("ask");
+    }
+    expect(restrictedTier("git --no-pager --attr-source HEAD log", scope(place))).toEqual({ tier: "auto" });
+  });
+
+  it("reads a git read's own options as git does: a bundled -O or an abbreviated --open runs a pager (#164 review)", () => {
+    const place = tempRepo();
+    for (const c of ["git grep -iOsh pat", "git grep --open=sh pat", "git grep -O pat", "git log --ext-diff", "git log --ext", "git diff --textconv", "git diff --outp=x", "git log --output=x"]) {
+      expect(restrictedTier(c, scope(place)).tier, c).toBe("ask");
+    }
+    for (const c of ["git grep -in pat", "git log --oneline -5", "git diff --stat"]) expect(restrictedTier(c, scope(place)), c).toEqual({ tier: "auto" });
+  });
+
   it("asks with Deny for git in a repository that names hooks or programs (husky, a textconv), and Allow without", () => {
     const place = tempRepo();
     expect(restrictedTier("git commit -m x", scope(place))).toMatchObject({ tier: "ask", recommend: "Allow" });

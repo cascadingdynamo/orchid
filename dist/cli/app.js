@@ -13,6 +13,7 @@ import { actorRuns, fixesAllowed, idleHolds, idleRefusal, isFixWork } from "../a
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
+import { reachLines } from "../docs/hits.js";
 import { forgeProblem, projectForge, requireForge } from "../forge/forge.js";
 import { checkRoadmapDone, roadmapDoneLine } from "../streams/roadmap-done.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -41,7 +42,7 @@ import { addLesson, bugHits, bugReport, formatBugReport, getBug, listBugs, markF
 import { buildCatalog, formatCatalog, saveCatalog, similar } from "../reuse/catalog.js";
 import { currentCatalog, justify } from "../reuse/guard.js";
 import { enforceFindings, formatFindings, PATTERN_PRESETS, runChecks } from "../checks/checks.js";
-import { draftPlan, roadmapPhase } from "../ledger/plans.js";
+import { draftPlan, roadmapPhase, taskFiles } from "../ledger/plans.js";
 import { postImage } from "../ledger/images.js";
 import { QUESTION_KINDS } from "../ledger/questions.js";
 import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree } from "../ledger/gates.js";
@@ -72,7 +73,7 @@ import { findDuplicate } from "../ledger/inbox.js";
 import { registerUpdateCommand } from "./update.js";
 import { registerMaintenanceCommands } from "./maintain.js";
 import { registerDirectionCommands } from "./direction.js";
-import { NEXT_RELEASE } from "../direction/goals.js";
+import { listGoals, NEXT_RELEASE } from "../direction/goals.js";
 import { getPurpose, withPurposeSection } from "../direction/purpose.js";
 import { recordServes, setFoundBy } from "../direction/record.js";
 import { admitAgentTask, judgeServes, markPromoted, noteAgentFinding } from "../direction/serves.js";
@@ -1562,6 +1563,7 @@ export async function runCli(argv, deps) {
                     `Continue stream ${next.stream.id} with ${t.id}: ${t.title}${next.resumed ? " (interrupted earlier; check its worktree for uncommitted work)" : ""}.`,
                     `Register its editor: ${cmd} agent register --role worker --kind implementer --task ${t.id}`,
                     `Point the agent at: the stream notes ${next.notes}${t.plan_path ? `, the plan ${t.plan_path}` : ""}${next.stream.worktree ? `, worktree ${next.stream.worktree}` : ""}.`,
+                    ...reachLines(p.paths.root, config.docs, taskFiles(p.paths.dir, p.paths.root, t, next.stream.owned_paths), "task"),
                 ].join("\n"));
                 break;
             }
@@ -1585,6 +1587,15 @@ export async function runCli(argv, deps) {
                 break;
             }
             case "roadmap":
+                // With no release goal, sections are input to the first plan's pieces, never tasks (#97).
+                if (!listGoals(p.ledger).length) {
+                    deps.out([
+                        `No release goals yet${next.waiting ? ` (meanwhile ${next.waiting})` : ""}. These sections of ${next.roadmap} are input to the first plan, not tasks:`,
+                        ...next.sections.map((h) => `- ${h}`),
+                        `Propose what fits the owner's answers as pieces: ${cmd} plan propose-goal "<name>" ..., then ${cmd} plan propose-task <id> "<title>" --goal "<name>". The owner accepts each one on its own.`,
+                    ].join("\n"));
+                    break;
+                }
                 deps.out([
                     `Add the roadmap's tasks first${next.waiting ? ` (meanwhile ${next.waiting})` : ""}. These sections of ${next.roadmap} have no task:`,
                     ...next.sections.map((h) => `- ${h}`),

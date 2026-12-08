@@ -1,0 +1,183 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { consumeAnswer } from "../ledger/answers.js";
+import type { Ledger, Question } from "../ledger/ledger.js";
+import { roadmapLeaves } from "../ledger/plans.js";
+import { listGoals, type Who } from "./goals.js";
+import { findPurpose, getPurpose, PURPOSE_END, setPurpose, withMarkedSection } from "./purpose.js";
+
+/**
+ * The owner's intent (#97): a project's first plan starts from what the owner wants, not from what
+ * setup found in the repo. The last self-run turned a roadmap `orchid adopt` drafted into epics
+ * the owner never chose. So adopt and setup ask three questions first, through the normal question
+ * flow: the purpose (one sentence), what the next release should do, and what is out of scope.
+ * What the repo already says (a stated purpose, the README, open milestones, ROADMAP.md and
+ * TODO.md headings) is the recommended answer or listed in the question, never a goal on its own.
+ *
+ * The answers apply like an approved archive request: the daemon's approvals pass reads them
+ * (`applyIntent`). The purpose answer sets the purpose as the owner's; the other two are kept in
+ * the ledger for the orchestrator, which drafts the plan from them as pieces (plan-pieces.ts).
+ * A project that already has release goals is past its first plan and is not asked.
+ */
+
+export type IntentKind = "purpose" | "release" | "out-of-scope";
+export const INTENT_KINDS: readonly IntentKind[] = ["purpose", "release", "out-of-scope"];
+export const intentTag = (kind: IntentKind) => `intent:${kind}`;
+
+/** What the owner answered, as the ledger keeps it (`intent:<kind>` in kv). */
+export interface IntentAnswer {
+  text: string;
+  question: number;
+  at: string;
+}
+
+const KEY = (kind: IntentKind) => `intent:${kind}`;
+const NOTHING = /^(none|nothing|no|n\/a|-|nothing (yet|for now)\.?|nothing is (ruled )?out( of scope)?( yet)?\.?)$/i;
+const NOTHING_YET = "Nothing yet";
+
+/** What the repo already says, offered as input to the questions. */
+export interface FoundInRepo {
+  purpose?: { sentence: string; file: string };
+  /** The README's first paragraph. */
+  description?: string;
+  /** Open milestones on the forge. */
+  milestones: string[];
+  /** Headings of ROADMAP.md and TODO.md that are not marked done. */
+  headings: { file: string; heading: string }[];
+}
+
+export function foundInRepo(root: string, input: { roadmap?: string; description?: string; milestones?: string[] } = {}): FoundInRepo {
+  const headings: FoundInRepo["headings"] = [];
+  for (const file of [input.roadmap ?? "ROADMAP.md", "TODO.md"]) {
+    const full = path.join(root, file);
+    if (!existsSync(full)) continue;
+    const leaves = roadmapLeaves(readFileSync(full, "utf8")).filter((s) => !/✅|\(done\)|\[x\]/i.test(s.heading));
+    for (const s of leaves) headings.push({ file, heading: s.heading.trim() });
+  }
+  return { purpose: findPurpose(root), description: input.description, milestones: input.milestones ?? [], headings };
+}
+
+const quoteList = (xs: string[], max = 4) => xs.slice(0, max).map((x) => `"${x}"`).join(", ") + (xs.length > max ? `, and ${xs.length - max} more` : "");
+const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
+
+/** The question for each kind, with its recommended answer when the repo suggests one. */
+export function intentQuestions(name: string, found: FoundInRepo): Record<IntentKind, { text: string; recommend?: string; why?: string; unblocks: string }> {
+  const firstSentence = found.description ? /^(.+?[.!?])(\s|$)/.exec(found.description)?.[1] ?? found.description : undefined;
+  const purpose = found.purpose
+    ? { recommend: found.purpose.sentence, why: `${found.purpose.file} already says so; take it if it still holds.` }
+    : firstSentence
+      ? { recommend: firstSentence, why: "The first sentence of the README; take it if it says what the project is for." }
+      : {};
+  const inputs: string[] = [];
+  if (found.milestones.length) inputs.push(`open milestones ${quoteList(found.milestones)}`);
+  const byFile = new Map<string, string[]>();
+  for (const h of found.headings) byFile.set(h.file, [...(byFile.get(h.file) ?? []), h.heading]);
+  for (const [file, hs] of byFile) inputs.push(`${file} sections ${quoteList(hs)}`);
+  const release = found.milestones.length
+    ? { recommend: found.milestones[0]!, why: "It is the first open milestone." }
+    : found.headings.length
+      ? { recommend: found.headings[0]!.heading, why: `It is the first open section of ${found.headings[0]!.file}.` }
+      : {};
+  return {
+    purpose: {
+      text: `What is ${name} for, in one sentence? It becomes the project's purpose: every release goal says how it serves it.`,
+      ...purpose,
+      unblocks: "the purpose the plan serves",
+    },
+    release: {
+      text: `What should the next release of ${name} do? Orchid drafts release goals and tasks from your answer, and asks you to accept, change or drop each one.${inputs.length ? ` Found in the repo: ${inputs.join("; ")}.` : ""}`,
+      ...release,
+      unblocks: "the first plan",
+    },
+    "out-of-scope": {
+      text: `What is out of scope for ${name} for now? Orchid keeps your answer at the top of ROADMAP.md and plans no work for it.`,
+      recommend: NOTHING_YET,
+      why: "Nothing in the repo rules anything out; you can add to it later.",
+      unblocks: "the first plan",
+    },
+  };
+}
+
+/** The latest intent question of a kind that still counts: open, or answered. */
+function latest(ledger: Ledger, kind: IntentKind): Question | undefined {
+  return ledger
+    .listQuestions()
+    .filter((q) => q.agent_id === intentTag(kind) && q.status !== "cancelled")
+    .at(-1);
+}
+
+export type IntentAsk = { asked: Question[]; skipped?: string };
+
+/**
+ * Ask the owner what they want, once per project: the purpose (unless one is set), the next
+ * release, and what is out of scope. A project with release goals is not asked.
+ */
+export function askIntent(ledger: Ledger, name: string, found: FoundInRepo): IntentAsk {
+  if (listGoals(ledger).length) return { asked: [], skipped: "the project already has release goals" };
+  const questions = intentQuestions(name, found);
+  const asked: Question[] = [];
+  for (const kind of INTENT_KINDS) {
+    if (kind === "purpose" && getPurpose(ledger)) continue;
+    if (latest(ledger, kind) || ledger.getSetting(KEY(kind))) continue;
+    const q = questions[kind];
+    const ask = ledger.askQuestion({
+      agent_id: intentTag(kind),
+      kind: "text",
+      subject: intentTag(kind),
+      text: q.text,
+      unblocks: q.unblocks,
+      // The release question quotes the repo's headings, which may name a command; the owner is asked to run none.
+      quotesCommand: kind === "release",
+      ...(q.recommend ? { recommend: cut(q.recommend, 300), why: q.why } : {}),
+    });
+    ledger.logEvent("intent.asked", { kind, question: ask.id });
+    asked.push(ask);
+  }
+  return { asked };
+}
+
+/** The owner's answer of a kind, once applied. */
+export function getIntent(ledger: Ledger, kind: IntentKind): IntentAnswer | undefined {
+  const raw = ledger.getSetting(KEY(kind));
+  return raw ? (JSON.parse(raw) as IntentAnswer) : undefined;
+}
+
+/** Whether an out-of-scope answer rules nothing out. */
+export const rulesNothingOut = (text: string) => NOTHING.test(text.trim());
+
+const OUT_START = "<!-- orchid:out-of-scope (from your answer; Orchid keeps this section) -->";
+const OUT_END = "<!-- /orchid:out-of-scope -->";
+
+/** ROADMAP.md with the out-of-scope section, right after the purpose's. */
+export function withOutOfScope(roadmap: string, text: string): string {
+  return withMarkedSection(roadmap, OUT_START, OUT_END, [OUT_START, `**Out of scope:** ${text}`, OUT_END].join("\n"), PURPOSE_END);
+}
+
+/**
+ * Apply the owner's answers to the intent questions. The purpose answer sets the purpose (the
+ * ledger and ROADMAP.md); the next release is kept for the orchestrator; out of scope is kept and
+ * written under the purpose in ROADMAP.md. Only the owner's answer counts (consumeAnswer). `by`
+ * carries it out, as the archive's approvals do. Returns what was applied.
+ */
+export function applyIntent(ledger: Ledger, roadmapFile: string, by: string, now = new Date()): { kind: IntentKind; text: string; question: number }[] {
+  const done: { kind: IntentKind; text: string; question: number }[] = [];
+  for (const kind of INTENT_KINDS) {
+    if (getIntent(ledger, kind)) continue;
+    const asked = latest(ledger, kind);
+    if (!asked) continue;
+    const q = consumeAnswer(ledger, asked);
+    if (!q || q.status !== "answered" || !q.answer?.trim()) continue;
+    const text = q.answer.trim();
+    const who: Who = { owner: true, actor: by };
+    if (kind === "purpose") setPurpose(ledger, roadmapFile, text, undefined, who);
+    if (kind === "out-of-scope" && !rulesNothingOut(text)) {
+      const before = existsSync(roadmapFile) ? readFileSync(roadmapFile, "utf8") : "# Roadmap\n";
+      writeFileSync(roadmapFile, withOutOfScope(before, text));
+    }
+    const answer: IntentAnswer = { text, question: q.id, at: now.toISOString() };
+    ledger.setSetting(KEY(kind), JSON.stringify(answer));
+    ledger.logEvent("intent.applied", { kind, text, question: q.id }, by);
+    done.push({ kind, text, question: q.id });
+  }
+  return done;
+}

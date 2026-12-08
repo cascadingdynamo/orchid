@@ -5,6 +5,7 @@ import path from "node:path";
 import { parseShell, type Command } from "../shell/shell.js";
 import { commandName, isOrchid } from "../shell/command-name.js";
 import { expandPath, LIMIT, UNKNOWN, walkCommands, type Unsure, type Where } from "../shell/walk.js";
+import { parseGitArgs } from "../authority/git-args.js";
 
 /**
  * Reads a shell command for git calls that would land work on main without a PR: merging,
@@ -42,38 +43,8 @@ const BUILTIN = new Set(
   "add am apply bisect blame branch bundle checkout cherry-pick clean clone commit config describe diff fetch format-patch grep init log ls-files ls-remote merge merge-base mv notes pull push range-diff rebase reflog remote reset restore revert rev-list rev-parse rm shortlog show show-ref stash status submodule switch symbolic-ref tag update-ref worktree".split(" "),
 );
 
-/** Flags that take the next word as their value, per subcommand, so the value isn't read as a branch. */
-const VALUE_FLAGS: Record<string, string[]> = {
-  merge: ["-m", "-F", "-s", "-X", "--strategy", "--strategy-option", "--file", "--into-name", "--message"],
-  rebase: ["--onto", "-X", "-s", "-x", "--exec", "--strategy", "--strategy-option", "--empty"],
-  "cherry-pick": ["-m", "-X", "-s", "--mainline", "--strategy", "--strategy-option"],
-  pull: ["-s", "-X", "--strategy", "--strategy-option", "--depth", "--deepen", "--shallow-since", "--shallow-exclude", "--upload-pack", "-j", "--jobs"],
-  branch: ["-u", "--set-upstream-to"],
-  push: ["--repo", "-o", "--push-option", "--receive-pack", "--exec"],
-  fetch: ["--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs", "--upload-pack", "--refmap"],
-  "update-ref": ["-m"],
-  checkout: ["-b", "--orphan"],
-  switch: ["-c", "--orphan"],
-};
-
-/** The positional words: flags dropped, with the values of the flags that take one. */
-function positional(sub: string, args: string[]): string[] {
-  const takes = new Set(VALUE_FLAGS[sub] ?? []);
-  const out: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (a === "--") {
-      out.push(...args.slice(i + 1));
-      break;
-    }
-    if (a.startsWith("-")) {
-      if (takes.has(a)) i++;
-      continue;
-    }
-    out.push(a);
-  }
-  return out;
-}
+/** The positional words, read as git reads the subcommand's options (git-args.ts): a value is not read as a branch. */
+const positional = (sub: string, args: string[]) => parseGitArgs(args, sub).plain;
 
 const isBase = (ref: string | undefined, base: string) => ref === base || ref === `refs/heads/${base}`;
 
@@ -161,34 +132,40 @@ function gitLanding(words: string[], where: Where, base: string, remote: string,
   const g: GitAt = { dir: where.dir, options: [], env: Object.fromEntries(Object.entries(where.env).filter(([k]) => k.startsWith("GIT_"))), unknown: false };
   if (Object.values(g.env).some((v) => expandPath(g.dir, v) === UNKNOWN)) g.unknown = true;
   const aliases = new Map<string, string>();
-  let i = 0;
-  for (; i < words.length && words[i]!.startsWith("-"); i++) {
-    const a = words[i]!;
-    const eq = a.indexOf("=");
-    const [flag, inline] = eq > 0 ? [a.slice(0, eq), a.slice(eq + 1)] : [a, undefined];
-    if (flag === "-C") g.dir = expandPath(g.dir, words[++i] ?? "");
-    else if (flag === "-c") {
-      if (dynamic[i + 1]) g.unknown = true;
-      const kv = words[++i] ?? "";
-      const m = /^alias\.([^=]+)=(.*)$/s.exec(kv);
+  // Git's own options, read as git reads them (git-args.ts): one that takes a value takes the next
+  // word (`--attr-source HEAD`), and git applies every -C before it reads a relative --git-dir or
+  // --work-tree, from the last directory (#164 review).
+  const head = parseGitArgs(words);
+  const end = head.end;
+  // A value only known when it runs (`-c "$kv"`) could name anything.
+  if (dynamic.slice(0, end).some(Boolean)) g.unknown = true;
+  const places: [string, string][] = [];
+  for (const o of head.options) {
+    const value = o.value ?? "";
+    if (o.name === "-C") g.dir = expandPath(g.dir, value);
+    else if (o.name === "-c") {
+      const m = /^alias\.([^=]+)=(.*)$/s.exec(value);
       if (m) aliases.set(m[1]!, m[2]!);
-      g.options.push("-c", kv);
-    } else if (flag === "--git-dir" || flag === "--work-tree") {
-      const p = expandPath(g.dir, inline ?? words[++i] ?? "");
-      if (p === UNKNOWN) g.unknown = true;
-      else g.options.push(`${flag}=${p}`);
-    } else if (flag === "--namespace") i += inline === undefined ? 1 : 0;
-    else g.options.push(a);
+      g.options.push("-c", value);
+    } else if (o.name === "--git-dir" || o.name === "--work-tree") places.push([o.name, value]);
+    else if (o.name !== "--namespace") g.options.push(o.value === undefined ? o.name : `${o.name}=${o.value}`);
   }
-  const sub = words[i];
+  // Git refuses an option it does not know; passed on, git refuses it here too.
+  g.options.push(...head.unknown);
+  for (const [flag, value] of places) {
+    const p = expandPath(g.dir, value);
+    if (p === UNKNOWN) g.unknown = true;
+    else g.options.push(`${flag}=${p}`);
+  }
+  const sub = words[end];
   if (!sub) return false;
   const resolved = g.dir !== UNKNOWN && !g.unknown;
   // Only the project's own repository and its worktrees are checked; a scratch repo is not.
   if (walk.repo && resolved && commonDir(g) !== walk.repo) return false;
-  const args = words.slice(i + 1);
-  const argsDynamic = dynamic.slice(i + 1);
+  const args = words.slice(end + 1);
+  const argsDynamic = dynamic.slice(end + 1);
   const unknownValue = `git ${words.join(" ")} ${UNKNOWN_VALUE}`;
-  if (dynamic[i]) return unknownValue;
+  if (dynamic[end]) return unknownValue;
   const alias = aliases.get(sub) ?? (BUILTIN.has(sub) ? undefined : gitOut(g, ["config", "--get", `alias.${sub}`]));
   if (alias !== undefined) {
     // Re-read as shell, an argument that held an expansion still does (its text keeps the $ or the braces).

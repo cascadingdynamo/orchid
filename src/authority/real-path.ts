@@ -46,8 +46,8 @@ export function real(p: string): string {
 const TRAILING_WHY = "has a name ending in a dot or space, which Windows may drop or keep depending on the program writing it";
 
 /**
- * A path as the rules that judge it by name compare it (#180): the protected-path rules (through
- * paths.ts), the credential paths, the `.orchid/` check of the shell. On Windows and macOS a file
+ * A path as the rules that judge it by name compare it (#180, #164): the protected-path rules
+ * (paths.ts foldName), the credential paths, the `.orchid/` check of the shell. On Windows and macOS a file
  * system ignores case, so `.CLAUDE\Settings.json` is `.claude/settings.json`, and on Windows a
  * name's trailing dots and spaces are dropped. real() settles both for the components that exist;
  * this settles them for the rest and for a path judged as written. A rule compares the key of the
@@ -56,9 +56,11 @@ const TRAILING_WHY = "has a name ending in a dot or space, which Windows may dro
 export function pathKey(p: string): string {
   if (process.platform === "darwin") return p.toLowerCase();
   if (process.platform !== "win32") return p;
+  // Per component: `.` and `..` and a drive (`C:`) as they are; a stream (`.git::$INDEX_ALLOCATION`)
+  // is its file; trailing dots and spaces dropped; case folded.
   return p
     .split(/([\\/])/)
-    .map((c) => (c === "." || c === ".." || c === "/" || c === "\\" ? c : c.replace(/[. ]+$/, "")))
+    .map((c) => (c === "." || c === ".." || c === "/" || c === "\\" || /^[A-Za-z]:$/.test(c) ? c : c.replace(/:.*$/, "").replace(/[. ]+$/, "")))
     .join("")
     .toLowerCase();
 }

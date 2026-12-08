@@ -29,27 +29,29 @@ export const SAFE_GIT_CONFIG = [
 ];
 /** Records how many `GIT_CONFIG_*` entries were there before ours, so they can be taken off again. */
 const BASE_VAR = "ORCHID_GIT_CONFIG_BASE";
-/** `env` with the overrides appended after any the owner set themselves. */
-export function safeGitEnv(env) {
-    if (env[BASE_VAR] !== undefined)
+/** The same for the agents' entries (AGENT_GIT_CONFIG). */
+const AGENT_BASE_VAR = "ORCHID_AGENT_GIT_CONFIG_BASE";
+/** `env` with `pairs` appended as `GIT_CONFIG_*` entries after any already there, `marker` recording where they start. */
+function appendConfig(env, marker, pairs) {
+    if (env[marker] !== undefined)
         return env;
     const base = Number(env.GIT_CONFIG_COUNT) || 0;
-    const out = { ...env, [BASE_VAR]: String(base) };
-    SAFE_GIT_CONFIG.forEach(([key, value], i) => {
+    const out = { ...env, [marker]: String(base) };
+    pairs.forEach(([key, value], i) => {
         out[`GIT_CONFIG_KEY_${base + i}`] = key;
-        out[`GIT_CONFIG_VALUE_${base + i}`] = value();
+        out[`GIT_CONFIG_VALUE_${base + i}`] = value;
     });
-    out.GIT_CONFIG_COUNT = String(base + SAFE_GIT_CONFIG.length);
+    out.GIT_CONFIG_COUNT = String(base + pairs.length);
     return out;
 }
-/** `env` as it was before `safeGitEnv`: for agent sessions, whose own git keeps its hooks. */
-export function withoutSafeGitEnv(env) {
-    if (env[BASE_VAR] === undefined)
+/** `env` without the `count` entries appendConfig put at `marker`. */
+function dropConfig(env, marker, count) {
+    if (env[marker] === undefined)
         return env;
-    const base = Number(env[BASE_VAR]) || 0;
+    const base = Number(env[marker]) || 0;
     const out = { ...env };
-    delete out[BASE_VAR];
-    for (let i = base; i < base + SAFE_GIT_CONFIG.length; i++) {
+    delete out[marker];
+    for (let i = base; i < base + count; i++) {
         delete out[`GIT_CONFIG_KEY_${i}`];
         delete out[`GIT_CONFIG_VALUE_${i}`];
     }
@@ -58,6 +60,31 @@ export function withoutSafeGitEnv(env) {
     else
         delete out.GIT_CONFIG_COUNT;
     return out;
+}
+/** `env` with the overrides appended after any the owner set themselves. */
+export function safeGitEnv(env) {
+    return appendConfig(env, BASE_VAR, SAFE_GIT_CONFIG.map(([key, value]) => [key, value()]));
+}
+/** `env` as it was before `safeGitEnv`: for agent sessions, whose own git keeps its hooks. */
+export function withoutSafeGitEnv(env) {
+    return dropConfig(env, BASE_VAR, SAFE_GIT_CONFIG.length);
+}
+/**
+ * Git config every agent session's git runs with (#164): `safe.bareRepository=explicit`, so git
+ * does not take a folder of plain files an agent wrote (`HEAD`, `config`, `objects/`) for a
+ * repository and run the programs its config names. Agents cannot write a `.git` folder (the
+ * protected paths), so a planted repository could only be a bare one. A bare repository named
+ * explicitly (`--git-dir`, `GIT_DIR`) still opens; see docs/decisions/2026-12-07-planted-repositories.md.
+ * The shell check refuses `-c safe.*` and `git config safe.*`, so agents cannot turn it off.
+ */
+export const AGENT_GIT_CONFIG = [["safe.bareRepository", "explicit"]];
+/** `env` for an agent session: the daemon's overrides taken off (agents keep their hooks), AGENT_GIT_CONFIG added. */
+export function agentGitEnv(env) {
+    return appendConfig(withoutSafeGitEnv(env), AGENT_BASE_VAR, AGENT_GIT_CONFIG);
+}
+/** `env` without AGENT_GIT_CONFIG: for a test suite an agent runs, whose fixtures use bare repositories by their folder. */
+export function withoutAgentGitEnv(env) {
+    return dropConfig(env, AGENT_BASE_VAR, AGENT_GIT_CONFIG.length);
 }
 /** Apply the overrides to this process, for every git it starts from now on (the daemon, at start). */
 export function makeProcessGitSafe() {
