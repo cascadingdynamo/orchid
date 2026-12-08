@@ -4,7 +4,7 @@ import { gitWorkProbe, revertedBy, taskLanding, tasksInBranch } from "../streams
 import { landingProof, recordLanding, verification } from "../streams/work-state.js";
 import { CANT_REPRODUCE_LABEL, cantReproduce, failsReproduction, regressedBy, reopenForRegression, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
 import { baseHead } from "../streams/landed.js";
-import { evidenceLines } from "../streams/blind-review.js";
+import { evidenceLines, isPreMergeFix } from "../streams/blind-review.js";
 import { askOwnerOverride, ownerOverride } from "../ledger/override.js";
 import { markCreated } from "./issues.js";
 import { createHash } from "node:crypto";
@@ -159,6 +159,9 @@ export async function syncGitHub(ledger, config, source, options = {}) {
     await step("issues", async () => {
         for (const t of ledger.listTasks()) {
             if (t.issue || t.status === "dropped")
+                continue;
+            // A pre-merge review's finding is a fix inside its stream, not a new issue (#110).
+            if (isPreMergeFix(ledger, t.id))
                 continue;
             // A roadmap that already names its issue ("Task 1: ... (#113)"): link it, don't file a twin.
             const named = /\(#(\d+)[,)]/.exec(`${t.roadmap_ref ?? ""} ${t.title}`) ?? /#(\d+)\b/.exec(t.roadmap_ref ?? "");

@@ -16,7 +16,7 @@ import { forgeProblem, projectForge, requireForge } from "../forge/forge.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { checkWorktree } from "../git/check-worktree.js";
-import { blindReview } from "../streams/blind-review.js";
+import { activeReview, evidenceLines } from "../streams/blind-review.js";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
 import { gitState, normalizePath } from "../git/worktrees.js";
@@ -342,7 +342,7 @@ export async function runCli(argv, deps) {
         .option("--summary <text>", "short note on what the agent is doing")
         .option("--stream <id>", "stream the agent works in (default: its task's stream)")
         .addOption(new Option("--kind <kind>", "implementer edits; reviewer only reads").choices(["implementer", "reviewer"]).default("implementer"))
-        .option("--review <stream>", "a blind reviewer of this landed stream: Orchid makes its worktree, detached at the landed commit")
+        .option("--review <stream>", "a blind reviewer of this stream: Orchid makes its worktree, detached at the commit under review (the PR's head before merge, else the landed commit)")
         .option("--verify <task>", "a verifier of this task: Orchid makes its worktree, detached at the default branch")
         .option("--reproduce <task>", "a verifier reproducing this task's issue: Orchid makes its worktree, detached at the default branch, where it writes the failing test")
         .option("--json", "print the agent as JSON")
@@ -354,7 +354,7 @@ export async function runCli(argv, deps) {
             const landed = `refs/remotes/${remoteOf(cfg)}/${baseOf(cfg)}`;
             if (!opts.review)
                 spawnGit(["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { stdio: "ignore" });
-            const rev = opts.review ? (blindReview(p.ledger, opts.review)?.head ?? landed) : landed;
+            const rev = opts.review ? (activeReview(p.ledger, opts.review)?.head ?? landed) : landed;
             const name = opts.review ? `review-${opts.review}` : opts.verify ? `verify-${opts.verify}` : `repro-${opts.reproduce}`;
             opts.worktree = checkWorktree(p.paths.root, name, rev);
             opts.kind = "reviewer";
@@ -891,6 +891,7 @@ export async function runCli(argv, deps) {
             ...(runs.length ? ["Runs:", ...runs.map((r) => `  #${r.id} ${r.kind} ${r.exit_code === 0 ? "passed" : r.exit_code === null ? "running" : `failed (${r.exit_code})`} on ${r.commit_sha?.slice(0, 10) ?? "?"}${r.clean ? "" : " (dirty tree)"}: ${r.command}`)] : []),
             ...(check ? formatSelfCheck(check) : t.status === "verifying" || t.status === "done" ? ["Self-check: none recorded."] : []),
             ...(reviews.length ? ["Reviews:", ...reviews.map((e) => `  ${e.payload.adversarial ? "adversarial " : ""}${e.payload.verdict} on ${String(e.payload.commit ?? "?").slice(0, 10)}${e.payload.summary ? `: ${e.payload.summary}` : ""}`)] : []),
+            ...evidenceLines(p.ledger, t.id).filter(Boolean),
         ]
             .filter(Boolean)
             .join("\n"));

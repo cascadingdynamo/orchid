@@ -24,10 +24,14 @@ export function freshAgentWork(p, cmd) {
     if (toVerify.length) {
         out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier before their issues close: ${toVerify.slice(0, 3).map((t) => `${t.id} (issue #${t.issue})`).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --verify <id>\` (Orchid makes its worktree on the default branch) and spawn the orchid:verifier subagent there with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file <report>\`.`);
     }
-    const blind = pendingBlindReviews(p.ledger);
-    if (blind.length) {
-        out.push(`Also: ${blind.length} landed stream(s) wait for a blind review: ${blind.slice(0, 3).map((r) => r.stream).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --review <stream>\` (Orchid makes its worktree at the landed commit) and spawn the orchid:blind-reviewer subagent there with only the output of \`${cmd} review brief <stream>\`, nothing else.`);
-    }
+    const pending = pendingBlindReviews(p.ledger);
+    const spawn = `Register it with \`${cmd} agent register --role worker --kind reviewer --review <stream>\` (Orchid makes its worktree at the commit under review) and spawn a fresh orchid:blind-reviewer subagent there with only the output of \`${cmd} review brief <stream>\`, nothing else.`;
+    const pre = pending.filter((r) => r.when === "before-merge");
+    if (pre.length)
+        out.push(`Also: ${pre.length} stream PR(s) touch critical areas and wait for a blind review before they can merge: ${pre.slice(0, 3).map((r) => r.stream).join(", ")}. ${spawn}`);
+    const blind = pending.filter((r) => r.when !== "before-merge");
+    if (blind.length)
+        out.push(`Also: ${blind.length} landed stream(s) wait for a blind review: ${blind.slice(0, 3).map((r) => r.stream).join(", ")}. ${spawn}`);
     return out;
 }
 export function registerHonestyCommands(program, task, ctx) {
@@ -127,7 +131,7 @@ export function registerHonestyCommands(program, task, ctx) {
         if (left.length)
             ctx.fail();
     });
-    const review = program.command("review").description("The blind adversarial review of each landed stream: the brief a fresh reviewer gets, its findings, and its end.");
+    const review = program.command("review").description("The blind adversarial review of each landed stream, and before merge of a PR touching a critical area: the brief a fresh reviewer gets, its findings, and its end.");
     review
         .command("brief <stream>")
         .description("What the blind reviewer sees: the goal and the diff, never the author's notes or plans.")
@@ -138,7 +142,7 @@ export function registerHonestyCommands(program, task, ctx) {
     });
     review
         .command("finding <stream>")
-        .description("A finding the reviewer reproduced; it becomes an inbox task with its evidence, filed as an issue.")
+        .description("A finding the reviewer reproduced, with its evidence: before merge, a fix task in the stream; after landing, an inbox task filed as an issue.")
         .requiredOption("--title <text>", "the problem in a few words")
         .requiredOption("--scenario <text>", "what a user does and what goes wrong")
         .requiredOption("--evidence <text>", "the command that shows it, and its output")
@@ -146,15 +150,17 @@ export function registerHonestyCommands(program, task, ctx) {
         const p = ctx.open();
         const t = recordFinding(p.ledger, stream, opts, actorOf(deps));
         ctx.refresh();
-        deps.out(`${t.id}: ${t.title} (in the inbox, with its evidence).`);
+        deps.out(t.stream_id ? `${t.id}: ${t.title} (a fix for stream ${t.stream_id}, with its evidence).` : `${t.id}: ${t.title} (in the inbox, with its evidence).`);
     });
     review
         .command("done <stream>")
-        .description("End the blind review of a landed stream.")
-        .action((stream) => {
+        .description("End the blind review of a stream (before merge, a pass when it has no findings).")
+        .option("--flagged <note>", "something you noticed but did not report as a finding (repeatable); recorded to measure reviews", (v, all = []) => [...all, v])
+        .action((stream, opts) => {
         const p = ctx.open();
-        const r = finishBlindReview(p.ledger, stream, actorOf(deps));
+        const r = finishBlindReview(p.ledger, stream, actorOf(deps), opts.flagged);
         ctx.refresh();
-        deps.out(r.findings.length ? `Blind review of ${stream}: ${r.findings.length} finding(s), ${r.findings.join(", ")}.` : `Blind review of ${stream}: nothing it could break.`);
+        const what = r.when === "before-merge" ? `Blind review of ${stream} before merge` : `Blind review of ${stream}`;
+        deps.out(r.findings.length ? `${what}: ${r.findings.length} finding(s), ${r.findings.join(", ")}.` : `${what}: nothing it could break${r.when === "before-merge" ? "; its PR may merge" : ""}.`);
     });
 }
