@@ -211,4 +211,24 @@ describe("orchid run and memory (#150)", () => {
     expect((await run).exitCode).toBe(0);
     expect(lines.filter((l) => l.includes("waiting for"))).toHaveLength(1);
   });
+
+  it("names memory, not a slot, when it gives up waiting for memory", async () => {
+    const repo = tempRepo();
+    const { probe, jobs } = memoryQueue();
+    const seed = jobs.enqueue({ pool: "x", slots: 1, kind: "test", project: "/other", command: "t", cwd: "/other" });
+    jobs.tryAcquire(seed);
+    jobs.release(seed, { durationMs: 1000, peakMb: 800 });
+    const other = jobs.enqueue({ pool: "test", slots: 2, kind: "test", project: "/other", command: "npm test", cwd: "/other" });
+    expect(jobs.tryAcquire(other)).toBe(true);
+    probe.free = 1536;
+    const lines: string[] = [];
+    const config = { ...DEFAULT_CONFIG, jobKinds: { ...DEFAULT_CONFIG.jobKinds, test: { ...DEFAULT_CONFIG.jobKinds.test!, maxWaitMinutes: 0.001 } } };
+    const r = await runJob({
+      kind: "test", command: "true", cwd: repo, project: repo, logDir: path.join(tempDir(), "runs"),
+      config, ledger: new Ledger(path.join(repo, ".orchid", "orchid.db")), queue: jobs, env: { PATH: process.env.PATH },
+      echo: false, log: (l) => lines.push(l), pollMs: 10, git: () => ({ branch: "main", commit: "abc", clean: true }),
+    });
+    expect(r.exitCode).toBe(75);
+    expect(lines.at(-1)).toMatch(/no memory for a test run after 0\.001 minutes: needed 1\.8 GB free; giving up \(exit 75\)/);
+  });
 });

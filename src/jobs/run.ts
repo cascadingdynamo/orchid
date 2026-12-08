@@ -102,8 +102,10 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
           log(`orchid run: ${reason ? `${reason} before it starts` : `waiting for a "${kind.pool}" slot (${ahead.length} job(s) ahead or running)`}. Check with: orchid run --queue`);
         }
         if (Date.now() >= deadline) {
+          const reason = options.queue.get(jobId)?.wait_reason;
           options.queue.release(jobId);
-          log(`orchid run: no "${kind.pool}" slot after ${kind.maxWaitMinutes ?? 20} minutes; giving up (exit ${EXIT_WAIT_TIMEOUT}). Try again later.`);
+          const minutes = kind.maxWaitMinutes ?? 20;
+          log(`orchid run: ${reason ? `no memory for a ${options.kind} run after ${minutes} minutes: ${reason.replace(/^waiting for /, "needed ")}` : `no "${kind.pool}" slot after ${minutes} minutes`}; giving up (exit ${EXIT_WAIT_TIMEOUT}). Try again later.`);
           options.ledger.logEvent("run.wait_timeout", { kind: options.kind, task_id: options.task_id ?? null, command: options.command });
           return { exitCode: EXIT_WAIT_TIMEOUT, waitedMs: Date.now() - start, timedOut: true };
         }

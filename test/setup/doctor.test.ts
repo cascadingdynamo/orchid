@@ -135,13 +135,13 @@ describe("which failed checks stop orchid setup (#40)", () => {
 });
 
 describe("orchid doctor's test-slot recommendation (#150)", () => {
-  it("recommends test slots from cores and memory, with its reason, as a heuristic", () => {
-    expect(recommendTestSlots(8, 16 * 1024)).toEqual({ slots: 3, reason: "8 cores, 16 GB: 3 test slots" });
+  it("recommends test slots from CPU threads and memory, with its reason, as a heuristic", () => {
+    expect(recommendTestSlots(8, 16 * 1024)).toEqual({ slots: 3, reason: "8 CPU threads, 16 GB: 3 test slots" });
     expect(recommendTestSlots(4, 8 * 1024).slots).toBe(1);
     expect(recommendTestSlots(32, 64 * 1024).slots).toBe(15);
     expect(recommendTestSlots(16, 128 * 1024).slots).toBe(8);
-    const check = machineChecks({ root: repoWithConfig({ pools: { test: 2 } }), env: env(), shell: fakeShell(), cores: 8, totalMb: 16 * 1024 }).find((c) => c.name === "Test slots");
-    expect(check?.detail).toContain("8 cores, 16 GB: 3 test slots recommended (a heuristic");
+    const check = machineChecks({ root: repoWithConfig({ pools: { test: 2 } }), env: env(), shell: fakeShell(), threads: 8, totalMb: 16 * 1024 }).find((c) => c.name === "Test slots");
+    expect(check?.detail).toContain("8 CPU threads, 16 GB: 3 test slots recommended (a heuristic");
     expect(check?.detail).toContain("pools.test is 2");
   });
 });

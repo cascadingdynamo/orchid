@@ -93,7 +93,7 @@ Code's lines) and `orchid` (a "via Orchid" line); see [Credit lines](attribution
 [Fresh stream worktrees](worktrees.md).
 
 `pools` sets the slots per pool for `orchid run`, shared by every project on the machine. `orchid
-doctor` and `orchid setup` print a recommended `pools.test` with its reason ("8 cores, 16 GB: 3
+doctor` and `orchid setup` print a recommended `pools.test` with its reason ("8 CPU threads, 16 GB: 3
 test slots"); it is a heuristic, so change it if your tests are lighter or heavier. Each
 `jobKinds` entry names its `pool` and `patterns`, and may set `minFreeMb` (wait until that much
 memory is free), `headroomMb` (room kept for you on top of the kind's measured peak, default

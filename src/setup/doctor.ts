@@ -48,8 +48,8 @@ export interface DoctorOptions {
   orchidPlugin?: string;
   /** The platform the sandbox check reads (default this one). */
   platform?: NodeJS.Platform;
-  /** CPU cores and total memory in MB the test-slot recommendation reads (default this machine's). */
-  cores?: number;
+  /** CPU threads (os.cpus().length) and total memory in MB the test-slot recommendation reads (default this machine's). */
+  threads?: number;
   totalMb?: number;
 }
 
@@ -58,23 +58,23 @@ const OWNER_GB = 4;
 const GB_PER_TEST_RUN = 4;
 
 /**
- * A heuristic, not a measurement: half the cores (a test runner uses several), and the memory left
+ * A heuristic, not a measurement: half the CPU threads (a test runner uses several), and the memory left
  * after OWNER_GB for the owner at GB_PER_TEST_RUN each; the smaller wins, at least 1. The queue then
  * runs fewer when measured free memory is short (docs/guide/quality.md); this only sets the ceiling.
  */
-export function recommendTestSlots(cores: number, totalMb: number): { slots: number; reason: string } {
+export function recommendTestSlots(threads: number, totalMb: number): { slots: number; reason: string } {
   const gb = Math.round(totalMb / 1024);
-  const slots = Math.max(1, Math.min(Math.floor(cores / 2), Math.floor((gb - OWNER_GB) / GB_PER_TEST_RUN)));
-  return { slots, reason: `${cores} cores, ${gb} GB: ${slots} test slot${slots === 1 ? "" : "s"}` };
+  const slots = Math.max(1, Math.min(Math.floor(threads / 2), Math.floor((gb - OWNER_GB) / GB_PER_TEST_RUN)));
+  return { slots, reason: `${threads} CPU threads, ${gb} GB: ${slots} test slot${slots === 1 ? "" : "s"}` };
 }
 
 /** The recommendation as a doctor line, next to what the project's config has. */
 export function testSlotsCheck(o: DoctorOptions, config: OrchidConfig | undefined): Check {
-  const cores = o.cores ?? (os.availableParallelism?.() ?? os.cpus().length);
-  const r = recommendTestSlots(cores, o.totalMb ?? Math.round(os.totalmem() / 1024 / 1024));
+  const threads = o.threads ?? (os.availableParallelism?.() ?? os.cpus().length);
+  const r = recommendTestSlots(threads, o.totalMb ?? Math.round(os.totalmem() / 1024 / 1024));
   const set = config?.pools.test;
   const now = set === undefined ? "" : set === r.slots ? "; pools.test matches" : `; pools.test is ${set} (set it in ${CONFIG_FILE} to follow this)`;
-  return { name: "Test slots", level: "ok", detail: `${r.reason} recommended (a heuristic: half the cores, ${GB_PER_TEST_RUN} GB a run after ${OWNER_GB} GB for you)${now}` };
+  return { name: "Test slots", level: "ok", detail: `${r.reason} recommended (a heuristic: half the CPU threads, ${GB_PER_TEST_RUN} GB a run after ${OWNER_GB} GB for you)${now}` };
 }
 
 /**

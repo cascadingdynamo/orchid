@@ -1,5 +1,5 @@
 ---
-description: The job queue admits the next run of a kind only when its measured peak memory plus headroom is free while other jobs run; peaks come from the drop in system free memory during a run; doctor recommends pools.test by a stated heuristic; the pool stays the ceiling (#150).
+description: The job queue admits the next run of a kind only when its measured peak memory plus headroom is free while other jobs of its pool run (not on macOS); peaks come from the drop in system free memory during a run; doctor recommends pools.test by a stated heuristic; the pool stays the ceiling (#150).
 topic: test concurrency memory admission peak pools recommendation
 status: active
 areas: jobs, setup
@@ -17,17 +17,24 @@ only builds waited for memory.
   Both columns are added in place to an older jobs.db; it is not backed up first, unlike the
   ledger, because it holds only live jobs and recent measurements, and an older Orchid still
   reads it.
-- Admission reuses the `minFreeMb` path: while any other job runs, a kind needs its recorded peak
-  (highest of the last 5 runs) plus `headroomMb` (default 1024) free. With nothing running, a job
-  starts as before, so a peak measured high (it counts concurrent jobs) slows the queue but never
+- Admission reuses the `minFreeMb` path: while another job of the same pool runs, a kind needs its
+  recorded peak (highest of the last 5 runs) plus `headroomMb` (default 1024) free. Same pool
+  only: a running build does not hold tests (review of the branch; `minFreeMb` still covers the
+  machine). With nothing of its pool running, a job starts as before, so a peak measured high (it counts concurrent jobs) slows the queue but never
   stalls it. A kind with no history behaves as today. Slots stay the ceiling.
 - Peak = free memory at the start minus the lowest reading during the run, read every second
   with `os.freemem`. Considered: `process.resourceUsage()` covers only Orchid's own process, Node
   exposes no child rusage, and walking the process tree needs /proc on Linux and a separate
   command on Windows. The free-memory drop works on Linux, macOS and Windows with no extra code
-  per platform; its limits (counts other growth, low readings on macOS, nothing for sub-second
-  runs) are in docs/guide/quality.md.
-- `orchid doctor` (and so setup) recommends `pools.test` as min(half the cores, (GB - 4) / 4), at
+  per platform; its limits (counts other growth, nothing for sub-second runs) are in
+  docs/guide/quality.md. On macOS `os.freemem` counts only free pages, so measured admission
+  would serialise the queue: it is skipped there (a kind behaves as with no history).
+- `jobs.db` (and the ledger, account and Discord databases) set `busy_timeout` before switching
+  to WAL and retry the switch until it, in the one opener (`src/db/sqlite.ts`; SQLite skips its
+  busy wait for that lock upgrade), and the jobs.db columns are added in one
+  immediate transaction with the check inside: concurrent opens of an old file otherwise failed
+  with "database is locked" or "duplicate column name".
+- `orchid doctor` (and so setup) recommends `pools.test` as min(half the CPU threads, (GB - 4) / 4), at
   least 1, and says it is a heuristic (#140: metrics inform, they don't dictate).
 - The wait reason is printed once by the waiting run and shown as one line in `orchid run --queue`,
   `orchid status` and the dashboard.
