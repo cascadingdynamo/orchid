@@ -61,7 +61,9 @@ ready for that day. It follows your tags: semver tags give `semver` (or `tags-on
 carries the version), calendar tags give `calver`, and a different prefix such as `release-`
 is kept. The drafted config shows both `attribution` switches on; `--apply` writes Claude
 Code's setting to match. Edit the drafts, then run `orchid adopt --apply`. It copies them into place and never
-over a file you already have. Then run `orchid setup`, `orchid health baseline` (so existing
+over a file you already have. If a draft's name differs from one of yours only in letter case
+(ROADMAP.md beside your own roadmap.md, on disk or tracked by git), it copies nothing and names
+both files: on macOS and Windows those are the same file. Then run `orchid setup`, `orchid health baseline` (so existing
 code is not flagged retroactively) and `orchid supervise`.
 
 ## Claude login and billing

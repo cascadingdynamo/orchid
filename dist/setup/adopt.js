@@ -1,6 +1,7 @@
 import { repoRelative } from "../git/worktrees.js";
 import { execGit } from "../git/daemon-git.js";
 import { writeProtected } from "../authority/protected-write.js";
+import { refuseCaseCollisions } from "../archive/case-collision.js";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, laneMinimum, loadConfig } from "../config.js";
@@ -273,20 +274,21 @@ ${s.areas.length ? s.areas.slice(0, 12).map((a) => `- \`${a.path}\` (${a.files} 
 export const ADOPT_DIR = (root) => path.join(root, ".orchid", "adopt");
 export function writeAdoptDrafts(root, s) {
     const dir = ADOPT_DIR(root);
-    mkdirSync(path.join(dir, "docs"), { recursive: true });
-    const written = [];
-    const put = (rel, text) => {
-        writeFileSync(path.join(dir, rel), text);
-        written.push(repoRelative(root, path.join(dir, rel)));
-    };
-    put("PLAN.md", adoptPlan(s));
-    put(CONFIG_FILE, JSON.stringify(draftConfig(s), null, 2) + "\n");
-    put("ROADMAP.md", draftRoadmap(s));
-    put(PRINCIPLES_FILE, PRINCIPLES);
     const areas = docAreasFor(s);
-    if (areas.length)
-        put("docs/doc-map.json", JSON.stringify({ areas }, null, 2) + "\n");
-    return { dir, written };
+    const drafts = [
+        ["PLAN.md", adoptPlan(s)],
+        [CONFIG_FILE, JSON.stringify(draftConfig(s), null, 2) + "\n"],
+        ["ROADMAP.md", draftRoadmap(s)],
+        [PRINCIPLES_FILE, PRINCIPLES],
+        ...(areas.length ? [["docs/doc-map.json", JSON.stringify({ areas }, null, 2) + "\n"]] : []),
+    ];
+    const at = (rel) => repoRelative(root, path.join(dir, rel));
+    // Nothing is written when one draft would land beside a name that differs only in case (#99).
+    refuseCaseCollisions(root, drafts.map(([rel]) => ({ to: at(rel) })));
+    mkdirSync(path.join(dir, "docs"), { recursive: true });
+    for (const [rel, text] of drafts)
+        writeFileSync(path.join(dir, rel), text);
+    return { dir, written: drafts.map(([rel]) => at(rel)) };
 }
 /**
  * Copy the drafts into the project, skipping any file that already exists, then set Claude Code's
@@ -298,10 +300,12 @@ export function applyAdopt(root) {
         throw new Error("No drafts yet. Run `orchid adopt` first, review .orchid/adopt/PLAN.md, then apply.");
     const copied = [];
     const kept = [];
-    for (const rel of [CONFIG_FILE, "ROADMAP.md", "docs/doc-map.json", PRINCIPLES_FILE]) {
+    const drafts = [CONFIG_FILE, "ROADMAP.md", "docs/doc-map.json", PRINCIPLES_FILE].filter((rel) => existsSync(path.join(dir, rel)));
+    // Before anything is copied: a draft beside a name that differs only in case (ROADMAP.md next to
+    // roadmap.md) would overwrite it on macOS and Windows, so the whole apply is refused (#99).
+    refuseCaseCollisions(root, drafts.map((rel) => ({ to: rel })));
+    for (const rel of drafts) {
         const from = path.join(dir, rel);
-        if (!existsSync(from))
-            continue;
         const to = path.join(root, rel);
         if (existsSync(to)) {
             kept.push(rel);
