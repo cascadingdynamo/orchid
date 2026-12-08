@@ -44,6 +44,11 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
      blind review of that exact commit passed it
      ([Review before merge](honesty.md#review-before-merge-for-critical-areas)); this holds when
      you run `stream merge` too;
+   - Orchid can read what the branch changes. When git can't list or show its changes (an object
+     missing from the store, a file too big to read), the PR waits with one line that says why
+     and what to do, and Orchid tries again on its own. A change it can't read never counts as
+     no change, and never shares a digest with another, so your yes to protected files covers
+     only the change you saw;
    - main in the main checkout, and its tracking ref, are on main as the forge has it. If either
      holds commits the forge's main doesn't, nothing merges until you reset it, and the refusal
      names those commits. Orchid never moves it back itself
