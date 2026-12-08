@@ -76,21 +76,29 @@ candidates in SQL (titles holding one of the words), so neither loads every task
 - The warnings line counts the warnings of unfinished tasks in SQL, instead of parsing every
   warning ever.
 - Agents: the snapshot loads the active ones and counts the finished ones in SQL (`status --all`
-  still lists all). Reconcile walks only active agents. Worktrees are matched against the active
-  agents plus those whose stored path ends in a listed worktree's folder name, and each distinct
-  path is resolved once; before, every agent's path was resolved once per worktree, 0.7 s at 2,000
-  finished agents. Stored paths are absolute (agent register normalizes them), so only a symlink
-  that renames the worktree folder itself would be missed.
+  still lists all). Reconcile walks only active agents. Matching worktrees resolved every agent's
+  path once per worktree, 0.7 s at 2,000 finished agents; now it reads the agents that can be in
+  a listed worktree (below), and resolves each distinct path once.
+- The prompt reads only open streams.
+
+**Indexes, schema migration 9.** Each part of the selection reads through an index instead of
+scanning history: `tasks(status, milestone)` for unfinished tasks and the history counts,
+`tasks(updated_at)` for the newest finished ones, `streams(status)` and `tasks(stream_id)` for
+built work, `agents(worktree_path)` for the agents in listed worktrees. Without them the build
+still grew from 53 ms to 430 ms between 50 and 50,000 tasks, after the selection was already
+bounded in size. The migration adds indexes only and changes no row, but like any schema change
+`orchid update` needs `--allow-migration` for it, and the ledger is backed up first.
+
+Worktrees are matched against the active agents plus those whose stored path equals a listed
+worktree's path. Stored paths are resolved when an agent registers, as git's are, so the same
+folder is the same string; an agent registered through a symlink that later changed is matched
+only while it is active.
 
 **Nothing is deleted or changed.** The selection only reads; a test compares every table's row
 count and every task row before and after the prompt, `status` and `task list`.
 
 ## Not done here
 
-- No index migration. The selection's scans are single SQL statements over one table each and
-  stayed within the time bound at 50,000 tasks (the PR has the numbers). An index on
-  `tasks(status)` needs a schema migration, which an update must allow; add it when a measurement
-  asks for it.
 - `orchid next` and `orchid recall` still load the whole task table to build their bounded
   output; the issue allows a follow-up for them. The quadratic `status` and `stream list` are
   #248, a separate bug.

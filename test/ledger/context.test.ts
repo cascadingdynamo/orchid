@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { loadConfig } from "../../src/config.js";
 import { setGoal } from "../../src/direction/goals.js";
-import { CONTEXT_TASK_CAP, contextTasks, listTaskPage } from "../../src/ledger/context.js";
+import { CONTEXT_TASK_CAP, contextTasks, listTaskPage, SELECTION_SQL } from "../../src/ledger/context.js";
 import { buildOrchestratorPrompt } from "../../src/orchestrator/prompt.js";
 import { recordLanding } from "../../src/streams/work-state.js";
 import { FakeSessionProbe, tempRepo, testProject } from "../helpers.js";
@@ -127,6 +127,18 @@ describe("bounded initial context (#247)", () => {
     expect((await orchid(repo, ["task", "list", "--all", "--limit", "0"])).code).toBe(0);
     expect((await orchid(repo, ["status", "--no-reconcile"])).code).toBe(0);
     expect({ counts: counts(), tasks: rows() }).toEqual(before);
+  });
+});
+
+describe("the selection reads through indexes (#247, migration 9)", () => {
+  it("scans no table of history to pick the tasks", () => {
+    const { project } = fixture(40);
+    const plan = (sql: string, ...p: unknown[]) => (project.ledger.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...p) as { detail: string }[]).map((r) => r.detail);
+    const details = plan(SELECTION_SQL, 10);
+    // A SCAN of a ledger table (or its alias t, s) grows with history; the walk down tasks_updated
+    // stops after the LIMIT, and SCANs of the CTEs and json_each are bounded.
+    expect(details.filter((d) => /^SCAN (tasks|streams|agents|kv|t|s)\b/.test(d) && !/USING INDEX tasks_updated/.test(d))).toEqual([]);
+    expect(details).toContain("SEARCH t USING INDEX sqlite_autoindex_tasks_1 (id=?)");
   });
 });
 

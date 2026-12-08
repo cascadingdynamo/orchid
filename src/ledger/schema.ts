@@ -285,6 +285,17 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE questions ADD COLUMN answered_by TEXT;
   `,
+  // 9: indexes for the bounded context (#247, docs/decisions/2026-12-08-bounded-initial-context.md):
+  // the selection a fresh session gets reads unfinished tasks, the newest finished ones, the tasks
+  // of open streams and the agents in listed worktrees, without scanning all of history. Indexes
+  // only: no row changes.
+  `
+  CREATE INDEX tasks_status ON tasks (status, milestone);
+  CREATE INDEX tasks_updated ON tasks (updated_at);
+  CREATE INDEX tasks_stream ON tasks (stream_id);
+  CREATE INDEX streams_status ON streams (status);
+  CREATE INDEX agents_worktree ON agents (worktree_path);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

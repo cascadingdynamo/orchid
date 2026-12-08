@@ -1,6 +1,6 @@
 import { placeKey, type Worktree, type WorktreeSource } from "../git/worktrees.js";
 import type { Agent, Ledger } from "./ledger.js";
-import { TERMINAL_AGENT_STATUSES } from "./schema.js";
+import { AGENT_STATUSES, TERMINAL_AGENT_STATUSES } from "./schema.js";
 
 /** Liveness of an agent's Claude session. "unknown" when the probe has nothing to go on. */
 export type Liveness = "live" | "dead" | "unknown";
@@ -68,18 +68,16 @@ export function worktreeViews(listed: Worktree[], agents: Agent[]): WorktreeView
 
 /**
  * The agents that can sit in one of `listed`, without loading every agent ever (#247): the active
- * ones, and those whose stored path ends in a listed worktree's folder name. Stored paths are
- * absolute (agent register normalizes them), so a path to a listed worktree through a symlinked
- * parent still ends in its name; only a symlink that renames the worktree folder itself is missed.
+ * ones, and those whose stored path is a listed worktree's (through the agents_worktree index).
+ * Stored paths are resolved when an agent registers (normalizePath), as git's are, so the same
+ * folder is the same string; an agent registered through a symlink that later changed is matched
+ * only while active.
  */
 export function worktreeAgents(ledger: Ledger, listed: Worktree[]): Agent[] {
-  const names = [...new Set(listed.map((w) => w.path.split(/[\\/]/).filter(Boolean).pop() ?? "").filter(Boolean))];
-  const like = (s: string) => s.replace(/[!%_]/g, (c) => `!${c}`);
-  const patterns = names.flatMap((n) => ["/", "\\"].flatMap((sep) => [`%${sep}${like(n)}`, `%${sep}${like(n)}${sep}`]));
-  const terminal = TERMINAL_AGENT_STATUSES.map((s) => `'${s}'`).join(", ");
-  const match = patterns.map(() => "worktree_path LIKE ? ESCAPE '!'").join(" OR ");
-  const sql = `SELECT * FROM agents WHERE status NOT IN (${terminal})${match ? ` OR (worktree_path IS NOT NULL AND (${match}))` : ""} ORDER BY started_at, id`;
-  return ledger.db.prepare(sql).all(...patterns) as Agent[];
+  const paths = [...new Set(listed.map((w) => w.path))];
+  const active = AGENT_STATUSES.filter((s) => !TERMINAL_AGENT_STATUSES.includes(s)).map((s) => `'${s}'`).join(", ");
+  const at = paths.length ? ` UNION SELECT * FROM agents WHERE worktree_path IN (${paths.map(() => "?").join(", ")})` : "";
+  return ledger.db.prepare(`SELECT * FROM (SELECT * FROM agents WHERE status IN (${active})${at}) ORDER BY started_at, id`).all(...paths) as Agent[];
 }
 
 /**
