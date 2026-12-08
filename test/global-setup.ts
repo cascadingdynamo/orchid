@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } f
 import os from "node:os";
 import path from "node:path";
 import { mainRepoRoot } from "../src/git/worktrees.js";
+import { withoutAgentGitEnv } from "../src/git/safe.js";
 
 /**
  * Keep the test suite away from the owner's real Orchid state (bug #3).
@@ -95,6 +96,10 @@ export function isProtected(file: string, guarded: string[]): boolean {
  * call given a bare env object ({} or {PATH}) resolves os.homedir() inside it. Changes `env`.
  */
 export function isolateEnv(env: NodeJS.ProcessEnv, sandbox: string): NodeJS.ProcessEnv {
+  // Run by an agent, git carries safe.bareRepository=explicit (#164); the fixtures run git inside bare remotes.
+  const plain = withoutAgentGitEnv(env);
+  for (const key of Object.keys(env)) if (!(key in plain)) delete env[key];
+  Object.assign(env, plain);
   for (const key of Object.keys(env)) if (key.startsWith("ORCHID_")) delete env[key];
   env.XDG_STATE_HOME = path.join(sandbox, "state");
   env.XDG_CONFIG_HOME = path.join(sandbox, "config");

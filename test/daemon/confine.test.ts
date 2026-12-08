@@ -6,7 +6,7 @@ import { insidePlaces, projectPlaces } from "../../src/authority/places.js";
 import { runThroughDaemon } from "../../src/cli/agent-client.js";
 import { loadConfig } from "../../src/config.js";
 import { agentCliHandler } from "../../src/daemon/agent-call.js";
-import { safeGitEnv, withoutSafeGitEnv } from "../../src/git/safe.js";
+import { agentGitEnv, safeGitEnv, withoutAgentGitEnv, withoutSafeGitEnv } from "../../src/git/safe.js";
 import { agentSocketPath, serveAgents, type AgentServer } from "../../src/daemon/rpc.js";
 import { localExec } from "../../src/jobs/exec.js";
 import { addWorktree, bashPath, git, tempDir, tempRepo, testLedger, testProject, testQueue } from "../helpers.js";
@@ -105,6 +105,27 @@ describe("the daemon's git runs no code from a worktree", () => {
     expect(Object.keys(agents).filter((k) => k.startsWith("GIT_CONFIG_"))).toEqual([]);
     execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "y"], { cwd: repo, env: agents, stdio: "ignore" });
     expect(existsSync(marker)).toBe(true);
+  });
+
+  it("agents' git does not discover a bare repository planted as plain files (#164)", () => {
+    const dir = tempDir();
+    const plant = path.join(dir, "plant");
+    execFileSync("git", ["init", "-q", "--bare", plant]);
+    const run = (env: NodeJS.ProcessEnv) => {
+      try {
+        execFileSync("git", ["rev-parse", "--git-dir"], { cwd: plant, env, stdio: "ignore" });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const agents = agentGitEnv(safeGitEnv({ ...process.env }));
+    expect(run(withoutSafeGitEnv(safeGitEnv({ ...process.env })))).toBe(true);
+    expect(run(agents)).toBe(false);
+    // Named explicitly it still works (explicit is git's own meaning of the setting).
+    expect(Object.keys(agents).filter((k) => /^GIT_CONFIG_KEY_/.test(k)).map((k) => agents[k])).toEqual(["safe.bareRepository"]);
+    // A test suite an agent runs takes it off again: its fixtures use bare remotes by folder.
+    expect(run(withoutAgentGitEnv(agents))).toBe(true);
   });
 
   it("keeps the owner's own git -c settings from the environment", () => {

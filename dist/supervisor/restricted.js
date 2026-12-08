@@ -5,6 +5,7 @@ import { normalizeCommand } from "../authority/approval.js";
 import { ORCHID, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
+import { execOption, gitSubcommand, isWatched, parseGitArgs } from "../authority/git-args.js";
 /**
  * Commands that execute project code: package scripts, test/build/lint runners, make and the like,
  * interpreters given a file, and any program named by a path. Without the OS sandbox each runs, as
@@ -28,7 +29,7 @@ export function allowEntryProblem(entry) {
     const words = entry.trim().split(/\s+/);
     if (runsProjectCode(words))
         return `"${entry}" runs project code (scripts, tests, builds or an interpreter), which an agent can change before each run; without the sandbox such commands are asked every time and cannot be listed`;
-    if (path.basename(words[0] ?? "") === "git" && !/^(status|log|diff|show|branch|rev-parse|ls-files)$/.test(words.find((w, i) => i > 0 && !w.startsWith("-")) ?? ""))
+    if (path.basename(words[0] ?? "") === "git" && !/^(status|log|diff|show|branch|rev-parse|ls-files)$/.test(gitReadingSub(words)?.sub ?? ""))
         return `"${entry}" runs git beyond reading; git can run hooks and programs the repository's config names, so it is asked each time`;
     return undefined;
 }
@@ -98,17 +99,28 @@ const GIT_LISTS = {
     worktree: (a) => a[0] === "list",
     config: (a) => a.some((x) => ["--get", "--get-all", "--list", "-l", "--get-regexp"].includes(x)),
 };
+/** Git's own options that change what git runs or which repository it reads. */
+const GIT_REDIRECTS = new Set(["-c", "--config-env", "--exec-path", "--git-dir", "--work-tree", "--bare", "--shallow-file"]);
+/**
+ * The subcommand of a git command whose own options only read (-C, --no-pager ...), read as git
+ * reads them (git-args.ts): `git --attr-source log -c core.fsmonitor=x status` runs status with a
+ * planted fsmonitor, not log. Undefined when an option changes what git runs, or git would refuse one.
+ */
+function gitReadingSub(words) {
+    const head = parseGitArgs(words.slice(1));
+    if (head.unknown.length || head.options.some((o) => GIT_REDIRECTS.has(o.name)))
+        return undefined;
+    return { sub: gitSubcommand(words[1 + head.end]), args: words.slice(2 + head.end) };
+}
 function gitReads(words) {
     if (path.basename(words[0] ?? "") !== "git")
         return false;
-    let i = 1;
-    while (i < words.length && words[i].startsWith("-"))
-        i += words[i] === "-C" || words[i] === "-c" ? 2 : 1;
-    if (words.slice(1, i).some((w) => w === "-c" || w.startsWith("--exec-path") || w.startsWith("--git-dir") || w.startsWith("--work-tree")))
+    const read = gitReadingSub(words);
+    if (read?.sub === undefined)
         return false;
-    const sub = words[i] ?? "";
-    const args = words.slice(i + 1);
-    if (args.some((a) => /^--(output|ext-diff|textconv|open-files-in-pager)|^-O/.test(a)))
+    const { sub, args } = read;
+    // Read as git reads them (git-args.ts): `grep -iOsh` bundles -O, `--open=sh` abbreviates --open-files-in-pager.
+    if (parseGitArgs(args, sub).options.some((o) => execOption(o.name) || isWatched(sub, o.name)))
         return false;
     return GIT_READS.has(sub) || (GIT_LISTS[sub]?.(args) ?? false);
 }
