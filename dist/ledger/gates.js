@@ -93,8 +93,8 @@ export function taskWorktree(ctx, task) {
 /** The latest adversarial review recorded for a task (`orchid task review --adversarial`). */
 export function adversarialReview(ledger, taskId) {
     const e = ledger
-        .listEvents({ kind: "task.reviewed", limit: 100_000 })
-        .filter((x) => x.payload.task === taskId && x.payload.adversarial)
+        .listEvents({ kind: "task.reviewed", task: taskId, limit: 100_000 })
+        .filter((x) => x.payload.adversarial)
         .at(-1);
     return e ? { verdict: String(e.payload.verdict), commit: e.payload.commit ?? null } : undefined;
 }

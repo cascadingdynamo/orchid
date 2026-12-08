@@ -1,5 +1,5 @@
-import Database from "../db/sqlite.js";
-import { changeable, normalizeQuestion, noteable, planAsk, tookRecommendation } from "./questions.js";
+import { openLedgerDb } from "./open.js";
+import { changeable, normalizeQuestion, noteable, planAsk, referencedQuestions, tookRecommendation } from "./questions.js";
 import { requireOwner } from "../authority/index.js";
 import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
@@ -24,9 +24,8 @@ export class Ledger {
         this.file = file === ":memory:" ? file : path.resolve(file);
         if (file !== ":memory:")
             mkdirSync(path.dirname(file), { recursive: true });
-        this.db = new Database(file, { busyTimeoutMs: 5000 });
+        this.db = openLedgerDb(file);
         try {
-            this.db.pragma("foreign_keys = ON");
             migrate(this.db, undefined, file === ":memory:" ? undefined : (from) => backupLedger(this.db, file, from));
         }
         catch (err) {
@@ -137,14 +136,12 @@ export class Ledger {
     }
     nextAgentId(role) {
         const prefix = role === "orchestrator" ? "orch" : "worker";
-        const ids = this.db.prepare("SELECT id FROM agents WHERE id LIKE ?").all(`${prefix}-%`);
-        let n = 0;
-        for (const { id } of ids) {
-            const m = /-(\d+)$/.exec(id);
-            if (m)
-                n = Math.max(n, Number(m[1]));
-        }
-        return `${prefix}-${n + 1}`;
+        // The highest <prefix>-<n> in SQL (#248): one row back, not every agent id ever registered.
+        // Only ids that are exactly <prefix>-<digits> count; GLOB is case-sensitive, as ids are.
+        const row = this.db
+            .prepare("SELECT MAX(CAST(substr(id, ?) AS INTEGER)) AS n FROM agents WHERE id GLOB ? AND substr(id, ?) NOT GLOB '*[^0-9]*'")
+            .get(prefix.length + 2, `${prefix}-[0-9]*`, prefix.length + 2);
+        return `${prefix}-${Number(row.n ?? 0) + 1}`;
     }
     // ---- tasks --------------------------------------------------------------
     addTask(input) {
@@ -200,11 +197,11 @@ export class Ledger {
     }
     getTask(id) {
         const row = this.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
-        return row ? taskFromRow(row) : undefined;
+        return row ? this.taskFromRow(row) : undefined;
     }
     /** Every task ever. O(history): a view that must stay bounded selects in SQL (src/ledger/context.ts). */
     listTasks() {
-        return this.db.prepare("SELECT * FROM tasks ORDER BY created_at, id").all().map(taskFromRow);
+        return this.db.prepare("SELECT * FROM tasks ORDER BY created_at, id").all().map((r) => this.taskFromRow(r));
     }
     // ---- questions ----------------------------------------------------------
     askQuestion(input) {
@@ -218,7 +215,10 @@ export class Ledger {
     ask(input) {
         const q = normalizeQuestion(input, Date.parse(this.ts()));
         return this.db.transaction(() => {
-            const plan = planAsk(q, this.listQuestions(), input.text);
+            // What planAsk reads: the open questions, and the ones the text names by number (#248).
+            const open = this.listQuestions("open");
+            const named = referencedQuestions(input.text).filter((id) => !open.some((o) => o.id === id)).map((id) => this.getQuestion(id)).filter((x) => !!x);
+            const plan = planAsk(q, [...open, ...named], input.text);
             if (plan.do === "same")
                 return { question: this.getQuestion(plan.id), outcome: "same" };
             const action = q.action ? JSON.stringify(q.action) : null;
@@ -473,12 +473,12 @@ export class Ledger {
     }
     getStream(id) {
         const row = this.db.prepare("SELECT * FROM streams WHERE id = ?").get(id);
-        return row ? parseStream(row) : undefined;
+        return row ? this.streamFromRow(row) : undefined;
     }
     /** Every stream, or with `open` only those not merged or dropped (through the streams_status index). */
     listStreams(options = {}) {
         const where = options.open ? `WHERE status IN (${STREAM_STATUSES.filter((s) => s !== "merged" && s !== "dropped").map((s) => `'${s}'`).join(", ")})` : "";
-        return this.db.prepare(`SELECT * FROM streams ${where} ORDER BY created_at, id`).all().map(parseStream);
+        return this.db.prepare(`SELECT * FROM streams ${where} ORDER BY created_at, id`).all().map((r) => this.streamFromRow(r));
     }
     // ---- runs ---------------------------------------------------------------
     startRun(input) {
@@ -561,16 +561,87 @@ export class Ledger {
     dropEvent(id) {
         this.db.prepare("DELETE FROM events WHERE id = ?").run(id);
     }
-    // ---- events -------------------------------------------------------------
-    /** Append a free-form event, for actors outside the typed operations above. */
-    logEvent(kind, payload = {}, actor) {
-        this.event(kind, payload, actor);
+    // ---- rows to objects ----------------------------------------------------
+    /**
+     * A tasks row as a Task: the one place depends_on is parsed (#299). Every reader of task rows
+     * goes through it (getTask, listTasks, streamTasks, context.ts, inbox.ts).
+     */
+    taskFromRow(row) {
+        return { ...row, depends_on: this.listField("task", row.id, "depends_on", row.depends_on) };
     }
+    /** A streams row as a Stream, its JSON lists read the same careful way. */
+    streamFromRow(row) {
+        return { ...row, owned_paths: this.listField("stream", row.id, "owned_paths", row.owned_paths), depends_on: this.listField("stream", row.id, "depends_on", row.depends_on) };
+    }
+    malformedSeen = new Set();
+    /**
+     * A JSON list column. A value that is not a list of strings (a hand edit, a bad import) reads as
+     * empty, so one bad row can't take down every view that lists tasks, and one event names the row
+     * (task.malformed or stream.malformed) so it can be found and fixed. Logged once per row and field,
+     * not on every read; a failure to log never fails the read.
+     */
+    listField(table, id, field, text) {
+        const list = jsonList(text);
+        if (list)
+            return list;
+        const key = `${table}:${id}:${field}`;
+        if (!this.malformedSeen.has(key)) {
+            this.malformedSeen.add(key);
+            try {
+                const kind = `${table}.malformed`;
+                const logged = this.db
+                    .prepare(`SELECT 1 FROM events WHERE kind = ? AND json_valid(payload) AND json_extract(payload, '$.${table}') = ? AND json_extract(payload, '$.field') = ? LIMIT 1`)
+                    .get(kind, id, field);
+                if (!logged)
+                    this.event(kind, { [table]: id, field, value: String(text).slice(0, 200) }, "ledger");
+            }
+            catch {
+                // Logging is a courtesy: the read goes on.
+            }
+        }
+        return [];
+    }
+    // ---- lookups bounded by what they ask for (#248) -------------------------
+    // Each answers one stream's, task's or prefix's question through an index, so a view that asks
+    // it once per stream or per task stays linear in history, never quadratic.
+    /** One stream's tasks, oldest first. */
+    streamTasks(streamId) {
+        return this.db.prepare("SELECT * FROM tasks WHERE stream_id = ? ORDER BY created_at, id").all(streamId).map((r) => this.taskFromRow(r));
+    }
+    /** How many task ids start with `prefix` (case-sensitive), as a range on the primary key. */
+    countTasksWithPrefix(prefix) {
+        if (!prefix)
+            return Number(this.db.prepare("SELECT COUNT(*) AS n FROM tasks").get().n);
+        const end = prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+        return Number(this.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE id >= ? AND id < ?").get(prefix, end).n);
+    }
+    /** One stream's agents, oldest first. */
+    streamAgents(streamId) {
+        return this.db.prepare("SELECT * FROM agents WHERE stream_id = ? ORDER BY started_at, id").all(streamId);
+    }
+    /** The stream's implementer at work now (the oldest, if several), other than `except`. */
+    runningEditor(streamId, except) {
+        return this.db
+            .prepare("SELECT * FROM agents WHERE status = 'running' AND stream_id = ? AND kind = 'implementer' AND id != ? ORDER BY started_at, id LIMIT 1")
+            .get(streamId, except ?? "");
+    }
+    // ---- events -------------------------------------------------------------
+    /**
+     * Append a free-form event, for actors outside the typed operations above. A gate event's `gate`
+     * must be a GateName (#191): an unlisted name, or one held in a plain string, is a type error.
+     */
+    logEvent(kind, payload, actor) {
+        this.event(kind, payload ?? {}, actor);
+    }
+    /**
+     * The newest `limit` events, oldest first: all, one kind, or with `task` only those whose payload
+     * names that task (filtered in SQL, #248).
+     */
     listEvents(options = {}) {
         const limit = options.limit ?? 100;
-        const rows = (options.kind
-            ? this.db.prepare("SELECT * FROM events WHERE kind = ? ORDER BY id DESC LIMIT ?").all(options.kind, limit)
-            : this.db.prepare("SELECT * FROM events ORDER BY id DESC LIMIT ?").all(limit));
+        const where = [options.kind !== undefined ? "kind = ?" : "", options.task !== undefined ? "(CASE WHEN json_valid(payload) THEN json_extract(payload, '$.task') END) = ?" : ""].filter(Boolean);
+        const params = [options.kind, options.task].filter((x) => x !== undefined);
+        const rows = this.db.prepare(`SELECT * FROM events ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`).all(...params, limit);
         return rows.map((row) => ({ ...row, payload: JSON.parse(row.payload) })).reverse();
     }
     /** Events newer than the given id, oldest first. */
@@ -588,8 +659,15 @@ export class Ledger {
         return this.db.transaction(fn)();
     }
 }
-export function taskFromRow(row) {
-    return { ...row, depends_on: JSON.parse(row.depends_on) };
+/** A JSON list of strings, or undefined when the text is not one (bad JSON, an object, numbers). */
+function jsonList(text) {
+    try {
+        const v = JSON.parse(text ?? "");
+        return Array.isArray(v) && v.every((x) => typeof x === "string") ? v : undefined;
+    }
+    catch {
+        return undefined;
+    }
 }
 function parseQuestion(row) {
     return {
@@ -606,9 +684,6 @@ function parseQuestion(row) {
 function takenFlag(q, answer) {
     const took = tookRecommendation(q, answer);
     return took === null ? null : took ? 1 : 0;
-}
-function parseStream(row) {
-    return { ...row, owned_paths: JSON.parse(row.owned_paths), depends_on: JSON.parse(row.depends_on) };
 }
 function parseCheckpoint(row) {
     return { ...row, decisions: JSON.parse(row.decisions), next_steps: JSON.parse(row.next_steps) };

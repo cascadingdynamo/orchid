@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import Database from "../db/sqlite.js";
+import { openLedgerDb } from "../ledger/open.js";
 import { osProcessProbe } from "../jobs/queue.js";
 import { ownCgroup } from "./os.js";
 /**
@@ -21,32 +21,41 @@ export function makeSupervisorLock(info, probe = osProcessProbe) {
     return { pid: process.pid, token: probe.startToken(process.pid) ?? null, discord: info.discord, at: new Date().toISOString(), cgroup: ownCgroup() ?? null };
 }
 const lockText = (lock) => JSON.stringify(lock, null, 2) + "\n";
+/** The ledger has no kv table yet (one being created): the lock file is the only record. */
+const noKv = (err) => /no such table: kv/.test(err.message);
+/** The copy could not be read (the ledger busy past the wait, damaged, or from a newer Orchid). */
+const UNREADABLE_COPY = Symbol("unreadable");
+/**
+ * Write or remove the copy. It opens the ledger through the shared opener (src/ledger/open.ts), so it
+ * waits out another process's lock like every ledger write (#174). Only a ledger with no kv table
+ * yet is skipped; any other failure is thrown, for the daemon's tick to log and retry.
+ */
 function writeLedgerCopy(orchidDir, lock) {
     const file = path.join(orchidDir, "orchid.db");
     if (!existsSync(file))
         return;
+    const db = openLedgerDb(file);
     try {
-        const db = new Database(file);
-        try {
-            if (lock)
-                db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(LOCK_SETTING, JSON.stringify(lock));
-            else
-                db.prepare("DELETE FROM kv WHERE key = ?").run(LOCK_SETTING);
-        }
-        finally {
-            db.close();
-        }
+        if (lock)
+            db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(LOCK_SETTING, JSON.stringify(lock));
+        else
+            db.prepare("DELETE FROM kv WHERE key = ?").run(LOCK_SETTING);
     }
-    catch {
-        // No kv table yet (a ledger being created): the file is the record.
+    catch (err) {
+        if (!noKv(err))
+            throw err;
+    }
+    finally {
+        db.close();
     }
 }
+/** The copy, undefined when there is none, or UNREADABLE_COPY when it could not be read. */
 function readLedgerCopy(orchidDir) {
     const file = path.join(orchidDir, "orchid.db");
     if (!existsSync(file))
         return undefined;
     try {
-        const db = new Database(file);
+        const db = openLedgerDb(file);
         try {
             return db.prepare("SELECT value FROM kv WHERE key = ?").get(LOCK_SETTING)?.value;
         }
@@ -54,8 +63,8 @@ function readLedgerCopy(orchidDir) {
             db.close();
         }
     }
-    catch {
-        return undefined;
+    catch (err) {
+        return noKv(err) ? undefined : UNREADABLE_COPY;
     }
 }
 export function writeSupervisorLock(orchidDir, info, probe = osProcessProbe) {
@@ -82,7 +91,7 @@ export function ensureSupervisorLock(orchidDir, lock) {
     const copy = hasLedger ? readLedgerCopy(orchidDir) : JSON.stringify(lock);
     const wrong = [
         file === undefined ? "the lock file was deleted" : file !== want ? "the lock file was changed" : "",
-        copy !== JSON.stringify(lock) ? (copy === undefined ? "its ledger copy was deleted" : "its ledger copy was changed") : "",
+        copy === UNREADABLE_COPY ? "its ledger copy could not be read" : copy !== JSON.stringify(lock) ? (copy === undefined ? "its ledger copy was deleted" : "its ledger copy was changed") : "",
     ].filter(Boolean);
     if (!wrong.length)
         return undefined;
@@ -100,7 +109,8 @@ export function clearSupervisorLock(orchidDir) {
         // No lock, or not readable: nothing of ours to remove.
     }
     try {
-        const copy = JSON.parse(readLedgerCopy(orchidDir) ?? "null");
+        const text = readLedgerCopy(orchidDir);
+        const copy = typeof text === "string" ? JSON.parse(text) : null;
         if (copy?.pid === process.pid)
             writeLedgerCopy(orchidDir, undefined);
     }
@@ -137,5 +147,8 @@ export function supervision(orchidDir, probe = osProcessProbe) {
     }
     // The file is gone or stale: the ledger copy still says whether a daemon runs.
     const copy = readLedgerCopy(orchidDir);
+    // A copy Orchid cannot read fails closed, as an unreadable lock file does.
+    if (copy === UNREADABLE_COPY)
+        return UNREADABLE;
     return copy === undefined ? { running: false } : judge(copy, probe);
 }

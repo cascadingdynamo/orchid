@@ -2037,7 +2037,7 @@ export class ControlBot {
         const lines = [`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...usageLines(budget, config.usage, config.hookCommand)];
         for (const x of streams) {
             const editor = activeEditor(this.ledger, x.id);
-            const tasks = this.ledger.listTasks().filter((t) => t.stream_id === x.id);
+            const tasks = this.ledger.streamTasks(x.id);
             lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? "built, waiting to merge" : x.status}, ${x.lane}: ${progressLine(this.ledger, tasks)}${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
             const tight = tasks.filter((t) => t.status !== "done" && t.status !== "dropped").map((t) => [t.id, effectiveMode(this.ledger, config, undefined, t)]).filter(([, m]) => m === "strict" || m === "block");
             if (tight.length)

@@ -56,7 +56,7 @@ export function prRequired(root, config) {
 }
 /** The stream's tasks that still count (dropped ones don't). */
 export function streamTasks(ledger, stream) {
-    return ledger.listTasks().filter((t) => t.stream_id === stream && t.status !== "dropped");
+    return ledger.streamTasks(stream).filter((t) => t.status !== "dropped");
 }
 /**
  * What the stream's PR must link: the issue of each task whose work is on the branch (done or

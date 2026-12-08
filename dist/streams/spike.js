@@ -14,7 +14,7 @@ export function isSpikeTask(ledger, taskId) {
 }
 /** The spike tasks in a stream, done or not. */
 export function spikeTasks(ledger, stream) {
-    return ledger.listTasks().filter((t) => t.stream_id === stream && isSpikeTask(ledger, t.id));
+    return ledger.streamTasks(stream).filter((t) => isSpikeTask(ledger, t.id));
 }
 /** Whether the stream holds a spike task: then it never lands on main. */
 export function isSpikeStream(ledger, stream) {
@@ -62,7 +62,7 @@ export function finishSpikeStream(ledger, place, stream) {
     const s = ledger.getStream(stream);
     if (!s || s.status === "merged" || s.status === "dropped" || !isSpikeStream(ledger, stream))
         return undefined;
-    const tasks = ledger.listTasks().filter((t) => t.stream_id === stream);
+    const tasks = ledger.streamTasks(stream);
     if (tasks.some((t) => t.status !== "done" && t.status !== "dropped"))
         return undefined;
     ledger.updateStream(stream, { status: "dropped" });
@@ -83,7 +83,7 @@ export function finishSpikeStream(ledger, place, stream) {
  * stream. `change` is what the caller is about to do (a task joining, or a task's kind changing).
  */
 export function kindMix(ledger, stream, change) {
-    const kinds = new Map(ledger.listTasks().filter((t) => t.stream_id === stream).map((t) => [t.id, isSpikeTask(ledger, t.id)]));
+    const kinds = new Map(ledger.streamTasks(stream).map((t) => [t.id, isSpikeTask(ledger, t.id)]));
     for (const c of change)
         kinds.set(c.task, c.spike);
     const spikes = [...kinds].filter(([, s]) => s).map(([id]) => id);
