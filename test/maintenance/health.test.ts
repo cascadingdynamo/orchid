@@ -231,7 +231,8 @@ describe("the ratchet at the done gate", () => {
   }
 
   it("blocks behavioural findings, warns on vanity ones, and escalates after the retry budget", async () => {
-    const t = project({ enforcement: "block", health: { metrics: { fileLines: { on: true, budget: 10 }, typeErrors: { on: true, budget: 0, command: "cat types.txt" } } } as never });
+    // The self-check has its own tests; this one is about the ratchets.
+    const t = project({ enforcement: "block", gates: { selfcheck: "off" }, health: { metrics: { fileLines: { on: true, budget: 10 }, typeErrors: { on: true, budget: 0, command: "cat types.txt" } } } as never });
     write(t.repo, "types.txt", "");
     commitAll(t.repo);
     const c = cli(t.repo);

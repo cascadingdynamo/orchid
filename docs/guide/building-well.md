@@ -65,6 +65,7 @@ Warn mode is there to make an agent think twice. Every warning:
 - names the file, the line, the rule and the usual fix, and has an id such as `W1a2b3c`;
 - needs a one-line reason to go past: `orchid warn ack <id> "<reason>"`, or `--reason` on
   the move. An agent's move stops at an unexplained warning; the owner's goes ahead with a note.
+  A reason covers warnings only: at done every check runs first, and one that blocks still refuses.
 
 A warning shows once per task, rule and spot, and comes back when that code changes. A fresh
 agent on the same task sees the earlier reason instead. `orchid warn report` shows which
