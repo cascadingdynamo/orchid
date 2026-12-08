@@ -441,6 +441,47 @@ describe("git writes the check judges as writes (#164)", () => {
       "git config core.worktree $R/.orchid/run",
     ],
     "turning off the planted-repository guard": ["git -c safe.bareRepository=all status", "git config --global safe.bareRepository all"],
+    // #164 review: git reads unique prefixes, bundled short flags and attached values; so does the check.
+    "an option spelled as git also reads it": [
+      "git clone --upload-p='touch x; git-upload-pack' . other",
+      "git init --sepa=$R/.orchid/z here",
+      "git init --sepa $R/.orchid/z here",
+      "git init --temp=/tmp/t here",
+      "git clone --temp=/tmp/t . other",
+      "git clone -q --sepa=$R/.orchid/z . other",
+      "git checkout-index -a --pre=$R/.orchid/run/",
+      "git format-patch --output-d=$R/.orchid/run HEAD",
+      "git archive --out=$R/.orchid/backup.git/config HEAD",
+      "git diff --outp=$R/.orchid/orchid.db",
+      "git clone -ccore.fsmonitor='touch x' . other",
+      "git clone -csafe.directory=* . other",
+      "git clone --conf=core.hooksPath=/tmp/h . other",
+      "git worktree add --track $R/.orchid/w side",
+      "git worktree add --track -b nb $R/.orchid/w main",
+      "git archive -vo $R/.orchid/backup.git/config HEAD",
+      "git format-patch -qo $R/.orchid/run HEAD",
+      "git format-patch -qo$R/.orchid/run HEAD",
+      "git push --rep=$R/.orchid/backup.git HEAD",
+      "git config --ty bool alias.z '!sh'",
+      "git config --fil=$R/.orchid/backup.git/config user.name x",
+    ],
+    "a submodule added into a protected place": ["git submodule add https://example.com/x.git $R/.orchid/sub"],
+    "a template folder set by config": ["git clone -c init.templateDir=/tmp/t . other", "git -c init.templateDir=/tmp/t init here", "git config --global init.templateDir /tmp/t"],
+    "a file:// URL as git reads it": [
+      "git push file://localhost$R/.orchid/backup.git HEAD",
+      "git push file://otherhost$R/.orchid/backup.git HEAD",
+      "git push file://$R/%2Eorchid/backup.git HEAD",
+      "git fetch file:///$R/.orchid/backup.git",
+    ],
+    "exporting git's variables": [
+      "declare -x GIT_DIR=$R/.orchid/backup.git; git update-ref refs/x HEAD",
+      "typeset -x GIT_CONFIG_COUNT=1",
+      "declare -gx GIT_EXTERNAL_DIFF=x",
+      "local -x GIT_DIR=x",
+      "declare +x ORCHID_ROLE",
+      "set -a; GIT_DIR=$R/.orchid/backup.git; git update-ref refs/x HEAD",
+      "set -o allexport",
+    ],
   };
   const all = Object.values(classes).flat();
 
@@ -471,12 +512,20 @@ describe("git writes the check judges as writes (#164)", () => {
 
   it("keeps ordinary git allowed", () => {
     const { repo, wt } = project();
-    const ordinary = ["git status", "git log --oneline -3", "git diff HEAD", "git commit -qm x", "git push origin HEAD", "git push -u origin HEAD", "git fetch origin", "git fetch origin main", `git -C ${wt} status`, "git --git-dir=.git log -1", "git log -1 --output=notes/log.txt", "git format-patch -o patches HEAD", "git archive -o out.tar HEAD", "git bundle create b.bundle HEAD", "git remote add up https://example.com/x.git", "git remote add up git@example.com:x.git", `git -c core.worktree=${wt} status`, "git clone https://example.com/x.git other"];
+    const ordinary = ["git status", "git log --oneline -3", "git diff HEAD", "git commit -qm x", "git push origin HEAD", "git push -u origin HEAD", "git fetch origin", "git fetch origin main", `git -C ${wt} status`, "git --git-dir=.git log -1", "git log -1 --output=notes/log.txt", "git format-patch -o patches HEAD", "git archive -o out.tar HEAD", "git bundle create b.bundle HEAD", "git remote add up https://example.com/x.git", "git remote add up git@example.com:x.git", `git -c core.worktree=${wt} status`, "git clone https://example.com/x.git other",
+      // Spellings the review's fixes must still allow.
+      "git clone --bran main --depth 1 https://example.com/x.git other", "git clone -c core.autocrlf=false https://example.com/x.git other", "git format-patch -qo patches HEAD", "git archive --format=tar --prefix=x/ -o out.tar HEAD", "git checkout-index -a --prefix=out/", "git push --force-with-lease origin HEAD", "git fetch --depth 1 origin main", "git log --stat -p -1", "git diff --output=notes/d.txt", "git config --type bool --get core.bare", "git push https://example.com/x.git HEAD"];
     const sh = (command: string, kind: "orchestrator" | "worker") => shellAuthorityProblem(command, kind === "worker" ? { kind, root: repo, worktree: wt, cwd: wt } : { kind, root: repo, cwd: repo });
     for (const command of ordinary) {
       expect(sh(command, "worker"), `worker: ${command}`).toBeUndefined();
-      if (command !== "git commit -qm x") expect(sh(command, "orchestrator"), `orchestrator: ${command}`).toBeUndefined();
+      // The orchestrator writes no working tree in the main checkout.
+      if (!["git commit -qm x", "git checkout-index -a --prefix=out/"].includes(command)) expect(sh(command, "orchestrator"), `orchestrator: ${command}`).toBeUndefined();
       expect(decidePermission("Bash", { command }, { agentId: "sub-1", worktree: wt, root: repo, cwd: wt }, DEFAULT_CONFIG), command).toEqual({ allow: true });
+    }
+    // Shell builtins that export nothing of git's or Orchid's (whether a role may run them is the permission list's call).
+    for (const command of ["declare -x FOO=1", "typeset -r X=1", "set -euo pipefail", "set +a", "set -o pipefail"]) {
+      expect(sh(command, "worker"), command).toBeUndefined();
+      expect(sh(command, "orchestrator"), command).toBeUndefined();
     }
   });
 });
