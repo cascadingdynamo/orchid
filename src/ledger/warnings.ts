@@ -134,8 +134,22 @@ export function describeWarningCounts(c: { open: Record<string, number>; overrid
 
 /** Warning counts per gate on tasks still being worked on, in one line: boards and status show counts, not each warning. */
 export function warningLine(ledger: Ledger): string | undefined {
-  const live = new Set(ledger.listTasks().filter((t) => t.status !== "done" && t.status !== "dropped").map((t) => t.id));
-  return describeWarningCounts(warningCounts(ledger, live));
+  // In SQL (#247): every status refresh and spawn reads this, and the warnings of finished tasks
+  // (most of them, over time) are never parsed. Same counts as warningCounts over the live tasks.
+  const rows = ledger.db
+    .prepare(
+      `SELECT w.value AS value FROM kv w JOIN tasks t ON t.id = json_extract(w.value, '$.task')
+       WHERE w.key >= 'warning:' AND w.key < 'warning;' AND json_valid(w.value)
+         AND t.status NOT IN ('done', 'dropped') AND json_extract(w.value, '$.resolvedAt') IS NULL`,
+    )
+    .all() as { value: string }[];
+  const open: Record<string, number> = {};
+  let overridden = 0;
+  for (const w of rows.map((r) => JSON.parse(r.value) as StoredWarning)) {
+    if (w.reason) overridden++;
+    else open[w.rule] = (open[w.rule] ?? 0) + 1;
+  }
+  return describeWarningCounts({ open, overridden });
 }
 
 export function acknowledge(ledger: Ledger, id: string, reason: string, by: string): StoredWarning {
