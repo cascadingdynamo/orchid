@@ -43,6 +43,9 @@ const gzip: Unpack = (raw, o) => {
 /** PDF white space, the only bytes allowed after a Flate stream's end. */
 const isPdfWs = (c: number) => c === 0 || c === 9 || c === 10 || c === 12 || c === 13 || c === 32;
 
+/** The budget ran out (bytes or work): a decoder may name the cause in its own words. */
+export class OverBudget extends Error {}
+
 export class ScanBudget {
   private bytesLeft: number;
   private workLeft: number;
@@ -56,11 +59,11 @@ export class ScanBudget {
   }
 
   private overBytes(): Error {
-    return new Error(`${this.label} unpacks to more than ${+(this.limits.bytes / 1048576).toFixed(3)} MB, which Orchid will not check.`);
+    return new OverBudget(`${this.label} unpacks to more than ${+(this.limits.bytes / 1048576).toFixed(3)} MB, which Orchid will not check.`);
   }
 
   private overWork(): Error {
-    return new Error(`${this.label} takes more work to check than Orchid allows (a picture or document that decodes to far more than it holds), so it isn't shared. Share a smaller file.`);
+    return new OverBudget(`${this.label} takes more work to check than Orchid allows (a picture or document that decodes to far more than it holds), so it isn't shared. Share a smaller file.`);
   }
 
   /** Charge `n` bytes before allocating them. */
@@ -82,6 +85,24 @@ export class ScanBudget {
     return Buffer.from(data);
   }
 
+  /** Bytes grown one at a time (a decoder's output), into a Buffer charged as it grows: never a `number[]`. */
+  sink(): ByteSink {
+    return new ByteSink(this);
+  }
+
+  private readonly texts = new WeakMap<Buffer, string>();
+
+  /** `data` read as Latin-1 text, charged once per buffer (a string as big as the data). */
+  text(data: Buffer): string {
+    let t = this.texts.get(data);
+    if (t === undefined) {
+      this.alloc(data.length);
+      t = data.toString("latin1");
+      this.texts.set(data, t);
+    }
+    return t;
+  }
+
   /** Charge `n` units of work before doing it. */
   work(n: number): void {
     if (!Number.isFinite(n) || n < 0) throw this.overWork();
@@ -90,16 +111,18 @@ export class ScanBudget {
   }
 
   private unpack(fn: Unpack, raw: Buffer): { buffer: Buffer; used: number } {
-    if (this.bytesLeft <= 0) throw this.overBytes();
+    if (this.bytesLeft <= 1) throw this.overBytes();
     let r: { buffer: Buffer; used: number };
     try {
-      r = fn(raw, { maxOutputLength: this.bytesLeft });
+      // zlib gathers its output in pieces and joins them at the end: twice the output for a moment.
+      r = fn(raw, { maxOutputLength: Math.floor(this.bytesLeft / 2) });
     } catch (err) {
       if (err instanceof RangeError || /maxOutputLength|larger than/i.test((err as Error).message)) throw this.overBytes();
       throw new Error(`${this.label} could not be unpacked to check it: ${(err as Error).message}`);
     }
-    // Unpacking is zlib's own fast loop, bounded by the bytes: charged as bytes, not work.
-    this.alloc(r.buffer.length);
+    // Unpacking is zlib's own fast loop, bounded by the bytes: charged as bytes (the pieces and the
+    // joined output), not work, and a kilobyte at least for what each stream keeps beside its bytes.
+    this.alloc(Math.max(2 * r.buffer.length, 1024));
     return r;
   }
 
@@ -119,5 +142,46 @@ export class ScanBudget {
   /** A gzip stream. */
   gunzip(raw: Buffer): Buffer {
     return this.unpack(gzip, raw).buffer;
+  }
+}
+
+/**
+ * A growing output buffer charged to a ScanBudget: capacity doubles, and each growth is charged
+ * before it is allocated, so a decoder's output is bounded like any other allocation (a `number[]`
+ * holds eight bytes or more per byte and escapes the budget).
+ */
+export class ByteSink {
+  private buf: Buffer;
+  length = 0;
+
+  constructor(private readonly budget: ScanBudget) {
+    this.buf = budget.buffer(64);
+  }
+
+  private grow(need: number): void {
+    if (this.length + need <= this.buf.length) return;
+    let size = this.buf.length * 2;
+    while (size < this.length + need) size *= 2;
+    const next = this.budget.buffer(size);
+    this.buf.copy(next, 0, 0, this.length);
+    this.buf = next;
+  }
+
+  /** One byte. */
+  byte(b: number): void {
+    if (this.length === this.buf.length) this.grow(1);
+    this.buf[this.length++] = b;
+  }
+
+  /** Bytes copied from `data`. */
+  append(data: Buffer): void {
+    this.grow(data.length);
+    data.copy(this.buf, this.length);
+    this.length += data.length;
+  }
+
+  /** The bytes written, as a Buffer of exactly that length (a view, not a copy). */
+  bytes(): Buffer {
+    return this.buf.subarray(0, this.length);
   }
 }

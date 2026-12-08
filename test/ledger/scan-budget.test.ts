@@ -1,8 +1,8 @@
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { crc32, deflateSync } from "node:zlib";
+import { crc32, deflateSync, gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { scanArtifact } from "../../src/ledger/artifact-scan.js";
+import { scanArtifact, scanArtifactMeasured } from "../../src/ledger/artifact-scan.js";
 import { artifactProblem } from "../../src/ledger/artifacts.js";
 
 /**
@@ -54,10 +54,14 @@ describe("the PNG bombs (#288 review, round 3) are refused fast", () => {
   for (const [name, make] of [["b1-wide.png", b1], ["b2-tall-adam7.png", b2], ["b3-palette.png", b3], ["b4-frames.png", b4]] as const) {
     it(`refuses ${name} in under a few seconds`, () => {
       const { r, ms } = timed(() => artifactProblem(name, make()));
-      expect(r).toMatch(/cannot read|more work|unpacks to more/);
+      expect(r).toMatch(/cannot read|more work|unpacks to more|30 million pixels/);
       expect(ms).toBeLessThan(5000);
     });
   }
+
+  it("says a picture too big to draw is too large, in plain words", () => {
+    expect(artifactProblem("b3-palette.png", b3())).toBe("The picture is over about 30 million pixels, too large to check. Scale it down or share a JPEG.");
+  });
 
   it("refuses an animated PNG with more frames than it reads", () => {
     const frame = Buffer.concat([chunk("fcTL", Buffer.alloc(26)), chunk("fdAT", Buffer.concat([Buffer.alloc(4), deflateSync(Buffer.from([0, 1]))]))]);
@@ -82,6 +86,75 @@ describe("the PNG bombs (#288 review, round 3) are refused fast", () => {
   });
 });
 
+/** The #288 review's round-4 bombs, small: each over a small budget the way the real ones are over the full one. */
+const streamObj = (n: number, dict: string, data: Buffer) => Buffer.concat([Buffer.from(`${n} 0 obj\n<< ${dict} /Length ${data.length} >>\nstream\n`, "latin1"), data, Buffer.from("\nendstream\nendobj\n")]);
+const r4 = {
+  /** ASCII85 `z`s: four zero bytes each, once grown in a number[]. */
+  "a85.pdf": () => Buffer.concat([Buffer.from("%PDF-1.7\n"), streamObj(1, "/Filter /ASCII85Decode", Buffer.concat([Buffer.alloc(1_000_000, 0x7a), Buffer.from("~>")]))]),
+  /** Many small Flate streams: each costs zlib's state and Orchid's records. */
+  "many-streams.pdf": () => {
+    const d = deflateSync(Buffer.from("(hello) Tj"));
+    return Buffer.concat([Buffer.from("%PDF-1.7\n"), ...Array.from({ length: 5000 }, (_, i) => streamObj(i + 1, "/Filter /FlateDecode", d))]);
+  },
+  /** A gzip of many members, each a block of zeros. */
+  "multi.gz": () => Buffer.concat(Array(60).fill(gzipSync(Buffer.alloc(40_000), { level: 9 }))),
+  /** An object stream whose objects all sit at one offset, a long array parsed again for each. */
+  "objstm-bomb.pdf": () => {
+    const idx = Array.from({ length: 2000 }, (_, i) => `${i + 10} 0`).join(" ") + " ";
+    const body = Buffer.from(idx + "[" + "1 ".repeat(20_000) + "]", "latin1");
+    return Buffer.concat([Buffer.from("%PDF-1.7\n"), streamObj(1, `/Type /ObjStm /N 2000 /First ${idx.length} /Filter /FlateDecode`, deflateSync(body)), Buffer.from("trailer\n<<>>\n")]);
+  },
+};
+
+describe("the round-4 bombs are refused by the budget, fast (#288 review)", () => {
+  for (const [name, make] of Object.entries(r4)) {
+    it(`refuses ${name} over a small budget`, () => {
+      const { r, ms } = timed(() => artifactProblem(name, make(), { bytes: 2 * 1024 * 1024 }));
+      expect(r).toMatch(/unpacks to more than|more work/);
+      expect(ms).toBeLessThan(5000);
+    });
+  }
+
+  it("decodes ASCII85 into a Buffer charged as it grows", () => {
+    const token = "ghp_" + "A".repeat(36);
+    // The token in ASCII85 (four bytes a group), the way a PDF writer stores it.
+    const a85 = (b: Buffer) => {
+      let out = "";
+      for (let i = 0; i < b.length; i += 4) {
+        const chunk = Buffer.concat([b.subarray(i, i + 4), Buffer.alloc(4)]).subarray(0, 4);
+        let v = chunk.readUInt32BE(0);
+        const d: string[] = [];
+        for (let k = 0; k < 5; k++) {
+          d.unshift(String.fromCharCode(33 + (v % 85)));
+          v = Math.floor(v / 85);
+        }
+        out += d.join("").slice(0, Math.min(4, b.length - i) + 1);
+      }
+      return out + "~>";
+    };
+    const pdf = Buffer.concat([Buffer.from("%PDF-1.7\n"), streamObj(1, "/Filter /ASCII85Decode", Buffer.from(a85(Buffer.from(`BT (${token}) Tj ET`)), "latin1"))]);
+    expect(artifactProblem("t.pdf", pdf)).toMatch(/GitHub token/);
+  });
+});
+
+describe("the check runs in a bounded child process, one at a time, and fails closed", () => {
+  it("kills a check over its memory bound, read from outside, and refuses the file", async () => {
+    // With the budget lifted, b3's drawn picture (108 MB of Buffers, outside V8's heap) passes a
+    // heap limit; the daemon reads the child's memory and kills it.
+    const r = await scanArtifactMeasured("b3-palette.png", b3(), { rssMb: 160, limits: { bytes: 1e12, work: 1e12 }, timeoutMs: 30_000 });
+    expect(r.problem).toMatch(/needs more memory to check than Orchid allows/);
+    expect(r.peakRssMb).toBeGreaterThan(0);
+    expect(r.peakRssMb).toBeLessThan(400);
+  });
+
+  it("runs one check at a time", async () => {
+    const results = await Promise.all([1, 2, 3].map((i) => scanArtifactMeasured(`n${i}.txt`, Buffer.from("plain\n"))));
+    expect(results.map((r) => r.problem)).toEqual([undefined, undefined, undefined]);
+    const sorted = [...results].sort((a, b) => a.startedAt - b.startedAt);
+    for (let i = 1; i < sorted.length; i++) expect(sorted[i]!.startedAt).toBeGreaterThanOrEqual(sorted[i - 1]!.startedAt + sorted[i - 1]!.ms);
+  });
+});
+
 describe("the check runs in a worker, and fails closed", () => {
   it("refuses a bomb in the worker with the budget's reason, and shares a clean file", async () => {
     expect(await scanArtifact("b1-wide.png", b1())).toMatch(/cannot read/);
@@ -102,7 +175,7 @@ describe("the check runs in a worker, and fails closed", () => {
 describe("every decoder takes the budget (guard)", () => {
   const src = (f: string) => readFileSync(path.join("src", "ledger", f), "utf8");
   const DECODERS: Record<string, string[]> = {
-    "embedded.ts": ["embeddedStreams", "pngStreams", "drawnPixels", "throughPalette", "pdfStreams", "asciiHex", "ascii85", "unpredict", "unfilterRows", "pdfStrings"],
+    "embedded.ts": ["embeddedStreams", "pngStreams", "drawnPixels", "throughPalette", "pdfStreams", "asciiHex", "ascii85", "unpredict", "unfilterRows", "pdfStrings", "literalAt", "hexAt", "objStmObjects", "inlineFiltered"],
     "artifacts.ts": ["contents", "embedded", "zipEntries", "zipEntriesAt", "tarEntries"],
   };
 
@@ -110,7 +183,7 @@ describe("every decoder takes the budget (guard)", () => {
     for (const [file, names] of Object.entries(DECODERS)) {
       const text = src(file);
       for (const name of names) {
-        const sig = new RegExp(`function ${name}\\(([^)]*)\\)`).exec(text);
+        const sig = new RegExp(`function ${name}\\((.*)\\)\\s*[:{]`).exec(text);
         expect(sig, `${file}: ${name}`).not.toBeNull();
         expect(sig![1], `${file}: ${name} takes no budget`).toMatch(/\bbudget: ScanBudget\b/);
       }
@@ -129,16 +202,47 @@ describe("every decoder takes the budget (guard)", () => {
     }
   });
 
-  it("runs artifactProblem in the daemon only through the worker", () => {
-    const callers: string[] = [];
+  const sources = () => {
+    const out: { file: string; text: string }[] = [];
     const walk = (dir: string) => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {
         const p = path.join(dir, e.name);
         if (e.isDirectory()) walk(p);
-        else if (p.endsWith(".ts") && /\bartifactProblem\(/.test(readFileSync(p, "utf8").replace(/export function artifactProblem\(/, ""))) callers.push(p.split(path.sep).join("/"));
+        else if (p.endsWith(".ts")) out.push({ file: p.split(path.sep).join("/"), text: readFileSync(p, "utf8") });
       }
     };
     walk("src");
-    expect(callers).toEqual(["src/ledger/artifact-scan-worker.ts"]);
+    return out;
+  };
+
+  it("runs artifactProblem only in the worker, the worker only in the child, and the child only from artifact-scan.ts", () => {
+    const all = sources();
+    const callers = (re: RegExp) => all.filter((f) => re.test(f.text.replace(/export function artifactProblem\(/, ""))).map((f) => f.file);
+    expect(callers(/\bartifactProblem\(/)).toEqual(["src/ledger/artifact-scan-worker.ts"]);
+    expect(callers(/scanEntry\("artifact-scan-worker"\)/)).toEqual(["src/ledger/artifact-scan-child.ts"]);
+    expect(callers(/scanEntry\("artifact-scan-child"\)/)).toEqual(["src/ledger/artifact-scan.ts"]);
+    // No other path into the decoders: nothing outside the share check imports them.
+    expect(callers(/from "\.\/embedded\.js"|from "\.\.\/ledger\/embedded\.js"/)).toEqual(["src/ledger/artifacts.ts"]);
+  });
+
+  it("grows no number[] in the decoders: output goes through the budget's ByteSink", () => {
+    for (const f of ["embedded.ts", "artifacts.ts", "scan-budget.ts"]) {
+      const lines = src(f).split("\n");
+      lines.forEach((line, i) => {
+        const exempt = /budget-exempt:/.test(line) || /budget-exempt:/.test(lines[i - 1] ?? "");
+        expect(/:\s*number\[\]\s*=\s*\[/.test(line) && !exempt, `${f}:${i + 1} grows a number[]`).toBe(false);
+        expect(/Buffer\.from\(\s*(?:out|digits|bytes)\s*\)/.test(line) && !exempt, `${f}:${i + 1} builds a Buffer from an array`).toBe(false);
+      });
+    }
+  });
+
+  it("charges every token the PDF tokenizer reads, and every Lexer takes the budget", () => {
+    const text = src("embedded.ts");
+    const lexer = text.slice(text.indexOf("class Lexer {"), text.indexOf("\ninterface PdfStream"));
+    expect(lexer).toMatch(/private readonly budget: ScanBudget/);
+    expect(lexer).toMatch(/this\.budget\.work\(1\)/);
+    expect(lexer).toMatch(/this\.budget\.alloc\(TOKEN_BYTES\)/);
+    for (const m of text.matchAll(/new Lexer\(([^;]*)\);/g)) expect(m[1], m[0]).toMatch(/,\s*budget\)?$/);
+    expect(text).toMatch(/const regionOf = \(at: number\) => \{\n\s*budget\.work\(/);
   });
 });

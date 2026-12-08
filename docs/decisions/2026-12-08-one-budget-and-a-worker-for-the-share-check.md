@@ -1,6 +1,6 @@
 ---
-description: Every decoder in the share check charges one ScanBudget (bytes allocated, work done) before it allocates or loops, sizes come from the data and not from headers, and the whole check runs in a worker thread with a heap limit and a 60 s timeout that refuses on crash, timeout or out-of-memory (#317, #288).
-topic: share check artifact scan budget worker decoding bombs png pdf zip
+description: Every decoder and the PDF parser in the share check charge one ScanBudget (bytes allocated, work done) before they allocate or loop, sizes come from the data and not from headers, and the check runs in a child process the daemon bounds from outside (resident memory over 512 MB or 60 s kills it, a refusal), one check at a time (#317, #288).
+topic: share check artifact scan budget worker child process memory rss decoding bombs png pdf zip
 status: active
 areas: src/ledger, src/cli
 ---
@@ -28,12 +28,36 @@ output and frames did not.
 2. Sizes come from the data: rows are unfiltered only as far as the data goes, into one buffer, and
    data ending inside a row is refused; palette output is a Buffer of 3 x pixels; at most 256 APNG
    frames are read. artifactProblem keeps every error inside its try (fail closed).
-3. The daemon never runs the check in its own process: readArtifact runs it in a worker_threads
-   Worker with `resourceLimits` (1 GB old generation) and a 60 s wall clock. A crash, out-of-memory
-   or timeout is a refusal with a plain reason. A guard test allows artifactProblem to be called
-   only from the worker. The budget makes ordinary refusals fast; the worker is the backstop for a
-   decoder the budget misses.
+3. The daemon never runs the check in its own process. Round 3 ran it in a worker thread with
+   `resourceLimits`, but those cap only V8's heap: Buffers live outside it, and several checks could
+   run at once. The #288 review (round 4) measured an ASCII85 stream at 1.4 GB, 300,000 Flate streams
+   at 2 GB over 42 s, a gzip of many members at 1 GB, and an object stream that only stopped at the
+   timeout. So readArtifact runs the check in a child process (artifact-scan-child.ts) whose main
+   thread reports its resident memory while the check runs in a worker thread there (with a 384 MB
+   heap limit). The daemon reads the child's memory every 20 ms (from /proc on Linux, and from the
+   child's reports everywhere) and kills it over 512 MB, or after 60 s; a child that stops reporting
+   off Linux is killed too. A kill, crash or out-of-memory is a refusal with a plain reason. One check
+   runs at a time per daemon (a queue in artifact-scan.ts), so shares at once never add up past the
+   bound. The machine-wide job queue (src/jobs/queue.ts) was not reused: it admits `orchid run`
+   commands by slots and free memory and can hold a job for an hour behind a test run, while a share
+   check is short and bounded by its own cap. Guard tests hold artifactProblem to the worker, the
+   worker to the child, and the child to artifact-scan.ts.
+4. Round 4 closed what the budget missed: the PDF tokenizer charges every token (work, and memory for
+   the value it may keep), the bytes each value spans, each kept object definition and stream record,
+   `regionOf`, the strings `pdfStrings` joins, and the text the secret patterns walk (work per byte;
+   each buffer's text once). Decoder output grows in the budget's ByteSink (ASCII85, literal and hex
+   strings), never a `number[]`; a guard test refuses one. Unpacking is charged twice its output,
+   since zlib holds its pieces and the joined result at once. A picture whose drawing runs out of
+   budget is refused as "over about 30 million pixels".
 
 ## Cost
 
-A worker starts per shared file (about 0.1 s). Pictures over about 30 million pixels are refused.
+A child process starts per shared file (about 0.15 s, 70 MB). Pictures over about 30 million pixels
+are refused. Text and unpacking count in the budget at what they really hold, so the biggest archive
+or PDF Orchid checks is smaller than before (about 60 MB unpacked); a bigger one is refused plainly.
+
+## Measured (round 4, from the daemon's side)
+
+The child's peak resident memory, read by the parent: the ASCII85 bomb 241 MB, refused in 1.5 s;
+300,000 Flate streams 290 MB, 2.4 s; the many-member gzip 174 MB, 0.4 s; the object stream bomb
+191 MB, 2.7 s. A legitimate 3,000-page PDF is shared at 211 MB, a 60 MB CSV at 306 MB.
