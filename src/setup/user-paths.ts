@@ -1,7 +1,8 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, type Stats } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { osProcessProbe, type ProcessProbe } from "../jobs/process-probe.js";
+import { readPrivateFile } from "./private-file.js";
 
 /**
  * Orchid's places in the owner's home, defined once for both sides: the side that writes there
@@ -85,37 +86,21 @@ function notYoursAlone(p: string, st: Stats, kind: "file" | "folder", uid: numbe
 }
 
 /**
- * The record file's text, judged on the very file read (#303 review, N1): opened without following
- * a link (O_NOFOLLOW; Windows, which lacks it, checks with lstat first) and checked with fstat on
- * that descriptor, so a file swapped in between a check and the read is never the one trusted.
+ * The record file's text, judged on the very file read (#303 review, N1), through the one reader of
+ * private files (readPrivateFile in src/setup/private-file.ts): opened without following a link and
+ * without waiting on a named pipe, and checked with fstat on that descriptor, so a file swapped in
+ * between a check and the read is never the one trusted.
  */
 function readRecordFile(file: string, uid: number | undefined): { text: string } | { state: "none" } | { state: "untrusted"; reason: string } {
-  if (!constants.O_NOFOLLOW) {
-    try {
-      if (lstatSync(file).isSymbolicLink()) return { state: "untrusted", reason: `${file} is a symlink` };
-    } catch {
-      return { state: "none" };
-    }
-  }
-  let fd: number;
-  try {
-    // O_NONBLOCK: a FIFO planted there is opened without waiting for a writer, then refused by fstat.
-    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return { state: "none" };
-    if (code === "ELOOP" || code === "EMLINK") return { state: "untrusted", reason: `${file} is a symlink` };
-    return { state: "untrusted", reason: `${file} cannot be read` };
-  }
-  try {
-    const bad = notYoursAlone(file, fstatSync(fd), "file", uid);
-    if (bad) return { state: "untrusted", reason: bad };
-    return { text: readFileSync(fd, "utf8") };
-  } catch {
-    return { state: "untrusted", reason: `${file} cannot be read` };
-  } finally {
-    closeSync(fd);
-  }
+  const read = readPrivateFile(file, { check: (st) => notYoursAlone(file, st, "file", uid) });
+  if (read.state === "ok") return { text: read.text };
+  if (read.state === "none") return read;
+  return { state: "untrusted", reason: read.reason };
+}
+
+/** Block this thread for `ms` (a short wait between reads of a file being written). */
+function pause(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 /**
@@ -128,13 +113,19 @@ function readRecordFile(file: string, uid: number | undefined): { text: string }
 export function readRunningRecord(home: string = os.homedir(), o: RunningRecordOptions = {}): RunningRecordState {
   const file = runningUserDirRecord(home);
   const uid = o.uid ?? process.getuid?.();
-  const read = readRecordFile(file, uid);
-  if (!("text" in read)) return read;
-  let rec: Partial<RunningRecord>;
-  try {
-    rec = JSON.parse(read.text) as Partial<RunningRecord>;
-  } catch {
-    return { state: "untrusted", reason: `${file} is not a record Orchid wrote` };
+  let rec: Partial<RunningRecord> | undefined;
+  // Written in place (writePrivateFile): a read while Orchid writes it may catch it empty or half
+  // written, so a record that does not parse is read again a few times before it counts as not Orchid's.
+  for (let tries = 0; ; tries++) {
+    const read = readRecordFile(file, uid);
+    if (!("text" in read)) return read;
+    try {
+      rec = JSON.parse(read.text) as Partial<RunningRecord>;
+      break;
+    } catch {
+      if (tries >= 3) return { state: "untrusted", reason: `${file} is not a record Orchid wrote` };
+      pause(20);
+    }
   }
   if (!rec || typeof rec.dir !== "string" || typeof rec.pid !== "number" || !(typeof rec.token === "string" || rec.token === null)) return { state: "untrusted", reason: `${file} is not a record Orchid wrote` };
   const dir = rec.dir;
@@ -214,10 +205,11 @@ function couldBeOrchids(dir: string, home: string, places: string[], tmp: string
  * one of Orchid's own folders (orchidPrivateDirs), or a folder that holds the secrets file and
  * nothing else (or is not there yet) and passes couldBeOrchids: not `/`, not your home or above it,
  * holding none of `places` (the project, its worktrees and checks, what agents may write) or the
- * temp folder, and a real folder of yours. Such a folder is denied to agents whole and made 0700;
- * any other (a populated ~/.config, your home, /etc) is shared: only the file is denied, by name, the
- * folder is left as it is, and `orchid doctor` warns. The deny side (envFileDenies), the writer
- * (writeEnvFile in src/setup/env.ts) and the doctor (envFileCheck) all ask this.
+ * temp folder, and a real folder of yours. Such a folder is denied to agents whole; any other (a
+ * populated ~/.config, your home, /etc) is shared: only the file is denied, by name, and
+ * `orchid doctor` warns. The deny side (envFileDenies), the doctor (envFileCheck) and supervise's
+ * prepareSecretsFile (src/setup/env.ts, which makes a missing folder only when this says yes) all
+ * ask this. The writer chmods only Orchid's own folders and the folders it makes (#303 review, round 3).
  */
 export function secretsFolderIsOrchids(file: string, env: NodeJS.ProcessEnv = process.env, home: string = os.homedir(), places: string[] = [], tmp: string = os.tmpdir()): boolean {
   const dir = path.dirname(path.resolve(file));

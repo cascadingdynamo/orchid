@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readSync, rmSync, type Stats, writeSync } from "node:fs";
 import path from "node:path";
 import { windowsProgram } from "../shell/system-program.js";
 
 /**
- * The one writer of Orchid's private files (#303, #317): the secrets file, the running-dir record,
- * the dashboard's one-time link, its request file, its setting and the forwarding page. Nothing in
- * src/ writes one of them another way (test/setup/private-file-guard.test.ts).
+ * The one writer and the one reader of Orchid's private files (#303, #317): the secrets file, the
+ * running-dir record, the dashboard's one-time link, its request file, its setting and the
+ * forwarding page. Nothing in src/ writes or reads one of them another way
+ * (test/setup/private-file-guard.test.ts).
  *
  * It rewrites a file in place and never replaces it. On Linux the agents' sandbox hides a single
  * file by mounting /dev/null over it; a rename onto the file (the old temp-and-rename write)
@@ -29,11 +30,21 @@ export interface PrivateFileOptions {
   /** Unused: kept so callers that pass it still compile. A bare %USERNAME% is never used (#188). */
   env?: NodeJS.ProcessEnv;
   /**
-   * "private" (default): the folder is made yours alone (makePrivateFolder). "as-is": it must be
-   * there and real, and is left as it is: a folder the secrets file shares with other things
-   * (ORCHID_ENV_FILE in a folder of the owner's), which Orchid must not close to others (#303).
+   * "private" (default): the folder is made yours alone (makePrivateFolder), even one that was
+   * there; only for Orchid's own folders (orchidPrivateDirs). "as-is": a folder that is there must
+   * be real and is left as it is, since it may be the owner's (ORCHID_ENV_FILE in a folder of
+   * theirs, an extraWrite folder), which Orchid must not close to others (#303); one that is not
+   * there is made, yours alone, as "private" makes it.
    */
   folder?: "private" | "as-is";
+  /**
+   * Make the file, empty of anything but `body`, only when it is not there; a file that is there
+   * is left untouched. For `orchid supervise`, which makes the secrets file before any sandbox
+   * starts so the sandbox hides a real file (prepareSecretsFile in src/setup/env.ts).
+   */
+  ifAbsent?: boolean;
+  /** What the owner does after fixing what the write refused: default "save again". */
+  again?: string;
 }
 
 function runFile(cmd: string, args: string[]): CommandResult {
@@ -90,9 +101,11 @@ function checkPrivateFolder(dir: string, platform: NodeJS.Platform): void {
  * Linux and macOS, even a folder that was there; on Windows the folders this makes are restricted
  * to you, and removed again on any failure so the next call restricts them afresh (#188).
  */
-export function makePrivateFolder(dir: string, platform: NodeJS.Platform = process.platform, o: PrivateFileOptions = {}, user = platform === "win32" ? windowsUser(o) : ""): void {
+export function makePrivateFolder(dir: string, platform: NodeJS.Platform = process.platform, o: PrivateFileOptions = {}, user = platform === "win32" ? windowsUser(o) : "", existing: "private" | "as-is" = "private"): void {
   // The first folder made, when this made any: everything under it is this call's.
   const made = mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // A folder that was there and is not Orchid's own is left as it is: never chmodded (#303).
+  if (made === undefined && existing === "as-is") return checkRealFolder(dir);
   try {
     checkPrivateFolder(dir, platform);
     if (made !== undefined && platform === "win32") restrictToYou(dir, true, user, o);
@@ -104,69 +117,113 @@ export function makePrivateFolder(dir: string, platform: NodeJS.Platform = proce
 
 /** O_NOFOLLOW where the OS has it (not Windows, where the file is checked with lstat first). */
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+/** O_NONBLOCK where the OS has it: a named pipe (FIFO) at the path is opened without waiting for the other end, then refused. */
+const NONBLOCK = constants.O_NONBLOCK ?? 0;
+
+/** What `st` is, in plain words, for a refusal. */
+function kindOf(st: Stats): string {
+  if (st.isSymbolicLink()) return "a symlink";
+  if (st.isDirectory()) return "a folder";
+  if (st.isSocket()) return "a socket";
+  if (st.isFIFO()) return "a named pipe (FIFO)";
+  if (st.isCharacterDevice() || st.isBlockDevice()) return "a device";
+  return "not a regular file";
+}
+
+/** `file` is not a regular file: what it is, and what to do. */
+function notAFile(file: string, kind: string, again: string): Error {
+  return new Error(`${file} is ${kind}, not a regular file; Orchid keeps its private files only in regular files. Move it out of the way, then ${again}.`);
+}
+
+/** A symlink at `file`: delete it, then do it again. */
+function linkThere(file: string, again: string): Error {
+  return new Error(`${file} is a symlink; Orchid writes its private files only as real files. Delete the link, then ${again}.`);
+}
+
+/** An error from opening `file`, in plain words where the code says what is there. */
+function openError(file: string, e: unknown, again: string): Error {
+  const code = (e as NodeJS.ErrnoException).code;
+  if (code === "ELOOP" || code === "EMLINK") return linkThere(file, again);
+  if (code === "EISDIR") return notAFile(file, "a folder", again);
+  // ENXIO: a socket, or a FIFO no one is reading, opened for writing without waiting.
+  if (code === "ENXIO") return notAFile(file, "a socket or a named pipe (FIFO)", again);
+  return e as Error;
+}
 
 /**
  * Open `file` to rewrite it: the file that is there, never through a link, else a new one made
  * exclusively (so nothing planted meanwhile is written through). `made` says which.
  */
-function openForRewrite(file: string, platform: NodeJS.Platform): { fd: number; made: boolean } {
+function openForRewrite(file: string, platform: NodeJS.Platform, again: string, ifAbsent: boolean): { fd: number; made: boolean } | undefined {
   if (platform === "win32" || !NOFOLLOW) {
     // No O_NOFOLLOW here: a link at the file is refused by name first.
     try {
-      if (lstatSync(file).isSymbolicLink()) throw new Error(`${file} is a symlink; Orchid writes its private files only as real files. Delete the link and save again.`);
+      if (lstatSync(file).isSymbolicLink()) throw linkThere(file, again);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
   }
-  try {
-    return { fd: openSync(file, constants.O_WRONLY | NOFOLLOW), made: false };
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === "ELOOP" || code === "EMLINK") throw new Error(`${file} is a symlink; Orchid writes its private files only as real files. Delete the link and save again.`);
-    if (code !== "ENOENT") throw e;
+  if (!ifAbsent) {
+    try {
+      return { fd: openSync(file, constants.O_WRONLY | NOFOLLOW | NONBLOCK), made: false };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw openError(file, e, again);
+    }
   }
-  return { fd: openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW, 0o600), made: true };
+  try {
+    return { fd: openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW | NONBLOCK, 0o600), made: true };
+  } catch (e) {
+    // Made meanwhile, or already there: with ifAbsent, what is there is left alone.
+    if (ifAbsent && (e as NodeJS.ErrnoException).code === "EEXIST") return undefined;
+    throw openError(file, e, again);
+  }
 }
 
 /**
  * Why the open file is not one Orchid may rewrite, or undefined: a regular file, with one name
  * (a hard link would carry the secret to another name), and on Linux and macOS owned by you.
  */
-function notRewritable(file: string, fd: number, platform: NodeJS.Platform): string | undefined {
+function notRewritable(file: string, fd: number, platform: NodeJS.Platform, again: string): Error | undefined {
   const st = fstatSync(fd);
-  if (!st.isFile()) return `${file} is not a regular file`;
-  if (st.nlink !== 1) return `${file} has ${st.nlink} names (hard links); Orchid writes its private files only to a file with one name`;
-  if (platform !== "win32" && process.getuid && st.uid !== process.getuid()) return `${file} belongs to another user`;
+  if (!st.isFile()) return notAFile(file, kindOf(st), again);
+  if (st.nlink !== 1) return new Error(`${file} has ${st.nlink} names (hard links), so the secret would be readable under the other name too. Orchid did not write it. Find the other name and delete it, then ${again}.`);
+  if (platform !== "win32" && process.getuid && st.uid !== process.getuid()) return new Error(`${file} belongs to another user. Orchid did not write it. Delete it, then ${again}.`);
   return undefined;
 }
 
 /**
  * Write a file only you can read, in place. The folder must be a real folder; it is made yours
  * alone ("private", the default: 0700 on Linux and macOS, even a folder that was there; on Windows
- * the folders this makes are restricted to you and removed again on any failure) or left as it is
- * ("as-is", for a folder the secrets file shares with the owner's own files, #303).
+ * the folders this makes are restricted to you and removed again on any failure) or, when it was
+ * there, left as it is ("as-is", for a folder that may be the owner's, #303).
  *
  * The file that is there is opened without following a link (O_NOFOLLOW) and must be a regular
  * file of yours with one name; one that is not there is made exclusively. It is made private
  * (0600, or icacls on Windows) before anything is written, so the body is never readable by others.
  *
  * Crash safety: the new body is written over the old one, padded with newlines to the old length,
- * and only then cut to its own length. A reader, or a crash, between the two sees the new body and
- * blank lines, which every reader of these files ignores (env lines, JSON, a trimmed link). A crash
- * inside the one write can leave part of the new body over the old: the price of not renaming, which
- * would unhide the file from running sandboxes (docs/decisions/2026-12-08-private-files-one-folder-for-both-sides.md).
+ * and only then cut to its own length, so a crash between the two leaves the new body and blank
+ * lines, which every reader of these files ignores. A crash inside the one write can leave part of
+ * the new body over the old, and a reader during it can see the same: the price of not renaming,
+ * which would unhide the file from running sandboxes. Readers go through readPrivateFile, which
+ * reads until two reads agree, and keep what they had when a file still does not parse
+ * (docs/decisions/2026-12-08-private-files-one-folder-for-both-sides.md).
+ *
+ * With `ifAbsent`, a file that is there is left untouched and nothing is written.
  */
 export function writePrivateFile(file: string, body: string, o: PrivateFileOptions = {}): void {
   const platform = o.platform ?? process.platform;
+  const again = o.again ?? "save again";
   const dir = path.dirname(file);
   const user = platform === "win32" ? windowsUser(o) : "";
-  if (o.folder === "as-is") checkRealFolder(dir);
-  else makePrivateFolder(dir, platform, o, user);
-  const { fd, made } = openForRewrite(file, platform);
+  makePrivateFolder(dir, platform, o, user, o.folder ?? "private");
+  const opened = openForRewrite(file, platform, again, o.ifAbsent === true);
+  if (!opened) return;
+  const { fd, made } = opened;
   let closed = false;
   try {
-    const bad = notRewritable(file, fd, platform);
-    if (bad) throw new Error(`${bad}. Orchid did not write it.`);
+    const bad = notRewritable(file, fd, platform, again);
+    if (bad) throw bad;
     if (platform === "win32") restrictToYou(file, false, user, o);
     else fchmodSync(fd, 0o600);
     const bytes = Buffer.from(body, "utf8");
@@ -186,5 +243,67 @@ export function writePrivateFile(file: string, body: string, o: PrivateFileOptio
     // A file this call made and could not finish is removed; one that was there is left as it was.
     if (made) rmSync(file, { force: true });
     throw e;
+  }
+}
+
+/** What readPrivateFile found: nothing there, something Orchid must not read (with why), or the text. */
+export type PrivateRead = { state: "none" } | { state: "bad"; reason: string } | { state: "ok"; text: string };
+
+/** All of the open file's bytes, read from the start. */
+function readAll(fd: number): string {
+  const chunks: Buffer[] = [];
+  let at = 0;
+  for (;;) {
+    const buf = Buffer.alloc(Math.max(4096, fstatSync(fd).size - at + 1));
+    const n = readSync(fd, buf, 0, buf.length, at);
+    if (n === 0) break;
+    chunks.push(buf.subarray(0, n));
+    at += n;
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/**
+ * Read one of Orchid's private files: the file that is there, never through a link (O_NOFOLLOW;
+ * Windows checks with lstat first), never waiting on a named pipe (O_NONBLOCK), and only a
+ * regular file (fstat on the descriptor read, so nothing swapped in is trusted); `check` may
+ * refuse more (the running-dir record's owner and mode). Files are rewritten in place
+ * (writePrivateFile), so a read during a write can see part of each body: it reads again until two
+ * reads agree (a few tries). A caller whose text still does not parse keeps what it had.
+ */
+export function readPrivateFile(file: string, o: { check?: (st: Stats) => string | undefined } = {}): PrivateRead {
+  if (!NOFOLLOW) {
+    try {
+      if (lstatSync(file).isSymbolicLink()) return { state: "bad", reason: `${file} is a symlink` };
+    } catch {
+      return { state: "none" };
+    }
+  }
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | NOFOLLOW | NONBLOCK);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return { state: "none" };
+    if (code === "ELOOP" || code === "EMLINK") return { state: "bad", reason: `${file} is a symlink` };
+    if (code === "ENXIO") return { state: "bad", reason: `${file} is a socket, not a regular file` };
+    return { state: "bad", reason: `${file} cannot be read (${code ?? (e as Error).message})` };
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return { state: "bad", reason: `${file} is ${kindOf(st)}, not a regular file` };
+    const bad = o.check?.(st);
+    if (bad) return { state: "bad", reason: bad };
+    let text = readAll(fd);
+    for (let tries = 0; tries < 5; tries++) {
+      const again = readAll(fd);
+      if (again === text) break;
+      text = again;
+    }
+    return { state: "ok", text };
+  } catch (e) {
+    return { state: "bad", reason: `${file} cannot be read (${(e as NodeJS.ErrnoException).code ?? (e as Error).message})` };
+  } finally {
+    closeSync(fd);
   }
 }

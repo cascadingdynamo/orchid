@@ -1,7 +1,9 @@
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { writeEnvFile, writePrivateFile, type CommandResult } from "../../src/setup/env.js";
+import { execFileSync } from "node:child_process";
+import { createServer } from "node:net";
+import { readEnvFile, readPrivateFile, writeEnvFile, writePrivateFile, type CommandResult } from "../../src/setup/env.js";
 import { secretsFolderIsOrchids } from "../../src/setup/user-paths.js";
 import { windowsProgram } from "../../src/shell/system-program.js";
 import { tempDir } from "../helpers.js";
@@ -172,10 +174,84 @@ describe.runIf(posix)("writePrivateFile on Linux and macOS", () => {
     expect(readFileSync(other, "utf8")).toBe("old\n");
   });
 
-  it("refuses what is not a regular file", () => {
+  it("refuses a folder at the file, in plain words", () => {
     const dir = tempDir();
     mkdirSync(path.join(dir, "f"));
-    expect(() => writePrivateFile(path.join(dir, "f"), "secret")).toThrow();
+    expect(() => writePrivateFile(path.join(dir, "f"), "secret")).toThrow(/is a folder, not a regular file.*Move it out of the way, then save again/);
+  });
+
+  it("refuses a socket at the file, in plain words", async () => {
+    const dir = tempDir();
+    const file = path.join(dir, "s");
+    const server = createServer().listen(file);
+    await new Promise((r) => server.once("listening", r));
+    try {
+      expect(() => writePrivateFile(file, "secret")).toThrow(/socket.*not a regular file/);
+      expect(readPrivateFile(file)).toMatchObject({ state: "bad", reason: expect.stringMatching(/socket/) });
+    } finally {
+      server.close();
+    }
+  });
+
+  // #303 review (round 3): a named pipe at the path made the write wait forever for a reader.
+  it("refuses a named pipe (FIFO) at the file at once, writing and reading", () => {
+    const file = path.join(tempDir(), "p");
+    execFileSync("mkfifo", [file]);
+    expect(() => writePrivateFile(file, "secret")).toThrow(/named pipe|not a regular file/);
+    expect(readPrivateFile(file)).toMatchObject({ state: "bad", reason: expect.stringMatching(/named pipe/) });
+    expect(() => readEnvFile(file)).toThrow(/named pipe.*orchid setup/);
+  });
+
+  it("says how to clear a hard link: find the other name and delete it", () => {
+    const file = path.join(tempDir(), "f");
+    writeFileSync(file, "old\n", { mode: 0o600 });
+    linkSync(file, path.join(tempDir(), "other"));
+    expect(() => writePrivateFile(file, "secret")).toThrow(/Find the other name and delete it, then save again/);
+  });
+
+  it("says what to do again in the caller's words: a record supervise writes is not saved again", () => {
+    const file = path.join(tempDir(), "running-dir");
+    symlinkSync(path.join(tempDir(), "elsewhere"), file);
+    let message = "";
+    try {
+      writePrivateFile(file, "{}", { again: "start Orchid again" });
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/Delete the link, then start Orchid again/);
+    expect(message).not.toMatch(/save again/);
+  });
+
+  it("with ifAbsent, makes an empty file only when none is there and leaves one that is", () => {
+    const dir = tempDir();
+    const file = path.join(dir, "f");
+    writePrivateFile(file, "", { ifAbsent: true });
+    expect(readFileSync(file, "utf8")).toBe("");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    writeFileSync(file, "A=kept\n");
+    writePrivateFile(file, "", { ifAbsent: true });
+    expect(readFileSync(file, "utf8")).toBe("A=kept\n");
+  });
+
+  // #303 review (round 3, N3): "as-is" never chmods a folder that was there.
+  it("as-is leaves a folder that was there alone and makes a missing one private", () => {
+    const there = tempDir();
+    chmodSync(there, 0o755);
+    writePrivateFile(path.join(there, "f"), "x", { folder: "as-is" });
+    expect(statSync(there).mode & 0o777).toBe(0o755);
+    const missing = path.join(tempDir(), "new", "deeper");
+    writePrivateFile(path.join(missing, "f"), "x", { folder: "as-is" });
+    expect(statSync(missing).mode & 0o777).toBe(0o700);
+  });
+
+  it("reads a private file whole, and says none when it is not there", () => {
+    const file = path.join(tempDir(), "f");
+    expect(readPrivateFile(file)).toEqual({ state: "none" });
+    writePrivateFile(file, "A=1\n");
+    expect(readPrivateFile(file)).toEqual({ state: "ok", text: "A=1\n" });
+    const link = path.join(tempDir(), "l");
+    symlinkSync(file, link);
+    expect(readPrivateFile(link)).toMatchObject({ state: "bad", reason: expect.stringMatching(/symlink/) });
   });
 });
 
@@ -193,6 +269,29 @@ describe.runIf(posix)("the secrets file in a folder it shares", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(readFileSync(file, "utf8")).toContain("DISCORD_TOKEN=x");
     expect(readdirSync(home).sort()).toEqual(["notes.txt", "orchid.env"]);
+  });
+
+  // #303 review (round 3, N3): an extraWrite folder (or any folder of the owner's) holding only the
+  // file is not chmodded by the writer, whatever the deny side decides for it.
+  it("leaves a folder of the owner's that holds only the file as it is", () => {
+    const home = tempDir();
+    const owners = path.join(tempDir(), "shared-with-agents");
+    mkdirSync(owners);
+    chmodSync(owners, 0o755);
+    const file = path.join(owners, "orchid.env");
+    writeEnvFile(file, { DISCORD_TOKEN: "x" }, { HOME: home }, home);
+    writeEnvFile(file, { DISCORD_OWNER_ID: "1" }, { HOME: home }, home);
+    expect(statSync(owners).mode & 0o777).toBe(0o755);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it("makes Orchid's own folder private, even one that was there", () => {
+    const home = tempDir();
+    const dir = path.join(home, ".config", "orchid");
+    mkdirSync(dir, { recursive: true });
+    chmodSync(dir, 0o755);
+    writeEnvFile(path.join(dir, ".env"), { DISCORD_TOKEN: "x" }, { HOME: home }, home);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
   });
 
   it("still makes a folder of the file's own private", () => {

@@ -1,8 +1,7 @@
-import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { StoredKey } from "./dashboard-access.js";
-import { orchidUserDir, writePrivateFile } from "./setup/env.js";
+import { orchidUserDir, readPrivateFile, writePrivateFile } from "./setup/env.js";
 
 /**
  * The dashboard setting (docs/guide/dashboard.md#the-dashboard-setting): whether `orchid
@@ -37,14 +36,34 @@ export function dashboardSettingsFile(env: NodeJS.ProcessEnv = process.env, dir:
   return path.join(dir, "dashboard.json");
 }
 
-/** The setting, or the defaults (off) when the file is missing or unreadable. */
-export function readDashboardSettings(file: string): DashboardSettings {
+/**
+ * The setting as read: the file is not there (the defaults, off), or it is there but could not be
+ * read or parsed (a FIFO, a symlink, or a read during a write: the file is rewritten in place), or
+ * the setting. The running Orchid keeps what it had on "unreadable" (src/dashboard-host.ts).
+ */
+export type SettingsRead = { state: "missing" } | { state: "unreadable"; reason: string } | { state: "ok"; settings: DashboardSettings };
+
+export function loadDashboardSettings(file: string): SettingsRead {
+  const read = readPrivateFile(file);
+  if (read.state === "none") return { state: "missing" };
+  if (read.state === "bad") return { state: "unreadable", reason: read.reason };
   let raw: Partial<DashboardSettings>;
   try {
-    raw = JSON.parse(readFileSync(file, "utf8")) as Partial<DashboardSettings>;
+    raw = JSON.parse(read.text) as Partial<DashboardSettings>;
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return { state: "unreadable", reason: `${file} is not a setting Orchid wrote` };
   }
+  if (!raw || typeof raw !== "object") return { state: "unreadable", reason: `${file} is not a setting Orchid wrote` };
+  return { state: "ok", settings: settingsFrom(raw) };
+}
+
+/** The setting, or the defaults (off) when the file is missing or unreadable. */
+export function readDashboardSettings(file: string): DashboardSettings {
+  const read = loadDashboardSettings(file);
+  return read.state === "ok" ? read.settings : { ...DEFAULT_SETTINGS };
+}
+
+function settingsFrom(raw: Partial<DashboardSettings>): DashboardSettings {
   const key = raw.key && typeof raw.key.salt === "string" && typeof raw.key.hash === "string" ? { salt: raw.key.salt, hash: raw.key.hash, made: String(raw.key.made ?? "") } : undefined;
   return {
     on: raw.on === true,

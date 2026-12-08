@@ -219,7 +219,12 @@ export function machineChecks(o: DoctorOptions): Check[] {
   }
 
   const file = orchidEnvFile(o.env);
-  const saved = readEnvFile(file);
+  let saved: Record<string, string> = {};
+  try {
+    saved = readEnvFile(file);
+  } catch (err) {
+    out.push({ name: "Secrets file", level: "fail", detail: (err as Error).message });
+  }
   const has = (k: string) => Boolean(o.env[k] || saved[k]);
   const discord = ["DISCORD_TOKEN", "DISCORD_OWNER_ID", "DISCORD_GUILD_ID"];
   const missing = discord.filter((k) => !has(k));

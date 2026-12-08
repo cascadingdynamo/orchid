@@ -61,7 +61,11 @@ The settings are built in `src/authority/sandbox.ts`:
     so the rest stays readable, and
     `orchid doctor` warns you to give the file a folder of its own (a folder holding anything else, a
     populated `~/.config` too, is shared). It also warns when the file is inside the worktrees, the
-    temp folder or an `extraWrite` entry, where an agent could rename a folder above it;
+    temp folder or an `extraWrite` entry, where an agent could rename a folder above it.
+    On Linux a single file is hidden by mounting an empty file over it, which works only on a file
+    that is there when the sandbox starts. So `orchid supervise` makes the secrets file, empty and
+    private, before every session and command when it is not there yet. Orchid always saves it in
+    place, so a running sandbox keeps it hidden;
   - `~/.claude` (every session's transcripts and your settings), apart from the shell snapshots
     Claude Code itself needs;
   - Orchid's machine state (`~/.local/state/orchid`, and `$XDG_STATE_HOME/orchid` or

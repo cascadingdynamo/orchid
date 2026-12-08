@@ -1,8 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { onPath } from "../../src/authority/sandbox.js";
+import { prepareSecretsFile } from "../../src/setup/env.js";
 import { writePrivateFile } from "../../src/setup/private-file.js";
 import { tempDir } from "../helpers.js";
 
@@ -25,7 +26,7 @@ function bwrapMissing(): string | undefined {
  * Start a sandbox that hides `file` as the sandbox runtime does, wait until it runs, call `save`,
  * then let the sandbox read the file: what it read.
  */
-async function readAfterSave(file: string, save: () => void): Promise<string> {
+async function readAfterSave(file: string, save: () => void, started: () => void = () => {}): Promise<string> {
   const go = path.join(tempDir(), "go");
   const script = `echo ready; while [ ! -e "$1" ]; do sleep 0.02; done; cat "$2"; echo; echo done`;
   const child = spawn("bwrap", ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--ro-bind", "/dev/null", file, "--die-with-parent", "sh", "-c", script, "sh", go, file], { stdio: ["ignore", "pipe", "pipe"] });
@@ -41,6 +42,7 @@ async function readAfterSave(file: string, save: () => void): Promise<string> {
     child.once("error", reject);
     void exited.then(() => reject(new Error(`the sandbox ended early: ${err}`)));
   });
+  started();
   save();
   writeFileSync(go, "");
   const code = await exited;
@@ -74,5 +76,41 @@ describe("saving a secrets file while a sandbox hides it (#303)", () => {
       renameSync(tmp, file);
     });
     expect(seen).toContain("rotated_FAKE_for_tests_only");
+  }, 30_000);
+
+  // #303 review (round 3): for a path that is not there the sandbox runtime makes an empty
+  // stand-in to mount over, and deletes it when its own sandboxes end: per Claude Code process, so
+  // one stream's session can delete it under another's sandbox still running. Orchid's next save
+  // then made a new file that sandbox reads. supervise makes the file first (prepareSecretsFile).
+  async function underStandIn(prepare: boolean): Promise<string> {
+    const home = tempDir();
+    const file = path.join(tempDir(), "secrets", "orchid.env");
+    const env = { HOME: home, ORCHID_ENV_FILE: file };
+    if (prepare) prepareSecretsFile(env, home);
+    // What the sandbox runtime does at start: a stand-in only where nothing is there.
+    const standIn = !existsSync(file);
+    if (standIn) {
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, "");
+    }
+    // ...and when its own sandboxes end, while this one still runs.
+    const cleanup = () => {
+      if (standIn) unlinkSync(file);
+    };
+    return readAfterSave(file, () => writePrivateFile(file, "ORCHID_GITHUB_TOKEN=created_FAKE_for_tests_only\n", { folder: "as-is" }), cleanup);
+  }
+
+  it("keeps a secrets file hidden that was not there before supervise prepared it", async (ctx) => {
+    if (missing) return ctx.skip(`No real sandbox run: ${missing}.`);
+    const seen = await underStandIn(true);
+    expect(seen).toContain("done");
+    expect(seen).not.toContain("FAKE");
+  }, 30_000);
+
+  // The control: without the file made first, the stand-in's cleanup lets the save be read.
+  it("would let a sandbox read it when the stand-in is cleaned up", async (ctx) => {
+    if (missing) return ctx.skip(`No real sandbox run: ${missing}.`);
+    const seen = await underStandIn(false);
+    expect(seen).toContain("created_FAKE_for_tests_only");
   }, 30_000);
 });

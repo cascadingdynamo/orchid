@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ORCHID_ICON_SVG } from "./dashboard-icon.js";
-import { orchidUserDir, writePrivateFile } from "./setup/env.js";
+import { orchidUserDir, readPrivateFile, writePrivateFile } from "./setup/env.js";
 import { appMenuDir } from "./setup/user-paths.js";
 import { windowsProgram } from "./shell/system-program.js";
 
@@ -51,7 +51,9 @@ export function removeFile(file: string): void {
 export function readLiveLink(file: string, now = Date.now()): string | undefined {
   try {
     if (now - statSync(file).mtimeMs >= LINK_MS) return undefined;
-    const link = readFileSync(file, "utf8").trim();
+    const read = readPrivateFile(file);
+    if (read.state !== "ok") return undefined;
+    const link = read.text.trim();
     // Only ever a page on this machine: whatever else the file says is not opened.
     return /^http:\/\/(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|localhost|\[::1\]):\d{1,5}\/\?t=[\w-]+$/.test(link) ? link : undefined;
   } catch {

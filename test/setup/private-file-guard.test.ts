@@ -8,8 +8,9 @@ import * as userPaths from "../../src/setup/user-paths.js";
 /**
  * #303 review (B3), #317: every write of one of Orchid's private files goes through the one writer,
  * writePrivateFile in src/setup/private-file.ts, which rewrites in place so the sandbox's mask over
- * a single file survives. This fails when src/ writes, renames, copies or truncates a path made by
- * one of the helpers that name those files or Orchid's private folder, any other way.
+ * a single file survives, and every read through the one reader, readPrivateFile. This fails when
+ * src/ writes, renames, copies, truncates or reads a path made by one of the helpers that name those
+ * files or Orchid's private folder, any other way.
  */
 
 /** The helpers that name Orchid's private files and folders. A new one belongs here. */
@@ -26,8 +27,11 @@ const SECRET_PATHS: Record<string, Record<string, unknown>> = {
   dashboardSettingsFile: dashboardSettings,
 };
 
-/** Node's calls that write, replace or truncate a file by path. */
-const WRITES = /\b(?:writeFileSync|appendFileSync|renameSync|copyFileSync|cpSync|truncateSync|createWriteStream|symlinkSync|linkSync|writeFile|appendFile|rename|copyFile|truncate|openSync|open)\s*\(/g;
+/**
+ * Node's calls that write, replace, truncate or read a file by path. Reads too (#303 review, round
+ * 3): readPrivateFile never waits on a named pipe and reads until two reads agree.
+ */
+const WRITES = /\b(?:writeFileSync|appendFileSync|renameSync|copyFileSync|cpSync|truncateSync|createWriteStream|symlinkSync|linkSync|writeFile|appendFile|rename|copyFile|truncate|openSync|open|readFileSync|readFile|createReadStream)\s*\(/g;
 
 const WRITER = path.join("src", "setup", "private-file.ts");
 
@@ -86,7 +90,7 @@ function sources(dir: string): string[] {
   });
 }
 
-describe("Orchid's private files have one writer (#303, #317)", () => {
+describe("Orchid's private files have one writer and one reader (#303, #317)", () => {
   it("knows every helper it looks for", () => {
     for (const [name, mod] of Object.entries(SECRET_PATHS)) expect(typeof mod[name], name).toBe("function");
   });
@@ -95,6 +99,7 @@ describe("Orchid's private files have one writer (#303, #317)", () => {
     expect(strayWrites(`writeFileSync(orchidEnvFile(env), body);`)).toHaveLength(1);
     expect(strayWrites(`const dir = ownerUserDir(env);\nconst f = path.join(dir, "x");\nrenameSync(tmp, f);`)).toHaveLength(1);
     expect(strayWrites(`writePrivateFile(dashboardLinkFile(env), link);\nwriteFileSync(notes, text);`)).toEqual([]);
+    expect(strayWrites(`const f = runningUserDirRecord(home);\nJSON.parse(readFileSync(f, "utf8"));`)).toHaveLength(1);
     // A name bound in one function is not the same name in another.
     expect(strayWrites(`function a() {\n  const file = dashboardSettingsFile(env);\n}\nfunction b() {\n  writeFileSync(file, text);\n}`)).toEqual([]);
   });

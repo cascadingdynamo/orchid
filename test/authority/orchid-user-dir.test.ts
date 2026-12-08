@@ -230,7 +230,7 @@ describe("trusting the running Orchid's record (#303)", () => {
     const { home } = recorded();
     rmSync(runningUserDirRecord(home));
     expect(spawnSync("mkfifo", [runningUserDirRecord(home)]).status).toBe(0);
-    expect(readRunningRecord(home)).toMatchObject({ state: "untrusted", reason: expect.stringContaining("not a file") });
+    expect(readRunningRecord(home)).toMatchObject({ state: "untrusted", reason: expect.stringContaining("named pipe (FIFO), not a regular file") });
   });
 
   it.runIf(posix)("is ignored when the record is readable or writable by others", () => {

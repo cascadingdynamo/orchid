@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import type { Server } from "node:http";
 import type { StoredKey } from "./dashboard-access.js";
-import { listenAddress, readDashboardSettings, servedHosts, type DashboardSettings } from "./dashboard-settings.js";
+import { DEFAULT_SETTINGS, listenAddress, loadDashboardSettings, servedHosts, type DashboardSettings } from "./dashboard-settings.js";
 
 /**
  * `orchid supervise` without `--dashboard` follows the dashboard setting
@@ -68,7 +68,14 @@ export function followDashboardSetting(o: FollowOptions): Follower {
     }
     if (!force && stamp === seen) return;
     seen = stamp;
-    const plan = hostPlan(readDashboardSettings(o.settingsFile));
+    const read = loadDashboardSettings(o.settingsFile);
+    if (read.state === "unreadable") {
+      // A file that is there but does not parse (most often a read while it is being rewritten in
+      // place) never turns the page off: the plan stays, and the next look reads it again.
+      seen = "";
+      return;
+    }
+    const plan = hostPlan(read.state === "ok" ? read.settings : { ...DEFAULT_SETTINGS });
     const want = JSON.stringify(plan ?? null);
     if (want === applied) return;
     if (server) {

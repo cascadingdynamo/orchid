@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -418,6 +418,41 @@ describe("dashboard setting", () => {
     expect(log).toContain(`Dashboard on http://127.0.0.1:${port}`);
     writeDashboardSettings(f, { on: false });
     await waitFor(async () => (await call("127.0.0.1", port).catch(() => undefined)) === undefined);
+    expect(log).toContain("Dashboard off.");
+  });
+
+  // #303 review (round 3): the setting is rewritten in place, so a read during a write can see it cut
+  // off. A file that is there but does not parse keeps the page as it was, and is read again.
+  it("keeps the page running when the setting is there but does not parse", async () => {
+    const f = file();
+    const log: string[] = [];
+    let starts = 0;
+    writeDashboardSettings(f, { on: true, port: 7421 });
+    const follower = followDashboardSetting({
+      settingsFile: f,
+      log: (l) => log.push(l),
+      pollMs: 60_000,
+      start: async () => {
+        starts++;
+        const s = createServer();
+        await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+        return s;
+      },
+    });
+    cleanup.push(() => follower.stop());
+    await follower.check();
+    expect(starts).toBe(1);
+    const whole = readFileSync(f, "utf8");
+    writeFileSync(f, whole.slice(0, whole.length >> 1));
+    await follower.check();
+    expect(log).not.toContain("Dashboard off.");
+    expect(starts).toBe(1);
+    // The same setting again, whole: nothing restarts.
+    writeFileSync(f, whole);
+    await follower.check();
+    expect(starts).toBe(1);
+    writeDashboardSettings(f, { on: false });
+    await follower.check();
     expect(log).toContain("Dashboard off.");
   });
 

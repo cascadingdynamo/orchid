@@ -1,11 +1,12 @@
-import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { osProcessProbe, type ProcessProbe } from "../jobs/process-probe.js";
-import { orchidEnvFile, orchidUserDir, runningUserDirRecord, secretsFolderIsOrchids, type RunningRecord } from "./user-paths.js";
-import { makePrivateFolder, writePrivateFile } from "./private-file.js";
+import { orchidEnvFile, orchidPrivateDirs, orchidUserDir, runningUserDirRecord, secretsFolderIsOrchids, type RunningRecord } from "./user-paths.js";
+import { makePrivateFolder, readPrivateFile, writePrivateFile } from "./private-file.js";
 
-/** The one writer of Orchid's private files: src/setup/private-file.ts. */
-export { makePrivateFolder, writePrivateFile, type CommandResult, type PrivateFileOptions } from "./private-file.js";
+/** The one writer and reader of Orchid's private files: src/setup/private-file.ts. */
+export { makePrivateFolder, readPrivateFile, writePrivateFile, type CommandResult, type PrivateFileOptions, type PrivateRead } from "./private-file.js";
 
 /**
  * Orchid's own secrets file, outside every repository: ~/.config/orchid/.env (XDG_CONFIG_HOME,
@@ -46,15 +47,16 @@ export function recordRunningUserDir(env: NodeJS.ProcessEnv = process.env, platf
   const dir = orchidUserDir(env, platform, home);
   makePrivateFolder(dir, platform);
   const record: RunningRecord = { dir, pid: process.pid, token: probe.startToken(process.pid) ?? null };
-  writePrivateFile(runningUserDirRecord(home), `${JSON.stringify(record)}\n`, { platform });
+  writePrivateFile(runningUserDirRecord(home), `${JSON.stringify(record)}\n`, { platform, again: "start Orchid again" });
 }
 
 /** Remove the record on a clean stop, when this process wrote it: another Orchid's stays. */
 export function clearRunningUserDir(home: string = os.homedir()): void {
   const file = runningUserDirRecord(home);
   try {
-    if (!lstatSync(file).isFile()) return;
-    const rec = JSON.parse(readFileSync(file, "utf8")) as Partial<RunningRecord>;
+    const read = readPrivateFile(file);
+    if (read.state !== "ok") return;
+    const rec = JSON.parse(read.text) as Partial<RunningRecord>;
     if (rec.pid === process.pid) rmSync(file, { force: true });
   } catch {
     // No record, or not one we wrote.
@@ -73,12 +75,48 @@ export function parseEnv(text: string): Record<string, string> {
   return out;
 }
 
+/**
+ * The secrets file's variables, or none when it is not there. Read through the one reader
+ * (readPrivateFile): never through a link, never waiting on a named pipe. Something there that is
+ * not a regular file is an error that says what to do, never read as "no secrets".
+ */
 export function readEnvFile(file: string): Record<string, string> {
-  return existsSync(file) ? parseEnv(readFileSync(file, "utf8")) : {};
+  const read = readPrivateFile(file);
+  if (read.state === "none") return {};
+  if (read.state === "bad") throw new Error(`${read.reason}. Orchid reads its secrets only from a regular file of yours. Move it out of the way, then run \`orchid setup\` to save them again.`);
+  return parseEnv(read.text);
+}
+
+/**
+ * How the writer treats the secrets file's folder (#303 review, N3): Orchid's own folders
+ * (orchidPrivateDirs) are made 0700; any other folder that is there is left as it is, since it may
+ * be the owner's (an extraWrite folder, a folder of notes), and one that is not there is made, private.
+ */
+function secretsFolder(file: string, env: NodeJS.ProcessEnv, home: string): "private" | "as-is" {
+  const dir = path.dirname(path.resolve(file));
+  return orchidPrivateDirs(env, home).some((d) => path.resolve(d) === dir) ? "private" : "as-is";
+}
+
+/**
+ * Make the secrets file, empty, when it is not there (#303 review, B3): `orchid supervise` calls it
+ * before every session and every command (prepareSandbox and the per-command refresh in
+ * src/supervisor/). On Linux the sandbox hides a single file by mounting /dev/null over it, and for
+ * a path that is not there it makes an empty stand-in, which it deletes when its own sandboxes end
+ * (counted per Claude Code process, so another stream's session can delete it under a sandbox still
+ * running); Orchid's next save would then make a new, readable file. A file that is there when the
+ * sandbox starts is masked, and Orchid rewrites it in place, so it stays hidden. The file's folder is
+ * made only when it is Orchid's (secretsFolderIsOrchids, with the project's `places`); otherwise
+ * the file is left for `orchid setup` and the doctor says why. Returns whether the file is there now.
+ */
+export function prepareSecretsFile(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir(), places: string[] = []): boolean {
+  const file = orchidEnvFile(env, process.platform, home);
+  if (!existsSync(path.dirname(file)) && !secretsFolderIsOrchids(file, env, home, places)) return false;
+  writePrivateFile(file, "", { folder: secretsFolder(file, env, home), ifAbsent: true, again: "start Orchid again" });
+  return true;
 }
 
 /** Merge values into the file (empty values remove a key), readable only by you. */
-export function writeEnvFile(file: string, values: Record<string, string | undefined>, env: NodeJS.ProcessEnv = process.env): void {
+export function writeEnvFile(file: string, values: Record<string, string | undefined>, env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): void {
   const merged: Record<string, string | undefined> = { ...readEnvFile(file), ...values };
   const body = [
     "# Orchid's secrets. Written by `orchid setup`; never commit or paste this file.",
@@ -87,8 +125,7 @@ export function writeEnvFile(file: string, values: Record<string, string | undef
       .map(([k, v]) => `${k}=${v}`),
     "",
   ].join("\n");
-  // The same rule the deny side and the doctor use: only a folder that holds nothing but Orchid's files is made 0700.
-  writePrivateFile(file, body, { folder: secretsFolderIsOrchids(file, env) ? "private" : "as-is" });
+  writePrivateFile(file, body, { folder: secretsFolder(file, env, home) });
 }
 
 /** The environment with Orchid's file filling what is unset. The process environment wins. */

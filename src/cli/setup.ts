@@ -189,7 +189,14 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
     .description("Check everything Orchid needs on this machine and in this project, with how to fix each problem.")
     .option("--json", "print JSON")
     .action((opts: { json?: boolean }) => {
-      const checks = runDoctor({ root: gitRoot(deps.cwd), env: withOrchidEnv(deps.env), shell: deps.shell ?? realShell, orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin") });
+      // A secrets file Orchid cannot read is one of the doctor's findings, not a crash.
+      let env = deps.env;
+      try {
+        env = withOrchidEnv(deps.env);
+      } catch {
+        // runDoctor reports it (the "Secrets file" check).
+      }
+      const checks = runDoctor({ root: gitRoot(deps.cwd), env, shell: deps.shell ?? realShell, orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin") });
       deps.out(opts.json ? JSON.stringify(checks, null, 2) : formatChecks(checks));
       if (checks.some((c) => c.level === "fail")) setExit(1);
     });
