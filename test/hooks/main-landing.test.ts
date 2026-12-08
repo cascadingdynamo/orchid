@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { homedir } from "node:os";
 import { parseShell } from "../../src/shell/shell.js";
-import { expandPath } from "../../src/shell/walk.js";
+import { expandPath, windowsPath } from "../../src/shell/walk.js";
 import { landsOnBase, runsStreamMerge, UNRESOLVED } from "../../src/streams/landing.js";
 import { addWorktree, bashPath, git, tempDir, tempRepo } from "../helpers.js";
 
@@ -149,7 +149,7 @@ describe("refusing local landings on main", () => {
       "{ git push origin main; }",
       "git \\\npush origin main",
       "git -c alias.p=push p origin HEAD:main",
-      `GIT_DIR=${repo}/.git git merge feat/x`,
+      `GIT_DIR=${bashPath(repo)}/.git git merge feat/x`,
       `git --git-dir=${bashPath(repo)}/.git --work-tree=${bashPath(repo)} merge feat/x`,
       `git --work-tree ${bashPath(repo)} --git-dir ${bashPath(repo)}/.git merge feat/x`,
       `git -C ${bashPath(repo)} m feat/x`,
@@ -210,7 +210,7 @@ describe("refusing local landings on main", () => {
     expect(expandPath("/x", "~")).toBe(homedir());
     expect(expandPath("/x", "$HOME/a")).toBe(path.join(homedir(), "a"));
     expect(expandPath("/x", "${HOME}/a")).toBe(path.join(homedir(), "a"));
-    expect(expandPath("/x", "b")).toBe("/x/b");
+    expect(expandPath("/x", "b")).toBe(windowsPath("/x/b"));
     expect(landsOnBase("cd $SOMEWHERE && git merge feat/x", wt, "main", "origin")).toBeDefined();
     expect(landsOnBase(`git -C "$TOP" merge feat/x`, wt, "main", "origin")).toBeDefined();
     expect(landsOnBase("cd $SOMEWHERE && git status", wt, "main", "origin")).toBeUndefined();

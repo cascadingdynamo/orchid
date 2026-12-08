@@ -42,7 +42,7 @@ export function expandPath(from: string, p: string): string {
   const w = windowsPath(q);
   // Not normalised: `link/..` is the link target's parent, which only real() can tell.
   if (path.isAbsolute(w)) return w;
-  return from === UNKNOWN ? UNKNOWN : from + path.sep + w;
+  return from === UNKNOWN ? UNKNOWN : windowsPath(from + path.sep + w);
 }
 
 /**
