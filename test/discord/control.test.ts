@@ -302,6 +302,91 @@ describe("ControlBot", () => {
     expect(t.notifier.pushed.map((p) => p.message)).toEqual(["w1 failed: boom", "Still there?"]);
   });
 
+  it("posts a halt again after a restart when Discord failed to deliver it, and stores it once delivered (#127)", async () => {
+    const repo = tempRepo();
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
+    const run = async (failSends: boolean) => {
+      const client = new FakeChatClient(CHANNELS, ["tasks"]);
+      client.failSends = failSends;
+      const supervisor = new Supervisor({ project, config, runner: new FakeSessionRunner(), idleCheckMs: 50, claudeVersion: () => "1.0.0" });
+      const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0 });
+      await bot.start();
+      await supervisor.start();
+      await new Promise((r) => setTimeout(r, 20));
+      await supervisor.stop();
+      await bot.stop();
+      return client.inChannel("alerts").filter((m) => m.content.startsWith("Not starting the orchestrator"));
+    };
+    expect(await run(true)).toHaveLength(0); // the send failed
+    expect(await run(false)).toHaveLength(1); // so the restart posts it
+    expect(await run(false)).toHaveLength(0); // delivered: told once
+  });
+
+  it("counts a halt the push fallback delivered as told, so restarts do not push it again (#127)", async () => {
+    const repo = tempRepo();
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
+    const notifier = new MemoryNotifier();
+    for (let i = 0; i < 2; i++) {
+      const client = new FakeChatClient(CHANNELS, ["tasks"]);
+      client.failSends = true;
+      const supervisor = new Supervisor({ project, config, runner: new FakeSessionRunner(), idleCheckMs: 50, claudeVersion: () => "1.0.0" });
+      const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, notifier, pollMs: 0 });
+      await bot.start();
+      await supervisor.start();
+      await supervisor.stop();
+      await bot.stop();
+    }
+    expect(notifier.pushed.filter((p) => p.message.startsWith("Not starting the orchestrator"))).toHaveLength(1);
+  });
+
+  it("waits for an alert post under way before it stops, so the ledger can close safely (#127)", async () => {
+    const repo = tempRepo();
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
+    const client = new FakeChatClient(CHANNELS, ["tasks"]);
+    const supervisor = new Supervisor({ project, config, runner: new FakeSessionRunner(), idleCheckMs: 50, claudeVersion: () => "1.0.0" });
+    const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0 });
+    await bot.start();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const send = client.send.bind(client);
+    client.send = async (...args) => {
+      await gate;
+      return send(...args);
+    };
+    await supervisor.start();
+    await supervisor.stop();
+    const stopping = bot.stop();
+    let stopped = false;
+    void stopping.then(() => (stopped = true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(stopped).toBe(false); // waits for the alert post
+    release();
+    await stopping;
+    expect(project.ledger.getSetting("halt.alerted")).toMatch(/^Not starting the orchestrator/);
+    project.close();
+  });
+
+  it("stops anyway when an alert post never finishes, after a short wait (#127)", async () => {
+    const repo = tempRepo();
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
+    const client = new FakeChatClient(CHANNELS, ["tasks"]);
+    const supervisor = new Supervisor({ project, config, runner: new FakeSessionRunner(), idleCheckMs: 50, claudeVersion: () => "1.0.0" });
+    const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0, alertStopWaitMs: 50 });
+    await bot.start();
+    client.send = () => new Promise(() => {}); // a send that never returns
+    await supervisor.start();
+    await supervisor.stop();
+    const started = Date.now();
+    await bot.stop();
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(project.ledger.getSetting("halt.alerted")).toBeFalsy(); // not told: it goes again next start
+    project.close();
+  });
+
   it("posts as the stream, keeps one forum thread per stream, and puts handoffs and runs in it", async () => {
     const t = await setup();
     t.ledger.addStream({ id: "parser", display_name: "Parser", owned_paths: ["src/parser/**"] });

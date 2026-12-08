@@ -71,7 +71,7 @@ describe("the agent sandbox in the supervisor", () => {
       const sup = new Supervisor({ project: t.project, config, runner: t.runner, idleCheckMs: 50, claudeVersion: () => version });
       const chat: string[] = [];
       const terminal: string[] = [];
-      sup.on({ alert: (a, o) => (terminal.push(a), o?.told ? undefined : chat.push(a)) });
+      sup.on({ alert: (a, o) => (terminal.push(a), o?.told ? undefined : (chat.push(a), o?.delivered?.())) });
       await sup.start();
       await sup.stop();
       return { chat, terminal, state: sup.state };
@@ -88,6 +88,38 @@ describe("the agent sandbox in the supervisor", () => {
     await start("2.0.0");
     const fifth = await start("1.0.0");
     expect(fifth.chat.filter((a) => a.startsWith("Not starting the orchestrator"))).toHaveLength(1);
+  });
+
+  it("a normal run without Discord clears the told halt, so chat gets the same halt again later (#127)", async () => {
+    const t = setup();
+    const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
+    const start = async (version: string, terminal = false) => {
+      const sup = new Supervisor({ project: t.project, config, runner: t.runner, idleCheckMs: 50, terminal, claudeVersion: () => version });
+      const chat: string[] = [];
+      sup.on({ alert: (a, o) => (o?.told ? undefined : (chat.push(a), o?.delivered?.())) });
+      await sup.start();
+      await sup.stop();
+      return chat.filter((a) => a.startsWith("Not starting the orchestrator"));
+    };
+    expect(await start("1.0.0")).toHaveLength(1);
+    await start("2.0.0", true); // runs normally, terminal only
+    expect(await start("1.0.0")).toHaveLength(1);
+  });
+
+  it("a delivery confirmed after a normal start does not store the old halt again (#127)", async () => {
+    const t = setup();
+    let version = "1.0.0";
+    const sup = new Supervisor({ project: t.project, config: { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } }, runner: t.runner, idleCheckMs: 50, claudeVersion: () => version });
+    const late: (() => void)[] = [];
+    sup.on({ alert: (_a, o) => void (o?.delivered && late.push(o.delivered)) });
+    await sup.start();
+    expect(sup.state).toBe("halted");
+    await sup.stop();
+    version = "2.0.0";
+    await sup.start(); // runs normally: the halt is cleared
+    late.forEach((d) => d());
+    expect(t.ledger.getSetting("halt.alerted")).toBeUndefined();
+    await sup.stop();
   });
 
   it("runs unsandboxed in restricted mode only when the owner turned the requirement off", async () => {

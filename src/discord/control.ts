@@ -279,6 +279,8 @@ export interface ControlBotOptions {
   label?: string;
   /** How often to look for new ledger events. 0 turns polling off (tests call `sync()`). */
   pollMs?: number;
+  /** How long stop() waits for an alert still being sent (default ALERT_STOP_WAIT_MS). */
+  alertStopWaitMs?: number;
   /**
    * Several projects can share one Discord client, each with its own channels.
    * Then only one bot registers the slash commands, and every bot answers only
@@ -355,6 +357,9 @@ const URGENT: ReadonlySet<Channel> = new Set(["inbox", "alerts"]);
  * and the tasks forum, puts questions in #inbox with buttons, runs slash commands,
  * and relays #orchestrator chat to and from the supervisor.
  */
+/** How long stop() waits for an alert still being sent. */
+export const ALERT_STOP_WAIT_MS = 5_000;
+
 export class ControlBot {
   private readonly ids = {} as Record<Channel, string>;
   /** What the last start found, created, recreated and moved. */
@@ -364,6 +369,8 @@ export class ControlBot {
   private syncing = false;
   private stopping = false;
   private inFlight?: Promise<void>;
+  /** Supervisor alerts being posted; stop() waits for them. */
+  private readonly alertPosts = new Set<Promise<void>>();
   private readonly names: ChannelNames;
   /** Inbox items seen in this sync, with a likely duplicate if one was flagged. */
   private readonly pendingInbox = new Map<string, string | undefined>();
@@ -487,7 +494,17 @@ export class ControlBot {
     this.client.onCommand((c) => asOwner(c.userId, c.interactionId ?? `command:${c.name}`, "command", () => this.routeCommand(c)));
 
     this.options.supervisor?.on({
-      alert: (t, o) => void (o?.told ? undefined : this.post("alerts", t)),
+      alert: (t, o) => {
+        if (o?.told) return;
+        // stop() waits for these, so the told key is written before the daemon closes the ledger.
+        const posting = this.post("alerts", t)
+          .then((ok) => {
+            if (ok) o?.delivered?.();
+          })
+          .catch((err) => console.error("Could not record the delivered alert:", (err as Error).message))
+          .finally(() => this.alertPosts.delete(posting));
+        this.alertPosts.add(posting);
+      },
       cleared: (c) =>
         void this.post(
           "alerts",
@@ -512,6 +529,9 @@ export class ControlBot {
     if (this.timer) clearInterval(this.timer);
     // Let a sync that is under way finish before the daemon closes the ledger (round 3 crash).
     await this.inFlight?.catch(() => {});
+    // Give an alert under way a few seconds to land, never longer: a slow network must not stall
+    // shutdown. A confirmation that comes later is caught, and the halt is sent once more next start.
+    await Promise.race([Promise.all(this.alertPosts), new Promise<void>((r) => setTimeout(r, this.options.alertStopWaitMs ?? ALERT_STOP_WAIT_MS).unref())]);
     await this.traces.flush(true);
     await this.agentImages.flush(true);
     this.scope?.leave();
@@ -532,6 +552,7 @@ export class ControlBot {
     await this.post("alerts", text);
   }
 
+  /** True once the owner has it: from Discord, or from the push fallback when Discord failed. */
   private async post(channel: Channel, text: string, fallback = URGENT.has(channel)): Promise<boolean> {
     try {
       if (channel === "activity") this.traces.interrupted();
@@ -542,6 +563,8 @@ export class ControlBot {
       if (fallback && this.options.notifier) {
         try {
           await this.options.notifier.push(`Orchid${this.label}: #${this.names[channel]}`, text.slice(0, 3000));
+          console.error(`Discord send to #${this.names[channel]} failed; sent by push instead:`, (err as Error).message);
+          return true;
         } catch (pushErr) {
           console.error("push fallback failed:", pushErr);
         }
