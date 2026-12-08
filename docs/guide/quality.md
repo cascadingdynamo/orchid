@@ -101,8 +101,8 @@ When getting worse is right:
   warn-only metric it is recorded with its reason and applies at once, without asking you;
   only a blocking metric (type or lint errors, or any metric with `health.blockVanity`) asks
   you yes or no. Strict tasks get none.
-- **A spike:** `orchid task spike <id>` skips the ratchets, but its stream cannot merge until
-  they pass, whether Orchid merges it or someone runs `orchid stream merge`.
+- **A spike:** `orchid task spike <id>` skips the ratchets, and its stream never lands on main:
+  no push, no PR and no merge, whoever asks (see "Spikes" in building-well.md).
 
 A refused ratchet counts toward the task's retry budget, and then the task comes to you. The
 reviewer flags gaming (`orchid task review <id> --verdict gaming`), which counts the same.

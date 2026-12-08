@@ -86,7 +86,8 @@ import { registerReleaseCommands } from "./release.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { withOrchidEnv } from "../setup/env.js";
 import type { Ask } from "../setup/wizard.js";
-import { healthOn, healthRecord, isSpike, ratchetFailures, spikeHold } from "../maintenance/ratchet.js";
+import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
+import { spikeNeverLands } from "../streams/spike.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
 import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
 import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
@@ -1299,6 +1300,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (opts.status === "merged") requireOwner(me(), "stream.merged");
       if (opts.force) requireOwner(me(), "force");
       if (!p.ledger.getStream(name)) throw new Error(`No stream with id ${name}`);
+      // A spike never lands, so it is never recorded as merged either; --force does not change that.
+      const spike = opts.status === "merged" ? spikeNeverLands(p.ledger, name) : undefined;
+      if (spike) {
+        deps.err(`Refused: ${spike}`);
+        taskExit = 1;
+        return;
+      }
       const worktree: string | undefined = opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined;
       const at = worktree ? streamPlaceCheck(p.ledger, p.paths.root, name, worktree, false) : undefined;
       if (at && "problem" in at) {
@@ -1354,7 +1362,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           }
         }
       }
-      if (opts.status === "merged" && spikeHeld(name, !!opts.force)) return;
       const updated = p.ledger.updateStream(name, {
         status: opts.status as StreamStatus | undefined,
         owned_paths: opts.owns,
@@ -1371,17 +1378,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         for (const l of tidy.left) deps.err(l);
       }
     });
-
-  /** A spike skips ratchets while it explores, but cannot reach main until they pass. True when held. */
-  const spikeHeld = (name: string, force: boolean): boolean => {
-    const p = open();
-    const hold = spikeHold(p.ledger, loadConfig(p.paths.root), name, force);
-    for (const n of hold.notes) deps.err(n);
-    if (!hold.block) return false;
-    deps.err(hold.block);
-    taskExit = 1;
-    return true;
-  };
 
   const mergeEnv = () => {
     const p = open();

@@ -29,7 +29,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid task repro <id>`: The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it.
 - `orchid task checklist <id>`: What the verifier checks before the task's issue closes: each point of the issue and the plan's Done when lines, and the proof to re-run.
 - `orchid task verify <id>`: Record the verifier's check of landed work on the default branch: the proof it re-ran and each checklist point. The issue closes only when every point is checked.
-- `orchid task spike <id>`: Mark a task as a spike: exploratory work that skips the ratchets, but cannot merge to main until they pass.
+- `orchid task spike <id>`: Mark a task as a spike: short exploration whose code never lands on main (no push, no PR, no merge); it skips the ratchets.
 - `orchid spec`: Specs for features, foundations and large tasks.
 - `orchid spec template`: The spec sections a plan needs, to paste under the plan's own sections.
 - `orchid warn`: Warn-mode warnings: each names the file, line, rule and fix; going past one takes a one-line reason.

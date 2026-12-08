@@ -118,14 +118,14 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
   const task = program.commands.find((c) => c.name() === "task");
   task
     ?.command("spike <id>")
-    .description("Mark a task as a spike: exploratory work that skips the ratchets, but cannot merge to main until they pass.")
+    .description("Mark a task as a spike: short exploration whose code never lands on main (no push, no PR, no merge); it skips the ratchets.")
     .option("--off", "make it a normal task again")
     .action((id: string, opts: { off?: boolean }) => {
       const p = ctx.open();
       if (!p.ledger.getTask(id)) throw new Error(`No task with id ${id}`);
       setSpike(p.ledger, id, !opts.off);
       ctx.refresh();
-      deps.out(opts.off ? `${id} is a normal task again.` : `${id} is a spike: no ratchets until its stream merges, when they must pass.`);
+      deps.out(opts.off ? `${id} is a normal task again.` : `${id} is a spike: no ratchets, and its stream never lands on main.`);
     });
 
   program
