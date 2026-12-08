@@ -47,7 +47,7 @@ export class Account {
       CREATE TABLE IF NOT EXISTS readings (window TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS claims (root TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS spend (root TEXT NOT NULL, month TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month));
+      CREATE TABLE IF NOT EXISTS spend (root TEXT NOT NULL, month TEXT NOT NULL, billing TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month, billing));
     `);
   }
 
@@ -71,16 +71,16 @@ export class Account {
     return row && Date.parse(row.value) > now ? row.value : undefined;
   }
 
-  /** Add a project's estimated API spend in `month` (YYYY-MM, UTC) (#142). */
-  addSpend(root: string, month: string, usd: number): void {
-    this.db.prepare("INSERT INTO spend (root, month, usd) VALUES (?, ?, ?) ON CONFLICT(root, month) DO UPDATE SET usd = usd + excluded.usd").run(root, month, usd);
+  /** Add a project's estimated spend in `month` (YYYY-MM, UTC) for one kind of billing (#142). */
+  addSpend(root: string, month: string, usd: number, billing: "api" | "subscription" = "api"): void {
+    this.db.prepare("INSERT INTO spend (root, month, billing, usd) VALUES (?, ?, ?, ?) ON CONFLICT(root, month, billing) DO UPDATE SET usd = usd + excluded.usd").run(root, month, billing, usd);
   }
 
-  /** The account's spend in `month`, every project's added up; or one project's with `root`. */
-  spent(month: string, root?: string): number {
+  /** The account's spend in `month` for one kind of billing (API by default), every project's added up; or one project's with `root`. */
+  spent(month: string, root?: string, billing: "api" | "subscription" = "api"): number {
     const row = (root
-      ? this.db.prepare("SELECT SUM(usd) AS usd FROM spend WHERE month = ? AND root = ?").get(month, root)
-      : this.db.prepare("SELECT SUM(usd) AS usd FROM spend WHERE month = ?").get(month)) as { usd: number | null } | undefined;
+      ? this.db.prepare("SELECT SUM(usd) AS usd FROM spend WHERE month = ? AND billing = ? AND root = ?").get(month, billing, root)
+      : this.db.prepare("SELECT SUM(usd) AS usd FROM spend WHERE month = ? AND billing = ?").get(month, billing)) as { usd: number | null } | undefined;
     return row?.usd ?? 0;
   }
 

@@ -98,11 +98,17 @@ it does not start the orchestrator and says so once.
 - **What counts.** After each orchestrator turn, Orchid adds what that turn cost to this calendar
   month's total (UTC). The cost is Claude Code's own estimate (the Agent SDK's `total_cost_usd`,
   which includes the session's subagents), not your invoice, so keep an eye on your API account
-  too. Subscription logins have it recorded as well, but no budget ever applies to them.
+  too. A turn billed to the subscription is recorded apart and never counts toward an API budget,
+  so a project that moves to API billing mid-month starts from its API spend only.
 - **When it stops.** Once the month's spend reaches the budget, Orchid stops as it does at a
   usage limit: running tasks are marked paused, a checkpoint is saved, the session ends, and one
-  alert says how much was spent. Orchid checks after each turn, so the turn that crosses the
-  budget finishes first. There is no question to answer and no earlier warning.
+  alert says how much was spent. There is no question to answer and no earlier warning.
+- **How far past the budget it can go.** Orchid checks only when an orchestrator turn ends (and
+  before starting one); nothing stops a turn while it runs. One long turn, or several workers
+  running in parallel inside one turn, can spend well past the budget before that check. Set
+  the budget with that room in mind, and keep a hard limit on the API account itself.
+- **When the count cannot be read.** If this month's spend in the ledger is not a number, Orchid
+  stops as if over the budget, and one alert names the setting to fix.
 - **When it starts again.** At the start of the next month (UTC), or when you raise the budget in
   `orchid.config.json` and send `/orchid resume` (or restart `orchid supervise`). A resume while
   still over the budget answers with the amount and the setting to raise, and starts nothing.

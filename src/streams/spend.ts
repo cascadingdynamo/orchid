@@ -29,24 +29,37 @@ export interface SpendInput {
   /** The last running total seen per session, kept by the caller for the life of the process. */
   last: Map<string, number>;
   now: number;
+  /** How the session bills: kept apart, so only API-billed spend counts toward API budgets. */
+  billing: "api" | "subscription";
+}
+
+/** A turn's recorded spend; `accountError` when the account database could not take it. */
+export interface SpendResult {
+  delta: number;
+  accountError?: Error;
 }
 
 /**
  * Record a turn's spend and return it. The running total restarts at a new process, a /clear or
  * a crash result with zeroes; a total below the last one is a new count, so all of it is new spend.
  */
-export function recordSpend(i: SpendInput): number {
+export function recordSpend(i: SpendInput): SpendResult {
   const before = i.last.get(i.sessionId) ?? 0;
   const delta = Math.max(0, i.cost >= before ? i.cost - before : i.cost);
   i.last.set(i.sessionId, i.cost);
-  if (delta <= 0) return 0;
+  if (delta <= 0) return { delta: 0 };
   const month = monthOf(i.now);
   i.ledger.transaction(() => {
     i.ledger.setSessionCost(i.sessionId, (i.ledger.getSession(i.sessionId)?.cost_usd ?? 0) + delta);
-    i.ledger.addApiSpent(month, delta);
+    i.ledger.addSpent(month, i.billing, delta);
   });
-  i.account?.addSpend(i.root, month, delta);
-  return delta;
+  // The account database is shared and may fail; the project's own record and budget check go on without it.
+  try {
+    i.account?.addSpend(i.root, month, delta, i.billing);
+  } catch (err) {
+    return { delta, accountError: err instanceof Error ? err : new Error(String(err)) };
+  }
+  return { delta };
 }
 
 /** Dollars for a line: cents for spend, whole dollars for a whole budget. */
@@ -56,7 +69,7 @@ export function usd(n: number, cents = false): string {
 
 /** The one way spend against a budget is said: "API $12.40 of $50 this month". */
 export function apiLine(spent: number, budget: number): string {
-  return `API ${usd(spent, true)} of ${usd(budget)} this month`;
+  return Number.isFinite(spent) ? `API ${usd(spent, true)} of ${usd(budget)} this month` : `API spend this month unreadable (budget ${usd(budget)})`;
 }
 
 /** How the supervisor's sessions bill, as it last started, for readers apart from it (`orchid status`). */

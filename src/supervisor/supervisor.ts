@@ -14,6 +14,7 @@ import type { OrchidConfig } from "../config.js";
 import { LIMIT_RETRY_MS, readingBudget, type SavedReading, type UsageReading } from "../streams/usage.js";
 import { accountFromEnv, type Account } from "../streams/account.js";
 import { apiLine, BILLING_KEY, monthOf, nextMonthStart, recordSpend } from "../streams/spend.js";
+import { spentKey } from "../ledger/ledger.js";
 import { loadConfig, type ApiBudget } from "../config.js";
 import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
@@ -153,6 +154,8 @@ interface BudgetOver {
   spent: number;
   budget: number;
   period: string;
+  /** The ledger key whose value could not be read: Orchid stops rather than spend without a count. */
+  unreadable?: string;
 }
 
 interface LimitState {
@@ -172,6 +175,7 @@ interface LimitState {
   spent?: number;
   budget?: number;
   period?: string;
+  unreadable?: string;
 }
 
 /** A time for Discord: each reader sees it in their own time zone. Also the UTC time for logs and push. */
@@ -350,9 +354,16 @@ export class Supervisor {
     const period = monthOf(this.now());
     const spent = this.ledger.apiSpent(period);
     const b = this.apiBudget;
+    // Fail closed: a month's spend that cannot be read is treated as over the budget.
+    if (Number.isNaN(spent)) return { scope: "project", spent, budget: b.monthlyUsd, period, unreadable: spentKey(period, "api") };
     if (spent >= b.monthlyUsd) return { scope: "project", spent, budget: b.monthlyUsd, period };
     if (b.accountMonthlyUsd !== undefined) {
-      const total = this.account?.spent(period) ?? spent;
+      let total = spent;
+      try {
+        total = this.account?.spent(period) ?? spent;
+      } catch (err) {
+        this.alertOnce("account-spend-read", `Orchid could not read the account's API total (${(err as Error).message}). This project's own spend stands in for it until the account database works again.`);
+      }
       if (total >= b.accountMonthlyUsd) return { scope: "account", spent: total, budget: b.accountMonthlyUsd, period };
     }
     return undefined;
@@ -365,6 +376,7 @@ export class Supervisor {
 
   /** The one notice for a budget stop. */
   private budgetText(l: LimitState): string {
+    if (l.unreadable) return `Orchid cannot read this month's API spend (the ledger setting ${l.unreadable} is not a number), so it stopped rather than spend without a count. Fix or remove that setting, then ${this.resumeHow}.`;
     const key = Supervisor.budgetKey(l.scope);
     if (!l.budget) return `API billing is on and no budget is set, so Orchid spends nothing. Set ${key} in orchid.config.json, then ${this.resumeHow}.`;
     const what = l.scope === "account" ? `The account's API budget is reached: ${apiLine(l.spent ?? 0, l.budget).replace(/^API /, "")} across all projects` : `API budget reached: ${apiLine(l.spent ?? 0, l.budget).replace(/^API /, "")}`;
@@ -375,7 +387,7 @@ export class Supervisor {
   get budgetReason(): string | undefined {
     const l = this.limit;
     if (this._state !== "limited" || l?.kind !== "budget") return undefined;
-    if (!l.budget) return this.budgetText(l);
+    if (l.unreadable || !l.budget) return this.budgetText(l);
     return `Still ${apiLine(l.spent ?? 0, l.budget).replace(/^API /, "")}. Raise ${Supervisor.budgetKey(l.scope)} in orchid.config.json, then ${this.resumeHow}.`;
   }
 
@@ -667,7 +679,13 @@ export class Supervisor {
     for await (const event of session.events) {
       // Events still arriving after stop(), or after the ledger closed, have nowhere to go (#178).
       if (session !== this.session || this._state === "stopped" || !this.ledger.isOpen) continue;
-      this.handle(session, event);
+      // consume() runs unawaited: an error here would be an unhandled rejection that ends the loop.
+      try {
+        this.handle(session, event);
+      } catch (err) {
+        if (isClosedDbError(err)) continue;
+        this.alertOnce(`event-${event.type}`, `Orchid failed while handling the orchestrator's ${event.type} event: ${(err as Error).message}`);
+      }
     }
   }
 
@@ -723,7 +741,10 @@ export class Supervisor {
         if (event.tokens) this.ledger.setSetting("tokens.total", String(Number(this.ledger.getSetting("tokens.total") ?? 0) + event.tokens));
         // Spend is recorded whatever the billing; only API billing checks it against a budget.
         if (event.costUsd !== undefined && this.sessionId) {
-          recordSpend({ ledger: this.ledger, account: this.account, root: this.options.project.paths.root, sessionId: this.sessionId, cost: event.costUsd, last: this.spendSeen, now: this.now() });
+          const billing = this.options.billing ?? "subscription";
+          const r = recordSpend({ ledger: this.ledger, account: this.account, root: this.options.project.paths.root, sessionId: this.sessionId, cost: event.costUsd, last: this.spendSeen, now: this.now(), billing });
+          // The project's spend is recorded and its budget is still checked below; only the account total misses this turn.
+          if (r.accountError && billing === "api") this.alertOnce("account-spend", `Orchid could not add this turn's API spend to the account total (${r.accountError.message}). This project's budget still applies; apiBudget.accountMonthlyUsd counts without it until the account database works again.`);
         }
         const reply = this.replying && this.replyText.trim() ? this.replyText.trim() : undefined;
         if (reply) this.emit("reply", reply);
@@ -1281,7 +1302,7 @@ export class Supervisor {
       });
     }
     this.saveLimit(false);
-    const told = !over.budget ? `${over.scope}:unset` : `${over.scope}:${over.period}:${over.budget}`;
+    const told = over.unreadable ? `unreadable:${over.unreadable}` : !over.budget ? `${over.scope}:unset` : `${over.scope}:${over.period}:${over.budget}`;
     if (this.ledger.getSetting(BUDGET_KEY) !== told) {
       this.ledger.setSetting(BUDGET_KEY, told);
       this.emit("alert", this.budgetText(this.limit));

@@ -31,6 +31,31 @@ describe("API spend (#142)", () => {
     expect(ledger.apiSpent("2027-01")).toBe(2);
   });
 
+  it("keeps API and subscription spend apart, and reads an unparsable value as NaN", () => {
+    const { ledger } = testProject(tempRepo());
+    ledger.addSpent("2026-12", "subscription", 50);
+    ledger.addSpent("2026-12", "api", 2);
+    expect(ledger.apiSpent("2026-12")).toBe(2);
+    expect(ledger.spent("2026-12", "subscription")).toBe(50);
+    ledger.setSetting("api.spent.2026-12", "oops");
+    expect(ledger.apiSpent("2026-12")).toBeNaN();
+    ledger.setSetting("api.spent.2026-12", "-3");
+    expect(ledger.apiSpent("2026-12")).toBeNaN();
+    // A corrupt value is left as it is, for the owner to see, never overwritten.
+    ledger.addSpent("2026-12", "api", 1);
+    expect(ledger.getSetting("api.spent.2026-12")).toBe("-3");
+  });
+
+  it("the account sums only API spend for the API total", () => {
+    const a = openAccount();
+    a.addSpend("/p/a", "2026-12", 100, "subscription");
+    a.addSpend("/p/b", "2026-12", 3, "api");
+    a.addSpend("/p/a", "2026-12", 1, "api");
+    expect(a.spent("2026-12")).toBe(4);
+    expect(a.spent("2026-12", "/p/a")).toBe(1);
+    expect(a.spent("2026-12", "/p/a", "subscription")).toBe(100);
+  });
+
   it("the account adds each project's month and sums them", () => {
     const a = openAccount();
     a.addSpend("/p/a", "2026-12", 1);
@@ -48,7 +73,7 @@ describe("API spend (#142)", () => {
     const now = Date.parse("2026-12-08T10:00:00Z");
     ledger.startSession("s1", "startup");
     const last = new Map<string, number>();
-    const rec = (cost: number) => recordSpend({ ledger, account, root: paths.root, sessionId: "s1", cost, last, now });
+    const rec = (cost: number) => recordSpend({ ledger, account, root: paths.root, sessionId: "s1", cost, last, now, billing: "api" }).delta;
     expect(rec(0.5)).toBe(0.5);
     expect(rec(0.75)).toBe(0.25);
     // The CLI started counting again (a /clear, a crash result with zeroes): never a negative spend.
@@ -62,7 +87,28 @@ describe("API spend (#142)", () => {
   it("works without an account database", () => {
     const { ledger, paths } = testProject(tempRepo());
     ledger.startSession("s1", "startup");
-    recordSpend({ ledger, root: paths.root, sessionId: "s1", cost: 1, last: new Map(), now: Date.parse("2026-12-08T10:00:00Z") });
+    recordSpend({ ledger, root: paths.root, sessionId: "s1", cost: 1, last: new Map(), now: Date.parse("2026-12-08T10:00:00Z"), billing: "api" });
     expect(ledger.apiSpent("2026-12")).toBe(1);
+  });
+
+  it("records a subscription turn apart from API spend", () => {
+    const { ledger, paths } = testProject(tempRepo());
+    const account = openAccount();
+    recordSpend({ ledger, account, root: paths.root, sessionId: "s1", cost: 5, last: new Map(), now: Date.parse("2026-12-08T10:00:00Z"), billing: "subscription" });
+    expect(ledger.apiSpent("2026-12")).toBe(0);
+    expect(ledger.spent("2026-12", "subscription")).toBe(5);
+    expect(ledger.getSession("s1")!.cost_usd).toBe(5);
+    expect(account.spent("2026-12")).toBe(0);
+    expect(account.spent("2026-12", undefined, "subscription")).toBe(5);
+  });
+
+  it("returns an account write failure instead of throwing, with the project's spend recorded", () => {
+    const { ledger, paths } = testProject(tempRepo());
+    const account = new Account(path.join(tempDir(), "account.db"));
+    account.close();
+    const r = recordSpend({ ledger, account, root: paths.root, sessionId: "s1", cost: 2, last: new Map(), now: Date.parse("2026-12-08T10:00:00Z"), billing: "api" });
+    expect(r.delta).toBe(2);
+    expect(r.accountError).toBeInstanceOf(Error);
+    expect(ledger.apiSpent("2026-12")).toBe(2);
   });
 });

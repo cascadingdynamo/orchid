@@ -30,6 +30,7 @@ describe("dashboard health badges", () => {
     expect(healthBadges({ ...base, api: {} }).at(-1)).toMatchObject({ text: "API budget not set", tone: "warn" });
     expect(healthBadges({ ...base, api: { budget: 20, spent: 3.2 } }).at(-1)).toMatchObject({ text: "API $3.20 of $20", tone: "plain" });
     expect(healthBadges({ ...base, api: { budget: 20, spent: 21 } }).at(-1)!.tone).toBe("crit");
+    expect(healthBadges({ ...base, api: { budget: 20, spent: Number.NaN } }).at(-1)).toMatchObject({ text: "API spend unreadable", tone: "crit" });
   });
 
   it("marks a lowered cap and a usage limit", () => {

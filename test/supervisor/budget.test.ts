@@ -155,7 +155,9 @@ describe("API budget (#142)", () => {
     await t.supervisor.start();
     await turns(t, 3);
     expect(t.supervisor.state).toBe("running");
-    expect(t.ledger.apiSpent("2026-12")).toBe(24);
+    // Recorded apart from API spend, so it never counts toward an API budget.
+    expect(t.ledger.apiSpent("2026-12")).toBe(0);
+    expect(t.ledger.spent("2026-12", "subscription")).toBe(24);
     expect(t.alerts.filter((a) => a.includes("API"))).toEqual([]);
   });
 
@@ -172,6 +174,45 @@ describe("API budget (#142)", () => {
     expect(b.supervisor.state).toBe("limited");
     expect(b.runner.sessions).toHaveLength(0);
     expect(b.alerts).toEqual([]);
+  });
+
+  it("stops, with one alert naming the key, when this month's spend cannot be read", async () => {
+    const t = setup();
+    t.ledger.setSetting("api.spent.2026-12", "oops");
+    await t.supervisor.start();
+    await stopped(t);
+    expect(t.runner.sessions).toHaveLength(0);
+    expect(t.alerts).toEqual([expect.stringContaining("api.spent.2026-12")]);
+    expect(t.supervisor.budgetReason).toContain("api.spent.2026-12");
+    expect(await ownerResume(t.ledger, t.supervisor, "owner")).toBe("over-budget");
+    expect(t.alerts).toHaveLength(1);
+  });
+
+  it("still checks the budget, and alerts once, when the account total cannot be written", async () => {
+    const env = { ORCHID_ACCOUNT_DB: path.join(tempDir(), "account.db") };
+    // The database the supervisor would write to is closed: every write fails.
+    accountFromEnv(env)!.close();
+    const t = setup({ env });
+    await t.supervisor.start();
+    await turns(t, 1);
+    await stopped(t);
+    const failed = t.alerts.filter((a) => a.includes("account total"));
+    expect(failed).toHaveLength(1);
+    expect(t.alerts.some((a) => a.startsWith("API budget reached: $12.00 of $10"))).toBe(true);
+  });
+
+  it("counts only API-billed spend: a project that moves from the subscription mid-month starts at its API spend", async () => {
+    const env = { ORCHID_ACCOUNT_DB: path.join(tempDir(), "account.db") };
+    onCleanup(() => accountFromEnv(env)?.close());
+    const sub = setup({ env, billing: "subscription", budget: { monthlyUsd: 10, accountMonthlyUsd: 10 } });
+    await sub.supervisor.start();
+    await turns(sub, 2);
+    expect(sub.ledger.spent("2026-12", "subscription")).toBe(18);
+    await sub.supervisor.stop();
+    const api = setup({ project: sub.project, env, budget: { monthlyUsd: 10, accountMonthlyUsd: 10 } });
+    await api.supervisor.start();
+    await waitFor(() => api.ledger.apiSpent("2026-12") === 6, "the first API turn");
+    expect(api.supervisor.state).toBe("running");
   });
 
   it("counts a lower running total as a new count, never a negative spend", async () => {

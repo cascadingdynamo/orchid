@@ -34,8 +34,10 @@ in their stream's thread, without a notification; `false` turns it off for the p
 `apiBudget` is the monthly API spending budget in US dollars, used only when sessions bill an API
 account (`allowApiBilling`): `monthlyUsd` for this project (default 0, so Orchid spends nothing on
 the API until you set it) and, optionally, `accountMonthlyUsd` for every project on this machine
-together. Over a budget, Orchid stops as at a usage limit until the next calendar month (UTC) or
-until you raise it; see [Claude login and billing](setup.md#claude-login-and-billing).
+together. Only API-billed spend counts. Over a budget, Orchid stops as at a usage limit until the
+next calendar month (UTC) or until you raise it. It checks when an orchestrator turn ends, so one
+long turn, or workers running in parallel inside a turn, can overshoot the budget by more than a
+turn's worth; see [Claude login and billing](setup.md#claude-login-and-billing).
 
 `attribution` holds two switches for credit lines, both `true` by default: `claude` (Claude
 Code's lines) and `orchid` (a "via Orchid" line); see [Credit lines](attribution.md).
