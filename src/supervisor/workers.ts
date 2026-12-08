@@ -1,0 +1,325 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { sessionCacheDir, type SandboxPlan } from "../authority/index.js";
+import { samePlace } from "../authority/real-path.js";
+import type { OrchidConfig } from "../config.js";
+import { isClosedDbError } from "../db/ticks.js";
+import { workerSocketPath, type AgentServer, type BoundIdentity } from "../daemon/rpc.js";
+import { orchestratorPlace } from "../git/admin.js";
+import { placesIn } from "../git/daemon-git.js";
+import type { Agent } from "../ledger/ledger.js";
+import type { Project } from "../ledger/project.js";
+import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
+import { writeHandoff } from "../streams/heal.js";
+import { workerSandbox } from "./sandboxing.js";
+import { sessionEnv } from "./session-env.js";
+import type { OrchestratorSession, SessionEvent, SessionRunner, StartOptions, UsageLimitInfo } from "./session.js";
+
+/**
+ * One Claude Code session per worker (#106). The orchestrator asks for a worker with
+ * `orchid agent start`; the pool starts it in its own place with a sandbox that writes only that
+ * place, its cache and its temp folder, and a socket of its own that the daemon serves as that
+ * worker whatever a call claims. When the session ends, the agent row ends with it (agentEnded)
+ * and its last message goes to the orchestrator as the worker's result.
+ */
+
+/** Orchid's worker types are its plugin's agents, named `orchid:<file>` (plugin/agents/<file>.md). */
+export const WORKER_TYPE_PREFIX = "orchid:";
+
+export interface WorkerType {
+  /** `orchid:implementer`. */
+  type: string;
+  /** The brief: the agent file's text after its front matter. */
+  brief: string;
+  /** The only built-in tools it has (front matter `tools:`), or every tool. */
+  tools?: string[];
+}
+
+/** The worker types Orchid's plugin at `pluginDir` defines. */
+export function workerTypes(pluginDir: string | undefined): WorkerType[] {
+  const dir = pluginDir ? path.join(pluginDir, "agents") : undefined;
+  if (!dir || !existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".md"))
+    .sort()
+    .map((f) => parseWorkerType(`${WORKER_TYPE_PREFIX}${f.slice(0, -3)}`, readFileSync(path.join(dir, f), "utf8")));
+}
+
+export function workerType(pluginDir: string | undefined, type: string): WorkerType | undefined {
+  return workerTypes(pluginDir).find((t) => t.type === type);
+}
+
+function parseWorkerType(type: string, text: string): WorkerType {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+  const front = m?.[1] ?? "";
+  const tools = /^tools:\s*(.+)$/m.exec(front)?.[1];
+  return { type, brief: (m?.[2] ?? text).trim(), ...(tools ? { tools: tools.split(",").map((t) => t.trim()).filter(Boolean) } : {}) };
+}
+
+/** Who a worker session is: the ledger agent and the session Orchid started for it. */
+export interface WorkerIdentity {
+  role: "worker";
+  agent: string;
+  session: string;
+}
+
+export interface WorkerStart {
+  agent: string;
+  type: string;
+  /** The task brief: the session's first message. */
+  prompt: string;
+}
+
+export interface WorkerSessionInfo {
+  agent: string;
+  type: string;
+  session: string;
+  place: string;
+  /** The socket the daemon serves it on, when it serves one. */
+  socket?: string;
+  startedAt: string;
+}
+
+/** A worker session ended by itself: finished (ok) or failed. Not told for one Orchid stopped. */
+export interface WorkerEnd {
+  agent: Agent;
+  type: string;
+  ok: boolean;
+  /** Its last message: the worker's result. */
+  text?: string;
+  error?: string;
+}
+
+export interface WorkerPoolOptions {
+  project: Project;
+  config: OrchidConfig;
+  runner: SessionRunner;
+  /** Orchid's plugin folder, loaded into each session; its agents are the worker types. */
+  pluginDir: () => string | undefined;
+  claudeExecutable?: string;
+  /** The supervisor's extra environment for sessions (the account database). */
+  env?: Record<string, string | undefined>;
+  /** The environment Orchid's own files are resolved from, for the sandbox plan (#221). */
+  ownEnv?: NodeJS.ProcessEnv;
+  /** Serve a socket bound to one worker (src/daemon/rpc.ts). Without it the worker has no socket. */
+  serve?: (socket: string, bound: BoundIdentity) => Promise<AgentServer>;
+  /** How the worker session's permission requests are answered (the supervisor's sessionPermissions). */
+  permissions: (identity: WorkerIdentity) => NonNullable<StartOptions["canUseTool"]>;
+  /** Each turn's end, for spend (the supervisor records it as it does its own). */
+  turnEnded?: (session: string, event: Extract<SessionEvent, { type: "turn_end" }>) => void;
+  /** A usage reading from a worker's session. */
+  rateLimit?: (limit: UsageLimitInfo) => void;
+  /** A worker session ended by itself. */
+  ended?: (end: WorkerEnd) => void;
+}
+
+interface Running {
+  info: WorkerSessionInfo;
+  session?: OrchestratorSession;
+  server?: AgentServer;
+  lastText: string;
+  /** Orchid is closing it: its end is not the worker's. */
+  closing: boolean;
+}
+
+export class WorkerPool {
+  private readonly running = new Map<string, Running>();
+
+  constructor(private readonly o: WorkerPoolOptions) {}
+
+  /** The worker sessions running now. */
+  list(): WorkerSessionInfo[] {
+    return [...this.running.values()].map((r) => r.info);
+  }
+
+  get(agent: string): WorkerSessionInfo | undefined {
+    return this.running.get(agent)?.info;
+  }
+
+  /** Whether a worker type exists, and the types there are, for a refusal. */
+  types(): string[] {
+    return workerTypes(this.o.pluginDir()).map((t) => t.type);
+  }
+
+  /** Start a session for a registered agent, in its own place. Throws with the reason when it can't. */
+  async start(req: WorkerStart): Promise<WorkerSessionInfo> {
+    const { project, config, runner } = this.o;
+    const { ledger } = project;
+    const root = project.paths.root;
+    const agent = ledger.getAgent(req.agent);
+    if (!agent) throw new Error(`No agent ${req.agent}.`);
+    if (this.running.has(agent.id)) throw new Error(`${agent.id} already runs in a session of its own.`);
+    const pluginDir = this.o.pluginDir();
+    const type = workerType(pluginDir, req.type);
+    if (!type) throw new Error(`No worker type ${req.type}. Types: ${this.types().join(", ") || "none (Orchid's plugin is missing)"}.`);
+    const place = agent.worktree_path;
+    if (!place || !isWorkerPlace(root, place)) throw new Error(`${agent.id} has ${place ? `${place}, which is not a place Orchid made` : "no worktree"}. A worker runs in its stream's worktree or a checking place Orchid made: register it with --task, --stream, --review, --verify or --reproduce.`);
+    const session = randomUUID();
+    const socket = workerSocketPath(root, agent.id);
+    const cache = sessionCacheDir(root, agent.id);
+    const plan: SandboxPlan = workerSandbox(root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, { place, socket, cache, tmp: path.join(cache, "tmp") }, this.o.ownEnv);
+    if (plan.mode === "refused") throw new Error(`Not starting ${agent.id}: ${plan.reason}`);
+
+    const r: Running = { info: { agent: agent.id, type: type.type, session, place, startedAt: new Date().toISOString() }, lastText: "", closing: false };
+    // Taken before the first wait, so a second start for the same agent is refused.
+    this.running.set(agent.id, r);
+    // The socket is this session's while it runs: a call on it after the session ended is a nameless worker's.
+    const bound: BoundIdentity = () => {
+      const row = this.running.get(agent.id) === r ? ledger.getAgent(agent.id) : undefined;
+      return row && row.session_id === session ? { role: "worker", session, agent: row.id, task: row.task_id ?? undefined } : undefined;
+    };
+    try {
+      if (this.o.serve) {
+        r.server = await this.o.serve(socket, bound);
+        r.info.socket = r.server.path;
+      }
+      ledger.updateAgent(agent.id, { session_id: session, status: "running" }, "supervisor");
+      r.session = runner.start({
+        cwd: place,
+        sessionId: session,
+        systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id)!, config.hookCommand),
+        firstMessage: req.prompt,
+        sandbox: plan.settings,
+        env: sessionEnv({
+          config,
+          root,
+          orchidDir: project.paths.dir,
+          planEnv: plan.env,
+          extra: this.o.env,
+          identity: { role: "worker", session, agent: agent.id, task: agent.task_id ?? undefined, socket: r.server?.path },
+          pluginDir,
+        }),
+        claudeExecutable: this.o.claudeExecutable,
+        permissionMode: config.permissionMode,
+        model: config.model,
+        allowedTools: config.allowedTools,
+        tools: type.tools,
+        plugins: pluginDir ? [pluginDir] : undefined,
+        settingSources: ["user", "project", "local"],
+        canUseTool: this.o.permissions({ role: "worker", agent: agent.id, session }),
+      });
+    } catch (err) {
+      this.running.delete(agent.id);
+      await r.server?.close();
+      // Nothing started: the row is as it was.
+      const now = ledger.getAgent(agent.id);
+      if (now?.session_id === session) ledger.updateAgent(agent.id, { session_id: agent.session_id, status: agent.status }, "supervisor");
+      throw err;
+    }
+    ledger.logEvent("worker.started", { agent: agent.id, type: type.type, session, place }, "supervisor");
+    void this.consume(r, r.session);
+    return r.info;
+  }
+
+  /** Close one worker's session for Orchid's own reasons (a stop, a pause, a limit): not the worker's end. */
+  async stop(agent: string): Promise<boolean> {
+    const r = this.running.get(agent);
+    if (!r) return false;
+    r.closing = true;
+    this.running.delete(agent);
+    r.session?.close();
+    await r.server?.close();
+    return true;
+  }
+
+  /** Close every worker session; returns the agents they ran. */
+  async stopAll(): Promise<string[]> {
+    const agents = [...this.running.keys()];
+    await Promise.all(agents.map((a) => this.stop(a)));
+    return agents;
+  }
+
+  private async consume(r: Running, session: OrchestratorSession): Promise<void> {
+    for await (const event of session.events) {
+      if (r.closing || !this.o.project.ledger.isOpen) continue;
+      try {
+        this.handle(r, event);
+      } catch (err) {
+        if (!isClosedDbError(err)) console.error(`worker ${r.info.agent}: handling its ${event.type} event failed:`, err);
+      }
+    }
+  }
+
+  private handle(r: Running, event: SessionEvent): void {
+    switch (event.type) {
+      case "text":
+        r.lastText = event.text;
+        break;
+      case "rate_limit":
+        this.o.rateLimit?.(event.limit);
+        break;
+      case "turn_end":
+        this.o.turnEnded?.(r.info.session, event);
+        // At the usage limit the supervisor stops all work, this worker's included, and marks it paused.
+        if (event.rateLimited) break;
+        // One brief, one turn: its last message is the worker's result.
+        this.finish(r, event.ok ? undefined : (event.error ?? "its turn failed"));
+        break;
+      case "exit":
+        this.finish(r, event.error ?? "its session ended before its turn did");
+        break;
+    }
+  }
+
+  private finish(r: Running, failed: string | undefined): void {
+    if (r.closing) return;
+    r.closing = true;
+    this.running.delete(r.info.agent);
+    r.session?.close();
+    void r.server?.close();
+    const { project } = this.o;
+    const row = project.ledger.getAgent(r.info.agent);
+    if (!row) return;
+    const ended = agentEnded(project, row, { summary: r.lastText || undefined, failed }, "supervisor");
+    project.ledger.logEvent("worker.ended", { agent: row.id, session: r.info.session, ok: !failed, ...(failed ? { error: failed } : {}) }, "supervisor");
+    this.o.ended?.({ agent: ended, type: r.info.type, ok: !failed, ...(r.lastText ? { text: r.lastText } : {}), ...(failed ? { error: failed } : {}) });
+  }
+}
+
+/** A place a worker may have: a stream's worktree or a checking place Orchid made, never the orchestrator's. */
+function isWorkerPlace(root: string, place: string): boolean {
+  if (samePlace(place, orchestratorPlace(root))) return false;
+  return [...placesIn(root, "worktrees"), ...placesIn(root, "checks")].some((p) => samePlace(p, place));
+}
+
+/** What a worker session is told about itself, after its type's brief. */
+export function workerPrompt(type: WorkerType, agent: Agent, cmd: string): string {
+  const what = [agent.task_id ? `task ${agent.task_id}` : undefined, agent.stream_id ? `stream ${agent.stream_id}` : undefined].filter(Boolean).join(", ");
+  return [
+    type.brief,
+    "",
+    `## You are Orchid worker ${agent.id}`,
+    "",
+    `Orchid started this Claude Code session for you alone${what ? ` (${what})` : ""}, in ${agent.worktree_path}.`,
+    "Your sandbox writes only this folder, your own cache and your temp folder. Every `" + cmd + "` command you run acts as you.",
+    "Your final message ends your session and goes to the orchestrator as your result. If you started a command in the",
+    "background, wait for it to finish before you write that message.",
+  ].join("\n");
+}
+
+/**
+ * An agent's session ended, a worker's own or a subagent's (the SubagentStop hook): its row ends,
+ * its stream's handoff says where it left off, and a task it was running moves to verifying (done
+ * needs a passing run). A failed session marks it failed instead, and the task stays where it is.
+ */
+export function agentEnded(project: Project, agent: Agent, outcome: { summary?: string; failed?: string }, actor: string): Agent {
+  const { ledger } = project;
+  const summary = outcome.summary?.trim().slice(0, 500);
+  const terminal = TERMINAL_AGENT_STATUSES.includes(agent.status);
+  ledger.updateAgent(
+    agent.id,
+    {
+      status: terminal ? agent.status : outcome.failed ? "failed" : "done",
+      last_summary: (outcome.failed && !terminal ? `Its session failed: ${outcome.failed}.${summary ? ` Its last message: ${summary}` : ""}`.slice(0, 500) : summary) || agent.last_summary || undefined,
+    },
+    actor,
+  );
+  // The per-stream checkpoint: where this agent left off, for the next one in the stream.
+  const ended = ledger.getAgent(agent.id)!;
+  writeHandoff(project.paths.dir, ended, summary, new Date().toISOString());
+  const task = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
+  if (!outcome.failed && task?.status === "running") ledger.updateTask(task.id, { status: "verifying" });
+  project.snapshot();
+  return ended;
+}

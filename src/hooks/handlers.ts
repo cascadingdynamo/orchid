@@ -21,7 +21,7 @@ import { checkMove, enforce } from "../ledger/gates.js";
 import { checkoutRoot, relPath, searchBeforeCreate } from "../reuse/guard.js";
 import { areasFor, docAreas } from "../docs/docs.js";
 import { checkEdit } from "../checks/checks.js";
-import { writeHandoff } from "../streams/heal.js";
+import { agentEnded } from "../supervisor/workers.js";
 import { activeEditor } from "../streams/next.js";
 import { claimReviewerSession, isBoundReviewer } from "../streams/blind-review.js";
 import { landsOnBase, runsStreamMerge, TOO_DEEP, UNKNOWN_VALUE, UNREADABLE, UNRESOLVED } from "../streams/landing.js";
@@ -29,7 +29,6 @@ import { baseOf, prRequired, remoteOf } from "../streams/merge.js";
 import { gateMode, type OrchidConfig } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
 import type { Project } from "../ledger/project.js";
-import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { AGENT_TAG_PATTERN, buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
 
@@ -310,22 +309,7 @@ export function subagentStop(payload: HookPayload, ctx: HookContext): HookResult
     ledger.logEvent("subagent.stopped_untracked", { agent_id: subId }, "hook");
     return OK;
   }
-  const summary = payload.last_assistant_message?.trim().slice(0, 500);
-  ledger.updateAgent(
-    agent.id,
-    {
-      status: TERMINAL_AGENT_STATUSES.includes(agent.status) ? agent.status : "done",
-      last_summary: summary || agent.last_summary || undefined,
-    },
-    "hook",
-  );
-  // The per-stream checkpoint: where this agent left off, for the next one in the stream.
-  const ended = ledger.getAgent(agent.id)!;
-  writeHandoff(ctx.project.paths.dir, ended, summary, new Date().toISOString());
-  // A worker saying it is finished moves its task to verifying, not done: done needs a passing run.
-  const task = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
-  if (task?.status === "running") ledger.updateTask(task.id, { status: "verifying" });
-  ctx.project.snapshot();
+  agentEnded(ctx.project, agent, { summary: payload.last_assistant_message }, "hook");
   return OK;
 }
 

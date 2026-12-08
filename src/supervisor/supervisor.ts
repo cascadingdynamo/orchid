@@ -4,12 +4,8 @@ import { readdirSync } from "node:fs";
 import { sandboxPlan } from "../authority/sandbox.js";
 import { baseOf as baseOfCfg, remoteOf as remoteOfCfg } from "../streams/landed.js";
 import { consumeAnswer } from "../ledger/answers.js";
-import { agentGitEnv } from "../git/safe.js";
-import { sessionPath } from "../shell/command-name.js";
 import { learnRatio } from "../streams/ratio.js";
-import { SECRET_VARS } from "../setup/env.js";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { LIMIT_RETRY_MS, readingBudget, type SavedReading, type UsageReading } from "../streams/usage.js";
@@ -21,7 +17,9 @@ import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
-import { API_KEY_VARS, type LoginKind } from "./auth.js";
+import type { LoginKind } from "./auth.js";
+import { sessionEnv } from "./session-env.js";
+import { SOCKET_VAR } from "../daemon/rpc.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
 import { tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
@@ -629,7 +627,6 @@ export class Supervisor {
 
     const id = randomUUID();
     const prompt = buildOrchestratorPrompt(project, config);
-    const binDir = writeOrchidShim(project.paths.dir, config.hookCommand);
     const session = runner.start({
       // Sandboxed, the orchestrator works from its own place, so the main checkout is not the
       // session's (always writable) cwd (src/git/admin.ts).
@@ -642,29 +639,15 @@ export class Supervisor {
           ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
           : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
       sandbox: plan.settings,
-      env: {
-        // The daemon's git runs no worktree hooks (src/git/safe.ts); agents' own git keeps them,
-        // and finds no bare repository an agent planted (#164).
-        ...agentGitEnv(process.env),
-        // Agents' own package caches (src/authority/sandbox.ts).
-        ...plan.env,
-        // Only the daemon that serves this session's commands names its socket (options.env).
-        ORCHID_DAEMON_SOCKET: undefined,
-        ...this.options.env,
-        ORCHID_ROLE: "orchestrator",
-        ORCHID_SUPERVISED: "1",
-        ORCHID_SESSION_ID: id,
-        ORCHID_ROOT: project.paths.root,
-        // The plugin copy this session loads; hooks from any other copy stand down.
-        ...(pluginDir ? { ORCHID_PLUGIN_DIR: pluginDir } : {}),
-        // A bare `orchid` works in the session even when it is not installed on PATH.
-        // Orchid's PATH without relative or empty entries, so a bare `orchid` is never one in the agent's folder.
-        PATH: sessionPath(binDir),
-        // Run on the Claude Code subscription login, not API billing (see auth.ts).
-        ...(config.allowApiBilling ? {} : Object.fromEntries(API_KEY_VARS.map((k) => [k, undefined]))),
-        // Orchid's own secrets (the bot token, the push URL) never reach an agent.
-        ...Object.fromEntries(SECRET_VARS.map((k) => [k, undefined])),
-      },
+      env: sessionEnv({
+        config,
+        root: project.paths.root,
+        orchidDir: project.paths.dir,
+        planEnv: plan.env,
+        extra: this.options.env,
+        identity: { role: "orchestrator", session: id, socket: this.options.env?.[SOCKET_VAR] },
+        pluginDir,
+      }),
       claudeExecutable: this.options.claudeExecutable,
       permissionMode: config.permissionMode,
       model: config.model,
@@ -1729,20 +1712,7 @@ export class Supervisor {
   }
 }
 
-/**
- * Write `.orchid/bin/orchid`, a shell script that runs the configured command, and return its
- * folder. Skipped when the command is plain `orchid`. On Windows too: agents' commands run in Git
- * for Windows' bash there (src/shell/posix.ts), which runs the script by its #! line.
- */
-export function writeOrchidShim(orchidDir: string, command: string): string | undefined {
-  if (command === "orchid") return undefined;
-  const dir = path.join(orchidDir, "bin");
-  mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, "orchid");
-  writeFileSync(file, `#!/bin/sh\nexec ${command} "$@"\n`);
-  chmodSync(file, 0o755);
-  return dir;
-}
+export { writeOrchidShim } from "./session-env.js";
 
 function summarizeInput(input: Record<string, unknown>): string {
   const text = typeof input.command === "string" ? input.command : JSON.stringify(input);

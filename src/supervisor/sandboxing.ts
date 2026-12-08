@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type WorkState } from "../authority/index.js";
+import { awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type SessionSandbox, type WorkState } from "../authority/index.js";
 import { backupNow, clonePlaces, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
 import type { OrchidConfig } from "../config.js";
@@ -28,6 +28,18 @@ export function prepareSandbox(root: string, config: OrchidConfig, support: Sand
   ensureOrchestratorPlace(root, baseOf(config), remoteOf(config), verified);
   // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
   return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
+}
+
+/**
+ * One worker session's sandbox (#106): it writes only its own place, cache and temp folder, and of
+ * the daemon's sockets reaches only its own. The folders it writes are made first (bubblewrap
+ * ignores a missing allowWrite path).
+ */
+export function workerSandbox(root: string, config: OrchidConfig, support: SandboxSupport, session: SessionSandbox, env: NodeJS.ProcessEnv = process.env): SandboxPlan {
+  const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, session });
+  if (plan.mode !== "refused") for (const d of plan.mkdirs) mkdirSync(d, { recursive: true });
+  if (plan.mode === "restricted") mkdirSync(session.tmp, { recursive: true });
+  return plan;
 }
 
 /** Snapshot an agent's place before its command and say what is uncommitted there. Fails closed. */

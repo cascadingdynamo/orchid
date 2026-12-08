@@ -1,0 +1,175 @@
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { sessionCacheDir, worktreesRoot } from "../../src/authority/index.js";
+import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
+import { callDaemon, serveAgents, SOCKET_VAR, type CallIdentity } from "../../src/daemon/rpc.js";
+import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { agentEnded, WorkerPool, workerType, workerTypes, type WorkerEnd } from "../../src/supervisor/workers.js";
+import { handoffPath } from "../../src/streams/heal.js";
+import { onCleanup, tempRepo, testProject } from "../helpers.js";
+
+const PLUGIN = path.resolve("plugin");
+
+function setup(config: Partial<OrchidConfig> = {}) {
+  const repo = tempRepo();
+  const project = testProject(repo);
+  const runner = new FakeSessionRunner();
+  const place = (name: string) => {
+    const dir = path.join(worktreesRoot(repo), name);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+  const ended: WorkerEnd[] = [];
+  const seen: CallIdentity[] = [];
+  const pool = new WorkerPool({
+    project,
+    config: { ...DEFAULT_CONFIG, ...config },
+    runner,
+    pluginDir: () => PLUGIN,
+    serve: (socket, bound) => serveAgents(socket, async (call) => (seen.push(call.identity), 0), { bound }),
+    permissions: () => async () => ({ allow: true }),
+    ended: (e) => ended.push(e),
+  });
+  onCleanup(() => pool.stopAll().then(() => undefined));
+  const ledger = project.ledger;
+  ledger.addTask({ id: "T1", title: "one", status: "running" });
+  const a = ledger.registerAgent({ id: "worker-a", role: "worker", task_id: "T1", worktree_path: place("a"), status: "queued" });
+  const b = ledger.registerAgent({ id: "worker-b", role: "worker", worktree_path: place("b"), status: "queued" });
+  return { repo, project, ledger, runner, pool, ended, seen, a, b, place };
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 20));
+
+describe("worker types (#106)", () => {
+  it("are the plugin's agents, with their brief and tool list", () => {
+    const types = workerTypes(PLUGIN).map((t) => t.type);
+    expect(types).toEqual(expect.arrayContaining(["orchid:implementer", "orchid:reviewer", "orchid:verifier", "orchid:blind-reviewer", "orchid:diagnoser"]));
+    const reviewer = workerType(PLUGIN, "orchid:reviewer")!;
+    expect(reviewer.tools).toEqual(["Read", "Grep", "Glob", "Bash"]);
+    expect(reviewer.brief).toMatch(/^You review an Orchid task's change/);
+    expect(workerType(PLUGIN, "orchid:implementer")!.tools).toBeUndefined();
+    expect(workerType(PLUGIN, "general-purpose")).toBeUndefined();
+  });
+});
+
+describe("the worker pool (#106)", () => {
+  it("starts a worker in a session of its own: its place, its sandbox, its socket, its identity", async () => {
+    const t = setup();
+    const info = await t.pool.start({ agent: "worker-a", type: "orchid:implementer", prompt: "Do T1." });
+    const s = t.runner.current!;
+    expect(s.options.cwd).toBe(t.a.worktree_path);
+    expect(s.options.firstMessage).toBe("Do T1.");
+    expect(s.options.systemPromptAppend).toContain("You are Orchid worker worker-a");
+    expect(s.options.systemPromptAppend).toContain("You are an Orchid implementer");
+    // The worker's own sandbox: its place, never the other worker's.
+    const fs = s.options.sandbox!.filesystem;
+    expect(fs.allowWrite).toContain(t.a.worktree_path);
+    expect(fs.allowWrite).not.toContain(t.b.worktree_path);
+    expect(fs.denyWrite).toContain(t.b.worktree_path);
+    expect(fs.allowWrite).toContain(sessionCacheDir(t.repo, "worker-a"));
+    expect(s.options.sandbox!.network.allowUnixSockets).toEqual([info.socket]);
+    expect(s.options.env).toMatchObject({ ORCHID_ROLE: "worker", ORCHID_AGENT_ID: "worker-a", ORCHID_TASK_ID: "T1", ORCHID_SESSION_ID: info.session, [SOCKET_VAR]: info.socket, TMPDIR: path.join(sessionCacheDir(t.repo, "worker-a"), "tmp") });
+    expect(existsSync(path.join(sessionCacheDir(t.repo, "worker-a"), "tmp"))).toBe(true);
+    expect(t.ledger.getAgent("worker-a")).toMatchObject({ status: "running", session_id: info.session });
+    expect(t.pool.list().map((w) => w.agent)).toEqual(["worker-a"]);
+  });
+
+  it("serves the worker's socket as that worker, whatever a call claims, and only while its session runs", async () => {
+    const t = setup();
+    t.runner.script = () => new Promise(() => {});
+    const info = await t.pool.start({ agent: "worker-a", type: "orchid:implementer", prompt: "Do T1." });
+    for (const claimed of [{ role: "orchestrator" }, { role: "worker", agent: "worker-b", session: "other" }]) {
+      const code = await callDaemon(info.socket!, { argv: ["status"], cwd: t.repo, identity: claimed }, { out: () => {}, err: () => {}, stdin: async () => "" });
+      expect(code).toBe(0);
+    }
+    expect(t.seen).toEqual([
+      { role: "worker", session: info.session, agent: "worker-a", task: "T1" },
+      { role: "worker", session: info.session, agent: "worker-a", task: "T1" },
+    ]);
+    await t.pool.stop("worker-a");
+    const after = await callDaemon(info.socket!, { argv: ["status"], cwd: t.repo, identity: { role: "orchestrator" } }, { out: () => {}, err: () => {}, stdin: async () => "" });
+    expect(after).not.toBe(0);
+  });
+
+  it("gives a reviewer type only its tools", async () => {
+    const t = setup();
+    await t.pool.start({ agent: "worker-b", type: "orchid:reviewer", prompt: "Review." });
+    expect(t.runner.current!.options.tools).toEqual(["Read", "Grep", "Glob", "Bash"]);
+  });
+
+  it("ends the agent with its session: done, the task to verifying, the handoff, and the result for the orchestrator", async () => {
+    const t = setup();
+    t.runner.script = (_m, s) => s.emit({ type: "text", text: "T1 built on its branch; tests pass." });
+    await t.pool.start({ agent: "worker-a", type: "orchid:implementer", prompt: "Do T1." });
+    await settle();
+    expect(t.ledger.getAgent("worker-a")).toMatchObject({ status: "done", last_summary: "T1 built on its branch; tests pass." });
+    expect(t.ledger.getTask("T1")!.status).toBe("verifying");
+    expect(t.ended).toHaveLength(1);
+    expect(t.ended[0]).toMatchObject({ ok: true, type: "orchid:implementer", text: "T1 built on its branch; tests pass." });
+    expect(t.runner.current!.closed).toBe(true);
+    expect(t.pool.list()).toEqual([]);
+  });
+
+  it("marks a worker whose session fails as failed, and leaves its task where it was", async () => {
+    const t = setup();
+    t.runner.script = (_m, s) => s.crash("process exited with code 1");
+    await t.pool.start({ agent: "worker-a", type: "orchid:implementer", prompt: "Do T1." });
+    await settle();
+    expect(t.ledger.getAgent("worker-a")!.status).toBe("failed");
+    expect(t.ledger.getAgent("worker-a")!.last_summary).toContain("process exited with code 1");
+    expect(t.ledger.getTask("T1")!.status).toBe("running");
+    expect(t.ended[0]).toMatchObject({ ok: false, error: "process exited with code 1" });
+  });
+
+  it("stops sessions for Orchid's own reasons without ending their agents", async () => {
+    const t = setup();
+    t.runner.script = () => new Promise(() => {});
+    await t.pool.start({ agent: "worker-a", type: "orchid:implementer", prompt: "Do T1." });
+    await t.pool.start({ agent: "worker-b", type: "orchid:reviewer", prompt: "Review." });
+    expect(await t.pool.stopAll()).toEqual(["worker-a", "worker-b"]);
+    await settle();
+    expect(t.runner.sessions.every((s) => s.closed)).toBe(true);
+    expect(t.ledger.getAgent("worker-a")!.status).toBe("running");
+    expect(t.ended).toEqual([]);
+  });
+
+  it("refuses a second session for one agent, an unknown type, and a place Orchid did not make", async () => {
+    const t = setup();
+    t.runner.script = () => new Promise(() => {});
+    await expect(t.pool.start({ agent: "worker-a", type: "general-purpose", prompt: "x" })).rejects.toThrow(/No worker type general-purpose\. Types: .*orchid:implementer/);
+    await t.pool.start({ agent: "worker-a", type: "orchid:implementer", prompt: "x" });
+    await expect(t.pool.start({ agent: "worker-a", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(/already runs in a session of its own/);
+    t.ledger.registerAgent({ id: "worker-c", role: "worker", worktree_path: t.repo, status: "queued" });
+    await expect(t.pool.start({ agent: "worker-c", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(/not a place Orchid made/);
+    t.ledger.registerAgent({ id: "worker-d", role: "worker", worktree_path: path.join(worktreesRoot(t.repo), ".orchestrator"), status: "queued" });
+    mkdirSync(path.join(worktreesRoot(t.repo), ".orchestrator"), { recursive: true });
+    await expect(t.pool.start({ agent: "worker-d", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(/not a place Orchid made/);
+    t.ledger.registerAgent({ id: "worker-e", role: "worker", status: "queued" });
+    await expect(t.pool.start({ agent: "worker-e", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(/has no worktree/);
+    expect(t.ledger.getAgent("worker-c")).toMatchObject({ status: "queued", session_id: null });
+  });
+
+  it("puts the agent row back when its session cannot start", async () => {
+    const t = setup();
+    t.runner.start = () => {
+      throw new Error("claude is missing");
+    };
+    await expect(t.pool.start({ agent: "worker-a", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(/claude is missing/);
+    expect(t.ledger.getAgent("worker-a")).toMatchObject({ status: "queued", session_id: null });
+    expect(t.pool.list()).toEqual([]);
+  });
+});
+
+describe("agentEnded (#106)", () => {
+  it("keeps a status the agent set itself, and writes its stream's handoff", () => {
+    const t = setup();
+    t.ledger.addStream({ id: "s1", branch: "feat/s1", worktree: t.a.worktree_path! });
+    t.ledger.registerAgent({ id: "worker-s", role: "worker", stream_id: "s1", status: "running" });
+    t.ledger.updateAgent("worker-s", { status: "abandoned" });
+    const ended = agentEnded(t.project, t.ledger.getAgent("worker-s")!, { summary: "stopped early" }, "test");
+    expect(ended.status).toBe("abandoned");
+    expect(ended.last_summary).toBe("stopped early");
+    expect(readFileSync(handoffPath(t.project.paths.dir, "s1"), "utf8")).toContain("stopped early");
+  });
+});
