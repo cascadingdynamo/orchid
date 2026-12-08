@@ -21,6 +21,9 @@ export const OWNER_CONFIG_KEYS = [
   // Where main is and what Orchid lands into (#89): the forge main's head is read from, the base
   // branch and its remote. A stream PR changing them waits for the owner.
   "github", "forge", "merge.base", "release.remote", "release.branch",
+  // Whether streams land through a PR and which checks it needs: requirePr off makes a stream land
+  // locally, and an empty list makes any CI pass.
+  "merge.requirePr", "merge.requiredChecks",
 ] as const;
 
 /** A config value by key; a dotted key reads into a section (`merge.base`). */

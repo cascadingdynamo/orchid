@@ -284,7 +284,8 @@ export async function ciNotGreen(o: { pulls: PullRequests; ci: CiSource; config:
  * `forge` is called only when the gate runs. `orchid release` and milestone releases share it.
  */
 export function releaseGates(root: string, config: Config, forge: () => { pulls: PullRequests; ci: CiSource }): { ci?: (sha: string) => Promise<string | undefined>; landsThroughPr: boolean; pulls?: () => PullRequests; forgeConfig?: Pick<Config, "github" | "forge"> } {
-  if (!prRequired(root, config).on) return { landsThroughPr: false };
+  // Without PRs, a project that names a forge still checks main against it before a direct push (#89).
+  if (!prRequired(root, config).on) return config.github?.repo || config.forge ? { landsThroughPr: false, pulls: () => forge().pulls, forgeConfig: { github: config.github, forge: config.forge } } : { landsThroughPr: false };
   return { landsThroughPr: true, ci: (sha) => ciNotGreen({ ...forge(), config }, baseOf(config), sha), pulls: () => forge().pulls, forgeConfig: { github: config.github, forge: config.forge } };
 }
 

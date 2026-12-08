@@ -609,8 +609,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const base = await verifiedBase(root, cfg, forge.pulls(), r.project.ledger);
           const said = r.project.ledger.getSetting("base.problem_said") || undefined;
           if ("problem" in base) {
-            if (said !== base.problem) {
-              r.project.ledger.setSetting("base.problem_said", base.problem);
+            // Keyed on the kind of problem: its text changes between checks (an HTTP code, the forge's head).
+            if (said !== base.kind) {
+              r.project.ledger.setSetting("base.problem_said", base.kind);
               act(r, landOn ? "autoLand" : "releases", `Nothing lands or releases: ${base.problem}`);
             }
             continue;

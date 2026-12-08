@@ -92,7 +92,8 @@ orchid.config.json, `.claude/settings*.json` anywhere, `.git`, git's own config 
 Orchid's ledger and lock, and the purpose section of ROADMAP.md. A worker also edits only inside
 its own worktree and never under `.orchid/`. In a worktree's orchid.config.json it may change any
 key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,
-the agent sandbox, backups, github, forge, merge.base and release.remote/branch, which are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
+the agent sandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks and
+release.remote/branch, which are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
 files are refused whole: use the Edit tool for the rest of a config or roadmap.
 
 ## What is enforced
@@ -157,16 +158,19 @@ forge's main doesn't:
 
 Every git Orchid runs ignores replace refs and grafts (`git replace --graft`, `.git/info/grafts`),
 which could otherwise make unmerged work look like main's history. Syncing refuses a symbolic main
-or `origin/main`. `github`, `forge`, `merge.base`, `release.remote` and `release.branch` are owner
-keys of orchid.config.json, so a stream PR that changes them waits for you. If the config names a
+or `origin/main`. `github`, `forge`, `merge.base`, `merge.requirePr`, `merge.requiredChecks`, `release.remote` and
+`release.branch` are owner keys of orchid.config.json, so a stream PR that changes them waits for
+you. If the config names a
 forge Orchid can't set up, new streams are refused rather than started from refs here.
 
 The steps that pass use only the forge's commit: a new stream's place starts from it, the main
 checkout fast-forwards to it, and a release is tagged only on a commit on it. The orchestrator's
 own place starts from the head last verified, which the daemon checks before starting it.
 
-Nothing checks main after each agent command: the check before each step is the boundary. Without
-a forge there is nothing to ask, and a stream starts from main here as before
+Nothing checks main after each agent command: the check before each step is the boundary. With `merge.requirePr` off, streams land on local main and local main is the source of truth: the
+forge check guards only a release pushed straight to the branch, which goes out only from a HEAD on
+the forge's main when the config names a forge. Without a forge there is nothing to ask, and a
+stream starts from main here as before
 ([the decision](../decisions/2026-12-07-what-main-fast-forwards-from-stays-put.md)).
 
 ## What is detected and put back

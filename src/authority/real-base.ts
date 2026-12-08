@@ -107,23 +107,27 @@ export function baseProblem(root: string, names: BaseNames, real: string): strin
  * The base's real head, fetched and checked against the main repository, before Orchid starts from
  * or publishes main. Records it as the last verified head. `{ problem }` means: refuse the step.
  */
-export async function verifiedBase(root: string, config: Config, pulls: PullRequests, ledger?: Ledger): Promise<{ sha: string } | { problem: string }> {
+export async function verifiedBase(root: string, config: Config, pulls: PullRequests, ledger?: Ledger): Promise<{ sha: string } | { problem: string; kind: string }> {
   const names = baseNames(config);
   const real = await realBase(root, config, pulls);
   let problem: string | undefined;
+  // What sort of problem, without the details that change from one check to the next (an HTTP
+  // code, the forge's head): the forge unread, its commit not here, or which refs are ahead.
+  let kind = "unreachable";
   if ("problem" in real) problem = real.problem;
   else {
     const missing = haveCommit(root, names, real.sha);
     problem = missing ? `Orchid can't check ${names.base}: ${missing}` : baseProblem(root, names, real.sha);
+    kind = missing ? "unknown" : `ahead:${[...(problem ?? "").matchAll(/(refs\/\S+) is at/g)].map((m) => m[1]).join(",")}`;
   }
   if (problem) {
     problem = problem.endsWith(".") ? problem : `${problem}.`;
-    // One event per problem, not one per check (the land pass checks every few minutes).
-    if (ledger && ledger.getSetting(PROBLEM) !== problem) {
-      ledger.setSetting(PROBLEM, problem);
+    // One event per kind of problem, not one per check (the land pass checks every few minutes).
+    if (ledger && ledger.getSetting(PROBLEM) !== kind) {
+      ledger.setSetting(PROBLEM, kind);
       ledger.logEvent("authority.base_ahead", { base: names.base, real: "sha" in real ? real.sha : null, problem }, "supervisor");
     }
-    return { problem };
+    return { problem, kind };
   }
   if (ledger?.getSetting(PROBLEM)) ledger.setSetting(PROBLEM, "");
   ledger?.setSetting(VERIFIED, (real as { sha: string }).sha);

@@ -62,8 +62,8 @@ The owner decided: **detect and block, never restore.**
    boundary is the forge check. There is no check after agents' commands: the owner decided
    (#103 rule 2) to simplify rather than keep a post-command hook that couldn't tell an outside
    move (a merge on the web, the owner's pull) from an agent's.
-6. **The forge and the base are the owner's.** `github`, `forge`, `merge.base`, `release.remote`
-   and `release.branch` are owner keys of orchid.config.json, so a stream PR that changes where
+6. **The forge and the base are the owner's.** `github`, `forge`, `merge.base`,
+   `merge.requirePr`, `merge.requiredChecks`, `release.remote` and `release.branch` are owner keys of orchid.config.json, so a stream PR that changes where
    main is read from waits for the owner. A config that names a forge Orchid can't set up refuses
    new streams rather than falling back on refs here. `orchid doctor` warns when a non-GitHub
    project leaves `forge.kind` and `forge.host` unset: those projects are now refused until they
@@ -86,5 +86,8 @@ accepted cost.
   environment config, refspec writes): cut back to the two reported routes for the same reason.
 
 Limits: a project with no forge has no remote truth; there, a stream starts from main as before.
+With `merge.requirePr` off, streams land on local main, so local main is the source of truth and
+the forge check does not guard landing; a release pushed straight to the branch still checks that
+HEAD is on the forge's main when the config names a forge.
 The check covers the main repository; agents' own clones never feed the base back (the daemon's
 mirrors take the base from the main repository only).

@@ -419,7 +419,8 @@ describe("#89 review: fake history, symbolic refs, an unset-up forge, owner keys
     expect(change((c) => setConfigValue(c, "merge.base", "s1"))).toBeTruthy();
     expect(change((c) => setConfigValue(c, "release.remote", "evil"))).toBeTruthy();
     expect(change((c) => setConfigValue(c, "release.branch", "s1"))).toBeTruthy();
-    expect(change((c) => setConfigValue(c, "merge.requiredChecks", ["ci", "lint"]))).toBeFalsy();
+    expect(change((c) => setConfigValue(c, "merge.requiredChecks", ["ci", "lint"]))).toBeTruthy();
+    expect(change((c) => setConfigValue(c, "merge.requirePr", false))).toBeTruthy();
     expect(change((c) => setConfigValue(c, "release.files", ["package.json"]))).toBeFalsy();
     expect(configValue({ merge: { base: "trunk" } }, "merge.base")).toBe("trunk");
     expect(configValue({}, "merge.base")).toBeNull();
@@ -442,6 +443,44 @@ describe("#89 review: fake history, symbolic refs, an unset-up forge, owner keys
     const said = lines.filter((l) => l.includes("not on the forge's main"));
     expect(said).toHaveLength(1);
     expect(said[0]).toMatch(/Nothing lands or releases: refs\/heads\/main is at/);
+  });
+
+  it("the land pass says an unreachable forge once, though the error text differs between checks", async () => {
+    const w = world();
+    let n = 0;
+    w.pulls.branchHead = async () => {
+      throw new Error(`gh: Server Error (HTTP 50${n++})`);
+    };
+    const lines: string[] = [];
+    const forge = { pulls: () => w.pulls, ci: () => green };
+    const daemon = await startDaemon({ projects: [{ name: "app", root: w.repo, supervise: false }], runner: new FakeSessionRunner(), log: (l) => lines.push(l), forge: () => forge });
+    try {
+      await daemon.land();
+      await daemon.land();
+    } finally {
+      await daemon.stop();
+    }
+    expect(n).toBe(2);
+    const said = lines.filter((l) => l.includes("Nothing lands or releases"));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain("asking the forge failed (gh: Server Error (HTTP 500))");
+  });
+
+  it("a release pushed straight to main (no PRs) goes out only from a HEAD on the forge's main", async () => {
+    const w = world();
+    writeFileSync(path.join(w.repo, "orchid.config.json"), JSON.stringify({ ...CONFIG, merge: { requirePr: false }, release: { enabled: true, push: true, checks: [], requireFreshDocs: false, files: [], changelog: false, publish: false } }));
+    git(w.repo, "commit", "-q", "-am", "feat: release settings");
+    const release = () => w.orchid("release");
+    // Not pushed: main here holds a commit the forge's main doesn't.
+    const refused = await release();
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(/refs\/heads\/main is at \w{7}, which is not on the forge's main/);
+    expect(git(w.repo, "tag", "--list")).toBe("");
+    git(w.repo, "push", "-q", "origin", "main");
+    const ok = await release();
+    expect(ok.err).toBe("");
+    expect(ok.code).toBe(0);
+    expect(git(w.remote, "tag", "--list")).toMatch(/v\d/);
   });
 
   it("orchid doctor warns when a non-GitHub forge is not named in the config", () => {
