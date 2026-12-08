@@ -5,7 +5,7 @@ import path from "node:path";
 import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applied.js";
 import { OWNER_ACTION_EVENT } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
-import { restoreFile, takeProtectedWrite } from "./protected-write.js";
+import { linkTarget, restoreFile, takeProtectedWrite } from "./protected-write.js";
 import { GIT_LINE, readText } from "../text/lines.js";
 /** What a forged owner action did that Orchid cannot put back, and how to undo it. */
 const UNDO = {
@@ -37,9 +37,9 @@ export class OwnerWatch {
     /** Names whose put-back failed and was already alerted, so a file that stays locked alerts once. */
     stuck = new Set();
     /** Put `text` back at a protected name (through a symlink); on failure alert once and keep the baseline so the next look tries again. */
-    putBack(file, text, found, at) {
+    putBack(file, text, found, at, ownerLink) {
         try {
-            restoreFile(file, text);
+            restoreFile(file, text, ownerLink);
             this.stuck.delete(file);
             return true;
         }
@@ -141,6 +141,16 @@ export class OwnerWatch {
             watching(this.ledger.file, false);
         this.base = undefined;
     }
+    /** The links in place now, for the first baseline only: at start nothing has been judged yet. */
+    readLinks() {
+        const out = new Map();
+        for (const file of [this.configFile, ...[...this.readClaude().keys()].map((n) => path.join(this.claudeDir, n))]) {
+            const l = linkTarget(file);
+            if (l !== null)
+                out.set(file, l);
+        }
+        return out;
+    }
     readConfig() {
         if (!existsSync(this.configFile))
             return {};
@@ -160,6 +170,7 @@ export class OwnerWatch {
             tasks: new Map(state.tasks.map((t) => [t.id, t.status])),
             streams: new Map(state.streams.map((t) => [t.id, t.status])),
             claude: this.readClaude(),
+            links: this.readLinks(),
         };
     }
     /** Put back the statuses a forged owner action moved: the tasks and streams it names, and tasks it created out of the inbox. */
@@ -202,6 +213,7 @@ export class OwnerWatch {
         // The next baseline is what was read, with every revert applied: re-reading would take in a
         // write another process made in between, unchecked.
         const next = this.snapshot(now);
+        next.links = new Map(base.links);
         const found = [];
         const at = new Date().toISOString();
         for (const q of now.questions) {
@@ -274,14 +286,15 @@ export class OwnerWatch {
         for (const name of new Set([...base.claude.keys(), ...next.claude.keys()])) {
             const was = base.claude.get(name);
             const is = next.claude.get(name);
-            if (was !== is && this.ownWrite(path.join(this.claudeDir, name), is))
-                continue;
-            if (was === is)
-                continue;
             const file = path.join(this.claudeDir, name);
+            if (was !== is && this.ownWrite(file, is))
+                continue;
+            // A name that is not the link the owner had (an agent's new or retargeted link) is a change even when the text is the same.
+            if (was === is && linkTarget(file) === (base.links.get(file) ?? null))
+                continue;
             if (was === undefined || was === null)
                 rmSync(file, { force: true });
-            else if (!this.putBack(file, was, found, at)) {
+            else if (!this.putBack(file, was, found, at, base.links.get(file))) {
                 // Still the owner's text to restore: keep it as the baseline so the next look tries again.
                 next.claude.set(name, was);
                 continue;
@@ -291,11 +304,18 @@ export class OwnerWatch {
                 next.claude.delete(name);
             else
                 next.claude.set(name, was);
+            // What is in place now is the new baseline for the link: the owner's link if it was followed, a plain file if it was replaced.
+            const placed = linkTarget(file);
+            if (placed === null)
+                next.links.delete(file);
+            else
+                next.links.set(file, placed);
         }
         // Orchid never writes the config's owner keys while it runs, so any change there is not the daemon's.
         const config = next.config;
         const configText = existsSync(this.configFile) ? readFileSync(this.configFile, "utf8") : undefined;
-        if (JSON.stringify(ownerKeysOf(config)) !== JSON.stringify(ownerKeysOf(base.config)) && !this.ownWrite(this.configFile, configText)) {
+        const configLinkChanged = linkTarget(this.configFile) !== (base.links.get(this.configFile) ?? null);
+        if ((configLinkChanged || JSON.stringify(ownerKeysOf(config)) !== JSON.stringify(ownerKeysOf(base.config))) && !this.ownWrite(this.configFile, configText)) {
             const changed = OWNER_CONFIG_KEYS.filter((k) => JSON.stringify(configValue(config, k)) !== JSON.stringify(configValue(base.config, k)));
             let when = at;
             try {
@@ -304,14 +324,20 @@ export class OwnerWatch {
             catch {
                 // Deleted: now is as close as Orchid can tell.
             }
-            found.push({ what: `orchid.config.json ${changed.length ? changed.join(", ") : "(unreadable)"}`, at: when });
+            found.push({ what: `orchid.config.json ${changed.length ? changed.join(", ") : configLinkChanged ? "(now a link the owner did not make)" : "(unreadable)"}`, at: when });
             const restored = { ...(config ?? base.config ?? {}) };
             for (const k of OWNER_CONFIG_KEYS) {
                 const was = configValue(base.config, k);
                 setConfigValue(restored, k, was === null ? undefined : was);
             }
-            if (this.putBack(this.configFile, JSON.stringify(restored, null, 2) + "\n", found, at))
+            if (this.putBack(this.configFile, JSON.stringify(restored, null, 2) + "\n", found, at, base.links.get(this.configFile))) {
                 next.config = restored;
+                const placed = linkTarget(this.configFile);
+                if (placed === null)
+                    next.links.delete(this.configFile);
+                else
+                    next.links.set(this.configFile, placed);
+            }
             else
                 next.config = base.config;
         }

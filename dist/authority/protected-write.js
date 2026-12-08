@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 /**
  * The one writer for the files the daemon's watch guards whole or in part: Claude Code's
@@ -37,7 +37,7 @@ export function takeProtectedWrite(file, text) {
  * outside the project) only loses its name; what it pointed at is untouched. The new file keeps the
  * old one's permissions when the old one was a plain file, and is 0644 otherwise.
  */
-export function replaceFile(file, text) {
+export function replaceFile(file, text, beforeRename) {
     const dir = path.dirname(file);
     let mode = 0o644;
     try {
@@ -60,6 +60,8 @@ export function replaceFile(file, text) {
         finally {
             closeSync(fd);
         }
+        // The last look before the swap, for a caller that must be sure of what it replaces.
+        beforeRename?.();
         renameSync(tmp, file);
     }
     catch (err) {
@@ -67,35 +69,70 @@ export function replaceFile(file, text) {
         throw err;
     }
 }
-/**
- * Put the kept text back at a protected name the owner may have linked (a dotfiles setup). A plain
- * file or a hard link is replaced by name, as `replaceFile` does. A symlink stays a symlink: it is
- * resolved and its target is replaced, in the target's own folder, so the owner's file holds the
- * kept text and the link is not broken. When the link cannot be resolved (dangling, a loop) or
- * its target cannot be written, this throws a message naming the link and its target and changes
- * nothing; the link is never silently replaced.
- */
-export function restoreFile(file, text) {
-    let isLink = false;
+/** What a name is as a link: the text of its link (not resolved), or null when it is not a symlink or is not there. */
+export function linkTarget(file) {
     try {
-        isLink = lstatSync(file).isSymbolicLink();
+        return lstatSync(file).isSymbolicLink() ? readlinkSync(file) : null;
     }
     catch {
-        // Nothing there yet: a new file.
+        return null;
     }
-    if (!isLink)
+}
+/**
+ * Put the kept text back at a protected name. A link is followed only if the OWNER made it: the
+ * baseline (taken when the file was last known to be the owner's) recorded the name as a link with
+ * the target `ownerLink` (its readlink text), and the name is still a link with that same text. In
+ * every other case (a plain file, a hard link, a link the baseline did not have, a link retargeted
+ * since, or no baseline given) the name itself is replaced as `replaceFile` does, which removes an
+ * agent's link and never writes through it.
+ *
+ * An owner's link is resolved one level, from the recorded text, not by realpath through a chain.
+ * If that target is itself a link, or is not there, or its folder is a link, this throws a message
+ * naming the link and its target and changes nothing; the link is never silently replaced. The
+ * target is replaced in its own folder, which is opened with O_DIRECTORY|O_NOFOLLOW (where the
+ * platform has them) and the link and target are looked at again right before the rename.
+ * What remains: Node has no openat, so the folders above the target's are still resolved by the
+ * system at rename, and a swap between the last look and the rename is not excluded. The owner's
+ * own link is the only way in, and an agent that can rewrite folders above it is outside this check.
+ */
+export function restoreFile(file, text, ownerLink) {
+    const now = linkTarget(file);
+    if (now === null)
         return replaceFile(file, text);
-    let target;
+    if (typeof ownerLink !== "string" || now !== ownerLink)
+        return replaceFile(file, text);
+    const target = path.resolve(path.dirname(file), ownerLink);
+    const refuse = (why) => {
+        throw new Error(`${file} is a link to ${target}, and ${why}; Orchid left the link alone`);
+    };
+    const check = () => {
+        if (linkTarget(file) !== ownerLink)
+            refuse("the link changed while Orchid was putting the file back");
+        let st;
+        try {
+            st = lstatSync(target);
+        }
+        catch (err) {
+            return refuse(`its target cannot be found (${err.message})`);
+        }
+        if (st.isSymbolicLink())
+            refuse("its target is itself a link, which Orchid does not follow");
+    };
+    check();
     try {
-        target = realpathSync(file);
+        // Fails when the target's own folder is a link.
+        closeSync(openSync(path.dirname(target), constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0)));
     }
     catch (err) {
-        throw new Error(`${file} is a link whose target cannot be found (${err.message}); Orchid left the link alone`);
+        if (err.code === "ELOOP" || err.code === "ENOTDIR")
+            refuse(`its folder is a link (${err.message})`);
     }
     try {
-        replaceFile(target, text);
+        replaceFile(target, text, check);
     }
     catch (err) {
-        throw new Error(`${file} is a link to ${target}, and Orchid could not write the target (${err.message}); Orchid left the link alone`);
+        if (err.message.includes("Orchid left the link alone"))
+            throw err;
+        return refuse(`Orchid could not write the target (${err.message})`);
     }
 }

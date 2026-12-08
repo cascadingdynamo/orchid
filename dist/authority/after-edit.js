@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { execGit } from "../git/daemon-git.js";
 import { guardedFile } from "./paths.js";
-import { replaceFile, restoreFile } from "./protected-write.js";
+import { linkTarget, replaceFile, restoreFile } from "./protected-write.js";
 /**
  * The check after an edit lands (#317, class 1: Orchid predicts another program's behaviour). The
  * PreToolUse check (editProblem) predicts what Claude Code's Edit will do to a protected file, and a
@@ -48,7 +48,7 @@ export function keepBeforeEdit(ledger, req, toolUseId) {
     catch (err) {
         return `Orchid could not read ${g.rel} to keep a copy before the edit (${err.message}), so the edit is refused.`;
     }
-    const kept = { text, toolUseId: toolUseId ?? null };
+    const kept = { text, toolUseId: toolUseId ?? null, link: linkTarget(g.file) };
     ledger.setSetting(KEY(g.file), JSON.stringify(kept));
     return undefined;
 }
@@ -128,7 +128,7 @@ export function checkAfterEdit(ledger, req, toolUseId, opts) {
             if (reference === null || reference === undefined)
                 rmSync(g.file, { force: true });
             else
-                restoreFile(g.file, reference);
+                restoreFile(g.file, reference, from === "before the edit" ? kept?.link : undefined);
         }
         catch (err) {
             restoreError = err.message;
