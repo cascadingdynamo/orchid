@@ -220,12 +220,96 @@ describe("broken archives are refused, never looped over (#136 second review)", 
     const stub = Buffer.concat([Buffer.from("MZ\x90\0 self-extractor stub "), Buffer.alloc(3000, 0x90)]);
     expect(artifactProblem("setup.exe", Buffer.concat([stub, zip({ "conf/app.js": `t = "${FAKE.ghp}"` })]))).toMatch(/conf\/app\.js in setup\.exe contains what looks like a GitHub token/);
     expect(artifactProblem("report.docx", Buffer.concat([stub, zip({ "word/document.xml": "<t>fine</t>" })]))).toBeUndefined();
-    // Text that merely mentions the end-of-zip signature is still plain text.
-    expect(artifactProblem("notes.txt", Buffer.from("PK\x05\x06 is how a zip ends"))).toBeUndefined();
   });
 
   it("does not read entity names off the object prototype", () => {
     expect(() => externalIn("&constructor;&__proto__;&toString;&hasOwnProperty")).not.toThrow();
     expect(externalIn("<p>&constructor; &toString;</p>")).toBeUndefined();
+  });
+});
+
+/** One tar header of type `type` for `name`, followed by `data`, padded to a block. */
+function tarHead(name: string, type: string, data: string | Buffer = "", size?: number): Buffer {
+  const body = Buffer.isBuffer(data) ? data : Buffer.from(data);
+  const head = Buffer.alloc(512);
+  head.write(name, 0, "utf8");
+  head.write("0000644\0", 100, "latin1");
+  head.write((size ?? body.length).toString(8).padStart(11, "0") + "\0", 124, "latin1");
+  head.write(type, 156, "latin1");
+  head.write("ustar\0" + "00", 257, "latin1");
+  return Buffer.concat([head, body, Buffer.alloc((512 - (body.length % 512)) % 512)]);
+}
+
+/** A pax extended header body of `records` (key=value pairs). */
+function pax(records: Record<string, string>): string {
+  return Object.entries(records)
+    .map(([k, v]) => {
+      const rest = ` ${k}=${v}\n`;
+      let len = rest.length + 1;
+      while (String(len).length + rest.length !== len) len++;
+      return `${len}${rest}`;
+    })
+    .join("");
+}
+
+const tarOf = (...parts: Buffer[]) => Buffer.concat([...parts, Buffer.alloc(1024)]);
+
+describe("nothing in an archive goes unscanned (#222)", () => {
+  const stub = Buffer.concat([Buffer.from("MZ\x90\0 self-extractor stub "), Buffer.alloc(3000, 0x90)]);
+  const trailing = Buffer.alloc(700, 0x20);
+
+  it("finds a stubbed zip with bytes after it, which unzip still reads", () => {
+    expect(artifactProblem("setup.exe", Buffer.concat([stub, zip({ "conf/app.js": `t = "${FAKE.ghp}"` }), trailing]))).toMatch(/conf\/app\.js in setup\.exe contains what looks like a GitHub token/);
+    expect(artifactProblem("setup.exe", Buffer.concat([zip({ "conf/app.js": `t = "${FAKE.ghp}"` }), trailing]))).toMatch(/GitHub token/);
+    expect(artifactProblem("report.docx", Buffer.concat([stub, zip({ "word/document.xml": "<t>fine</t>" }), trailing]))).toBeUndefined();
+  });
+
+  it("refuses a file that looks like a zip but cannot be read, never scanning it as plain text", () => {
+    const good = zip({ "a.txt": "fine" });
+    const brokenDir = Buffer.from(good);
+    brokenDir.writeUInt32LE(0, good.length - 22 - 46 - 5);
+    expect(artifactProblem("data.bin", Buffer.concat([stub, brokenDir, trailing]))).toMatch(/data\.bin is not a zip Orchid can read/);
+    expect(artifactProblem("notes.txt", Buffer.from("PK\x05\x06 is how a zip ends"))).toMatch(/notes\.txt is not a zip Orchid can read/);
+    // A local header at the start and no end record.
+    expect(artifactProblem("a.zip", good.subarray(0, 40))).toMatch(/not a zip Orchid can read/);
+    // An end record pointing nowhere, after a real zip: both are checked, so it is refused.
+    const bogus = Buffer.alloc(22);
+    bogus.writeUInt32LE(0x06054b50, 0);
+    bogus.writeUInt16LE(1, 10);
+    bogus.writeUInt32LE(46, 12);
+    bogus.writeUInt32LE(9_999_999, 16);
+    expect(artifactProblem("a.zip", Buffer.concat([good, bogus]))).toMatch(/not a zip Orchid can read/);
+  });
+
+  it("scans tar entries of types it does not know as files, as POSIX tar extracts them", () => {
+    expect(artifactProblem("rows.tar", tarOf(tarHead("app/config.js", "X", `k = "${FAKE.xox}"`)))).toMatch(/app\/config\.js in rows\.tar contains what looks like a Slack token/);
+    for (const t of ["A", "S", "M", "D"]) expect(artifactProblem("rows.tar", tarOf(tarHead("a.txt", t, FAKE.key))), t).toMatch(/private key/);
+    expect(artifactProblem("rows.tar", tarOf(tarHead("a.txt", "X", "fine")))).toBeUndefined();
+  });
+
+  it("refuses tar types it cannot classify, and link, device or folder entries that claim data", () => {
+    for (const t of ["q", "9", "#", "\x80"]) expect(artifactProblem("rows.tar", tarOf(tarHead("a.txt", t, "fine"))), JSON.stringify(t)).toMatch(/rows\.tar is not a tar Orchid can read/);
+    for (const t of ["1", "2", "3", "4", "5", "6"]) {
+      expect(artifactProblem("rows.tar", tarOf(tarHead("a", t, FAKE.key))), t).toMatch(/not a tar Orchid can read/);
+      expect(artifactProblem("rows.tar", tarOf(tarHead("a", t), tarHead("b.txt", "0", "fine"))), t).toBeUndefined();
+    }
+  });
+
+  it("reads pax and GNU long-name headers: their names, their sizes and their own content", () => {
+    // Clean archives with metadata headers pass.
+    expect(artifactProblem("rows.tar", tarOf(tarHead("PaxHeaders/a", "x", pax({ path: "long/rows.csv", mtime: "1" })), tarHead("rows.csv", "0", "a,b\n")))).toBeUndefined();
+    expect(artifactProblem("rows.tar", tarOf(tarHead("././@LongLink", "L", "long/rows.csv\0"), tarHead("rows.cs", "0", "a,b\n")))).toBeUndefined();
+    expect(artifactProblem("rows.tar", tarOf(tarHead("pax_global_header", "g", pax({ comment: "made here" })), tarHead("a.txt", "0", "fine")))).toBeUndefined();
+    // The name a pax or GNU header gives is checked.
+    expect(artifactProblem("rows.tar", tarOf(tarHead("PaxHeaders/a", "x", pax({ path: "deploy/.env" })), tarHead("notes.txt", "0", "A=1")))).toMatch(/deploy\/\.env in rows\.tar looks like it holds secrets/);
+    expect(artifactProblem("rows.tar", tarOf(tarHead("././@LongLink", "L", "deploy/id_rsa\0"), tarHead("notes.txt", "0", "x")))).toMatch(/deploy\/id_rsa in rows\.tar looks like it holds secrets/);
+    // Their content is scanned too.
+    expect(artifactProblem("rows.tar", tarOf(tarHead("PaxHeaders/a", "x", pax({ comment: FAKE.ghp })), tarHead("a.txt", "0", "fine")))).toMatch(/GitHub token/);
+    expect(artifactProblem("rows.tar", tarOf(tarHead("././@LongLink", "K", FAKE.sk), tarHead("a", "2")))).toMatch(/sk-/);
+    // A pax size that differs from the header's would make tar read the archive differently: refused.
+    expect(artifactProblem("rows.tar", tarOf(tarHead("PaxHeaders/a", "x", pax({ size: "0" })), tarHead("a.txt", "0", FAKE.key)))).toMatch(/not a tar Orchid can read/);
+    expect(artifactProblem("rows.tar", tarOf(tarHead("PaxHeaders/a", "x", pax({ size: "4" })), tarHead("a.txt", "0", "fine")))).toBeUndefined();
+    // Broken pax records are refused.
+    for (const bad of ["zz path=a\n", "0 path=a\n", "99 path=a\n", "8 path=a", "6 nokey\n"]) expect(artifactProblem("rows.tar", tarOf(tarHead("PaxHeaders/a", "x", bad), tarHead("a.txt", "0", "fine"))), JSON.stringify(bad)).toMatch(/not a tar Orchid can read/);
   });
 });
