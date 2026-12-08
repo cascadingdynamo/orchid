@@ -8,6 +8,8 @@ import type { Ledger, Task } from "../ledger/ledger.js";
 import type { Catalog, CatalogEntry } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
 
+export { DEFAULT_IDENTITY, identityConfig, type IdentityConfig } from "./identity-config.js";
+
 /**
  * Keeping a project's look consistent (Marc: "the identity belongs to the project; Orchid
  * provides the mechanism"). The project owns its images, icons, tokens and look tests. Orchid:
@@ -17,28 +19,6 @@ import { ownsPath } from "../streams/next.js";
  * - wants the project's own look tests as evidence for UI work (`orchid run look`);
  * - wants before and after screenshots (`orchid image`) for UI tasks: strict ones by default.
  */
-
-export interface IdentityConfig {
-  /** Paths that make a task UI work when its branch changes them. */
-  ui: string[];
-  /** The project's own look tests (such as a look-guard script). When set, UI work needs a passing `orchid run look` on its commit. */
-  lookTests: string[];
-  /** Before and after screenshots for UI work: "strict" tasks only (default), "always", or "off". */
-  screenshots: "strict" | "always" | "off";
-}
-
-export const DEFAULT_IDENTITY: IdentityConfig = {
-  ui: ["**/*.css", "**/*.scss", "**/*.less", "**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.html"],
-  lookTests: [],
-  screenshots: "strict",
-};
-
-export function identityConfig(raw: Partial<IdentityConfig> | undefined): IdentityConfig {
-  const c = { ...DEFAULT_IDENTITY, ...(raw ?? {}) };
-  if (!["strict", "always", "off"].includes(c.screenshots)) throw new Error("identity.screenshots must be strict, always or off");
-  for (const k of ["ui", "lookTests"] as const) if (!Array.isArray(c[k])) throw new Error(`identity.${k} must be a list`);
-  return c;
-}
 
 const IMAGE = /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp)$/i;
 const FONT = /\.(woff2?|ttf|otf)$/i;

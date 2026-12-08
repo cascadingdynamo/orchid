@@ -3,6 +3,9 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { assetEntries, imageSize } from "../identity/identity.js";
+import type { ReuseConfig } from "./reuse-config.js";
+
+export { DEFAULT_REUSE, type ReuseConfig } from "./reuse-config.js";
 
 /**
  * The reuse catalog (design: "make reuse the easy path"). Agents write their own icon,
@@ -33,27 +36,6 @@ export interface Catalog {
   source: "typescript" | "scan";
   entries: CatalogEntry[];
 }
-
-export interface ReuseConfig {
-  /** Globs to index. */
-  catalog: string[];
-  /** Folders where a new file needs `orchid reuse justify` first (search before create). */
-  protected: string[];
-  /** Most entries shown to an agent at once. */
-  maxShown: number;
-  /** The image and asset libraries (pictures, illustrations, fonts) to list. */
-  assets: string[];
-  /** The icon sets to list. Their SVG and image files are icons. */
-  icons: string[];
-}
-
-export const DEFAULT_REUSE: ReuseConfig = {
-  catalog: ["src/**", "lib/**", "app/**", "apps/**", "packages/**"],
-  protected: [],
-  maxShown: 80,
-  assets: ["assets/**", "public/**", "static/**", "images/**", "src/assets/**", "resources/**"],
-  icons: ["**/icons/**"],
-};
 
 const SCRIPT = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", ".orchid", "coverage", ".next", ".turbo"]);

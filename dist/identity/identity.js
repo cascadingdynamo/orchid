@@ -3,20 +3,16 @@ import { execGit } from "../git/daemon-git.js";
 import { closeSync, openSync, readdirSync, readSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
-export const DEFAULT_IDENTITY = {
-    ui: ["**/*.css", "**/*.scss", "**/*.less", "**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.html"],
-    lookTests: [],
-    screenshots: "strict",
-};
-export function identityConfig(raw) {
-    const c = { ...DEFAULT_IDENTITY, ...(raw ?? {}) };
-    if (!["strict", "always", "off"].includes(c.screenshots))
-        throw new Error("identity.screenshots must be strict, always or off");
-    for (const k of ["ui", "lookTests"])
-        if (!Array.isArray(c[k]))
-            throw new Error(`identity.${k} must be a list`);
-    return c;
-}
+export { DEFAULT_IDENTITY, identityConfig } from "./identity-config.js";
+/**
+ * Keeping a project's look consistent (Marc: "the identity belongs to the project; Orchid
+ * provides the mechanism"). The project owns its images, icons, tokens and look tests. Orchid:
+ * - lists the image and icon libraries in the catalog, with sizes and a preview page;
+ * - asks for a search note before a new image, icon or colour token lands in a protected area,
+ *   checked at the done gate so it covers files made any way (a copy, a download, a script);
+ * - wants the project's own look tests as evidence for UI work (`orchid run look`);
+ * - wants before and after screenshots (`orchid image`) for UI tasks: strict ones by default.
+ */
 const IMAGE = /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp)$/i;
 const FONT = /\.(woff2?|ttf|otf)$/i;
 const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", ".orchid", "coverage", ".next", ".turbo"]);

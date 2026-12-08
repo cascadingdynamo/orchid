@@ -7,6 +7,8 @@ import type { OrchidConfig } from "../config.js";
 import type { Ledger, Run, Task } from "../ledger/ledger.js";
 import { noteStream } from "../streams/heal.js";
 
+export { DEFAULT_BUGS, type BugsConfig } from "./bugs-config.js";
+
 /**
  * Bugs by class (design: "bug tracking by class"). A failure is fingerprinted with the
  * paths, line numbers, ids and numbers taken out, so the same bug seen twice is one row
@@ -45,21 +47,6 @@ export interface BugHit {
   flaky: number;
   at: string;
 }
-
-export interface BugsConfig {
-  /** Distinct tasks (or streams) a bug must show up in before it gets a root-cause task. */
-  rootCauseAt: number;
-  /** Files that count as tests, for the regression-test requirement (a regular expression). */
-  testPattern: string;
-  /** Days the bug report covers. */
-  reportDays: number;
-}
-
-export const DEFAULT_BUGS: BugsConfig = {
-  rootCauseAt: 2,
-  testPattern: String.raw`(^|/)(test|tests|__tests__|spec)/|\.(test|spec)\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.py$|_test\.(py|go)$`,
-  reportDays: 7,
-};
 
 /** Lines that say what went wrong, as test runners and runtimes print them. */
 const ERROR_LINE =
