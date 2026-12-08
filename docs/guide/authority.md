@@ -167,9 +167,10 @@ The steps that pass use only the forge's commit: a new stream's place starts fro
 checkout fast-forwards to it, and a release is tagged only on a commit on it. The orchestrator's
 own place starts from the head last verified, which the daemon checks before starting it.
 
-Nothing checks main after each agent command: the check before each step is the boundary. With `merge.requirePr` off, streams land on local main and local main is the source of truth: the
-forge check guards only a release pushed straight to the branch, which goes out only from a HEAD on
-the forge's main when the config names a forge. Without a forge there is nothing to ask, and a
+Nothing checks main after each agent command: the check before each step is the boundary. With `merge.requirePr` off and a forge named, streams land on local main, so after a landing main
+here is ahead of the forge's. Orchid then refuses new streams, syncing and releases until you push
+main to the forge (`git push origin main`); the refusal says so and never suggests resetting main,
+which would throw the landed work away. Without a forge there is nothing to ask, and a
 stream starts from main here as before
 ([the decision](../decisions/2026-12-07-what-main-fast-forwards-from-stays-put.md)).
 

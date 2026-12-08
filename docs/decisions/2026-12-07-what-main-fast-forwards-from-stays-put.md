@@ -86,8 +86,9 @@ accepted cost.
   environment config, refspec writes): cut back to the two reported routes for the same reason.
 
 Limits: a project with no forge has no remote truth; there, a stream starts from main as before.
-With `merge.requirePr` off, streams land on local main, so local main is the source of truth and
-the forge check does not guard landing; a release pushed straight to the branch still checks that
-HEAD is on the forge's main when the config names a forge.
+With `merge.requirePr` off and a forge named, streams land on local main, so after a landing main
+here is ahead of the forge's: Orchid refuses new streams, syncing and releases (a direct release
+too) until main is pushed to the forge. The refusal then advises `git push origin main`, never a
+reset, which would discard landed work.
 The check covers the main repository; agents' own clones never feed the base back (the daemon's
 mirrors take the base from the main repository only).

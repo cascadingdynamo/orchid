@@ -483,6 +483,39 @@ describe("#89 review: fake history, symbolic refs, an unset-up forge, owner keys
     expect(git(w.remote, "tag", "--list")).toMatch(/v\d/);
   });
 
+  it("with requirePr off, main ahead is landed work: stream open says to push it, never to reset", async () => {
+    const w = world();
+    writeFileSync(path.join(w.repo, "orchid.config.json"), JSON.stringify({ ...CONFIG, merge: { requirePr: false } }));
+    git(w.repo, "commit", "-q", "-am", "feat: landed locally");
+    const r = await w.orchid("stream", "open", "next", "--branch", "orchid/next", "--worktree", "next");
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/^Refused: refs\/heads\/main is at \w{7}, which is not on the forge's main.*merge.requirePr is off.*push main to the forge \(git push origin main\)/);
+    expect(r.err).not.toMatch(/reset|move the ref/);
+    git(w.repo, "push", "-q", "origin", "main");
+    expect((await w.orchid("stream", "open", "next", "--branch", "orchid/next", "--worktree", "next")).code).toBe(0);
+  });
+
+  it("the land pass says a base problem again when a different set of refs is ahead", async () => {
+    const w = world();
+    git(w.repo, "fetch", "-q", "origin", "s1:refs/remotes/origin/main");
+    const lines: string[] = [];
+    const forge = { pulls: () => w.pulls, ci: () => green };
+    const daemon = await startDaemon({ projects: [{ name: "app", root: w.repo, supervise: false }], runner: new FakeSessionRunner(), log: (l) => lines.push(l), forge: () => forge });
+    try {
+      await daemon.land();
+      await daemon.land();
+      // Now main is ahead too: another kind of problem.
+      git(w.repo, "merge", "-q", "--ff-only", "origin/main");
+      await daemon.land();
+    } finally {
+      await daemon.stop();
+    }
+    const said = lines.filter((l) => l.includes("Nothing lands or releases"));
+    expect(said).toHaveLength(2);
+    expect(said[0]).not.toContain("refs/heads/main is at");
+    expect(said[1]).toContain("refs/heads/main is at");
+  });
+
   it("orchid doctor warns when a non-GitHub forge is not named in the config", () => {
     const w = world();
     const doctor = () => projectChecks({ root: w.repo, env: {}, shell: { run: () => ({ code: 1, stdout: "", stderr: "" }) } as never }).find((c) => c.name === "Forge");
