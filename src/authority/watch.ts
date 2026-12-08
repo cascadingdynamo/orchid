@@ -1,13 +1,13 @@
 import { repoRelative } from "../git/worktrees.js";
 import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Ledger, OwnerQuestionRow, OwnerState } from "../ledger/ledger.js";
 import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applied.js";
 import { OWNER_ACTION_EVENT, type OwnerOnlyAction } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
-import { takeProtectedWrite } from "./protected-write.js";
+import { replaceFile, takeProtectedWrite } from "./protected-write.js";
 import { GIT_LINE, readText } from "../text/lines.js";
 
 /**
@@ -295,7 +295,7 @@ export class OwnerWatch {
       if (was === is) continue;
       const file = path.join(this.claudeDir, name);
       if (was === undefined || was === null) rmSync(file, { force: true });
-      else writeFileSync(file, was);
+      else replaceFile(file, was);
       found.push({ what: `.claude/${name} ${was === undefined ? "created" : is === undefined ? "deleted" : "changed"}`, at });
       if (was === undefined) next.claude.delete(name);
       else next.claude.set(name, was);
@@ -318,7 +318,7 @@ export class OwnerWatch {
         const was = configValue(base.config, k);
         setConfigValue(restored, k, was === null ? undefined : was);
       }
-      writeFileSync(this.configFile, JSON.stringify(restored, null, 2) + "\n");
+      replaceFile(this.configFile, JSON.stringify(restored, null, 2) + "\n");
       next.config = restored;
     }
 

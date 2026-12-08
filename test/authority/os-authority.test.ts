@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { processVerdict, supervision, type ProcessView, type Supervision } from "../../src/authority/index.js";
@@ -10,7 +10,7 @@ import Database from "../../src/db/sqlite.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { git, orchidSourceArgs, tempRepo } from "../helpers.js";
+import { git, orchidSourceArgs, tempDir, tempRepo } from "../helpers.js";
 
 const SUP: Supervision = { running: true, pid: 100, token: null, discord: true, at: "", cgroup: "/user.slice/user-1000.slice/user@1000.service/app.slice/orchid.service" };
 
@@ -185,6 +185,30 @@ describe("1c/3: the watch also sees deleted events and Claude Code's settings", 
       expect(readFileSync(path.join(repo, ".claude", "settings.json"), "utf8")).toBe('{"permissions":{}}');
       expect(existsSync(path.join(repo, ".claude", "settings.local.json"))).toBe(false);
       expect(watch.check()).toEqual([]);
+    } finally {
+      watch.stop();
+      l.close();
+    }
+  });
+});
+
+describe("the watch puts a file back as a new file", () => {
+  it("never writes into an outside file that a settings file was swapped for a hard link to", () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".claude"), { recursive: true });
+    const settings = path.join(repo, ".claude", "settings.json");
+    writeFileSync(settings, '{"permissions":{}}');
+    const victim = path.join(tempDir(), "outside.json");
+    writeFileSync(victim, '{"permissions":{"allow":["Bash(*)"]}}');
+    const l = ledgerOf(repo);
+    const watch = new OwnerWatch(l, repo);
+    watch.start();
+    try {
+      rmSync(settings);
+      linkSync(victim, settings);
+      expect(watch.check().map((f) => f.what)).toContain(".claude/settings.json changed");
+      expect(readFileSync(settings, "utf8")).toBe('{"permissions":{}}');
+      expect(readFileSync(victim, "utf8")).toBe('{"permissions":{"allow":["Bash(*)"]}}');
     } finally {
       watch.stop();
       l.close();

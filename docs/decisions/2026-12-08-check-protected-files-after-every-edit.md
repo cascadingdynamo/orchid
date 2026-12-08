@@ -36,8 +36,11 @@ purpose. Each review round has found another place where the model and the tool 
    (over 4 MB, or unreadable), since it could not be put back. The PostToolUse hook compares the
    kept text's tool_use_id before it takes it, so a check for one call (a concurrent subagent's)
    never takes away another call's kept text. It puts the file back first and saves the agent's
-   version after, each write opened without following a link (O_NOFOLLOW, and O_EXCL for the saved
-   copy), and an error saving the copy, or anywhere in the check, still blocks with a reason.
+   version after. Each is written as a new file: a temporary file in the same folder (O_EXCL, never
+   through a link), flushed, then renamed over the name, so nothing is written into the file that
+   was there. Round 5 of the review swapped ROADMAP.md for a hard link to a file outside the project,
+   and the earlier in-place restore (O_NOFOLLOW, then truncate) wrote into the outside file through
+   the shared inode. An error saving the copy, or anywhere in the check, still blocks with a reason.
 5. The required hook groups are one definition (src/hooks/hook-set.ts): init writes them, the
    plugin's hook stands down only when the project's settings carry the same event and matcher
    group for this call, and doctor fails on a group that is missing. Before round 4 a settings file

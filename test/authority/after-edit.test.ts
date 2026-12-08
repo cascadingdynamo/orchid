@@ -1,8 +1,8 @@
-import { existsSync, lstatSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { EDIT_RESTORED, KEEP_BEFORE_MAX } from "../../src/authority/index.js";
-import { writeNoFollow } from "../../src/authority/after-edit.js";
+import { replaceFile } from "../../src/authority/protected-write.js";
 import { PURPOSE_END, PURPOSE_START } from "../../src/authority/paths.js";
 import { runCli } from "../../src/cli/app.js";
 import { mergeHooks } from "../../src/init.js";
@@ -159,14 +159,44 @@ describe("the check after an edit of a protected file", () => {
     writeFileSync(target, "outside\n");
     const file = path.join(dir, "ROADMAP.md");
     symlinkSync(target, file);
-    writeNoFollow(file, "restored\n");
+    replaceFile(file, "restored\n");
     expect(lstatSync(file).isSymbolicLink()).toBe(false);
     expect(readFileSync(file, "utf8")).toBe("restored\n");
     expect(readFileSync(target, "utf8")).toBe("outside\n");
-    // A new file (the agent's saved copy) is never written through a link either.
-    const saved = path.join(dir, "saved.md");
-    symlinkSync(target, saved);
-    expect(() => writeNoFollow(saved, "x", { create: true })).toThrow();
+  });
+
+  it("writes a restore as a new file, never into a hard link's shared inode, and keeps the mode", () => {
+    const dir = tempDir();
+    const target = path.join(dir, "outside.md");
+    writeFileSync(target, "outside\n");
+    chmodSync(target, 0o600);
+    const file = path.join(dir, "ROADMAP.md");
+    linkSync(target, file);
+    replaceFile(file, "restored\n");
+    expect(readFileSync(file, "utf8")).toBe("restored\n");
     expect(readFileSync(target, "utf8")).toBe("outside\n");
+    expect(statSync(file).ino).not.toBe(statSync(target).ino);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    // No temporary file is left beside it.
+    expect(readdirSync(dir).sort()).toEqual(["ROADMAP.md", "outside.md"]);
+  });
+
+  it("leaves an outside file alone when ROADMAP.md is swapped for a hard link to it before the check", async () => {
+    const repo = await project();
+    const victim = path.join(tempDir(), "bashrc");
+    writeFileSync(victim, "# user's bashrc\n");
+    const file = path.join(repo, "ROADMAP.md");
+    const input = { file_path: file, old_string: "intro", new_string: "intro!" };
+    await orchid(repo, ["hook", "pre-tool-use"], { cwd: repo, session_id: "s1", tool_name: "Edit", tool_input: input, tool_use_id: "h1" });
+    rmSync(file);
+    linkSync(victim, file);
+    const post = await orchid(repo, ["hook", "post-tool-use"], { cwd: repo, session_id: "s1", tool_name: "Edit", tool_input: input, tool_use_id: "h1" });
+    expect(JSON.parse(post.out).decision).toBe("block");
+    expect(readFileSync(victim, "utf8")).toBe("# user's bashrc\n");
+    expect(readFileSync(file, "utf8")).toBe(ROADMAP);
+    // The agent's copy is saved as a file of its own, not a link to the outside file.
+    const saved = readdirSync(path.join(repo, ".orchid", "restored")).map((n) => path.join(repo, ".orchid", "restored", n));
+    expect(saved).toHaveLength(1);
+    expect(statSync(saved[0]!).ino).not.toBe(statSync(victim).ino);
   });
 });
