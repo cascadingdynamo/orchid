@@ -63,7 +63,7 @@ Agents run Claude Code as your user, on your machine.
 - [Setting up a project](docs/guide/setup.md): new projects, git init, and `orchid adopt` for
   a project that already exists.
 - [Discord](docs/guide/discord.md): the bot, the channels, the slash commands.
-- [The dashboard](docs/guide/dashboard.md): the status page, what waits on you, and its state button.
+- [The dashboard](docs/guide/dashboard.md): the status page, what waits on you, its state button, and sharing it on your network.
 - [Questions and messages](docs/guide/questions.md): acknowledgements, Waiting on you, how you answer questions, owner actions.
 - [The agent sandbox](docs/guide/sandbox.md): what agents' commands can write, read and reach,
   restricted mode, destructive commands, snapshots and `orchid undo`.

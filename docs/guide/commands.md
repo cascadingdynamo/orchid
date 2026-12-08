@@ -172,11 +172,18 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid idle [state]`: Idle: the orchestrator keeps chatting with its context, and no new development starts. `orchid idle` turns it on, `orchid idle off` turns it off, `orchid idle status` shows it.
 - `orchid pause`: Stop all Claude use, as /orchid pause does: the orchestrator and its workers stop, running tasks are marked paused, and Orchid's own jobs hold until `orchid resume`. Owner only.
 - `orchid resume`: Lift a pause, as /orchid resume does: the orchestrator starts again, interrupted tasks first. Owner only.
+- `orchid usage`: Usage pacing: how it is set and what holds work back. `orchid usage free-until-reset` turns pacing off until the next weekly reset; `orchid usage paced` turns it back on sooner.
+- `orchid usage status`: The usage mode, and what holds work back now, if anything.
+- `orchid usage free-until-reset`: Spend freely until the next weekly reset: pacing is off, only usage.hardLimit stops new streams, and it ends by itself at the reset. Owner only.
+- `orchid usage paced`: End spending freely before the reset: pacing applies again as orchid.config.json sets it. Owner only.
 - `orchid actors`: What acts on its own: every autonomous part, its switch in orchid.config.json, and whether it runs now.
 - `orchid undo <id>`: Put back what an approved destructive command changed: the files of its agent's place and the branches and tags it moved. The id is the approval question's number.
 - `orchid restore`: Put a worktree's files back as they were in the latest snapshot at or before a time; with --ref, a branch or tag too.
 - `orchid skills`: Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.
-- `orchid dashboard`: The status page `orchid supervise --dashboard <port>` serves. `--open` opens it in your browser, signed in so its state button works; the one-time link it uses is never printed. Owner only.
+- `orchid dashboard`: Orchid's status page. `on` and `off` turn it on and off, `key` makes the access key other devices sign in with; `--open` opens it in your browser, signed in so its state button works (the one-time link it uses is never printed). With no option it says who can see it. Owner only.
+- `orchid dashboard on`: Serve the dashboard whenever Orchid runs (off by default). This computer only, unless --network.
+- `orchid dashboard off`: Serve no dashboard: a running Orchid closes it, open tabs included.
+- `orchid dashboard key`: Make a new access key for signing in from other devices, shown once; the old one stops working and everyone signed in with it is signed out.
 - `orchid supervise`: Run the supervisor and the Discord bot until stopped (Ctrl+C).
 <!-- /orchid:generated -->
 

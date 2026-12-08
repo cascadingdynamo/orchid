@@ -44,7 +44,7 @@ async function setup(options: { supervised?: boolean; forum?: boolean } = {}) {
 describe("ControlBot", () => {
   it("registers the slash commands and says hello in #inbox", async () => {
     const t = await setup();
-    expect(t.client.commands.map((c) => c.name)).toEqual(["status", "agents", "pause", "resume", "idle", "clear", "answer", "next", "skills", "streams", "priority"]);
+    expect(t.client.commands.map((c) => c.name)).toEqual(["status", "agents", "pause", "resume", "idle", "clear", "answer", "next", "skills", "streams", "usage", "priority"]);
     expect(t.client.inChannel("inbox")[0]!.content).toBe("Orchid is online. /orchid status for a summary.");
   });
 

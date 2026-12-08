@@ -1,10 +1,34 @@
 # The dashboard
 
-<!-- orchid:description The status page `orchid supervise --dashboard <port>` serves: what waits on you, health badges, one line per stream, and the state button (Active, Idle, Stop) with its protection. -->
+<!-- orchid:description Orchid's status page: turning it on and off, what it shows, the state button (Active, Idle, Stop) with its protection, and sharing it on your network with an access key, behind Tailscale or a reverse proxy. -->
+
+## Turning it on and off
+
+The dashboard is off unless you turn it on. `orchid dashboard on` turns it on for this computer
+only, at `http://127.0.0.1:7420`; `orchid dashboard off` turns it off. A running Orchid follows the
+change within a few seconds: off closes the page and every open tab's connection, and while it is
+off nothing is built or served. `orchid dashboard` on its own says who can see it, and so do
+`orchid doctor` and `orchid setup`.
+
+- `orchid dashboard on --port 7500` serves it on another port.
+- `orchid dashboard on --network` shares it with other devices on your network
+  ([Sharing it on your network](#sharing-it-on-your-network)). `--this-computer-only` stops that.
+- `orchid dashboard on --host <names>` names the page for a proxy, such as your Tailscale name
+  ([HTTPS with Tailscale](#https-with-tailscale)). It needs an access key, since whoever reaches
+  that name comes through the proxy: without one Orchid refuses and says why.
+
+The setting is one file in Orchid's private folder, `~/.config/orchid/dashboard.json`
+(`$XDG_CONFIG_HOME/orchid`, or `%APPDATA%\orchid` on Windows), readable only by you, beside the
+secrets file and never in a project's config. Agents can neither read it nor change it: the
+sandbox denies that folder ([What is enforced](authority.md#what-is-enforced)), and the commands
+refuse to run for an agent. One setting covers every project the Orchid on this machine runs.
+
+`orchid supervise --dashboard 7420` still works: it serves the page on `127.0.0.1:7420` for that
+run, with `--dashboard-host` for proxy names, and ignores the setting.
 
 ## What it shows
 
-`orchid supervise --dashboard 7420` serves a status page on `http://127.0.0.1:7420`. To use its
+With the dashboard on, Orchid serves a status page on `http://127.0.0.1:7420`. To use its
 state button, open it from **Orchid dashboard** in your app menu, or run `orchid dashboard --open`
 (see [Opening it](#opening-it)). The page answers three questions, top to bottom: is anything waiting
 on me, is everything healthy, what's moving.
@@ -17,7 +41,10 @@ The design and its reasons are in
   `allowApiBilling` on. API billing (`allowApiBilling` on, and an API login or an API key in
   Orchid's environment) shows only its budget: this month's spend against `apiBudget.monthlyUsd`,
   red once reached, or an amber "API budget not set" badge while the budget is 0
-  ([Claude login and billing](setup.md#claude-login-and-billing)). A badge turns amber or red when
+  ([Claude login and billing](setup.md#claude-login-and-billing)). A subscription login also
+  shows the usage mode as the last badge: "Paced", "Pacing fixed" or "Pacing off", or an amber
+  "Spending freely" while that switch is on ([Usage pacing](operations.md#usage-pacing)). The
+  slots badge's tooltip names the setting that lowered the cap and what to change. A badge turns amber or red when
   its limit is close or reached; hover it for the details. Orchid reads how you are logged in again
   every 5 minutes, so the badges follow a login change. Gate warning counts, precision,
   recommendations taken and rework stay in `orchid status`.
@@ -34,7 +61,8 @@ The design and its reasons are in
 The tab title carries the waiting count, e.g. "(2) orchid". The page updates in place every 15
 seconds from `/api/view` while the tab is visible and pauses while it is hidden; opened streams
 stay open. The server builds that view at most once every 10 seconds and shares it between open
-tabs; `/api/status` is built fresh on each request.
+tabs; `/api/status` is built the same way, at most once every 10 seconds. While no one has the
+page open, nothing is built.
 
 ## The state button
 
@@ -104,8 +132,103 @@ refused unless it comes as JSON, from the page's own origin, at `127.0.0.1`, `lo
 taken as this machine's). The page answers only at those names, so a site pointing its own name at
 your machine cannot read it.
 
-To read the page from your phone, put it behind Tailscale (`tailscale serve 7420`) and start with
-`--dashboard-host <your machine's Tailscale name>`: there it is read-only. Other users of the same
-machine can still read the page; proving who you are is part of
-[#167](https://github.com/cascadingdynamo/orchid/issues/167). Agents are kept off the port by a
-hook guard as well ([What is enforced](authority.md#what-is-enforced)).
+Agents are kept off the port by a hook guard as well
+([What is enforced](authority.md#what-is-enforced)). Other users of the same computer can read the
+page at `127.0.0.1`, but can't act without the one-time link.
+
+## Sharing it on your network
+
+Other devices (your phone, a laptop) open the dashboard after signing in with an access key. The
+key is the only login: Orchid stores no password.
+
+1. `orchid dashboard key` makes a key, such as `k7mzq-2hfxp-...`, and shows it once in your
+   terminal. Save it in your password manager. Orchid keeps only a salted hash of it, in the
+   setting file. Running it again makes a new key: the old one stops working and everyone signed
+   in with it is signed out. `orchid dashboard key --remove` removes the key and stops network
+   sharing.
+2. `orchid dashboard on --network` serves the page on all of this computer's IPv4 addresses
+   (`0.0.0.0`). Without a key Orchid refuses, and says why: anyone on your network could read the
+   page.
+3. On the other device, open `http://<this computer's address>:7420` (for example
+   `http://192.168.1.20:7420`, or `http://<computer name>.local:7420`) and type the key. Case,
+   spaces and dashes don't matter.
+
+What the other device gets, and what it doesn't:
+
+- **The sign-in page names no project and shows no status.** Before the key matches, a visitor
+  learns only that an Orchid answers there. The page, the view and `/api/status` all need a
+  session.
+- **The page is read-only.** The state button shows the state, disabled; acting from another
+  device comes with [#167](https://github.com/cascadingdynamo/orchid/issues/167). **Sign out** at
+  the bottom of the page ends the session on that device.
+- **The session** is a cookie (HttpOnly, SameSite=Strict, and Secure when the page is reached over
+  HTTPS through a proxy). It lasts 12 hours at most and ends after 2 hours without use, or when
+  Orchid restarts or the setting changes.
+- **Wrong keys are slowed down, never locked out.** A wrong key's answer waits half a second, and
+  twice as long for each more wrong key from the same address within 15 minutes, up to 8 seconds.
+  A right key is let in at once, whatever anyone else tried, so no one can lock you out by typing
+  wrong keys. Guessing gets nowhere anyway: the key has about 147 random bits. That is also why
+  Orchid hashes it with SHA-256 and not a slow hash like scrypt: a slow hash only protects short
+  passwords, and checking a key costs microseconds, so a flood of sign-ins can't load the
+  computer. At most 32 wrong-key answers are held at once (more are answered straight away), and
+  Orchid remembers the last 5 wrong keys of at most 1,000 addresses, so a flood can't make it use
+  more memory or time. The key is compared in constant time.
+- **Only known names answer.** The page answers at `127.0.0.1` and at the names given with
+  `--host`; shared on your network, also at an IP address and at this computer's own name (and
+  `<name>.local`). Any other name gets a refusal, so a website that points its own name at your
+  computer (DNS rebinding) reads nothing.
+- **Nothing comes from outside.** The pages load no outside files, set a strict content policy and
+  can't be framed by another site.
+
+Over the network the page travels as plain HTTP, so anyone who can watch your network traffic can
+see what it shows and copy the session cookie. On a home network you trust that is usually fine;
+otherwise use HTTPS with Tailscale or a reverse proxy, below.
+
+### HTTPS with Tailscale
+
+Tailscale gives the page an HTTPS address that only your own devices can reach, and the dashboard
+stays bound to this computer.
+
+1. `tailscale serve --bg 7420` (on older versions `tailscale serve https / http://127.0.0.1:7420`).
+   It prints the address, such as `https://orchid-box.tail1234.ts.net`.
+2. `orchid dashboard key`, then `orchid dashboard on --host orchid-box.tail1234.ts.net`.
+3. Open `https://orchid-box.tail1234.ts.net` on your phone and sign in with the key.
+
+Leave `--network` off: Tailscale reaches the page at `127.0.0.1`. Every visit through the name
+signs in first.
+
+Use `tailscale serve`, not `tailscale funnel`. Serve keeps the address inside your tailnet; Funnel
+puts it on the public internet, where anyone can reach the sign-in page. The key still guards the
+page, but there is no reason to show it to the whole internet.
+
+`orchid supervise --dashboard 7420 --dashboard-host <name>`, for one run, still serves that name
+read-only with no sign-in, as before; the setting never does.
+
+### HTTPS with a reverse proxy
+
+A reverse proxy on this computer (Caddy, nginx) can give the page HTTPS with your own certificate.
+Point it at `127.0.0.1:7420`, name the page with `orchid dashboard on --host <name>`, and make a key.
+The proxy must send `X-Forwarded-For`: that header is how Orchid tells a proxied request from this
+computer's own browser. A proxy that drops it makes every visitor look local, and a local visitor
+reads the page without signing in. Send `X-Forwarded-Proto` too, so the cookie is marked Secure.
+
+Caddy sends both headers itself:
+
+```
+orchid.example.lan {
+  reverse_proxy 127.0.0.1:7420
+}
+```
+
+nginx sends neither unless told:
+
+```
+location / {
+  proxy_pass http://127.0.0.1:7420;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+Orchid doesn't read the proxy's own login headers: everyone signs in with the access key.

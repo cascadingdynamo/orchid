@@ -64,6 +64,8 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     `  at most one editing agent at a time (\`${cmd} stream open|list|update|note\`). Each worker you spawn reads its`,
     "  stream's notes file and its task's plan first; tell it so, and tell it to add what it learns with",
     `  \`${cmd} stream note <stream> "..."\`. ${landing(cmd, prRequired(root, config).on)}`,
+    `- When \`${cmd} next\` says nothing can start, tell the owner its reason as given: it names the setting that holds work`,
+    `  back (such as usage.mode "pace" and the usage reading) and what would change it. Don't promise to start a worker then (#241).`,
     `- Let Orchid make each stream's worktree: \`${cmd} stream open <name> --branch <b> --worktree <name>\` (Orchid makes ${worktreesRoot(root)}/<name>).`,
     "  Agents' commands run in an OS sandbox that cannot add git worktrees,",
     "  write the main checkout or reach other sites than the package registry; see docs/guide/sandbox.md.",
