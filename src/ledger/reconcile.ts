@@ -1,4 +1,4 @@
-import { normalizePath, type Worktree, type WorktreeSource } from "../git/worktrees.js";
+import { placeKey, type Worktree, type WorktreeSource } from "../git/worktrees.js";
 import type { Agent, Ledger } from "./ledger.js";
 import { TERMINAL_AGENT_STATUSES } from "./schema.js";
 
@@ -51,7 +51,7 @@ const ACTOR = "reconcile";
 export function worktreeViews(listed: Worktree[], agents: Agent[]): WorktreeView[] {
   return listed.map((wt) => {
     const agentIds = agents
-      .filter((a) => a.worktree_path && normalizePath(a.worktree_path) === wt.path)
+      .filter((a) => a.worktree_path && placeKey(a.worktree_path) === wt.path)
       .map((a) => a.id);
     // A prunable entry is a worktree git still knows about whose directory is gone.
     return { ...wt, agentIds, orphan: !wt.main && !wt.bare && !wt.prunable && agentIds.length === 0 };
@@ -76,7 +76,10 @@ export function reconcile(ledger: Ledger, worktrees: WorktreeSource, sessions: S
 
       // A queued agent may be registered before its worktree is created, so only
       // agents that have started can be abandoned for a missing worktree.
-      if (agent.status !== "queued" && agent.worktree_path && !existing.has(normalizePath(agent.worktree_path))) {
+      // A stored worktree that cannot be resolved (a symlink loop) is not judged gone and never
+      // throws, but the agent still gets the liveness check below.
+      const key = agent.worktree_path ? placeKey(agent.worktree_path) : undefined;
+      if (agent.status !== "queued" && key !== undefined && !existing.has(key)) {
         abandoned.push(
           ledger.updateAgent(
             agent.id,

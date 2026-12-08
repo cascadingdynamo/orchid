@@ -34,13 +34,14 @@ export interface Arg {
 /** Why the walk could not be sure: nesting past the limit, shell it cannot read, or a value it cannot know. */
 export type Unsure = "deep" | "unreadable" | "unknown";
 
-/** `~`, `~/x`, `$HOME` and `${HOME}` expanded; a path with any other variable, a glob or braces is UNKNOWN. */
+/** `~`, `~/x`, `$HOME` and `${HOME}` expanded and made absolute (`..` kept for real()); a path with any other variable, a glob or braces is UNKNOWN. */
 export function expandPath(from: string, p: string): string {
   const home = homedir();
   const q = p.replace(/^~(?=\/|$)/, home).replace(/\$\{HOME\}|\$HOME\b/g, home);
   if (q.includes("$") || /[*?]/.test(q) || /\{[^}]*(,|\.\.)[^}]*\}/.test(q)) return UNKNOWN;
-  if (path.isAbsolute(q)) return path.resolve(q);
-  return from === UNKNOWN ? UNKNOWN : path.resolve(from, q);
+  // Not normalised: `link/..` is the link target's parent, which only real() can tell.
+  if (path.isAbsolute(q)) return q;
+  return from === UNKNOWN ? UNKNOWN : from + path.sep + q;
 }
 
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "su"]);

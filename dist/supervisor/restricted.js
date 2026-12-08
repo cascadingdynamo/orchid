@@ -4,6 +4,7 @@ import os from "node:os";
 import { normalizeCommand } from "../authority/approval.js";
 import { ORCHID, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
 import { readOnlyProblem } from "./readonly.js";
+import { tryReal } from "../authority/real-path.js";
 /**
  * Commands that execute project code: package scripts, test/build/lint runners, make and the like,
  * interpreters given a file, and any program named by a path. Without the OS sandbox each runs, as
@@ -136,8 +137,13 @@ function risk(words, place) {
     }
     return { what: "runs a program that is not on the read-only list", risk: "runs outside any sandbox, with everything your user can reach", recommend: "Deny", why: "Without the sandbox it runs with everything your user can reach." };
 }
+/** Whether `p` is in `dir`, links followed (`link/..` as the OS walks it); unresolvable is in nothing. */
 const within = (dir, p) => {
-    const rel = path.relative(dir, p);
+    const top = tryReal(dir);
+    const at = tryReal(p);
+    if (top === undefined || at === undefined)
+        return false;
+    const rel = path.relative(top, at);
     return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 };
 export function restrictedTier(command, scope) {

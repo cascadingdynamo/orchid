@@ -2,20 +2,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { safeGitEnv } from "./safe.js";
+import { real, tryReal } from "../authority/real-path.js";
 const AREAS = [
     ["-worktrees", "worktrees"],
     ["-checks", "checks"],
 ];
-function real(p) {
-    try {
-        return realpathSync(p);
-    }
-    catch {
-        // Not made yet: resolve the nearest folder that exists.
-        const parent = path.dirname(p);
-        return parent === p ? p : path.join(real(parent), path.basename(p));
-    }
-}
 function isRealDir(p) {
     try {
         return lstatSync(p).isDirectory();
@@ -242,13 +233,16 @@ function linkedAdmin(p) {
     catch {
         return undefined;
     }
-    const want = real(path.join(p.place, ".git"));
+    const want = tryReal(path.join(p.place, ".git"));
+    if (want === undefined)
+        return undefined;
     for (const n of names) {
         const admin = path.join(common, n);
         if (!isRealDir(admin))
             continue;
         const gitdir = cloneFile(path.join(admin, "gitdir"))?.trim();
-        if (gitdir && real(gitdir) === want)
+        // One worktree whose gitdir cannot be resolved (a link loop) is skipped, not fatal for every place.
+        if (gitdir && tryReal(gitdir) === want)
             return admin;
     }
     return undefined;
@@ -262,6 +256,8 @@ export function placeEnv(p) {
         throw new Error(`Orchid runs no git in ${p.place}: it is neither a clone Orchid made nor a worktree the main repository records.`);
     return { GIT_DIR: admin, GIT_COMMON_DIR: path.join(p.root, ".git"), GIT_WORK_TREE: p.place };
 }
+/** `p` from `dir`, not normalised: `link/..` is resolved by real() as the OS walks it. */
+const join = (dir, p) => (path.isAbsolute(p) ? p : dir + path.sep + p);
 /**
  * Where git would find its repository (and so its config): the explicit git folder (--git-dir,
  * GIT_DIR, GIT_COMMON_DIR) when there is one, else the folder it runs in (-C applied to cwd).
@@ -273,13 +269,13 @@ function repoDirs(args, cwd, env) {
     for (let i = 0; i < args.length; i++) {
         const a = args[i];
         if (a === "-C" && args[i + 1] !== undefined)
-            dir = path.resolve(dir, args[++i]);
+            dir = join(dir, args[++i]);
         else if (a === "-c")
             i++;
         else if (a.startsWith("--git-dir="))
-            explicit.push(path.resolve(dir, a.slice("--git-dir=".length)));
+            explicit.push(join(dir, a.slice("--git-dir=".length)));
         else if (a === "--git-dir" && args[i + 1] !== undefined)
-            explicit.push(path.resolve(dir, args[++i]));
+            explicit.push(join(dir, args[++i]));
         else if (a === "--work-tree")
             i++;
         else if (!a.startsWith("-"))
@@ -287,7 +283,7 @@ function repoDirs(args, cwd, env) {
     }
     for (const k of ["GIT_DIR", "GIT_COMMON_DIR"])
         if (env?.[k])
-            explicit.push(path.resolve(dir, env[k]));
+            explicit.push(join(dir, env[k]));
     return explicit.length ? explicit : [dir];
 }
 /** The git subcommand in `args` (after the global options), or `--version`. */

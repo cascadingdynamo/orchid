@@ -1,8 +1,8 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { agentPlaceOf, execGit } from "./daemon-git.js";
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
 import path from "node:path";
+import { tryReal } from "../authority/real-path.js";
 
 export interface Worktree {
   path: string;
@@ -21,14 +21,24 @@ export interface WorktreeSource {
   list(): Worktree[];
 }
 
-/** Resolve symlinks when the path exists, so /var and /private/var compare equal. */
+/**
+ * `p` (from `base`) where it really leads, links followed as the OS walks them (src/authority/
+ * real-path.ts), so /var and /private/var compare equal and what is stored is what was checked:
+ * `link/..` is never folded as text. Throws for a path that cannot be resolved (a symlink loop).
+ */
 export function normalizePath(p: string, base = process.cwd()): string {
-  const abs = path.resolve(base, p);
-  try {
-    return realpathSync(abs);
-  } catch {
-    return abs;
-  }
+  const r = tryReal(path.isAbsolute(p) ? p : base + path.sep + p);
+  if (r === undefined) throw new Error(`${p} cannot be resolved: it goes through a symlink loop.`);
+  return r;
+}
+
+/**
+ * normalizePath for comparing and looking up, never for storing: undefined for a path that cannot
+ * be resolved (a symlink loop an agent made of a stored worktree), which matches nothing. One such
+ * entry must not stop a lookup over every stream or agent.
+ */
+export function placeKey(p: string, base = process.cwd()): string | undefined {
+  return tryReal(path.isAbsolute(p) ? p : base + path.sep + p);
 }
 
 /** Parse `git worktree list --porcelain` output. */
@@ -76,7 +86,7 @@ export class GitWorktreeSource implements WorktreeSource {
       cwd: this.repoDir,
       encoding: "utf8",
     });
-    return [...parseWorktreePorcelain(out).map((wt) => ({ ...wt, path: normalizePath(wt.path) })), ...agentClones(this.repoDir)];
+    return [...parseWorktreePorcelain(out).map((wt) => ({ ...wt, path: placeKey(wt.path) ?? wt.path })), ...agentClones(this.repoDir)];
   }
 }
 
@@ -106,7 +116,7 @@ export function agentClones(repoDir: string): Worktree[] {
         if (!lstatSync(gitdir).isDirectory()) continue;
         const head = readFileSync(path.join(gitdir, "HEAD"), "utf8");
         const m = /^ref: refs\/heads\/(.+)$/m.exec(head);
-        out.push({ path: normalizePath(path.join(dir, n)), branch: m?.[1]?.trim(), bare: false, detached: !m, main: false, prunable: false });
+        out.push({ path: placeKey(path.join(dir, n)) ?? path.join(dir, n), branch: m?.[1]?.trim(), bare: false, detached: !m, main: false, prunable: false });
       } catch {
         // Not a clone.
       }

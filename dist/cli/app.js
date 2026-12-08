@@ -156,7 +156,8 @@ export function runLocation(p, cwd, taskId, streamId) {
 const PATH_OPTIONS = ["worktree", "file", "area"];
 /** A bare name (no slash) names a place in <project>-worktrees/; anything else is a path from cwd. */
 function placeTarget(root, cwd, v) {
-    return v.includes("/") || v.includes(path.sep) || v === "." || v === ".." ? path.resolve(cwd, v) : path.join(worktreesRoot(root), v);
+    // Not normalised: `link/..` is resolved where it is checked and stored (normalizePath), as the OS walks it.
+    return v.includes("/") || v.includes(path.sep) || v === "." || v === ".." ? (path.isAbsolute(v) ? v : cwd + path.sep + v) : path.join(worktreesRoot(root), v);
 }
 const PATH_ARGUMENTS = ["file", "files", "paths"];
 /**

@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import { tryReal } from "../authority/real-path.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialPath, destructiveCommand, editProblem, shellAuthorityProblem } from "../authority/index.js";
@@ -43,34 +43,22 @@ const startsWith = (words, prefix) => {
     const p = prefix.trim().split(/\s+/);
     return p.length <= words.length && p.every((w, i) => words[i] === w);
 };
-/** A path a redirect writes to, resolved, or undefined when Orchid cannot tell where it is. */
+/** A path a redirect writes to, made absolute (`..` kept for real()), or undefined when Orchid cannot tell where it is. */
 function resolveTarget(target, cwd) {
     if (/[*?[\]{}$`]/.test(target))
         return undefined;
-    const t = target === "~" || target.startsWith("~/") ? path.join(homedir(), target.slice(1)) : target;
+    const t = target === "~" || target.startsWith("~/") ? homedir() + target.slice(1) : target;
     if (path.isAbsolute(t))
-        return path.resolve(t);
-    return cwd ? path.resolve(cwd, t) : undefined;
+        return t;
+    return cwd ? cwd + path.sep + t : undefined;
 }
-/** Whether a write to `file` stays in the worktree (not its .git), following symlinks in the parts that exist. */
+/** Whether a write to `file` stays in the worktree (not its .git), links followed as the OS walks them. */
 function writesInside(worktree, file) {
-    let root;
-    let real;
-    try {
-        root = realpathSync(worktree);
-        // The nearest part that exists decides (a new file, or one in a folder `mkdir -p` makes first).
-        let dir = path.resolve(file);
-        const rest = [];
-        while (!existsSync(dir) && path.dirname(dir) !== dir) {
-            rest.unshift(path.basename(dir));
-            dir = path.dirname(dir);
-        }
-        real = path.join(realpathSync(dir), ...rest);
-    }
-    catch {
+    const root = tryReal(worktree);
+    const at = tryReal(file);
+    if (root === undefined || at === undefined)
         return false;
-    }
-    const rel = path.relative(root, real);
+    const rel = path.relative(root, at);
     return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== ".git";
 }
 const WRITES = new Set([">", ">>", ">|", "&>", "&>>"]);
@@ -182,7 +170,7 @@ export function decidePermission(tool, input, context, config) {
     // Secrets: the Read tools are not sandboxed (only Bash is), so the same list is refused here.
     if (READERS.has(tool)) {
         const target = String(input.file_path ?? input.path ?? input.notebook_path ?? "");
-        const hit = target ? credentialPath(path.resolve(context.cwd ?? context.root ?? ".", target), extraDeny) : undefined;
+        const hit = target ? credentialPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target, extraDeny) : undefined;
         if (hit)
             return { allow: false, reason: `Orchid denied this: ${target} holds the owner's credentials (${hit}), which no agent reads.` };
     }

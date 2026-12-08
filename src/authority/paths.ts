@@ -1,5 +1,7 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { real, UnresolvablePath } from "./real-path.js";
+export { real, tryReal, UnresolvablePath } from "./real-path.js";
 /** The agents the protected paths hold for. */
 type AgentKind = "orchestrator" | "worker";
 
@@ -25,6 +27,13 @@ export const OWNER_CONFIG_KEYS = [
   // locally, and an empty list makes any CI pass.
   "merge.requirePr", "merge.requiredChecks",
 ] as const;
+/**
+ * The only places under `.orchid/` an agent edits with the Edit tools: task plans, stream notes,
+ * and drafts for the owner. Everything else there is the daemon's own (the ledger, the lock,
+ * backup.git, run/, staging/, mirrors, STATE.md): it changes only through `orchid` commands.
+ * The default orchestratorEditable names these, not all of `.orchid/`.
+ */
+export const AGENT_STATE = [".orchid/plans/", ".orchid/streams/", ".orchid/skills/drafts/", ".orchid/decisions/drafts/"] as const;
 
 /** A config value by key; a dotted key reads into a section (`merge.base`). */
 export function configValue(raw: Record<string, unknown> | undefined, key: string): unknown {
@@ -52,18 +61,6 @@ export function setConfigValue(raw: Record<string, unknown>, key: string, value:
 }
 export const PURPOSE_START = "<!-- orchid:purpose";
 export const PURPOSE_END = "<!-- /orchid:purpose -->";
-
-function real(p: string): string {
-  try {
-    return realpathSync(p);
-  } catch {
-    try {
-      return path.join(realpathSync(path.dirname(p)), path.basename(p));
-    } catch {
-      return path.resolve(p);
-    }
-  }
-}
 
 function inside(dir: string, file: string): string | undefined {
   const rel = path.relative(real(dir), real(file));
@@ -129,6 +126,11 @@ export const PROTECTED: readonly Protected[] = [
   { match: (rel) => SETTINGS.test(rel), why: (rel) => `${rel} holds Claude Code's permissions; only the owner changes it.` },
   // The ledger and the supervisor's lock are written only through Orchid, by every agent.
   { match: (rel) => /^\.orchid\/(orchid\.db.*|supervisor\.json)$/.test(rel), why: () => "Orchid's ledger and lock change only through `orchid` commands." },
+  // The rest of the daemon's state (backup.git, run/, staging/, mirrors ...), by every agent.
+  {
+    match: (rel) => segments(rel)[0] === ".orchid" && !AGENT_STATE.some((p) => rel.startsWith(p)),
+    why: (rel) => `${rel} is the daemon's own state; it changes only through \`orchid\` commands. Agents edit only ${AGENT_STATE.join(", ")}.`,
+  },
   { match: (rel, kind) => kind === "worker" && segments(rel)[0] === ".orchid", why: () => ".orchid/ is Orchid's state; workers record through `orchid` commands." },
   {
     match: (rel) => path.posix.basename(rel) === "orchid.config.json",
@@ -154,6 +156,20 @@ function relativeTo(file: string, root: string, worktree?: string): { rel: strin
  * is then judged by its name.
  */
 export function shellWriteProblem(file: string, scope: { kind: AgentKind; root: string; worktree?: string }): string | undefined {
+  return refuseUnresolvable(() => shellWriteProblemIn(file, scope));
+}
+
+/** `judge()`, with a path that cannot be resolved (a symlink loop) refused rather than judged as written. */
+function refuseUnresolvable(judge: () => string | undefined): string | undefined {
+  try {
+    return judge();
+  } catch (e) {
+    if (e instanceof UnresolvablePath) return e.message;
+    throw e;
+  }
+}
+
+function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: string; worktree?: string }): string | undefined {
   const { rel, mainCheckout } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false };
   const hit = PROTECTED.find((p) => p.match(rel, scope.kind, mainCheckout));
   return hit ? hit.why(rel) : undefined;
@@ -183,9 +199,13 @@ export function protectedChange(rel: string, before: string | undefined, after: 
 
 /** Why an agent may not make this edit, or undefined when it may. */
 export function editProblem(req: EditRequest): string | undefined {
+  return refuseUnresolvable(() => editProblemIn(req));
+}
+
+function editProblemIn(req: EditRequest): string | undefined {
   const file = String(req.input.file_path ?? req.input.notebook_path ?? "");
   if (!file) return undefined;
-  const abs = path.isAbsolute(file) ? file : path.resolve(req.worktree ?? req.root, file);
+  const abs = path.isAbsolute(file) ? file : (req.worktree ?? req.root) + path.sep + file;
   const inTree = req.worktree ? inside(req.worktree, abs) : undefined;
   if (req.kind === "worker" && req.worktree && inTree === undefined) return `${file} is outside your worktree (${req.worktree}). Workers edit only inside their own worktree.`;
   const rel = inTree ?? inside(req.root, abs);

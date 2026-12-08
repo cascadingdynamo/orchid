@@ -12,15 +12,16 @@ import { parseShell } from "./shell.js";
 export const UNKNOWN = "\0unknown";
 /** Nesting (sh -c, eval, aliases) deeper than this is refused, not guessed at. */
 export const LIMIT = 6;
-/** `~`, `~/x`, `$HOME` and `${HOME}` expanded; a path with any other variable, a glob or braces is UNKNOWN. */
+/** `~`, `~/x`, `$HOME` and `${HOME}` expanded and made absolute (`..` kept for real()); a path with any other variable, a glob or braces is UNKNOWN. */
 export function expandPath(from, p) {
     const home = homedir();
     const q = p.replace(/^~(?=\/|$)/, home).replace(/\$\{HOME\}|\$HOME\b/g, home);
     if (q.includes("$") || /[*?]/.test(q) || /\{[^}]*(,|\.\.)[^}]*\}/.test(q))
         return UNKNOWN;
+    // Not normalised: `link/..` is the link target's parent, which only real() can tell.
     if (path.isAbsolute(q))
-        return path.resolve(q);
-    return from === UNKNOWN ? UNKNOWN : path.resolve(from, q);
+        return q;
+    return from === UNKNOWN ? UNKNOWN : from + path.sep + q;
 }
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "su"]);
 const KEYWORDS = new Set(["{", "!", "if", "then", "else", "elif", "do", "while", "until", "time"]);

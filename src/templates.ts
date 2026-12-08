@@ -1,6 +1,7 @@
 import type { ReleaseConfig } from "./release/config.js";
 import type { OrchidConfig } from "./config.js";
 import { healthConfig } from "./maintenance/health-config.js";
+import { AGENT_STATE } from "./authority/paths.js";
 
 /** New projects start with file length measured as an indicator (#139); turn on more in orchid.config.json. */
 const HEALTH_START = healthConfig({ metrics: { fileLines: { on: true, budget: 400 } } as never });
@@ -35,7 +36,7 @@ Done when: a check anyone can run.
     description: "A Node or TypeScript project: rules in CLAUDE.md, tests must pass before a worker reports done.",
     config: {
       rules: ["CLAUDE.md", ".orchid-rules/worker.md"],
-      orchestratorEditable: [".orchid/", "ROADMAP.md", "docs/", "CHANGELOG.md"],
+      orchestratorEditable: [...AGENT_STATE, "ROADMAP.md", "docs/", "CHANGELOG.md"],
       health: HEALTH_START,
       standards: ["risk-review", "conventional-commits", "docs-check", "versioning"],
       release: { preset: "semver", checks: ["npm test"] },

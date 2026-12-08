@@ -1,9 +1,10 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { shellWriteProblem } from "./paths.js";
+import { real, tryReal, UnresolvablePath } from "./real-path.js";
 /**
  * Git config keys whose value is a program git runs, or that load more config. Matched in
  * lower case; `*` is one dotted part. `git -c` with one of these, or `git config` writing one,
@@ -32,23 +33,15 @@ const execKey = (key) => EXEC_KEYS.some((re) => re.test(key.toLowerCase()));
 const GIT_ENV = /^GIT_/;
 /** `git config` modes that only read. */
 const CONFIG_READS = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list", "--show-origin", "--show-scope", "--name-only", "get", "list"]);
-const real = (p) => {
-    try {
-        return realpathSync(p);
-    }
-    catch {
-        try {
-            return path.join(realpathSync(path.dirname(p)), path.basename(p));
-        }
-        catch {
-            return path.resolve(p);
-        }
-    }
-};
+/** Whether `p` is in `dir`, links followed; a path that cannot be resolved is in nothing. */
 function insideDir(dir, p) {
     if (p === UNKNOWN)
         return false;
-    const rel = path.relative(real(dir), real(p));
+    const top = tryReal(dir);
+    const at = tryReal(p);
+    if (top === undefined || at === undefined)
+        return false;
+    const rel = path.relative(top, at);
     return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 /** The path a word names from `dir`, or the word itself when Orchid cannot tell (judged by name). */
@@ -56,9 +49,47 @@ function resolve(dir, word) {
     const p = expandPath(dir, word);
     return p === UNKNOWN ? word : real(p);
 }
+/** Whether `word` (from `dir`) lands under the main checkout's `.orchid/`; unknown or unresolvable counts when the name says so or it cannot be told. */
+function underOrchid(word, dir, root) {
+    const p = expandPath(dir, word);
+    if (p === UNKNOWN)
+        return /(^|\/)\.orchid(\/|$)/.test(word);
+    const top = tryReal(root);
+    const at = tryReal(p);
+    if (top === undefined || at === undefined)
+        return true;
+    const rel = path.relative(top, at).split(path.sep);
+    return rel[0] === ".orchid";
+}
+/** What a folder must not hold when it is hard-linked whole: Orchid's state and the owner's files. */
+const HELD = [".orchid", ".git", "orchid.config.json", "ROADMAP.md", ".claude/settings.json", ".claude/settings.local.json"];
+/** Whether `word` (from `dir`) is a folder holding one of HELD in the main checkout or the worktree (`.`, `.claude`, a parent). */
+function holdsProtected(word, dir, scope) {
+    const p = expandPath(dir, word);
+    if (p === UNKNOWN)
+        return true;
+    const at = tryReal(p);
+    if (at === undefined)
+        return true;
+    return [scope.root, scope.worktree].some((top) => {
+        const t = top ? tryReal(top) : undefined;
+        return t !== undefined && HELD.some((h) => {
+            const rel = path.relative(at, path.join(t, h));
+            return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+        });
+    });
+}
 /** Why writing `word` from `dir` is refused: the file itself, or a directory holding a protected file. */
 function writeProblem(word, dir, scope, asTree = false) {
-    const file = resolve(dir, word);
+    let file;
+    try {
+        file = resolve(dir, word);
+    }
+    catch (e) {
+        if (e instanceof UnresolvablePath)
+            return e.message;
+        throw e;
+    }
     const direct = shellWriteProblem(file, scope);
     if (direct || !asTree || !path.isAbsolute(file) || !existsSync(file))
         return direct;
@@ -127,10 +158,14 @@ function readsOnly(sub, args) {
 function inMainCheckout(root, dir) {
     if (dir === UNKNOWN)
         return true;
+    const top = tryReal(root);
+    const at = tryReal(dir);
+    // A place that cannot be resolved counts as the main checkout, like an unknown one.
+    if (top === undefined || at === undefined)
+        return true;
     if (!insideDir(root, dir))
         return false;
-    const top = real(root);
-    for (let d = real(dir); d !== top && d.startsWith(top); d = path.dirname(d)) {
+    for (let d = at; d !== top && d.startsWith(top); d = path.dirname(d)) {
         if (existsSync(path.join(d, ".git")))
             return false;
     }
@@ -315,6 +350,19 @@ function commandProblem(words, at, scope) {
         const problem = writeProblem(file, at.dir, scope, name === "rsync" || name === "cp");
         if (problem)
             return `\`${name}\` writes ${file}: ${problem}`;
+        if (name === "ln" && underOrchid(file, at.dir, scope.root))
+            return `\`ln\` makes a link under .orchid/ (${file}); agents make no links in Orchid's state. Write the file itself.`;
+    }
+    // A hard link to a protected file is the file itself under another name, which no path check sees.
+    const symbolic = args.some((a) => a === "--symbolic" || /^-[a-zA-Z]*s/.test(a));
+    const hardLinks = (name === "ln" && !symbolic) || (name === "cp" && args.some((a) => a === "--link" || /^-[a-zA-Z]*l/.test(a)));
+    if (hardLinks) {
+        const ops = positional(args);
+        const toDir = args.some((a) => a === "-t" || a.startsWith("--target-directory"));
+        for (const source of toDir || ops.length === 1 ? ops : ops.slice(0, -1)) {
+            if (underOrchid(source, at.dir, scope.root) || writeProblem(source, at.dir, scope, true) || holdsProtected(source, at.dir, scope))
+                return `\`${name}\` hard-links ${source}, a file agents may not write; a hard link would let them. Copy its content instead.`;
+        }
     }
     return undefined;
 }

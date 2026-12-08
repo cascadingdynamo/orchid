@@ -1,6 +1,6 @@
 import { execGit, placesIn } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
-import { lstatSync, realpathSync } from "node:fs";
+import { tryReal } from "./real-path.js";
 import path from "node:path";
 import { isAgentEnv } from "./actor.js";
 
@@ -39,44 +39,15 @@ const cache = new Map<string, { at: number; places: string[] }>();
  * when `file` (relative to `cwd`) lies inside the project, else why not.
  */
 export function placeProblem(root: string, cwd: string, file: string, what = file): string | undefined {
-  return insidePlaces(path.resolve(cwd, file), projectPlaces(root)) ? undefined : `${what} is outside the project and its worktrees; agents' commands only read and write files there.`;
+  return insidePlaces(path.isAbsolute(file) ? file : cwd + path.sep + file, projectPlaces(root)) ? undefined : `${what} is outside the project and its worktrees; agents' commands only read and write files there.`;
 }
-
-const real = (p: string): string | undefined => {
-  try {
-    return realpathSync(p);
-  } catch {
-    return undefined;
-  }
-};
 
 /** Whether `file` (an existing file or folder, or a new one in an existing folder) lies inside one of `places`, links followed. */
-/**
- * The real path of `file`; for a file or folders not made yet, the real path of the nearest folder
- * that exists, with the rest joined on. Undefined for a link to nowhere, which a later write
- * would follow.
- */
-function realTarget(file: string): string | undefined {
-  const rest: string[] = [];
-  for (let at = path.resolve(file); ; at = path.dirname(at)) {
-    const r = real(at);
-    if (r) return path.join(r, ...rest);
-    try {
-      lstatSync(at);
-      return undefined;
-    } catch {
-      // Not there yet: judge it by its folder.
-    }
-    if (path.dirname(at) === at) return undefined;
-    rest.unshift(path.basename(at));
-  }
-}
-
 export function insidePlaces(file: string, places: string[]): boolean {
-  const target = realTarget(file);
+  const target = tryReal(file);
   if (!target) return false;
   return places.some((p) => {
-    const r = real(p);
+    const r = tryReal(p);
     return !!r && (target === r || target.startsWith(r + path.sep));
   });
 }
@@ -86,10 +57,10 @@ export function insidePlaces(file: string, places: string[]): boolean {
  * one outside the project and its worktrees. The owner's own commands may name any path.
  */
 export function agentPath(env: NodeJS.ProcessEnv, root: string, cwd: string, file: string): string {
-  const resolved = path.resolve(cwd, file);
+  const resolved = path.isAbsolute(file) ? file : cwd + path.sep + file;
   if (!isAgentEnv(env)) return resolved;
   const problem = placeProblem(root, cwd, file);
   if (problem) throw new Error(problem);
   // The path that was checked, links already followed, so a link swapped afterwards is not.
-  return realTarget(resolved)!;
+  return tryReal(resolved)!;
 }

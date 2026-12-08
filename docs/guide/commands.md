@@ -204,3 +204,7 @@ orchid catalog [--stream S] [--query words]     # what already exists, before wr
 orchid reuse justify <file> --checked A,B --reason "..."
 orchid check [--task T1] [--base main] [--presets]  # patterns, boundaries, copied code
 ```
+
+A path an agent names (`--worktree`, `--file`, `--area`, file arguments) must lie inside the project
+or its worktrees. It is judged where it really leads, links followed as the OS walks them
+(`link/..` is the parent of where the link points), and that same resolved path is what Orchid stores.

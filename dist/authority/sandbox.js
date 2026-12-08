@@ -5,6 +5,7 @@ import { agentSocketPath } from "../daemon/rpc.js";
 import { orchestratorPlace, SESSION_FILES, worktreesRoot } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
+import { tryReal } from "./real-path.js";
 export const DEFAULT_AGENT_SANDBOX = { required: true, extraWrite: [], extraDenyRead: [], restricted: { allow: [] } };
 /** Validate the `agentSandbox` section; `file` names the config in errors. */
 function restrictedAllow(entries, file) {
@@ -86,12 +87,19 @@ export function expandHome(p, home = os.homedir()) {
 }
 /** Whether `file` is one of the credential paths (or under one), for restricted mode and the Read tool. */
 export function credentialPath(file, extra = [], home = os.homedir(), allowed = []) {
-    const abs = path.resolve(expandHome(file, home));
-    const under = (dir) => abs === dir || abs.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
-    // Orchid's own install lives under ~/.local/share/orchid (the keeper's copy) and must stay readable.
-    if (allowed.some((a) => under(path.resolve(expandHome(a, home)))))
-        return undefined;
-    return [...CREDENTIAL_PATHS, ...extra].find((c) => under(path.resolve(expandHome(c, home))));
+    const raw = expandHome(file, home);
+    // Judged where it really leads (links followed, `link/..` as the OS walks it) and as written.
+    const real = tryReal(path.isAbsolute(raw) ? raw : process.cwd() + path.sep + raw);
+    if (real === undefined)
+        return file;
+    const judge = (abs) => {
+        const under = (dir) => abs === dir || abs.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+        // Orchid's own install lives under ~/.local/share/orchid (the keeper's copy) and must stay readable.
+        if (allowed.some((a) => under(path.resolve(expandHome(a, home)))))
+            return undefined;
+        return [...CREDENTIAL_PATHS, ...extra].find((c) => under(path.resolve(expandHome(c, home))));
+    };
+    return judge(real) ?? judge(path.resolve(raw));
 }
 /** Where a project's stream worktrees go: `<project>-worktrees/` next to it, like `<project>-checks/`. */
 export { worktreesRoot };

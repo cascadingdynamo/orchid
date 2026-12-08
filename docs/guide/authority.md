@@ -89,7 +89,13 @@ agent's question never rewrites one of Orchid's by restating it or sharing its s
 
 One list in `src/authority/paths.ts`, for the Edit tools and the shell alike: the main checkout's
 orchid.config.json, `.claude/settings*.json` anywhere, `.git`, git's own config (`~/.gitconfig`),
-Orchid's ledger and lock, and the purpose section of ROADMAP.md. A worker also edits only inside
+Orchid's ledger and lock, the rest of the daemon's state under `.orchid/` (`.orchid/backup.git`,
+`.orchid/run/`, `.orchid/staging/`, the mirrors, STATE.md), and the purpose section of ROADMAP.md.
+Under `.orchid/` the orchestrator edits only plans, stream notes and drafts (`.orchid/plans/`,
+`.orchid/streams/`, `.orchid/skills/drafts/`, `.orchid/decisions/drafts/`; `AGENT_STATE` in the
+same file, also the default `orchestratorEditable`). Paths are judged where they really lead,
+walked as the OS walks them (every symlink followed, a dangling one too, before a `..` after it);
+a symlink loop is refused. A worker also edits only inside
 its own worktree and never under `.orchid/`. In a worktree's orchid.config.json it may change any
 key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,
 the agent sandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks and
@@ -109,6 +115,10 @@ These are refused before they run, for the orchestrator and workers alike:
 - Writing a protected file through `>`, `>>`, tee, cp, mv, ln, install, rsync, dd, truncate,
   rm, `sed -i`, `perl -i`, or `git checkout|restore <rev> -- <file>` (or `.`), in the main
   checkout or a worktree.
+- Making a link under `.orchid/` with ln (a link there could point a later write anywhere).
+- A hard link (`ln` without `-s`, `cp -l` or `cp --link`) of a protected file, anything under
+  `.orchid/`, or a folder holding them (`cp -al .`, `cp -rl .claude`): it would be the same file
+  under a name no path check knows.
 - A worker leaving its worktree with cd, pushd, `git -C`, `--git-dir`, `--work-tree` or `env -C`.
 - Git options and subcommands that run a program: any option whose name has exec, pager, cmd,
   command, program, tool, editor, filter, template, upload-pack or receive-pack in it
@@ -128,9 +138,10 @@ These are refused before they run, for the orchestrator and workers alike:
   early refusal, not the guarantee: [Where main really is](#where-main-really-is).
 - A PR that changes a protected file landing without you: auto-land, `orchid stream merge` and
   `orchid stream pr` look at the branch's diff, and a change to `.claude/settings*.json`, the owner
-  keys of orchid.config.json, the purpose, git's config or the ledger asks you once per PR (again
-  only if those changes differ), with the diff summary and Reject recommended. It lands only on
-  your yes.
+  keys of orchid.config.json, the purpose, git's config, the ledger or any file under `.orchid/`
+  outside `.orchid/plans/`, `.orchid/streams/`, `.orchid/skills/drafts/` and
+  `.orchid/decisions/drafts/` asks you once per PR (again only if those changes differ), with the
+  diff summary and Reject recommended. It lands only on your yes.
 
 ## Where main really is
 

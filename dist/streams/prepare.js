@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
-import { normalizePath } from "../git/worktrees.js";
+import { placeKey } from "../git/worktrees.js";
 import { osProcessProbe } from "../jobs/queue.js";
 import { runJob } from "../jobs/run.js";
 /**
@@ -20,7 +20,7 @@ export const EXIT_SETUP_FAILED = 78;
  * without a start token (Windows, a hidepid /proc) a reused pid counts as alive forever.
  */
 export const STALE_MARGIN_MINUTES = 10;
-export const settingKey = (worktree) => `worktree.setup:${normalizePath(worktree)}`;
+export const settingKey = (worktree) => `worktree.setup:${placeKey(worktree) ?? worktree}`;
 /**
  * What changes when a worktree is made again at the same path. A linked worktree's `.git` file is
  * written once by `git worktree add` and never again, so its inode and mtime name it; for a `.git`
@@ -72,7 +72,7 @@ export async function prepareWorktree(o) {
     const commands = o.config.worktreeSetup ?? [];
     if (!commands.length)
         return { state: "none" };
-    if (normalizePath(o.worktree) === normalizePath(o.project))
+    if (placeKey(o.worktree) !== undefined && placeKey(o.worktree) === placeKey(o.project))
         return { state: "skipped", reason: "it is the main checkout" };
     if (!existsSync(o.worktree))
         return { state: "skipped", reason: `${o.worktree} does not exist` };
@@ -95,7 +95,7 @@ export async function prepareWorktree(o) {
             return;
         reported = true;
         o.log?.(`Ignoring an unreadable setup record for ${o.worktree} (${why}); setting the worktree up again.`);
-        o.ledger.logEvent("worktree.setup_unreadable", { worktree: normalizePath(o.worktree), why });
+        o.ledger.logEvent("worktree.setup_unreadable", { worktree: placeKey(o.worktree) ?? o.worktree, why });
     });
     const claim = (force) => tx(() => {
         const r = read();
@@ -167,7 +167,7 @@ export async function prepareWorktree(o) {
         };
         const kept = whileMine(() => {
             o.ledger.setSetting(key, JSON.stringify(record));
-            o.ledger.logEvent("worktree.setup", { worktree: normalizePath(o.worktree), stream: o.stream_id ?? null, status: record.status, runs, failed: failed ?? null });
+            o.ledger.logEvent("worktree.setup", { worktree: placeKey(o.worktree) ?? o.worktree, stream: o.stream_id ?? null, status: record.status, runs, failed: failed ?? null });
         });
         return kept ? { state: "ran", record } : undefined;
     };
@@ -204,12 +204,18 @@ export async function prepareWorktree(o) {
  * several contain it (nested worktrees), else the innermost.
  */
 export function streamWorktreeFor(ledger, cwd, streamId) {
-    const here = normalizePath(cwd);
+    const here = placeKey(cwd);
+    if (here === undefined)
+        return undefined;
+    // A stream whose stored worktree cannot be resolved (a symlink loop) holds nothing.
     const holding = ledger
         .listStreams()
-        .filter((s) => s.worktree && (here === normalizePath(s.worktree) || here.startsWith(normalizePath(s.worktree) + path.sep)))
-        .sort((a, b) => Number(b.id === streamId) - Number(a.id === streamId) || normalizePath(b.worktree).length - normalizePath(a.worktree).length);
-    const s = holding[0];
+        .flatMap((s) => {
+        const at = s.worktree ? placeKey(s.worktree) : undefined;
+        return at !== undefined && (here === at || here.startsWith(at + path.sep)) ? [{ s, at }] : [];
+    })
+        .sort((a, b) => Number(b.s.id === streamId) - Number(a.s.id === streamId) || b.at.length - a.at.length);
+    const s = holding[0]?.s;
     return s ? { worktree: s.worktree, stream: s.id } : undefined;
 }
 export const rerunHint = (stream) => `orchid stream setup ${stream}`;
