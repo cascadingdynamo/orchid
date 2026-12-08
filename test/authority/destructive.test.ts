@@ -1,10 +1,10 @@
-import { writeFileSync } from "node:fs";
+import { symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { destructiveCommand, gitWorkState, type WorkState } from "../../src/authority/index.js";
 import { backupNow, snapshotChanges } from "../../src/backup/index.js";
-import { addWorktree, bashPath, git, tempRepo } from "../helpers.js";
+import { addWorktree, bashPath, git, tempDir, tempRepo } from "../helpers.js";
 
 const root = "/p/proj";
 const wt = "/p/proj-worktrees/w1";
@@ -30,6 +30,19 @@ describe("destructive commands: permanent deletion", () => {
     expect(worker("rm -rf /home/someone/Documents")).toMatchObject({ class: "never" });
     expect(orchestrator(`rm -rf ${bashPath(root)}`)).toMatchObject({ class: "never" });
     expect(worker("git worktree remove .")).toMatchObject({ class: "never" });
+  });
+  it("judges a delete through a link where it really leads: a link from scratch space into the project", () => {
+    const repo = tempRepo();
+    const scratch = tempDir();
+    symlinkSync(repo, path.join(scratch, "plink"), "dir");
+    const s = state({ changed: [{ path: "src/a.txt", status: "A" }], tracked: () => ["src/b.txt"] });
+    const orch = (command: string) => destructiveCommand(command, { root: repo, cwd: repo, base: "main", state: s, tmp: scratch });
+    const link = bashPath(path.join(scratch, "plink"));
+    expect(orch(`rm -rf ${link}/.git`)).toMatchObject({ class: "never" });
+    expect(orch(`rm -rf ${link}/src`)).toMatchObject({ class: "ask", lost: ["src/a.txt (never committed)"] });
+    // A path through a symlink loop is never judged as written.
+    symlinkSync(path.join(scratch, "loop"), path.join(scratch, "loop"));
+    expect(orch(`rm -rf ${bashPath(path.join(scratch, "loop"))}/x`)).toMatchObject({ class: "never" });
   });
   it("keeps the archive flow for tracked files of the main checkout", () => {
     expect(orchestrator("rm README.md", state({ tracked: (r) => (r === "README.md" ? ["README.md"] : []) }))).toEqual({ class: "archive", paths: ["README.md"] });
