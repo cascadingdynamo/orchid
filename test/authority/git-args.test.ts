@@ -282,7 +282,9 @@ describe("the git argument tokenizer", () => {
     expect(parseGitArgs(["summary", "-n", "3", "HEAD"], "submodule").plain).toEqual(["summary", "HEAD"]);
   });
 
-  it("reads git 2.56's `branch --delete-merged <commit>` with its value (CI's git lists it; older ones do not)", () => {
+  it("reads git 2.56's `branch --delete-merged <pattern>` and `--forked <branch>` with their values (CI's git lists them; older ones do not)", () => {
     expect(parseGitArgs(["--delete-merged", "main", "x"], "branch").plain).toEqual(["x"]);
+    expect(parseGitArgs(["--forked", "main", "x"], "branch").plain).toEqual(["x"]);
+    expect(parseGitArgs(["--dry-run", "x"], "branch").plain).toEqual(["x"]);
   });
 });
