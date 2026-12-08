@@ -1,22 +1,14 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-const NPM = ["registry.npmjs.org"];
-const PYPI = ["pypi.org", "files.pythonhosted.org"];
-export const LOCKFILES = [
-    { file: "package-lock.json", install: "npm ci", testScript: "npm test", hosts: NPM },
-    { file: "npm-shrinkwrap.json", install: "npm ci", testScript: "npm test", hosts: NPM },
-    { file: "pnpm-lock.yaml", install: "pnpm install --frozen-lockfile", testScript: "pnpm test", hosts: NPM },
-    { file: "yarn.lock", install: "yarn install --frozen-lockfile", testScript: "yarn test", hosts: ["registry.yarnpkg.com", "registry.npmjs.org", "repo.yarnpkg.com"] },
-    // `bun test` is bun's own test runner, not the package script.
-    { file: "bun.lockb", install: "bun install --frozen-lockfile", testScript: "bun run test", hosts: NPM },
-    { file: "bun.lock", install: "bun install --frozen-lockfile", testScript: "bun run test", hosts: NPM },
-    { file: "requirements.txt", hosts: PYPI },
-    { file: "poetry.lock", hosts: PYPI },
-    { file: "uv.lock", hosts: PYPI },
-    { file: "Pipfile.lock", hosts: PYPI },
-    { file: "Cargo.lock", hosts: ["crates.io", "index.crates.io", "static.crates.io"] },
-    { file: "go.sum", hosts: ["proxy.golang.org", "sum.golang.org"] },
-];
+import { ECOSYSTEMS } from "../ecosystems.js";
+export const LOCKFILES = ECOSYSTEMS.flatMap((e) => e.lockfiles.map((l) => ({
+    file: l.file,
+    ...(typeof l.install === "string" ? { install: l.install } : {}),
+    ...(l.testScript ? { testScript: l.testScript } : {}),
+    hosts: l.registries,
+})));
+/** An install command for messages that teach the `worktreeSetup` syntax. */
+export const EXAMPLE_INSTALL = LOCKFILES.find((l) => l.install).install;
 /** The known lockfiles present in `root`, in the list's order. */
 export function lockfilesIn(root, exists = existsSync) {
     return LOCKFILES.filter((l) => exists(path.join(root, l.file)));

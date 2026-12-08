@@ -82,6 +82,7 @@ import { registerDocsCommands } from "./docs.js";
 import { registerSetupCommands } from "./setup.js";
 import { registerReleaseCommands } from "./release.js";
 import { withOrchidEnv } from "../setup/env.js";
+import { EXAMPLE_INSTALL } from "../setup/lockfile.js";
 import { ratchetFailures } from "../maintenance/ratchet.js";
 import { shareArtifact } from "../ledger/artifacts.js";
 import { finishSpikeStream, findingLine, isSpikeTask, kindMix, requireKindChange, spikeBranches, SPIKE_FINDING, spikeNeverLands, spikeStreamEver } from "../streams/spike.js";
@@ -1310,7 +1311,7 @@ export async function runCli(argv, deps) {
     });
     stream
         .command("setup <name>")
-        .description("Run the project's worktreeSetup commands (such as npm ci) in the stream's worktree again, after a failure or a change.")
+        .description(`Run the project's worktreeSetup commands (such as ${EXAMPLE_INSTALL}) in the stream's worktree again, after a failure or a change.`)
         .action(async (name) => {
         const p = open();
         const config = loadConfig(p.paths.root);

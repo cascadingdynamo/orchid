@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { unwrappedKind } from "../jobs/kinds.js";
 import { LOCKFILES } from "../setup/lockfile.js";
+import { ecosystem } from "../ecosystems.js";
 /**
  * The done gate's evidence is a passing run on the final commit, but any command passes:
  * `orchid run test -- true` counted (#250). When the project names its test command (a
@@ -26,7 +27,7 @@ const SCRIPT_RUNNERS = new Map(LOCKFILES.flatMap((l) => {
     return forms.map((f) => [f, forms]);
 }));
 function testScript(cwd) {
-    const pkg = path.join(cwd, "package.json");
+    const pkg = path.join(cwd, ecosystem("node").manifest);
     if (!existsSync(pkg))
         return undefined;
     try {

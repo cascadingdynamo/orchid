@@ -6,6 +6,7 @@ import { ownsPath } from "../streams/next.js";
 import { checkHits, cleanArea, mappedAreas } from "./hits.js";
 import { checkStructure } from "./lean.js";
 import { checkWalk } from "./walk.js";
+import { ecosystem } from "../ecosystems.js";
 export { DEFAULT_DOCS, docsConfig } from "./docs-config.js";
 /**
  * Only correctness fails: broken references, out-of-date generated sections, decision frontmatter
@@ -200,7 +201,8 @@ function looksLikePath(token) {
 }
 function scripts(root) {
     const names = new Set();
-    for (const p of git(root, "ls-files", "package.json", "*/package.json", "*/*/package.json").split("\n").filter(Boolean)) {
+    const manifest = ecosystem("node").manifest;
+    for (const p of git(root, "ls-files", manifest, `*/${manifest}`, `*/*/${manifest}`).split("\n").filter(Boolean)) {
         try {
             for (const k of Object.keys(JSON.parse(readFileSync(path.join(root, p), "utf8")).scripts ?? {}))
                 names.add(k);

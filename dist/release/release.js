@@ -6,6 +6,7 @@ import { inFlightProblem, openReleasePr } from "./through-pr.js";
 import { inReleaseTree, runChecks } from "./tree.js";
 import { omitter, userOmitList } from "./omit.js";
 import { verifiedBase } from "../authority/real-base.js";
+import { fromAll, TOML_VERSION, versionFileFact } from "../ecosystems.js";
 import { bumpFor, compareVersions, nextVersion, parseCommit, parsePrerelease, parseVersion, releasable, renderPrerelease, splitVersion, } from "./version.js";
 /**
  * `orchid release`: version, changelog, notes, commit, tag, push and forge release, gated on CI;
@@ -23,9 +24,12 @@ function gitTry(shell, root, args) {
 }
 // ---------------------------------------------------------------------------------------------
 // Version files
-/** npm's lockfile names the version too, in two places; a release that skips it leaves it behind. */
-const AUTO_FILES = ["package.json", "package-lock.json", "pyproject.toml", "Cargo.toml"];
-const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json"]);
+/**
+ * The files `release.files: "auto"` reads and bumps where they exist, from the ecosystem table
+ * (src/ecosystems.ts). npm's lockfile names the version too, in two places; a release that skips
+ * it leaves it behind.
+ */
+export const AUTO_FILES = fromAll((e) => e.versionFiles.filter((v) => v.auto).map((v) => v.file));
 export function versionFiles(root, config) {
     return config.files === "auto" ? AUTO_FILES.filter((f) => existsSync(path.join(root, f))) : config.files;
 }
@@ -34,7 +38,7 @@ function filePattern(f) {
     if (typeof f !== "string")
         return new RegExp(f.pattern, "m");
     if (f.endsWith(".toml"))
-        return /^version\s*=\s*"([^"]*)"/m;
+        return TOML_VERSION;
     throw new Error(`${f}: Orchid reads the version from .json and .toml files; give {"path": "${f}", "pattern": "..."} with a capture group for others.`);
 }
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -73,7 +77,7 @@ function lockVersions(text) {
 }
 /** Every place the file holds the version, in text order; most files hold it once. */
 function locate(f, text) {
-    if (typeof f === "string" && LOCKFILES.has(path.basename(f)))
+    if (typeof f === "string" && versionFileFact(path.basename(f))?.format === "npm-lock")
         return lockVersions(text);
     if (typeof f === "string" && f.endsWith(".json"))
         return jsonVersion(text);

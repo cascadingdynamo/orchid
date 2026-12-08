@@ -1,7 +1,11 @@
 import { healthConfig } from "./maintenance/health-config.js";
 import { AGENT_STATE } from "./authority/paths.js";
+import { ecosystem } from "./ecosystems.js";
 /** New projects start with file length measured as an indicator (#139); turn on more in orchid.config.json. */
 const HEALTH_START = healthConfig({ metrics: { fileLines: { on: true, budget: 400 } } });
+/** The presets' test commands: the ecosystem table's fallbacks (src/ecosystems.ts). */
+const NODE_TEST = ecosystem("node").test.command;
+const PYTHON_TEST = ecosystem("python").test.command;
 /**
  * A new project's roadmap starts with no phases (#97): the first plan comes from the owner's
  * answers to Orchid's questions, and each goal and task is accepted on its own.
@@ -26,11 +30,11 @@ export const TEMPLATES = {
             orchestratorEditable: [...AGENT_STATE, "ROADMAP.md", "docs/", "CHANGELOG.md"],
             health: HEALTH_START,
             standards: ["risk-review", "conventional-commits", "docs-check", "versioning"],
-            release: { preset: "semver", checks: ["npm test"] },
+            release: { preset: "semver", checks: [NODE_TEST] },
         },
         roadmap: ROADMAP_HEADER,
         files: {
-            "package.json": `{
+            [ecosystem("node").manifest]: `{
   "name": "project",
   "private": true,
   "type": "module",
@@ -46,7 +50,7 @@ export const TEMPLATES = {
   (HANDOFF.md) and your task's plan (.orchid/plans/<task>.md), and check the worktree for
   uncommitted work left by an earlier agent.
 - Commit, then run the tests through the queue, in the background:
-  \`orchid run test --task <task> --stream <stream> -- npm test\`. It runs in your stream's
+  \`orchid run test --task <task> --stream <stream> -- ${NODE_TEST}\`. It runs in your stream's
   worktree wherever you start it, so you never need to cd. Only a pass on your final commit
   from a clean tree counts; report the run number.
 - Add anything the next agent in this area should know: \`orchid stream note <stream> "..."\`.
@@ -69,8 +73,8 @@ export const TEMPLATES = {
         },
     },
     python: {
-        description: "A Python project: rules in CLAUDE.md, pytest must pass before a worker reports done.",
-        config: { rules: ["CLAUDE.md", ".orchid-rules/worker.md"], health: HEALTH_START, standards: ["risk-review", "conventional-commits", "docs-check", "versioning"], release: { preset: "semver", checks: ["pytest"] } },
+        description: `A Python project: rules in CLAUDE.md, ${PYTHON_TEST} must pass before a worker reports done.`,
+        config: { rules: ["CLAUDE.md", ".orchid-rules/worker.md"], health: HEALTH_START, standards: ["risk-review", "conventional-commits", "docs-check", "versioning"], release: { preset: "semver", checks: [PYTHON_TEST] } },
         roadmap: ROADMAP_HEADER,
         files: {
             ".orchid-rules/worker.md": `# Worker rules
@@ -80,7 +84,7 @@ export const TEMPLATES = {
   (HANDOFF.md) and your task's plan (.orchid/plans/<task>.md), and check the worktree for
   uncommitted work left by an earlier agent.
 - Commit, then run the tests through the queue, in the background:
-  \`orchid run test --task <task> --stream <stream> -- pytest\`. It runs in your stream's
+  \`orchid run test --task <task> --stream <stream> -- ${PYTHON_TEST}\`. It runs in your stream's
   worktree wherever you start it, so you never need to cd. Only a pass on your final commit
   from a clean tree counts; report the run number.
 - Add anything the next agent in this area should know: \`orchid stream note <stream> "..."\`.

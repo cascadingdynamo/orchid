@@ -11,11 +11,15 @@ import { RELEASE_PRESETS } from "../release/config.js";
 import { readFileVersion, versionFiles } from "../release/release.js";
 import { parseVersion, SCHEMES } from "../release/version.js";
 import { foundationSections, hotspots } from "./hotspots.js";
-import { lockfileConflict, lockfileIn, lockfileList, setupFromLockfile } from "./lockfile.js";
+import { EXAMPLE_INSTALL, lockfileConflict, lockfileIn, lockfileList, setupFromLockfile } from "./lockfile.js";
+import { ECOSYSTEMS, fromAll } from "../ecosystems.js";
 import { PRINCIPLES, PRINCIPLES_FILE } from "./principles.js";
 import { detectTemplate } from "./wizard.js";
-const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", ".orchid", "coverage", ".next", ".turbo", "vendor", "target", ".venv", "venv", "__pycache__"]);
-const CODE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|rb|cs|cpp|c|h|vue|svelte|php|dart|lua|ex|exs|scala)$/;
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Folders that are never an area's code: generated output, and each ecosystem's installed files (src/ecosystems.ts). */
+export const SKIP = new Set([".git", ".orchid", "dist", "build", "out", "coverage", ...fromAll((e) => e.skipDirs)]);
+/** A source file of any ecosystem in the table. */
+export const CODE = new RegExp(`\\.(${fromAll((e) => e.extensions).map(escapeRe).join("|")})$`);
 function git(root, ...args) {
     try {
         return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -62,8 +66,8 @@ const subdirs = (dir) => {
     }
 };
 export { parseRemote };
-/** A Python file in tests/ (test_x.py, conftest.py): a tests/ folder alone says nothing about the language. */
-function pythonTests(dir, depth = 0) {
+/** A file ending in `ext` in `dir` or below (test_x.py in tests/): a tests/ folder alone says nothing about the language. */
+function filesIn(dir, ext, depth = 0) {
     let names = [];
     try {
         names = readdirSync(dir);
@@ -71,32 +75,38 @@ function pythonTests(dir, depth = 0) {
     catch {
         return false;
     }
-    return names.some((n) => n.endsWith(".py")) || (depth < 3 && subdirs(dir).some((d) => pythonTests(path.join(dir, d), depth + 1)));
+    return names.some((n) => n.endsWith(ext)) || (depth < 3 && subdirs(dir).some((d) => filesIn(path.join(dir, d), ext, depth + 1)));
+}
+/** The manifest's script `name`, unless it is the placeholder its init writes, or undefined. */
+function manifestScript(file, name, placeholder) {
+    try {
+        const script = JSON.parse(readFileSync(file, "utf8")).scripts?.[name];
+        return typeof script === "string" && script && !script.includes(placeholder) ? script : undefined;
+    }
+    catch {
+        // Not valid JSON: leave it.
+        return undefined;
+    }
 }
 /**
  * The test command the project's own files support, or undefined: "none found" beats a wrong
  * guess, which PLAN.md would tell the owner to run and release checks would hold releases on (#250).
- * A package's test script runs with the package manager its lockfile names.
+ * The first ecosystem row whose evidence is here decides (src/ecosystems.ts). A package's test
+ * script runs with the package manager its lockfile names, and a manifest without one decides "none".
  */
 function testCommandFor(root) {
-    const pkg = path.join(root, "package.json");
-    if (existsSync(pkg)) {
-        try {
-            const j = JSON.parse(readFileSync(pkg, "utf8"));
-            if (j.scripts?.test && !/no test specified/.test(j.scripts.test))
-                return lockfileIn(root)?.testScript ?? "npm test";
-        }
-        catch {
-            // Not valid JSON: leave it.
-        }
-        return undefined;
+    for (const e of ECOSYSTEMS) {
+        const t = e.test;
+        if (!t)
+            continue;
+        const here = t.markers.some((f) => existsSync(path.join(root, f))) || (t.filesIn ? filesIn(path.join(root, t.filesIn.dir), t.filesIn.ext) : false);
+        if (!here)
+            continue;
+        if (!t.script)
+            return t.command;
+        const manifest = e.manifest && path.join(root, e.manifest);
+        return manifest && existsSync(manifest) && manifestScript(manifest, t.script.name, t.script.placeholder) ? (lockfileIn(root)?.testScript ?? t.command) : undefined;
     }
-    if (["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"].some((f) => existsSync(path.join(root, f))) || pythonTests(path.join(root, "tests")))
-        return "pytest";
-    if (existsSync(path.join(root, "Cargo.toml")))
-        return "cargo test";
-    if (existsSync(path.join(root, "go.mod")))
-        return "go test ./...";
     return undefined;
 }
 export function surveyProject(root, extra = {}) {
@@ -273,7 +283,7 @@ then run \`orchid adopt --apply\`. Nothing is copied over a file you already hav
 ## Drafts
 
 - **orchid.config.json**: warn mode (gates log and warn, nothing is refused), ${ADOPT_STREAMS} streams${s.remote && kindOfHost(s.remote.host) ? `, the issue sync with ${s.remote.host} on dry run (preview it with \`orchid issues sync\`, then set github.dryRun to false)` : s.remote ? `. Orchid can't tell what ${s.remote.host} runs: add "forge": {"kind": "gitlab"} (or github, gitea) to turn on issues and releases there` : ""}.
-- **Stream setup**: ${s.worktreeSetup?.length ? `each new stream worktree runs \`${s.worktreeSetup.join("`, then `")}\` once, from your lockfile, before its first build or test` : "no lockfile found, so new stream worktrees run no install; add `worktreeSetup` (such as [\"npm ci\"]) if they need one"}.${s.lockfileConflict ? ` **Two lockfiles:** ${lockfileList(s.lockfileConflict)} install differently, and Orchid picked the first. Delete the one you don't use, or set \`worktreeSetup\` yourself.` : ""}
+- **Stream setup**: ${s.worktreeSetup?.length ? `each new stream worktree runs \`${s.worktreeSetup.join("`, then `")}\` once, from your lockfile, before its first build or test` : `no lockfile found, so new stream worktrees run no install; add \`worktreeSetup\` (such as ["${EXAMPLE_INSTALL}"]) if they need one`}.${s.lockfileConflict ? ` **Two lockfiles:** ${lockfileList(s.lockfileConflict)} install differently, and Orchid picked the first. Delete the one you don't use, or set \`worktreeSetup\` yourself.` : ""}
 - **Versioning: off.** Orchid won't cut releases or propose them at milestones; your project keeps releasing its own way. To hand releases to Orchid, set \`release.enabled\` to true. The preset is ready: \`${release.preset}\`${release.tagPrefix !== undefined ? ` with tag prefix "${release.tagPrefix}"` : ""}, because ${release.reason}. Preview with \`orchid release next\` first.
 - **ROADMAP.md**: a header and no phases. The plan comes from your answers to three questions (the purpose, what the next release should do, and what is out of scope); Orchid drafts goals and tasks from them and asks you to accept, change or drop each one.
 - **docs/principles.md**: "how we build here" (small modules, clear interfaces, comments that say why), tagged for every area. Edit it to fit; the modularity and comment checks follow it.
