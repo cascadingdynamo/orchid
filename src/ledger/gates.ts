@@ -5,6 +5,7 @@ import { reviewGates } from "./review.js";
 import { selfCheckGate, selfcheckTag } from "./selfcheck.js";
 import { ownerOverride } from "./override.js";
 import { needsReproduction } from "../streams/verify.js";
+import { hasFinding, isSpikeTask } from "../streams/spike.js";
 import { effectiveMode, RANK } from "./modes.js";
 import { baseOf } from "../streams/landed.js";
 import { acknowledge, formatWarning, GATE_FIX, getWarning, raiseWarning, settleWarnings, warningId, type WarningInput } from "./warnings.js";
@@ -163,6 +164,12 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         }
         return { ok: false, reason: `${task.id} has no plan. Write ${file} with ## Scope, ## Risk, ## Test plan and ## Files (template: ${template}).`, gate: "plan" };
       }
+      // A spike is exploration (#136): its plan needs only a Scope that says what it should teach.
+      if (isSpikeTask(ctx.ledger, task.id)) {
+        const missing = checkPlan(readFileSync(file, "utf8")).missing.filter((m) => !/^(Risk|Test plan|Files)\b/.test(m));
+        if (missing.length) return { ok: false, reason: `The plan for ${task.id} (a spike) is missing: ${missing.join(", ")}. A spike's plan needs only ## Scope: the question it answers and what it should teach.`, gate: "plan" };
+        return { ok: true, patch: { plan_path: file } };
+      }
       const plan = checkPlan(readFileSync(file, "utf8"));
       if (!plan.ok) return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.`, gate: "plan" };
       const patch = { plan_path: file, risk: plan.risk! };
@@ -212,6 +219,12 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       }
       return { ok: true };
     case "done": {
+      // A spike's code is thrown away, so no production gate applies; what it taught is its evidence (#136).
+      if (isSpikeTask(ctx.ledger, task.id)) {
+        if (hasFinding(ctx.ledger, ctx.orchidDir, task)) return { ok: true };
+        const where = task.stream_id ? ` or a line "Finding (${task.id}): ..." in orchid stream note ${task.stream_id}` : "";
+        return { ok: false, reason: `${task.id} is a spike: record what it taught first: orchid task done ${task.id} --finding "<what you learned>"${where}.`, gate: "evidence" };
+      }
       const cwd = taskWorktree(ctx, task);
       const state = (ctx.git ?? gitState)(cwd);
       if (!state.commit) return { ok: false, reason: `Could not read the git head in ${cwd}, so ${task.id} has no evidence.`, gate: "evidence" };

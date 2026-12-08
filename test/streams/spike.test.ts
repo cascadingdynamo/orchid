@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -9,6 +9,7 @@ import type { CheckRun, CiSource } from "../../src/github/ci.js";
 import { landReady, landStream } from "../../src/streams/land.js";
 import { mergeStreamPr, openStreamPr } from "../../src/streams/merge.js";
 import { isSpikeStream } from "../../src/streams/spike.js";
+import { awaitingMerge, holdsSlot, streamNotesPath } from "../../src/streams/next.js";
 import { git, tempDir, tempRepo, testProject } from "../helpers.js";
 
 /**
@@ -25,7 +26,7 @@ class GreenCi implements CiSource {
   }
 }
 
-async function world() {
+async function world(config: Record<string, unknown> = {}) {
   const remote = path.join(tempDir(), "remote.git");
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
   const repo = tempRepo();
@@ -33,7 +34,7 @@ async function world() {
   mkdirSync(path.join(repo, ".github", "workflows"), { recursive: true });
   writeFileSync(path.join(repo, ".github", "workflows", "ci.yml"), "name: CI\n");
   writeFileSync(path.join(repo, ".gitignore"), ".orchid/\n");
-  writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ github: { repo: "me/app" }, merge: { requiredChecks: [CHECK] } }));
+  writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ github: { repo: "me/app" }, merge: { requiredChecks: [CHECK] }, ...config }));
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "ci");
   git(repo, "push", "-q", "origin", "main");
@@ -119,5 +120,78 @@ describe("a spike never lands", () => {
     const pr = await w.orchid("stream", "pr", "try-ui");
     expect(pr.code).toBe(0);
     expect(w.pulls.prs).toHaveLength(1);
+  });
+});
+
+describe("a spike's light gates (#136)", () => {
+  const plan = (w: Awaited<ReturnType<typeof world>>, id: string, text: string) => {
+    mkdirSync(path.join(w.env.orchidDir, "plans"), { recursive: true });
+    writeFileSync(path.join(w.env.orchidDir, "plans", `${id}.md`), text);
+  };
+  const SCOPE_ONLY = "# S1\n\n## Scope\nDoes a two-column layout fit the settings panel? It should teach which column holds the preview.\n";
+
+  it("moves to ready with only a Scope, where a normal task needs the full plan", async () => {
+    const w = await world({ enforcement: "block" });
+    w.env.ledger.updateTask("S1", { status: "planned" });
+    plan(w, "S1", SCOPE_ONLY);
+    expect((await w.orchid("task", "ready", "S1")).code).toBe(0);
+    expect(w.env.ledger.getTask("S1")!.status).toBe("ready");
+    // An empty Scope is still refused.
+    expect((await w.orchid("task", "add", "S2", "Try more", "--stream", "try-ui", "--kind", "spike", "--status", "planned")).code).toBe(0);
+    plan(w, "S2", "# S2\n\n## Scope\n\n");
+    const empty = await w.orchid("task", "ready", "S2");
+    expect(empty.code).not.toBe(0);
+    expect(empty.err).toContain("needs only ## Scope");
+    // A normal task with the same plan is refused: every gate still applies to it.
+    expect((await w.orchid("task", "add", "N1", "Normal", "--status", "planned")).code).toBe(0);
+    plan(w, "N1", SCOPE_ONLY.replace("S1", "N1"));
+    const normal = await w.orchid("task", "ready", "N1");
+    expect(normal.code).not.toBe(0);
+    expect(normal.err).toMatch(/missing: Risk/);
+  });
+
+  it("is done with a finding and no test run; the finished stream is dropped, archived here only, and frees its slot", async () => {
+    const w = await world({ enforcement: "block" });
+    w.env.ledger.updateTask("S1", { status: "running" });
+    const stream = () => w.env.ledger.getStream("try-ui")!;
+    expect(holdsSlot(w.env.ledger, stream())).toBe(true);
+    // Without a finding: refused, under the evidence gate, saying how to record one.
+    const bare = await w.orchid("task", "done", "S1");
+    expect(bare.code).not.toBe(0);
+    expect(bare.err).toContain('orchid task done S1 --finding "<what you learned>"');
+    expect(w.env.ledger.eventsSince(0, "gate.blocked").some((e) => e.payload.task === "S1" && e.payload.gate === "evidence")).toBe(true);
+    // With one: no passing run, no self-check, no review; done.
+    const done = await w.orchid("task", "done", "S1", "--finding", "Two columns fit; the preview goes on the right.");
+    expect(done.code).toBe(0);
+    expect(w.env.ledger.getTask("S1")!.status).toBe("done");
+    expect(readFileSync(streamNotesPath(w.env.orchidDir, "try-ui"), "utf8")).toContain("Finding (S1): Two columns fit; the preview goes on the right.");
+    // Finished: dropped (never merged), the branch kept and archived here, not on the remote.
+    expect(done.out).toContain("Spike stream try-ui is finished");
+    expect(stream().status).toBe("dropped");
+    expect(holdsSlot(w.env.ledger, stream())).toBe(false);
+    expect(awaitingMerge(w.env.ledger, stream())).toBe(false);
+    expect(git(w.repo, "rev-parse", "refs/heads/orchid/try-ui")).toBe(git(w.repo, "rev-parse", "refs/archive/orchid/try-ui"));
+    expect(() => git(w.remote, "rev-parse", "--verify", "-q", "refs/archive/orchid/try-ui")).toThrow();
+    expect(w.remoteBranch()).toBeUndefined();
+  });
+
+  it("takes a plain Finding: line in the stream notes; a normal task still needs its passing run", async () => {
+    const w = await world({ enforcement: "block" });
+    w.env.ledger.updateTask("S1", { status: "running" });
+    expect((await w.orchid("stream", "note", "try-ui", "Finding: the library cannot stream; use the other one.")).code).toBe(0);
+    expect((await w.orchid("task", "done", "S1")).code).toBe(0);
+    expect((await w.orchid("task", "add", "N1", "Normal", "--status", "running")).code).toBe(0);
+    const normal = await w.orchid("task", "done", "N1");
+    expect(normal.code).not.toBe(0);
+    expect(normal.err).toContain("has no passing run");
+    // --finding is only for spikes.
+    expect((await w.orchid("task", "done", "N1", "--finding", "x")).err).toContain("N1 is not a spike");
+  });
+
+  it("dropping its last open task finishes the spike stream too", async () => {
+    const w = await world();
+    expect((await w.orchid("task", "drop", "S1", "--reason", "answered elsewhere")).code).toBe(0);
+    expect(w.env.ledger.getStream("try-ui")!.status).toBe("dropped");
+    expect(git(w.repo, "rev-parse", "refs/archive/orchid/try-ui")).toBe(git(w.repo, "rev-parse", "refs/heads/orchid/try-ui"));
   });
 });

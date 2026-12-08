@@ -1,4 +1,7 @@
+import { existsSync, readFileSync } from "node:fs";
+import { archiveBranch, type BranchPlace } from "../git/branches.js";
 import type { Ledger, Stream, Task } from "../ledger/ledger.js";
+import { streamNotesPath } from "./next.js";
 
 /**
  * Spikes (#136): short exploration tasks whose code is thrown away. A stream holding a spike task
@@ -30,4 +33,50 @@ export function spikeNeverLands(ledger: Ledger, stream: string): string | undefi
   if (!spikes.length) return undefined;
   const which = spikes.map((t) => t.id).join(", ");
   return `Stream ${stream} is a spike (${which}): spike code never lands on main, so it gets no push, no PR and no merge. Record what it taught in the stream notes; its branch is kept.`;
+}
+
+/** The event `orchid task done --finding` records; the stream notes get the same line. */
+export const SPIKE_FINDING = "spike.finding";
+
+/** The notes line `orchid task done <id> --finding` writes, which the done gate looks for. */
+export const findingLine = (taskId: string, text: string) => `Finding (${taskId}): ${text.replace(/\s+/g, " ").trim()}`;
+
+/**
+ * Whether the spike has its finding recorded: a `spike.finding` event for it, or a line in its
+ * stream's notes that starts `Finding (<id>):` or `Finding <id>:`. A plain `Finding:` line counts
+ * when the stream holds no other spike, so the notes stay free-form.
+ */
+export function hasFinding(ledger: Ledger, orchidDir: string, task: Task): boolean {
+  if (ledger.eventsSince(0, SPIKE_FINDING).some((e) => e.payload.task === task.id)) return true;
+  if (!task.stream_id) return false;
+  const file = streamNotesPath(orchidDir, task.stream_id);
+  if (!existsSync(file)) return false;
+  const alone = spikeTasks(ledger, task.stream_id).length === 1;
+  const id = task.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const named = new RegExp(`\\bFinding\\s*(?:\\(${id}\\)|${id})\\s*:\\s*\\S`, "i");
+  const plain = /\bFinding\s*:\s*\S/i;
+  return readFileSync(file, "utf8")
+    .split(/\r?\n/)
+    .some((l) => named.test(l) || (alone && plain.test(l)));
+}
+
+/**
+ * A spike stream whose tasks are all done or dropped is finished: it is dropped (it never merges),
+ * its branch is kept and archived here as refs/archive/<name> (not pushed: spike code stays on
+ * this machine), and its slot is free. Returns what was done, or undefined when it is not finished.
+ */
+export function finishSpikeStream(ledger: Ledger, place: BranchPlace, stream: string): { branch?: string; archive?: string; problem?: string } | undefined {
+  const s = ledger.getStream(stream);
+  if (!s || s.status === "merged" || s.status === "dropped" || !isSpikeStream(ledger, stream)) return undefined;
+  const tasks = ledger.listTasks().filter((t) => t.stream_id === stream);
+  if (tasks.some((t) => t.status !== "done" && t.status !== "dropped")) return undefined;
+  ledger.updateStream(stream, { status: "dropped" });
+  const out: { branch?: string; archive?: string; problem?: string } = s.branch ? { branch: s.branch } : {};
+  if (s.branch) {
+    const a = archiveBranch(place, s.branch, { local: true });
+    if (a.ref) out.archive = a.ref;
+    if (a.problem) out.problem = a.problem;
+  }
+  ledger.logEvent("stream.spike_finished", { stream, tasks: tasks.map((t) => t.id), ...out });
+  return out;
 }

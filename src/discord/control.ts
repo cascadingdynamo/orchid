@@ -8,6 +8,7 @@ import type { HumanTicket } from "../supervisor/supervisor.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
 import { progressLine, statusLabel } from "../streams/work-state.js";
+import { isSpikeStream, isSpikeTask } from "../streams/spike.js";
 import { proveClaims } from "../streams/claims.js";
 import { discordActor, OWNER, ownerOnlyProblem } from "../authority/index.js";
 import { withOwnerInteraction } from "../authority/applied.js";
@@ -1087,7 +1088,7 @@ export class ControlBot {
     const where = task.stream_id ? ` in ${this.ledger.getStream(task.stream_id)?.display_name ?? task.stream_id}` : "";
     const line: Partial<Record<string, string>> = {
       running: `Started ${this.taskName(task)}${where}.`,
-      done: `Built: ${this.taskName(task)}${where}, not landed yet.`,
+      done: isSpikeTask(this.ledger, task.id) ? `Explored: ${this.taskName(task)}${where}. It is a spike: nothing lands, and its finding is in the stream notes.` : `Built: ${this.taskName(task)}${where}, not landed yet.`,
       blocked: `Blocked: ${this.taskName(task)}${where}. See #alerts.`,
       paused: `Paused: ${this.taskName(task)}${where}.`,
     };
@@ -1973,7 +1974,9 @@ export class ControlBot {
     if (!to.status) return;
     // After Not now, its badge is the one notice in the thread.
     const notNowed = to.status === "dropped" && this.ledger.listEvents({ kind: "stream.not_now", limit: 100_000 }).some((e) => e.payload.stream === id);
-    if (!notNowed) await this.streamLine(id, `Stream is now ${to.status}.`);
+    // A finished spike is dropped by design (#136): say so, not just "dropped".
+    const spike = to.status === "dropped" && isSpikeStream(this.ledger, id);
+    if (!notNowed) await this.streamLine(id, spike ? `Spike finished: nothing from it lands on main. Its findings are in the stream notes (orchid stream notes ${id}).` : `Stream is now ${to.status}.`);
     const thread = this.ledger.getSetting(`forum:stream:${id}`);
     if (!thread || !this.forum) return;
     const stream = this.ledger.getStream(id);

@@ -87,7 +87,7 @@ import type { ReleasePublisher } from "../release/publisher.js";
 import { withOrchidEnv } from "../setup/env.js";
 import type { Ask } from "../setup/wizard.js";
 import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
-import { spikeNeverLands } from "../streams/spike.js";
+import { finishSpikeStream, findingLine, isSpikeTask, SPIKE_FINDING, spikeNeverLands } from "../streams/spike.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
 import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
 import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
@@ -562,8 +562,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.err(outcome.warning);
       return false;
     }
-    // At done, warnings raised while the task was worked on need a reason too, or a fix.
-    if (outcome.applied && to === "done" && !opts.force) {
+    // At done, warnings raised while the task was worked on need a reason too, or a fix. Not for
+    // a spike: no production gate applies to code that is thrown away (#136).
+    if (outcome.applied && to === "done" && !opts.force && !isSpikeTask(p.ledger, id)) {
       // Findings fixed on a newer commit drop out first, so only what is still there is listed.
       const cwd = taskWorktree(ctx, task);
       refreshReview(p.ledger, config, task, cwd, gitState(cwd).commit);
@@ -616,13 +617,25 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       for (const a of p.ledger.listAgents().filter((x) => x.task_id === id && x.status === "stalled")) {
         p.ledger.updateAgent(a.id, { status: "done", last_summary: `${id} was finished by another agent.` });
       }
+      spikeFinished(task.stream_id);
     }
     refresh();
     // Done on a branch is built: the word "done" alone claims more than the gate checked.
-    deps.out(`${id}: ${to === "done" ? statusLabel(p.ledger, p.ledger.getTask(id)!) : to}`);
+    deps.out(`${id}: ${to === "done" ? (isSpikeTask(p.ledger, id) ? "done (a spike: its finding is in the stream notes)" : statusLabel(p.ledger, p.ledger.getTask(id)!)) : to}`);
     return true;
   };
   let taskExit = 0;
+
+  /** A spike stream with every task done or dropped is finished: dropped, branch archived here, slot free (#136). */
+  const spikeFinished = (stream: string | null | undefined) => {
+    if (!stream) return;
+    const p = open();
+    const config = loadConfig(p.paths.root);
+    const r = finishSpikeStream(p.ledger, { root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, stream);
+    if (!r) return;
+    const branch = r.branch ? (r.archive ? ` Branch ${r.branch} is kept, archived here as ${r.archive}.` : ` Branch ${r.branch} is kept (${r.problem ?? "not archived"}).`) : "";
+    deps.out(`Spike stream ${stream} is finished: nothing from it lands on main, and its slot is free.${branch}`);
+  };
 
   /** The roadmap phase (level-2 heading) a roadmap reference sits under: the goal roadmap work serves. */
   const roadmapPhaseOf = (ref: string): string | undefined => {
@@ -851,8 +864,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .action((id: string, opts: { reason?: string }) => {
       const t = open().ledger.updateTask(id, { status: "dropped" });
       open().ledger.logEvent("task.dropped", { task: id, reason: opts.reason ?? null });
-      refresh();
       deps.out(`${t.id}: dropped`);
+      spikeFinished(t.stream_id);
+      refresh();
     });
 
   task
@@ -880,12 +894,30 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   task
     .command("done <id>")
-    .description("verifying → done: needs a passing `orchid run` on the task branch's head commit, from a clean tree.")
+    .description("verifying → done: needs a passing `orchid run` on the task branch's head commit, from a clean tree. A spike needs only its finding.")
     .option("--force", "owner only: move past the gate anyway (logged)")
     .option("--reason <text>", "in warn mode, why it is right to go past the warnings (one line, logged)")
-    .action((id: string, opts: { force?: boolean; reason?: string }) => {
+    .option("--finding <text>", "for a spike: what it taught, in a sentence or two (added to the stream notes)")
+    .action((id: string, opts: { force?: boolean; reason?: string; finding?: string }) => {
+      if (opts.finding !== undefined) recordFinding(id, opts.finding);
       if (!move(id, "done", { force: opts.force, reason: opts.reason })) taskExit = 1;
     });
+
+  /** A spike's finding: one line in its stream's notes (which fresh agents read) and the event the done gate reads. */
+  const recordFinding = (id: string, text: string) => {
+    const p = open();
+    const t = p.ledger.getTask(id);
+    if (!t) throw new Error(`No task with id ${id}`);
+    if (!isSpikeTask(p.ledger, id)) throw new Error(`${id} is not a spike; --finding is for spikes. Put notes in orchid stream note <stream> "...".`);
+    if (!text.trim()) throw new Error("--finding needs the finding: what the spike taught, in a sentence or two.");
+    const line = findingLine(id, text);
+    if (t.stream_id) {
+      const notes = streamNotesPath(p.paths.dir, t.stream_id);
+      mkdirSync(path.dirname(notes), { recursive: true });
+      appendFileSync(notes, `- ${new Date().toISOString().slice(0, 10)}: ${line}\n`);
+    }
+    p.ledger.logEvent(SPIKE_FINDING, { task: id, stream: t.stream_id, text: text.replace(/\s+/g, " ").trim() });
+  };
 
   const warn = program.command("warn").description("Warn-mode warnings: each names the file, line, rule and fix; going past one takes a one-line reason.");
   warn

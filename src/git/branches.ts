@@ -287,14 +287,15 @@ function writeArchive(p: BranchPlace, name: string, tip: string, remote: boolean
 /**
  * Archive a branch now and keep it (Not now, #86): its tip is saved as refs/archive/<name>, here
  * and on the remote, and the branch stays where it is. Later tidying treats it like any other
- * idle unmerged branch. Returns the archive ref, or why it could not be written.
+ * idle unmerged branch. `local` keeps the archive here only (a finished spike, src/streams/spike.ts).
+ * Returns the archive ref, or why it could not be written.
  */
-export function archiveBranch(p: BranchPlace, name: string): { ref?: string; tip?: string; problem?: string } {
+export function archiveBranch(p: BranchPlace, name: string, o: { local?: boolean } = {}): { ref?: string; tip?: string; problem?: string } {
   const local = sha(p.root, `refs/heads/${name}`);
   const tracked = hasRemote(p) ? sha(p.root, `refs/remotes/${p.remote}/${name}`) : undefined;
   const tip = local ?? tracked;
   if (!tip) return { problem: `${name} does not exist here` };
-  const r = writeArchive(p, name, tip, hasRemote(p));
+  const r = writeArchive(p, name, tip, !o.local && hasRemote(p));
   return r.ok ? { ref: r.ref, tip } : { tip, problem: r.problem };
 }
 
