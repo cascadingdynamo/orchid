@@ -7,9 +7,9 @@ areas: all
 # 2026-12-08: Incremental pre-v1 releases
 
 The roadmap said "keep the order: earlier phases unblock later ones", and CLAUDE.md said to work
-"phase by phase". Both read as gates: a phase had to finish before the next one started, and a
-release waited for a phase to end. Independent work sat idle behind unrelated tasks, and verified
-fixes on main waited for a version.
+"phase by phase". Both could be read as gates: a phase finishing before the next one starts, and
+a release waiting for a phase to end. Read that way, independent work could wait behind unrelated
+tasks, and verified fixes on main could wait for a version.
 
 Decision (owner, 2026-12-08):
 
@@ -17,8 +17,8 @@ Decision (owner, 2026-12-08):
   lands, through the usual `release/<tag>` PR.
 - **Independent work runs in parallel.** A task waits only for the work it depends on. The phase
   order in ROADMAP.md shows those dependencies; it is not a gate.
-- **No artificial serialization or idling for a version.** Work is never held back, and slots are
-  never left empty, to line up a release.
+- **No artificial serialization or idling for a version.** Work is never held back, and no slot is
+  left idle, to line up a release.
 - **v1.0.0 needs the owner's OK.** It comes after the roadmap is done and every open bug issue is
   resolved.
 
