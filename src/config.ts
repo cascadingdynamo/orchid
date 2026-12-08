@@ -236,7 +236,9 @@ export interface OrchidConfig {
   };
   /**
    * Programs a session may run with Bash while it is using a skill (up to 10 minutes after the
-   * Skill call), on top of its role's list. Projects add the commands their own skills run.
+   * Skill call), on top of its role's list. Projects add the commands their own skills run. A
+   * listed program runs with any arguments, so a read-only program (ls, grep, find...) belongs
+   * here only if a skill needs arguments the read-only check refuses.
    */
   skillBash: string[];
   /** Code health: budgets per metric, and ratchets for code already outside them (src/maintenance/health.ts). */
@@ -323,7 +325,9 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   hookCommand: "orchid",
   boundaryMinFraction: 0.15,
   orchestratorBash: ["git"],
-  workerBash: ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make", "ls", "cat"],
+  // No read-only program (ls, cat, grep, find...) in these lists: every agent already runs them with
+  // safe arguments, and a listed program runs with any arguments, which drops that check (#279).
+  workerBash: ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make"],
   allowedTools: [],
   allowApiBilling: false,
   apiBudget: { monthlyUsd: 0 },
@@ -333,7 +337,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   checks: DEFAULT_CHECKS,
   pools: { test: 2, heavy: 1 },
   updates: { pluginReload: "idle" },
-  skillBash: ["node", "npx", "python3", "python", "ls", "cat", "head", "tail", "wc", "jq", "grep", "find"],
+  skillBash: ["node", "npx", "python3", "python"],
   requiredPlugins: [],
   attribution: DEFAULT_ATTRIBUTION,
   discord: { showAgentImages: true },
