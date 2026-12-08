@@ -10,7 +10,7 @@ import { releaseConfig, type ReleaseConfig } from "../../src/release/config.js";
 import { approvedProposals, completeMilestones, proposals, proposeReleases } from "../../src/release/propose.js";
 import { FakeReleasePublisher } from "../../src/release/publisher.js";
 import { changelogVersion, checkVersioning, insertChangelog, planRelease, runRelease } from "../../src/release/release.js";
-import { realShell } from "../../src/update/update.js";
+import { realShell, type Shell } from "../../src/update/update.js";
 import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 import { recordLanding } from "../../src/streams/work-state.js";
 
@@ -298,6 +298,17 @@ describe("checks in a release tree, never in the checkout", () => {
     expect(readFileSync(path.join(r, "README.md"), "utf8")).toBe("test\n");
     expect(git(r, "show", "--name-only", "--format=", "HEAD").split("\n").sort()).toEqual(["CHANGELOG.md", "package.json"]);
     expect(git(r, "rev-parse", "HEAD^")).toBe(head);
+  });
+
+  it("puts the checkout back when committing the release fails, so no half-written version is left", async () => {
+    const r = project();
+    const head = git(r, "rev-parse", "HEAD");
+    // The commit in the checkout fails: the version files and changelog are written and staged by then.
+    const noCommit: Shell = { run: (cmd, args, cwd, env) => (cmd === "git" && args[0] === "commit" && cwd === r ? { code: 1, stdout: "", stderr: "fatal: disk full" } : realShell.run(cmd, args, cwd, env)) };
+    await expect(release(r, { checks: [isBumped] }, { shell: noCommit })).rejects.toThrow(/git commit .* failed: fatal: disk full/);
+    untouched(r, head);
+    expect(git(r, "status", "--porcelain", "--untracked-files=all")).toBe("");
+    expect(git(r, "tag", "--list")).toBe("v0.1.0");
   });
 
   it("without installed packages, runs the setup commands in the release tree first", async () => {
