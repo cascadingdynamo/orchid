@@ -93,3 +93,22 @@ describe("orchid doctor's login check", () => {
     expect(seen[0]).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
   });
 });
+
+describe("orchid doctor and worktreeSetup (#44)", () => {
+  const setupCheck = (config: object, lockfile?: string) => {
+    const repo = repoWithConfig(config);
+    if (lockfile) writeFileSync(path.join(repo, lockfile), "{}\n");
+    return runDoctor({ root: repo, env: env(), shell: fakeShell(), home: tempDir() }).find((c) => c.name === "Worktree setup");
+  };
+
+  it("suggests the lockfile's install when the key is unset", () => {
+    expect(setupCheck({}, "package-lock.json")).toMatchObject({ level: "warn", detail: expect.stringContaining("package-lock.json"), fix: expect.stringContaining('"worktreeSetup": ["npm ci"]') });
+    expect(setupCheck({}, "pnpm-lock.yaml")?.fix).toContain('"worktreeSetup": ["pnpm install --frozen-lockfile"]');
+  });
+
+  it("stays quiet without a lockfile, and when the owner set the key, even to []", () => {
+    expect(setupCheck({})).toBeUndefined();
+    expect(setupCheck({ worktreeSetup: [] }, "package-lock.json")).toBeUndefined();
+    expect(setupCheck({ worktreeSetup: ["npm ci"] }, "package-lock.json")).toMatchObject({ level: "ok", detail: expect.stringContaining("npm ci") });
+  });
+});

@@ -10,7 +10,8 @@ is not a repository yet, setup offers to run `git init` and make a first commit,
 accepts. It never sets your git name or email; if git has none, it tells you the command to run.
 `orchid doctor` links the git installer for your platform when git is missing, and checks
 the Claude login with `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` removed, so it reports the
-subscription login Orchid's sessions use, not an API key. GitHub is
+subscription login Orchid's sessions use, not an API key. When the project has a lockfile but
+no `worktreeSetup`, doctor warns and names the line to add ([Fresh stream worktrees](worktrees.md)). GitHub is
 optional: without it the issue sync and PR links are off and everything else works.
 
 Setup asks two questions about credit lines, with yes recommended: keep Claude Code's lines

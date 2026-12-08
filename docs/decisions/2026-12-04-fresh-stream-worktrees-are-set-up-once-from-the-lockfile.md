@@ -77,3 +77,4 @@ suggesting `worktreeSetup` for an existing project that has a lockfile but no ke
 ## Amendments
 
 - 2026-12-05: The heartbeat is also renewed every minute while a command runs, so one long npm ci after a slot wait cannot age out a healthy claim. A setup record that does not parse counts as absent: the run says so, logs worktree.setup_unreadable, and sets the worktree up again.
+- 2026-12-07: `orchid doctor` now warns ("Worktree setup") when a lockfile is present and `worktreeSetup` is absent from the config, with the line to add; a key set to `[]` counts as the owner's choice and gets no line (#44).

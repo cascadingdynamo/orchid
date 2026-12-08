@@ -9,6 +9,7 @@ import { authProblem, parseAuthStatus } from "../supervisor/auth.js";
 import type { Shell } from "../update/update.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile } from "./env.js";
+import { lockfileIn } from "./lockfile.js";
 import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 
 /** Where to get git, by platform. */
@@ -186,6 +187,8 @@ export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
       : { name: "Attribution", level: "ok", detail: `Claude Code's credit lines ${config.attribution.claude ? "on" : "off"}, "via Orchid" ${config.attribution.orchid ? "on" : "off"}` },
   );
 
+  out.push(...worktreeSetupCheck(root, config));
+
   const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings.includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
   out.push(
     report.missing.length
@@ -193,6 +196,18 @@ export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
       : { name: "Plugins", level: "ok", detail: `${report.plugins.length} plugin(s), ${report.skills.length} skill(s)` },
   );
   return out;
+}
+
+/**
+ * Projects set up before `worktreeSetup` existed have a lockfile but no key, so their stream
+ * worktrees start without packages (BUG-1). A key the owner set, even to [], is their choice.
+ */
+function worktreeSetupCheck(root: string, config: OrchidConfig): Check[] {
+  if (config.worktreeSetup.length) return [{ name: "Worktree setup", level: "ok", detail: `new stream worktrees run ${config.worktreeSetup.join(", ")}` }];
+  const lock = lockfileIn(root);
+  const raw = JSON.parse(readFileSync(path.join(root, CONFIG_FILE), "utf8")) as Record<string, unknown>;
+  if (!lock || "worktreeSetup" in raw) return [];
+  return [{ name: "Worktree setup", level: "warn", detail: `${lock.file} is here but worktreeSetup is not set, so new stream worktrees start without packages`, fix: `Add "worktreeSetup": ["${lock.command}"] to ${CONFIG_FILE}.` }];
 }
 
 export function runDoctor(o: DoctorOptions): Check[] {
