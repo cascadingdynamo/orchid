@@ -103,7 +103,8 @@ const SORT_OPTIONS = {
         "--ignore-nonprinting", "--month-sort", "--numeric-sort", "--random-sort", "--reverse", "--version-sort", "--check",
         "--merge", "--stable", "--unique", "--zero-terminated", "--debug", "--help", "--version",
     ],
-    longValued: ["--key", "--field-separator", "--buffer-size", "--parallel", "--sort", "--random-source", "--files0-from"],
+    // Not --files0-from: it reads the names of the files to sort from a file Orchid does not see (#226).
+    longValued: ["--key", "--field-separator", "--buffer-size", "--parallel", "--sort", "--random-source"],
 };
 const sortCheck = (args) => ("unknown" in parseOptions(args, SORT_OPTIONS) ? SORT_ADVICE : undefined);
 const UNIQ_OPTIONS = {
@@ -121,47 +122,89 @@ const uniqCheck = (args) => {
     return parsed.positional.length > 1 ? "Give uniq one input at most; it writes to a second name." : undefined;
 };
 const FIND_ADVICE = "Use find only to list, without -exec, -ok, -delete or -fprint; read what it finds with the Read tool, and remove files with `orchid archive <paths> --reason \"...\"`.";
+/** Whether `args` make a program with `r` recurse. */
+export function recurses(args, r) {
+    if (r === "never")
+        return false;
+    if (r === "always")
+        return true;
+    const end = args.indexOf("--");
+    const opts = end < 0 ? args : args.slice(0, end);
+    return opts.some((a, i) => {
+        if (/^-[^-]/.test(a) && [...a.slice(1)].some((c) => r.short.includes(c)))
+            return true;
+        if (a.startsWith("--")) {
+            const [name, value] = a.split(/=(.*)/s);
+            if (name.length >= 3 && r.long.some((l) => (l.includes("=") ? `${name}=${value}` === l : l.startsWith(name))))
+                return true;
+        }
+        return (r.pairs ?? []).some(([o, v]) => a === o && opts[i + 1] === v);
+    });
+}
+/**
+ * GNU's `--files0-from=F` reads the names of the files to read from F, a file Orchid does not see,
+ * so the credential check cannot judge them: refused, in any prefix GNU accepts (`--files0`, `--f`).
+ */
+function refuseFiles0(program) {
+    return (args) => {
+        for (const a of args) {
+            if (a === "--")
+                break;
+            const name = a.split("=")[0];
+            if (a.startsWith("--") && name.length >= 3 && "--files0-from".startsWith(name))
+                return `Run ${program} on the files themselves, not --files0-from: Orchid cannot see which files a list names.`;
+        }
+        return undefined;
+    };
+}
+const GREP = { check: anyArgs, recurses: { short: "rR", long: ["--recursive", "--dereference-recursive", "--directories=recurse"], pairs: [["-d", "recurse"], ["--directories", "recurse"]] } };
+/**
+ * Every read-only program. Each says whether it recurses (`recurses`), so a new one cannot be added
+ * without that answer; test/authority/protected-paths.test.ts refuses each recursing one over the
+ * home folder.
+ */
 export const READ_ONLY = {
-    cat: anyArgs,
-    head: anyArgs,
-    tail: anyArgs,
-    wc: anyArgs,
-    ls: anyArgs,
-    grep: anyArgs,
-    egrep: anyArgs,
-    fgrep: anyArgs,
+    cat: { check: anyArgs, recurses: "never" },
+    head: { check: anyArgs, recurses: "never" },
+    tail: { check: anyArgs, recurses: "never" },
+    wc: { check: refuseFiles0("wc"), recurses: "never" },
+    ls: { check: anyArgs, recurses: { short: "R", long: ["--recursive"] } },
+    grep: GREP,
+    egrep: GREP,
+    fgrep: GREP,
     // --pre runs a program on every file it searches, and --hostname-bin runs a program to
     // name the host for hyperlinks. rg does not accept abbreviated long options.
-    rg: refuseFlags(["--pre", "--hostname-bin"], "Run rg without --pre or --hostname-bin."),
-    find: refuseFlags(["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"], FIND_ADVICE),
-    diff: anyArgs,
-    cmp: anyArgs,
-    comm: anyArgs,
-    jq: anyArgs,
-    sort: sortCheck,
-    uniq: uniqCheck,
-    sed: sedCheck,
-    cut: anyArgs,
-    tr: anyArgs,
-    nl: anyArgs,
-    column: anyArgs,
-    stat: anyArgs,
-    du: anyArgs,
-    df: anyArgs,
-    realpath: anyArgs,
-    readlink: anyArgs,
-    basename: anyArgs,
-    dirname: anyArgs,
-    pwd: anyArgs,
-    which: anyArgs,
-    echo: anyArgs,
-    printf: refuseFlags(["-v"], "Run printf without -v."),
-    true: anyArgs,
+    rg: { check: refuseFlags(["--pre", "--hostname-bin"], "Run rg without --pre or --hostname-bin."), recurses: "always" },
+    find: { check: refuseFlags(["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"], FIND_ADVICE), recurses: "always" },
+    // diff -r compares two folders file by file and prints what differs: their contents.
+    diff: { check: anyArgs, recurses: { short: "r", long: ["--recursive"] } },
+    cmp: { check: anyArgs, recurses: "never" },
+    comm: { check: anyArgs, recurses: "never" },
+    jq: { check: anyArgs, recurses: "never" },
+    sort: { check: sortCheck, recurses: "never" },
+    uniq: { check: uniqCheck, recurses: "never" },
+    sed: { check: sedCheck, recurses: "never" },
+    cut: { check: anyArgs, recurses: "never" },
+    tr: { check: anyArgs, recurses: "never" },
+    nl: { check: anyArgs, recurses: "never" },
+    column: { check: anyArgs, recurses: "never" },
+    stat: { check: anyArgs, recurses: "never" },
+    du: { check: refuseFiles0("du"), recurses: "always" },
+    df: { check: anyArgs, recurses: "never" },
+    realpath: { check: anyArgs, recurses: "never" },
+    readlink: { check: anyArgs, recurses: "never" },
+    basename: { check: anyArgs, recurses: "never" },
+    dirname: { check: anyArgs, recurses: "never" },
+    pwd: { check: anyArgs, recurses: "never" },
+    which: { check: anyArgs, recurses: "never" },
+    echo: { check: anyArgs, recurses: "never" },
+    printf: { check: refuseFlags(["-v"], "Run printf without -v."), recurses: "never" },
+    true: { check: anyArgs, recurses: "never" },
 };
 export const READ_ONLY_NAMES = Object.keys(READ_ONLY);
 /** Undefined when `words` is a read-only program with safe arguments; else why not, or null when it is no read-only program. */
 export function readOnlyProblem(words) {
-    const check = Object.hasOwn(READ_ONLY, words[0] ?? "") ? READ_ONLY[words[0]] : undefined;
+    const check = Object.hasOwn(READ_ONLY, words[0] ?? "") ? READ_ONLY[words[0]].check : undefined;
     if (!check)
         return null;
     return check(words.slice(1));
