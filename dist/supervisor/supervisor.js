@@ -257,7 +257,7 @@ export class Supervisor {
             this.remindOpenQuestions();
             pending.push(this.healStreams(), this.reloadPluginIfChanged());
             return pending;
-        }, this.options.idleCheckMs ?? 60_000, { live });
+        }, this.options.idleCheckMs ?? 60_000, { live, onError: (err) => this.timerFailed("idle", err) });
         // Timed snapshots of agents' worktrees, between the ones taken before each command (src/backup).
         this.backupTimer = everyTick("supervisor backup", () => {
             // Paused: nothing runs on a timer (#120).
@@ -271,7 +271,7 @@ export class Supervisor {
                     throw err;
                 this.alertOnce("backup-timer", `Orchid's timed snapshot failed: ${err.message}`);
             }
-        }, this.options.config.backups.intervalMinutes * 60_000, { live });
+        }, this.options.config.backups.intervalMinutes * 60_000, { live, onError: (err) => this.timerFailed("backup", err) });
         // Healing and answer relays look only at events from now on, not at an old ledger's history.
         if (this.ledger.getSetting("heal.lastEvent") === undefined) {
             const row = this.ledger.db.prepare("SELECT MAX(id) AS id FROM events").get();
@@ -1120,7 +1120,7 @@ export class Supervisor {
         // A stopped supervisor starts no timer: a late event must not outlive stop() (#178).
         if (this._state === "stopped")
             return;
-        this.limitTimer = everyTick("supervisor limit", () => this.checkLimit(), this.options.limitCheckMs ?? 60_000, { live: () => this.ledger.isOpen });
+        this.limitTimer = everyTick("supervisor limit", () => this.checkLimit(), this.options.limitCheckMs ?? 60_000, { live: () => this.ledger.isOpen, onError: (err) => this.timerFailed("limit", err) });
     }
     stopLimitTimer() {
         this.limitTimer?.stop();
@@ -1301,6 +1301,10 @@ export class Supervisor {
             await this.interruptTurn(this.session);
         for (const m of messages)
             this.sendFromHuman(m);
+    }
+    /** A timer's failure that is not a closed ledger: alerted once per timer; the timer keeps running. */
+    timerFailed(timer, err) {
+        this.alertOnce(`${timer}-timer`, `Orchid's ${timer} timer failed and keeps running: ${err instanceof Error ? err.message : String(err)}`);
     }
     /** Clear every recurring timer; stop() calls it first, before anyone closes the ledger. */
     stopTimers() {

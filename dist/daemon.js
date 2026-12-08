@@ -83,6 +83,8 @@ export async function startDaemon(options) {
     const timers = [];
     let stopping = false;
     const live = () => !stopping;
+    /** A timer's failure that is not a closed ledger: logged, and the timer keeps running. */
+    const onError = (label) => (err) => log(`${label} failed: ${err instanceof Error ? err.message : String(err)}`);
     /** Log a line and leave it as the actor's trace (src/actors/registry.ts). */
     const act = (r, name, line, o) => {
         log(`[${r.entry.name}] ${line}`);
@@ -165,7 +167,7 @@ export async function startDaemon(options) {
             };
             checks.push(check);
             if ((options.watchMs ?? 3000) > 0) {
-                timers.push(everyTick("daemon owner watch", check, options.watchMs ?? 3000, { live: () => live() && project.ledger.isOpen }));
+                timers.push(everyTick("daemon owner watch", check, options.watchMs ?? 3000, { live: () => live() && project.ledger.isOpen, onError: onError("daemon owner watch") }));
             }
         }
         if (supervisor) {
@@ -233,7 +235,7 @@ export async function startDaemon(options) {
                     busy = false;
                 }
             };
-            timers.push(everyTick("daemon issue sync", () => sync(), (config.github.syncMinutes ?? 5) * 60_000, { live: () => live() && project.ledger.isOpen }));
+            timers.push(everyTick("daemon issue sync", () => sync(), (config.github.syncMinutes ?? 5) * 60_000, { live: () => live() && project.ledger.isOpen, onError: onError("daemon issue sync") }));
             void sync();
         }
         running.push({ entry, project, supervisor, bot, syncIssues: sync, watch, agents });
@@ -300,7 +302,7 @@ export async function startDaemon(options) {
         writeUpdateState({ ...state, status: "ready", projects: running.map((r) => r.project.paths.root), announced: false }, env);
         options.onRestart();
     };
-    timers.push(everyTick("daemon update check", () => checkUpdate().catch((err) => log(`update check failed: ${err.message}`)), options.updateCheckMs ?? 30_000, { live }));
+    timers.push(everyTick("daemon update check", () => checkUpdate().catch((err) => log(`update check failed: ${err.message}`)), options.updateCheckMs ?? 30_000, { live, onError: onError("daemon update check") }));
     void checkUpdate();
     // The weekly health sweep: notes in a weekly report, and inbox tasks only for bugs that keep coming back.
     const sweep = (now = Date.now()) => {
@@ -437,7 +439,7 @@ export async function startDaemon(options) {
         idleTrigger();
     };
     every5();
-    timers.push(everyTick("daemon claims", every5, 5 * 60_000, { live }));
+    timers.push(everyTick("daemon claims", every5, 5 * 60_000, { live, onError: onError("daemon claims") }));
     // New Orchid releases: a confirm question, never an automatic update.
     const offerUpdates = (now = Date.now()) => {
         const first = running[0];
@@ -615,7 +617,7 @@ export async function startDaemon(options) {
             landing = false;
         }
     };
-    timers.push(everyTick("daemon landing", () => land(), 5 * 60_000, { live }));
+    timers.push(everyTick("daemon landing", () => land(), 5 * 60_000, { live, onError: onError("daemon landing") }));
     // Branch upkeep, once a day where branches.cleanup is on.
     const tidy = async (now = Date.now()) => {
         for (const r of running) {
@@ -645,7 +647,7 @@ export async function startDaemon(options) {
     timers.push(everyTick("daemon schedules", () => {
         schedules();
         approvals();
-    }, 60_000, { live }));
+    }, 60_000, { live, onError: onError("daemon schedules") }));
     if (options.checkUpdates)
         offerUpdates();
     timers.push(everyTick("daemon sweep", () => {
@@ -653,7 +655,7 @@ export async function startDaemon(options) {
             offerUpdates();
         sweep();
         return [tidy(), releases()];
-    }, 3_600_000, { live }));
+    }, 3_600_000, { live, onError: onError("daemon sweep") }));
     return {
         projects: running,
         checkUpdate,
