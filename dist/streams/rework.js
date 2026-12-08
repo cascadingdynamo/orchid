@@ -1,6 +1,6 @@
 import { spawnGit } from "../git/daemon-git.js";
 const SUBJECT = /^(fixup!|squash!|amend!)/i;
-const REVIEW_FIX = /\b(fix(es|ed)?|address(es|ed)?)\b[^\n]*\breview\b|\breview[- ]fix(es)?\b/i;
+const REVIEW_FIX = /\b(fix(es|ed|ing)?|address(es|ed|ing)?)\b[^\n]*\breview(er)?(['’]s)? (comments?|feedback|findings?)\b/i;
 function git(cwd, args) {
     const r = spawnGit(["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
     return r.status === 0 ? r.stdout : undefined;
@@ -86,12 +86,12 @@ export function reworkRatio(ledger, stream) {
 export function landedOutcomes(ledger, stream) {
     // Post-merge findings are REV-<stream>-<n> (blind-review.ts); a revert is the stream <stream>-revert (revert.ts).
     const foundAfterLanding = ledger.listTasks().filter((t) => t.id.startsWith(`REV-${stream}-`)).length;
-    return { foundAfterLanding, reverted: !!ledger.getStream(`${stream.slice(0, 25)}-revert`) };
+    const reverted = !!ledger.getStream(`${stream.slice(0, 25)}-revert`);
+    return { landed: reverted || ledger.getStream(stream)?.status === "merged", foundAfterLanding, reverted };
 }
-/** One short line for the owner's status page: "rework 2 of 5 · 1 found after landing · not reverted". */
+/** One short line for the owner in `orchid status` once the stream has landed: "rework 2 of 5 · 1 found after landing · not reverted"; empty before. */
 export function reworkLine(r, outcomes) {
-    if (!r?.total)
+    if (!r?.total || !outcomes.landed)
         return "";
-    const after = outcomes ? ` · ${outcomes.foundAfterLanding} found after landing · ${outcomes.reverted ? "reverted" : "not reverted"}` : "";
-    return `rework ${r.rework} of ${r.total}${after}`;
+    return `rework ${r.rework} of ${r.total} · ${outcomes.foundAfterLanding} found after landing · ${outcomes.reverted ? "reverted" : "not reverted"}`;
 }

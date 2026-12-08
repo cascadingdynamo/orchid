@@ -172,17 +172,16 @@ export function maintenanceShare(ledger, config, now = Date.now()) {
         const r = shareIn(ledger, now - (k + 1) * w, now - k * w);
         return r.hours > 0 ? r.used : null;
     });
-    return { used: current.used, limit: config.maintenance.share, hours: current.hours, earlier, for: current.for, windowDays: config.maintenance.windowDays };
+    return { used: current.used, hours: current.hours, earlier, for: current.for, windowDays: config.maintenance.windowDays };
 }
 /** The upkeep share as one line, for `orchid next` and the weekly report. */
 export function formatShare(s) {
     const pct = (n) => `${Math.round(n * 100)}%`;
-    const limit = s.limit > 0 ? (s.used > s.limit ? `; over your limit of ${pct(s.limit)}` : `; your limit ${pct(s.limit)}`) : "";
     const shown = s.earlier;
     const trend = shown.some((x) => x !== null) ? ` (earlier ${s.windowDays === 7 ? "weeks" : `${s.windowDays}-day windows`}, oldest first: ${shown.map((x) => (x === null ? "-" : pct(x))).join(", ")})` : "";
     const names = s.for;
     const what = names.length ? `, for: ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}` : "";
-    return `Upkeep share: ${pct(s.used)} of ${Math.round(s.hours)} stream-hour(s) in maintenance streams${trend}${what}${limit}. Information only: it never reorders or blocks work.`;
+    return `Upkeep share: ${pct(s.used)} of ${Math.round(s.hours)} stream-hour(s) in maintenance streams${trend}${what}. Information only: it never reorders or blocks work.`;
 }
 /** Whether the weekly sweep is due (maintenance.sweepDays since the last one; 0 turns it off). */
 export function sweepDue(ledger, config, now = Date.now()) {

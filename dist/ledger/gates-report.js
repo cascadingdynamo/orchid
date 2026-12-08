@@ -1,37 +1,49 @@
 import { gateMode, WARN_BY_DEFAULT } from "../config.js";
 import { ALL, streamMode } from "./modes.js";
-/**
- * Per-gate promotion (research round 2): each gate starts in warn mode, and the report says
- * which ones have been quiet long enough to move to block, and which still fire and why.
- */
+const NEVER_OFFER_WHY = {
+    security: "A security or permission guard",
+    verification: "A required verification",
+};
 /**
  * Each gate the report always lists, with what it guards against, for the quiet-guard review
- * (#103 rule 5). `security`: an authority, permission or merge guard (#110's critical areas). A
- * quiet guard is reviewed with what it protects, never retired for being quiet, and a security
- * guard is never offered for turning off at all: the only question is whether its threat is gone.
+ * (#103 rule 5). A quiet guard is reviewed with what it protects, never retired for being quiet,
+ * and one marked `neverOffer` is never offered for turning off at all: the only question is
+ * whether its threat is gone. Every gate the code names has a row (test/ledger/modes.test.ts).
  */
 export const GATES = {
-    promote: { protects: "work starting on a task the owner never promoted from the inbox", security: true },
+    promote: { protects: "work starting on a task the owner never promoted from the inbox", neverOffer: "security" },
+    approval: { protects: "high-risk plans and planned regressions going ahead without the owner's yes", neverOffer: "security" },
+    editor: { protects: "two agents editing one worktree at once", neverOffer: "security" },
+    review: { protects: "strict or high-risk work landing without a clean adversarial review", neverOffer: "security" },
+    merge_pr: { protects: "a merge while main here holds work the forge's main lacks", neverOffer: "security" },
+    merge_record: { protects: "a stream recorded as merged when its work is not on main", neverOffer: "security" },
+    delete: { protects: "an agent deleting tracked files instead of asking the owner to archive them", neverOffer: "security" },
+    identity: { protects: "new assets or design tokens in shared areas with no search note, and UI changes with no look test or screenshots", neverOffer: "security" },
+    selfcheck: { protects: "work called done before each Done when line is mapped to a test", neverOffer: "verification" },
+    close_verify: { protects: "an issue closed with points the verifier has not checked", neverOffer: "verification" },
+    evidence: { protects: "work called done without a passing test run on its final commit", neverOffer: "verification" },
+    repro: { protects: "a bug reported without a reproduced failure", neverOffer: "verification" },
     docs: { protects: "code changing while the docs that describe it go stale" },
+    doc_read: { protects: "an agent reading a whole long doc instead of the section it needs" },
     plan: { protects: "work starting without a plan (scope, risk, test plan, files)" },
-    approval: { protects: "high-risk plans and planned regressions going ahead without the owner's yes", security: true },
+    spec: { protects: "a feature or foundation task starting without a spec" },
+    acceptance: { protects: "a spec's acceptance criteria with no test that names them" },
     order: { protects: "tasks skipping stages, such as being verified before they were worked on" },
     deps: { protects: "a task starting before the tasks it depends on are done" },
-    evidence: { protects: "work called done without a passing test run on its final commit" },
     regression: { protects: "a bug's fix landing without a test that would catch it coming back" },
     unwrapped_run: { protects: "test runs outside the queue, which leave no proof and overload the machine" },
-    editor: { protects: "two agents editing one worktree at once", security: true },
     slots: { protects: "more streams open than the slot budget allows" },
     reuse: { protects: "a new component written without searching for an existing one" },
     patterns: { protects: "code that breaks a pattern rule the project set" },
     duplicates: { protects: "near-copies of code that already exists" },
     boundaries: { protects: "imports across module boundaries the project set" },
+    modularity: { protects: "files and functions growing past the project's size limits" },
+    comments: { protects: "code drowned in comments that restate it" },
+    attribution: { protects: "a PR description carrying credit lines the project's attribution settings turned off" },
     pr_links: { protects: "a stream PR that doesn't link its tasks' issues" },
-    review: { protects: "strict or high-risk work landing without a clean adversarial review", security: true },
     ratchet: { protects: "code health numbers getting worse with no reason or plan" },
+    ratchet_vanity: { protects: "vanity health numbers (counts that don't change behaviour) getting worse" },
     redo_better: { protects: "a plan that never asks what would be better redone" },
-    merge_pr: { protects: "a merge while main here holds work the forge's main lacks", security: true },
-    merge_record: { protects: "a stream recorded as merged when its work is not on main", security: true },
 };
 /** The gate an event belongs to. Older events carry no `gate` field; infer it from their shape. */
 export function eventGate(e) {
@@ -40,6 +52,9 @@ export function eventGate(e) {
         return p.gate;
     if (p.rule === "unwrapped_run")
         return "unwrapped_run";
+    // The file-deletion guard logs its refusals as guard.denied with rule "delete".
+    if (p.rule === "delete")
+        return "delete";
     if (p.rule === "search_before_create")
         return "reuse";
     if (p.lane !== undefined && p.stream !== undefined)
@@ -72,6 +87,8 @@ function what(e, taskIds) {
 export function gatesReport(ledger, config, days, now = Date.now()) {
     const since = now - days * 86_400_000;
     const ever = ["gate.would_block", "gate.blocked", "gate.forced"].map((kind) => ledger.listEvents({ kind, limit: 100_000 }));
+    // The file-deletion guard's refusals count as the delete gate's (a readout only).
+    ever[1].push(...ledger.listEvents({ kind: "guard.denied", limit: 100_000 }).filter((e) => e.payload.rule === "delete"));
     const [would, blocked, forced] = ever.map((list) => list.filter((e) => Date.parse(e.ts) >= since));
     const lastEver = new Map();
     for (const e of ever.flat()) {
@@ -109,21 +126,21 @@ export function gatesReport(ledger, config, days, now = Date.now()) {
                         ? `quiet for ${days} days; it warns by default, a mechanism that informs, so it is not suggested for block (#140)`
                         : `ready for block: nothing would have been refused in ${days} days (set "gates": { "${gate}": "block" })`
                     : `keep warning: block mode would have refused ${w.length} time${w.length === 1 ? "" : "s"}`;
-        const { protects = "", security = false } = GATES[gate] ?? {};
+        const { protects = "", neverOffer } = GATES[gate] ?? {};
         const last = lastEver.get(gate);
         const quiet = w.length + b.length + f.length === 0 && (mode === "block" || mode === "strict");
         const review = quiet
             ? `Quiet: guards against ${protects || "what its rule names"}; ${last ? `last caught something ${last.slice(0, 10)}` : "has never caught anything"}. ` +
-                (security ? "A security or permission guard: it stays, and the only question is whether that threat is gone." : "Is that threat still there? Turning it off is your call, one gate at a time.")
+                (neverOffer ? `${NEVER_OFFER_WHY[neverOffer]}: it stays, and the only question is whether that threat is gone.` : "Is that threat still there? Turning it off is your call, one gate at a time.")
             : undefined;
-        rows.push({ gate, mode, wouldBlock: w.length, blocked: b.length, forced: f.length, top, last, advice, protects, security, ...(review ? { review } : {}) });
+        rows.push({ gate, mode, wouldBlock: w.length, blocked: b.length, forced: f.length, top, last, advice, protects, ...(neverOffer ? { neverOffer } : {}), ...(review ? { review } : {}) });
     }
     return rows.sort((a, c) => c.wouldBlock + c.blocked - (a.wouldBlock + a.blocked) || a.gate.localeCompare(c.gate));
 }
 /** The gates lines of the owner's weekly review slot: gates ready for block, and quiet guards to review (#103 rule 5). */
 export function reviewSlotLines(rows) {
     const ready = rows.filter((g) => g.advice.startsWith("ready for block")).map((g) => g.gate);
-    const quiet = rows.filter((g) => g.review).map((g) => (g.security ? `${g.gate} (security)` : g.gate));
+    const quiet = rows.filter((g) => g.review).map((g) => (g.neverOffer ? `${g.gate} (${g.neverOffer})` : g.gate));
     return [
         ready.length ? `Gates ready for block: ${ready.join(", ")} (orchid gates report).` : "",
         quiet.length ? `Quiet guards to review with what they protect (orchid gates report): ${quiet.join(", ")}.` : "",
