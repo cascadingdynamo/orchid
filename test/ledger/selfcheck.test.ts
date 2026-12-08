@@ -97,6 +97,27 @@ describe("the done self-check", () => {
     expect(covers("rejects strings", "it rejects strings")).toBe(true);
   });
 
+  it("negation parity is checked before the copied-line shortcut, in both directions (#191)", () => {
+    const covers = (line: string, entry: string) => selfCheckProblems(parseSelfCheck(`## Done when\n- ${entry} => t1\n## Failure modes\n- none credible: tiny\n`), [line], []).length === 0;
+    // The entry holds the line word for word, but its negation turns the claim around.
+    expect(covers("deletes an unmerged branch", "never deletes an unmerged branch")).toBe(false);
+    expect(covers("shows the warning", "does not show the warning")).toBe(false);
+    expect(covers("shows the warning", "no, shows the warning")).toBe(false);
+    expect(covers("pushes the branch", "pushes the branch without checks")).toBe(false);
+    expect(covers("stops the agent", "don't stop the agent")).toBe(false);
+    expect(covers("deletes", "never deletes")).toBe(false);
+    // And the other way: the line's negation must be in the entry.
+    expect(covers("never deletes an unmerged branch", "deletes an unmerged branch")).toBe(false);
+    expect(covers("does not show the warning", "shows the warning")).toBe(false);
+    expect(covers("no warning", "warning")).toBe(false);
+    expect(covers("ships without checks", "ships checks")).toBe(false);
+    expect(covers("don't stop the agent", "stop the agent")).toBe(false);
+    // Matching negations still cover, copied or reworded.
+    expect(covers("never deletes an unmerged branch", "it never deletes an unmerged branch")).toBe(true);
+    expect(covers("don't stop the agent", "do not stop the agent")).toBe(true);
+    expect(covers("ships without checks", "ships without checks, as before")).toBe(true);
+  });
+
   it("the selfcheck command and its doc ask for failures in proportion, not a fixed three (#140)", () => {
     const root = path.resolve(import.meta.dirname, "../..");
     for (const f of ["src/cli/honesty.ts", "docs/guide/commands.md"]) {
