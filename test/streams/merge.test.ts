@@ -18,7 +18,7 @@ import { blindBrief, blindReview, claimReviewerSession, finishBlindReview, pendi
 import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { loadConfig } from "../../src/config.js";
-import { dropObject, git, tempDir, tempRepo, testProject } from "../helpers.js";
+import { commitTree, dropObject, git, tempDir, tempRepo, testProject, treeNames, type TreeEntry } from "../helpers.js";
 
 /**
  * Streams land on main only through a PR with green CI (issue #45). Each test runs the real
@@ -653,38 +653,25 @@ describe("protected files on a branch", () => {
   });
 
   describe("reads only the protected paths a branch changes, and reads their names as git writes them (#308)", () => {
-    const branchFrom = (build: (repo: string, base: string) => void) => {
+    // Branches are built with plumbing, so every name lands exactly as written on every host (#317).
+    const branchFrom = (files: (base: string) => Record<string, TreeEntry>) => {
       const repo = tempRepo();
-      writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n\n<!-- orchid:purpose -->\nThe owner's purpose.\n<!-- /orchid:purpose -->\n");
-      git(repo, "add", ".");
-      git(repo, "commit", "-q", "-m", "docs: roadmap");
-      const base = git(repo, "rev-parse", "HEAD");
-      git(repo, "checkout", "-q", "-b", "b");
-      build(repo, base);
-      git(repo, "commit", "-q", "--allow-empty", "-m", "change");
-      return { repo, base, head: git(repo, "rev-parse", "HEAD") };
-    };
-    const put = (repo: string, file: string, text: string | Buffer) => {
-      mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
-      writeFileSync(path.join(repo, file), text);
-      git(repo, "add", "-f", "--", file);
+      const base = commitTree(repo, { "ROADMAP.md": "# Roadmap\n\n<!-- orchid:purpose -->\nThe owner's purpose.\n<!-- /orchid:purpose -->\n" }, { message: "docs: roadmap" });
+      return { repo, base, head: commitTree(repo, files(base), { parent: base, ref: "refs/heads/b", message: "change" }) };
     };
 
     it("lets an unprotected submodule bump through", () => {
-      const { repo, base, head } = branchFrom((r, b) => git(r, "update-index", "--add", "--cacheinfo", `160000,${b},vendor/lib`));
+      const { repo, base, head } = branchFrom((b) => ({ "vendor/lib": { gitlink: b } }));
       expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "" });
     });
 
     it("lets an unprotected file over 64 MB through", () => {
-      const { repo, base, head } = branchFrom((r) => put(r, "assets.bin", Buffer.alloc(65 * 1024 * 1024, 1)));
+      const { repo, base, head } = branchFrom(() => ({ "assets.bin": Buffer.alloc(65 * 1024 * 1024, 1) }));
       expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "" });
     });
 
     it("holds a submodule link put at ROADMAP.md, saying it is no longer a regular file", () => {
-      const { repo, base, head } = branchFrom((r, b) => {
-        git(r, "rm", "-q", "--cached", "ROADMAP.md");
-        git(r, "update-index", "--add", "--cacheinfo", `160000,${b},ROADMAP.md`);
-      });
+      const { repo, base, head } = branchFrom((b) => ({ "ROADMAP.md": { gitlink: b } }));
       const found = protectedFilesChanged(repo, DEFAULT_CONFIG, head, base);
       expect(found.problem).toBeUndefined();
       expect(found.files).toEqual([{ path: "ROADMAP.md", why: "ROADMAP.md is no longer a regular file: on the branch it is a submodule link." }]);
@@ -692,12 +679,12 @@ describe("protected files on a branch", () => {
     });
 
     it("holds a symlink put at a protected file the base doesn't have", () => {
-      const { repo, base, head } = branchFrom((r) => git(r, "update-index", "--add", "--cacheinfo", `120000,${git(r, "hash-object", "-w", "--stdin")},.claude/settings.json`));
+      const { repo, base, head } = branchFrom(() => ({ ".claude/settings.json": { symlink: "" } }));
       expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).files).toEqual([{ path: ".claude/settings.json", why: ".claude/settings.json is not a regular file: on the branch it is a symlink." }]);
     });
 
     it("says a protected file over 64 MB is too big to read, with advice that is not a fetch", () => {
-      const { repo, base, head } = branchFrom((r) => put(r, "ROADMAP.md", Buffer.alloc(65 * 1024 * 1024, 0x61)));
+      const { repo, base, head } = branchFrom(() => ({ "ROADMAP.md": Buffer.alloc(65 * 1024 * 1024, 0x61) }));
       const found = protectedFilesChanged(repo, DEFAULT_CONFIG, head, base);
       expect(found.problem).toBe(`ROADMAP.md at ${head.slice(0, 7)} is larger than Orchid reads (64 MB)`);
       expect(found.fix).not.toBe(REFETCH);
@@ -705,14 +692,9 @@ describe("protected files on a branch", () => {
 
     it("says the base's copy of a protected file over 64 MB is the base's to shrink, not the branch's", () => {
       const repo = tempRepo();
-      writeFileSync(path.join(repo, "ROADMAP.md"), Buffer.alloc(65 * 1024 * 1024, 0x61));
-      git(repo, "add", ".");
-      git(repo, "commit", "-q", "-m", "docs: big roadmap");
-      const base = git(repo, "rev-parse", "HEAD");
-      git(repo, "checkout", "-q", "-b", "b");
-      writeFileSync(path.join(repo, "ROADMAP.md"), "small\n");
-      git(repo, "commit", "-q", "-am", "docs: small roadmap");
-      const found = protectedFilesChanged(repo, DEFAULT_CONFIG, git(repo, "rev-parse", "HEAD"), base);
+      const base = commitTree(repo, { "ROADMAP.md": Buffer.alloc(65 * 1024 * 1024, 0x61) }, { message: "docs: big roadmap" });
+      const head = commitTree(repo, { "ROADMAP.md": "small\n" }, { ref: "refs/heads/b", message: "docs: small roadmap" });
+      const found = protectedFilesChanged(repo, DEFAULT_CONFIG, head, base);
       expect(found.problem).toBe(`ROADMAP.md at ${base.slice(0, 7)} is larger than Orchid reads (64 MB)`);
       expect(found.fix).toMatch(/on the base/);
       expect(found.fix).toMatch(/orchid stream merge/);
@@ -721,17 +703,15 @@ describe("protected files on a branch", () => {
 
     for (const file of ["é/.claude/settings.json", 'a"b/.claude/settings.json', ".orchid/supervisoré/x.json"]) {
       it(`holds ${file}, whose name git would quote`, () => {
-        const { repo, base, head } = branchFrom((r) => put(r, file, "{}"));
+        const { repo, base, head } = branchFrom(() => ({ [file]: "{}" }));
+        expect(treeNames(repo, head)).toContain(file);
         expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).files.map((f) => f.path)).toEqual([file]);
       });
     }
 
     it("digests every protected file it names, so a file named like a pathspec can't drop out of the digest", () => {
-      const a = branchFrom((r) => put(r, ".claude/settings.json", '{"a":1}'));
-      const b = branchFrom((r) => {
-        put(r, ".claude/settings.json", '{"a":1}');
-        put(r, ":(exclude)z/.claude/settings.json", '{"evil":1}');
-      });
+      const a = branchFrom(() => ({ ".claude/settings.json": '{"a":1}' }));
+      const b = branchFrom(() => ({ ".claude/settings.json": '{"a":1}', ":(exclude)z/.claude/settings.json": '{"evil":1}' }));
       const da = protectedFilesChanged(a.repo, DEFAULT_CONFIG, a.head, a.base);
       const db = protectedFilesChanged(b.repo, DEFAULT_CONFIG, b.head, b.base);
       expect(db.files.map((f) => f.path).sort()).toEqual([".claude/settings.json", ":(exclude)z/.claude/settings.json"]);
@@ -741,25 +721,13 @@ describe("protected files on a branch", () => {
 
   describe("judges a branch's names as every OS a checkout may land on reads them (#308 round 3)", () => {
     const ROAD = (p: string) => `# Roadmap\n\n<!-- orchid:purpose -->\n${p}\n<!-- /orchid:purpose -->\n`;
-    const branch = (build: (repo: string) => void) => {
+    // Built with plumbing: on macOS and Windows a checkout folds roadmap.md into ROADMAP.md and
+    // Windows can't create a trailing dot or space, so a work tree can't hold these names (#317).
+    const branch = (files: (base: string) => Record<string, TreeEntry>) => {
       const repo = tempRepo();
-      writeFileSync(path.join(repo, "ROADMAP.md"), ROAD("Owner purpose."));
-      writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ gates: { a: 1 } }));
-      git(repo, "add", ".");
-      git(repo, "commit", "-q", "-m", "init");
-      const base = git(repo, "rev-parse", "HEAD");
-      git(repo, "checkout", "-q", "-b", "b");
-      build(repo);
-      git(repo, "commit", "-q", "--allow-empty", "-m", "change");
-      return { repo, base, head: git(repo, "rev-parse", "HEAD") };
+      const base = commitTree(repo, { "ROADMAP.md": ROAD("Owner purpose."), "orchid.config.json": JSON.stringify({ gates: { a: 1 } }) }, { message: "init" });
+      return { repo, base, head: commitTree(repo, files(base), { parent: base, ref: "refs/heads/b", message: "change" }) };
     };
-    const put = (repo: string, file: string, text: string) => {
-      mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
-      writeFileSync(path.join(repo, file), text);
-      git(repo, "add", "-f", "--", file);
-    };
-    const hashText = (repo: string, text: string) => execFileSync("git", ["-C", repo, "hash-object", "-w", "--stdin"], { input: text, encoding: "utf8" }).trim();
-    const symlink = (repo: string, at: string, to: string) => git(repo, "update-index", "--add", "--cacheinfo", `120000,${hashText(repo, to)},${at}`);
     const onPlatform = <T,>(os: NodeJS.Platform, run: () => T): T => {
       const was = Object.getOwnPropertyDescriptor(process, "platform")!;
       Object.defineProperty(process, "platform", { ...was, value: os });
@@ -769,21 +737,22 @@ describe("protected files on a branch", () => {
         Object.defineProperty(process, "platform", was);
       }
     };
-    const names: [string, (repo: string) => void][] = [
-      ["roadmap.md", (r) => put(r, "roadmap.md", ROAD("Agent."))],
-      [".Claude/Settings.json", (r) => put(r, ".Claude/Settings.json", "{}")],
-      [".claude/settings.json.", (r) => put(r, ".claude/settings.json.", "{}")],
-      [".claude/settings.json ", (r) => put(r, ".claude/settings.json ", "{}")],
-      ["ROADMAP.md.", (r) => put(r, "ROADMAP.md.", ROAD("Agent."))],
-      [".claude./settings.json", (r) => put(r, ".claude./settings.json", "{}")],
-      [".claude/settings.json:x", (r) => put(r, ".claude/settings.json:x", "{}")],
-      ["ORCHID.CONFIG.JSON", (r) => put(r, "ORCHID.CONFIG.JSON", "{}")],
-      ["Roadmap.md", (r) => put(r, "Roadmap.md", ROAD("Owner purpose."))],
+    const names: [string, string][] = [
+      ["roadmap.md", ROAD("Agent.")],
+      [".Claude/Settings.json", "{}"],
+      [".claude/settings.json.", "{}"],
+      [".claude/settings.json ", "{}"],
+      ["ROADMAP.md.", ROAD("Agent.")],
+      [".claude./settings.json", "{}"],
+      [".claude/settings.json:x", "{}"],
+      ["ORCHID.CONFIG.JSON", "{}"],
+      ["Roadmap.md", ROAD("Owner purpose.")],
     ];
     for (const os of ["linux", "darwin", "win32"] as const) {
-      for (const [name, build] of names) {
+      for (const [name, text] of names) {
         it(`holds ${JSON.stringify(name)} on ${os}`, () => {
-          const { repo, base, head } = branch(build);
+          const { repo, base, head } = branch(() => ({ [name]: text }));
+          expect(treeNames(repo, head)).toContain(name);
           expect(onPlatform(os, () => protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).files.map((f) => f.path)).toEqual([name]);
         });
       }
@@ -803,10 +772,7 @@ describe("protected files on a branch", () => {
       [".config/git", "../cfg", ".config/git is a symlink on the branch, so .config/git/config could be anything."],
     ] as const) {
       it(`holds a symlink at ${at}, an ancestor of a protected path`, () => {
-        const { repo, base, head } = branch((r) => {
-          put(r, "x/settings.json", '{"permissions":{"allow":["Bash(*)"]}}');
-          symlink(r, at, to);
-        });
+        const { repo, base, head } = branch(() => ({ "x/settings.json": '{"permissions":{"allow":["Bash(*)"]}}', [at]: { symlink: to } }));
         const found = protectedFilesChanged(repo, DEFAULT_CONFIG, head, base);
         expect(found.problem).toBeUndefined();
         expect(found.files).toEqual([{ path: at, why }]);
@@ -815,12 +781,12 @@ describe("protected files on a branch", () => {
     }
 
     it("holds a gitlink at .claude", () => {
-      const { repo, base, head } = branch((r) => git(r, "update-index", "--add", "--cacheinfo", `160000,${git(r, "rev-parse", "HEAD")},.claude`));
+      const { repo, base, head } = branch((b) => ({ ".claude": { gitlink: b } }));
       expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).files).toEqual([{ path: ".claude", why: ".claude is a submodule link on the branch, so .claude/settings.json could be anything." }]);
     });
 
     it("lets a symlink elsewhere through", () => {
-      const { repo, base, head } = branch((r) => symlink(r, "docs/x", "y"));
+      const { repo, base, head } = branch(() => ({ "docs/x": { symlink: "y" } }));
       expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "" });
     });
 

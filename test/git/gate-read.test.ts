@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { blobAt, changedFiles, GATE_READ_LIMIT } from "../../src/git/gate-read.js";
-import { dropObject, git, tempRepo } from "../helpers.js";
+import { commitTree, dropObject, git, tempRepo, treeNames } from "../helpers.js";
 
 const write = (repo: string, file: string, text: string | Buffer) => {
   mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
@@ -14,10 +14,10 @@ describe("the gate-git reader (#322)", () => {
     const repo = tempRepo();
     const base = git(repo, "rev-parse", "HEAD");
     const names = ["é/.claude/settings.json", 'a"b/.claude/settings.json', ".orchid/supervisoré/x.json", "t\tab", "new\nline", ":(exclude)z"];
-    for (const n of names) write(repo, n, "{}");
-    git(repo, "add", "-A");
-    git(repo, "commit", "-q", "-m", "names");
-    const r = changedFiles(repo, base, git(repo, "rev-parse", "HEAD"));
+    // Built with plumbing: Windows can't create quotes, tabs or newlines in a name (#317).
+    const head = commitTree(repo, Object.fromEntries(names.map((n) => [n, "{}"])));
+    expect(treeNames(repo, head).filter((n) => n !== "README.md").sort()).toEqual([...names].sort());
+    const r = changedFiles(repo, base, head);
     expect(r.ok).toBe(true);
     expect(r.ok && [...r.out].sort()).toEqual([...names].sort());
   });
