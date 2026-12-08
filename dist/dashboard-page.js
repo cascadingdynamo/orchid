@@ -45,6 +45,8 @@ function streamRow(s, id) {
     const row = `<div class="st" role="button" tabindex="0" aria-expanded="false" aria-controls="${id}" data-stream="${escape(s.key)}">` +
         `<span class="sn">${CHEVRON}<span title="${escape(`${s.name} (${s.lane})`)}">${escape(s.name)}<small>${escape(s.lane)}</small></span></span>` +
         `<span class="task"${s.task ? ` title="${escape(`${s.task.id} ${s.task.title}`)}"` : ""}>${task}</span>${crit ? `<span class="tc">${crit}</span>` : '<span class="tc"></span>'}` +
+        // The model's cell is always there, so a badge coming or going moves nothing (#256).
+        `<span class="mdl">${s.model ? `<span class="b" title="${escape(s.model.title)}" aria-label="${escape(`Model ${s.model.text}`)}">${escape(s.model.text)}</span>` : ""}</span>` +
         `<span class="trk" aria-label="Stage ${s.stage + 1} of ${BOARD_STAGES.length}">${track}<span class="b sb-stage${stageTone}">${escape(s.stageLabel)}</span></span></div>`;
     const cells = s.stages
         .map((st) => `<div><div class="h">${escape(st.label)} <span class="b">${st.tasks.length}</span></div>${st.tasks.map((t) => `<span class="c" title="${escape(`${t.id} ${t.title}`)}"><b>${escape(t.id)}</b> ${escape(t.title)}${critBadge(t)}</span>`).join("")}</div>`)
@@ -145,11 +147,12 @@ h2{font-size:13px;font-weight:650;margin:16px 0 8px;display:flex;align-items:cen
 .act{display:flex;justify-content:flex-end;max-width:420px}
 .act code{display:block;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;padding:4px 8px;border-radius:6px;background:var(--bg);border:1px solid var(--line);font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;user-select:all}
 .calm{background:var(--surf);border-radius:12px;padding:0 14px;height:52px;color:var(--mut);display:flex;align-items:center;gap:12px}.calm .mk{align-self:center}
-.st{display:grid;grid-template-columns:200px minmax(0,1fr) auto 180px;gap:12px;align-items:center;height:44px;padding:0 6px;border-bottom:1px solid var(--line);cursor:pointer;border-radius:6px}
+.st{display:grid;grid-template-columns:200px minmax(0,1fr) auto 96px 180px;gap:12px;align-items:center;height:44px;padding:0 6px;border-bottom:1px solid var(--line);cursor:pointer;border-radius:6px}
 .streams>.st:nth-last-child(2):has(+.tasks[hidden]),.streams>.tasks:last-child{border-bottom:0}.st:hover{background:var(--surf)}.st:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
 .sn{display:flex;align-items:center;gap:6px;font-weight:600}.sn>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sn small{font-weight:400;color:var(--mut);font-size:12px;margin-left:6px}
 .chev{width:16px;height:16px;flex:none;color:var(--mut);transition:transform .15s}.st[aria-expanded=true] .chev{transform:rotate(90deg)}
 .task{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.task b{font-weight:600;font-variant-numeric:tabular-nums;margin-right:6px}.none{color:var(--mut)}
+.mdl{display:flex;min-height:24px;min-width:0}.mdl .b{width:100%;justify-content:center;overflow:hidden;text-overflow:ellipsis}
 .trk{display:grid;grid-template-columns:repeat(6,1fr) 84px;gap:3px;align-items:center}
 .trk i{height:6px;border-radius:3px;background:var(--track)}.trk i.on{background:var(--acc)}
 .trk .b{margin-left:8px;justify-content:center}
@@ -169,7 +172,7 @@ dialog::backdrop{background:rgb(0 0 0 / .15)}dialog p{margin:0 0 12px;font-size:
 .note{position:absolute;right:0;top:38px;margin:0;height:32px;display:flex;align-items:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:calc(100vw - 32px);box-sizing:border-box;padding:0 10px;border-radius:8px;background:var(--warnbg);color:var(--warn);font-size:13px;box-shadow:0 8px 28px rgb(0 0 0 / .18);z-index:3}.note[hidden]{display:none}
 .ro code{font:12.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .gone{background:var(--surf);border-radius:12px;padding:14px;margin-top:16px}
-@media (max-width:700px){.d{padding:14px}.note{white-space:normal;width:max-content;height:auto;min-height:32px;padding:6px 10px;line-height:1.35}.st{grid-template-columns:minmax(0,1fr);height:auto;min-height:44px;padding:8px 6px;gap:4px}.st .tc{display:none}.st .task{padding-left:22px}.st .trk{padding-left:22px;grid-template-columns:repeat(6,minmax(0,1fr)) 84px}
+@media (max-width:700px){.d{padding:14px}.note{white-space:normal;width:max-content;height:auto;min-height:32px;padding:6px 10px;line-height:1.35}.st{grid-template-columns:minmax(0,1fr);height:auto;min-height:44px;padding:8px 6px;gap:4px}.st .tc{display:none}.st .task{padding-left:22px}.st .mdl{padding-left:22px}.st .mdl .b{width:auto}.st .trk{padding-left:22px;grid-template-columns:repeat(6,minmax(0,1fr)) 84px}
 .it{grid-template-columns:22px minmax(0,1fr)}.t b{white-space:normal}.act{grid-column:2;justify-content:flex-start;max-width:100%}.tasks{grid-template-columns:minmax(0,1fr);padding-left:28px}}
 @media (prefers-reduced-motion:reduce){.chev{transition:none}}`;
 // The page's script: plain browser JavaScript, no template placeholders inside.

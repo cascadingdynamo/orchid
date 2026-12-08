@@ -376,6 +376,10 @@ export class Ledger {
             return this.getSession(id);
         })();
     }
+    /** A row for the session, made now if it has none (a worker's, whose start startSession does not record). */
+    ensureSession(id) {
+        this.db.prepare("INSERT OR IGNORE INTO sessions (id, started_at) VALUES (?, ?)").run(id, this.ts());
+    }
     /** The session's estimated spend so far, in USD (src/streams/spend.ts). */
     setSessionCost(id, usd) {
         if (!this.getSession(id))

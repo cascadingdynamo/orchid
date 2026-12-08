@@ -1,4 +1,6 @@
 import { apiStatusLines } from "../streams/spend.js";
+import { modelsLine } from "../models/label.js";
+import { modelsInUse } from "../models/record.js";
 import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, baseStart, placeTaken, streamPlaceName } from "../git/admin.js";
 import { verifiedBase } from "../authority/real-base.js";
@@ -324,14 +326,15 @@ export async function runCli(argv, deps) {
         const p = open();
         const { snapshot, result } = p.snapshot({ reconcile: opts.reconcile, showAll: opts.all });
         if (opts.json) {
-            json({ ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, reconcile: result ?? null });
+            json({ ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, models: modelsInUse(p.ledger), reconcile: result ?? null });
             return;
         }
         const badge = modeBadge(p.ledger);
         // Rework is owner context, once a stream has landed (#103 rule 6): agents never see it.
         const reworkOf = (id) => reworkLine(reworkRatio(p.ledger, id), landedOutcomes(p.ledger, id));
         const rework = whoHere().kind === "owner" ? p.ledger.listStreams().filter((s) => reworkOf(s.id)).map((s) => `${s.display_name || s.id}: ${reworkOf(s.id)}`) : [];
-        const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+        const models = modelsLine(modelsInUse(p.ledger));
+        const notes = [...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
         if (notes.length)
             deps.out(notes.join("\n") + "\n");
         deps.out(renderStateMarkdown(snapshot));

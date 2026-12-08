@@ -265,6 +265,18 @@ const MIGRATIONS = [
     `
   ALTER TABLE questions ADD COLUMN answered_by TEXT;
   `,
+    // 9: the model each session started on and why (#256, src/models/), with its role, agent and
+    // task, so a session row joins its spend (cost_usd) to the task's outcome; and the task's latest
+    // model. Rows from before stay NULL: their model was never recorded.
+    `
+  ALTER TABLE sessions ADD COLUMN model TEXT;
+  ALTER TABLE sessions ADD COLUMN model_reason TEXT;
+  ALTER TABLE sessions ADD COLUMN role TEXT;
+  ALTER TABLE sessions ADD COLUMN agent_id TEXT;
+  ALTER TABLE sessions ADD COLUMN task_id TEXT;
+  ALTER TABLE tasks ADD COLUMN model TEXT;
+  ALTER TABLE tasks ADD COLUMN model_reason TEXT;
+  `,
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 /** The ledger's schema version, without migrating it. */

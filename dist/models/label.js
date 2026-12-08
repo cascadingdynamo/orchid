@@ -1,0 +1,20 @@
+/**
+ * A model's short name for a badge: "claude-opus-5-5" is "Opus 5.5", the alias "sonnet" is
+ * "Sonnet". Provider prefixes, dates and context suffixes are left out; a name Orchid does not
+ * recognise is shown as it is, cut to fit.
+ */
+export function modelLabel(model) {
+    const name = model.trim().toLowerCase().replace(/\[.*?\]$/, "");
+    const family = (f) => f.charAt(0).toUpperCase() + f.slice(1);
+    if (/^(haiku|sonnet|opus|fable)$/.test(name))
+        return family(name);
+    const m = /claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:-v\d.*)?$/.exec(name) ?? /claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?/.exec(name);
+    if (m)
+        return `${family(m[1])} ${m[2]}${m[3] ? `.${m[3]}` : ""}`;
+    return model.length > 18 ? `${model.slice(0, 17)}…` : model;
+}
+/** `orchid status`'s line: "Models: orchestrator Opus 5.5, Parser Sonnet 5." Undefined with nothing to say. */
+export function modelsLine(inUse) {
+    const parts = [...(inUse.orchestrator ? [`orchestrator ${modelLabel(inUse.orchestrator.model)}`] : []), ...inUse.streams.map((s) => `${s.name} ${modelLabel(s.model.model)}`)];
+    return parts.length ? `Models: ${parts.join(", ")}.` : undefined;
+}

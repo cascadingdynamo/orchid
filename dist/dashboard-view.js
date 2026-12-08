@@ -8,6 +8,8 @@ import { staleReading, usageReadings } from "./streams/usage.js";
 import { holdReason, modeBadge } from "./streams/usage-hold.js";
 import { billingKind } from "./supervisor/auth.js";
 import { monthOf } from "./streams/spend.js";
+import { modelLabel } from "./models/label.js";
+import { streamModel } from "./models/record.js";
 const pct = (x) => `${Math.round(x * 100)}%`;
 const utc = (ms) => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
 const WINDOW_NAMES = {
@@ -38,6 +40,8 @@ export function healthBadges(h) {
         else
             out.push({ text: `API $${spent.toFixed(2)} of $${budget % 1 ? budget.toFixed(2) : budget}`, tone: spent >= budget ? "crit" : spent >= budget * h.softLimit ? "warn" : "plain", title: "Spent this month" });
     }
+    if (h.topTier)
+        out.push({ text: `${h.topTier} on`, tone: "plain", title: `models.allowTop is on: work you set to the top tier runs on ${h.topTier}, and goes on one tier lower when it declines` });
     // Last, so its text changing (Paced, Spending freely) moves no other badge.
     if (h.mode)
         out.push({ text: h.mode.text, tone: h.mode.free ? "warn" : "plain", title: h.mode.title, kind: "mode" });
@@ -93,6 +97,7 @@ export function streamRows(rows, ledger) {
         const current = editing ?? NOW_FIRST.map((s) => all.find((c) => c.status === s)).find(Boolean) ?? all.at(-1);
         const stage = current ? stageOf(current) : -1;
         const stream = ledger.getStream(r.stream);
+        const model = streamModel(ledger, r.stream);
         return {
             key: r.stream,
             name: r.display,
@@ -101,6 +106,7 @@ export function streamRows(rows, ledger) {
             stage,
             stageLabel: current ? (blocked(current) ? "blocked" : STAGE_LABELS[BOARD_STAGES[stage]]) : (stream?.status ?? r.status),
             stages: BOARD_STAGES.map((st) => ({ label: STAGE_LABELS[st], tasks: r.stages[st].map(toTask) })),
+            model: model ? { text: modelLabel(model.model), title: `${model.model}${model.reason ? `: ${model.reason}` : ""}` } : null,
         };
     });
 }
@@ -127,6 +133,7 @@ export function projectView(src, now) {
         limitResetAt: status?.limit && status.limit.kind !== "budget" ? Date.parse(status.limit.resumeAt) : undefined,
         softLimit: config.usage.softLimit ?? 0.75,
         hardLimit: config.usage.hardLimit,
+        topTier: config.models?.allowTop ? modelLabel(config.models.tiers.top) : undefined,
     });
     const control = !src.supervisor ? null : isPaused(ledger) || src.supervisor.state === "paused" ? "paused" : isIdle(ledger) ? "idle" : "active";
     return { key: src.name, name: src.name, control, health, waiting: waitingRows(src, now), streams: streamRows(board.rows, ledger) };
