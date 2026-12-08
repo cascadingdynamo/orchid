@@ -47,7 +47,7 @@ import { enforceFindings, formatFindings, PATTERN_PRESETS, runChecks } from "../
 import { draftPlan, roadmapPhase } from "../ledger/plans.js";
 import { postImage } from "../ledger/images.js";
 import { QUESTION_KINDS } from "../ledger/questions.js";
-import { approvalTag, checkMove, enforce, regressionTag, taskWorktree } from "../ledger/gates.js";
+import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
@@ -596,7 +596,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     if (outcome.warning) deps.err(outcome.warning);
     p.ledger.updateTask(id, { status: to, ...(result.patch ?? {}) });
-    if (to === "ready") fixDoneWhen(p.ledger, p.ledger.getTask(id)!, whoHere().kind !== "worker");
+    // Only a re-plan by the owner or the orchestrator replaces the fixed lines; a worker, or a caller that dropped its agent variables, keeps them.
+    if (to === "ready") fixDoneWhen(p.ledger, p.ledger.getTask(id)!, ["owner", "orchestrator"].includes(whoHere().kind));
     if (to === "done") {
       // A new done is new work on a branch: an older landing or verification no longer speaks for it.
       clearLanding(p.ledger, id);
@@ -763,6 +764,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (kind) setTaskKind(open().ledger, id, kind);
       if (parent) checkFollowUpCap(parent);
       if (status === "planned") draftFor(id);
+      // Created straight at ready: fix its Done when lines now, so a later ready move can't take them from a plan the worker edited.
+      if (status === "ready") fixDoneWhen(open().ledger, { ...open().ledger.getTask(id)!, plan_path: planPath(open().paths.dir, id) }, true);
       refresh();
       deps.out(stream && !opts.stream ? `${id} (routed to stream ${stream})` : id);
     });

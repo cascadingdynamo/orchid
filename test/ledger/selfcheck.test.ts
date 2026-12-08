@@ -158,6 +158,44 @@ describe("selfcheck and close_verify block by default", () => {
     expect(lines()).toEqual(["sums two numbers"]);
   });
 
+  it("a caller that dropped its agent variables (unconfirmed) can't replace the fixed Done when lines (#103 rule 7)", async () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    const plan = (done: string) =>
+      writeFileSync(path.join(repo, ".orchid", "plans", "T7.md"), `# T7\n\n## Scope\nsum\n\n## Risk\nlow: small\n\n## Test plan\nunit\n\n## Files\nsrc/sum.ts\n\n## Done when\n- ${done}\n`);
+    let l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    l.addTask({ id: "T7", title: "Sum", status: "planned" });
+    l.close();
+    plan("sums two numbers and rejects strings");
+    expect((await orchid(repo, ["task", "ready", "T7"], { ORCHID_ROLE: "orchestrator" })).code).toBe(0);
+    plan("sums two numbers");
+    l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    l.updateTask("T7", { status: "planned" });
+    l.close();
+    await orchid(repo, ["task", "ready", "T7"], { ORCHID_UNCONFIRMED: "1" });
+    l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(taskDoneWhen(l, l.getTask("T7")!)).toContain("sums two numbers and rejects strings");
+    l.close();
+  });
+
+  it("a task created straight at ready gets its Done when lines fixed at creation (#103 rule 7)", async () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    const plan = (done: string) =>
+      writeFileSync(path.join(repo, ".orchid", "plans", "T8.md"), `# T8\n\n## Scope\nsum\n\n## Risk\nlow: small\n\n## Test plan\nunit\n\n## Files\nsrc/sum.ts\n\n## Done when\n- ${done}\n`);
+    plan("sums two numbers and rejects strings");
+    expect((await orchid(repo, ["task", "add", "T8", "Sum"])).code).toBe(0);
+    // A worker weakens the plan and readies the task again: the copy from creation stands.
+    plan("sums two numbers");
+    const worker = { ORCHID_ROLE: "worker", ORCHID_ACTOR: "w1" };
+    await orchid(repo, ["task", "update", "T8", "--status", "planned"], worker);
+    await orchid(repo, ["task", "ready", "T8"], worker);
+    const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(l.getTask("T8")!.status).toBe("ready");
+    expect(taskDoneWhen(l, l.getTask("T8")!)).toContain("sums two numbers and rejects strings");
+    l.close();
+  });
+
   // #141: the gates all run, then each applies its own mode, so a warn gate's reason never carries a blocking finding.
   function branchWithStaleDocs(config?: object): string {
     const repo = tempRepo();
