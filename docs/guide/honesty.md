@@ -199,9 +199,11 @@ subagent-start` reads its payload from stdin. Orchid takes a reviewer's session 
 run with `ORCHID_ROLE=orchestrator` (what Claude Code passes the hook under the supervisor) or, when
 no supervisor runs, from a shell with no agent's variables (your own session). It refuses the cases
 where the environment is intact: a worker's command carries `ORCHID_ROLE=worker`, and a shell that
-dropped every variable while the supervisor runs counts as unconfirmed. A worker that can run node
-or python can still set `ORCHID_ROLE=orchestrator` itself and claim a queued reviewer for a session
-it chose, just as it can already write the ledger directly; and the orchestrator's own shell can't
+dropped every variable while the supervisor runs counts as unconfirmed. The caller is placed as
+every CLI command places it: one that names the orchestrator but keeps a worker's session, or runs
+from a worker's worktree, is that worker. A worker that can run node or python can still run the hook
+from the main checkout with `ORCHID_ROLE=orchestrator` and a session the ledger doesn't know, and
+claim a queued reviewer for a session it chose, just as it can already write the ledger directly; and the orchestrator's own shell can't
 be told apart from Claude Code running the hook, since nothing Claude Code passes a hook is secret
 from the session it runs for. Closing this needs a signed spawn record from the supervisor, which
 is a larger change.

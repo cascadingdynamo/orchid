@@ -994,6 +994,32 @@ describe("review before merge for critical areas (#110)", () => {
     expect((await rev.done("sub-1")).code).toBe(0);
   });
 
+  it("refuses the hook from a worker that names the orchestrator but keeps its own session or place (#182)", async () => {
+    const { w, env } = await heldForReview();
+    const rev = await spawnedReviewer(w, env.ledger);
+    const place = path.join(tempDir(), "wk");
+    git(w.repo, "worktree", "add", "-q", "--detach", place, "orchid/parser");
+    const wk = await w.orchid("agent", "register", "--role", "worker", "--stream", "parser", "--worktree", place, "--session", "wk-1");
+    expect(wk.code, wk.err).toBe(0);
+    const forged = { agent_id: "forged", agent_type: BLIND };
+    // Its own session, from the main checkout: the ledger names it a worker.
+    await subagentStart(w, { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "wk-1" }, forged);
+    // A session the ledger doesn't know, from its own worktree: the place names it a worker.
+    await subagentStart(w, { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "made-up" }, forged, { cwd: place });
+    expect(env.ledger.getAgent(rev.id)!.session_id).toBeNull();
+    expect(env.ledger.listEvents({ kind: "subagent.claim_refused" }).map((e) => e.payload.caller)).toEqual(["worker", "worker"]);
+    expect(await rev.done("forged")).toMatchObject({ code: 1 });
+  });
+
+  it("lets the owner's own hook claim the reviewer when no supervisor runs (#182)", async () => {
+    const { w, env } = await heldForReview();
+    const rev = await spawnedReviewer(w, env.ledger);
+    await subagentStart(w, {}, { agent_id: "sub-1", agent_type: BLIND });
+    expect(env.ledger.getAgent(rev.id)!.session_id).toBe("sub-1");
+    expect(env.ledger.listEvents({ kind: "subagent.claim_refused" })).toEqual([]);
+    expect((await rev.done("sub-1")).code).toBe(0);
+  });
+
   it("refuses a binding made before the frozen copy (no worktree key)", async () => {
     const { w, env } = await heldForReview();
     const rev = await reviewer(w, "parser", "rev-1");
