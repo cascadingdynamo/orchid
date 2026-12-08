@@ -1,7 +1,7 @@
 import { execGit } from "../git/daemon-git.js";
 import { isMainPlace } from "../git/admin.js";
 import { idleHolds, idleRefusal } from "../actors/index.js";
-import { editProblem, isAgentEnv, shellAuthorityProblem, tagWorkerCommand, tryReal } from "../authority/index.js";
+import { actor, editProblem, isAgentEnv, shellAuthorityProblem, tagWorkerCommand, tryReal } from "../authority/index.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
 import { destructiveCommand, requestApproval, saveUndoPoint, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
@@ -191,35 +191,63 @@ export function postCompact(payload, ctx) {
     ctx.project.ledger.recordCompaction(payload.session_id);
     return OK;
 }
+const BLIND_REVIEWER_TYPE = "orchid:blind-reviewer";
+const FITS = {
+    [BLIND_REVIEWER_TYPE]: ["bound-reviewer"],
+    "orchid:implementer": ["implementer"],
+    "orchid:reviewer": ["reviewer"],
+    "orchid:verifier": ["reviewer"],
+};
+const ANY_UNBOUND = ["implementer", "reviewer"];
+const rowKind = (ledger, a) => isBoundReviewer(ledger, a.id) ? "bound-reviewer" : a.kind === "reviewer" ? "reviewer" : "implementer";
 export function subagentStart(payload, ctx) {
     const subId = payload.agent_id;
     if (!subId)
         return OK;
     const { ledger } = ctx.project;
-    const agents = ledger.listAgents();
-    let agent = agents.find((a) => a.session_id === subId);
-    if (!agent) {
-        // Claim the oldest spawn the PreToolUse guard let through that has no session yet.
-        const pending = ledger
-            .listEvents({ kind: "agent.spawn_requested", limit: 1000 })
-            .map((e) => String(e.payload.id))
-            .map((id) => agents.find((a) => a.id === id))
-            .filter((a) => a && !a.session_id && a.status === "queued");
-        agent = pending[0];
-    }
-    // A reviewer's session is frozen from Claude Code's own SubagentStart (src/streams/blind-review.ts):
-    // a worker's command piping a made-up payload into this hook carries ORCHID_ROLE=worker, and is not it.
-    if (agent && ctx.env.ORCHID_ROLE === "worker" && isBoundReviewer(ledger, agent.id)) {
-        ledger.logEvent("subagent.claim_refused", { agent: agent.id, agent_id: subId }, "hook");
+    // An agent registered with this session already (`agent register --session`) just starts.
+    const known = ledger.listAgents().find((a) => a.session_id === subId);
+    if (known) {
+        ledger.updateAgent(known.id, { status: "running" }, "hook");
+        ctx.project.snapshot();
         return OK;
     }
-    if (!agent) {
-        ledger.logEvent("subagent.untracked", { agent_id: subId, agent_type: payload.agent_type ?? null }, "hook");
-        return OK;
+    // The spawns the PreToolUse guard let through with no session yet, oldest first, that this type fits.
+    const fits = FITS[payload.agent_type ?? ""] ?? ANY_UNBOUND;
+    const requested = ledger.listEvents({ kind: "agent.spawn_requested", limit: 1000 }).map((e) => String(e.payload.id));
+    const pending = [...new Set(requested)]
+        .map((id) => ledger.getAgent(id))
+        .filter((a) => !!a && !a.session_id && a.status === "queued" && fits.includes(rowKind(ledger, a)));
+    // A reviewer's session is frozen from Claude Code's own SubagentStart (src/streams/blind-review.ts),
+    // which runs with the orchestrator's environment (or the owner's, when no supervisor runs). A
+    // worker's command piping a made-up payload into this hook carries its own role; one that dropped
+    // every variable while a supervisor runs is unconfirmed. Neither is it.
+    const who = actor(ctx.env).kind;
+    const mayBindReviewer = who === "orchestrator" || who === "owner";
+    for (const agent of pending) {
+        if (rowKind(ledger, agent) === "bound-reviewer" && !mayBindReviewer) {
+            ledger.logEvent("subagent.claim_refused", { agent: agent.id, agent_id: subId, caller: who }, "hook");
+            return OK;
+        }
+        // Hook processes run at the same time: the row and the reviewer's session are taken together,
+        // and only while still free. One taken first by another start is passed over for the next.
+        const claimed = ledger.db
+            .transaction(() => {
+            const now = ledger.getAgent(agent.id);
+            if (!now || now.session_id || now.status !== "queued")
+                return false;
+            if (rowKind(ledger, now) === "bound-reviewer" && !claimReviewerSession(ledger, agent.id, subId))
+                return false;
+            ledger.updateAgent(agent.id, { session_id: subId, status: "running" }, "hook");
+            return true;
+        })
+            .immediate();
+        if (claimed) {
+            ctx.project.snapshot();
+            return OK;
+        }
     }
-    ledger.updateAgent(agent.id, { session_id: subId, status: "running" }, "hook");
-    claimReviewerSession(ledger, agent.id, subId);
-    ctx.project.snapshot();
+    ledger.logEvent("subagent.untracked", { agent_id: subId, agent_type: payload.agent_type ?? null }, "hook");
     return OK;
 }
 export function subagentStop(payload, ctx) {

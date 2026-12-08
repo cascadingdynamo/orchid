@@ -55,12 +55,20 @@ export function bindReviewer(ledger, agent, stream) {
 export const isBoundReviewer = (ledger, agent) => !!binding(ledger, agent);
 /**
  * The reviewer's session, taken once from Claude Code's SubagentStart for the spawn of it
- * (src/hooks/handlers.ts), when it was registered without one. Never replaced after.
+ * (src/hooks/handlers.ts), when it was registered without one. Never replaced after. Hook
+ * processes run at the same time, so the read and the write are one write-locked transaction:
+ * of two claims, the second sees the first's session and takes nothing. True when this one took it.
  */
 export function claimReviewerSession(ledger, agent, session) {
-    const b = binding(ledger, agent);
-    if (b && !b.session)
+    return ledger.db
+        .transaction(() => {
+        const b = binding(ledger, agent);
+        if (!b || b.session)
+            return false;
         ledger.setSetting(bindKey(agent), JSON.stringify({ ...b, session }));
+        return true;
+    })
+        .immediate();
 }
 /**
  * Who may record a finding or end the review of `stream`: an agent registered as its reviewer
