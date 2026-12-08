@@ -118,7 +118,12 @@ export async function startDaemon(options) {
                 shared: multi ? { registerCommands: i === 0 } : undefined,
                 category: entry.category,
                 peers: multi ? () => running.flatMap((r) => (r.bot ? [r.bot] : [])) : undefined,
-                runOwnerCommand: (argv) => runAsOwner(project.paths.root, argv),
+                // A confirmed `orchid pause|resume` changed the stored pause: the supervisor follows now (#120).
+                runOwnerCommand: async (argv) => {
+                    const result = await runAsOwner(project.paths.root, argv);
+                    await supervisor?.noticePause();
+                    return result;
+                },
                 projects: discordProjects,
             });
             await bot.start();
