@@ -67,13 +67,22 @@ export const osProcessProbe = {
  * reclaimable ones (inactive and speculative). Undefined when `vm_stat` can't be read.
  */
 function darwinAvailableMb() {
+    // One reading serves for half a second: the run's sampler and the queue's admission both ask,
+    // and each spawns vm_stat otherwise.
+    if (darwinReading && Date.now() - darwinReading.at < DARWIN_READING_MS)
+        return darwinReading.mb;
+    let mb;
     try {
-        return parseVmStat(execFileSync("/usr/bin/vm_stat", { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }));
+        mb = parseVmStat(execFileSync("/usr/bin/vm_stat", { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }));
     }
     catch {
-        return undefined;
+        mb = undefined;
     }
+    darwinReading = mb === undefined ? undefined : { at: Date.now(), mb };
+    return mb;
 }
+const DARWIN_READING_MS = 500;
+let darwinReading;
 /** Available MB from `vm_stat` output (free + inactive + speculative pages), or undefined if it isn't that. */
 export function parseVmStat(text) {
     const pageSize = Number(/page size of (\d+) bytes/.exec(text)?.[1]);
@@ -177,6 +186,9 @@ export class JobQueue {
      * A kind with no recorded peak waits only for `minFreeMb`. The pool's slots stay the ceiling.
      */
     tryAcquire(id, options = {}) {
+        // Read before the write lock: the reading may spawn a program (vm_stat on macOS), and the
+        // lock holds every `orchid run` on the machine.
+        const free = this.probe.freeMb();
         const take = this.db.transaction(() => {
             this.reap();
             const me = this.get(id);
@@ -201,7 +213,7 @@ export class JobQueue {
             if (waiting[0]?.id !== id)
                 return hold(null);
             const need = this.memoryNeed(me.kind, options, running > 0);
-            if (need && this.probe.freeMb() < need)
+            if (need && free < need)
                 return hold(`waiting for ${formatMb(need)} free`);
             this.db.prepare("UPDATE jobs SET state = 'running', started_at = ?, wait_reason = NULL WHERE id = ?").run(this.now().toISOString(), id);
             return true;

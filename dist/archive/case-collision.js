@@ -65,9 +65,11 @@ export function existsExactly(root, rel) {
             return false;
         }
         const want = part.normalize("NFC");
-        if (!names.some((name) => name.normalize("NFC") === want))
+        const found = names.find((name) => name.normalize("NFC") === want);
+        if (found === undefined)
             return false;
-        dir = path.join(dir, part);
+        // The name as stored: on Linux an NFD folder is not reached by its NFC spelling.
+        dir = path.join(dir, found);
     }
     return true;
 }
