@@ -9,8 +9,11 @@ export type SessionEvent =
   | { type: "init"; sessionId: string; claudeVersion?: string }
   /** Assistant text from the orchestrator itself (not from its subagents). */
   | { type: "text"; text: string }
-  /** A turn finished, successfully or not. `rateLimited` is set when a usage limit stopped it. */
-  | { type: "turn_end"; ok: boolean; error?: string; rateLimited?: boolean; tokens?: number }
+  /**
+   * A turn finished, successfully or not. `rateLimited` is set when a usage limit stopped it.
+   * `costUsd`: the session process's estimated spend so far, a running total (not this turn's).
+   */
+  | { type: "turn_end"; ok: boolean; error?: string; rateLimited?: boolean; tokens?: number; costUsd?: number }
   /** Claude Code reported the subscription usage limit state. */
   | { type: "rate_limit"; limit: UsageLimitInfo }
   /** Claude Code compacted the conversation. */

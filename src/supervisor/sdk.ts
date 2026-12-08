@@ -107,24 +107,10 @@ class SdkSession implements OrchestratorSession {
         if (text) this.output.push({ type: "text", text });
         break;
       }
-      case "result": {
-        // Tokens the turn processed, cache reads left out (they cost little); a fallback measure for scheduled jobs.
-        const u = message.usage as { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number } | undefined;
-        const tokens = u ? (u.input_tokens ?? 0) + (u.output_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) : undefined;
-        this.output.push(
-          message.subtype === "success" && !this.rateLimited
-            ? { type: "turn_end", ok: true, tokens }
-            : {
-                type: "turn_end",
-                ok: false,
-                tokens,
-                error: this.rateLimited ? "usage limit reached" : message.subtype,
-                ...(this.rateLimited ? { rateLimited: true } : {}),
-              },
-        );
+      case "result":
+        this.output.push(resultEvent(message, this.rateLimited));
         this.rateLimited = false;
         break;
-      }
     }
   }
 
@@ -173,6 +159,31 @@ export class SdkSessionRunner implements SessionRunner {
   sandboxSupport(): SandboxSupport {
     return sandboxSupport();
   }
+}
+
+/**
+ * The turn_end for an SDK result. `costUsd` is the SDK's `total_cost_usd`: by its documented type
+ * (SDK 0.3.336) a running total for the whole query() call, so one Claude Code process, that
+ * includes its subagents, and an estimate rather than the invoice. Not checked against a live run.
+ */
+export function resultEvent(
+  message: { subtype: string; usage?: unknown; total_cost_usd?: number },
+  rateLimited: boolean,
+): Extract<SessionEvent, { type: "turn_end" }> {
+  // Tokens the turn processed, cache reads left out (they cost little); a fallback measure for scheduled jobs.
+  const u = message.usage as { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number } | undefined;
+  const tokens = u ? (u.input_tokens ?? 0) + (u.output_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) : undefined;
+  const cost = typeof message.total_cost_usd === "number" && Number.isFinite(message.total_cost_usd) ? { costUsd: message.total_cost_usd } : {};
+  return message.subtype === "success" && !rateLimited
+    ? { type: "turn_end", ok: true, tokens, ...cost }
+    : {
+        type: "turn_end",
+        ok: false,
+        tokens,
+        ...cost,
+        error: rateLimited ? "usage limit reached" : message.subtype,
+        ...(rateLimited ? { rateLimited: true } : {}),
+      };
 }
 
 /**

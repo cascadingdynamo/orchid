@@ -22,6 +22,8 @@ export class FakeSession implements OrchestratorSession {
   usage: ContextUsage = { fraction: 0.1, totalTokens: 20_000, maxTokens: 200_000 };
   closed = false;
   interrupted = 0;
+  /** The running total each turn_end reports as costUsd, as the SDK's total_cost_usd does; unset reports none. */
+  cost?: number;
   /** What reloadPlugins does: apply, hold for the prompt cache, or refuse as busy. */
   reloadResult: "ok" | "held" | "busy" = "ok";
   readonly reloads: { refuseIfBusy?: boolean; holdOnCacheImpact?: boolean }[] = [];
@@ -61,7 +63,7 @@ export class FakeSession implements OrchestratorSession {
   /** End the current turn now (for scripts that want to fail it or end it early). */
   endTurn(ok = true, error?: string): void {
     this.turnEnded = true;
-    this.emit({ type: "turn_end", ok, error });
+    this.emit({ type: "turn_end", ok, error, ...this.costField() });
   }
 
   /** Simulate the process dying. */
@@ -69,6 +71,10 @@ export class FakeSession implements OrchestratorSession {
     this.closed = true;
     this.emit({ type: "exit", error });
     this.queue.end();
+  }
+
+  private costField(): { costUsd?: number } {
+    return this.cost === undefined ? {} : { costUsd: this.cost };
   }
 
   send(text: string): void {
@@ -86,7 +92,7 @@ export class FakeSession implements OrchestratorSession {
         this.received.push(message);
         this.turnEnded = false;
         await this.script(message, this);
-        if (!this.turnEnded && !this.closed) this.emit({ type: "turn_end", ok: true });
+        if (!this.turnEnded && !this.closed) this.emit({ type: "turn_end", ok: true, ...this.costField() });
       }
     } finally {
       this.busy = false;
